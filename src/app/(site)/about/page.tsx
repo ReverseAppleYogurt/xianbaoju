@@ -64,6 +64,15 @@ export default function AboutPage() {
         </p>
         <p>如内容侵犯了你的权益，请通过下方联系方式提供链接与权属证明，我们会在 24 小时内处理。</p>
 
+        {/* cps-disclosure:start */}
+        <h2 id="cps-disclosure" style={{ fontSize: 15, margin: "22px 0 8px" }}>
+          推广链接与佣金说明
+        </h2>
+        <p>
+          本站部分链接（活动入口、推广位）为电商联盟推广链接，包含京东联盟、多多进宝等。通过这些链接产生的符合条件的订单，本站可能获得平台佣金；佣金不额外增加你的购买价格，也不作为线报排序依据。价格、库存、活动规则以商家页面为准，交易纠纷由平台与商家处理。
+        </p>
+        {/* cps-disclosure:end */}
+
         <h2 id="contact" style={{ fontSize: 15, margin: "22px 0 8px" }}>
           联系我们
         </h2>
