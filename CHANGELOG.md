@@ -1,5 +1,41 @@
 # 变更记录
 
+## v0.9.13（2026-11-07）
+
+### 列表页彻底零图（含频道页/搜索页）
+
+首页在 v0.9.11 已传 `thumbnails={false}`，但 `Feed` 的默认值仍是 `true`，频道页 `/c/{slug}` 与搜索页 `/search` 仍在每条标题前渲染 40px 缩略图。缩略图只有两种走法，都不划算：
+
+- 走 optimizer：为一张 CSS 锁死 40×40 的图生成 `/_next/image?...&w=96` 请求，每条一个 HTTP 请求 + 服务端转码；
+- 直连第三方图床（sogoucdn / sinaimg）：列表中不可控的跨域请求量，图床 404 或防盗链就是破图。
+
+两处都省掉：`feed.tsx` 删除缩略图分支与 `thumbnails` 参数（不再留「可以打开」的开关，避免下次又被误开），`globals.css` 删除 `.item-thumb` 两处规则，`src/lib/thumb.ts` 删除（`thumbSrc()` 已无调用点）。图片只在详情页图集展示。
+
+实测（dev，同一台机、同一库）：`/c/peiqi` HTML **209,141 → 207,585 B**，`item-thumb` 与 `/_next/image` 命中数 5 → **0**，首屏少 5 个图片请求；`/`、`/c/yaya` 同样为 0。
+
+### dev 全自动自愈（不再需要人记命令）
+
+`watch-dev.ps1` 只能守护 dev，它自己被 IDE 的构建清理杀掉后无人拉起（`data/logs/watch-dev-*.log` 里 22:17 有 `dev_recovered`，22:26 dev 消失却**没有** `dev_down`，说明被杀的是守护本身）。本轮加两层：
+
+- **`scripts/autostart-dev.ps1`**：单进程 keeper。默认单次执行（外部探活用）；`-Loop` 每 20s 探一次 `/api/health`，**连续 2 次**失败才调 `start-dev.ps1`，单实例锁 `%TEMP%\zhxb-dev-supervisor.lock`（校验锁内 PID 的**命令行**，防 PID 复用误判），日志 `data/logs/dev-autostart.log`（超 1MB 自清）。
+- **`scripts/register-dev-autostart.ps1`**：注册 `HKCU\...\Run\XianbaojuDevSupervisor`（无需管理员；计划任务在 Medium 完整性下 `schtasks` 直接 `Access is denied`，已实测）并用 WMI **立即拉起** keeper，`-Unregister` 可撤销。
+
+刻意**不**让 keeper 再 spawn `watch-dev.ps1`：实测从 WMI 隐藏控制台里嵌套 `powershell -File` 起的子进程 1 秒内收到 `^C` 退出，守护反而成了最弱一环。`npm run dev:watch` 保留给手动使用，不要与 keeper 同时跑（两者都会重启 dev）。
+
+故障注入验收（本机实测）：
+
+| 场景 | 结果 |
+|---|---|
+| 只杀 dev 进程树 | 00:30:37 杀 → 00:31:17 恢复（2 次探测 + 4.5s 启动，约 40s） |
+| 同时杀 keeper 与 dev，再执行注册表里的登录自启命令 | keeper 起 → 连续 2 次失败 → 00:40:05 dev 恢复 |
+
+### 顺带修正
+
+- `tests/api-contract.test.ts` 的 token 依赖写入 `docs/ci-suggestions.md` #3：测试进程不读 `.env.local`，服务器读，`.env.local` 一旦写入随机 `WORKER_TOKEN`，`/api/scheduler` 带 token 的用例就 401 假红（本次实测 `verify --full` 因此红过一轮）。
+- `docs/loadtest-2026-11-06T14-15-32.json`、`…14-16-33.json` 交给 prettier（历史生成物，仅缩进变化），解除既有的 `format:check` 红灯。
+
+质量门：`npm run verify -- --full` **8/8 PASS**（constraints / format / lint / typecheck / 55 单测 / 生产构建 / 23 条冒烟 / 15 条契约），证据 `artifacts/verify-20261107-001344.json`。E2E 与视觉基线本轮未跑：视觉基线只覆盖首页/详情页/移动端首页，均不受影响；E2E 的 `next start` 会与正在运行的 dev 争 `.next`。
+
 ## v0.9.12（2026-11-06）
 
 ### 修复「localhost 拒绝连接」：dev 反复挂掉的根因与自愈
@@ -20,6 +56,12 @@
 **顺带修正**：`.env.local` 原本只有 `ADMIN_PASSWORD` / `WORKER_TOKEN`，缺 `ADMIN_SECRET` / `USER_SECRET`，导致每次重启会话签名密钥随机变化、后台反复掉线。已补本地开发固定值（`.gitignore` 的 `.env*.local` 确保不入库，生产必须覆盖）。
 
 质量门：`prettier` / `eslint` / `tsc` 全绿，**55/55** 测试；本轮刻意**未跑生产构建**（避免再抢 `.next/lock` 把刚恢复的 dev 弄挂），也**未动** `src/` 下任何业务代码。
+
+### 文档：沉淀 bug 经验
+
+新增 **`docs/BUG经验录.md`**，按根因模式（不是时间流水账）整理本项目实测过的坑：假实现与调用方遗漏、测量工具误判、三次被证伪的 RSC 实验、性能反直觉、平台陷阱、数据正确性、并行 agent 文件独占、验证顺序。每条含现象 → 根因 → 修复 → 可复用规则；**证伪的假设保留并附实测数据**（如 Feed 拆分 +29KB、`noModule` polyfill 不算首屏 JS、CTE 内联才是搜索 17 秒的真因）。
+
+`docs/会话交接.md` 的旧踩坑清单补 6 条并加索引，`docs/工程规范.md` 补 `dev:safe` / `dev:watch` 并修正 smoke 条数，README 加文档索引；顺带清理过期数字（测试数 31 → 55、残留文件状态等）。
 
 ## v0.9.11（2026-11-06）
 

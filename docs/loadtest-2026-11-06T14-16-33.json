@@ -1,0 +1,50 @@
+{
+  "base": "http://127.0.0.1:3000",
+  "results": [
+    {
+      "name": "首页 SSR",
+      "concurrency": 20,
+      "requests": 540,
+      "rps": 54,
+      "p50": 361.1,
+      "p90": 425.3,
+      "p95": 478.3,
+      "p99": 506.1,
+      "max": 527.4,
+      "errors": 0,
+      "errorRate": 0
+    },
+    {
+      "name": "增量接口 JSON",
+      "concurrency": 40,
+      "requests": 973,
+      "rps": 97.3,
+      "p50": 425.9,
+      "p90": 441.1,
+      "p95": 444.5,
+      "p99": 448.5,
+      "max": 884,
+      "errors": 0,
+      "errorRate": 0
+    }
+  ],
+  "sse": {
+    "attempted": 30,
+    "established": 30,
+    "connectP50": 2.7,
+    "connectP95": 4.6,
+    "duration": 10,
+    "events": 30,
+    "bytes": 1530
+  },
+  "before": {
+    "ok": true,
+    "status": "ok",
+    "uptimeSec": 5
+  },
+  "after": {
+    "ok": true,
+    "status": "ok",
+    "uptimeSec": 36
+  }
+}

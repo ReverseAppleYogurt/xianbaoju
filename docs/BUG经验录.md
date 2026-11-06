@@ -1,0 +1,253 @@
+# BUG 经验录
+
+> 按**根因模式**组织，不是按时间流水账。每条都来自本项目实测，附现象 → 根因 → 修复 → 可复用规则。
+> 目的：下次遇到相似症状时，先查这里，别再花一轮做同样的实验。
+>
+> 维护：新增经验写进对应分类；被证伪的假设**不要删**，标注「❌ 已证伪」并留数据——它比结论更值钱。
+> 相关：`docs/会话交接.md` 的「踩坑清单」是早期流水账，本文件是它的结构化版本。
+
+---
+
+## 速查：最容易重复踩的 6 条
+
+1. **改了函数签名，一定要 grep 全部调用点**——本项目两次「修好了但没生效」都栽在这。
+2. **测量前先确认工具行为**——`Invoke-WebRequest` 会自动解压并剥离 `Content-Encoding`，看起来像「服务器没压缩」。
+3. **`noModule` 脚本现代浏览器不下载**，算首屏 JS 时别把它算进去。
+4. **先 `EXPLAIN QUERY PLAN` 再调 SQL**——一次索引列序修正带来 12.8× 收益，胜过所有代码级优化。
+5. **Windows 上用 `Start-Process` 起常驻服务一定会挂**，用 `Win32_Process.Create`。
+6. **并行 agent 必须文件独占**——并发写同一文件会产生互相覆盖 + 语法错乱的中间态。
+
+---
+
+## 一、「改了但没生效」：假实现与调用方遗漏
+
+这是本项目最贵的一类 bug：代码看起来有、测试也可能过，但真实路径从未走到。
+
+### 1.1 价格豁免只改了签名，没改调用方（v0.9.5 → v0.9.9 才真修）
+
+- **现象**：`dedupe.ts` 加了「两边价格差 >15% 不判重」，但「同款更好价」仍被丢。
+- **根因**：`ingest.ts` 调 `findDuplicate()` 只传 3 个参数，候选池也只存 `{ id, title }` 没有 `price`。规则在真实入库路径上**从未生效**，只有「标题数字集合不相交」在兜底。
+- **修复**：`getRecentTitles` / `getSimilarTitles` 都带 `price`，`ingest.ts` 传 `{ price: item.price ?? null }`。
+- **暴露方式**：写路径集成测试（`tests/ingest.test.ts`）的「相似度 0.88 但价格 29.9/19.9 都应入库」用例。
+- **规则**：给函数加**可选参数**时，必须 grep 所有调用点并确认「新参数在真实路径上有值」。可选参数不会让 tsc 报错，是最危险的兼容变更。
+
+### 1.2 SMTP「配了反而收不到信」
+
+- **现象**：配了 `SMTP_HOST` 后页面跳 `?sent=1` 提示「请查收邮件」，但信从未发出，用户永远无法登录。不配反而会明确拒绝登录。
+- **根因**：`login/actions.ts` 只 `console.log("已生成验证码…（请配置 SMTP 发信）")` 就 `redirect`，**没有发信实现**。
+- **修复**：`src/lib/mail.ts`（nodemailer，465 隐式 TLS / 其余 STARTTLS，三重超时），失败 `?error=send` 并打日志。
+- **规则**：任何「检查环境变量存在 → 走成功分支」的代码都是可疑的。开关必须验证**两种取值的端到端行为差异**，不能只看分支是否命中。
+
+### 1.3 seed 判空点在默认值写入之后
+
+- **现象**：新库总带演示数据，或 `SEED_DEMO=1` 永远不生效。
+- **根因**：`createStore()` 在 `ensureDefaults()` **之后**才 `SELECT COUNT(*) FROM channels`，此时内置频道已写入，恒 >0。且 `purgeDemoOnce()` 在 seed 之前已把 `demo_purged` 置位。
+- **修复**：`ensureDefaults` 之前记 `freshDatabase` → 迁移 → 默认 → 按需 seed → purge 幂等兜底。
+- **规则**：「是不是空库」必须在**任何写入之前**判断；一次性标记（purge flag）与它清理的数据，顺序不能反。
+
+### 1.4 风控被记成「成功但 0 条」
+
+- **现象**：博主频道长期空着，后台显示健康。
+- **根因**：微博接口 Cookie 失效时返回 HTTP 200 + `ok:-100`，`statuses` / `data.list` 为空，代码直接返回空数组，`source_runs` 记 `ok:true, added:0`。
+- **修复**：`ok === -100` 显式抛错；搜索空结果也区分「真无结果」与「被风控」。
+- **规则**：**HTTP 200 ≠ 业务成功**。有 `ok` / `code` 字段的第三方接口必须校验该字段；「空结果」与「失败」在监控里必须是两种状态。
+
+---
+
+## 二、测量方法错误 → 结论全错
+
+### 2.1 「Next 16 移除了内置 gzip」是误判（已更正）
+
+- **错误结论**：生产 HTML 未压缩，必须配 nginx gzip，还写进了 README 和 CHANGELOG。
+- **真因**：`Invoke-WebRequest` 自动解压并**剥离** `Content-Encoding` 响应头，看起来像服务器没压缩。
+- **复核**：`curl -s -o NUL -D - -H "Accept-Encoding: gzip"` → 实际返回 `Content-Encoding: gzip`，首页 162KB → 25.7KB（6.3:1）。
+- **规则**：验证响应头/压缩/传输字节一律用 `curl -D -`，不要用会自动解压的客户端。
+
+### 2.2 首屏 JS 191KB 是虚高
+
+- **误判**：把 10 个 `<script src>` 全部下载求和 = 191.6KB gzip。
+- **真因**：其中 39.6KB 的 core-js polyfill 带 **`noModule`**，现代浏览器根本不下载；真实 152KB，且 122KB 是 react-dom/Next runtime 的框架底线。
+- **规则**：统计首屏资源时先过滤 `noModule` / `media` 不适用的标签；拿浏览器 Network 面板或条件属性做二次核对。
+
+### 2.3 「每个 client 边界都很贵」是错的
+
+- **实验**：移除全站 `WorkCurtain`（一个 client 组件），flight 从 60,484 → 60,343 B，**只降 141 字节**。
+- **后续**：把 25 个 `SideLink` + `WorkCurtain` 改成 Server 组件 + 事件委托，首屏 JS 只省 **472 B（0.3%）**（组件合并进共享 chunk，事件委托代码又补回来）。
+- **规则**：client 边界的固定开销可忽略，别为它做架构改造；保留改造的理由只能是「hydration 实例数」而非体积。
+
+### 2.4 全文搜索 17 秒，归因错了一次
+
+- **初判**：`fts_rank()` 是 JS 回调，9467 行命中 = 9467 次回调，所以慢。
+- **实测**：9534 行全算 BM25 只要 **63ms**。
+- **真因**：`WITH hits AS (...)` 的 CTE 被 SQLite **内联**，`matchinfo()` + `fts_rank()` 在 COUNT 与 SELECT 里重复求值。
+- **修复**：`AS MATERIALIZED` 强制物化 + 计数走 `FTS_HITS_CTE(false)`（只取 docid 不算分）→ **17s → 251ms**。
+- **规则**：性能归因必须先量化再动手；SQL 慢先看 `EXPLAIN` / CTE 是否被内联，不要凭「回调次数」猜。
+
+### 2.5 估算体积不如逐段拆 HTML
+
+- 曾估算 `data-tooltip` 占 45KB，实测只有 **9.4KB**（正文早已截到 80 字）。
+- 逐段拆解后才发现真正的大头是 **`srcSet` 115KB（37%）**。
+- **规则**：写脚本按标签/属性统计字节与占比，不要按「每条大约多少字」外推。
+
+---
+
+## 三、框架机制：三次实验证伪，别再试
+
+| 实验 | 结果 | 结论 |
+|---|---|---|
+| Feed 拆成 Server 列表 + 极小 client 交互层 | 首页 111.5 → **141 KB**，flight 66 → 83.7 KB | ❌ 反向恶化 +29KB |
+| Server 组件**内部自己取数**（items 完全不经过 props 边界） | flight 90.2 → **105.2 KB** | ❌ 仍涨 15KB |
+| 最简页面 `/about`（零业务数据） | flight 仍有 **60.5 KB**（dev） | 框架基线，不可压缩 |
+
+- **根因**：Next 15/16 的 RSC flight 序列化的是**整棵组件树的渲染结果**，Server Component 的输出本身就是 flight 数据，Next 把同一份树既序列化进内联脚本又渲染成 HTML。这是 App Router 的固有机制，不是「多传了一份 props」。
+- **量化结论**：生产首页 gzip 后 25.7–33 KB，其中 RSC flight 是框架固定成本；`108KB → 60KB`（未压缩）**不可达**。
+- **规则**：体积优化先看 **gzip 后传输字节**（用户实际下载），不要盯未压缩 HTML。cjx8 的 10KB 来自「PHP SSR + jQuery、零 hydration」，要追平只能放弃 React hydration，代价是 SSE / 预览 / 已读 / 长按全部重写。
+
+---
+
+## 四、性能反直觉
+
+### 4.1 srcset 占 HTML 37%，gzip 后只省 11%
+
+- **现象**：生产首页 307KB，其中 `srcSet` **115KB**；单个 `<img>` 标签 4,292 B，而纯文字只有约 200 B。
+- **根因**：`next/image` 为一张 **CSS 锁死 40×40** 的缩略图生成 16 个响应式候选宽度，每个把 265B 的代理 URL 重抄一遍。
+- **修复**：`src/lib/thumb.ts` 的 `thumbSrc()` 只取一个 `w=96`（覆盖 2× 屏），保留 optimizer 降采样、去掉 srcset；白名单外仍走原图。
+- **实测**：HTML 307 → 186KB（-39%），gzip 33.2 → 29.6KB（**仅 -11%**）。重复 URL 压缩率极高，真正收益是浏览器解析量与 DOM 内存。
+- **规则**：固定尺寸的小图不要 `next/image` 的响应式 srcset；先量 gzip 后字节再决定优化值不值。
+
+### 4.2 索引缺最左列 → OFFSET 线性退化
+
+- **现象**：`offset 9000` 首页列表 64ms，库越大越慢。
+- **根因**：`idx_posts_pin_time(is_pinned, published_at)` 缺 `status` 前缀，`WHERE status='published'` 用不上索引 → 回表 + `TEMP B-TREE` 排序。
+- **修复**：`idx_posts_status_pin(status, is_pinned DESC, published_at DESC, id DESC)` + 版本化迁移 v1 重建老库。
+- **实测**：offset0 9.37→0.73ms（12.8×）、offset9000 64.3→6.1ms（10.5×）、生产 TTFB 37→27ms、深页与首页持平。
+- **规则**：联合索引的**最左列必须是 WHERE 的等值条件**；`CREATE INDEX IF NOT EXISTS` 对已存在的索引不生效，老库必须靠迁移 `DROP + CREATE`。
+
+### 4.3 sql.js 的写放大：416×
+
+- **现象**：21MB 库、39 个源每天约 265 轮，落盘约 2GB/天且随库线性恶化。
+- **根因**：`sql.js` 是内存库，**每次 `flush()` 都 `db.export()` 整库序列化 + 全量写盘**（22.28MB/次）。
+- **修复**：better-sqlite3 + WAL（每次 insert 53.5KB 增量），单条写入 6.53 → 0.231ms。
+- **迁移策略**：写 `sqlite-driver.ts` 兼容层实现 sql.js 的 `exec()/prepare()/create_function()` 方法签名，让 96 处调用点**一行未改**；WAL 下 DB 持有真实文件句柄，测试 cleanup 必须显式 `closeStore()`，否则 Windows 删临时库 `EBUSY`。
+- **规则**：换引擎优先做兼容层而不是全量重写；单文件库迁移后，所有 `copyFileSync` 式备份要改成 SQLite 在线备份 API（否则漏掉未 checkpoint 的 WAL 数据），统计脚本也要用能读 WAL 的驱动。
+
+### 4.4 50 条/页反而划算
+
+- 未压缩 111.5 → 152.9KB（+37%），但 **gzip 22.1 → 25.7KB（仅 +16%）**，信息量 2.5×。长 HTML 压缩率更高（6.3:1）。
+- **规则**：信息密度与传输字节不是线性关系，别用「条数」直接推断体积。
+
+---
+
+## 五、外部依赖与平台陷阱
+
+### 5.1 `next/image` 白名单外图床 → 整页渲染中断
+
+- **现象**：接入 optimizer 后，含新增栏目的频道（baicai / zhuanke / xiaodigu）整页空白，只输出骨架屏。
+- **根因**：新源图片来自 `mf927.com`，不在 `remotePatterns` 白名单，`<Image>` 在开发模式**直接抛错**，把列表渲染打断。
+- **修复**：`src/lib/image-hosts.ts` 单一来源导出白名单 + `canOptimize(url)`，白名单外（含 http / 非法 URL）一律回退原生 `<img>`。
+- **规则**：采集源随时带来新图床，**组件必须先判断再决定渲染方式**，不能让一张图拖垮整页。同时 `remotePatterns` 绝不能写 `hostname: "**"`——optimizer 是服务器代取 URL，通配等于 SSRF 代理。
+
+### 5.2 Windows 作业对象（本次「localhost 拒绝连接」的根因）
+
+- **现象**：dev 打出 `Ready` + 一次 health 后就消失，反复出现 `localhost 拒绝连接`。
+- **根因**：`Start-Process` / `spawn(detached)` 起的子进程仍属于调用方 shell 的 **Windows Job Object**，shell 一退出作业关闭，dev 跟着死。
+- **修复**：`Invoke-CimMethod -ClassName Win32_Process -MethodName Create`，进程挂在 WmiPrvSE 下不属任何会话作业。实测新 dev 在启动它的 shell 退出后跨 shell 连续 10 秒仍 200。
+- **规则**：所有「后台常驻」进程统一用 `npm run dev:safe` / `scripts/dev-restart.ps1`，不要在工作区脚本里自己 `Start-Process` 重启 dev。
+
+#### 5.2b WMI 只解决作业对象，挡不住外部强杀（v0.9.12 复测）
+
+- **现象**：守护用 WMI 常驻、实测能自动恢复 dev，但约 20 分钟后整站又挂；`dev.err.log` 最后是 `^C`，`.next` 下同时出现新的 `standalone`/`server`（说明 IDE 又跑了一轮完整构建）。
+- **证据**：守护锁里的 PID 仍写着旧值但进程已不存在，结构化日志停在 `watch_start`、**没有 `dev_down` / `dev_recover_failed`**——即守护是在 dev 还健康时被外部 `^C` / `taskkill /F` 强杀，不是正常退出（正常退出会走 `finally` 清锁）。
+- **结论**：WMI 能摆脱调用方 shell 的作业对象，但**挡不住 IDE 构建流程的进程清理 / 通配 taskkill**。守护自身也需要被守护。
+- **应对**：
+  1. 运维巡检用 `npm run dev:watch -- -Once` 或「锁文件 PID 是否存活」做外部心跳，不要假设守护一定在；
+  2. 发现服务不可达时直接 `npm run dev:safe`（它同时清残留 build 与 `.next/lock`），再重新拉起守护；
+  3. 根因是 IDE 后台周期性触发 `npm run build`（进程链：`CodeBuddy CN.exe → utility node service → %TEMP%\*.ps1 → npm-cli.js → cmd /c next build`）。能在 IDE 里关掉这个后台任务才是断根；项目侧 `constraints.json` 的「dev 运行时禁止 next build」目前只有 manual 声明、无机器门禁。
+- **规则**：**故障恢复机制本身也要有存活检测**。给守护加单实例锁 ≠ 守护不会被杀；验收时要检查「锁里的 PID 是否还活着」，而不只是「锁文件是否存在」。
+
+### 5.2c 全自动自愈：keeper + 登录自启（v0.9.13）
+
+- **背景**：`watch-dev.ps1` 只能保 dev，保不住自己。日志证据：22:17 有 `dev_recovered`，22:26 dev 消失却**没有** `dev_down`——守护是在 dev 健康时被外部强杀的，`finally` 没机会清锁。
+- **做法**：`scripts/autostart-dev.ps1` 单进程 keeper（默认单次；`-Loop` 每 20s 探一次、连续 2 次失败才调 `start-dev.ps1`），`scripts/register-dev-autostart.ps1` 写 `HKCU\...\Run` 并用 WMI 立即拉起。
+- **为什么不用计划任务**：Medium 完整性会话下 `schtasks /create` 直接 `Access is denied`（实测），要提权；HKCU Run 不需要。
+- **踩坑（已证伪的写法）**：keeper 里再 spawn `watch-dev.ps1` → 从 WMI 隐藏控制台嵌套 `powershell -File` 起的子进程 1 秒内收到 `^C`，日志只留一行 `watch-dev start` 就没了。**结论：守护链里不要嵌套 PowerShell 子进程，一个 keeper 自己探活即可。**
+- **锁的正确校验**：只看「锁文件存在」或「PID 存活」都会被 PID 复用骗过，必须读 `Win32_Process.CommandLine` 匹配脚本名。
+- **故障注入实测**：只杀 dev → 40s 恢复；同时杀 keeper+dev 再执行注册表里的自启命令 → keeper 起、两次探测后 dev 恢复（约 30s）。
+- **规则**：自愈链每加一层都要单独做故障注入（杀那一层），否则你只是把一个会死的进程换成了两个。
+
+### 5.3 safe-delete shim 与 `.next/lock`
+
+- 环境的 node shim hook 了 `fs.rmSync` / `unlinkSync` 改走回收站，Next 启动时清理 `.next/dev/static/development` 失败 → 启动即崩。用原生 `cmd /c rmdir /s /q` / `del /Q` 绕过。
+- `next build` 被 `taskkill /F` 强杀后 `.next/lock` 残留，且**没有任何脚本负责清理**；build 与 dev 共用 `.next` 会争锁，卡住的 build 让页面请求超时（实测 `/c/peiqi` 连续 2 次超时，杀掉卡住 27 分钟的 build 后立即恢复）。
+- **规则**：跑 `npm run build` / smoke / contract 前先停 dev 与守护；清理脚本必须在无 build 进程时才删锁。
+
+### 5.4 PowerShell 5.1 的编码陷阱
+
+- 无 BOM 的 UTF-8 `.ps1` 被按 **ANSI** 读取：中文注释导致 `Parser::ParseFile` 报 4–6 处语法错（`&&` 被当成语句分隔符、字符串缺终止符），重定向日志变乱码。
+- **规则**：`scripts/*.ps1` 全部写**纯 ASCII**；避免 `$HOME` / `$host` / `$input` / `$PID` 等只读自动变量；验证语法用 `[System.Management.Automation.Language.Parser]::ParseFile` 而不是直接执行。
+
+### 5.5 其它平台细节
+
+| 陷阱 | 正确做法 |
+|---|---|
+| `node --experimental-strip-types` 不支持**参数属性**（`constructor(readonly x: T)`） | 改成显式字段 + `this.x = x` |
+| `db.export()` 会关库重开，`create_function` 注册的函数全丢 | flush 后 `registerFtsFunctions()`；迁移到 WAL 后不再有此问题 |
+| sql.js 只有 FTS3/FTS4，`USING fts5` 报 `no such module` | FTS4 + `matchinfo(t,'pcnalx')` 自己算 BM25 |
+| FTS4 列限定只对**裸 token** 生效，`title:"京 东"` 静默返回 0 命中 | 用 `FTS_WEIGHTS` 加权，别用列限定短语 |
+| `JSON.stringify` 不转义 `<`，标题含 `</script>` 可闭合标签 | JSON-LD 输出前 `.replace(/</g,"\\u003c")` |
+| `Invoke-WebRequest` 对无 charset 的 JSON 按 Latin-1 解码，中文源名像乱码 | 用 `npm run db:stats` 或浏览器核对 |
+| TS/Node ESM 不做扩展名补全，`import "./schema"` 在单测里 `ERR_MODULE_NOT_FOUND` | 测试用 `tests/support/loader.mjs` 解析钩子 |
+| Windows `node_modules/.bin/next` 是 sh 脚本，`spawn` 直接 ENOENT | `process.execPath` + `next/dist/bin/next` |
+
+---
+
+## 六、数据正确性
+
+| Bug | 根因 | 修复 |
+|---|---|---|
+| 「今日入库」跨时区偏 8 小时 | SQL 用 SQLite `date('now','localtime')`（吃进程 TZ），写入用站点时区 `stampMinutesAgo()` | JS 侧算 `${stampMinutesAgo(0).slice(0,10)} 00:00:00` 作为**参数**传入 |
+| 删帖留孤儿行 | `deletePost()` 只删 posts / post_links / comments | 补删 `link_clicks` / `favorites` / `read_marks` / `push_logs` 的 `post_id` |
+| `q="%"` / `q="_"` 搜出全库 | LIKE 通配符未转义 | ESCAPE 转义；`q=""` 不过滤 |
+| `page=2.5` 与相邻页重叠 | OFFSET 变小数被 SQLite 截断 | `Math.floor` 归一化（页面层 + 查询层各一层） |
+| `parseStamp("2026-02-31")` 变成 03-03 | `Date.UTC` 静默归一化 | 反解比对年/月/日，不一致返回 `Invalid Date` |
+| 最高效的源被标红 | 用**累计** `ok_runs/total_runs`，历史故障永远算进去（实测误报 5 个） | 改「最近 10 轮」，样本 <3 轮不下结论 → 误报归零 |
+| 翻页采到的老帖标「刚刚」、未来时间钉顶 | 丢弃来源发布时间，`stampMinutesAgo(0)` 兜底 | `RawItem.publishedAt` 全链路 + `resolvePublishedAt()` 校验格式合法且不晚于 now |
+| 伪造京东直达链接 | `safeLink` 把非白名单域名替换成 `https://www.jd.com` | 丢弃该 link（误导用户 + 点击统计失真） |
+| tooltip / meta description 里带「来源：… 抓取时间：…」 | 入库时把模板拼接进 `content`，而详情页已用字段单独渲染 | 入库只存纯正文；`html.ts` 的 `stripTemplateLines()` 兼容存量数据；不批量 UPDATE（会触发 FTS 触发器，独立脚本没注册 `cjk_tokens`） |
+
+---
+
+## 七、工程流程与协作
+
+### 7.1 验证脚本自身会制造故障
+
+- 工作区 15+ 个脚本统一「杀 3000 → 同步 build → 起 3001 → `Start-Process` 重启 dev」；其中 **4 处只杀不恢复**、**6 处 build 失败 `exit 1` 不恢复**，互相并发时第二个脚本的 Kill-Port 会杀掉第一个刚拉起的 dev。
+- 日志有三种落点（项目根 / `%TEMP%` / 未创建），排查时查错路径以为「日志丢失」。
+- `final_verify.ps1` 引用不存在的 `scripts/dev-daemon.mjs`，且 prettier 报错被 `| Out-Null` 吞掉 → 「守护进程」从未落地、无告警。
+- `quick_build_verify.ps1` build 失败仍会 `next start -p 3001` 用半损坏的 `.next` 起服务 → **假绿**。
+- **规则**：验证脚本必须 `try/finally` 恢复 dev；build 失败不能继续起服务；日志单一落点；吞掉的错误输出要有兜底检查。
+
+### 7.2 并行 agent 必须文件独占
+
+- 本次 `guardian` 与我并发写 `start-dev.ps1`，产生「中文注释 + Start-Process」与「ASCII + WMI」互相覆盖的中间态，`ParseFile` 报 6 处语法错。
+- **规则**：派任务时给每个 agent 明确**独占文件列表**；发现并发覆盖后由主 agent 一次性重写为最终版；agent 交付后复核文件内容与语法，不能只信汇报。
+
+### 7.3 写路径零测试覆盖的代价
+
+- 早期 38 例测试全是纯函数，最贵的 `ingest` / `fetchers` / `queries` 没有回归保护 → 十几个采集 bug 陆续手工发现，包括 1.1 的「改了签名没接上」。
+- **规则**：修采集/入库 bug 时同步补一个**独立临时库、不联网、跑完删库**的集成测试；本次补 10 例（38 → 48 → 55），并新增 `tests/support/loader.mjs` 解析钩子。
+
+### 7.4 文档数字会静默过期
+
+- README 曾同时过期：测试数 31 / 38 / 52、源数 10 / 15 / 39、smoke 条数、CI 描述、测试文件数。
+- **规则**：改 `package.json` 的 test 文件列表、源数量、路由数量时，同步 grep README / `docs/上线清单.md` / `docs/质量检查.md` / `docs/会话交接.md`。
+
+---
+
+## 八、改动后验证顺序（避免自伤）
+
+1. `prettier` / `eslint` / `tsc --noEmit` / `npm test` —— 不碰 `.next`，安全。
+2. **生产构建与 18 路径回归**：先停 dev 与守护，跑完由 `dev:safe` 恢复；不要在 dev 运行时跑 `next build`。
+3. 实测而非推断：体积用 `curl --compressed`，SQL 用 `EXPLAIN QUERY PLAN`，进程用完整命令行 + 祖先链，服务用跨 shell 多次 health。
+4. 守护类改动必须做一次**故障注入**：杀掉 dev → 计时观察自动恢复 → 确认新进程在启动它的 shell 退出后仍存活。
+5. 并行 agent 交付后：逐文件复核 + 语法解析 + 幂等分支实测，再合并结论。

@@ -95,7 +95,7 @@ npm run loadtest     # 压测，报告写 docs/
 - CI：`.github/workflows/ci.yml`，push/PR 跑 format → lint → typecheck → test → build → smoke → test:contract
 - E2E：独立工作流 `.github/workflows/e2e.yml`，构建后跑 Playwright 桌面 + 移动端（不含视觉基线）；稳定性压测 `soak.yml` 每周一跑 30 分钟
 - 安全扫描：CodeQL（每周一 + PR）、Dependabot（npm 周更 / Actions 月更）
-- 规范与流程：`docs/工程规范.md`；扫描记录：`docs/质量检查.md`
+- 规范与流程：`docs/工程规范.md`；扫描记录：`docs/质量检查.md`；**已踩过的坑与证伪结论：`docs/BUG经验录.md`**
 - 版本记录：`CHANGELOG.md`；Node 版本：`.nvmrc` + `engines`
 - 依赖审计：CI 未跑 audit，需要时手动 `npm audit --omit=dev`
 

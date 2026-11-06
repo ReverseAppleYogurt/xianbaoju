@@ -26,3 +26,13 @@
 - **建议做法**：按 `constraints.json` 的 `no-new-cjx8-source` 冻结新增；逐步替换为授权 API / RSS，cjx8 只保留「标题 + 链接」。
 - **落地后的约束**：`no-new-cjx8-source` 从 `warn` 升级为 `block`，并把 `src/lib/defaults.ts` 从 `allowFiles` 移除、收口到独立 `sources/cjx8.ts` 便于一次性下线。
 - **风险**：短期线索量下降，需要人工确认可接受的缺口。
+
+---
+
+## #3  契约/冒烟测试必须自带 env，不能依赖调用壳（2026-11-07，AI 提）
+
+- **复发问题**：`npm run verify -- --full` 的 `contract` 步骤会**假红**。`tests/api-contract.test.ts:11` 取 `process.env.WORKER_TOKEN || "zhxb-dev-secret"`，而它 spawn 的 `next start` 会自动加载 `.env.local`；`.env.local` 里 `WORKER_TOKEN` 是 43 位随机串（不是默认值）时，带 token 的 `/api/scheduler` 用例必得 401。本次全量验证因此红过一轮（7/8），同一命令在 shell 里先导出 `WORKER_TOKEN` 后立刻 8/8。
+- **根因层级**：测试环境依赖（不是代码缺陷）。同类问题还会出现在 `ADMIN_SECRET`、`SMTP_*`、`TRUST_PROXY` 上。
+- **建议做法（人类改，属于外循环资产）**：让测试自己加载 `.env.local`（`node --env-file=.env.local`，Node 22 已支持），或在 `scripts/verify.mjs` 里给 `contract` / `smoke` 步骤注入最小 env 集合，而不是继承调用方 shell。
+- **落地后的约束**：`verify.mjs` 的每个步骤显式声明所需 env；契约测试在「`.env.local` 存在随机 token」的环境下必须仍能绿。
+- **验收**：清空 shell 的 `WORKER_TOKEN` 后直接 `npm run verify -- --full` 8/8。
