@@ -1,5 +1,6 @@
 import { getLinksToCheck, markLinkChecked } from "./queries";
 import { assertPublicUrlDeep } from "./ssrf";
+import { shouldProbe } from "./jd-union-pure.ts";
 
 const UA =
   "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
@@ -79,6 +80,11 @@ export async function checkLinks(limit = 25) {
   const deadline = Date.now() + 240_000;
   for (const link of links) {
     if (Date.now() > deadline) break;
+    if (!shouldProbe(link.target_url)) {
+      // 跳过也必须落 checked_at，否则 checked_at='' 的短链会永远占满抽样池
+      await markLinkChecked(link.id, false);
+      continue;
+    }
     const result = await probe(link.target_url);
     await markLinkChecked(link.id, result.broken);
     checked++;

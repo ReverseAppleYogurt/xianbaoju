@@ -3,6 +3,7 @@ import { cached } from "./cache";
 import { buildMatchQuery, FTS_WEIGHTS, isFtsReady } from "./fts";
 import { stamp, stampMinutesAgo } from "./format";
 import { isUsableImage } from "./post-images";
+import { isJdShortLink } from "./jd-union-pure.ts";
 import type {
   Activity,
   AdSlot,
@@ -448,7 +449,8 @@ export async function createPost(input: {
       now,
     ]
   );
-  if (input.linkUrl) {
+  // 京东上游短链不落直达链接：未转链时不能把 u.jd.com / 3.cn 当成 target_url。
+  if (input.linkUrl && !isJdShortLink(input.linkUrl)) {
     await insert(
       `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks) VALUES (?, ?, ?, ?, 0)`,
       [id, input.linkUrl, input.linkUrl, `${input.platform || "活动"}直达链接`]

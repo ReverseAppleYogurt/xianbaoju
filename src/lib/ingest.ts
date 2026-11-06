@@ -20,6 +20,8 @@ import {
   recordSourceRun,
 } from "./queries";
 import { stripTags } from "./html";
+import { convertJdShortLinks } from "./jd-union.ts";
+import { isJdShortLink } from "./jd-union-pure.ts";
 import { tryLock } from "./lock";
 import { pickChannelSlug } from "./routing";
 import { imageHash, isUsableImage } from "./post-images";
@@ -70,6 +72,9 @@ export function externalSourceId(sourceName: string): number {
  */
 function safeLink(item: RawItem, sourceUrl: string): string | null {
   const sourceHost = safeHost(sourceUrl);
+  // 京东上游短链不落直达链接：未转链时点击会产生上游推广归因，正文短链也不能当 target_url。
+  // 判定收窄到 7 位以上 token，避免误伤存量 /abc、/a1 这类普通链接。
+  if (item.url && isJdShortLink(item.url)) return null;
   if (item.url && isAllowedUrl(item.url, sourceHost ? [sourceHost] : [])) return item.url;
   return null;
 }
@@ -243,6 +248,28 @@ export async function ingestItems(input: {
          VALUES (?, ?, ?, ?, 0)`,
         [id, item.url || link, link, `${platform || "活动"}直达链接`]
       );
+    }
+
+    // 京东联盟转链：仅 converted 且过白名单才写 post_links；未配置时零请求、零写入。
+    try {
+      const converted = await convertJdShortLinks(content);
+      for (const result of converted) {
+        if (result.status !== "converted" || !result.targetUrl) continue;
+        if (!isAllowedUrl(result.targetUrl, [])) continue;
+        const exists = await one<{ c: number }>(
+          `SELECT COUNT(*) AS c FROM post_links WHERE post_id = ? AND raw_url = ?`,
+          [id, result.rawUrl]
+        );
+        if (Number(exists?.c ?? 0) > 0) continue;
+        await insert(
+          `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks)
+           SELECT ?, ?, ?, ?, 0
+           WHERE NOT EXISTS (SELECT 1 FROM post_links WHERE post_id = ? AND raw_url = ?)`,
+          [id, result.rawUrl, result.targetUrl, `${platform || "活动"}直达链接`, id, result.rawUrl]
+        );
+      }
+    } catch {
+      /* 转链失败只跳过链接，不影响帖子入库 */
     }
 
     recent.unshift({ id, title, price: item.price ?? null });

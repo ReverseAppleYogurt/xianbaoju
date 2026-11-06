@@ -21,6 +21,7 @@ export default function Footer() {
           <Link href="/about/privacy">隐私政策</Link>
           <Link href="/about/terms">用户协议</Link>
           <Link href="/about#disclaimer">免责声明</Link>
+          <Link href="/about#cps-disclosure">CPS 披露</Link>
           <Link href="/push">推送配置</Link>
           <Link href="/nav">全部频道</Link>
           <a href="/rss.xml">RSS</a>

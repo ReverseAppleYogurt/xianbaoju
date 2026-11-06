@@ -1,3 +1,6 @@
+import { isAllowedUrl } from "./allowlist.ts";
+import { isJdShortLink } from "./jd-union-pure.ts";
+
 export function escapeHtml(input: string): string {
   return input
     .replace(/&/g, "&amp;")
@@ -18,6 +21,9 @@ export function renderContent(text: string): string {
       const html = escapeHtml(block)
         .replace(URL_RE, (url) => {
           const safe = url.replace(/[.,，。)]$/, "");
+          // 京东上游短链不 linkify；非白名单 URL 也不生成 <a>。
+          // safe 来自 escapeHtml 之后的文本，< " ' 均已是实体，返回纯文本不会引入 XSS。
+          if (isJdShortLink(safe) || !isAllowedUrl(safe, [])) return safe;
           return `<a href="${safe}" target="_blank" rel="nofollow noopener noreferrer">${safe}</a>`;
         })
         .replace(/\n/g, "<br />");
@@ -42,13 +48,31 @@ export function stripTags(html: string): string {
     .trim();
 }
 
+/**
+ * 未成对的 UTF-16 代理项。HTML 属性经 UTF-8 传出时会被替换成 U+FFFD，
+ * 而 RSC flight 里的 `\ud83d` 转义在浏览器里仍还原成孤立代理项；
+ * 两端字符串不一致会让 React 在 hydration 时判定属性不匹配（首页 data-tooltip）。
+ */
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+/** 按 UTF-16 码元截断，但不把 emoji / 数学字母等代理对切一半 */
+function truncateUtf16(text: string, max: number): string {
+  const safe = text.replace(LONE_SURROGATE_RE, "");
+  if (max <= 0) return "";
+  if (safe.length <= max) return safe;
+  const last = safe.charCodeAt(max - 1);
+  // 截到高位代理项时回退一个码元，避免输出没有配对低位的半个 emoji
+  const end = last >= 0xd800 && last <= 0xdbff ? max - 1 : max;
+  return `${safe.slice(0, end)}…`;
+}
+
 /** 提取纯文本（用于 tooltip / 摘要） */
 export function plainText(text: string, max = 320): string {
   const normalized = (text ?? "")
     .replace(/<[^>]+>/g, " ")
     .replace(/\s+/g, " ")
     .trim();
-  return normalized.length > max ? `${normalized.slice(0, max)}…` : normalized;
+  return truncateUtf16(normalized, max);
 }
 
 /**
@@ -66,5 +90,5 @@ export function stripTemplateLines(text: string): string {
 
 export function excerpt(text: string, max = 110): string {
   const t = plainText(stripTemplateLines(text), max + 40).replace(/\s+/g, " ");
-  return t.length > max ? `${t.slice(0, max)}…` : t;
+  return truncateUtf16(t, max);
 }

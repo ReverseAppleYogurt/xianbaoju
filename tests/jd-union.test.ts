@@ -1,0 +1,553 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+
+import {
+  buildPromotionParams,
+  convertJdShortLinks,
+  deepAssertPublic,
+  extractJdMaterialId,
+  isJdShortLink,
+  isUpstreamAffiliateUrl,
+  parseJdShortLinks,
+  readJdUnionConfig,
+  shouldProbe,
+  signParams,
+  stripTrackingParams,
+} from "../src/lib/jd-union.ts";
+import type {
+  Deps,
+  JdUnionConfig,
+  Transport,
+  TransportRequest,
+  TransportResponse,
+} from "../src/lib/jd-union.ts";
+import { renderContent } from "../src/lib/html.ts";
+
+const CONFIG: JdUnionConfig = {
+  appKey: "test-app-key",
+  appSecret: "test-app-secret-NEVER-LOG",
+  pid: "1234567",
+  siteId: "7654321",
+  positionId: "99887766",
+  apiUrl: "https://api.jd.com/routerjson",
+  timeoutMs: 1_000,
+  maxRetries: 1,
+  qps: 100,
+  cacheTtlMs: 1_000,
+};
+
+const ALL_ENV: Record<string, string> = {
+  JD_UNION_ENABLED: "1",
+  JD_UNION_APP_KEY: "k",
+  JD_UNION_APP_SECRET: "s",
+  JD_UNION_PID: "1234567",
+  JD_UNION_SITE_ID: "1",
+  JD_UNION_POSITION_ID: "2",
+  JD_UNION_API_URL: "https://api.jd.com/routerjson",
+};
+
+const JD_ENV_KEYS = [
+  ...Object.keys(ALL_ENV),
+  "JD_UNION_TIMEOUT_MS",
+  "JD_UNION_MAX_RETRIES",
+  "JD_UNION_QPS",
+  "JD_UNION_CACHE_TTL_MS",
+];
+
+async function withEnv(
+  vars: Record<string, string | undefined>,
+  fn: () => void | Promise<void>
+): Promise<void> {
+  const saved = new Map<string, string | undefined>();
+  for (const key of JD_ENV_KEYS) saved.set(key, process.env[key]);
+  for (const key of JD_ENV_KEYS) delete process.env[key];
+  for (const [key, value] of Object.entries(vars)) {
+    if (value !== undefined) process.env[key] = value;
+  }
+  try {
+    await fn();
+  } finally {
+    for (const key of JD_ENV_KEYS) {
+      const value = saved.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+// 缓存 / 限流全部注入，避免污染 globalThis 上的跨用例状态
+const noCache = <T>(_key: string, _ttl: number, fn: () => Promise<T>): Promise<T> => fn();
+
+function baseDeps(overrides: Deps = {}): Deps {
+  return {
+    config: CONFIG,
+    assertPublic: async () => {},
+    cached: noCache,
+    rateLimit: () => ({ ok: true, remaining: 100, retryAfter: 0 }),
+    now: () => 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+function makeTransport(
+  handler: (
+    req: TransportRequest,
+    attempt: number
+  ) => TransportResponse | Promise<TransportResponse>
+) {
+  const seen: TransportRequest[] = [];
+  const transport: Transport = async (req) => {
+    seen.push(req);
+    return handler(req, seen.length);
+  };
+  return { transport, seen };
+}
+
+function clickResponse(clickURL: string): string {
+  return JSON.stringify({
+    jd_union_open_promotion_common_get_response: {
+      code: "0",
+      result: JSON.stringify({ code: "200", data: { clickURL } }),
+    },
+  });
+}
+
+const FINAL_URL = "https://item.jd.com/12345678.html";
+const resolver = async () => ({ finalUrl: FINAL_URL });
+
+/* 1 七位 token */
+test("短链解析：7 位 token 原样接受并规范化，丢 query/fragment", () => {
+  const hits = parseJdShortLinks("京东好价 https://u.jd.com/e6TwUtB 速冲");
+  assert.equal(hits.length, 1);
+  assert.equal(hits[0]?.token, "e6TwUtB");
+  assert.equal(hits[0]?.rawUrl, "https://u.jd.com/e6TwUtB");
+  assert.equal(hits[0]?.supported, true);
+  assert.deepEqual(
+    parseJdShortLinks("u.jd.com/e6TwUtB?utm_source=x#frag").map((h) => h.rawUrl),
+    ["https://u.jd.com/e6TwUtB"]
+  );
+});
+
+/* 2 价格粘连 */
+test("短链解析：7 位 token 粘连纯数字价格尾巴只取前 7 位", () => {
+  assert.equal(parseJdShortLinks("https://u.jd.com/e6TwUtB29.95 到手价")[0]?.token, "e6TwUtB");
+  assert.deepEqual(parseJdShortLinks("https://u.jd.com/e6TwUtB9"), []);
+  assert.deepEqual(parseJdShortLinks("https://u.jd.com/e6TwUtB999"), []);
+  assert.equal(
+    parseJdShortLinks("https://u.jd.com/e6TwUtB29.95")[0]?.rawUrl,
+    "https://u.jd.com/e6TwUtB"
+  );
+});
+
+/* 3 8 位以上 base62 拒绝而非截断 */
+test("短链解析：8 位以上 base62 整条拒绝，绝不截成 7 位", () => {
+  assert.deepEqual(parseJdShortLinks("https://u.jd.com/abcdefgh"), []);
+  assert.deepEqual(parseJdShortLinks("https://u.jd.com/AbCdEfGhIjK"), []);
+  assert.deepEqual(parseJdShortLinks("https://u.jd.com/e6TwUtB12345"), []);
+  assert.equal(parseJdShortLinks("https://u.jd.com/abcdefgh")[0]?.token ?? null, null);
+});
+
+/* 4 中文标点 / 换行边界 */
+test("短链解析：中文标点与换行边界不粘连、不抛错", () => {
+  const hits = parseJdShortLinks(
+    "京东，https://u.jd.com/aaaaaaa，速冲！\n第二档 https://u.jd.com/bbbbbbb。"
+  );
+  assert.deepEqual(
+    hits.map((h) => h.token),
+    ["aaaaaaa", "bbbbbbb"]
+  );
+});
+
+/* 5 多条去重保序 + 8 条上限 */
+test("短链解析：多条 Set 去重保序，单帖上限 8 条", () => {
+  const tokens = [
+    "aaaaaaa",
+    "bbbbbbb",
+    "ccccccc",
+    "ddddddd",
+    "eeeeeee",
+    "fffffff",
+    "ggggggg",
+    "hhhhhhh",
+    "iiiiiii",
+    "jjjjjjj",
+  ];
+  const content = [...tokens, "aaaaaaa"].map((t) => `https://u.jd.com/${t}`).join(" ");
+  const hits = parseJdShortLinks(content);
+  assert.equal(hits.length, 8);
+  assert.deepEqual(
+    hits.map((h) => h.token),
+    tokens.slice(0, 8)
+  );
+});
+
+/* 6 3.cn / 非 jd 域 unsupported */
+test("短链解析：3.cn 标 unsupported、嵌入其他域的 u.jd.com 子串不猜 token", () => {
+  const hits = parseJdShortLinks("https://3.cn/AbC123xyz 与 https://u.jd.com/ccccccc");
+  assert.equal(hits.length, 2);
+  assert.equal(hits[0]?.supported, false);
+  assert.equal(hits[0]?.token, null);
+  assert.equal(hits[0]?.rawUrl, "https://3.cn/AbC123xyz");
+  assert.equal(hits[1]?.supported, true);
+  assert.deepEqual(parseJdShortLinks("https://evil.example.com/u.jd.com/ccccccc"), []);
+  assert.deepEqual(parseJdShortLinks("https://notu.jd.com/ccccccc"), []);
+});
+
+/* 7 ID 提取覆盖 SKU / 活动 / 风控 / 加密券 / 外网 */
+test("落地页 ID 提取：SKU / 活动 / 风控 / 加密券 / 外网", () => {
+  assert.deepEqual(extractJdMaterialId(FINAL_URL), {
+    type: "sku",
+    materialId: FINAL_URL,
+  });
+  assert.equal(extractJdMaterialId("https://item.m.jd.com/1234567.html?utm_source=x")?.type, "sku");
+  assert.equal(
+    extractJdMaterialId("https://pro.jd.com/mall/active/AbC_123/index.html")?.type,
+    "activity"
+  );
+  assert.equal(
+    extractJdMaterialId("https://pro.m.jd.com/mall/active/zzzzzz9999/")?.type,
+    "activity"
+  );
+  assert.equal(extractJdMaterialId("https://cfe.m.jd.com/risk_handler/0312"), null);
+  assert.equal(extractJdMaterialId("https://jingfen.jd.com/item/abc"), null);
+  assert.equal(extractJdMaterialId("https://evil.example.com/12345678.html"), null);
+  assert.equal(extractJdMaterialId("https://u.jd.com/e6TwUtB"), null);
+  assert.equal(extractJdMaterialId("javascript:alert(1)"), null);
+  assert.equal(extractJdMaterialId("https://user:pass@item.jd.com/12345678.html"), null);
+});
+
+/* 8 signParams 确定性、参数顺序无关、输出不含 secret */
+test("签名：确定性、参数顺序无关、大写 MD5、不含密钥", () => {
+  const a = { app_key: "k", timestamp: "2026-01-01 00:00:00", v: "2.0" };
+  const b = { v: "2.0", app_key: "k", timestamp: "2026-01-01 00:00:00" };
+  const secret = "super-secret-value";
+  const s1 = signParams(a, secret);
+  assert.equal(s1, signParams(b, secret));
+  assert.equal(s1.length, 32);
+  assert.equal(s1, s1.toUpperCase());
+  assert.ok(!s1.includes(secret));
+  const expected = crypto
+    .createHash("md5")
+    .update(`${secret}app_keyktimestamp2026-01-01 00:00:00v2.0${secret}`)
+    .digest("hex")
+    .toUpperCase();
+  assert.equal(s1, expected);
+  assert.notEqual(signParams(a, "another-secret"), s1);
+});
+
+/* 9 无凭据 disabled 且 transport 调用 0 次 */
+test("降级：无凭据立即 disabled，transport 调用 0 次（显式断言）", async () => {
+  const { transport, seen } = makeTransport(() => ({
+    status: 200,
+    text: clickResponse("https://union.click.jd.com/ok"),
+  }));
+
+  const disabled = await convertJdShortLinks(
+    "https://u.jd.com/aaaaaaa",
+    baseDeps({ config: null, transport })
+  );
+  assert.equal(disabled.length, 1);
+  assert.equal(disabled[0]?.status, "disabled");
+  assert.equal(disabled[0]?.targetUrl, undefined);
+
+  await withEnv({}, async () => {
+    const fromEnv = await convertJdShortLinks("https://u.jd.com/aaaaaaa", { transport });
+    assert.equal(fromEnv[0]?.status, "disabled");
+  });
+
+  assert.equal(seen.length, 0, "无凭据时 transport 必须被调用 0 次");
+});
+
+/* 10 缺 PID disabled */
+test("配置：未启用 / 缺 PID / 非 https API_URL 时 readJdUnionConfig 为 null", async () => {
+  await withEnv({}, () => assert.equal(readJdUnionConfig(), null));
+  await withEnv({ ...ALL_ENV, JD_UNION_PID: undefined }, () =>
+    assert.equal(readJdUnionConfig(), null, "缺 PID 必须禁用")
+  );
+  await withEnv({ ...ALL_ENV, JD_UNION_ENABLED: "0" }, () =>
+    assert.equal(readJdUnionConfig(), null)
+  );
+  await withEnv({ ...ALL_ENV, JD_UNION_API_URL: "http://api.jd.com/routerjson" }, () =>
+    assert.equal(readJdUnionConfig(), null)
+  );
+  await withEnv({ ...ALL_ENV, JD_UNION_API_URL: "https://user:pw@api.jd.com/routerjson" }, () =>
+    assert.equal(readJdUnionConfig(), null)
+  );
+  await withEnv(ALL_ENV, () => {
+    const cfg = readJdUnionConfig();
+    assert.ok(cfg);
+    assert.equal(cfg?.pid, "1234567");
+    assert.equal(cfg?.timeoutMs, 3_000);
+    assert.equal(cfg?.maxRetries, 1);
+  });
+});
+
+/* 11 超时 / 500 / 无 clickURL → failed 无 targetUrl */
+test("降级：超时、5xx、无 clickURL 均 failed 且不返回 targetUrl；5xx 只重试 1 次", async () => {
+  const content = "https://u.jd.com/aaaaaaa";
+
+  const timeout = makeTransport(() => {
+    throw new Error("abort/timeout");
+  });
+  const r1 = await convertJdShortLinks(
+    content,
+    baseDeps({ transport: timeout.transport, resolveShortLink: resolver })
+  );
+  assert.equal(r1[0]?.status, "failed");
+  assert.equal(r1[0]?.targetUrl, undefined);
+  assert.equal(timeout.seen.length, 2, "网络错误只重试 1 次");
+
+  const serverError = makeTransport(() => ({ status: 503, text: "" }));
+  const r2 = await convertJdShortLinks(
+    content,
+    baseDeps({ transport: serverError.transport, resolveShortLink: resolver })
+  );
+  assert.equal(r2[0]?.status, "failed");
+  assert.equal(r2[0]?.targetUrl, undefined);
+  assert.equal(serverError.seen.length, 2, "5xx 只重试 1 次");
+
+  const noClick = makeTransport(() => ({ status: 200, text: '{"code":"0"}' }));
+  const r3 = await convertJdShortLinks(
+    content,
+    baseDeps({ transport: noClick.transport, resolveShortLink: resolver })
+  );
+  assert.equal(r3[0]?.status, "failed");
+  assert.equal(r3[0]?.targetUrl, undefined);
+
+  const notFound = makeTransport(() => ({ status: 404, text: "" }));
+  const r4 = await convertJdShortLinks(
+    content,
+    baseDeps({ transport: notFound.transport, resolveShortLink: resolver })
+  );
+  assert.equal(r4[0]?.status, "failed");
+  assert.equal(notFound.seen.length, 1, "4xx 不重试");
+});
+
+/* 12 clickURL 恶意输入一律拒绝 */
+test("白名单：evil.com / 169.254.169.254 / 上游 utm 残留 / userinfo / http 一律拒绝", async () => {
+  const cases = [
+    "https://evil.example.com/x",
+    "https://169.254.169.254/latest/meta-data",
+    "https://item.jd.com/12345678.html?utm_campaign=upstream",
+    "https://item.jd.com/12345678.html?utm_medium=jingfen",
+    "https://u.jd.com/e6TwUtB",
+    "http://item.jd.com/12345678.html",
+    "https://user:pass@item.jd.com/12345678.html",
+    "javascript:alert(1)",
+  ];
+  for (const clickURL of cases) {
+    const { transport } = makeTransport(() => ({ status: 200, text: clickResponse(clickURL) }));
+    const results = await convertJdShortLinks(
+      "https://u.jd.com/aaaaaaa",
+      baseDeps({ transport, resolveShortLink: resolver })
+    );
+    assert.equal(results[0]?.status, "failed", `应拒绝：${clickURL}`);
+    assert.equal(results[0]?.targetUrl, undefined, `不得返回 targetUrl：${clickURL}`);
+  }
+});
+
+/* 13 isUpstreamAffiliateUrl 正反例 */
+test("isUpstreamAffiliateUrl：上游短链/京粉/utm 残留命中，官方 clickURL 不命中", () => {
+  for (const url of [
+    "https://u.jd.com/e6TwUtB",
+    "https://3.cn/AbC123",
+    "https://jingfen.jd.com/item/abc",
+    "https://item.jd.com/12345678.html?utm_campaign=upstream",
+    "https://item.jd.com/12345678.html?utm_medium=jingfen",
+    "https://item.jd.com/12345678.html?UTM_CAMPAIGN=x",
+  ]) {
+    assert.equal(isUpstreamAffiliateUrl(url), true, `应命中：${url}`);
+  }
+  for (const url of [
+    "https://item.jd.com/12345678.html",
+    "https://union.click.jd.com/abc",
+    "https://www.jd.com/",
+    "https://item.jd.com/12345678.html?utm_source=weibo",
+    "not a url",
+  ]) {
+    assert.equal(isUpstreamAffiliateUrl(url), false, `不应命中：${url}`);
+  }
+});
+
+/* 14 shouldProbe 跳过短链 */
+test("shouldProbe：跳过 u.jd.com / 3.cn / 未转链链接，普通 https 放行", () => {
+  for (const url of [
+    "https://u.jd.com/e6TwUtB",
+    "https://3.cn/abc",
+    "https://item.jd.com/1.html?utm_campaign=x",
+    "javascript:alert(1)",
+    "https://u:p@item.jd.com/1.html",
+    "",
+  ]) {
+    assert.equal(shouldProbe(url), false, `应跳过：${url}`);
+  }
+  assert.equal(shouldProbe(FINAL_URL), true);
+  assert.equal(shouldProbe("https://union.click.jd.com/abc"), true);
+});
+
+/* 16 恶意输入：100KB 正文 / javascript: / userinfo / Unicode 混淆 / 超长切片 */
+test("恶意输入：100KB 正文、javascript:、userinfo、Unicode 混淆均不抛错且不发请求", async () => {
+  const big =
+    "https://u.jd.com/aaaaaaa " +
+    "京".repeat(50_000) +
+    " javascript:alert(1) 𝕦．ｊｄ．ｃｏｍ/ａｂｃｄｅｆｇ https://user:pass@u.jd.com/bbbbbbb";
+
+  assert.doesNotThrow(() => parseJdShortLinks(big));
+  const hits = parseJdShortLinks(big);
+  assert.equal(hits.length, 1);
+  assert.ok(hits.length <= 8);
+  assert.deepEqual(parseJdShortLinks("x".repeat(20_001) + "https://u.jd.com/bbbbbbb"), []);
+
+  const { transport, seen } = makeTransport(() => ({
+    status: 200,
+    text: clickResponse("https://union.click.jd.com/ok"),
+  }));
+  const results = await convertJdShortLinks(big, baseDeps({ transport }));
+  assert.ok(Array.isArray(results));
+  assert.equal(results[0]?.status, "unresolved");
+  assert.equal(seen.length, 0, "恶意输入不产生任何对外请求");
+});
+
+/* 附加：默认 resolver 为 no-op → unresolved */
+test("降级：默认 resolveShortLink 为 no-op → unresolved，transport 0 次", async () => {
+  const { transport, seen } = makeTransport(() => ({
+    status: 200,
+    text: clickResponse("https://union.click.jd.com/ok"),
+  }));
+  const results = await convertJdShortLinks("https://u.jd.com/aaaaaaa", baseDeps({ transport }));
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.status, "unresolved");
+  assert.equal(results[0]?.targetUrl, undefined);
+  assert.equal(seen.length, 0);
+});
+
+/* 附加：注入 resolver 的 finalUrl 必须先过 isAllowedUrl */
+test("注入 resolver：finalUrl 不过 isAllowedUrl 时 failed 且 transport 0 次", async () => {
+  const { transport, seen } = makeTransport(() => ({
+    status: 200,
+    text: clickResponse("https://union.click.jd.com/ok"),
+  }));
+  const results = await convertJdShortLinks(
+    "https://u.jd.com/aaaaaaa",
+    baseDeps({
+      transport,
+      resolveShortLink: async () => ({ finalUrl: "https://evil.example.com/12345678.html" }),
+    })
+  );
+  assert.equal(results[0]?.status, "failed");
+  assert.equal(results[0]?.targetUrl, undefined);
+  assert.equal(seen.length, 0);
+});
+
+/* 附加：转链成功 + utm_* 剔除 + 密钥不进请求体 */
+test("转链成功：合法 clickURL 返回 converted + targetUrl，输入剔除全部 utm_*", async () => {
+  const clickURL = "https://union.click.jd.com/abc?a=1";
+  const { transport, seen } = makeTransport(() => ({ status: 200, text: clickResponse(clickURL) }));
+  const results = await convertJdShortLinks(
+    "https://u.jd.com/aaaaaaa",
+    baseDeps({
+      transport,
+      resolveShortLink: async () => ({
+        finalUrl: `${FINAL_URL}?utm_source=wb&utm_medium=jingfen&utm_campaign=up&a=2#frag`,
+      }),
+    })
+  );
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, clickURL);
+
+  const body = seen[0]?.body ?? "";
+  const parsed = new URLSearchParams(body);
+  const paramJson = parsed.get("360buy_param_json") ?? "";
+  assert.ok(!paramJson.includes("utm_"), "转链输入不得残留 utm_*");
+  assert.ok(!paramJson.includes("jingfen"));
+  assert.ok(paramJson.includes("12345678.html"));
+  assert.equal(parsed.get("method"), "jd.union.open.promotion.common.get");
+  assert.equal(parsed.get("sign")?.length, 32);
+  assert.ok(!body.includes(CONFIG.appSecret), "密钥不得进入请求体");
+});
+
+/* 附加：缓存键按 materialId+pid 生成，且复用注入的 cached() */
+test("缓存：按 materialId+pid 生成 key 并复用 cached()", async () => {
+  const keys: string[] = [];
+  const cachedSpy = <T>(key: string, _ttl: number, fn: () => Promise<T>): Promise<T> => {
+    keys.push(key);
+    return fn();
+  };
+  const { transport } = makeTransport(() => ({
+    status: 200,
+    text: clickResponse("https://union.click.jd.com/ok"),
+  }));
+  await convertJdShortLinks(
+    "https://u.jd.com/aaaaaaa",
+    baseDeps({ transport, cached: cachedSpy, resolveShortLink: resolver })
+  );
+  assert.equal(keys.length, 1);
+  assert.match(keys[0] ?? "", /^jdunion:[0-9a-f]{64}$/);
+});
+
+/* 附加：isJdShortLink 收窄到 7 位以上，保护存量短路径链接 */
+test("isJdShortLink：只拦 7 位以上 token 的短链，/abc、/a1 保持普通链接", () => {
+  assert.equal(isJdShortLink("https://u.jd.com/e6TwUtB"), true);
+  assert.equal(isJdShortLink("https://u.jd.com/e6TwUtB29.95"), true);
+  assert.equal(isJdShortLink("https://3.cn/abc"), true);
+  assert.equal(isJdShortLink("https://u.jd.com/abc"), false);
+  assert.equal(isJdShortLink("https://u.jd.com/a1"), false);
+  assert.equal(isJdShortLink("https://www.jd.com/"), false);
+  assert.equal(isJdShortLink("javascript:alert(1)"), false);
+});
+
+/* 附加：stripTrackingParams / buildPromotionParams / deepAssertPublic */
+test("stripTrackingParams：剔除全部 utm_* / jingfen 与 fragment", () => {
+  assert.equal(
+    stripTrackingParams(
+      "https://item.jd.com/12345678.html?utm_source=wb&utm_campaign=x&utm_medium=jingfen&jingfen=1&a=2#frag"
+    ),
+    "https://item.jd.com/12345678.html?a=2"
+  );
+});
+
+test("buildPromotionParams：字段齐全、签名可注入、不含密钥", () => {
+  const params = buildPromotionParams(CONFIG, FINAL_URL, {
+    timestamp: "2026-01-01 00:00:00",
+    signer: () => "INJECTED",
+  });
+  assert.equal(params.method, "jd.union.open.promotion.common.get");
+  assert.equal(params.app_key, CONFIG.appKey);
+  assert.equal(params.timestamp, "2026-01-01 00:00:00");
+  assert.equal(params.format, "json");
+  assert.equal(params.v, "2.0");
+  assert.equal(params.sign_method, "md5");
+  assert.equal(params.sign, "INJECTED");
+  const req = JSON.parse(params["360buy_param_json"] ?? "{}") as {
+    promotionCodeReq: { pid: string; siteId: string; positionId: string; materialId: string };
+  };
+  assert.equal(req.promotionCodeReq.pid, CONFIG.pid);
+  assert.equal(req.promotionCodeReq.siteId, CONFIG.siteId);
+  assert.equal(req.promotionCodeReq.positionId, CONFIG.positionId);
+  assert.equal(req.promotionCodeReq.materialId, FINAL_URL);
+  assert.ok(!JSON.stringify(params).includes(CONFIG.appSecret));
+  assert.equal(typeof deepAssertPublic, "function");
+});
+
+/* 评审补充：重复 utm_medium 参数不得绕过上游归因判定 */
+test("重复 utm_medium 参数不能绕过上游归因判定", () => {
+  assert.equal(
+    isUpstreamAffiliateUrl("https://item.jd.com/1.html?utm_medium=a&utm_medium=jingfen"),
+    true
+  );
+});
+
+/* 评审补充：客户端链路不 linkify 上游短链与非白名单 URL */
+test("renderContent：7 位京东短链与非白名单 URL 不生成 <a>", () => {
+  const out = renderContent("好价 https://u.jd.com/e6TwUtB 速冲 https://evil.example.com/x");
+  assert.ok(!out.includes('href="https://u.jd.com/e6TwUtB"'));
+  assert.ok(!out.includes('href="https://evil.example.com/x"'));
+  assert.ok(out.includes("https://u.jd.com/e6TwUtB"));
+});
+
+/* 评审补充：纯数字尾巴歧义大，整条拒绝而非截断 */
+test("短链解析：纯数字尾巴整条拒绝", () => {
+  assert.deepEqual(parseJdShortLinks("https://u.jd.com/e6TwUtB9"), []);
+  assert.deepEqual(parseJdShortLinks("https://u.jd.com/e6TwUtB999"), []);
+});

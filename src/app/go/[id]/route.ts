@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getLink, getSourceHosts, trackClick } from "@/lib/queries";
 import { isAllowedUrl } from "@/lib/allowlist";
+import { isUpstreamAffiliateUrl } from "@/lib/jd-union-pure";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 
@@ -35,6 +36,18 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   const link = await getLink(linkId);
   if (!link) {
     return NextResponse.redirect(new URL("/", req.url), 302);
+  }
+
+  // 存量库里可能还留着未转链的上游推广短链：只拦截，不改库、不 trackClick。
+  if (isUpstreamAffiliateUrl(link.target_url)) {
+    console.warn(
+      JSON.stringify({
+        event: "upstream_affiliate_blocked",
+        linkId: link.id,
+        postId: link.post_id,
+      })
+    );
+    return NextResponse.redirect(new URL(`/p/${link.post_id}`, req.url), 302);
   }
 
   if (!isAllowedUrl(link.target_url, await sourceHosts())) {

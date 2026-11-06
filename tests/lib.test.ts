@@ -9,7 +9,7 @@ import { detectPlatform, extractPrice, hasRisk, ruleTitle } from "../src/lib/ai.
 import { isAllowedUrl } from "../src/lib/allowlist.ts";
 import { assertPublicUrl } from "../src/lib/ssrf.ts";
 import { parseStamp, relativeTime } from "../src/lib/format.ts";
-import { escapeHtml, plainText, renderContent, stripTags } from "../src/lib/html.ts";
+import { escapeHtml, excerpt, plainText, renderContent, stripTags } from "../src/lib/html.ts";
 import { rateLimit } from "../src/lib/ratelimit.ts";
 import { tryLock, lockState } from "../src/lib/lock.ts";
 import { cached, invalidateReadCache } from "../src/lib/cache.ts";
@@ -120,6 +120,29 @@ test("HTML：stripTags / plainText 处理 RSS 富文本", () => {
   const text = plainText("<b>京东</b> 抽纸 29.9 元 " + "长".repeat(400), 20);
   assert.ok(text.length <= 21);
   assert.ok(text.includes("京东"));
+});
+
+test("HTML：摘要截断不拆代理对，SSR HTML 与客户端值一致", () => {
+  const hasLoneSurrogate = (s: string) =>
+    /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/.test(s);
+  // 第 80 个码元正好落在 emoji 的高位代理项上（复现线上 id=14931 的 data-tooltip）：
+  // 旧实现 slice(0, 80) 会丢掉低位代理项，HTML 经 UTF-8 传成 U+FFFD，
+  // 而 flight 里的 \ud83d 在浏览器仍还原成孤立代理项 → hydration 属性不匹配。
+  const tip = plainText("a".repeat(79) + "😀尾", 80);
+  assert.equal(tip, "a".repeat(79) + "…");
+  assert.ok(!hasLoneSurrogate(tip));
+
+  const html = `<li data-tooltip="${escapeHtml(tip)}"></li>`;
+  assert.equal(Buffer.from(html, "utf8").toString("utf8"), html, "UTF-8 线路往返不能改写属性");
+
+  // excerpt 会在 plainText 之后再截一次，同样不能切在代理对中间
+  const ex = excerpt("a".repeat(109) + "😀尾", 110);
+  assert.equal(ex, "a".repeat(109) + "…");
+  assert.ok(!hasLoneSurrogate(ex));
+
+  // 输入本身带孤立代理项（脏数据）时也要产出 UTF-8 安全字符串
+  assert.equal(plainText("a\uD83Db", 80), "ab");
+  assert.ok(!hasLoneSurrogate(excerpt("a\uDC00b", 110)));
 });
 
 test("限流：窗口内放行 N 次，超出拒绝", () => {
