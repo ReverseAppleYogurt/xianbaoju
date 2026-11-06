@@ -45,7 +45,6 @@ export default async function HomePage({
         total={total}
         pageSize={PAGE_SIZE}
         page={effectivePage}
-        thumbnails={false}
         liveEnabled={false}
       />
 

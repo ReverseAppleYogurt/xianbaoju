@@ -7,7 +7,7 @@ import type { PostImage } from "@/lib/types";
  * 详情页图集 + 灯箱。
  *
  * 用原生 <img> 而不是 next/image：详情页要的是原图（对标站是 2000px 的 mw2000），
- * 再走 optimizer 会在缩放/拖拽时反复转码；列表缩略图仍由 feed.tsx 的 thumbSrc 负责。
+ * 再走 optimizer 会在缩放/拖拽时反复转码。列表页已改成零图，图片只在这里展示。
  */
 export default function PostGallery({ images, alt }: { images: PostImage[]; alt: string }) {
   const [open, setOpen] = useState(-1);

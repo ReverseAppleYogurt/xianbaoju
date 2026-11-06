@@ -5,7 +5,6 @@ import Link from "next/link";
 import { parseStamp, relativeTime, shortStamp } from "@/lib/format";
 import { plainText } from "@/lib/html";
 // 高亮词表改走轻量实现，避免把服务端的 fts（bm25 / 索引）打进客户端包
-import { thumbSrc } from "@/lib/thumb";
 import { extractTerms } from "@/lib/terms";
 import type { FeedPost } from "@/lib/types";
 import { IconComment, IconCopy, IconExternal, IconFolder } from "./icons";
@@ -34,7 +33,6 @@ export default function Feed({
   keyword,
   ad,
   liveEnabled = true,
-  thumbnails = true,
 }: {
   items: FeedPost[];
   total: number;
@@ -45,8 +43,6 @@ export default function Feed({
   ad?: { title: string; description: string; url: string; position: number };
   /** 默认开启 SSE（频道/搜索页）；首页显式关闭以保持纯 SSR 首屏 */
   liveEnabled?: boolean;
-  /** 首页关掉缩略图，保持「一行一条、零图」；频道/搜索页仍保留 */
-  thumbnails?: boolean;
 }) {
   const [items, setItems] = useState<FeedPost[]>(initialItems);
   const [read, setRead] = useState<Set<number>>(new Set());
@@ -420,25 +416,9 @@ export default function Feed({
                   rel="noopener"
                   onClick={() => markRead(p.id)}
                 >
-                  {thumbnails && p.image ? (
-                    // 只取一个固定尺寸：next/image 的 16 个 srcset 候选项会把长 URL 重抄 16 遍，
-                    // 实测占首页 HTML 37%。详见 lib/thumb.ts
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img
-                      className="item-thumb"
-                      src={thumbSrc(p.image)}
-                      alt=""
-                      width={40}
-                      height={40}
-                      loading="lazy"
-                      decoding="async"
-                      referrerPolicy="no-referrer"
-                      onError={(e) => {
-                        // 图床 404/防盗链很常见：失败时隐藏，别在列表里留破图图标
-                        e.currentTarget.style.visibility = "hidden";
-                      }}
-                    />
-                  ) : null}
+                  {/* 列表一律零图：缩略图要么走 optimizer 生成响应式候选（HTML 翻倍），
+                      要么直连第三方图床（首屏多 N 次跨域请求 + 防盗链破图）。
+                      二者都不值 40px 的信息量，图片只在详情页图集展示。 */}
                   <span className="item-title">
                     {p.is_pinned ? <i className="pinned-flag">置顶</i> : null}
                     {/* 前端只靠 color 给票戳描边上色，底色留白，统一成手盖印 */}

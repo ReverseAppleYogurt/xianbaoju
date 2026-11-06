@@ -717,17 +717,6 @@ ol {
   transition: color var(--transition-fast);
 }
 
-/* 列表缩略图：只有来源站带图时才有 */
-.item-thumb {
-  flex: 0 0 auto;
-  width: 42px;
-  height: 42px;
-  border-radius: 2px;
-  object-fit: cover;
-  background: var(--bg-tertiary);
-  border: 1px solid var(--line);
-}
-
 /* 搜索关键词高亮：不用默认的 <mark> 黄底，跟随主题 */
 .hl {
   background: var(--hl-bg);
@@ -1954,11 +1943,6 @@ body.work-theme .work-curtain .fake-tile i {
     gap: 8px;
     font-size: 11px;
     padding-top: 2px;
-  }
-
-  .item-thumb {
-    width: 34px;
-    height: 34px;
   }
 
   .item-price {
