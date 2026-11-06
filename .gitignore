@@ -1,0 +1,43 @@
+node_modules
+.next
+data/
+*.log
+.DS_Store
+next-env.d.ts
+.env*.local
+# 生产密钥由 deploy/generate-secrets.mjs 生成，绝不入库
+deploy/.env.production
+# 隧道当前公网地址由保活脚本写出，会随时变更
+deploy/tunnel-url.txt
+
+scraped/
+
+# 外循环审计证据（CI 以 artifact 形式另存，不入库）
+artifacts/
+
+# Playwright
+test-results/
+playwright-report/
+blob-report/
+
+# TS build info
+*.tsbuildinfo
+
+# 旧构建缓存 / 一次性排查产物
+.next.bak/
+poc-out.txt
+
+# Playwright
+test-results/
+playwright-report/
+blob-report/
+
+# 运行时数据库与本地凭据（防止误提交）
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+.env
+.env.*
+!.env.example

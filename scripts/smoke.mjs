@@ -1,0 +1,136 @@
+#!/usr/bin/env node
+/**
+ * 生产构建冒烟测试：起一个独立端口的 next start，逐个打关键路由。
+ *   node scripts/smoke.mjs           # 需先 npm run build
+ *   node scripts/smoke.mjs --port=3100
+ *
+ * 使用独立 DB_PATH（复制一份当前库），不影响开发/线上数据。
+ */
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import Database from "better-sqlite3";
+
+const arg = (name, fallback) => {
+  const hit = process.argv.find((a) => a === `--${name}` || a.startsWith(`--${name}=`));
+  if (!hit) return fallback;
+  const i = hit.indexOf("=");
+  return i === -1 ? "true" : hit.slice(i + 1);
+};
+
+const PORT = Number(arg("port", "3100"));
+const BASE = `http://127.0.0.1:${PORT}`;
+const ROUTES = [
+  ["/", 200],
+  ["/p/1", 200],
+  ["/c/yaya", 200],
+  ["/rank/1h", 200],
+  ["/search?q=%E7%BA%B8%E5%B7%BE", 200],
+  ["/nav", 200],
+  ["/push", 200],
+  ["/about", 200],
+  ["/about/privacy", 200],
+  ["/about/terms", 200],
+  ["/sitemap.xml", 200],
+  ["/rss.xml", 200],
+  ["/llms.txt", 200],
+  ["/manifest.webmanifest", 200],
+  ["/robots.txt", 200],
+  ["/api/health", 200],
+  ["/api/feed?since=0", 200],
+  ["/api/rank?window=3h", 200],
+  ["/api/suggest?q=jd", 200],
+  ["/favicon.ico", 308],
+  ["/admin", 307],
+  ["/admin/login", 200],
+  ["/nope", 404],
+];
+
+const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "xianbaoju-smoke-"));
+const dbPath = path.join(tmpDir, "smoke.db");
+const srcDb = path.join(process.cwd(), "data", "zhxb.db");
+if (fs.existsSync(srcDb)) fs.copyFileSync(srcDb, dbPath);
+
+// 演示数据清理后 /p/1 已不存在：从现有库取一条真实的已发布帖子
+let postId = 1;
+if (fs.existsSync(srcDb)) {
+  try {
+    const db = new Database(srcDb, { readonly: true });
+    const row = db
+      .prepare("SELECT id FROM posts WHERE status='published' ORDER BY id DESC LIMIT 1")
+      .get();
+    if (row?.id) postId = Number(row.id);
+    db.close();
+  } catch {
+    /* 读取失败就退回 1（CI 空库会种演示数据） */
+  }
+}
+const postRoute = ROUTES.find(([route]) => route === "/p/1");
+if (postRoute) postRoute[0] = `/p/${postId}`;
+
+const env = {
+  ...process.env,
+  NODE_ENV: "production",
+  PORT: String(PORT),
+  DB_PATH: dbPath,
+  DISABLE_SCHEDULER: "1",
+  // 全新库默认不种演示数据；CI 里没有现成库，冒烟要打 /p/1，必须显式种上
+  SEED_DEMO: "1",
+  NEXT_TELEMETRY_DISABLED: "1",
+};
+
+// 直接用 node 跑 next 的 bin：Windows 上 node_modules/.bin/next 是 sh 脚本，spawn 会 ENOENT
+const NEXT_BIN = path.join("node_modules", "next", "dist", "bin", "next");
+const server = spawn(process.execPath, [NEXT_BIN, "start", "-p", String(PORT)], {
+  env,
+  stdio: "ignore",
+});
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+let ready = false;
+for (let i = 0; i < 60; i++) {
+  try {
+    const res = await fetch(`${BASE}/api/health`, { signal: AbortSignal.timeout(2000) });
+    if (res.ok) {
+      ready = true;
+      break;
+    }
+  } catch {
+    /* 还没起来 */
+  }
+  await sleep(500);
+}
+
+if (!ready) {
+  console.error("✗ 服务未就绪");
+  server.kill("SIGKILL");
+  process.exit(1);
+}
+
+let failed = 0;
+for (const [route, expected] of ROUTES) {
+  try {
+    const res = await fetch(`${BASE}${route}`, {
+      redirect: "manual",
+      signal: AbortSignal.timeout(15000),
+      headers: { "user-agent": "xianbaoju-smoke/1.0" },
+    });
+    const ok = res.status === expected;
+    if (!ok) failed++;
+    console.log(`${ok ? "✓" : "✗"} ${route}  ${res.status}${ok ? "" : ` (期望 ${expected})`}`);
+  } catch (err) {
+    failed++;
+    console.log(`✗ ${route}  ${err.message}`);
+  }
+}
+
+server.kill("SIGTERM");
+await sleep(800);
+if (!server.killed) server.kill("SIGKILL");
+fs.rmSync(tmpDir, { recursive: true, force: true });
+
+console.log(failed === 0 ? "\n✓ 冒烟通过" : `\n✗ ${failed} 条失败`);
+process.exit(failed === 0 ? 0 : 1);

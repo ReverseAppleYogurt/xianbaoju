@@ -1,0 +1,180 @@
+{
+  "base": "http://localhost:3001",
+  "results": [
+    {
+      "name": "首页 SSR",
+      "concurrency": 20,
+      "requests": 1307,
+      "rps": 87.1,
+      "p50": 222.3,
+      "p90": 258.5,
+      "p95": 273.2,
+      "p99": 333,
+      "max": 482.8,
+      "errors": 0,
+      "errorRate": 0
+    },
+    {
+      "name": "增量接口 JSON",
+      "concurrency": 60,
+      "requests": 6448,
+      "rps": 429.9,
+      "p50": 119.2,
+      "p90": 173,
+      "p95": 229.2,
+      "p99": 292.9,
+      "max": 4211.9,
+      "errors": 0,
+      "errorRate": 0
+    }
+  ],
+  "sse": {
+    "attempted": 40,
+    "established": 40,
+    "connectP50": 1.2,
+    "connectP95": 4.8,
+    "duration": 20,
+    "events": 40,
+    "bytes": 2920
+  },
+  "before": {
+    "ok": true,
+    "dbLatencyMs": 1,
+    "sseClients": 0,
+    "counts": {
+      "posts": 161,
+      "today": 28,
+      "pending": 19,
+      "comments": 48,
+      "clicks": 790
+    },
+    "lastRuns": [
+      {
+        "id": 37,
+        "source_id": 3,
+        "started_at": "2026-10-22 08:43:31",
+        "finished_at": "2026-10-22 08:43:31",
+        "fetched": 4,
+        "added": 0,
+        "skipped": 4,
+        "error": "",
+        "source_name": "演示源 · 红包活动"
+      },
+      {
+        "id": 36,
+        "source_id": 6,
+        "started_at": "2026-10-22 08:38:31",
+        "finished_at": "2026-10-22 08:38:37",
+        "fetched": 12,
+        "added": 12,
+        "skipped": 0,
+        "error": "",
+        "source_name": "线报酷 · 最新线报"
+      },
+      {
+        "id": 35,
+        "source_id": 11,
+        "started_at": "2026-10-22 08:28:38",
+        "finished_at": "2026-10-22 08:28:39",
+        "fetched": 1,
+        "added": 0,
+        "skipped": 1,
+        "error": "",
+        "source_name": "微博搜索 · 好价"
+      },
+      {
+        "id": 34,
+        "source_id": 9,
+        "started_at": "2026-10-22 08:28:38",
+        "finished_at": "2026-10-22 08:28:38",
+        "fetched": 2,
+        "added": 2,
+        "skipped": 0,
+        "error": "",
+        "source_name": "微博搜索 · 羊毛"
+      },
+      {
+        "id": 33,
+        "source_id": 8,
+        "started_at": "2026-10-22 08:28:37",
+        "finished_at": "2026-10-22 08:28:38",
+        "fetched": 4,
+        "added": 4,
+        "skipped": 0,
+        "error": "",
+        "source_name": "微博搜索 · 线报"
+      }
+    ],
+    "uptimeSec": 180
+  },
+  "after": {
+    "ok": true,
+    "dbLatencyMs": 1,
+    "sseClients": 0,
+    "counts": {
+      "posts": 161,
+      "today": 28,
+      "pending": 19,
+      "comments": 48,
+      "clicks": 790
+    },
+    "lastRuns": [
+      {
+        "id": 37,
+        "source_id": 3,
+        "started_at": "2026-10-22 08:43:31",
+        "finished_at": "2026-10-22 08:43:31",
+        "fetched": 4,
+        "added": 0,
+        "skipped": 4,
+        "error": "",
+        "source_name": "演示源 · 红包活动"
+      },
+      {
+        "id": 36,
+        "source_id": 6,
+        "started_at": "2026-10-22 08:38:31",
+        "finished_at": "2026-10-22 08:38:37",
+        "fetched": 12,
+        "added": 12,
+        "skipped": 0,
+        "error": "",
+        "source_name": "线报酷 · 最新线报"
+      },
+      {
+        "id": 35,
+        "source_id": 11,
+        "started_at": "2026-10-22 08:28:38",
+        "finished_at": "2026-10-22 08:28:39",
+        "fetched": 1,
+        "added": 0,
+        "skipped": 1,
+        "error": "",
+        "source_name": "微博搜索 · 好价"
+      },
+      {
+        "id": 34,
+        "source_id": 9,
+        "started_at": "2026-10-22 08:28:38",
+        "finished_at": "2026-10-22 08:28:38",
+        "fetched": 2,
+        "added": 2,
+        "skipped": 0,
+        "error": "",
+        "source_name": "微博搜索 · 羊毛"
+      },
+      {
+        "id": 33,
+        "source_id": 8,
+        "started_at": "2026-10-22 08:28:37",
+        "finished_at": "2026-10-22 08:28:38",
+        "fetched": 4,
+        "added": 4,
+        "skipped": 0,
+        "error": "",
+        "source_name": "微博搜索 · 线报"
+      }
+    ],
+    "uptimeSec": 230
+  }
+}

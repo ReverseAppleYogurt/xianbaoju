@@ -1,0 +1,84 @@
+import type { Metadata } from "next";
+import Link from "next/link";
+
+export const metadata: Metadata = {
+  title: "隐私政策",
+  description: "线报局的隐私政策：我们收集什么、怎么用、保存多久、如何删除。",
+  alternates: { canonical: "/about/privacy" },
+};
+
+export default function PrivacyPage() {
+  return (
+    <>
+      <div className="section-title" style={{ marginTop: 0 }}>
+        隐私政策
+        <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
+          最后更新：2026-10-22
+        </span>
+      </div>
+
+      <div className="post-body" style={{ paddingTop: 0, fontSize: 14 }}>
+        <p className="dim">
+          本文为模板，上线前请由运营主体核对并补齐【】中的信息，必要时请律师审阅。
+        </p>
+
+        <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>一、我们收集的信息</h2>
+        <p>
+          1. 账号信息：你登录时提供的邮箱地址，以及由邮箱前缀生成的昵称。
+          <br />
+          2. 使用信息：你点击过的线报（已读状态）、收藏的线报。
+          <br />
+          3. 设备与日志：为保障安全与排查故障，服务器会记录访问 IP、User-Agent、请求时间。
+          <br />
+          4. 推送配置：你主动填写的 Bark KEY、ntfy topic、Webhook 地址等。
+        </p>
+
+        <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>二、我们如何使用</h2>
+        <p>
+          仅用于：登录鉴权、同步收藏与已读、发送你订阅的线报推送、安全风控（限流与防刷）、
+          统计站点运行状况。我们不会将上述信息用于广告画像，也不会出售给第三方。
+        </p>
+
+        <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>三、Cookie 与本地存储</h2>
+        <p>
+          我们使用必要的 Cookie 维持登录态与主题偏好，使用 localStorage 记录已读线报。
+          这些属于站点正常运行所必需，不使用第三方广告 Cookie。
+        </p>
+
+        <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>四、第三方</h2>
+        <p>
+          线报内容可能来自公开渠道（如微博、公开线报站），详情页会标注来源并跳转原文；
+          跳转后的第三方站点有其独立的隐私政策。推送经由 Bark / ntfy / 钉钉 / 飞书 / 企业微信
+          等服务商投递，相应配置会发送给对应服务商。
+        </p>
+
+        <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>五、保存期限</h2>
+        <p>
+          账号信息保存至你申请注销；已读与收藏随账号保存；访问日志默认保留 30 天； 推送日志保留 90
+          天。超出期限的数据会被删除或匿名化。
+        </p>
+
+        <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>六、你的权利</h2>
+        <p>
+          你可以要求查询、更正、导出或删除你的个人信息，也可以随时关闭浏览器推送。
+          请通过下方方式联系我们，我们会在 15 个工作日内处理。
+        </p>
+
+        <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>七、联系我们</h2>
+        <p>
+          运营主体：【待填：公司/个人名称】
+          <br />
+          联系邮箱：【待填：contact@example.com】
+          <br />
+          备案号：【待填：ICP 备案号】
+        </p>
+
+        <p style={{ marginTop: 18 }}>
+          <Link href="/about/terms" style={{ color: "var(--color-primary)" }}>
+            查看用户协议 →
+          </Link>
+        </p>
+      </div>
+    </>
+  );
+}

@@ -1,0 +1,42 @@
+name: Soak
+
+on:
+  schedule:
+    # 每周一 05:00（UTC）跑 30 分钟稳定性压测
+    - cron: "0 5 * * 1"
+  workflow_dispatch:
+    inputs:
+      duration:
+        description: "压测时长（秒）"
+        default: "600"
+        required: false
+
+jobs:
+  soak:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      CI: "1"
+      NEXT_TELEMETRY_DISABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - run: npm run build
+
+      - name: 稳定性压测（内存 + SSE 泄漏）
+        run: npm run soak -- --duration=${{ github.event.inputs.duration || 1800 }} --spawn
+
+      - name: 上传报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: soak-report
+          path: docs/soak-*.md
+          retention-days: 30

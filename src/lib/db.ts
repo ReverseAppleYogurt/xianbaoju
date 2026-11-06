@@ -1,0 +1,246 @@
+import fs from "node:fs";
+import path from "node:path";
+import type { Database } from "sql.js";
+import { SCHEMA_SQL } from "./schema";
+import { installFts, setFtsReady } from "./fts";
+import { ensureDefaults } from "./defaults";
+import { purgeDemoOnce } from "./demo-purge";
+import { runMigrations } from "./migrations";
+import { seedDatabase } from "./seed";
+import { invalidateReadCache } from "./cache";
+import { type SqlJsCompat, openDatabase } from "./sqlite-driver";
+
+/**
+ * 数据层：better-sqlite3 + WAL（原先是 sql.js 内存库）。
+ *
+ * 迁移原因（POC 实测，scripts/poc-better-sqlite3.mjs）：
+ * | 指标 | sql.js | better-sqlite3 |
+ * |---|---|---|
+ * | 单条写入 | 6.53ms（每次 insert 后整库 export + 写盘） | 0.231ms（WAL 追加） |
+ * | 每次落盘字节 | **22.28 MB**（整库） | **53.5 KB**（增量） |
+ * | listPosts | 12.8ms | 6.9ms |
+ * | FTS 结果 | — | 与 sql.js 完全一致（3 个查询分数差 0） |
+ * 写放大差距 **416×**，且随库增长线性恶化（库已 21MB，39 个源每天约 265 轮）。
+ *
+ * 上层 96 处 sql.js 调用点通过 `sqlite-driver.ts` 的兼容层零改动运行。
+ */
+type Store = {
+  db: Database; // 兼容层伪装成 sql.js 的 Database，供 defaults/fts/seed/migrations 使用
+  compat: SqlJsCompat;
+  timer: ReturnType<typeof setTimeout> | null;
+};
+
+const globalStore = globalThis as unknown as { __zhxb?: Promise<Store> };
+
+export const DB_PATH = process.env.DB_PATH
+  ? path.resolve(process.env.DB_PATH)
+  : path.join(process.cwd(), "data", "zhxb.db");
+export const DATA_DIR = path.dirname(DB_PATH);
+
+/** 慢查询阈值（ms），可用 SLOW_QUERY_MS 环境变量覆盖；只记 SQL 模板，不落绑定参数（可能含隐私） */
+const SLOW_MS_ENV = Number(process.env.SLOW_QUERY_MS || 50);
+const SLOW_MS = Number.isFinite(SLOW_MS_ENV) && SLOW_MS_ENV > 0 ? SLOW_MS_ENV : 50;
+
+function isSlow(ms: number): boolean {
+  return Number.isFinite(ms) && ms >= SLOW_MS;
+}
+
+function logSlowQuery(ms: number, sql: string, rows?: number) {
+  const entry: { event: string; ms: number; sql: string; rows?: number } = {
+    event: "slow_query",
+    ms: Math.round(ms),
+    sql: sql.replace(/\s+/g, " ").slice(0, 120),
+  };
+  if (rows !== undefined) entry.rows = rows;
+  console.warn(JSON.stringify(entry));
+}
+
+async function createStore(): Promise<Store> {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+
+  // 文件不存在时 better-sqlite3 会创建一个空库，与 sql.js 的 `new Database()` 等价
+  const compat = openDatabase(DB_PATH);
+  const db = compat as unknown as Database;
+
+  db.run(SCHEMA_SQL);
+
+  // 「是不是全新库」必须在 ensureDefaults 之前判断：ensureDefaults 会写入内置频道与采集源，
+  // 之后再查 channels 永远不为空（旧代码就是在这里查 channels，导致 SEED_DEMO 无从判断）。
+  const freshDatabase = countRows(db, "channels") === 0 && countRows(db, "posts") === 0;
+
+  // 结构迁移在建表之后、任何默认值/数据写入之前：ensureColumn 只能补列，
+  // 改列/改名只能靠这里的版本化迁移，且必须保证后续代码看到的是最终结构。
+  await runMigrations(db);
+
+  // 全文索引：先建表/触发器并注册 cjk_tokens()，之后的所有写入（含种子数据）都会同步进索引
+  installFts(db);
+  // 补列、建内置频道与采集源，并执行一次 purgeDemoOnce()（一次性标记写进 channels_meta）
+  ensureDefaults(db);
+
+  const store: Store = { db, compat, timer: null };
+
+  // 演示数据默认**不**写入：只有显式 SEED_DEMO=1（本地联调 / e2e / smoke）才种。
+  // 否则新部署第一个请求就会把 seed-* 假内容写进库，且清理标记早已置位、永远清不掉（历史 P0）。
+  if (freshDatabase && process.env.SEED_DEMO === "1") {
+    seedDatabase(db);
+  }
+
+  // 清理必须排在 seed 之后：purgeDemoOnce 会把 demo_purged 置位且只跑一次，
+  // 顺序反了（先清后种）新写入的 seed-* 就再没有清理机会。
+  purgeDemoOnce(db);
+
+  flush(store);
+  return store;
+}
+
+function countRows(db: Database, table: string): number {
+  return Number(db.exec(`SELECT COUNT(*) FROM ${table}`)[0]?.values?.[0]?.[0] ?? 0);
+}
+
+/**
+ * WAL 模式下写入在 commit 时已经落到 WAL 文件（不会丢），这里只做 checkpoint：
+ * 把 WAL 合并回主库并截断，避免 WAL 无限增长。不再有「整库导出 + 重写」。
+ */
+function flush(store: Store) {
+  const started = performance.now();
+  store.compat.checkpoint();
+  let bytes = 0;
+  try {
+    // 主库文件大小（checkpoint 后即为真实占用）
+    bytes = fs.statSync(DB_PATH).size;
+  } catch {
+    bytes = 0;
+  }
+  console.info(
+    JSON.stringify({
+      event: "flush",
+      mode: "wal-checkpoint",
+      ms: Math.round(performance.now() - started),
+      bytes,
+    })
+  );
+}
+
+export function persist(store: Store) {
+  if (store.timer) clearTimeout(store.timer);
+  // WAL 下数据已持久，这里只是把 checkpoint 延后合并，避免高频写入时反复同步
+  store.timer = setTimeout(() => {
+    store.timer = null;
+    try {
+      flush(store);
+    } catch (err) {
+      console.error("[db] checkpoint 失败", err);
+    }
+  }, 300);
+}
+
+export function getStore(): Promise<Store> {
+  if (!globalStore.__zhxb) {
+    const pending = createStore();
+    globalStore.__zhxb = pending;
+    // 首败的 Promise 会被永久缓存：之后所有请求都拿到同一个 reject，
+    // 即使库文件权限/SQL 错误已经修好也必须重启进程才能恢复。失败即清空，下次重试。
+    pending.catch(() => {
+      if (globalStore.__zhxb === pending) globalStore.__zhxb = undefined;
+    });
+  }
+  return globalStore.__zhxb;
+}
+
+/** 立即落盘：批量写入（如采集一轮）结束后调用，避免进程被杀丢数据 */
+export async function flushNow(): Promise<void> {
+  const store = await getStore();
+  if (store.timer) {
+    clearTimeout(store.timer);
+    store.timer = null;
+  }
+  flush(store);
+}
+
+/**
+ * 关闭连接并清掉进程内缓存。
+ *
+ * better-sqlite3 持有真实文件句柄（WAL 下还有 `-wal` / `-shm`），不 close 就删库文件
+ * 在 Windows 上会报 `EBUSY: resource busy or locked`（sql.js 是内存库所以以前没有这个问题）。
+ * 测试的 cleanup、以及优雅退出的场景都需要它。
+ */
+export async function closeStore(): Promise<void> {
+  const pending = globalStore.__zhxb;
+  if (!pending) return;
+  globalStore.__zhxb = undefined;
+  // 索引状态挂在 globalThis 上，关库后必须清零：否则下次建新库时 isFtsReady()
+  // 仍是 true，查询侧会去打一个不存在的 posts_fts，LIKE 回退也永远不会触发。
+  setFtsReady(false);
+  try {
+    const store = await pending;
+    if (store.timer) clearTimeout(store.timer);
+    store.compat.checkpoint();
+    store.compat.close();
+  } catch (err) {
+    console.error("[db] 关闭连接失败", err);
+  }
+}
+
+export async function all<T = Record<string, unknown>>(
+  sql: string,
+  params: unknown[] = []
+): Promise<T[]> {
+  const { db } = await getStore();
+  const stmt = db.prepare(sql);
+  const started = performance.now();
+  try {
+    stmt.bind(params as never);
+    const rows: T[] = [];
+    while (stmt.step()) rows.push(stmt.getAsObject() as unknown as T);
+    const ms = performance.now() - started;
+    if (isSlow(ms)) logSlowQuery(ms, sql, rows.length);
+    return rows;
+  } finally {
+    stmt.free();
+  }
+}
+
+export async function one<T = Record<string, unknown>>(
+  sql: string,
+  params: unknown[] = []
+): Promise<T | undefined> {
+  const rows = await all<T>(sql, params);
+  return rows[0];
+}
+
+export async function run(sql: string, params: unknown[] = []): Promise<void> {
+  const store = await getStore();
+  const started = performance.now();
+  store.db.run(sql, params as never);
+  const ms = performance.now() - started;
+  if (isSlow(ms)) logSlowQuery(ms, sql);
+  persist(store);
+  invalidateReadCache();
+}
+
+export async function insert(sql: string, params: unknown[] = []): Promise<number> {
+  const store = await getStore();
+  const started = performance.now();
+  store.db.run(sql, params as never);
+  const ms = performance.now() - started;
+  if (isSlow(ms)) logSlowQuery(ms, sql);
+  persist(store);
+  invalidateReadCache();
+  const res = store.db.exec("SELECT last_insert_rowid() AS id");
+  return Number(res[0]?.values?.[0]?.[0] ?? 0);
+}
+
+/**
+ * 点击类高频写入（pv / link_clicks / clicks 计数）专用：只落盘、不清读缓存。
+ *
+ * 这些写入不改变列表内容，但一次 /go 点击会写 3 次；如果每次都 invalidateReadCache()，
+ * 相当于「任何人点一次链接，全站列表与排行缓存立刻失效」，高峰下缓存等于不存在。
+ */
+export async function runNoCache(sql: string, params: unknown[] = []): Promise<void> {
+  const store = await getStore();
+  const started = performance.now();
+  store.db.run(sql, params as never);
+  const ms = performance.now() - started;
+  if (isSlow(ms)) logSlowQuery(ms, sql);
+  persist(store);
+}

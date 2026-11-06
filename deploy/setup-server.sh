@@ -1,0 +1,139 @@
+#!/usr/bin/env bash
+# 线报局 · 服务器一键部署（Ubuntu 22.04 / 24.04）
+#
+# 全部组件免费：Docker CE、Nginx、Let's Encrypt、系统 cron、ntfy.sh 告警。
+# 用法（先把整个项目目录上传到 /srv/xianbaoju，含 deploy/.env.production）：
+#   sudo bash /srv/xianbaoju/deploy/setup-server.sh xianbaoju.com you@example.com
+#
+# 前置条件：域名 A 记录已指向本机、安全组放行 80/443、大陆节点已完成 ICP 备案。
+set -euo pipefail
+
+DOMAIN="${1:-}"
+EMAIL="${2:-}"
+APP_DIR="${APP_DIR:-/srv/xianbaoju}"
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "请用 sudo 运行"; exit 1
+fi
+if ! [[ "$DOMAIN" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]*[a-zA-Z0-9])?)+$ ]]; then
+  echo "用法：sudo bash deploy/setup-server.sh <域名> <certbot 邮箱>"; exit 1
+fi
+if [[ "$EMAIL" != *@* ]]; then
+  echo "第二个参数请填 certbot 通知邮箱"; exit 1
+fi
+if [ ! -f "$APP_DIR/package.json" ]; then
+  echo "没找到 $APP_DIR/package.json：请先把项目上传到 $APP_DIR"; exit 1
+fi
+if [ ! -f "$APP_DIR/deploy/.env.production" ]; then
+  echo "缺少生产配置：先在本机跑 node deploy/generate-secrets.mjs 并一并上传"; exit 1
+fi
+
+echo "==> 1/7 安装免费组件（Docker / Nginx / certbot）"
+if ! command -v docker >/dev/null 2>&1 ||
+   ! command -v nginx >/dev/null 2>&1 ||
+   ! command -v certbot >/dev/null 2>&1; then
+  apt-get update -qq
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq \
+    docker.io nginx certbot python3-certbot-nginx curl python3
+fi
+# Ubuntu 24.04 的 apt 里有 docker-compose-plugin，22.04 往往没有，
+# 所以先单独试装；仍不可用时再拉官方独立二进制（架构自动判断）。
+if ! docker compose version >/dev/null 2>&1; then
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 || true
+fi
+if ! docker compose version >/dev/null 2>&1; then
+  case "$(uname -m)" in
+    x86_64) COMPOSE_BIN="docker-compose-linux-x86_64" ;;
+    aarch64|arm64) COMPOSE_BIN="docker-compose-linux-aarch64" ;;
+    *) COMPOSE_BIN="" ;;
+  esac
+  if [ -n "$COMPOSE_BIN" ]; then
+    mkdir -p /usr/local/lib/docker/cli-plugins
+    curl -fsSL --max-time 60 \
+      "https://github.com/docker/compose/releases/latest/download/$COMPOSE_BIN" \
+      -o /usr/local/lib/docker/cli-plugins/docker-compose >/dev/null 2>&1 || true
+    chmod +x /usr/local/lib/docker/cli-plugins/docker-compose 2>/dev/null || true
+  fi
+fi
+if ! docker compose version >/dev/null 2>&1; then
+  echo "docker compose 插件不可用，请按官方文档装 Docker 官方源后重跑："
+  echo "https://docs.docker.com/engine/install/ubuntu/"; exit 1
+fi
+systemctl enable --now docker >/dev/null
+systemctl enable --now nginx >/dev/null
+
+echo "==> 2/7 部署 .env.local（随机密钥 + 真实域名）"
+if [ ! -f "$APP_DIR/.env.local" ]; then
+  cp "$APP_DIR/deploy/.env.production" "$APP_DIR/.env.local"
+  sed -i "s|^NEXT_PUBLIC_SITE_URL=.*|NEXT_PUBLIC_SITE_URL=https://$DOMAIN|" "$APP_DIR/.env.local"
+  chmod 600 "$APP_DIR/.env.local"
+  echo "已生成 .env.local"
+else
+  echo "沿用现有 .env.local（不覆盖，保护已填的 SMTP 等配置）"
+fi
+
+echo "==> 3/7 配置 Nginx 反代（SSE 关缓冲 / 采集接口长超时）"
+sed "s/__DOMAIN__/$DOMAIN/g" "$APP_DIR/deploy/nginx.conf" \
+  > /etc/nginx/sites-available/xianbaoju
+ln -sf /etc/nginx/sites-available/xianbaoju /etc/nginx/sites-enabled/xianbaoju
+rm -f /etc/nginx/sites-enabled/default
+nginx -t
+systemctl reload nginx
+
+echo "==> 4/7 构建并启动容器（NEXT_PUBLIC_* 必须在 build 时注入）"
+cd "$APP_DIR"
+mkdir -p data backups
+# --env-file 用于 compose 的 ${...} 插值；服务级 env_file 读的是同一份 .env.local
+docker compose --env-file .env.local up -d --build
+
+echo "==> 5/7 等待 /api/health"
+ok=0
+for _ in $(seq 1 30); do
+  if curl -fsS --max-time 3 "http://127.0.0.1:3000/api/health" >/dev/null 2>&1; then ok=1; break; fi
+  sleep 2
+done
+if [ "$ok" -ne 1 ]; then
+  echo "容器没起来，查看日志：cd $APP_DIR && docker compose logs --tail=100"; exit 1
+fi
+
+echo "==> 6/7 申请免费 HTTPS 证书并开启自动续期"
+if certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos \
+    -m "$EMAIL" --redirect --no-eff-email; then
+  systemctl enable --now certbot.timer >/dev/null 2>&1 || true
+  nginx -t && systemctl reload nginx || true
+  echo "证书已签发，自动续期 timer 已开启"
+else
+  echo "证书申请失败（域名未解析 / 80 未放行 / 备案未通过都会导致）。"
+  echo "站点当前可用 http 访问；解析生效后重跑："
+  echo "  sudo certbot --nginx -d $DOMAIN --non-interactive --agree-tos -m $EMAIL --redirect --no-eff-email"
+fi
+
+echo "==> 7/7 安装免费 cron（采集 + 健康拨测）"
+chmod +x "$APP_DIR"/deploy/*.sh
+cat > /etc/cron.d/xianbaoju <<EOF
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+# 采集：每 5 分钟；token 由脚本从 .env.local 读，不写进 crontab
+*/5 * * * * root $APP_DIR/deploy/worker-cron.sh >> /var/log/xianbaoju-worker.log 2>&1
+# 健康拨测：每分钟检查 stalledSources，连续 2 次异常才告警
+* * * * * root $APP_DIR/deploy/health-cron.sh >> /var/log/xianbaoju-health.log 2>&1
+# 备份不在这里配：compose 的 backup sidecar 每天跑一次，两套并写同一目录会冲突
+EOF
+chmod 644 /etc/cron.d/xianbaoju
+systemctl restart cron 2>/dev/null || systemctl restart crond 2>/dev/null || true
+
+echo
+echo "部署完成："
+echo "  站点：https://$DOMAIN"
+echo "  后台：https://$DOMAIN/admin（密码见 $APP_DIR/.env.local 的 ADMIN_PASSWORD）"
+echo "  采集日志：/var/log/xianbaoju-worker.log"
+echo "  拨测日志：/var/log/xianbaoju-health.log"
+echo
+echo "还需你补三项（都不花钱）："
+echo "  1. .env.local 的 SMTP_USER / SMTP_PASS（QQ 邮箱授权码），不配则用户邮箱登录被拒"
+echo "  2. .env.local 的 VAPID_SUBJECT 改成真实邮箱"
+echo "  3. 备案号填进 /about/privacy 与页脚"
+echo "改完执行：cd $APP_DIR && docker compose --env-file .env.local up -d --build"
+echo
+echo "免费告警：在 .env.local 填 NTFY_TOPIC=随机串，异常会推到 https://ntfy.sh/<topic>"
+echo "验证：curl -s -H \"x-worker-token: <.env.local 里的 WORKER_TOKEN>\" https://$DOMAIN/api/health"

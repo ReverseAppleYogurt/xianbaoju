@@ -1,0 +1,9 @@
+node_modules
+.next
+.next.bak
+data
+scraped
+public/sw.js
+package-lock.json
+*.md
+docs/soak-*.json

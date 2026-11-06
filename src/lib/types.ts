@@ -1,0 +1,137 @@
+export type Channel = {
+  id: number;
+  slug: string;
+  name: string;
+  prefix: string;
+  color: string;
+  grp: string;
+  sort: number;
+  is_active: number;
+  description: string;
+};
+
+export type ChannelWithCount = Channel & { post_count: number };
+
+export type FeedPost = {
+  id: number;
+  channel_id: number;
+  title: string;
+  content: string;
+  image: string;
+  source_name: string;
+  source_url: string;
+  platform: string;
+  price: number | null;
+  coupon: string;
+  status: string;
+  is_pinned: number;
+  is_ad: number;
+  hot: number;
+  pv: number;
+  published_at: string;
+  created_at: string;
+  channel_name: string;
+  channel_prefix: string;
+  channel_color: string;
+  channel_slug: string;
+  comment_count: number;
+  clicks: number;
+};
+
+export type PostImage = {
+  id: number;
+  url: string;
+  width: number;
+  height: number;
+  sort: number;
+  source: string;
+};
+
+export type PostDetail = FeedPost & {
+  /** 详情页图集（按 sort 升序）；无 post_images 行时回退 posts.image */
+  images: PostImage[];
+  links: {
+    id: number;
+    label: string;
+    target_url: string;
+    clicks: number;
+    is_broken: number;
+    checked_at: string;
+  }[];
+};
+
+export type CommentRow = {
+  id: number;
+  post_id: number;
+  author: string;
+  content: string;
+  status: string;
+  created_at: string;
+};
+
+export type RankWindow = "1h" | "3h" | "6h";
+
+export type Source = {
+  id: number;
+  name: string;
+  type: "demo" | "rss" | "json" | "html" | "weibo";
+  channel_id: number;
+  url: string;
+  config: string;
+  platform: string;
+  interval_min: number;
+  is_active: number;
+  last_run_at: string;
+  total_runs: number;
+  ok_runs: number;
+  channel_name?: string;
+  channel_prefix?: string;
+  channel_color?: string;
+  channel_slug?: string;
+};
+
+export type SourceRun = {
+  id: number;
+  source_id: number;
+  started_at: string;
+  finished_at: string;
+  fetched: number;
+  added: number;
+  skipped: number;
+  error: string;
+  source_name?: string;
+};
+
+export type AdSlot = {
+  id: number;
+  title: string;
+  description: string;
+  url: string;
+  position: number;
+  start_at: string;
+  end_at: string;
+  is_active: number;
+};
+
+export type PushChannel = {
+  id: number;
+  user_id: number;
+  name: string;
+  type: string;
+  config: string;
+  enabled: number;
+  fail_count: number;
+  created_at: string;
+};
+
+export type Activity = {
+  id: number;
+  key: string;
+  title: string;
+  platform: string;
+  url: string;
+  color: string;
+  start_at: string;
+  end_at: string;
+  is_active: number;
+};

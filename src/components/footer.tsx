@@ -1,0 +1,32 @@
+import Link from "next/link";
+
+export default function Footer() {
+  return (
+    <footer className="footer">
+      <div className="footer-inner">
+        <div className="footer-note">
+          <div style={{ color: "var(--color-text-secondary)", marginBottom: 6 }}>
+            <strong style={{ letterSpacing: 2 }}>线报局</strong>
+            <span className="dim"> · 全网线报，一局掌握</span>
+          </div>
+          本站线报由程序采集与人工整理，价格与库存随时间变化，请以下单页为准。
+          <br />
+          ICP 备案：备案办理中 · © 2026 线报局 All Rights Reserved
+        </div>
+        <div className="footer-links">
+          <Link href="/about">关于本站</Link>
+          <Link href="/huodong">红包活动</Link>
+          <Link href="/app">安装到桌面</Link>
+          <Link href="/friend">友情链接</Link>
+          <Link href="/about/privacy">隐私政策</Link>
+          <Link href="/about/terms">用户协议</Link>
+          <Link href="/about#disclaimer">免责声明</Link>
+          <Link href="/push">推送配置</Link>
+          <Link href="/nav">全部频道</Link>
+          <a href="/rss.xml">RSS</a>
+          <a href="/sitemap.xml">站点地图</a>
+        </div>
+      </div>
+    </footer>
+  );
+}

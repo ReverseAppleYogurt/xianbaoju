@@ -1,0 +1,85 @@
+"use client";
+
+import { useEffect, useRef, useState } from "react";
+import Link from "next/link";
+import type { RankWindow } from "@/lib/types";
+
+export type RankRow = {
+  id: number;
+  title: string;
+  hot: number;
+  window_clicks: number;
+  channel_prefix: string;
+  channel_color: string;
+  channel_name: string;
+};
+
+const TABS: { key: RankWindow; label: string }[] = [
+  { key: "1h", label: "一小时排行" },
+  { key: "3h", label: "三小时排行" },
+  { key: "6h", label: "六小时排行" },
+];
+
+export default function Ranking({ initial }: { initial: RankRow[] }) {
+  const [tab, setTab] = useState<RankWindow>("1h");
+  const [rows, setRows] = useState<RankRow[]>(initial);
+  const [loading, setLoading] = useState(false);
+  const cache = useRef<Record<string, RankRow[]>>({ "1h": initial });
+
+  useEffect(() => {
+    if (cache.current[tab]) {
+      setRows(cache.current[tab]);
+      return;
+    }
+    let alive = true;
+    setLoading(true);
+    fetch(`/api/rank?window=${tab}`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((data: { items?: RankRow[] }) => {
+        if (!alive) return;
+        const items = data.items ?? [];
+        cache.current[tab] = items;
+        setRows(items);
+      })
+      .catch(() => undefined)
+      .finally(() => alive && setLoading(false));
+    return () => {
+      alive = false;
+    };
+  }, [tab]);
+
+  return (
+    <section className="panel" aria-label="热门排行">
+      <div className="panel-head">
+        <span className="panel-title">热门排行</span>
+        <div className="tabs">
+          {TABS.map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              className={`tab${tab === t.key ? " active" : ""}`}
+              onClick={() => setTab(t.key)}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      <ul className="rank-list" style={{ opacity: loading ? 0.5 : 1 }}>
+        {rows.map((row, index) => (
+          <li key={row.id}>
+            <Link href={`/p/${row.id}`} target="_blank" rel="noopener">
+              <span className={`rank-no${index < 3 ? ` r${index + 1}` : ""}`}>{index + 1}</span>
+              <b className="prefix" style={{ color: row.channel_color, marginRight: 2 }}>
+                {row.channel_prefix}
+              </b>
+              <span className="rank-title">{row.title}</span>
+              <span className="rank-hot">{row.window_clicks} 点</span>
+            </Link>
+          </li>
+        ))}
+        {rows.length === 0 && <li className="empty">窗口内暂无数据</li>}
+      </ul>
+    </section>
+  );
+}

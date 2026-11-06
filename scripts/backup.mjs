@@ -1,0 +1,52 @@
+#!/usr/bin/env node
+/**
+ * 数据库备份：把 data/zhxb.db 复制到 data/backups/zhxb-<时间戳>.db
+ * 建议用 cron 每天跑一次，并保留最近 7 份。
+ */
+import fs from "node:fs";
+import path from "node:path";
+import Database from "better-sqlite3";
+
+const root = process.cwd();
+// 必须跟随 DB_PATH：容器里是 /app/data/zhxb.db，硬编码会在改库名后「找不到文件」直接退出
+const src = process.env.DB_PATH
+  ? path.resolve(root, process.env.DB_PATH)
+  : path.join(root, "data", "zhxb.db");
+// 备份与数据同卷的话磁盘损坏会一起没，生产建议把 BACKUP_DIR 指到另一块盘或挂载
+const dir = process.env.BACKUP_DIR
+  ? path.resolve(root, process.env.BACKUP_DIR)
+  : path.join(root, "data", "backups");
+
+if (!fs.existsSync(src)) {
+  console.error(`[backup] 找不到 ${src}，跳过（可用 DB_PATH 指定）`);
+  process.exit(1);
+}
+
+fs.mkdirSync(dir, { recursive: true });
+
+const stamp = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
+const dest = path.join(dir, `zhxb-${stamp}.db`);
+
+/**
+ * 不能直接 copyFileSync：数据层已切到 WAL，最新写入先在 `-wal` 里，
+ * 只复制主库会拿到「落后若干条」的快照甚至不一致的中间状态。
+ * better-sqlite3 的 backup() 走 SQLite 在线备份 API，自动包含 WAL 内容且保证一致性。
+ */
+const handle = new Database(src, { readonly: true, fileMustExist: true });
+try {
+  await handle.backup(dest);
+} finally {
+  handle.close();
+}
+
+const files = fs
+  .readdirSync(dir)
+  .filter((f) => f.endsWith(".db"))
+  .sort()
+  .reverse();
+
+for (const old of files.slice(7)) {
+  fs.rmSync(path.join(dir, old), { force: true });
+}
+
+console.log(`[backup] 已备份到 ${dest}（保留最近 7 份）`);

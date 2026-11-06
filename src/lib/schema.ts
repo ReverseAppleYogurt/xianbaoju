@@ -1,0 +1,231 @@
+export const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS channels (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  slug TEXT NOT NULL UNIQUE,
+  name TEXT NOT NULL,
+  prefix TEXT NOT NULL,
+  color TEXT NOT NULL,
+  grp TEXT NOT NULL DEFAULT '其他线报',
+  sort INTEGER NOT NULL DEFAULT 0,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  description TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS posts (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_id INTEGER NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT NOT NULL DEFAULT '',
+  image TEXT NOT NULL DEFAULT '',
+  source_name TEXT NOT NULL DEFAULT '',
+  source_url TEXT NOT NULL DEFAULT '',
+  platform TEXT NOT NULL DEFAULT '',
+  price REAL,
+  coupon TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'published',
+  is_pinned INTEGER NOT NULL DEFAULT 0,
+  is_ad INTEGER NOT NULL DEFAULT 0,
+  hot INTEGER NOT NULL DEFAULT 0,
+  pv INTEGER NOT NULL DEFAULT 0,
+  published_at TEXT NOT NULL,
+  fingerprint TEXT UNIQUE,
+  created_at TEXT NOT NULL
+);
+
+-- 一帖多图：列表仍只用 posts.image（首图），详情页按 sort 渲染图集
+CREATE TABLE IF NOT EXISTS post_images (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id INTEGER NOT NULL,
+  url TEXT NOT NULL,
+  width INTEGER NOT NULL DEFAULT 0,
+  height INTEGER NOT NULL DEFAULT 0,
+  sort INTEGER NOT NULL DEFAULT 0,
+  source TEXT NOT NULL DEFAULT '',
+  hash TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'ok',
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_post_images_url ON post_images (post_id, url);
+CREATE INDEX IF NOT EXISTS idx_post_images_post ON post_images (post_id, status, sort);
+
+CREATE TABLE IF NOT EXISTS post_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id INTEGER NOT NULL,
+  raw_url TEXT NOT NULL,
+  target_url TEXT NOT NULL,
+  label TEXT NOT NULL DEFAULT '直达链接',
+  clicks INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS link_clicks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id INTEGER NOT NULL,
+  link_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id INTEGER NOT NULL,
+  author TEXT NOT NULL,
+  content TEXT NOT NULL,
+  status TEXT NOT NULL DEFAULT 'published',
+  created_at TEXT NOT NULL
+);
+
+-- 站内留言反馈（/feedback）：只有内容、可选联系方式与来源页，不存 IP / UA
+CREATE TABLE IF NOT EXISTS feedback (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  content TEXT NOT NULL,
+  contact TEXT NOT NULL DEFAULT '',
+  page_url TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'open',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS activities (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  key TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  platform TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  color TEXT NOT NULL DEFAULT '#1677ff',
+  start_at TEXT NOT NULL,
+  end_at TEXT NOT NULL,
+  is_active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE TABLE IF NOT EXISTS channels_meta (
+  k TEXT PRIMARY KEY,
+  v TEXT NOT NULL
+);
+
+-- 搜索建议：真实搜索词按热度排序（前台只读+累加，无用户隐私字段）
+CREATE TABLE IF NOT EXISTS search_queries (
+  q TEXT PRIMARY KEY,
+  hits INTEGER NOT NULL DEFAULT 1,
+  last_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_search_queries_hits ON search_queries (hits DESC, last_at DESC);
+
+CREATE TABLE IF NOT EXISTS sources (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL DEFAULT 'demo',
+  channel_id INTEGER NOT NULL,
+  url TEXT NOT NULL DEFAULT '',
+  config TEXT NOT NULL DEFAULT '{}',
+  platform TEXT NOT NULL DEFAULT '',
+  interval_min INTEGER NOT NULL DEFAULT 30,
+  is_active INTEGER NOT NULL DEFAULT 1,
+  last_run_at TEXT NOT NULL DEFAULT '',
+  total_runs INTEGER NOT NULL DEFAULT 0,
+  ok_runs INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS source_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  source_id INTEGER NOT NULL,
+  started_at TEXT NOT NULL,
+  finished_at TEXT NOT NULL,
+  fetched INTEGER NOT NULL DEFAULT 0,
+  added INTEGER NOT NULL DEFAULT 0,
+  skipped INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT ''
+);
+
+CREATE TABLE IF NOT EXISTS users (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL UNIQUE,
+  nickname TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'user',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS login_codes (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL,
+  code TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS favorites (
+  user_id INTEGER NOT NULL,
+  post_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, post_id)
+);
+
+CREATE TABLE IF NOT EXISTS read_marks (
+  user_id INTEGER NOT NULL,
+  post_id INTEGER NOT NULL,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY (user_id, post_id)
+);
+
+CREATE TABLE IF NOT EXISTS push_channels (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL DEFAULT 0,
+  name TEXT NOT NULL,
+  type TEXT NOT NULL,
+  config TEXT NOT NULL DEFAULT '{}',
+  enabled INTEGER NOT NULL DEFAULT 1,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS push_logs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  channel_id INTEGER NOT NULL,
+  post_id INTEGER NOT NULL DEFAULT 0,
+  type TEXT NOT NULL,
+  status TEXT NOT NULL,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL DEFAULT 0,
+  endpoint TEXT NOT NULL UNIQUE,
+  p256dh TEXT NOT NULL,
+  auth TEXT NOT NULL,
+  created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS ad_slots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  title TEXT NOT NULL,
+  description TEXT NOT NULL DEFAULT '',
+  url TEXT NOT NULL DEFAULT '',
+  position INTEGER NOT NULL DEFAULT 8,
+  start_at TEXT NOT NULL,
+  end_at TEXT NOT NULL,
+  is_active INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX IF NOT EXISTS idx_posts_status_time ON posts(status, published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_channel_time ON posts(channel_id, published_at DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_title ON posts(title);
+CREATE INDEX IF NOT EXISTS idx_comments_post ON comments(post_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_comments_status ON comments(post_id, status);
+CREATE INDEX IF NOT EXISTS idx_links_post ON post_links(post_id);
+CREATE INDEX IF NOT EXISTS idx_clicks_post_time ON link_clicks(post_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_runs_source_time ON source_runs(source_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS idx_push_logs_time ON push_logs(created_at DESC);
+-- 列表 SQL 是 WHERE status='published' ORDER BY is_pinned DESC, published_at DESC：
+-- status 必须在最左列，否则 WHERE 用不上索引、只能回表 + TEMP B-TREE 排序。
+-- 实测（21MB 库 / 9263 条 published）：offset0 9.37→0.73ms、offset5000 36.5→3.8ms、
+-- offset9000 64.3→6.1ms；首页 SQL 合计 23.0→14.4ms，并根除「库越大越慢」的线性退化。
+CREATE INDEX IF NOT EXISTS idx_posts_status_pin ON posts(
+  status, is_pinned DESC, published_at DESC, id DESC
+);
+CREATE INDEX IF NOT EXISTS idx_read_marks_user_time ON read_marks(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_favorites_user_time ON favorites(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_login_codes_email ON login_codes(email);
+-- 反馈列表实为 ORDER BY created_at DESC，与索引列序一致可避免 filesort
+CREATE INDEX IF NOT EXISTS idx_feedback_time ON feedback(created_at DESC);
+`;

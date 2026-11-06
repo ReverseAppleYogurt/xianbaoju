@@ -1,0 +1,52 @@
+import Link from "next/link";
+import { redirect } from "next/navigation";
+import { isAdmin } from "@/lib/auth";
+import { logoutAction } from "../actions";
+
+export const dynamic = "force-dynamic";
+export const metadata = { robots: { index: false, follow: false } };
+
+export default async function AdminLayout({ children }: { children: React.ReactNode }) {
+  if (!(await isAdmin())) redirect("/admin/login");
+
+  return (
+    <div className="admin-wrap">
+      <header className="admin-top">
+        <Link href="/" className="brand">
+          <span className="brand-mark">局</span>
+          <span style={{ fontSize: 15 }}>线报局</span>
+        </Link>
+        <span className="tag tag-blue">后台</span>
+        <nav className="nav" style={{ marginLeft: "auto" }}>
+          <Link href="/admin" className="nav-link">
+            概览
+          </Link>
+          <Link href="/admin/channels" className="nav-link">
+            频道
+          </Link>
+          <Link href="/admin/sources" className="nav-link">
+            采集
+          </Link>
+          <Link href="/admin/push" className="nav-link">
+            推送
+          </Link>
+          <Link href="/admin/ads" className="nav-link">
+            广告
+          </Link>
+          <Link href="/admin/comments" className="nav-link">
+            评论
+          </Link>
+          <Link href="/" className="nav-link" target="_blank">
+            前台 ↗
+          </Link>
+          <form action={logoutAction}>
+            <button className="mini-btn" type="submit">
+              退出
+            </button>
+          </form>
+        </nav>
+      </header>
+      {children}
+    </div>
+  );
+}

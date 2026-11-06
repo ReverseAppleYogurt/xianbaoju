@@ -1,0 +1,247 @@
+#!/usr/bin/env node
+/**
+ * 外循环验证入口 —— 唯一有权宣布「放行」的地方。
+ *
+ * 为什么要有这个脚本（核心铁律 2 / 6）：
+ * 写代码的 agent 自己跑一条命令看到绿色，不构成独立验证。把「拉环境 → 逐步执行 →
+ * 收集退出码/耗时/日志 → 落盘证据」固化成单一入口后，
+ * 人在 CI 上跑的和 agent 在本机跑的是同一套判定，结论才可被第三方复现。
+ *
+ * 用法：
+ *   npm run verify                 快循环：约束 + 风格 + lint + 类型 + 单测
+ *   npm run verify -- --full       全量：再加 生产构建 + 冒烟 + 接口契约
+ *   npm run verify -- --only=lint,test
+ *
+ * 产物：
+ *   artifacts/verify-YYYYMMDD-HHmmss.json   结构化的每步结果（CI 以此判定）
+ *   artifacts/verify-YYYYMMDD-HHmmss.log    完整日志（复现用）
+ *
+ * 退出码：0 全绿；1 有步骤失败；2 脚本自身/参数错误。
+ */
+import { spawnSync, execSync } from "node:child_process";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { join, resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const ARTIFACTS = join(ROOT, "artifacts");
+
+const argv = process.argv.slice(2);
+const full = argv.includes("--full");
+const onlyArg = argv.find((a) => a.startsWith("--only="));
+const only = onlyArg
+  ? onlyArg
+      .slice("--only=".length)
+      .split(",")
+      .map((s) => s.trim())
+      .filter(Boolean)
+  : null;
+
+const BASE_ENV = { ...process.env, NEXT_TELEMETRY_DISABLED: "1" };
+
+const STEPS = [
+  {
+    id: "constraints",
+    label: "约束扫描",
+    command: "node scripts/check-constraints.mjs --out artifacts/constraints.json",
+    timeoutMs: 120_000,
+  },
+  { id: "format", label: "代码风格", command: "npm run format:check", timeoutMs: 120_000 },
+  { id: "lint", label: "ESLint", command: "npm run lint", timeoutMs: 300_000 },
+  { id: "typecheck", label: "类型检查", command: "npm run typecheck", timeoutMs: 300_000 },
+  { id: "test", label: "单元测试", command: "npm test", timeoutMs: 300_000 },
+  { id: "build", label: "生产构建", command: "npm run build", timeoutMs: 900_000, fullOnly: true },
+  {
+    id: "smoke",
+    label: "冒烟测试（起生产服务打关键路由）",
+    command: "npm run smoke",
+    timeoutMs: 300_000,
+    fullOnly: true,
+    dependsOn: "build",
+    env: { SEED_DEMO: "1" },
+  },
+  {
+    id: "contract",
+    label: "接口契约（OpenAPI + Ajv）",
+    command: "npm run test:contract",
+    timeoutMs: 300_000,
+    fullOnly: true,
+  },
+];
+
+function timestamp() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+}
+
+function gitCommit() {
+  try {
+    return execSync("git rev-parse --short HEAD", {
+      cwd: ROOT,
+      stdio: ["ignore", "pipe", "ignore"],
+    })
+      .toString()
+      .trim();
+  } catch {
+    return null;
+  }
+}
+
+function tail(text, lines = 40) {
+  const all = text.trimEnd().split(/\r?\n/);
+  return all.slice(Math.max(0, all.length - lines)).join("\n");
+}
+
+function main() {
+  const selected = STEPS.filter((s) => (only ? only.includes(s.id) : full ? true : !s.fullOnly));
+  if (selected.length === 0) {
+    console.error(`没有匹配的步骤。可选：${STEPS.map((s) => s.id).join(", ")}`);
+    process.exit(2);
+  }
+
+  const startedAt = new Date();
+  const stamp = timestamp();
+  const jsonPath = join(ARTIFACTS, `verify-${stamp}.json`);
+  const logPath = join(ARTIFACTS, `verify-${stamp}.log`);
+  mkdirSync(ARTIFACTS, { recursive: true });
+
+  const results = [];
+  const logParts = [];
+  const statusById = new Map();
+
+  console.log(
+    `外循环验证  模式：${full ? "full" : only ? `only(${only.join(",")})` : "quick"}  步骤：${selected.length}`
+  );
+  console.log(`Node ${process.version}  ${process.platform}  项目 ${ROOT}`);
+  if (!gitCommit())
+    console.log("注意：当前目录不是 git 仓库，本次证据缺少 commit 锚点（信任阶梯无法升级）。");
+  console.log("");
+
+  for (let i = 0; i < selected.length; i += 1) {
+    const step = selected[i];
+    const index = `[${i + 1}/${selected.length}]`;
+
+    const dep = step.dependsOn ? statusById.get(step.dependsOn) : null;
+    if (step.dependsOn && dep !== "pass") {
+      const skipped = {
+        id: step.id,
+        label: step.label,
+        command: step.command,
+        status: "skipped",
+        exitCode: null,
+        durationMs: 0,
+        reason: `依赖 ${step.dependsOn} 未通过`,
+        tail: "",
+      };
+      results.push(skipped);
+      statusById.set(step.id, "skipped");
+      console.log(`${index} - ${step.label}  跳过（依赖 ${step.dependsOn} 未通过）`);
+      continue;
+    }
+
+    console.log(`${index} ▶ ${step.label}  $ ${step.command}`);
+    const t0 = Date.now();
+    const r = spawnSync(step.command, {
+      cwd: ROOT,
+      shell: true,
+      encoding: "utf8",
+      timeout: step.timeoutMs,
+      env: { ...BASE_ENV, ...(step.env ?? {}) },
+      maxBuffer: 64 * 1024 * 1024,
+    });
+    const durationMs = Date.now() - t0;
+    const exitCode = r.status === null ? -1 : r.status;
+    const output = `${r.stdout ?? ""}${r.stderr ?? ""}`;
+    const status = exitCode === 0 ? "pass" : "fail";
+
+    results.push({
+      id: step.id,
+      label: step.label,
+      command: step.command,
+      status,
+      exitCode,
+      durationMs,
+      tail: tail(output),
+    });
+    statusById.set(step.id, status);
+
+    logParts.push(
+      `===== ${step.id} | ${step.label} | ${status} | exit=${exitCode} | ${durationMs}ms =====\n${output}`
+    );
+
+    const mark = status === "pass" ? "✔" : "✘";
+    console.log(
+      `${index} ${mark} ${step.label}  exit=${exitCode}  ${(durationMs / 1000).toFixed(1)}s`
+    );
+    if (status === "fail") {
+      console.log("  ---- 输出尾部 ----");
+      for (const line of tail(output, 25).split(/\r?\n/)) console.log(`  ${line}`);
+      console.log("  ------------------");
+    }
+    console.log("");
+  }
+
+  const failed = results.filter((r) => r.status === "fail");
+  const ok = failed.length === 0;
+  const finishedAt = new Date();
+
+  const evidence = {
+    generatedAt: finishedAt.toISOString(),
+    startedAt: startedAt.toISOString(),
+    durationMs: finishedAt - startedAt,
+    mode: full ? "full" : only ? "only" : "quick",
+    ok,
+    stage: "见 constraints.json trustLadder.stage",
+    environment: {
+      node: process.version,
+      platform: `${process.platform}-${process.arch}`,
+      gitCommit: gitCommit(),
+      cwd: ROOT,
+    },
+    summary: {
+      total: results.length,
+      passed: results.filter((r) => r.status === "pass").length,
+      failed: failed.length,
+      skipped: results.filter((r) => r.status === "skipped").length,
+    },
+    steps: results,
+  };
+
+  writeFileSync(jsonPath, `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
+  writeFileSync(
+    logPath,
+    [
+      `外循环验证 ${finishedAt.toISOString()}  模式=${evidence.mode}  结果=${ok ? "PASS" : "FAIL"}`,
+      `node=${process.version} platform=${process.platform}-${process.arch} commit=${evidence.environment.gitCommit ?? "none"}`,
+      "",
+      ...logParts,
+      "",
+      "===== 摘要 =====",
+      ...results.map(
+        (r) =>
+          `${r.status.padEnd(7)} ${r.id.padEnd(12)} exit=${String(r.exitCode ?? "-").padStart(4)} ${String(r.durationMs).padStart(6)}ms  ${r.label}`
+      ),
+    ].join("\n"),
+    "utf8"
+  );
+
+  console.log("===== 摘要 =====");
+  for (const r of results) {
+    console.log(
+      `${r.status === "pass" ? "✔" : r.status === "skip" || r.status === "skipped" ? "-" : "✘"} ${r.id.padEnd(12)} exit=${String(r.exitCode ?? "-").padStart(4)}  ${r.label}`
+    );
+  }
+  console.log("");
+  console.log(`结果：${ok ? "PASS" : "FAIL"}`);
+  console.log(`证据：artifacts/verify-${stamp}.json`);
+  console.log(`日志：artifacts/verify-${stamp}.log`);
+  if (!ok) {
+    console.log("");
+    console.log("失败步骤的真因在日志里，不要从头重跑；先读 tail 再改。");
+  }
+
+  process.exit(ok ? 0 : 1);
+}
+
+main();

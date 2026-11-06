@@ -1,0 +1,29 @@
+node_modules
+
+# 构建产物：镜像里由 builder 阶段重新生成，塞进上下文只是浪费
+.next
+.next.bak
+tsconfig.tsbuildinfo
+test-results
+coverage
+
+data
+# 备份是宿主机 ./backups 卷，绝不进镜像（既大又含全量业务数据）
+data/backups/
+backups
+
+scraped
+docs
+.git
+.github
+
+# 本地统计脚本残留 / 压缩包
+tmp-report*.ts
+*.rar
+
+*.log
+.env.local
+.env*.local
+.DS_Store
+README.md
+CHANGELOG.md

@@ -1,0 +1,280 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+import initSqlJs from "sql.js";
+
+import { findDuplicate, normalize, similarity } from "../src/lib/dedupe.ts";
+import { detectPlatform, extractPrice, hasRisk, ruleTitle } from "../src/lib/ai.ts";
+import { isAllowedUrl } from "../src/lib/allowlist.ts";
+import { assertPublicUrl } from "../src/lib/ssrf.ts";
+import { parseStamp, relativeTime } from "../src/lib/format.ts";
+import { escapeHtml, plainText, renderContent, stripTags } from "../src/lib/html.ts";
+import { rateLimit } from "../src/lib/ratelimit.ts";
+import { tryLock, lockState } from "../src/lib/lock.ts";
+import { cached, invalidateReadCache } from "../src/lib/cache.ts";
+import { pickChannelSlug } from "../src/lib/routing.ts";
+import { purgeDemoOnce } from "../src/lib/demo-purge.ts";
+import { DEFAULT_DEAL_PATTERN, hasDealSignal } from "../src/lib/deal-signal.ts";
+import { cleanDetailText, looksPolluted } from "../src/lib/detail-text.ts";
+
+test("去重：归一化忽略标点与大小写", () => {
+  assert.equal(normalize("京东 抽纸24包，29.9元！"), "京东抽纸24包299元");
+  assert.ok(similarity("京东抽纸24包 29.9元", "京东 抽纸24包 29.9 元") > 0.9);
+  assert.ok(similarity("京东抽纸24包", "拼多多芒果5斤") < 0.3);
+});
+
+test("去重：相似标题能命中", () => {
+  const recent = [{ id: 1, title: "京东抽纸24包 到手29.9元" }];
+  const hit = findDuplicate("京东 抽纸24包 到手29.9 元", recent);
+  assert.ok(hit && hit.id === 1);
+  assert.equal(findDuplicate("拼多多金煌芒5斤 19.9", recent), null);
+});
+
+test("去重：同款不同价不判重（价格差超15%或数字集合不相交）", () => {
+  // 只有标题（无 price 字段）→ 走标题数字集合：{29.9} 与 {19.9} 不相交，且相似度本来就高
+  const recent = [{ id: 1, title: "京东抽纸24包 券后29.9元" }];
+  assert.equal(findDuplicate("京东抽纸24包 券后19.9元", recent), null);
+  // 传了 price 字段 → 走价格差：10/29.9 ≈ 33% > 15%
+  assert.equal(
+    findDuplicate(
+      "京东抽纸24包 券后19.9元",
+      [{ id: 1, title: "京东抽纸24包", price: 29.9 }],
+      0.82,
+      {
+        price: 19.9,
+      }
+    ),
+    null
+  );
+});
+
+test("去重：同标题同价仍判重", () => {
+  const recent = [{ id: 1, title: "京东抽纸24包 券后29.9元" }];
+  const hit = findDuplicate("京东抽纸24包 券后29.9元", recent);
+  assert.ok(hit && hit.id === 1);
+  assert.ok(
+    findDuplicate(
+      "京东抽纸24包 券后29.9元",
+      [{ id: 1, title: "京东抽纸24包 券后29.9元", price: 29.9 }],
+      0.82,
+      {
+        price: 29.9,
+      }
+    )
+  );
+});
+
+test("标题压缩：去表情链接、保留价格", () => {
+  const title = ruleTitle("🔥京东羊毛线报：抽纸24包 29.9元 https://u.jd.com/abc [图]");
+  assert.ok(!title.includes("http"));
+  assert.ok(title.includes("29.9"));
+  assert.ok([...title].length <= 31);
+});
+
+test("平台与价格抽取", () => {
+  assert.equal(detectPlatform("天猫超市 抽纸 29.9"), "淘宝");
+  assert.equal(detectPlatform("拼多多百亿补贴"), "拼多多");
+  assert.equal(extractPrice("到手 29.9 元"), 29.9);
+  assert.equal(extractPrice("【¥42.34起】洗发水"), 42.34);
+  assert.equal(extractPrice("没有价格"), null);
+});
+
+test("风险词过滤", () => {
+  assert.equal(hasRisk("正规羊毛线报"), false);
+  assert.equal(hasRisk("代开发票 套现"), true);
+});
+
+test("转链白名单：平台域放行，其他拒绝", () => {
+  assert.equal(isAllowedUrl("https://u.jd.com/abc"), true);
+  assert.equal(isAllowedUrl("https://s.click.taobao.com/x"), true);
+  assert.equal(isAllowedUrl("https://evil.example.com/x"), false);
+  assert.equal(isAllowedUrl("javascript:alert(1)"), false);
+  assert.equal(isAllowedUrl("http://127.0.0.1/"), false);
+  // 采集源域名可动态扩展
+  assert.equal(isAllowedUrl("https://news.ixbk.net/a.html", ["news.ixbk.net"]), true);
+});
+
+test("SSRF：内网与本机地址被拒绝", () => {
+  assert.throws(() => assertPublicUrl("http://127.0.0.1:3000/"), /本机|内网/);
+  assert.throws(() => assertPublicUrl("http://10.0.0.8/feed"), /内网/);
+  assert.throws(() => assertPublicUrl("http://169.254.169.254/latest/meta-data"), /内网/);
+  assert.throws(() => assertPublicUrl("file:///etc/passwd"), /http/);
+  assert.doesNotThrow(() => assertPublicUrl("https://sspai.com/feed"));
+});
+
+test("HTML：转义与富文本渲染都不可注入脚本", () => {
+  assert.equal(
+    escapeHtml('<script>"x"&</script>'),
+    "&lt;script&gt;&quot;x&quot;&amp;&lt;/script&gt;"
+  );
+  const rendered = renderContent('<img src=x onerror="alert(1)">\nhttps://u.jd.com/abc');
+  assert.ok(!rendered.includes("<img"));
+  assert.ok(rendered.includes("&lt;img"));
+  assert.ok(rendered.includes('href="https://u.jd.com/abc"'));
+  assert.ok(rendered.includes('rel="nofollow noopener noreferrer"'));
+});
+
+test("HTML：stripTags / plainText 处理 RSS 富文本", () => {
+  assert.equal(stripTags("<p>你好<br/>世界</p>"), "你好\n世界");
+  const text = plainText("<b>京东</b> 抽纸 29.9 元 " + "长".repeat(400), 20);
+  assert.ok(text.length <= 21);
+  assert.ok(text.includes("京东"));
+});
+
+test("限流：窗口内放行 N 次，超出拒绝", () => {
+  const key = `t-${Date.now()}`;
+  for (let i = 0; i < 3; i++) assert.equal(rateLimit(key, 3, 60_000).ok, true);
+  const blocked = rateLimit(key, 3, 60_000);
+  assert.equal(blocked.ok, false);
+  assert.ok(blocked.retryAfter >= 1);
+});
+
+test("采集锁：同 owner 互斥，不同 owner 可并行", () => {
+  const a = tryLock("test-owner-a");
+  assert.ok(a);
+  assert.equal(lockState().busy, true);
+
+  // 修复前这里是单全局锁：跑 A 源时任何其它源都拿到 null，
+  // 表现为「大量采集任务被 busy 跳过」，所以不同 owner 必须能同时持锁。
+  const b = tryLock("test-owner-b");
+  assert.ok(b);
+
+  // 同一个 owner 重复加锁仍然要被拒绝
+  assert.equal(tryLock("test-owner-a"), null);
+
+  b?.();
+  a?.();
+  assert.equal(lockState().busy, false);
+});
+
+test("读缓存：命中后不再执行取数函数，写操作可清空", async () => {
+  invalidateReadCache();
+  let calls = 0;
+  const fn = async () => {
+    calls++;
+    return { value: calls };
+  };
+  const a = await cached("k", 1000, fn);
+  const b = await cached("k", 1000, fn);
+  assert.equal(calls, 1);
+  assert.deepEqual(a, b);
+  invalidateReadCache();
+  await cached("k", 1000, fn);
+  assert.equal(calls, 2);
+});
+
+test("时间格式：刚刚 / 分钟前", () => {
+  const now = new Date();
+  const stampStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
+    now.getDate()
+  ).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(
+    now.getMinutes()
+  ).padStart(2, "0")}:00`;
+  assert.equal(relativeTime(stampStr), "刚刚");
+  assert.ok(parseStamp(stampStr).getTime() <= Date.now());
+});
+
+test("频道路由：作者优先于栏目，未知作者回落栏目，都不认识返回 undefined", () => {
+  // 作者命中（微博线报栏目里混着多个博主）
+  assert.equal(pickChannelSlug("微博线报", "白菜省钱君"), "baicai");
+  assert.equal(pickChannelSlug("微博线报", "披着羊毛的魔鬼"), "mogui");
+  // 作者有别名
+  assert.equal(pickChannelSlug(undefined, "拼夕夕零食bot"), "xixi");
+  // 作者不认识 → 看栏目
+  assert.equal(pickChannelSlug("豆瓣线报-买组", "momo"), "douban-mai");
+  assert.equal(pickChannelSlug("小嘀咕", ""), "xiaodigu");
+  // 都不认识 → 由调用方回落到源默认频道
+  assert.equal(pickChannelSlug("未知栏目", "路人甲"), undefined);
+  assert.equal(pickChannelSlug(undefined, undefined), undefined);
+});
+
+test("采集质量门：论坛闲聊帖被过滤，优惠帖保留", () => {
+  assert.ok(DEFAULT_DEAL_PATTERN.length > 10);
+  for (const title of [
+    "清风抽纸24包 13元",
+    "88元dy抖音劵包不限新号",
+    "满199减30 叠加店铺券",
+    "到手29.9 免邮",
+  ]) {
+    assert.ok(hasDealSignal(title), `应保留：${title}`);
+  }
+  for (const title of [
+    "ios 27可以地区了",
+    "20点",
+    "狗黄金一入就是高位 年初亏了一万多",
+    "兄弟们 18pro max值得入手吗",
+  ]) {
+    assert.ok(!hasDealSignal(title), `应过滤：${title}`);
+  }
+});
+
+test("正文清洗：去掉面包屑/版权/评论/内联脚本噪声", () => {
+  const raw = [
+    "首页/微博线报/果蔬/文章",
+    "云南白药 养元青洗发水生姜500ml 凑37左右",
+    "",
+    "查看原文原文收藏文章收藏复制文案复制",
+    "版权说明：本站为免费线报整合平台，内容快照源自网络",
+    "本文由系统自动重新抓取更新于2026-11-03 21:49:28",
+    "评论列表1 条",
+    "window.xbCmtImgLogin=0;",
+    "欢迎您发表评论：取消回复",
+    "交流列表",
+  ].join("\n");
+
+  const out = cleanDetailText(raw);
+  assert.ok(out.includes("云南白药"), "正文要保留");
+  for (const junk of ["首页/", "版权说明", "抓取更新", "评论列表", "window.xbCmt", "交流列表"]) {
+    assert.ok(!out.includes(junk), `应清掉：${junk}`);
+  }
+  assert.ok(looksPolluted(raw), "旧内容可被识别为脏数据");
+  assert.ok(!looksPolluted(out), "清洗后不再被判脏");
+});
+
+test("演示数据清理：清掉种子与演示源产出并打标记，真实内容不动（幂等）", async () => {
+  const SQL = await initSqlJs({
+    wasmBinary: Uint8Array.from(fs.readFileSync("node_modules/sql.js/dist/sql-wasm.wasm")).buffer,
+  });
+  const db = new SQL.Database();
+  db.run(`
+    CREATE TABLE posts (id INTEGER PRIMARY KEY AUTOINCREMENT, source_name TEXT NOT NULL DEFAULT '', fingerprint TEXT);
+    CREATE TABLE post_links (post_id INTEGER NOT NULL);
+    CREATE TABLE link_clicks (post_id INTEGER NOT NULL);
+    CREATE TABLE comments (post_id INTEGER NOT NULL);
+    CREATE TABLE favorites (post_id INTEGER NOT NULL);
+    CREATE TABLE read_marks (post_id INTEGER NOT NULL);
+    CREATE TABLE push_logs (post_id INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE sources (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL);
+    CREATE TABLE source_runs (source_id INTEGER NOT NULL);
+    CREATE TABLE channels_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+  `);
+  db.run(`INSERT INTO posts (source_name, fingerprint) VALUES
+    ('蘑菇小牙牙', 'seed-yaya-1'),
+    ('演示源 · 京东好价', 'demo-1'),
+    ('线报酷 · 最新线报', 'real-1')`);
+  db.run(`INSERT INTO post_links (post_id) VALUES (1), (2), (3)`);
+  db.run(`INSERT INTO sources (name) VALUES ('演示源 · 京东好价'), ('线报酷 · 最新线报')`);
+  db.run(`INSERT INTO source_runs (source_id) VALUES (1), (1), (2)`);
+
+  const first = purgeDemoOnce(db);
+  assert.deepEqual(first, { posts: 2, sources: 1 });
+  const count = (sql: string) => Number(db.exec(sql)[0]?.values?.[0]?.[0] ?? 0);
+  assert.equal(count("SELECT COUNT(*) FROM posts"), 1, "只留真实内容");
+  assert.equal(count("SELECT COUNT(*) FROM post_links"), 1, "依赖行按 post_id 一起清");
+  assert.equal(count("SELECT COUNT(*) FROM sources"), 1, "演示源删除，真实源保留");
+  assert.equal(
+    count("SELECT COUNT(*) FROM source_runs WHERE source_id = 1"),
+    0,
+    "演示源运行记录清空"
+  );
+  assert.equal(
+    count("SELECT COUNT(*) FROM channels_meta WHERE k = 'demo_purged'"),
+    1,
+    "写入一次性标记"
+  );
+
+  // 二次执行：标记已存在，直接返回，不再动库
+  assert.deepEqual(purgeDemoOnce(db), { posts: 0, sources: 0 });
+  assert.equal(count("SELECT COUNT(*) FROM posts"), 1);
+});

@@ -1,0 +1,110 @@
+/**
+ * 搜索建议（DB 侧）：取语料 → 纯函数排序（见 suggest-core.ts）→ 返回建议。
+ * 换 PG / Meilisearch 时只需要改这里的取数。
+ */
+
+import { all, getStore, one, runNoCache } from "./db";
+import { stamp } from "./format";
+import { tokenize } from "./fts";
+import {
+  buildTermDictionary,
+  collectPostText,
+  MAX_SUGGEST_INPUT,
+  rankSuggestions,
+  type Suggestion,
+} from "./suggest-core";
+
+export type { Suggestion };
+
+const DICT_TTL_MS = 10 * 60_000;
+// 语料 = 标题 + 正文，单篇正文截 800 字：5000 篇全量太重，取最新 2000 篇足够覆盖常用词
+const DICT_MAX_POSTS = 2000;
+
+type DictCache = { builtAt: number; postCount: number; terms: Map<string, number> };
+
+const g = globalThis as unknown as {
+  __zhxbSuggestDict?: DictCache;
+  __zhxbQuerySeen?: Map<string, number>;
+};
+
+/** 词频词典（标题 + 正文语料）：缓存 10 分钟，或新增 50 条以上就重建 */
+async function termDictionary(): Promise<Map<string, number>> {
+  const countRow = await one<{ c: number }>("SELECT COUNT(*) AS c FROM posts");
+  const postCount = Number(countRow?.c ?? 0);
+  const cached = g.__zhxbSuggestDict;
+  const fresh =
+    cached &&
+    Date.now() - cached.builtAt < DICT_TTL_MS &&
+    Math.abs(cached.postCount - postCount) < 50;
+
+  if (fresh) return cached.terms;
+
+  const rows = await all<{ title: string; content: string }>(
+    "SELECT title, content FROM posts ORDER BY id DESC LIMIT ?",
+    [DICT_MAX_POSTS]
+  );
+  const terms = buildTermDictionary(rows.map(collectPostText));
+  g.__zhxbSuggestDict = { builtAt: Date.now(), postCount, terms };
+  return terms;
+}
+
+async function suggestNames(): Promise<string[]> {
+  const rows = await all<{ name: string }>(
+    `SELECT name FROM channels WHERE is_active = 1
+     UNION
+     SELECT DISTINCT platform FROM posts WHERE platform <> ''
+     LIMIT 60`
+  );
+  return rows.map((row) => row.name).filter(Boolean);
+}
+
+/** 记录一次真实搜索（同词 60s 内只写一次，避免分页/刷新刷量） */
+export async function recordSearchQuery(input: string): Promise<void> {
+  const q = String(input ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .slice(0, MAX_SUGGEST_INPUT);
+  if (!q || !tokenize(q).length) return;
+
+  const now = Date.now();
+  const seen = g.__zhxbQuerySeen ?? new Map<string, number>();
+  g.__zhxbQuerySeen = seen;
+  const key = q.toLowerCase();
+  if (now - (seen.get(key) ?? 0) < 60_000) return;
+  if (seen.size > 2000) seen.clear();
+  seen.set(key, now);
+
+  // 搜索记账不改帖子内容：走 runNoCache，否则每次搜索首页都会把列表/频道/排行的读缓存全部清空
+  await runNoCache(
+    `INSERT INTO search_queries (q, hits, last_at) VALUES (?, 1, ?)
+     ON CONFLICT(q) DO UPDATE SET hits = hits + 1, last_at = excluded.last_at`,
+    [q, stamp()]
+  );
+}
+
+/** 启动时预热词典，避免第一次联想请求承担建表耗时 */
+export async function warmSuggest(): Promise<void> {
+  try {
+    await termDictionary();
+  } catch {
+    /* 预热失败没关系，下次请求会重试 */
+  }
+}
+
+export async function suggest(input: string, limit = 8): Promise<Suggestion[]> {
+  await getStore(); // 冷启动时库是懒加载的
+  const [popular, terms, names] = await Promise.all([
+    all<{ q: string; hits: number }>(
+      "SELECT q, hits FROM search_queries ORDER BY hits DESC, last_at DESC LIMIT 60"
+    ),
+    termDictionary(),
+    suggestNames(),
+  ]);
+  return rankSuggestions(input, { terms, popular, names, limit });
+}
+
+/** 测试/运维用：清掉内存缓存 */
+export function clearSuggestCache() {
+  g.__zhxbSuggestDict = undefined;
+  g.__zhxbQuerySeen = undefined;
+}

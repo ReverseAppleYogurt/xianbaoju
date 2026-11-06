@@ -1,0 +1,70 @@
+import crypto from "node:crypto";
+import { cookies } from "next/headers";
+import { getUser } from "./queries";
+
+const COOKIE = "zh_user";
+const TTL_MS = 1000 * 60 * 60 * 24 * 14;
+
+const g = globalThis as unknown as { __zhxbUserSecret?: string };
+
+/**
+ * 用户会话签名密钥。
+ *
+ * 旧实现是 `USER_SECRET || ADMIN_SECRET || "zhxb-dev-secret"`：两个环境变量都没配时，
+ * 任何人都能离线算出 `hex(HMAC("zhxb-dev-secret", "1.<exp>")).slice(0,32)`，
+ * 伪造任意 uid 的登录态（读别人的收藏与已读）。缺失时改为进程内随机密钥。
+ */
+function secret(): string {
+  const configured = process.env.USER_SECRET?.trim() || process.env.ADMIN_SECRET?.trim();
+  if (configured) return configured;
+
+  if (!g.__zhxbUserSecret) {
+    g.__zhxbUserSecret = crypto.randomBytes(32).toString("base64url");
+    console.error(
+      "[安全] 未设置 USER_SECRET / ADMIN_SECRET，已生成本次进程的临时随机密钥（重启后用户需要重新获取验证码登录）"
+    );
+  }
+  return g.__zhxbUserSecret;
+}
+
+function sign(payload: string): string {
+  return crypto.createHmac("sha256", secret()).update(payload).digest("hex").slice(0, 32);
+}
+
+/** 仅在 Server Action / Route Handler 中调用 */
+export async function setUserCookie(userId: number) {
+  const payload = `${userId}.${Date.now() + TTL_MS}`;
+  const jar = await cookies();
+  jar.set(COOKIE, `${payload}.${sign(payload)}`, {
+    httpOnly: true,
+    sameSite: "lax",
+    secure: process.env.NODE_ENV === "production",
+    path: "/",
+    maxAge: Math.floor(TTL_MS / 1000),
+  });
+}
+
+export async function clearUserCookie() {
+  const jar = await cookies();
+  jar.delete(COOKIE);
+}
+
+export async function currentUser() {
+  const jar = await cookies();
+  const raw = jar.get(COOKIE)?.value;
+  if (!raw) return null;
+
+  const parts = raw.split(".");
+  if (parts.length !== 3) return null;
+  const [id, exp, sig] = parts;
+  const payload = `${id}.${exp}`;
+  const expected = sign(payload);
+  if (sig.length !== expected.length) return null;
+  try {
+    if (!crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(expected))) return null;
+  } catch {
+    return null;
+  }
+  if (Number(exp) < Date.now()) return null;
+  return (await getUser(Number(id))) ?? null;
+}

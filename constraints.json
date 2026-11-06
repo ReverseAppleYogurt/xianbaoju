@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "updatedAt": "2026-11-06",
+  "owner": "human",
+  "note": "本文件的 rules 数组只允许人类修改。AI 只能读取并遵守；发现规则不合理时输出建议，不得自行放宽或删除。",
+  "trustLadder": {
+    "levels": ["L0 人工全审", "L1 抽样审", "L2 只审证据", "L3 自动合并"],
+    "stage": "L0",
+    "stageName": "人工全审",
+    "assessedAt": "2026-11-06",
+    "rationale": [
+      "仓库尚未 git init，CI 配置(.github/workflows/ci.yml)在本地从未被任何干净 runner 触发过，所以「CI 绿」目前不构成证据。",
+      "lint / test / smoke 全部由写代码的一方在本机执行，属于自证，不满足铁律 2 的「独立验证进程」。",
+      "此前缺少机器可读约束与本文件之外的可执行门槛，规范只存在于对话与文档里，靠记忆维持。"
+    ],
+    "promoteTo": {
+      "target": "L1 抽样审",
+      "gates": [
+        "git init 并首次 push，CI 在干净 runner 上连续 3 个不同提交跑绿。",
+        "npm run verify -- --full 产出的 artifacts/ 证据可被第三人按复现步骤重现。",
+        "全部 block 级约束由 CI 强制；连续 10 次改动无人手动修改本文件的 rules 数组。"
+      ]
+    },
+    "regressTo": "出现任意一次「CI 绿但线上或回归出错」，立刻回退 L0，并把该故障写成一条新的 block 约束。"
+  },
+  "scan": {
+    "include": ["src", "scripts", "tests", "tools"],
+    "exclude": ["node_modules", ".next", "data", "artifacts", "test-results", "playwright-report"],
+    "extensions": [".ts", ".tsx", ".mjs", ".js"]
+  },
+  "rules": [
+    {
+      "id": "no-wasm-bm25",
+      "severity": "block",
+      "enforcement": "scan",
+      "title": "FTS4 没有 bm25()",
+      "why": "官方 sqlite wasm 只编了 FTS3/FTS4，SQL 里写 bm25() 会运行时报 no such function；类型检查和单测都发现不了。",
+      "instead": "用 matchinfo(t,'pcnalx') 取命中数据，在 src/lib/fts.ts 里自算 BM25，并通过自定义函数 fts_rank() 交给 SQL 排序。",
+      "files": ["src/**/*.ts", "src/**/*.tsx", "scripts/**/*.mjs"],
+      "allowFiles": [],
+      "pattern": "(?:select|order\\s+by)[^;\\n]*\\bbm25\\s*\\(",
+      "flags": "i"
+    },
+    {
+      "id": "no-new-sqljs-import",
+      "severity": "block",
+      "enforcement": "scan",
+      "title": "禁止新增 sql.js 依赖（数据层已迁 better-sqlite3）",
+      "why": "sql.js 是全内存 wasm，db.export() 落盘是「关库→读文件→重开库」，会丢自定义函数与 WAL 语义，是上一轮 cjk_tokens/fts_rank 丢失的根因。",
+      "instead": "统一走 src/lib/db.ts 的 better-sqlite3 连接（WAL）；确需兼容旧代码时复用现有 6 个存量文件。",
+      "files": ["src/**/*.ts", "src/**/*.tsx", "scripts/**/*.mjs"],
+      "allowFiles": [
+        "src/lib/db.ts",
+        "src/lib/fts.ts",
+        "src/lib/migrations.ts",
+        "src/lib/seed.ts",
+        "src/lib/defaults.ts",
+        "src/lib/demo-purge.ts",
+        "scripts/author-coverage.mjs",
+        "scripts/poc-better-sqlite3.mjs"
+      ],
+      "pattern": "from\\s+['\"]sql\\.js['\"]|require\\(\\s*['\"]sql\\.js['\"]\\s*\\)"
+    },
+    {
+      "id": "no-hardcoded-image-host",
+      "severity": "block",
+      "enforcement": "scan",
+      "title": "图床域名必须走白名单",
+      "why": "next/image 的 optimizer 由服务器发起请求，放通任意域名等于把站点变成 SSRF 代理；组件直接引用未登记图床会整页 400 破图。",
+      "instead": "域名加进 src/lib/image-hosts.ts 的 IMAGE_HOSTS（单一来源，next.config 由它生成），组件侧用 canOptimize() 判断，未知域名回退原生 img 并带 onError。",
+      "files": ["src/**/*.ts", "src/**/*.tsx"],
+      "allowFiles": [],
+      "pattern": "https?://[a-z0-9.-]+/[^\\s\"')]*\\.(?:jpg|jpeg|png|webp|gif)",
+      "flags": "i",
+      "useImageHosts": true
+    },
+    {
+      "id": "no-public-secret",
+      "severity": "block",
+      "enforcement": "scan",
+      "title": "密钥不得进入 NEXT_PUBLIC_*",
+      "why": "NEXT_PUBLIC_ 前缀的变量会被内联进客户端 bundle，WORKER_TOKEN / AI_API_KEY / VAPID 私钥一旦进来等于公开泄露。",
+      "instead": "只在服务端 Route Handler / Server Action 中读取 process.env，客户端通过 API 间接调用。",
+      "files": ["src/**/*.ts", "src/**/*.tsx"],
+      "allowFiles": [],
+      "pattern": "NEXT_PUBLIC_[A-Z0-9_]*(SECRET|TOKEN|PASSWORD|PRIVATE|API_KEY)"
+    },
+    {
+      "id": "no-new-cjx8-source",
+      "severity": "warn",
+      "enforcement": "scan",
+      "title": "cjx8.com 抓取源冻结，不再新增",
+      "why": "cjx8 robots.txt 明令封禁 AI 爬虫，详情页有 WAF 人机校验，长期抓取有技术与法律风险；它不是可依赖的上游。",
+      "instead": "新增源优先授权 API / RSS；确需补量只保留标题+链接，并按 docs 的合规要求逐步迁移。",
+      "files": ["src/**/*.ts", "src/**/*.tsx"],
+      "allowFiles": ["src/lib/defaults.ts"],
+      "pattern": "cjx8\\.com"
+    },
+    {
+      "id": "no-dev-build-conflict",
+      "severity": "manual",
+      "enforcement": "manual",
+      "title": "dev 运行时禁止执行 next build",
+      "why": "next build 与 next dev 共用 .next 目录，同时写会把 dev 的增量缓存写坏，表现为整站 500 或样式丢失，且不易归因。",
+      "instead": "改完代码用 npm run dev:restart（Invoke-CimMethod Win32_Process Create 拉起），需要构建证据时先停 dev 或改用独立 outDir。",
+      "files": [],
+      "allowFiles": []
+    },
+    {
+      "id": "no-module-level-mutable-cache",
+      "severity": "manual",
+      "enforcement": "manual",
+      "title": "跨请求缓存必须挂 globalThis 且可失效",
+      "why": "Next dev/build 会重复求值模块，模块级 let 缓存会导致索引就绪标志、词典缓存在热更新后永久为真/永久为空；closeStore 未清零是已知 bug。",
+      "instead": "状态挂 globalThis，closeStore() 里显式清零，冷启动判断前先 await getStore()。",
+      "files": [],
+      "allowFiles": []
+    },
+    {
+      "id": "no-powershell-inline-dollar",
+      "severity": "manual",
+      "enforcement": "manual",
+      "title": "Windows 侧脚本写成 .ps1 用 -File 执行",
+      "why": "行内 powershell -Command 的 $ 变量会被外层 shell 吃掉，Add-Type 里的 class 会被 PowerShell 5 当 PowerShell 类解析，导致脚本行为与预期不一致。",
+      "instead": "把脚本落成 scripts/*.ps1，用 powershell -NoProfile -ExecutionPolicy Bypass -File 执行；C# 片段只写 interface/enum。",
+      "files": [],
+      "allowFiles": []
+    }
+  ]
+}

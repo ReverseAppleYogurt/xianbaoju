@@ -1,0 +1,129 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { PostImage } from "@/lib/types";
+
+/**
+ * 详情页图集 + 灯箱。
+ *
+ * 用原生 <img> 而不是 next/image：详情页要的是原图（对标站是 2000px 的 mw2000），
+ * 再走 optimizer 会在缩放/拖拽时反复转码；列表缩略图仍由 feed.tsx 的 thumbSrc 负责。
+ */
+export default function PostGallery({ images, alt }: { images: PostImage[]; alt: string }) {
+  const [open, setOpen] = useState(-1);
+  const [zoom, setZoom] = useState(1);
+  const [xy, setXY] = useState({ x: 0, y: 0 });
+  const [failed, setFailed] = useState<Record<number, boolean>>({});
+  const drag = useRef<{ x: number; y: number } | null>(null);
+
+  const close = useCallback(() => {
+    setOpen(-1);
+    setZoom(1);
+    setXY({ x: 0, y: 0 });
+  }, []);
+
+  useEffect(() => {
+    if (open < 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+        setOpen((i) =>
+          e.key === "ArrowRight" ? Math.min(images.length - 1, i + 1) : Math.max(0, i - 1)
+        );
+        // 切图必须复位缩放/位移，否则下一张会沿用上一张的放大状态
+        setZoom(1);
+        setXY({ x: 0, y: 0 });
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    document.body.style.overflow = "hidden";
+    return () => {
+      document.removeEventListener("keydown", onKey);
+      document.body.style.overflow = "";
+    };
+  }, [open, images.length, close]);
+
+  if (!images.length) return null;
+
+  const current = open >= 0 ? images[open] : null;
+
+  return (
+    <>
+      <div className="post-gallery">
+        {images.map((img, i) => {
+          const first = i === 0;
+          return (
+            <button
+              key={img.id || img.url}
+              type="button"
+              className={`post-gallery-item${first ? " is-lead" : ""}`}
+              onClick={() => setOpen(i)}
+              aria-label={`放大第 ${i + 1} 张图`}
+            >
+              {failed[i] ? (
+                <span className="img-failed" aria-hidden="true" />
+              ) : (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={img.url}
+                  alt={`${alt} 图 ${i + 1}`}
+                  width={img.width || undefined}
+                  height={img.height || undefined}
+                  loading={first ? "eager" : "lazy"}
+                  decoding="async"
+                  referrerPolicy="no-referrer"
+                  onError={() => setFailed((s) => ({ ...s, [i]: true }))}
+                />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {current ? (
+        <div className="lightbox" role="dialog" aria-modal="true" onClick={close}>
+          <div
+            className="lightbox-stage"
+            onClick={(e) => e.stopPropagation()}
+            onWheel={(e) => {
+              const next = Math.min(4, Math.max(1, zoom - e.deltaY * 0.0015 * zoom));
+              setZoom(next);
+            }}
+            onPointerDown={(e) => {
+              drag.current = { x: e.clientX - xy.x, y: e.clientY - xy.y };
+              e.currentTarget.setPointerCapture(e.pointerId);
+            }}
+            onPointerMove={(e) => {
+              if (drag.current)
+                setXY({ x: e.clientX - drag.current.x, y: e.clientY - drag.current.y });
+            }}
+            onPointerUp={() => {
+              drag.current = null;
+            }}
+            onPointerCancel={() => {
+              drag.current = null;
+            }}
+          >
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img
+              src={current.url}
+              alt={`${alt} 大图`}
+              referrerPolicy="no-referrer"
+              draggable={false}
+              style={{
+                transform: `translate(${xy.x}px, ${xy.y}px) scale(${zoom})`,
+                touchAction: "pinch-zoom",
+              }}
+            />
+          </div>
+          <button type="button" className="lightbox-close" onClick={close} aria-label="关闭">
+            ×
+          </button>
+          <span className="lightbox-count">
+            {open + 1} / {images.length}
+          </span>
+        </div>
+      ) : null}
+    </>
+  );
+}

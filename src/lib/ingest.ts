@@ -1,0 +1,375 @@
+import crypto from "node:crypto";
+import { flushNow, insert, one, run } from "./db";
+import { fetchSource, type RawItem } from "./fetchers";
+import { detectPlatform, extractPrice, hasRisk, rewriteTitle } from "./ai";
+import { findDuplicate } from "./dedupe";
+import { isAllowedUrl, safeHost } from "./allowlist";
+import { publish } from "./bus";
+import { dispatchPost } from "./push";
+import { stamp, stampMinutesAgo, parseStamp } from "./format";
+import {
+  getChannelBySlug,
+  getPost,
+  getPostIdByFingerprint,
+  getRecentTitles,
+  getSimilarTitles,
+  getSource,
+  getSourcePostTitles,
+  getSourcePostUrls,
+  getSources,
+  recordSourceRun,
+} from "./queries";
+import { stripTags } from "./html";
+import { tryLock } from "./lock";
+import { pickChannelSlug } from "./routing";
+import { imageHash, isUsableImage } from "./post-images";
+
+export type IngestResult = {
+  sourceId: number;
+  sourceName: string;
+  fetched: number;
+  added: number;
+  skipped: number;
+  error: string;
+  pushed: number;
+  busy?: boolean;
+};
+
+export type IngestBatch = {
+  added: number;
+  skipped: number;
+  pushed: number;
+  ids: number[];
+};
+
+function fingerprint(sourceId: number, item: RawItem): string {
+  const raw = `${sourceId}:${item.url || item.title}`;
+  return crypto.createHash("sha1").update(raw).digest("hex");
+}
+
+/** 来源发布时间解析：只有「格式合法（YYYY-MM-DD HH:mm:ss）且不晚于当前时间」才采用，
+ *  否则回落为抓取时间。防源站时间在未来的脏数据把帖子钉在列表顶部。 */
+function resolvePublishedAt(raw?: string): string {
+  if (raw && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)) {
+    const d = parseStamp(raw);
+    if (Number.isFinite(d.getTime()) && d.getTime() <= Date.now()) return raw;
+  }
+  return stampMinutesAgo(0);
+}
+
+/** 外部导入来源的合成 ID（保证与内置源不冲突，且跨进程稳定） */
+export function externalSourceId(sourceName: string): number {
+  const hash = crypto.createHash("sha1").update(sourceName).digest();
+  return 100000 + (hash.readUInt32BE(0) % 800000);
+}
+
+/**
+ * 直达链接白名单校验：非白名单域名时返回 null，调用处跳过落库。
+ * 之前静默替换成平台首页（甚至固定京东）——伪造的「直达链接」会误导用户，
+ * 点击统计也全部失真；宁可没有按钮，也不放假链接。
+ */
+function safeLink(item: RawItem, sourceUrl: string): string | null {
+  const sourceHost = safeHost(sourceUrl);
+  if (item.url && isAllowedUrl(item.url, sourceHost ? [sourceHost] : [])) return item.url;
+  return null;
+}
+
+/**
+ * 把一批原始条目走完「标题重写 → 风险过滤 → 去重 → 入库 → SSE → 推送」。
+ * 供内部采集（runSource）与外部导入（/api/import）共用。
+ */
+export async function ingestItems(input: {
+  sourceId: number;
+  sourceName: string;
+  sourceUrl: string;
+  channelId: number;
+  platform?: string;
+  items: RawItem[];
+  push?: boolean;
+}): Promise<IngestBatch> {
+  const { sourceId, sourceName, sourceUrl, channelId, platform: sourcePlatform } = input;
+  const recent = await getRecentTitles(300);
+  const seen = new Set<string>();
+  const channelCache = new Map<string, number>();
+  const ids: number[] = [];
+  let added = 0;
+  let skipped = 0;
+  let pushed = 0;
+
+  // 作者优先于栏目：同一个「微博线报」栏目里，不同博主应该落到各自的频道
+  const resolveChannel = async (category?: string, author?: string): Promise<number> => {
+    const slug = pickChannelSlug(category, author);
+    if (!slug) return channelId;
+    if (channelCache.has(slug)) return channelCache.get(slug)!;
+    const channel = await getChannelBySlug(slug);
+    const id = channel?.id ?? channelId;
+    channelCache.set(slug, id);
+    return id;
+  };
+
+  /**
+   * 重复内容不重复入库，但作者信息是新的：既有条目若还压在「源默认频道」里
+   * （早期没有作者路由时入库的），顺手把它归位到作者频道，否则那个频道永远是空的。
+   * 只动 channel_id，标题/正文/时间都不碰，可重复执行。
+   */
+  const rerouteIfNeeded = async (postId: number, item: RawItem) => {
+    const authorChannel = await resolveChannel(item.category, item.author);
+    if (authorChannel === channelId) return;
+    const existing = await one<{ channel_id: number }>(
+      `SELECT channel_id FROM posts WHERE id = ?`,
+      [postId]
+    );
+    if (existing && Number(existing.channel_id) === channelId) {
+      await run(`UPDATE posts SET channel_id = ? WHERE id = ?`, [authorChannel, postId]);
+    }
+  };
+
+  for (const item of input.items) {
+    if (!item.title) {
+      skipped++;
+      continue;
+    }
+    if (hasRisk(item.title)) {
+      skipped++;
+      continue;
+    }
+
+    const fp = fingerprint(sourceId, item);
+    const sameSourceId = seen.has(fp) ? undefined : await getPostIdByFingerprint(fp);
+    if (seen.has(fp) || sameSourceId) {
+      // 同源同 URL 的老条目：早期入库时可能还没有作者，按本次列表项补一次频道归位
+      if (sameSourceId) await rerouteIfNeeded(sameSourceId, item);
+      skipped++;
+      continue;
+    }
+    seen.add(fp);
+
+    const platform = item.platform || sourcePlatform || detectPlatform(item.title);
+    const { title } = await rewriteTitle(item.title, platform);
+    if (!title) {
+      skipped++;
+      continue;
+    }
+
+    // 候选池 = 最近 300 条 ∪ 全文索引召回的相近标题（全库，不限时间窗口）
+    // 必须带上候选的 price：否则「同款更好价」在入库路线径上仍会被 0.82 的相似度判重丢掉
+    // （dedupe.ts 的价格豁免只有在两边都有价格时才生效）。
+    const candidates = new Map<number, { title: string; price: number | null }>();
+    for (const row of recent) candidates.set(row.id, { title: row.title, price: row.price });
+    for (const row of await getSimilarTitles(title)) {
+      candidates.set(row.id, { title: row.title, price: row.price });
+    }
+    const dup = findDuplicate(
+      title,
+      Array.from(candidates, ([id, row]) => ({ id, title: row.title, price: row.price })),
+      0.82,
+      { price: item.price ?? null }
+    );
+    if (dup) {
+      await rerouteIfNeeded(dup.id, item);
+      skipped++;
+      continue;
+    }
+
+    const price = item.price ?? extractPrice(item.title);
+    // 来源站给了原始发布时间（补历史存档用）就照它入库，否则用抓取时间
+    const publishedAt = resolvePublishedAt(item.publishedAt);
+    const postChannelId = await resolveChannel(item.category, item.author);
+    const body = stripTags(item.description ?? "");
+    // 只存纯正文。以前还拼了「来源：… / 抓取时间：…」两行模板，但详情页已经用
+    // source_name / published_at 字段单独渲染，这串模板纯属冗余：它会被
+    // 悬停预览带出来干扰阅读、被 FTS 索引成高频噪声词、还占 RSC payload。
+    const content = body || title;
+
+    const id = await insert(
+      `INSERT INTO posts (channel_id, title, content, image, source_name, source_url, platform, price,
+        status, is_pinned, is_ad, hot, pv, published_at, fingerprint, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'published', 0, 0, 0, 0, ?, ?, ?)`,
+      [
+        postChannelId,
+        title,
+        content,
+        item.image ?? "",
+        sourceName,
+        item.url || sourceUrl,
+        platform,
+        price,
+        publishedAt,
+        fp,
+        publishedAt,
+      ]
+    );
+
+    if (!id) {
+      skipped++;
+      continue;
+    }
+
+    // 图集：新采集优先用 item.images，老源只有单图时也落一条，详情页逻辑保持统一
+    const gallery = (item.images?.length ? item.images : item.image ? [item.image] : [])
+      .filter(isUsableImage)
+      .slice(0, 9);
+    if (gallery.length) {
+      const createdAt = stamp();
+      // 一次事务写完：逐条 insert() 会每张图都清一次全站读缓存 + 重置 checkpoint
+      await run("BEGIN");
+      try {
+        for (let i = 0; i < gallery.length; i++) {
+          await run(
+            `INSERT OR IGNORE INTO post_images (post_id, url, sort, source, hash, status, created_at)
+             VALUES (?, ?, ?, ?, ?, 'ok', ?)`,
+            [
+              id,
+              gallery[i],
+              i,
+              item.images?.length ? "collect" : "legacy",
+              imageHash(gallery[i]),
+              createdAt,
+            ]
+          );
+        }
+        await run("COMMIT");
+      } catch (err) {
+        await run("ROLLBACK");
+        throw err;
+      }
+    }
+
+    const link = safeLink(item, sourceUrl);
+    // 非白名单链接不落 post_links：详情页没有 link 行就不渲染「直达」按钮
+    if (link) {
+      await insert(
+        `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks)
+         VALUES (?, ?, ?, ?, 0)`,
+        [id, item.url || link, link, `${platform || "活动"}直达链接`]
+      );
+    }
+
+    recent.unshift({ id, title, price: item.price ?? null });
+    added++;
+    ids.push(id);
+
+    const post = await getPost(id);
+    if (post) {
+      publish({
+        id: post.id,
+        channel_slug: post.channel_slug,
+        channel_name: post.channel_name,
+        channel_prefix: post.channel_prefix,
+        channel_color: post.channel_color,
+        title: post.title,
+        content: post.content,
+        platform: post.platform,
+        price: post.price,
+        hot: post.hot,
+        published_at: post.published_at,
+        comment_count: post.comment_count,
+      });
+      if (input.push !== false) {
+        try {
+          const res = await dispatchPost(post);
+          pushed += res.sent;
+        } catch {
+          /* 推送失败不影响入库 */
+        }
+      }
+    }
+  }
+
+  return { added, skipped, pushed, ids };
+}
+
+/** 带互斥锁的采集入口：调度器与手动触发不会同时抓同一个源 */
+export async function runSource(sourceId: number): Promise<IngestResult> {
+  const release = tryLock(`source-${sourceId}`);
+  if (!release) {
+    return {
+      sourceId,
+      sourceName: `#${sourceId}`,
+      fetched: 0,
+      added: 0,
+      skipped: 0,
+      error: "已有采集任务在执行，本次跳过",
+      pushed: 0,
+      busy: true,
+    };
+  }
+  try {
+    return await runSourceUnlocked(sourceId);
+  } finally {
+    release();
+  }
+}
+
+async function runSourceUnlocked(sourceId: number): Promise<IngestResult> {
+  const startedAt = stamp();
+  const source = await getSource(sourceId);
+  if (!source) {
+    return {
+      sourceId,
+      sourceName: `#${sourceId}`,
+      fetched: 0,
+      added: 0,
+      skipped: 0,
+      error: "采集源不存在",
+      pushed: 0,
+    };
+  }
+
+  let items: RawItem[] = [];
+  let error = "";
+  try {
+    // 把已入库的 URL 和标题传给抓取器：翻页时这些条目不占「每作者 N 条」的配额，
+    // 否则配额永远被第一页的老帖吃光，深页里的博主一个都进不来。
+    // 标题集合拦「换 URL 重发」的置顶/bump 帖（论坛源跳过率 71-94% 的主因）
+    const knownUrls = await getSourcePostUrls(source.name);
+    const knownTitles = new Set(
+      (await getSourcePostTitles(source.name)).map((t) => t.replace(/\s+/g, "").toLowerCase())
+    );
+    items = await fetchSource(source, { knownUrls, knownTitles });
+  } catch (err) {
+    error = (err as Error).message || "抓取失败";
+  }
+
+  const batch = await ingestItems({
+    sourceId: source.id,
+    sourceName: source.name,
+    sourceUrl: source.url,
+    channelId: source.channel_id,
+    platform: source.platform,
+    items,
+  });
+
+  const finishedAt = stamp();
+  await recordSourceRun({
+    sourceId: source.id,
+    startedAt,
+    finishedAt,
+    fetched: items.length,
+    added: batch.added,
+    skipped: batch.skipped,
+    error,
+    ok: !error,
+  });
+
+  await flushNow();
+
+  return {
+    sourceId: source.id,
+    sourceName: source.name,
+    fetched: items.length,
+    added: batch.added,
+    skipped: batch.skipped,
+    error,
+    pushed: batch.pushed,
+  };
+}
+
+export async function runActiveSources(): Promise<IngestResult[]> {
+  const sources = (await getSources()).filter((s) => s.is_active);
+  const results: IngestResult[] = [];
+  for (const source of sources) {
+    results.push(await runSource(source.id));
+  }
+  return results;
+}

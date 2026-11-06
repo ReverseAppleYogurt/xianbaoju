@@ -1,0 +1,57 @@
+import type { NextConfig } from "next";
+import { IMAGE_REMOTE_PATTERNS } from "./src/lib/image-hosts";
+
+const securityHeaders = [
+  { key: "X-Content-Type-Options", value: "nosniff" },
+  { key: "X-Frame-Options", value: "SAMEORIGIN" },
+  { key: "Referrer-Policy", value: "strict-origin-when-cross-origin" },
+  { key: "Permissions-Policy", value: "camera=(), microphone=(), geolocation=()" },
+  { key: "X-DNS-Prefetch-Control", value: "on" },
+  // 只对 https 生效，http 下浏览器忽略；未加 preload 是因为它要求域名永久 https 且提交白名单
+  { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
+  // 隔离 window 引用，降低被 iframe/被打开页反向操作的风险
+  { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+];
+
+const nextConfig: NextConfig = {
+  // 刻意不设 distDir 做 build/dev 隔离：standalone 产物路径固定是 .next/standalone
+  // 与 .next/static，Dockerfile:36-37 的 COPY、.dockerignore:4、eslint.config.mjs:7、
+  // scripts/e2e-server.mjs:22 的 BUILD_ID 探测、tsconfig.json:30-31 与 next-env.d.ts:3-4
+  // 的类型引用都硬编码了 .next；改用 NEXT_DIST_DIR 会让这些路径静默失配（Docker COPY
+  // 失败、E2E 误判无构建而退回 dev）。所以 build 与 dev 仍共用 .next：跑 build/smoke/
+  // contract 前必须先停掉 dev（见 npm run dev:safe 干净启动 / dev:watch 守护），不要并行。
+  output: "standalone",
+  poweredByHeader: false,
+  // better-sqlite3 是原生模块（.node 二进制），必须当外部依赖交给 Node 运行时加载，
+  // 让 bundler 打包会报 "Cannot find module better_sqlite3.node"
+  serverExternalPackages: ["better-sqlite3"],
+  // 说明：Next 16 生产模式的内置 gzip 是生效的（curl 实测首页 162KB → 25.7KB，6.3:1）。
+  // 曾误判为「已移除」是因为 Invoke-WebRequest 会自动解压并剥离 Content-Encoding 头，
+  // 只有 `curl -D -` 才能看到真实响应头。反代层可再加 brotli（比 gzip 小 15-20%），非必需。
+  // 关闭开发态悬浮指示器：它的定位逻辑在 IDE 内嵌 WebView 里会抛
+  // "Cannot read properties of null (reading 'getBoundingClientRect')"
+  devIndicators: false,
+  images: {
+    // optimizer 是由服务器代取图片 URL 的：hostname 一旦写成通配（"**"），
+    // 本站就变成任意 URL 的 SSRF 代理，所以这里只能是白名单。
+    // 名单来源：data/zhxb.db 里 posts.image 与正文 HTML 实际出现的图片主机。
+    // 新增采集源若带新的图床域名，optimizer 会返回 400（表现为破图），需在此追加。
+    remotePatterns: IMAGE_REMOTE_PATTERNS,
+  },
+  async headers() {
+    return [
+      { source: "/(.*)", headers: securityHeaders },
+      // 只在生产环境给静态资源长缓存：开发模式下会破坏 Next 的 HMR，官方会告警
+      ...(process.env.NODE_ENV === "production"
+        ? [
+            {
+              source: "/_next/static/:path*",
+              headers: [{ key: "Cache-Control", value: "public, max-age=31536000, immutable" }],
+            },
+          ]
+        : []),
+    ];
+  },
+};
+
+export default nextConfig;

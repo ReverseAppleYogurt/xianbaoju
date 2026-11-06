@@ -1,0 +1,156 @@
+import type { Database } from "sql.js";
+
+/**
+ * 最小版本化迁移。
+ *
+ * 背景：建表语句集中在 `schema.ts`（只有 `CREATE TABLE IF NOT EXISTS`），加列靠 `defaults.ts` 的
+ * `ensureColumn`。这两招能兜住「新增一列」，但改列类型、改名、拆表、回滚都没有位置安放，
+ * 也没有「这个库已经升到第几版」的记录。这里补上版本表 + 顺序执行的迁移清单。
+ *
+ * 约束：
+ * - 迁移在 `createStore()` 里、`SCHEMA_SQL` 之后、`ensureDefaults()`/种子数据之前执行，
+ *   保证后续代码看到的一定是最终结构；
+ * - 每条迁移单独一个事务，失败整体回滚并抛错（启动即失败，不静默跳过）；
+ * - 一条迁移只写「上一版 → 这一版」的增量，不重复建表。
+ */
+
+export type Migration = {
+  version: number;
+  name: string;
+  sql: string[];
+};
+
+/**
+ * 迁移清单，按 `version` 升序执行，已应用过的（记录在 `schema_migrations`）自动跳过。
+ *
+ * 加一条迁移的做法：
+ * 1. 追加 `{ version: 上一条 + 1, name: "简短的英文说明", sql: ["...", "..."] }`；
+ * 2. `sql` 里按执行顺序写增量语句，**已经发布过的迁移不要改**（数据库里已记了该 version，
+ *    改了也不会重跑），要修正就再加一条新的；
+ * 3. sql.js 里没有跨语句的 DDL 事务限制，但「改列/改名」要按
+ *    「建新表 → INSERT INTO ... SELECT → DROP 旧表 → ALTER TABLE ... RENAME TO」四步写。
+ *
+ * 示例（示范写法，当前没有启用）：
+ *
+ * ```ts
+ * MIGRATIONS.push({
+ *   version: 1,
+ *   name: "add_posts_source_author",
+ *   sql: [
+ *     "ALTER TABLE posts ADD COLUMN source_author TEXT NOT NULL DEFAULT ''",
+ *     "UPDATE posts SET source_author = '' WHERE source_author IS NULL",
+ *   ],
+ * });
+ * ```
+ *
+ */
+export const MIGRATIONS: Migration[] = [
+  {
+    version: 1,
+    name: "idx_posts_status_pin",
+    // 旧索引 (is_pinned, published_at) 缺 status 前缀，WHERE status='published' 用不上，
+    // 只能回表 + TEMP B-TREE 排序，且随 OFFSET 线性变慢（offset 9000 时 64ms）。
+    // schema.ts 里的 CREATE INDEX IF NOT EXISTS 对已有索引不生效，老库必须靠这条迁移重建。
+    sql: [
+      "DROP INDEX IF EXISTS idx_posts_pin_time",
+      `CREATE INDEX IF NOT EXISTS idx_posts_status_pin ON posts(status, is_pinned DESC, published_at DESC, id DESC)`,
+    ],
+  },
+  {
+    version: 2,
+    name: "post_images",
+    // 老库也要有图集；并把 posts.image 回填成 sort=0，保证升级后详情页不突然丢图。
+    // 唯一键是 (post_id, url)，INSERT OR IGNORE 可重复执行，迁移天然幂等。
+    sql: [
+      `CREATE TABLE IF NOT EXISTS post_images (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         post_id INTEGER NOT NULL,
+         url TEXT NOT NULL,
+         width INTEGER NOT NULL DEFAULT 0,
+         height INTEGER NOT NULL DEFAULT 0,
+         sort INTEGER NOT NULL DEFAULT 0,
+         source TEXT NOT NULL DEFAULT '',
+         hash TEXT NOT NULL DEFAULT '',
+         status TEXT NOT NULL DEFAULT 'ok',
+         created_at TEXT NOT NULL)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_post_images_url ON post_images (post_id, url)`,
+      `CREATE INDEX IF NOT EXISTS idx_post_images_post ON post_images (post_id, status, sort)`,
+      `INSERT OR IGNORE INTO post_images (post_id, url, sort, source, status, created_at)
+       SELECT id, image, 0, 'legacy', 'ok', created_at FROM posts
+        WHERE image <> '' AND image LIKE 'http%'`,
+    ],
+  },
+];
+
+const CREATE_MIGRATIONS_TABLE = `
+CREATE TABLE IF NOT EXISTS schema_migrations (
+  version INTEGER PRIMARY KEY,
+  name TEXT NOT NULL,
+  applied_at TEXT NOT NULL
+);`;
+
+function appliedVersions(db: Database): Set<number> {
+  const versions = new Set<number>();
+  const stmt = db.prepare("SELECT version FROM schema_migrations");
+  try {
+    while (stmt.step()) versions.add(Number(stmt.getAsObject().version));
+  } finally {
+    stmt.free();
+  }
+  return versions;
+}
+
+/** 清单自检：版本号必须是正整数且不重复，否则「已应用」的记录会指错迁移 */
+function checkPlan(migrations: Migration[]) {
+  const seen = new Set<number>();
+  for (const migration of migrations) {
+    if (!Number.isInteger(migration.version) || migration.version < 1) {
+      throw new Error(`迁移版本号必须是正整数，收到 v${migration.version}`);
+    }
+    if (seen.has(migration.version)) {
+      throw new Error(`迁移版本号重复：v${migration.version}（${migration.name}）`);
+    }
+    seen.add(migration.version);
+  }
+}
+
+/**
+ * 执行所有未应用的迁移，返回本次实际应用的版本号。
+ *
+ * 事务：sql.js 用 `db.run("BEGIN")` / `db.run("COMMIT")` / `db.run("ROLLBACK")`，
+ * 每条迁移独立事务——失败只回滚这一条，然后抛错让进程启动失败，绝不留半成品结构。
+ */
+export async function runMigrations(db: Database): Promise<{ applied: number[] }> {
+  db.run(CREATE_MIGRATIONS_TABLE);
+  checkPlan(MIGRATIONS);
+
+  const done = appliedVersions(db);
+  const pending = [...MIGRATIONS]
+    .sort((a, b) => a.version - b.version)
+    .filter((migration) => !done.has(migration.version));
+
+  const applied: number[] = [];
+  for (const migration of pending) {
+    db.run("BEGIN");
+    try {
+      for (const statement of migration.sql) db.run(statement);
+      db.run("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)", [
+        migration.version,
+        migration.name,
+        new Date().toISOString(),
+      ]);
+      db.run("COMMIT");
+    } catch (err) {
+      db.run("ROLLBACK");
+      const reason = err instanceof Error ? err.message : String(err);
+      throw new Error(
+        `数据库迁移 v${migration.version}（${migration.name}）失败，已回滚：${reason}`
+      );
+    }
+    applied.push(migration.version);
+    console.info(
+      JSON.stringify({ event: "migration", version: migration.version, name: migration.name })
+    );
+  }
+  return { applied };
+}

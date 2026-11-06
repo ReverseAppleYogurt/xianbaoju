@@ -1,0 +1,66 @@
+# syntax=docker/dockerfile:1
+# 线报局 · 生产镜像（Next.js standalone）
+# 基础镜像：Debian bookworm-slim → 降权工具用 gosu（Alpine 才是 su-exec）
+
+FROM node:22-bookworm-slim AS deps
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund
+
+FROM node:22-bookworm-slim AS builder
+WORKDIR /app
+COPY package.json package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY . .
+ENV NEXT_TELEMETRY_DISABLED=1
+# NEXT_PUBLIC_* 会在 build 时内联进客户端 bundle：只在 compose 的 env_file 里配运行时变量，
+# 页面里的 SITE_URL / 推送公钥仍会是 localhost。必须由 build-arg 传进来
+# （deploy/setup-server.sh 用 `docker compose --env-file .env.local` 完成插值）。
+ARG NEXT_PUBLIC_SITE_URL=http://localhost:3000
+ARG NEXT_PUBLIC_VAPID_PUBLIC_KEY=
+ENV NEXT_PUBLIC_SITE_URL=$NEXT_PUBLIC_SITE_URL
+ENV NEXT_PUBLIC_VAPID_PUBLIC_KEY=$NEXT_PUBLIC_VAPID_PUBLIC_KEY
+RUN npm run build
+
+FROM node:22-bookworm-slim AS runner
+WORKDIR /app
+ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0 TZ=Asia/Shanghai
+
+# gosu：entrypoint 里以 root 修完数据卷属主后降权到 app，且不额外 fork 进程（PID 1 仍是 node，SIGTERM 可直达）
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends gosu \
+  && rm -rf /var/lib/apt/lists/* \
+  && groupadd -r app && useradd -r -g app app
+
+# standalone 运行所需文件
+COPY --from=builder /app/.next/standalone ./
+COPY --from=builder /app/.next/static ./.next/static
+COPY --from=builder /app/public ./public
+
+# 兼容遗留依赖：v0.9.10 起实际数据层是 better-sqlite3（已在 serverExternalPackages 声明，
+# standalone 会带上原生模块）；sql.js 仍留在 package.json 里，这行只为兼容旧脚本。
+COPY --from=builder /app/node_modules/sql.js ./node_modules/sql.js
+
+# 备份脚本
+COPY --from=builder /app/scripts ./scripts
+
+# 入口脚本：以 root 启动 → chown 数据卷 → gosu 降权。原因见脚本头部注释
+# （bind mount ./data:/app/data 会覆盖镜像里 chown 好的属主，不修就是 EACCES）
+COPY docker-entrypoint.sh /app/docker-entrypoint.sh
+RUN chmod +x /app/docker-entrypoint.sh
+
+# 镜像内的默认属主（仅在没有 bind mount 时生效，有 mount 时由 entrypoint 补）
+RUN mkdir -p /app/data && chown -R app:app /app
+
+# 刻意不写 `USER app`：属主必须在运行时修，非 root 进程 chown 不了 bind mount 的宿主目录。
+# 降权在 entrypoint 里做（gosu app），容器最终仍以 uid 999 跑业务进程。
+EXPOSE 3000
+
+# 健康检查走不带 token 的公开分支：它自己会 `SELECT 1` + 检查 DATA_DIR 可写，
+# 正好能抓到「数据卷只读 / 落盘 EACCES」这类「进程活着但写不进库」的故障；
+# 带 WORKER_TOKEN 才会返回 counts/stalledSources 等明细，健康检查不需要那些，也就不把 token 塞进进程参数（ps 可见）。
+HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+
+ENTRYPOINT ["/app/docker-entrypoint.sh"]
+CMD ["node", "server.js"]

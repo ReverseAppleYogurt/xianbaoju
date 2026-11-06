@@ -1,0 +1,87 @@
+import type { ChannelWithCount } from "@/lib/types";
+import SideLink from "./side-link";
+
+/**
+ * 侧栏只用到这 6 个字段。`description` / `id` / `sort` / `is_active` 不传，
+ * 因为侧栏在 layout 里出现于每一页，多余字段会被 RSC flight 逐页重复序列化。
+ */
+export type SidebarChannel = Pick<
+  ChannelWithCount,
+  "slug" | "name" | "prefix" | "color" | "grp" | "post_count"
+>;
+
+export default function Sidebar({
+  channels,
+  activeSlug,
+}: {
+  channels: SidebarChannel[];
+  activeSlug?: string;
+}) {
+  // 还没有内容的频道先不占位置（正在浏览的那个除外，避免点进去左侧高亮消失）
+  const visible = channels.filter((c) => Number(c.post_count || 0) > 0 || c.slug === activeSlug);
+  const groups: { name: string; items: SidebarChannel[] }[] = [];
+  for (const c of visible) {
+    const found = groups.find((g) => g.name === c.grp);
+    if (found) found.items.push(c);
+    else groups.push({ name: c.grp, items: [c] });
+  }
+  const total = channels.reduce((sum, c) => sum + Number(c.post_count || 0), 0);
+
+  return (
+    <aside className="sidebar" id="site-sidebar" aria-label="频道导航">
+      <div className="side-group">
+        <SideLink href="/" className={`side-link${!activeSlug ? " active" : ""}`}>
+          <span className="side-title" style={{ padding: 0 }}>
+            <span className="dot" />
+          </span>
+          全部线报
+          <span className="side-count">{total}</span>
+        </SideLink>
+      </div>
+
+      {groups.map((group) => (
+        <div className="side-group" key={group.name}>
+          <div className="side-title">
+            <span className="dot" />
+            {group.name}
+          </div>
+          {group.items.map((c) => (
+            <SideLink
+              key={c.slug}
+              href={`/c/${c.slug}`}
+              className={`side-link${activeSlug === c.slug ? " active" : ""}`}
+            >
+              <span className="side-avatar" style={{ background: c.color }}>
+                {c.prefix}
+              </span>
+              <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {c.name}
+              </span>
+              <span className="side-count">{c.post_count}</span>
+            </SideLink>
+          ))}
+        </div>
+      ))}
+
+      <div className="side-group">
+        <div className="side-title">
+          <span className="dot" />
+          更多服务
+        </div>
+        <SideLink href="/push" className="side-link">
+          线报推送
+        </SideLink>
+        <SideLink href="/nav" className="side-link">
+          全部频道
+        </SideLink>
+        <SideLink href="/about" className="side-link">
+          关于本站
+        </SideLink>
+        {/* 后台入口：robots.ts 已 disallow /admin（不进 sitemap/搜索结果），rel="nofollow" 双保险 */}
+        <SideLink href="/admin" className="side-link" rel="nofollow">
+          后台管理
+        </SideLink>
+      </div>
+    </aside>
+  );
+}

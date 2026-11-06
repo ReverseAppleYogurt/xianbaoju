@@ -1,0 +1,115 @@
+# 线报局 · 生产编排
+# 注意：`env_file` 的 `path/required` 语法需要 Docker Compose v2.24+。
+# 如果线上 compose 更旧，把 web/backup 两处 env_file 换回单行写法（此时 .env.local 必须存在）：
+#   env_file:
+#     - .env.local
+
+services:
+  web:
+    # build args 由 `docker compose --env-file .env.local up -d --build` 从 .env.local 插值；
+    # NEXT_PUBLIC_* 只在构建期生效，改完必须重新 build（不能只 restart）。
+    build:
+      context: .
+      args:
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-http://localhost:3000}
+        NEXT_PUBLIC_VAPID_PUBLIC_KEY: ${NEXT_PUBLIC_VAPID_PUBLIC_KEY:-}
+    image: ciying-xianbao:latest
+    container_name: ciying-web
+    restart: unless-stopped
+    # 用 tini 当 PID 1：entrypoint 里 exec gosu app node 之后，SIGTERM 能正确转发到 node，
+    # 让 SQLite/WAL 在退出前正常关闭连接，收不到 SIGTERM 可能留下未 checkpoint 的 WAL。
+    init: true
+    # 只监听本机：外部流量一律走 Nginx 反代，别把 3000 直接暴露到公网
+    ports:
+      - "127.0.0.1:3000:3000"
+    # .env.local 可选：缺失时只用下面 environment 里的值启动，不阻断 up
+    env_file:
+      - path: .env.local
+        required: false
+    environment:
+      # 与本地 data/zhxb.db 保持一致：compose 会挂载 ./data，改名会得到一个空库
+      DB_PATH: /app/data/zhxb.db
+      # 备份写到独立卷，跟 ./data 分盘：磁盘坏了不会连备份一起没
+      BACKUP_DIR: /backups
+      TZ: Asia/Shanghai
+      NODE_ENV: production
+    volumes:
+      - ./data:/app/data
+      - ./backups:/backups
+    healthcheck:
+      # 不带 token 的公开分支会 SELECT 1 + 检查 DATA_DIR 可写，
+      # 能抓到「数据卷权限不对、落盘 EACCES」这种「容器绿但没数据」的故障。
+      test:
+        [
+          "CMD",
+          "node",
+          "-e",
+          "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    # —— 资源限制：按机器规格调整后再取消注释 ——
+    # 进程内读缓存 + SQLite 页缓存会随数据量增长，建议给容器留
+    # 「库文件大小 × 2~3」的内存头寸，否则数据量上来后容易 OOM。
+    # deploy:
+    #   resources:
+    #     limits:
+    #       cpus: "2.0"
+    #       memory: 1g
+    #     reservations:
+    #       memory: 384m
+
+  # 每日备份 sidecar：同一个镜像，不用宿主 cron，也不用装额外依赖
+  backup:
+    # 与 web 用同一组 build args：两个服务都构建同名 image，参数不一致会互相覆盖镜像
+    build:
+      context: .
+      args:
+        NEXT_PUBLIC_SITE_URL: ${NEXT_PUBLIC_SITE_URL:-http://localhost:3000}
+        NEXT_PUBLIC_VAPID_PUBLIC_KEY: ${NEXT_PUBLIC_VAPID_PUBLIC_KEY:-}
+    image: ciying-xianbao:latest
+    container_name: ciying-backup
+    restart: unless-stopped
+    init: true
+    depends_on:
+      - web
+    env_file:
+      - path: .env.local
+        required: false
+    environment:
+      # 与 web 指向同一个库文件，backup.mjs 会跟随 DB_PATH
+      DB_PATH: /app/data/zhxb.db
+      BACKUP_DIR: /backups
+      TZ: Asia/Shanghai
+      NODE_ENV: production
+    # 覆盖镜像里的降权 entrypoint：这里不需要 chown 数据卷，只要一个死循环
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        set -u
+        while true; do
+          echo "[backup] $(date '+%Y-%m-%d %H:%M:%S') 开始备份"
+          node scripts/backup.mjs || echo "[backup] 本轮失败（库还没生成？），等下一轮"
+          sleep 86400
+        done
+    volumes:
+      # 只读挂载：备份进程绝不该改业务库
+      - ./data:/app/data:ro
+      - ./backups:/backups
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    # 若希望备份文件在宿主上属主是 app(999) 而不是 root，加上：
+    # user: "999:999"
+    # （前提是 web 的 entrypoint 已经把 ./backups chown 给过 app）

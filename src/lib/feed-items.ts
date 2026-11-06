@@ -1,0 +1,53 @@
+import { plainText, stripTemplateLines } from "./html";
+import type { FeedPost } from "./types";
+
+/**
+ * 列表页只需要「摘要」用于悬停预览，没必要把整篇正文序列化进 RSC 载荷。
+ * 截到 80 字：线报的关键信息（商品 + 价格 + 券）基本都在前两句里。
+ */
+const PREVIEW_CHARS = 80;
+
+/** 存量库仍有带模板行的旧正文，摘要前先剥掉（公共实现见 html.ts） */
+function preview(content: string): string {
+  return plainText(stripTemplateLines(content), PREVIEW_CHARS);
+}
+
+/**
+ * 把整行数据裁成「列表真正用到的 11 个字段」再传给客户端组件。
+ *
+ * 背景：Next 的 RSC flight 会把传给 client component 的 props 完整序列化进 HTML，
+ * 而 `FeedPost` 有 24 个字段，其中 `source_url`（URL 较长）、`source_name`、
+ * `coupon`、`created_at`、`channel_slug` 等在列表里完全没用到。实测每页 50 条时
+ * 这部分冗余可达数 KB，属于纯浪费——裁成空值既保类型兼容，又让序列化体积显著下降。
+ *
+ * 详情页/收藏页不走这个函数，仍然拿完整字段。
+ */
+export function toFeedItems(posts: FeedPost[]): FeedPost[] {
+  return posts.map((p) => ({
+    // ---- 列表实际使用的字段 ----
+    id: p.id,
+    title: p.title,
+    content: preview(p.content),
+    image: p.image,
+    platform: p.platform,
+    price: p.price,
+    is_pinned: p.is_pinned,
+    published_at: p.published_at,
+    channel_prefix: p.channel_prefix,
+    channel_color: p.channel_color,
+    comment_count: p.comment_count,
+    // ---- 列表不用的字段：补默认值，避免整行数据进 flight ----
+    channel_id: 0,
+    channel_name: "",
+    channel_slug: "",
+    source_name: "",
+    source_url: "",
+    coupon: "",
+    status: "",
+    is_ad: 0,
+    hot: 0,
+    pv: 0,
+    clicks: 0,
+    created_at: "",
+  }));
+}

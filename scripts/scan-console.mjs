@@ -1,0 +1,216 @@
+#!/usr/bin/env node
+/**
+ * 浏览器控制台扫描（零依赖，走 Chrome DevTools Protocol）
+ *
+ *   node scripts/scan-console.mjs
+ *   node scripts/scan-console.mjs --base=http://localhost:3000 --routes=/,/p/1,/rank/1h
+ *   CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" node scripts/scan-console.mjs
+ *
+ * 捕获：未捕获异常（含堆栈）、console.error、网络加载失败（排除 favicon）。
+ * 有错误时退出码 1，方便接 CI。
+ */
+
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const arg = (name, fallback = "") => {
+  const hit = process.argv.find((a) => a === `--${name}` || a.startsWith(`--${name}=`));
+  if (!hit) return fallback;
+  const i = hit.indexOf("=");
+  return i === -1 ? "true" : hit.slice(i + 1);
+};
+
+const BASE = arg("base", "http://localhost:3000").replace(/\/$/, "");
+const ROUTES = arg(
+  "routes",
+  "/,/p/1,/c/yaya,/rank/1h,/search?q=%E7%BA%B8%E5%B7%BE,/nav,/settings/notify,/nope-404"
+)
+  .split(",")
+  .map((r) => r.trim())
+  .filter(Boolean);
+
+const PORT = Number(arg("port", "9333"));
+const COOKIE = arg("cookie", ""); // 形如 zh_admin=xxx，用于扫描后台
+const VIEWPORT = arg("viewport", "desktop");
+
+const CANDIDATES = [
+  process.env.CHROME_PATH,
+  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+  "/usr/bin/google-chrome",
+  "/usr/bin/chromium",
+  "/usr/bin/chromium-browser",
+].filter(Boolean);
+
+const chromePath = CANDIDATES.find((p) => fs.existsSync(p));
+if (!chromePath) {
+  console.error("找不到 Chrome，请设置 CHROME_PATH");
+  process.exit(2);
+}
+
+const profile = fs.mkdtempSync(path.join(os.tmpdir(), "ciying-scan-"));
+const chrome = spawn(
+  chromePath,
+  [
+    "--headless=new",
+    "--disable-gpu",
+    "--no-sandbox",
+    "--disable-dev-shm-usage",
+    `--remote-debugging-port=${PORT}`,
+    `--user-data-dir=${profile}`,
+    "--window-size=1440,1100",
+    "about:blank",
+  ],
+  { stdio: "ignore" }
+);
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function getTarget() {
+  for (let i = 0; i < 40; i++) {
+    try {
+      const res = await fetch(`http://127.0.0.1:${PORT}/json/list`);
+      const list = await res.json();
+      const page = list.find((t) => t.type === "page");
+      if (page) return page;
+    } catch {
+      /* 等待 Chrome 起来 */
+    }
+    await sleep(300);
+  }
+  return null;
+}
+
+const target = await getTarget();
+if (!target) {
+  chrome.kill("SIGKILL");
+  console.error("Chrome 启动失败");
+  process.exit(2);
+}
+
+const ws = new WebSocket(target.webSocketDebuggerUrl);
+await new Promise((resolve) => (ws.onopen = resolve));
+
+let seq = 0;
+const pending = new Map();
+let events = [];
+
+ws.onmessage = (e) => {
+  const msg = JSON.parse(e.data);
+  if (msg.id && pending.has(msg.id)) {
+    pending.get(msg.id)(msg.result);
+    pending.delete(msg.id);
+  } else if (msg.method) {
+    events.push(msg);
+  }
+};
+
+const send = (method, params = {}) =>
+  new Promise((resolve) => {
+    const id = ++seq;
+    pending.set(id, resolve);
+    ws.send(JSON.stringify({ id, method, params }));
+  });
+
+await send("Runtime.enable");
+await send("Log.enable");
+await send("Network.enable");
+await send("Page.enable");
+
+if (VIEWPORT === "mobile") {
+  await send("Emulation.setDeviceMetricsOverride", {
+    width: 390,
+    height: 844,
+    deviceScaleFactor: 3,
+    mobile: true,
+  });
+  await send("Emulation.setUserAgentOverride", {
+    userAgent:
+      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+  });
+}
+
+if (COOKIE) {
+  const idx = COOKIE.indexOf("=");
+  const name = COOKIE.slice(0, idx);
+  const value = COOKIE.slice(idx + 1);
+  await send("Network.setCookie", { name, value, url: BASE, path: "/" });
+}
+
+let blocking = 0;
+const requestUrls = new Map();
+
+for (const route of ROUTES) {
+  events = [];
+  await send("Page.navigate", { url: `${BASE}${route}` });
+  await sleep(4500);
+
+  const found = [];
+  requestUrls.clear();
+
+  for (const ev of events) {
+    if (ev.method === "Network.requestWillBeSent") {
+      requestUrls.set(ev.params.requestId, ev.params.request.url);
+    }
+    if (ev.method === "Runtime.exceptionThrown") {
+      const d = ev.params.exceptionDetails;
+      found.push({
+        kind: "exception",
+        text: d.exception?.description?.split("\n")[0] || d.text,
+        at: (d.stackTrace?.callFrames || [])
+          .slice(0, 4)
+          .map(
+            (f) => `${f.functionName || "<anon>"} ${f.url.replace(BASE, "")}:${f.lineNumber + 1}`
+          )
+          .join(" <- "),
+      });
+    }
+    if (ev.method === "Runtime.consoleAPICalled" && ev.params.type === "error") {
+      found.push({
+        kind: "console.error",
+        text: ev.params.args
+          .map((a) => a.value ?? a.description ?? a.type)
+          .join(" ")
+          .slice(0, 240),
+      });
+    }
+    if (ev.method === "Network.loadingFailed") {
+      const p = ev.params;
+      found.push({
+        kind: "network",
+        text: (p.errorText || "failed") + " " + (requestUrls.get(p.requestId) || ""),
+      });
+    }
+    if (ev.method === "Network.responseReceived") {
+      const { response } = ev.params;
+      if (response.status >= 400 && response.status !== 304) {
+        found.push({
+          kind: `http-${response.status}`,
+          text: response.url,
+        });
+      }
+    }
+  }
+
+  const usable = found.filter((f) => {
+    if (/favicon\.ico|ERR_ABORTED/.test(f.text)) return false;
+    // 404 页面本身就是 404 响应，不算缺陷
+    if (route === "/nope-404" && String(f.kind).startsWith("http-4")) return false;
+    return true;
+  });
+  blocking += usable.length;
+
+  console.log(`${route}  errors=${usable.length}`);
+  for (const f of usable) {
+    console.log(`   [${f.kind}] ${f.text}`);
+    if (f.at) console.log(`      ${f.at}`);
+  }
+}
+
+ws.close();
+chrome.kill("SIGKILL");
+fs.rmSync(profile, { recursive: true, force: true });
+
+console.log(`\n${blocking === 0 ? "✓ 无控制台错误" : `✗ ${blocking} 个错误`}`);
+process.exit(blocking === 0 ? 0 : 1);

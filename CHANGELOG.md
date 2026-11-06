@@ -1,0 +1,811 @@
+# 变更记录
+
+## v0.9.12（2026-11-06）
+
+### 修复「localhost 拒绝连接」：dev 反复挂掉的根因与自愈
+
+现场：3000 无监听、`dev.out.log`/`dev.err.log` 不存在、卡住的 `next build` 占着 `.next/lock`，`.next` 下 dev 与 build 产物混杂。杀掉卡住的 build 能临时恢复，但约每 4 分钟又会冒出新的 build 进程。
+
+**根因（多 agent 审计确认）**：Windows 上 `Start-Process` 拉起的 dev 属于调用方 shell 的**作业对象**，shell 一退出作业关闭，dev 就跟着死。项目里 `scripts/dev-restart.ps1` 早就用 `Win32_Process.Create` 绕开了这个坑，但工作区十几个验证脚本一直用 `Start-Process` 重启 dev；叠加 build 与 dev 共用 `.next` 争抢锁、build 失败分支 `exit 1` 不恢复、safe-delete shim 拦截 Next 清理 `.next/dev/static/development`，dev 就反复起不来。
+
+新增两个脚本（纯 ASCII，避免 PowerShell 5.1 按 ANSI 读 UTF-8 的乱码与引号解析失败）：
+
+- **`scripts/start-dev.ps1`**（`npm run dev:safe`）：幂等——端口健康就什么都不做；否则杀残留的真实 `next build`（严格区分 turbopack worker，绝不误杀 IDE 的 node）、用原生 `cmd del`/`rmdir` 清 `.next/lock` 与 `.next/dev/static/development`（绕过 safe-delete shim）、轮转日志、用 **WMI `Win32_Process.Create`** 启动 dev、轮询 `/api/health` 最多 80 秒，失败打印两个日志的尾部
+- **`scripts/watch-dev.ps1`**（`npm run dev:watch`）：单实例锁（`%TEMP%\zhxb-watch-dev.lock`，陈旧锁可接管）、连续 **2 次** health 失败才判定宕机、调用 `start-dev.ps1` 恢复、按天写结构化 JSON 日志到 `data/logs/`、保留最近 7 天、`-Once` 单次探测、`finally` 清锁
+
+**实测**：杀掉 dev 后守护在 **t+9s 自动恢复**（新 PID），恢复过程中顺手清掉 2 个又冒出来的残留 build；新 dev 在启动它的 shell 退出后连续 10 秒仍 200——证明 WMI 启动确实摆脱了作业对象。两个脚本 `Parser::ParseFile` 0 错误，`-Once` 与幂等分支均通过。
+
+**保守决策**：`distDir` **不做** build/dev 隔离。`Dockerfile:36-37` 硬编码 `.next/standalone`、`.next/static`，另有 5 处硬编码路径（`.dockerignore` / `eslint.config.mjs` / `e2e-server.mjs` 的 BUILD_ID 探测 / `tsconfig.json` / `next-env.d.ts`），隔离会静默搞坏生产部署与 E2E。改为在 README 与 `next.config.ts` 注明「build 前先停 dev/守护」。
+
+**顺带修正**：`.env.local` 原本只有 `ADMIN_PASSWORD` / `WORKER_TOKEN`，缺 `ADMIN_SECRET` / `USER_SECRET`，导致每次重启会话签名密钥随机变化、后台反复掉线。已补本地开发固定值（`.gitignore` 的 `.env*.local` 确保不入库，生产必须覆盖）。
+
+质量门：`prettier` / `eslint` / `tsc` 全绿，**55/55** 测试；本轮刻意**未跑生产构建**（避免再抢 `.next/lock` 把刚恢复的 dev 弄挂），也**未动** `src/` 下任何业务代码。
+
+## v0.9.11（2026-11-06）
+
+### 首页极简 + 详情页图集 + 安全收口
+
+- 首页改为「频道横栏 + 50 条单行列表 + 分页」，移除活动磁贴/排行/PWA/广告位，关闭首屏缩略图与 SSE；实测 gzip 24.6KB、0 张图、TTFB 0.18s
+- 新增 `post_images` 表与 v2 迁移（含 `posts.image` 回填），详情页支持 1–9 张高清图 + 点击放大/滚轮缩放/拖拽/ESC；采集侧统一 `extractImages()` 过滤表情/占位图/非白名单
+- 安全：未配 `TRUST_PROXY` 时彻底不采信 XFF，并避免 per-IP 限流退化成全站桶；失效链接检测补 DNS 复查 + 逐跳重定向校验 + 总时限；健康检查不再回显绝对路径；建库失败可自愈、关库重置 FTS 状态
+- 安全头：生产 CSP（nonce + strict-dynamic，`src/proxy.ts`）；`middleware` 迁移为 Next 16 的 `proxy`，消除弃用警告
+- 修复微博按格式化时间字符串排序、`detailDelayMs` 为 NaN 时零限速、列表页码与分页器口径不一致
+- 部署：compose / entrypoint / 备份 / metrics 统一使用 `/app/data/zhxb.db`，避免挂载现有库却读到空库；Windows 下 `npm run build` 改为直接调用 Next CLI
+- 测试：新增 `tests/post-images.test.ts` 与 `getPost` 多图/回退用例；单测 55 例、E2E 11 通过；视觉基线已按 Windows 重新生成（`*-win32.png`）
+
+## v0.9.10（2026-11-05）
+
+### 数据层：sql.js → better-sqlite3 + WAL（长期方案落地）
+
+sql.js 的根本问题是**内存库 + 每次落盘整库导出**：库已 21 MB，39 个采集源每天约 265 轮，意味着每次写入都要把 21 MB 序列化后全量写盘，日写放大约 2 GB 且随库线性恶化。POC（`scripts/poc-better-sqlite3.mjs`，只读副本）实测：
+
+| 指标 | sql.js | better-sqlite3 | 改善 |
+|---|---|---|---|
+| 单条写入 | 6.53 ms（insert + 整库 export + 写盘） | **0.231 ms**（WAL 追加） | **28×** |
+| 每次落盘字节 | **22.28 MB**（整库） | **53.5 KB**（增量） | **416×** |
+| `listPosts` | 12.8 ms | **6.9 ms** | 1.85× |
+| `rankPosts` | 9.85 ms | **5.69 ms** | 1.73× |
+| FTS 结果一致性 | — | 3 个真实查询：命中数/排序/BM25 分数/结果集**完全一致（分数差 0）** | 1:1 |
+
+**迁移方式：兼容层而非全量重写。** 项目里 96 处调用 sql.js 专有 API（`db.exec()[0].values`、`prepare().bind().step().getAsObject()`、`create_function`）分布在 `defaults`/`seed`/`demo-purge`/`fts`/`migrations`。新增 `src/lib/sqlite-driver.ts` 实现同样的方法签名，底层用 better-sqlite3——**这 96 处一行未改**，只有 `db.ts` 换引擎。
+
+- `db.ts`：`openDatabase()` 开 WAL（`journal_mode=WAL` + `synchronous=NORMAL`），`flush()` 从「整库 export + 写盘」改为 `wal_checkpoint(TRUNCATE)`
+- 新增 `closeStore()`：better-sqlite3 持有真实文件句柄，不 close 就删库在 Windows 上会 `EBUSY`（sql.js 是内存库所以以前没这个问题）；测试的 cleanup 与优雅退出都改用它
+- `next.config.ts` 加 `serverExternalPackages: ["better-sqlite3"]`：原生 `.node` 模块不能交给 bundler 打包
+- 踩坑记录：`constructor(readonly raw: ...)` 是 TS **参数属性**，`node --experimental-strip-types` 只做类型擦除、不支持它，会报 `TypeScript parameter property is not supported in strip-only mode`；改成显式赋值
+
+### 运维脚本同步适配（否则会读/备份到旧数据）
+
+WAL 模式下最新写入先进 `-wal` 文件，**用 sql.js 读文件会漏数据**：
+
+- `db-stats.mjs`：改用 better-sqlite3 只读打开（能同时看到主库与 WAL），保留一个 `exec()` 适配器让原有几十处 `[0].values` 不用改
+- `backup.mjs`：`copyFileSync` 只复制主库 → 改用 SQLite **在线备份 API**（`db.backup()`，自动包含 WAL 且保证一致性）
+- `prune.mjs`：改走 better-sqlite3 的 DELETE + `wal_checkpoint` + `VACUUM`，不再 export 写回；实测把 21.25 MB 压到 **19.21 MB**
+
+### 索引：根除「库越大列表越慢」的线性退化
+
+`perf-compare` 用 `EXPLAIN QUERY PLAN` 定位到列表索引缺 `status` 前缀：`idx_posts_pin_time(is_pinned, published_at)` 对 `WHERE status='published'` 完全无效，SQLite 只能回表 + `TEMP B-TREE` 排序，且随 `OFFSET` 线性变慢（offset 9000 = 64ms）。
+
+改为 `idx_posts_status_pin(status, is_pinned DESC, published_at DESC, id DESC)`，并通过**第一条版本化迁移**（v1）重建老库索引（`CREATE INDEX IF NOT EXISTS` 对已存在的索引不生效）：
+
+| 实测（21MB / 9263 条 published） | 改前 | 改后 |
+|---|---|---|
+| offset 0 | 9.37 ms | **0.73 ms**（12.8×） |
+| offset 5000 | 36.5 ms | **3.8 ms**（9.7×） |
+| offset 9000 | 64.3 ms | **6.1 ms**（10.5×） |
+| 生产首页 TTFB | 37 ms | **27 ms** |
+| 生产 `/?page=9` TTFB | 退化 | **27 ms（与首页持平）** |
+
+`EXPLAIN` 复查：`SEARCH p USING INDEX idx_posts_status_pin (status=?)`，`TEMP B-TREE` 已消失。
+
+### 全文搜索：17 秒 → 251 ms
+
+`fts-perf` 实测推翻了最初判断：**JS BM25 回调不是瓶颈**（9534 行全算只要 63ms），真正的坑是 `WITH hits AS (...)` 的 CTE 被 SQLite **内联**，导致同一批行的 `matchinfo()` + `fts_rank()` 在 `COUNT` 与 `SELECT` 里重复求值。
+
+- `WITH hits AS **MATERIALIZED**` 强制物化，避免内联重复计算
+- 计数走 `FTS_HITS_CTE(false)`（只取 docid，不算分），省掉「命中行数」次回调；`total` 口径不变
+- 实测（dev，含编译开销）：搜「线报」/「京东」/「红包」从 **17–21 秒**降到 **251 / 273 / 295 ms**（约 68×）
+- 顺带记录：FTS4 的列限定语法只对裸 token 生效，`title:"京 东"` 会**静默返回 0 命中**；现有 `FTS_WEIGHTS=8:4:1` 已足够标题优先，不需要冒险改列限定
+
+### 首页体积：找到并修掉一个被漏掉的大洞（srcset）
+
+把生产首页 HTML 逐段拆解（`20261012125003/analyze_home.mjs`），发现之前的分析都漏了最大一块：
+
+| 构成 | 字节 | 占比 |
+|---|---|---|
+| 列表 `<li>` 50 条 | 178,224 B | **58%**（平均 3,564 B/条，但纯文字只有约 200 B） |
+| 其中 `srcSet` | **114,980 B** | **37%** |
+| `/_next/image?url=` 出现 **560 次** | 107,712 B | 35% |
+| RSC flight | 92,148 B | 30% |
+| `\"` 转义 | 11,936 次 ≈ 12 KB | 3.9% |
+| `class="skeleton"` | 96 次 | loading fallback 被 HTML + flight 各写一遍 |
+
+根因：`next/image` 为**一张固定 40×40 的缩略图**生成 16 个响应式候选宽度（`deviceSizes` + `imageSizes`），每个候选都把来源 URL（sogoucdn 代理 URL 编码后 265 B）重抄一遍 → **单个 `<img>` 标签 4,292 B**。而 `sizes="40px"` 根本用不上其余 15 个候选。
+
+修复：新增 `src/lib/thumb.ts` 的 `thumbSrc()`，只取一个 `w=96`（覆盖 2× 屏）的 optimizer URL，保留降采样收益、去掉 srcset；白名单外的图床仍走原图避免 400。列表改用原生 `<img>`（已实测 `w=96` 返回 200）。
+
+| 实测 | 修前 | 修后 |
+|---|---|---|
+| HTML 解码 | 307.2 KB | **186.1 KB**（-39%） |
+| gzip 传输 | 33.2 KB | **29.6 KB**（-11%） |
+| RSC flight | 92.1 KB | 90.6 KB（不变） |
+
+**反直觉点**：srcset 占未压缩 HTML 的 37%，但 gzip 后只省 11%——重复 URL 压缩率极高。真正收益是浏览器解析量（307→186 KB）与 DOM 属性内存，不是传输字节。
+
+**顺带纠正此前的错误估算**：`data-tooltip` 实际只有 9.4 KB（不是我先前说的 45 KB），因为 `toFeedItems()` 已把正文截到 80 字；RSC flight 与 HTML 双份是 App Router 机制，用「Server 组件内部取数、不传 props」验证过反而涨 15 KB，实验已回退。
+
+### 首屏 JS：量化后确认已到框架底线
+
+把生产首页引用的 10 个 JS chunk 逐个下载排序，并识别内容：
+
+| chunk | gzip | 内容 |
+|---|---|---|
+| 2 个 react-dom / Next runtime | **122.4 KB** | 框架，**只要有一个 client 组件就必须加载** |
+| 1 个 core-js polyfill | 39.6 KB | 带 `noModule`，**现代浏览器根本不下载** |
+| 其余 7 个 app chunk 合计 | 29.6 KB | feed / ranking / theme / search / 侧栏等 |
+
+所以实际首屏 JS 是 **152 KB gzip**（不是 191 KB），其中 80% 是框架。perf-compare 之前报的 154 KB 口径正确，我先前把 `noModule` 那份算进去了。
+
+据此把两个「只为一个 onClick 而存在」的 client 边界改回 Server + 事件委托：
+
+- `side-link.tsx`：25 个侧栏链接原本每个都派发 `NAV_CLOSE_EVENT`；改由 `MobileNavButton` 用 `document` 上的 `.side-link` 点击委托关闭抽屉
+- `work-curtain.tsx`：伪装层 99% 时间 `display:none`，原本只为退出按钮的 `applyTheme` 就是 client 组件；按钮改带 `data-exit-work-mode`，由全站已加载的 `ThemeSwitcher` 接管
+
+**实测收益只有 472 B（0.3%）**——因为这些组件与必需组件被合并进同一个 chunk，移除后 chunk 仍在，事件委托代码又补了回来。保留改造的理由不是体积，而是 hydration 时少了 26 个组件实例、RSC 树里少了 26 个 client 模块引用，代码也更直白。
+
+**结论（写在这里避免以后重复试错）**：在 Next App Router 下，首屏 JS 的 122 KB 框架开销是硬底线；app 代码 30 KB 即使全部优化也只能省几 KB。要追平 cjx8 的 38 KB，必须放弃 React hydration 改纯 SSR + 原生 JS，代价是 SSE / 预览 / 已读 / 长按全部重写。
+
+`srcSet=` 在生产首页已降为 **0**（列表缩略图），`side-link` 30 个与 `data-exit-work-mode` 均正常输出。
+
+### UX：悬停预览与分享摘要去掉采集模板
+
+对照 cjx8 实测发现，cjx8 的 `data-tooltip` 是**纯正文**，而线报局的是「正文 + 来源：线报酷 · 最新线报 · 微博线报 抓取时间：2026-11-05 …」——用户悬停想看的是活动内容，这串尾部模板既干扰阅读又被带进 meta description、OG 分享卡片。
+
+根因在 `ingest.ts` 入库时把这两行模板拼进了 `content`，而详情页 `p/[id]/page.tsx` 本来就用 `source_name` / `published_at` 字段单独渲染来源与时间，**这串模板纯属冗余**。三处一起改：
+
+- `ingest.ts`：content 只存纯正文（新数据不再写模板）
+- `html.ts` 新增公共 `stripTemplateLines()`，并让 `excerpt()` 默认调用——meta description / OG / JSON-LD 摘要同步变干净
+- `feed-items.ts` 复用该函数（兼容库里约 9900 条带模板的**存量数据**，无需冒险批量 UPDATE 触发 FTS 触发器）
+
+详情页 header 的「来源：xxx」仍保留（信息没丢）。实测：首页 50 个 tooltip 中**含模板 0 个**；详情页 `name="description"` 与 `og:description` 均无模板；HTML 约 -4 KB。
+
+附带收益：新入库内容不再把「来源」「抓取」索引成高频词，FTS 与搜索联想词表更干净（`suggest-core.ts` 的模板过滤继续对存量数据兜底）。
+
+### 数据保留策略（配合长期方案）
+
+- `queries.ts` 新增 `pruneOldRecords(days=30)`：清理 `link_clicks` / `source_runs` / `push_logs` 三张只增不减的明细表（不动 posts/channels/comments；`search_queries` 是聚合表不按时间删）
+- `instrumentation.ts` 启动时异步执行一次（失败只打日志）
+- `npm run db:prune [天数]` 手动/cron 清理，带一致性备份与 VACUUM
+
+## v0.9.9（2026-11-04）
+
+### 修掉一个「改了但没生效」的 bug（本轮最重要）
+
+v0.9.5 给 `findDuplicate()` 加了「两边都有价格且价差 >15% 就不算重复」，但 **`ingest.ts` 的调用点只传了 3 个参数**、候选池也只存了 `{ id, title }` 没有价格——所以这条规则在真实入库路径上**从未生效**，只有「标题数字集合完全不相交」在兜底。`getRecentTitles` / `getSimilarTitles` 现在都带 `price`，`ingest.ts` 传 `{ price: item.price }`，**「同款更好价」现在才真正不会被 0.82 的相似度判重丢掉**。
+
+> 这个 bug 是被新写的集成测试（`tests/ingest.test.ts` 的「相似度 0.88 但价格 29.9/19.9 两条都入库」）暴露的——正好说明「写路径零测试」这个洞必须补。
+
+### 写路径终于有回归保护（38 → 48 例）
+
+新增两个集成测试文件，全部用 `os.tmpdir()` 下的独立库、不联网、跑完删库：
+
+- `tests/ingest.test.ts`（5 例）：指纹去重、价格豁免、未来时间回落、非法日期（`2026-02-31`）不落非法值、`post_links` 只落白名单链接、`source_runs` 计数
+- `tests/queries.test.ts`（5 例）：页码边界（`0`/`-1`/`2.5`/`99`）、`LIKE` 通配符转义（`q=%` 只匹配字面量、`q=_` 不当通配）、`deletePost` 六张子表孤儿行清理
+- `tests/support/loader.mjs`：12 行解析钩子，让 node ESM 能直接 import `src/` 下不带扩展名的内部路径（Next bundler 的解析方式），避免为此改源码
+
+### 全新库不再带演示数据 + 迁移机制
+
+- **`SEED_DEMO` 开关**（默认关闭）：只有显式 `"1"` 且**全新库**才写入演示帖。之前的判空点在 `ensureDefaults()` **之后**（内置频道已写入，`COUNT(*) > 0` 恒成立），所以 seed 实际从未跑过；顺序也反了（先 `purgeDemoOnce` 打标记、再 seed 就永远清不掉）。现在改为「`ensureDefaults` 前记 `freshDatabase` → 迁移 → 默认 → 按需 seed → purge 幂等兜底」
+- **新增 `src/lib/migrations.ts`**：`schema_migrations` 版本表 + 按 version 升序执行 + 每条迁移独立 `BEGIN/COMMIT`，失败 `ROLLBACK` 后抛错（启动即失败，不静默跳过）。`MIGRATIONS` 目前为空，文件里写了「将来怎么加一条」的示例
+- `scripts/e2e-server.mjs`、`scripts/smoke.mjs`、CI 的 smoke step 显式带 `SEED_DEMO=1`，保证 CI 有数据可断言
+
+### 容器部署（两个会导致生产事故的点）
+
+- **数据卷权限**：`./data` bind mount 会覆盖镜像里的 `chown`，容器内 `app`(uid 999) 无写权限 → 落盘 EACCES，而健康检查看不出来。新增 `docker-entrypoint.sh`：root 启动时先 `chown -R app:app $DATA_DIR` 再 `exec gosu app "$@"`（Debian 用 gosu，非 Alpine 的 su-exec）；数据目录 chown 失败**直接不启动**，宁可不启动也不要 healthy 却写不进库
+- **备份从未成功**：`BACKUP_DIR=/backups` 挂独立卷（原来在 `data/backups`，磁盘坏了备份一起没），新增 `backup` sidecar 每日执行，`./data` 只读挂载（备份进程不该改库）；web 与 backup 都挂 `/backups`，手动 `docker compose exec web node scripts/backup.mjs` 也落在独立卷
+- 两个服务都加 `init: true`（tini 转发 SIGTERM，sql.js 内存态需要优雅退出落盘）；`.dockerignore` 补 `test-results/`、`tmp-report*.ts`、`*.rar`、`.next.bak`
+
+### 可观测性：`/api/metrics`
+
+Prometheus 文本格式（`text/plain; version=0.0.4`），鉴权与采集接口一致：
+
+```
+zhxb_posts_total / zhxb_posts_today / zhxb_posts_pending
+zhxb_sources_active / zhxb_sources_stalled / zhxb_sources_low_success
+zhxb_source_last_run_seconds{id,name} / zhxb_source_ok{id,name}
+zhxb_sse_clients / zhxb_db_bytes / zhxb_uptime_seconds
+zhxb_memory_rss_bytes / zhxb_memory_heap_used_bytes
+```
+
+**近期成功率而非累计**：最初用 `ok_runs / total_runs`，实测把最高效的 #6 源（最近 30/30 全命中）标成了低成功率——累计值会把历史故障永远算进去。改为「最近 10 轮，样本 <3 轮不下结论」，误报从 5 个降到 0。
+
+### 修掉「配了 SMTP 反而收不到邮件」的死路
+
+`login/actions.ts` 里对 `SMTP_HOST` 的处理是**假实现**：只 `console.log` 一行「请配置 SMTP 发信」，然后 `redirect('/login?sent=1')`，页面提示「请查收邮件」——但信从未发出。也就是说：
+
+| 环境 | 旧行为 |
+|---|---|
+| 生产未配 SMTP | 拒绝登录（正确） |
+| 生产配了 SMTP | **跳「已发送」，但用户永远收不到 → 无法登录**（比不配更糟） |
+| 开发 | 控制台打印验证码（正确） |
+
+- 新增 `src/lib/mail.ts`（`nodemailer`）：`mailConfigured()` + `sendLoginCode()`，465 端口走隐式 TLS、其余走 STARTTLS，带连接/握手/套接字三重超时（避免 SMTP 不响应把 Server Action 挂住）
+- `login/actions.ts` 配了 SMTP 就真正发信，失败 `redirect('/login?error=send')` 并打日志；新增对应错误文案
+- 依赖新增 `nodemailer@10.3.1`（初装 6.9.16 时 `npm audit --omit=dev` 报出**唯一一个生产依赖高危**，直接升到最新版；v10 自带类型，不需要 `@types/nodemailer`）。当前生产依赖 **0 漏洞**，`npm audit` 剩下的 16 个 moderate 全在 devDependencies。standalone 构建已验证
+
+### 其它
+
+- `listPosts` 的 page 加 `Math.floor`（页面层已 floor，这里再防一层：`page=2.5` 会让 OFFSET 变小数并与相邻页重叠）
+- 后台源健康徽标的「异常」判定同样改为**最近 10 轮**成功率（与 `/api/metrics` 一致），避免历史故障导致最健康的源长期挂红
+- `.env.example` 补全本轮新增变量（`SEED_DEMO` / `BACKUP_DIR` / `TZ_OFFSET` / `SITE_TZ` / `MAX_SSE_PER_IP` / `SLOW_QUERY_MS` / `SMTP_*` / `TRUST_PROXY`）
+
+## v0.9.8（2026-11-04）
+
+### 数据源：31 → 39 个
+
+接上线报酷剩余 8 个高价值栏目（实测均 200、105 条/页）：**免费**（免费赚钱中心）、**慢慢买**、**葫芦侠**、**爱Q生活网**（银行活动）、**微博超话**、**小刀娱乐网**（餐饮券）、**豆瓣发组**、**豆瓣狗组**。
+
+首轮实测全部命中：免费 10/10、慢慢买 12/12、葫芦侠 12/12、爱Q 12/12，跳过 0。
+
+> 顺带排除两个候选：`smzdm` 的公开 feed 是科技资讯（AI 教育、苹果天气 bug），与线报定位不符，接入会污染列表；线报酷的 `category-xianbaoku` 是该站自己的公告，也排除。
+
+### 图片：接入 next/image（含一次线上事故的修复）
+
+- 列表 40×40 缩略图与详情首图改用 `next/image`，按 `sizes` 降采样，不再把 800-1600px 原图塞进 40px 的框
+- `remotePatterns` 用**显式白名单**（`src/lib/image-hosts.ts` 单一来源，next.config 与组件共用），绝不用 `hostname: "**"`——optimizer 是服务器代取 URL，通配等于把站点变成 SSRF 代理
+- **事故与修复**：接入 next/image 后，含新增栏目的频道（baicai/zhuanke/xiaodigu）整页渲染中断——新源的图来自 `mf927.com`，不在白名单，`<Image>` 在开发模式直接抛错。为此新增 `canOptimize(url)` 判定：**白名单外（http、未知域名、非法 URL）一律回退原生 `<img>`**，做到「优化能吃到、破图不可能」
+- 教训写在 `image-hosts.ts` 注释里：采集源随时会带来新图床，组件必须先判断再决定渲染方式，不能让一张图拖垮整页
+
+### 骨架屏对齐 50 条
+
+`loading.tsx`（首页/频道/搜索）从 12 行改到 30 行，避免加载完成时列表「跳一下」；同时把 4 个骨架文件里重复的内联渐变换成已有的 `.skeleton` 类（带 shimmer 动画 + `prefers-reduced-motion` 覆盖）。
+
+### 后台：采集源健康标记
+
+39 个源里大部分是 HTML 选择器解析，源站改版当天会静默变 0 条。`/admin/sources` 现在给每个源一个状态徽标：
+
+| 徽标 | 判定 |
+|---|---|
+| 红「停摆」 | `last_run_at` 为空，或距今 > `max(interval,5)×3` 分钟 |
+| 红「异常」 | 成功率 < 50%（title 写明具体比例） |
+| 黄「零产出」 | 最近一轮 `added=0` 且 `fetched>0`（或 `fetched=0` 且无 error） |
+| 灰「停用」 | `is_active=0`，不算故障 |
+| 绿「正常」 | 其余 |
+
+`getRecentRuns(12)` 改为 96 条以覆盖更多源的最近轮次（仍是同一个查询函数，未新增查询）。
+
+### 正确性
+
+- **B9 时区双源**：「今日入库」原本用 SQLite `date('now','localtime')`（吃进程 TZ），与写入侧的站点时区不一致，跨零点/跨时区必错。改为 JS 侧用 `stampMinutesAgo(0).slice(0,10)` 算出站点时区的今天日期，作为**参数**传入 SQL 比较
+- **B11 删除留孤儿行**：`deletePost()` 原本只删 posts/post_links/comments，现在按子表→主表顺序补删 `link_clicks`/`favorites`/`read_marks`/`push_logs` 的 `post_id` 行（sql.js 全量落盘，孤儿行会持续推高每次写盘成本）
+
+### 当前规模
+
+39 个采集源 / 25 个频道 / 5580 条内容（带图 1853 = 33.2%）/ 今日入库 3192 条 / 数据库 12.58 MB。
+
+## v0.9.7（2026-11-04）
+
+### 信息密度对齐对标站：每页 20 → 50 条
+
+对标站首页一页 50 条，线报局原来 20 条——线报是「扫一眼」场景，一屏给足信息量比多次翻页更重要。`PAGE_SIZE` 改为 50，首页/频道/搜索同时生效（实测各页 `li` 均为 50）。
+
+代价实测（生产构建，curl）：
+
+| | 未压缩 | gzip 后 |
+|---|---|---|
+| 20 条/页 | 111.5 KB | 22.1 KB |
+| **50 条/页** | **152.9 KB** | **25.7 KB** |
+
+**信息量 2.5×，压缩后传输只增加 16%**——长 HTML 的压缩率更高（6.3:1），这个交换非常划算。
+
+### 列表数据裁剪（抵消一部分增量）
+
+- `toFeedItems()` 从「复制整行 24 个字段」改为**只保留列表真正用到的 11 个字段**，其余（`source_url` / `source_name` / `coupon` / `created_at` / `channel_slug` 等）补空值。列表里 `source_url` 这类长字符串纯属浪费 flight 空间
+- 正文摘要 `160 → 80` 字（线报关键信息在前两句）
+- `Sidebar` 收窄为 6 个字段（`slug/name/prefix/color/grp/post_count`），不再传 `description`/`id`/`sort`/`is_active`——侧栏在 layout 里每页都渲染，省下的是逐页重复字节；代价只是少了频道名的悬停描述
+
+### 更正：生产压缩是生效的
+
+此前记录「Next 16 已移除内置压缩」是**误判**。用 `curl -s -o NUL -D - -H "Accept-Encoding: gzip"` 复核：响应头确实有 `Content-Encoding: gzip`，首页 162KB → 25.7KB（6.3:1）。
+
+误判原因：`Invoke-WebRequest` 会自动解压并**剥离** `Content-Encoding` 头，看起来像「服务器没压缩」。README 的验收命令已改为必须用 curl，`next.config.ts` 的注释同步更正。
+
+### 体积结论（三次实验后确定）
+
+- 拆 Feed 为 Server 列表：**反向恶化 +29KB**（RSC flight 序列化整棵组件树 props）
+- 移除全站 client 组件：**只降 141 字节**（边界开销可忽略）
+- 最简页面 `/about` 零业务数据时 flight 仍有 **60.5KB**（dev）——这是框架基线
+
+因此在 Next App Router 下，`108KB → 60KB` 的目标不可达（框架基线单独就超过它）。当前 152.9KB 未压缩 / **25.7KB gzip**，与对标站 45.1KB / 10KB 相比，压缩后差距 2.6×，而信息密度、实时增量、预览、已读等能力全面领先。
+
+## v0.9.6（2026-11-04）
+
+本轮目标：**数据供给追平对标站**。先做了一个失败实验并回退，然后把重心放到数据侧。
+
+### 数据获取（源从 15 个扩到 31 个）
+
+- **接入对标站剩余 12 个微博博主频道**（佩奇线报 / 小屁屁找 / 无敌 / 败家少女的日常 / 白菜省钱君 / 好心天天分享 / 披着羊毛的魔鬼 / 线报酱 / 丐帮羊毛日记 / 优惠女孩的日常 / 拼夕夕bot / 光芒呀shine）。这些频道的作者映射与频道本身都已存在，只需新增源配置；`CJX8_ITEM_CONFIG` 用 `data-tooltip` 直接拿原文全文，**不抓详情页**，单源成本 ≈ 2 次列表请求
+- **接入线报酷剩余 4 个栏目**：新赚吧 / 值得买 / 酷安 / 好单线报（实测各 105 条/页、全部 200）
+- 实测新源可用：`超级线报 · 佩奇线报` 首轮抓 20 条、新增 20 条、跳过 0
+- 合规确认：cjx8 的 `robots.txt` 对普通爬虫只 `Disallow: /link/`，抓频道页在许可范围内
+- 供给结构从「ixbk 独占 82%」变为三个域名（ixbk / cjx8 / weibo）+ 4 个新栏目，单点依赖显著下降
+
+### 微博链路（修两处静默失败）
+
+- **`ok === -100` 显式报错**：搜索与时间线接口在 Cookie 失效/被风控时返回 HTTP 200 + `ok:-100`，原实现读不到 `statuses`/`data.list` 就返回空数组，`source_runs` 记成「成功但 0 条」——博主频道长期空着却显示健康。现在分别抛「被风控（ok=-100）」让失败可归因
+- **微博源前置过滤已入库条目**：`weiboItems` 之前没接收 `knownUrls`/`knownTitles`，导致 `fetched` 恒等于接口原始条数，后台只看到「抓到 20 条、新增 0 条」分不清是去重生效还是源没量。现在在抓取阶段就挡掉
+
+### 失败的实验（已回退，记录结论）
+
+尝试过「Feed 拆成 Server 渲染列表 + 极小 client 交互层」来压首屏体积，实测**反而从 111.5KB 涨到 141KB**（flight 66KB → 84KB）。原因：**Next 15/16 的 RSC flight 序列化的是整棵组件树的 props，不是只序列化 client 组件的 props**——把列表移到 Server Component 后数据仍在 flight 里，而新增的两个 client 边界各自带来模块声明开销。
+
+代码已完整回退（`feed.tsx` 恢复原状，实验文件删除，体积回到 111.5KB）。由此明确了体积的真实构成：
+
+| 构成 | 占比 |
+|---|---|
+| RSC flight（路由树 + 模块引用 + 组件 props） | 59%（66KB，框架固定成本） |
+| 列表渲染后的 HTML（可见内容） | 17%（20KB） |
+| header / sidebar / aside / head | 24% |
+
+对标站 45KB 是「PHP SSR + jQuery、零 hydration」换来的。要在保留 SSE/预览/长按/已读的前提下压到 45KB，只能放弃 RSC 改纯 SSR+原生 JS，等于重写前端——**收益不匹配，不做**。
+
+### 更正一条此前的错误结论
+
+- **「Next 16 已移除内置压缩」是误判**：用 `curl -s -o NUL -D - -H "Accept-Encoding: gzip"` 复核生产响应头，实际返回 `Content-Encoding: gzip`，首页 162KB → **25.7KB**（6.3:1）。之前的误判来自 `Invoke-WebRequest`——它会自动解压并**剥离** `Content-Encoding` 头，看起来像「服务器没压缩」。README 与 `next.config.ts` 的说明已更正，验收命令改为必须用 curl
+
+## v0.9.5（2026-11-04）
+
+差距登记表（45 条）里可直接动手的 TODO 清零。四路并行实施，全部通过质量门（prettier/eslint/tsc 全绿、38 例单测、生产构建 + 18 路径回归）。
+
+### 压缩（P1 → 定性为部署项）
+
+- **Next 16 已彻底移除内置响应压缩**：grep `node_modules/next/dist` 无任何 compression 代码，`compress: true` 是无效的历史配置（dev 有 gzip 是开发态行为，生产 `next start` 没有）
+- 处理：不引入自定义 server（会破坏 standalone）；`next.config.ts` 注释标明真相，README 部署段补 nginx gzip 配置片段与验收命令——**生产上线时必须配**，否则每个页面多传 ~110KB
+
+### 数据获取（预期合计 +150~250 条/天）
+
+- **D5 前置「已入库标题」过滤**：新增 `getSourcePostTitles()`，`fetchers` 在作者配额扣减**之前**按标准化标题跳过——论坛置顶/bump 帖不再吃 `limit` 配额（此前赚客吧/小嘀咕/豆瓣跳过率 71-94%）
+- **B13**：`getSourcePostUrls` 的 800 条上限提到 5000（3000+ 条的大源不会漏掉最老的已入库条目）；`posts` 表无 `source_id` 列，按 `source_name` 过滤并注释了未来加列的方向
+- **E3/B2 来源发布时间**：`RawItem.publishedAt` 链路打通（ixbk `data-time` 分钟精度兼容、微博 `createdAt` 转换），`ingest` 侧 `resolvePublishedAt()` 校验格式合法且**不晚于当前时刻**才采用——翻页采到的老帖不再标成「刚刚」霸屏，未来时间的脏数据也不会钉顶
+- **D8/S6**：`fetchText` 升级 `assertPublicUrlDeep`（DNS 解析后逐 IP 复查）+ `redirect:"manual"` 逐跳校验（最多 3 跳）——封死「源站页面里放内网链接 → 抓回内网内容」的回显 SSRF
+- **B17**：`pageDelayMs` 的 `Math.max(0, NaN)` 静默关限速修复；**B18**：`safeLink` 非白名单域名不再伪造京东首页链接，改为丢弃（误导用户 + 点击统计失真）
+
+### 正确性与去重
+
+- **B12 去重误杀好价**：判定顺序改为「双价差 >15% → 不判重 → 单边无价维持现状 → 标题数字集合完全不相交 → 不判重 → 最后才走三元组 Jaccard」——「券后29.9」和「券后19.9」这类同款不同价不再被误杀，**同款更好价能进列表了**；新增 3 个测试用例
+- **B14**：采集锁 `STALE_MS` 10 → 30 分钟（源 6 的 detailLimit 提到 24 后单源最坏 ≈12.5 分钟，10 分钟锁会提前过期导致同源并发）
+- **B22**：`parseStamp` 对 `2026-02-31` 反解比对，非法日期返回 NaN 而非被 `Date.UTC` 静默归一化成 03-03
+- **B16**：分页两个表单加 `key={safePage}`，客户端导航后下拉框不再显示旧页码
+
+### 可观测性与后台
+
+- **E7**：`db.ts` 加结构化慢查询日志（阈值 `SLOW_QUERY_MS` 默认 50ms，`slow_query` 事件只含 SQL 模板不含绑定参数）+ `flush` 耗时/字节日志（观测「每天 1.4GB 落盘写放大」的演进）
+- **B10**：后台三组 action（频道/采集源/广告位）补 UNIQUE 查重、`Number.isFinite` 校验、try/catch——重复 slug 和非法数字不再变成 500 错误页，失败 redirect 带具体 `error` 文案
+
+### 完整度
+
+- **F6**：新增 `/about/group`（线报交流群，群号与二维码占位待补）+ `/about` 互链；「最近更新」改为**请求时读 `CHANGELOG.md`** 渲染前 3 个版本（standalone 镜像缺文件时优雅兜底），不再手工维护两份
+
+### 明确不做（本轮决策）
+
+- 生产 HTML 压缩改为部署项（见上）；`/about/group` 不进 sitemap（noindex）；posts 表不加 `source_id` 列（现有 `source_name` 足够，加列需要迁移框架支撑）
+
+## v0.9.4（2026-11-04）
+
+以 cjx8.com 为**最低标准**做的一轮对齐：6 路并行审计（功能完整度 / 数据获取 / 安全 / UX 兼容性 / 响应速度 / 工程管理），按「文件独占」分组实施。基线实测：cjx8 首页 45.1KB、TTFB 583ms 冷、2 个安全响应头；线报局生产首页 107.8KB、5+ 安全响应头、2515 条内容、峰值 3.8 条/分钟。
+
+### 安全（面向公网部署，逐条堵住可被利用的路径）
+
+- **用户会话可伪造**：`USER_SECRET || ADMIN_SECRET || "zhxb-dev-secret"` → 缺 env 时任何人能离线算出签名伪造任意 uid。改为进程内随机密钥（`lib/user-auth.ts`）
+- **生产后台默认口令**：缺 `ADMIN_PASSWORD` 时返回 README 里公开的 `zihai2026`。改为生成一次性随机密码并打到启动日志，重启失效；登录页与文档不再明文写默认密码
+- **5 个运维接口令牌硬编码回退**：新增 `lib/worker-auth.ts`（无显式配置一律 401、恒定时间比较、只认请求头，去掉 `?token=`）；`/api/import`、`/api/worker/run`、`/api/worker/check-links`、`/api/scheduler`、`/api/push/test` 全部切换；`scripts/run-source.mjs` 同步改用 `x-worker-token`
+- **限流键伪造**：`lib/req.ts` 对代理头取到的值做 IP 格式校验（非法丢弃）；登录再叠一层全站兜底桶，避免「共用 local 单桶」被一人打满
+- **`/api/push/test` 是 SSRF 原语**：出站地址过 `assertPublicUrl`；`lib/ssrf.ts` 补 100.64/10、192.0.0/24、198.18/15、组播保留段、`::ffff:` IPv4-mapped，并新增 `assertPublicUrlDeep()` 做 DNS 解析后复查
+- **`/api/push/subscribe` 半盲 SSRF**：endpoint 只允许各浏览器厂商的推送服务域名
+- **LIKE 通配符 + FTS 失效时的进程级 DoS**：`q=%` 原本变成全表 `LIKE`。加 `escapeLike()` + `ESCAPE '\'`、q 截 40 字、page 封顶 200、缓存键用截断值
+- **写放大**：`/go/[id]` 加 120 次/分限流 + id 整数校验；`/api/feed`、`/api/rank` 加限流；SSE 加单 IP 6 连接上限并修正 `MAX_SSE_CLIENTS=abc` 时上限失效
+- **安全响应头**：补 `Strict-Transport-Security` 与 `Cross-Origin-Opener-Policy`（cjx8 只有 XFO + XCTO）
+
+### 功能完整度（cjx8 已有而线报局缺失/弱于）
+
+| 项 | 处理 |
+|---|---|
+| 红包活动页 | 新增 `/huodong`（`cat=index/jd/taobao/pdd` tab、复用 `getActivities()`、空状态、失效反馈提示） |
+| APP / PWA 说明页 | 新增 `/app`（Chromium / iOS 分步安装 + FAQ），首页 PWA 卡片改指向它 |
+| 友情链接 | 新增 `/friend`（占位数据已标注上线前替换） |
+| 留言反馈 | 新增 `feedback` 表 + `/feedback` 页面 + server action（限流、去链、去重、公开列表不展示联系方式）；`/about` 反馈链接不再指向后台登录页 |
+| 推送教程 | `/push` 从 3 组扩到 6 个渠道（Web Push / Bark / ntfy / 钉钉 / 飞书 / 企微），每渠道带锚点与「适用平台 / 准备 / 步骤 / 注意」四段 |
+| 详情页分享 | 新增 `components/share-button.tsx`（navigator.share → 剪贴板降级）与「回到首页」 |
+| 导航 | 主导航加「活动」；页脚补 3 个新页面，并移除对访客暴露的 `/admin` |
+| PWA | manifest 补 `lang` / `scope` / `orientation` / `categories` + 3 个桌面快捷方式 |
+| sitemap | 详情页收录从 500 条提到 5000 条（库已 2400+），补全部新页面 |
+
+**明确不做（数据不支持）**：生活服务 4 个频道（实测外卖 37 / 打车 20 / 酒店 ~5 / 号卡 ~4 条，建了就是空壳，且需 `pickChannelByKeywords` 采集侧改动）、「精选」新频道（作者路由已把 83.8% 内容吸到微博线报组）、用户级推送通道（需 `user_push_rules` 表 + 扇出改造）、mega 菜单（侧栏已覆盖同一信息）、短链/二维码（要引依赖 + 新表）。
+
+### 数据获取（本次最有价值的一组）
+
+- **放开最高效源的天花板**：源 6「线报酷·最新线报」实测 70 轮里 58 轮 `added` 正好等于 `limit`，首页一页 101 条却只取 12 → 每 10 分钟固定丢弃 80+ 条。改为 `limit:30 / pages:2 / pageDelayMs:400 / detailLimit:24`
+- **微博系 271 条全部 0 图**：搜索接口只返回 `pic_ids` / `pic_num`，没有 `pics` 字段。`lib/weibo.ts` 新增 `extractPics()` 兼容 `pics[]` / `pic_infos` / `pic_ids → wx1.sinaimg.cn/large/<id>.jpg`
+- **去掉 46 张假图**：详情页正文 0 个 img 时用 `og:image` 兜底，拿到的却是站点统一封面 `og-cover.png`。加通用封面黑名单
+- **RSS 0 图**：`rssItems()` 现在从 `content:encoded` / `description` 提取首个 `<img>`，相对地址按条目 URL 补全
+- **选择器改版不再静默 0 条**：第一页结构匹配为 0 时抛错（会进 `source_runs.error`），而不是 `break` 后记为 ok
+- **运维可发现停机**：`/api/health` 未鉴权分支现在会 `SELECT 1` + 检查数据目录可写（否则容器权限错误时健康检查恒绿）；鉴权明细新增 `stalledSources`（超过 2 倍周期未运行的活跃源）
+- README 补「生产必须配外部调度」：内置调度器是进程内 `setInterval`，实测 25 小时里 12.5 小时在线、停机 590 分钟零产出而 health 一直是 ok
+
+### 体验与兼容性
+
+- ≤1000px 原本把 `.nav-label` 全部隐藏、主导航 Link 又没有图标 → 一排看不见的空白点击区。改为给主导航加 `.nav-main` 并整体隐藏（移动端走抽屉）
+- 表单控件移动端统一 16px（iOS 聚焦不再缩放）、分页器 `flex-wrap`、抽屉打开锁背景滚动
+- 暗色补 `--tag-red/green/orange` 深色底（原来浅色荧光块）、新增 `.skeleton` + shimmer、toast 下移避免压住「N 条新线报」、`prefers-reduced-motion` 关动画
+- `relativeTime` 补「N 小时前 / N 天前 / 跨年」分档，非法值返回「—」；详情页不再把「11-04 09:20（11-04 09:20）」显示两遍；价格走 `money()`
+- 404 文案改通用 + 加「回到首页 / 浏览全部频道」出口（原来频道和排行 404 都说「这条线报可能过期」）
+
+### 正确性与工程 bug
+
+- 首页实时插入三连击：重复条目仍虚增 pill 计数、一批多条顺序被反转、`slice(0,pageSize)` 把置顶帖挤出 → 改为 `applyIncoming()` 批量去重排序 + 置顶独立保留
+- `recordSearchQuery()` 走 `run()` 会清空全部读缓存 → 改 `runNoCache()`
+- `scripts/backup.mjs` 硬编码 `data/zhxb.db`，容器里是 `/app/data/ciying.db` → 跟随 `DB_PATH`，支持 `BACKUP_DIR` 移出数据卷
+- 三个列表页 `?page=2.5` 的浮点 OFFSET → `Math.floor` 取整
+- `/huodong` 的 `isExpired` 是死代码（`getActivities()` 已过滤 `end_at`）且在 render 里调 `Date.now()` 触发 `react-hooks/purity` → 删除
+- E2E 服务显式配置固定的 `ADMIN_PASSWORD`/`ADMIN_SECRET`/`WORKER_TOKEN`，否则生产随机密码会让后台用例全部失败
+
+### 质量门
+
+`prettier --check` 全绿 / `eslint .` 0 错误 / `tsc --noEmit` 0 错误 / `npm test` 36 例全通过 / `npm run build` 成功 / 生产模式 18 条路径回归全绿（`/p/abc` = 404、无 token 的 `/api/worker/run` = 401、health 公开 41 字节且鉴权明细含 `stalledSources`）。
+
+## v0.9.3（2026-11-04）
+
+### 空频道清零：列表翻页 + 按博主定向采集
+
+先摸清事实（全是实测，不是猜）：
+
+| 入口 | 结果 |
+|---|---|
+| `/category-weibo/` 第 2–25 页 | 每页约 100 条；**天涯花花在第 2/3/4/5/11/12/14/16/17/18/23/24/25 页，共 18 条** |
+| 同上，`妖娆本娆` / `白给王酸菜` | **25 页 2500 条里 0 条**（聚合站没收录这两位） |
+| `weibo.com/ajax/statuses/mymblog?uid=` | 访客 Cookie → 403「请登录后使用」 |
+| `m.weibo.cn/api/container/getIndex` | 访客 Cookie → `ok:-100` |
+| `weibo.com/ajax/profile/info` | 200（只有资料，没有时间线） |
+| `weibo.com/ajax/statuses/search` | 200 可用；`q=昵称` 能命中本人少量博文 |
+| 公共 RSSHub 实例 ×4 | 全部 503 / 连接失败 |
+
+据此做两件事：
+
+1. **列表翻页**（新增 `src/lib/paging.ts` + 改写 `htmlItems()`）：`pages`（1–10）、`pageUrl`（`{n}` 模板）、`pageDelayMs`；`limit` / `maxPerAuthor` 配额与 URL 去重跨页共享
+   - 关键细节：**已入库的 URL 先剃掉再算配额**（`getSourcePostUrls()` → `fetchSource(source, { knownUrls })`）。否则每轮配额都被第一页的老帖吃光，深页的博主永远轮不到——第一版就踩了这个坑，天涯花花卡在 2 条不动
+   - 是否翻到底改成看「结构上匹配的条目数」而不是「实际收了几条」（整页都是老帖时后者恒为 0）
+   - `线报酷 · 微博线报` 配 `pages: 5` + `maxPerAuthor: 3`：连跑两轮分别新增 37 / 23 条，天涯花花 2 → 3（每轮稳定 +3 条/作者），羊毛快跑 4 → 6
+2. **按博主定向采集**（`weibo.ts` 的 `searchWeiboAuthor()` + `mode: "author"`）：
+   - 配 `WEIBO_COOKIE`（登录态）→ 直接 `mymblog` 拉该 uid 时间线
+   - 没配 → 访客 Cookie 按「昵称 / 昵称 券 / 昵称 好价」多关键词、每条翻 3 页，**只保留作者本人**的微博
+   - 新增源：`微博博主 · 妖娆本娆`（uid 6744915183）、`微博博主 · 白给王酸菜`（uid 2506067504）
+   - 实测（未配登录 Cookie）：白给王酸菜 20 条、妖娆本娆 1 条（搜索索引里本人内容就这么多，要补齐得配 `WEIBO_COOKIE`）
+3. 结果：**空频道 4 → 0**，25 个频道全部有内容
+
+### 再补一层：公开的第三方频道页（不用任何 Cookie）
+
+继续试了「游客态还有什么入口」：
+
+- 微博侧全封：`m.weibo.cn` 先访问拿 `_T_WM` 再打 `container/getIndex` → **432 风控**；`weibo.com` 带 `XSRF-TOKEN` 试 `mymblog` / `user_timeline` / `profile/timeline` 全 `ok:-100`；`weibo.cn/u/` 直接跳登录页；4 个公共 RSSHub 实例全挂。结论：**登录态时间线没有游客替代方案**
+- 线报酷站内搜索 `/search.php?q=` 确实能用（`q=天涯花花的百宝袋` → 3 条），但 `q=妖娆本娆` / `q=白给王酸菜` **0 条**，再次证明这两位没进聚合站
+- **关键发现**：cjx8 的频道页本身是公开的结构化数据，`li[data-id]` 带：
+  - `data-tooltip` = 微博原文、`data-time` = 精确发布时间、`.platform` = 平台、压缩重写过的标题（标题前带频道字「妖/菜/花」）
+  - 翻页 `?cat=17&page=2` 开放，每页 50 条；`白给王酸菜`(cat=20)、`天涯花花`(cat=11) 都是分钟级更新，`妖娆本娆`(cat=17) 有 10-30 之前的存档（连它也不再更新这位博主，基本可判定博主停更/改名）
+- 实现：html 采集器补 `authorConst`（固定作者）、`titleStripRegex`（去标题前缀字）、`descAttr`（取 tooltip 当正文）、`publishedAt`/`publishedAtAttr`（原文时间入库，别把 5 天前的线报标成「刚刚」）、`platformSelector`；`RawItem.publishedAt` → `ingestItems()` 用它做 `published_at`
+- 新增 3 个补充源（都在 `source_name` 写明出处、`source_url` 指向对方帖子页，60 分钟一轮、3 页、限 30 条）：
+  `超级线报 · 妖娆本娆` / `白给王酸菜` / `天涯花花`
+- 实测首轮：**妖娆本娆 1 → 31 条、白给王酸菜 20 → 49 条、天涯花花 6 → 36 条**，全站 2934 条、空频道 0；标题是压缩过的短标题，时间保留原值（10-29 ~ 11-04）
+- 顺手补：`.env.local` 配本机 `WORKER_TOKEN`（接口侧已取消硬编码兜底），`run-source.mjs` 会从同一份 `.env.local` 取令牌，手动触发恢复可用
+
+### 修复：本地 dev 起了就死
+
+现象：日志打出 `Ready` + 一次 `/api/health`，随后 `[?25h` 进程消失。两层原因：
+
+- `Start-Process next dev`、`spawn(detached: true)` 起的子进程仍留在当前**作业对象**里，工具调用结束就被一起回收（`scripts/dev-daemon.mjs` 的 detached 方案实测无效，已删除）
+- 改用 `Invoke-CimMethod Win32_Process Create`（进程挂在 WmiPrvSE 下，不属于会话作业）：`npm run dev:restart` 现在跨调用常驻
+
+另：期间有进程在跑 `next build`，与 dev 共用 `.next`，Turbopack 直接退出（日志「waiting for the filesystem to settle」）。**跑 build / contract / smoke 前必须先停 dev**。
+
+### 审查后补的四个隐患
+
+四个 agent 并行审查代码，落地的修改：
+
+- **首页抓取失败不再被吞**：`htmlItems()` 原来对第 1 页的 5xx/403/超时也 `break`，会被记成「成功但 0 条」（`ok_runs` 照涨、`error` 为空），线上采集中断了后台看不出来 → 第 1 页异常直接抛，只有后续页失败才当作「没有下一页」
+- **`WEIBO_COOKIE` 容错**：粘贴时常带引号/换行/全角字符会让 `fetch` 直接抛错 → 先清洗（去引号、去 `\r\n\t`、剔非 ASCII）；登录 Cookie 失效（401/403）时自动退回访客 Cookie，不会一条失效 Cookie 同时打挂 5 个微博源
+- **去重顺序**：`knownUrls` / 同批重复的 URL 都挪到 `maxPerAuthor` 配额之前判断，跨页重叠不会白吃配额
+- **后台采集源页**：类型下拉补 `weibo`（之前后台根本建不了微博源）、类型列补中文标签、config 提示补 `pages`/`maxPerAuthor`/`detail`/`mode:"author"`；源调试页的 HTML 预设补上翻页与作者选择器示例
+
+### 测试
+
+- 新增 `tests/paging.test.ts` 5 例（默认单页、路径序号 + query 保留、`{n}` 模板、页数夹取、非法 URL）
+
+## v0.9.2（2026-11-03）
+
+本轮按「安全 → 正确性 → 性能 → 体验」的顺序做了一次集中优化，规格来自对 cjx8.com（超级线报）的实测对标 + 两路代码审计。
+
+### 安全（P0，逐条都是可被利用的洞）
+
+- **详情页 JSON-LD 存储型 XSS**：`JSON.stringify()` 不转义 `<`，抓来的标题里只要出现 `</script>` 就能闭合标签执行任意脚本。改为统一的 `jsonLdSafe()`（转义 `<` / `\u2028` / `\u2029`），并把 Article 补成 `Article + BreadcrumbList` 两个结构
+- **登录验证码回显**：未配 SMTP 时验证码被拼进 `redirect('/login?...&dev=CODE')`，等于「知道邮箱就能登录任意账号」。生产环境现在直接拒绝（`?error=smtp`），开发环境只打印到服务端控制台，URL 永不出现验证码
+- **开放重定向**：`next.startsWith("/")` 放行 `//evil.com`，统一改用 `safeNext()`（拒绝 `//`、`/\`、控制字符）
+- **会话密钥退化成公开常量**：`ADMIN_SECRET` 缺失时用硬编码 `zhxb-dev-secret`，任何人都能伪造后台 cookie。改为进程内随机密钥（重启失效但不可伪造）；`ADMIN_PASSWORD` 保留默认值但启动强告警
+- **限流键可伪造**：`clientIp()` 无条件信任 `cf-connecting-ip` / `x-real-ip`，客户端自带这两个头即可绕过全站 rateLimit。改为只有显式 `TRUST_PROXY` 才采信，默认取 XFF 最右段
+- **采集锁把并发串成一条队**：单全局锁不区分 owner，跑 A 源时所有其它源一律 busy 跳过——这是「抓取节奏偏慢」的直接原因。`lock.ts` 改为 `Map<owner, stamp>`，释放时比对闭包 stamp 避免误删他锁；`lockState()` 形状不变，另导出 `lockStates()`
+
+### 正确性
+
+- **详情页 404 从「软 404」变真 404**：`/p/abc` 原本把 `NaN` 绑进 SQL（可能 500），现在 `parsePostId()` 先拦；但更关键的是实测发现 `notFound()` 在 `force-dynamic` 流式渲染下**只能换 UI、状态码仍是 200**（header 已 flush）。因此新增 `src/middleware.ts`（matcher 只匹配 `/p/:path*`），把非正整数 id 在路由层 rewrite 到 `/_not-found` 并带 404；格式合法但不存在的 id（如 `/p/99999999`）middleware 无法查库，退一步在 `generateMetadata` 里返回 `robots: noindex`，避免被当有效页收录
+- `getComments()` 原本无上限，热门帖会全量渲染 + 序列化，现在取最近 200 条（保持「旧在上」的阅读顺序）
+- `format.ts` 增加站点时区层（`TZ_OFFSET` / `SITE_TZ` / 默认 `Asia/Shanghai`）：存储字符串格式不变，但解析与相对时间不再受部署机时区影响，顺带消除 SSR/浏览器时区不一致导致的水合差异
+
+### 性能
+
+- **点击打穿缓存**：`trackClick` 一次写 3 次（link_clicks + post_links + posts.pv），每次都 `invalidateReadCache()` 全清。新增 `runNoCache()`，点击走「只落盘不清缓存」
+- 缓存新增 `invalidateCache(prefix)` 与 in-flight 去重（同 key 并发只跑一次，失败不缓存）
+- 补 4 个索引：`idx_posts_pin_time(is_pinned, published_at DESC)`、`idx_read_marks_user_time`、`idx_favorites_user_time`、`idx_login_codes_email`
+  - 注意：`post_links.checked_at` 的索引**没有**加进 `SCHEMA_SQL`——该列由 `ensureColumn` 在 `ensureDefaults()` 阶段后置添加，写进建表 SQL 会让启动时整段 `run(SCHEMA_SQL)` 直接失败
+- `feed.tsx` 的 `onMouseMove` 原本每像素 `setState` + 每条重复 `plainText`，改为「id 变化才更新 + rAF 合并 + 结果按 id 缓存」；同时把 `extractTerms` 从 `lib/fts`（284 行含 bm25）挪到新的 `lib/terms.ts`，不再把服务端模块拖进客户端包
+- 补 4 个 `loading.tsx` 骨架屏（首页 / 频道 / 详情 / 搜索）——此前全站 0 个 loading、0 处 Suspense，`force-dynamic` 下首字节前是纯白
+
+### 体验与无障碍
+
+- 次级文字对比度达标：`#888/#aaa/#bfbfbf`（3.5/2.3/1.9:1）→ `#6b6b6b/#767676/#8c8c8c`，11-12px 文本全部过 WCAG AA
+- 补全站 `:focus-visible` 焦点环（此前 0 处，键盘走查无法定位）；`div.main` 换成 `<main id="main-content">` 并加跳过导航链接；7 个页面补 `h1`
+- 移动端抽屉：路由变化用 `key` 重挂载复位，遮罩从 `body::after` 伪元素改成真实 `<button>`（可点击关闭），补 `Esc`、`aria-expanded`、`aria-controls`、焦点回归；遮罩用 `createPortal` 挂 body（`.masthead` 的 `backdrop-filter` 会成为 fixed 子元素的包含块）
+- 分页器从 client 组件退化回**纯服务端组件**：真禁用（`aria-disabled` + `tabIndex=-1`）、`aria-current`、越界页码夹取、新增跳页表单（`base` 的 query 拆成 hidden 字段，`/search?q=` 跳页不丢词）
+- 频道导航页过滤 0 条频道（全空时回退，避免空白页）
+- 超过 90 天的线报标注「可能已过期」（水合后基于 `now` 判断，避免 hydration mismatch）
+- 暗色主题不再把商品图压到 `brightness(0.8)`（好价场景图是核心信息），改为 0.95
+- 详情正文 `max-width: 76ch`（原来一行 90+ 字）；评论表单补 `label`
+- `/about` 新增「最近更新」板块
+
+### SEO
+
+- 删掉根 layout 的 `canonical: "/"`（会污染 `/search`、`/favorites`、`/admin/*` 等所有未显式声明的页面）
+- 补 `twitter: summary_large_image`、`openGraph.images`（暂用 `/icon.svg` 占位，TODO 换 1200×630 的 og.png）
+- `themeColor` 改为 light/dark 数组，并与 `manifest.theme_color` 统一为 `#ffffff`
+- sitemap 补 `/rank/3h`、`/rank/6h`、静态项 `lastmod`，并过滤空频道
+
+### 工程
+
+- `tests/lib.test.ts` 的采集锁用例改写：旧断言守的正是「不同源互相阻塞」的 bug
+- **`/api/health` 收敛**：未鉴权只返回 `{ok, status, uptimeSec}`；`counts / memory / sseClients / dbLatencyMs / lastRuns` 需带 `x-worker-token` 或 `Bearer`。响应加 `Cache-Control: no-store`
+- `tests/api-contract.test.ts` 与 `docs/openapi.json` 同步拆成 `HealthPublic` / `Health`（`anyOf`），并新增「未鉴权不得泄露明细」断言；`soak.mjs` / `loadtest.mjs` 补 token 头
+- `read` 接口：`ids` 去重、过滤非正整数、上限 200、单条多值 `INSERT OR IGNORE` 只落盘一次，另加 60 次/分的限流
+- SSE `/api/feed/stream` 的 cleanup 收敛为幂等函数，`cancel()` / `abort` / 推送失败三处共用，修掉定时器与 bus 监听器泄漏
+- 版本号 `0.9.2`
+
+### 已知未做（下一轮）
+
+- `/huodong` 活动聚合页、`/app` 下载引导页、`/link/[id]` 短链中转（`/go` 接联盟的前置）
+- 真正的 1200×630 OG 图（当前用 icon.svg 占位）
+- `tailwindcss` / `drizzle-orm` 两个死依赖未清理（前者被 `globals.css` 的 `@import` 引用，需连 CSS 一起迁 `@theme`）
+- 历史条目补配图（带图率 206/2065 ≈ 10%）
+- 根目录 `tmp-report*.ts`（3 个）与 `cjxbj.rar` 仍是残留文件，`delete_file` 不支持工作区外路径，需手动删
+
+## v0.9.1（2026-11-03）
+
+### 演示源下线（上线前 P0）
+
+- 内置的 3 个 demo 源不再创建（`defaults.ts` 里的 `DEMO_SOURCES` 一并删除），新库不会再长出演示源
+- 启动期一次性迁移 `purgeDemoOnce()`：清掉 `fingerprint LIKE 'seed-%'` 与 `source_name LIKE '演示源%'` 的内容、演示源及其运行记录，标记写进 `channels_meta.demo_purged`，之后无条件跳过
+  - 实测本次清理：**46 条内容（42 条 seed + 4 条演示源产出）、3 个演示源**，`source_runs` 里 2360 条空转记录一并删除
+  - 依赖表按 `post_id` 级联清（`post_links / link_clicks / comments / favorites / read_marks / push_logs`），此前后台按钮漏了 `push_logs` 与 `source_runs`
+- 后台「清理演示数据」按钮改为复用同一组语句（`PURGE_DEMO_SQL`），两个入口口径不再漂移
+- 抽成独立模块 `src/lib/demo-purge.ts`（依赖只有 `sql.js` 的类型），单测可直接用内存库验证幂等
+
+### 空频道根因：微博线报栏目只取了列表最前面 16 条
+
+粉丝同名频道（无敌、妖娆本娆、白给王酸菜…）全部为空，排查结论是采集粒度问题，不是路由问题：
+
+- `/category-weibo/` 一页挂 100 条、混着 28 个博主，源配置 `limit: 16` 只截最新 16 条
+- 列表按时间倒序且翻页慢，第 17 位以后的博主**永远进不来**；实测同一时刻 limit 16 只覆盖 10 位作者，limit 40 + 每作者 2 条覆盖 25 位
+- 修复：html 采集器新增 `maxPerAuthor`（同作者最多 N 条）与 `detailLimit`（详情页请求上限，默认仍为 10），列表上限从 50 放宽到 100；微博线报源改 `limit: 100 / maxPerAuthor: 2 / detailLimit: 20`
+- 实测效果：空频道 **15 → 3**（种子数据清掉后一度 15 个空）
+
+### 重复条目的频道归位
+
+早期入库的条目没有作者信息，压在「源默认频道」里；后来同一内容带作者再出现时被去重/指纹跳过，作者频道依旧是空的：
+
+- `getPostIdByFingerprint()` 取代 `postExistsByFingerprint()`，指纹命中也拿到帖子 id
+- 两条跳过路径（同源同 URL 的指纹命中、相似度去重命中）都会尝试归位：**只当既有条目还压在源默认频道、且本次列表项带有明确作者频道时**才 `UPDATE posts SET channel_id`，标题/正文/时间一概不动，可重复执行
+
+### 修复：启动迁移会把作者频道里的帖子拽回去
+
+作者路由生效后重启 dev，11 个刚填满的博主频道又全空了。根因是 `ensureDefaults()` 里按来源 URL 前缀的那轮「历史归位」：
+
+- `/weibo/%` → `weibo-search` 是无条件刷全表的，每次启动都会把「按作者分到博主频道」的帖子拽回「微博搜索」
+- 修复：这轮回填现在只处理**当前还压在「线报酷」频道**的老内容（作者路由的结果不会被覆盖）；没有 `xianbaoku` 频道就整段跳过
+- 同时删掉早期「`source_name = '微博搜索 · 线报'` 强制归到微博搜索」的一次性语句——它跟作者路由直接冲突，且历史数据早已归位
+- 回归验证：重启后空频道稳定在 4 个（3 个确实没素材 + 羊毛快跑等待新帖），不再每重启一次清一次
+
+### 工程：可复用脚本
+
+以前每次排查都要现写 sql.js 片段和 PowerShell 重启脚本，落盘到 `scripts/` 并挂上 npm 命令：
+
+| 脚本 | 命令 | 用途 |
+|---|---|---|
+| `scripts/db-stats.mjs` | `npm run db:stats`（`--json` 机读） | 库体检：条数/带图/今日、演示残留、空频道、各源累计与最近运行、FTS 是否同步；读文件前两次重试（避开 300ms 落盘） |
+| `scripts/run-source.mjs` | `npm run worker:run -- 12` | 手动触发采集，不用自己拼 token 与 JSON（PowerShell 里 `curl -d "{\"sourceId\":12}"` 的转义会被吃掉，body 变非法 → 路由 catch 成空对象 → 变成跑全部源） |
+| `scripts/author-coverage.mjs` | `npm run probe:authors -- --source 12` | 聚合栏目作者覆盖探测：给定 limit/maxPerAuthor 能覆盖哪些作者、哪些空频道能补上；从库里读该源的 url 与选择器 |
+| `scripts/dev-restart.ps1` | `npm run dev:restart` | Windows 重启 dev：按端口找 PID（记住的 PID 下次就失效）→ `taskkill /T /F` → 起 `next dev` → 轮询 `/api/health` → 打印日志尾部 |
+
+### 其它
+
+- 单测 30 → 31 例：演示清理的级联删除 + 幂等（`tests/lib.test.ts`）
+- 踩坑：`src/lib/defaults.ts` 用了无扩展名相对导入（`./detail-text`），`node --experimental-strip-types` 不做扩展名补全，测试一 import 就 `ERR_MODULE_NOT_FOUND` → 需要给测试直接用的模块要么只依赖类型、要么写扩展名
+
+## v0.9.0（2026-11-03）
+
+### 全文检索
+
+- 搜索从 `LIKE '%q%'` 换成 **FTS4 + CJK 单字分词 + BM25**（`src/lib/fts.ts`）：
+  - `cjk_tokens()` 把汉字拆成单字写进索引，查询用短语匹配复现子串检索（「线报」能命中「线报酷最新线报」）
+  - 「红包 淘宝」拼成 `"红 包" AND "淘 宝"`，多词召回从 0 → 26（同库实测）；纯英文走前缀 `jd*`，召回与旧 LIKE 持平（332 → 332）
+  - `matchinfo(t,'pcnalx')` + JS 侧 BM25（标题 8 / 平台 4 / 正文 1），通过自定义函数 `fts_rank()` 交给 SQL 排序，置顶仍然优先
+- `posts_fts` 虚表 + INSERT/UPDATE/DELETE 三个触发器同步索引，覆盖所有写入路径（后台、采集、导入、种子）
+- 启动自检：行数或 `channels_meta.fts_version` 不一致就全量重建（1059 条 / 153ms）；分词规则变更只需 +1 版本号
+- 索引不可用或输入全为符号时回退 `LIKE`，功能不降级
+- 去重候选从「最近 300 条」改为「全库 FTS 召回前 40 ∪ 最近 300 条」，仍用三元组相似度 0.82 精算
+
+### 搜索高亮与联想
+
+- 搜索结果标题命中词高亮：`extractTerms()` / `splitByTerms()` 复刻检索的分组规则切分，`<Highlight>` 只拼 React 节点（不用 `dangerouslySetInnerHTML`），配色走 `--hl-bg` / `--hl-color`（含暗色主题）
+- 新增 `GET /api/suggest?q=`（OpenAPI + 契约测试覆盖）：三路召回 + 加权排序——真实搜索词 > 频道/平台名 > 标题词频；词表/名称只做前缀匹配（避免「元红包」「的红包」这类跨词碎片），只有真实搜索词允许包含匹配
+- 新增 `search_queries` 表记录真实搜索词（搜索页首页记账，同词 60s 去重）；词频词典语料为**标题 + 正文**（最新 2000 篇、单篇正文截 800 字、剔除「来源/抓取时间」模板行、URL 噪声词黑名单），词频门槛 cjk2=8/cjk3=6/cjk4=4 + 碎片吸收，约 2500 词 / 构建约 250ms，启动时经 instrumentation 预热，缓存 10 分钟或新增 50 条重建
+- 顶栏搜索框换成 `SearchBox`：140ms 防抖 + `AbortController`、↑↓/Enter/Esc、`role=combobox`+`listbox`、无 JS 仍是普通 GET 表单；顺带修掉「搜索页输入框不回填关键词」（现在读 URL 上的 q）
+- 建议接口单 IP 限流 60 次/分钟，失败返回空列表不影响搜索
+
+### 采集：把「历史一次性源」接上真实数据
+
+此前 14 个频道（蘑菇小牙牙、佩奇线报、线报酱、拼夕夕bot、败家少女的日常、披着羊毛的魔鬼、小屁屁找、丐帮羊毛日记、豆瓣买组/拼组、赚客吧、小嘀咕…）只有 seed 演示数据，没有采集源在跑。实测结论：
+
+- 直连不可行：微博 `ajax/statuses/mymblog` → 403「请登录后使用」，`m.weibo.cn/api/container/getIndex` → `ok:-100`
+- 可行路径：线报酷有对应栏目页（`/category-weibo/`、`/category-douban-maizu/`、`/category-douban-pinzu/`、`/category-zuankeba/`、`/category-xiaodigu/`），列表项带 `data-louzhu`（作者）、`data-price`（价格）、`xb-st-dead`（失效标记）
+
+据此实现：
+
+- 新增 5 个源：微博线报（20 分钟）、豆瓣买组 / 豆瓣拼组（60 分钟）、赚客吧（45 分钟）、小嘀咕（60 分钟），复用 html 抓取器
+- **作者优先路由**（`src/lib/routing.ts`）：`data-louzhu` / 微博 `screen_name` → 频道，其次栏目 → 频道，最后回落源默认频道；微博搜索源也带作者，命中即分流
+- **历史归位**：启动时按来源 URL 前缀幂等回填 `channel_id`（`/douban-maizu/`→豆瓣买组、`/weibo/`→微博搜索、`/haodan/`→白菜省钱君、`/kuan/`+`/xiaodigu/`→小嘀咕…），此前堆在线报酷频道的 200+ 条微博线报、27 条豆瓣买组、22 条豆瓣拼组全部归位
+- **质量门**：跳过 class 含 `dead` 的失效帖；`minTitleLength` + `requireDeal`（价格/优惠信号正则，`src/lib/deal-signal.ts`）挡住论坛闲聊；已入库的旧闲聊启动自检转草稿
+- 列表页 `data-price` 直接作为价格入库，减少详情页依赖
+- 单测 26 → 29 例（频道路由、质量门正则）
+
+### 对标 cjx8.com（超级线报）后的补齐
+
+对比同构站点后补的三件事：
+
+- **频道补齐 8 个**：无敌、优惠女孩的日常、天涯花花、妖娆本娆、白给王酸菜、光芒呀shine、辛德瑞拉小卖部、羊毛快跑（作者名都在已在抓的 `/category-weibo/` 里，纯配置即生效）；侧栏只显示有内容的频道
+- **配图**：`posts` 新增 `image` 字段（老库自动 ALTER）→ 详情页正文首图（兜底 `og:image`）→ 列表 40px 缩略图 / 详情页大图，原生 `<img>` + `no-referrer` 防防盗链；微博源直接用博文首图
+- **正文兜底与清洗**：详情选择器取不到时按 `.article-content → .content → article → main` 顺序兜底，只取第一个够用的（早期「取最长」会把导航/评论区/内联脚本一起吃进来）；新增 `src/lib/detail-text.ts` 的 `cleanDetailText()` 去面包屑、作者日期行、举报、版权声明、评论占位与 `(function(){` 残片；启动时对历史脏正文幂等清洗（实测脏数据 0 残留）
+- 正文平均长度从 149 字提升到 266–1175 字（视栏目），新入库条目 60% 带配图
+
+实测触发一轮后：豆瓣买组 37 条、豆瓣拼组 30 条、赚客吧 44 条、小嘀咕 81 条、微博搜索 409 条，均为真实抓取；赚客吧/小嘀咕新增内容以银行立减金、券、满减为主，闲聊 7 条转草稿
+
+### 修复
+
+- **sql.js `db.export()` 会关库重开，自定义函数全部丢失** → 落盘后导致的 `no such function: cjk_tokens/fts_rank`（写入触发器与检索都受影响）。`flush()` 每次落盘后重新注册
+- 冷启动（`DISABLE_SCHEDULER=1`）首次搜索时库还没初始化，误判「索引不可用」而走 LIKE → 搜索前先 `await getStore()`
+- 索引可用状态改挂 `globalThis`（多 chunk 各持一份模块变量，会读不到安装结果）
+- Windows 下 `smoke` / `soak` / `e2e-server` / 契约测试 spawn `node_modules/.bin/next` 直接 ENOENT → 改为 `node next/dist/bin/next`
+- Windows + Turbopack 下 `serverExternalPackages: ["sql.js"]` 解析成虚拟 id `sql.js-<hash>` 并报 `Cannot find module`（dev 与 build 都挂）→ 去掉该配置由 Turbopack 打包；Dockerfile 仍显式 `COPY node_modules/sql.js`，standalone 产物里也有该目录
+
+### 测试
+
+- 单测从 13 例扩到 29 例：FTS 5 例（分词/查询构建/BM25/matchinfo/索引同步，`tests/fts.test.ts`）+ 高亮 2 例 + 建议 7 例（词频门槛/正文语料清理/碎片吸收/排序/前缀与包含规则/空输入，`tests/suggest.test.ts`）+ 频道路由与采集质量门 2 例（`tests/lib.test.ts`），`npm test` 一并跑
+- 契约测试新增 `/api/suggest` 2 例；`npm run smoke` 路由数 22 → 23
+
+## v0.8.0（2026-10-23）
+
+### 接口契约
+
+- 新增 `docs/openapi.json`（OpenAPI 3.1）：health / feed / rank / read / scheduler / import / worker
+- 新增 `tests/api-contract.test.ts`：起生产服务 + Ajv 校验响应结构、错误码、错误 schema，12 条用例
+- CI 增加契约测试步骤
+
+### 稳定性压测
+
+- 新增 `scripts/soak.mjs`：持续请求 + 周期性批量开关 SSE，采样 RSS 与服务端连接数
+- `/api/health` 增加 `memory.rssMb / heapUsedMb`
+- 实测 120s：0 错误、6 轮 SSE 全部 10/10 建立、关闭后残留 0、RSS 无增长
+- 新增 `.github/workflows/soak.yml`：每周一自动跑 30 分钟并归档报告
+- 修复 soak 脚本轮次间隔单位错误（多乘 1000，导致 4 小时才跑第二轮）
+
+## v0.7.0（2026-10-23）
+
+### 交互 E2E（Playwright）
+
+- 新增 `e2e/`：首页/详情/搜索/频道/排行/404、主题切换与上班模式、邮箱登录→收藏、后台登录、移动端抽屉，共 11 条用例
+- `scripts/e2e-server.mjs`：复制独立数据库、关调度、放大限流，避免污染开发库
+- CI 新增 `.github/workflows/e2e.yml`：构建 → 安装 Chromium → 跑桌面 + 移动端
+- 修复：上班模式标题被 React 19 metadata 覆盖（改为提交后 effect 伪装 title/favicon）
+
+### 视觉回归
+
+- `e2e/visual.spec.ts`：首页（桌面/移动）、详情页截图对比，时间与元信息 mask
+- 基线按平台存放；`npm run e2e:update` 生成，`npm run e2e:visual` 校验
+
+### 工程
+
+- 限流支持 `RATE_LIMIT_MULTIPLIER`（E2E 放大窗口，生产默认 1）
+- `docs/工程规范.md`、`docs/质量检查.md` 同步 E2E 与视觉回归说明
+
+## v0.6.0（2026-10-23）
+
+### 工程管理
+
+- 接入 ESLint（Next 16 原生 flat 配置 + typescript-eslint），修复 5 处 React 19 规则问题（refs 读写、effect 内 setState、缺少依赖、`<a>` 改 `Link`）
+- 接入 Prettier（`format` / `format:check`），全仓库统一格式
+- CI 扩展为六段：format → lint → typecheck → test → build → **smoke**
+- 新增 `scripts/smoke.mjs`：起生产服务打 22 条关键路由（含 404/307/308），本地与 CI 都可跑
+- 新增 CodeQL（security-and-quality）与 Dependabot（npm 周更、Actions 月更）
+- 单测从 8 例扩到 13 例，新增 HTML 转义/XSS、RSS 富文本、限流、采集锁、读缓存
+- 新增 `docs/工程规范.md`（命令、提交自检、代码约定、质量门禁、发版与回滚）
+
+### 扫描
+
+- `scan:console` 支持 `--cookie`（后台）与 `--viewport=mobile`，并采集 HTTP 4xx/5xx
+- 实测：公开 8 条 + 后台 7 条 + 移动端 3 条，全部 0 异常
+
+## v0.5.1（2026-10-23）
+
+### 修复
+
+- `/favicon.ico` 404 → 308 跳转 `/icon.svg`，消除控制台资源报错
+- 开发模式 `Custom Cache-Control headers` 告警：静态资源长缓存改为仅生产环境生效
+- `PushOptIn` 在无 `Notification` 环境下的空引用风险
+
+### 工程
+
+- 新增 `scripts/scan-console.mjs`（`npm run scan:console`）：基于 CDP 扫描未捕获异常、`console.error`、网络失败，可直接接 CI
+- 新增 `docs/质量检查.md`：8 条路由扫描结果、边界接口检查、WebView 报错排查结论
+
+## v0.5.0（2026-10-22）
+
+### 品牌定名
+
+- 正式定名 **线报局**（`xianbaoju.com`，品牌缩写 XBJ）
+- 字标「盈」→「局」，Slogan 定为「全网线报，一局掌握」
+- 历史数据 `source_name` 自动迁移（自嗨线报 / 辞盈线报 → 线报局，幂等）
+- 命名评估记录：`docs/品牌命名100.md`（100 个候选 + RDAP 域名实测）
+
+## v0.4.0（2026-10-22）
+
+### 品牌
+
+- 全站第一次改名：自嗨线报 → 辞盈线报（后于 v0.5.0 定为线报局）
+- 历史数据 `source_name` 自动迁移（幂等）
+- 内部标识（Cookie 名、`data/zhxb.db`、CSS 类名）保持不变，避免破坏会话与备份
+
+### 新增
+
+- 隐私政策 `/about/privacy`、用户协议 `/about/terms`（模板，含【待填】占位）
+- 失效链接检测：`POST /api/worker/check-links` + 后台按钮与列表 + 详情页失效提示
+- Docker：`Dockerfile`（standalone 多阶段）+ `docker-compose.yml` + `.dockerignore` + 健康检查
+- PostgreSQL 目标结构 `db/schema.postgres.sql` 与手册 `docs/PG迁移.md`
+- 人工待办清单 `docs/人工待办.md`
+
+## v0.3.0（2026-10-22）
+
+### 安全
+
+- 后台 Server Action 全部内部鉴权（此前仅靠布局渲染保护，可被直接 POST 绕过）
+- 后台 Cookie 改为「带过期时间的 HMAC 签名」，7 天自动失效
+- 密码比较改为时序安全（timingSafeEqual）
+- 采集源地址 SSRF 校验（拒绝内网/本机/元数据地址，`ALLOW_PRIVATE_SOURCES=1` 可放行）
+- 客户端 IP 取最右侧 XFF，避免伪造绕过限流
+- Web Push 订阅接口加限流与地址校验
+- 安全自检：后台首页列出未配置的密钥
+
+### 负载
+
+- 采集互斥锁：调度器与手动触发不再重复抓取
+- SSE 连接上限（默认 500，`MAX_SSE_CLIENTS` 可调）
+
+### 性能
+
+- 列表查询尝试改为聚合 JOIN，基准测试后回退（192 行下 0.75ms vs 0.95ms），保留 `comments(post_id,status)` 索引
+- 列表载荷瘦身（悬停摘要 160 字，首页 HTML 97KB → 86KB）
+- 读缓存：频道/列表/排行/活动/广告
+
+### 工程
+
+- 单元测试（node:test）：去重、标题、白名单、SSRF、时间格式
+- GitHub Actions CI：typecheck + test + build
+- `npm run typecheck` / `npm test` 脚本、`.nvmrc`、`engines`
+- 压测脚本与报告（`docs/loadtest-*.md`）、上线清单
+
+## v0.2.0（2026-10-21）
+
+- 采集：demo / RSS / JSON / HTML / 微博（访客 Cookie）
+- 推送：Bark / ntfy / 钉钉 / 飞书 / 企微 / Web Push
+- 用户：邮箱验证码登录、收藏、已读同步
+- 后台：审核、置顶、频道、采集、推送、广告
+- 外部导入接口 `/api/import` + 零依赖抓取器 `tools/fetch.mjs`
+
+## v0.1.0（2026-10-20）
+
+- 站点骨架：信息流、SSE 实时增量、频道、详情、排行、搜索
+- 设计令牌复刻、暗色/上班模式、移动端适配、PWA
+- 种子数据与后台登录

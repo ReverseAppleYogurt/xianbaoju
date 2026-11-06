@@ -1,0 +1,962 @@
+import { all, getStore, insert, one, run, runNoCache } from "./db";
+import { cached } from "./cache";
+import { buildMatchQuery, FTS_WEIGHTS, isFtsReady } from "./fts";
+import { stamp, stampMinutesAgo } from "./format";
+import { isUsableImage } from "./post-images";
+import type {
+  Activity,
+  AdSlot,
+  ChannelWithCount,
+  CommentRow,
+  FeedPost,
+  PostDetail,
+  PostImage,
+  PushChannel,
+  RankWindow,
+  Source,
+  SourceRun,
+} from "./types";
+
+// 相关子查询在本数据量下比「聚合 JOIN」更快（实测 0.75ms vs 0.95ms / 192 行）：
+// 有 (post_id, status) 索引时每次是 O(1) 回表，而聚合 JOIN 要全表 GROUP BY。
+// 数据量过百万后再改为计数器列（写时更新），而不是每次聚合。
+const FEED_SELECT = `
+  SELECT p.*,
+    c.name AS channel_name, c.prefix AS channel_prefix,
+    c.color AS channel_color, c.slug AS channel_slug,
+    (SELECT COUNT(*) FROM comments cm WHERE cm.post_id = p.id AND cm.status = 'published') AS comment_count,
+    (SELECT IFNULL(SUM(l.clicks), 0) FROM post_links l WHERE l.post_id = p.id) AS clicks
+  FROM posts p
+  JOIN channels c ON c.id = p.channel_id
+`;
+
+/**
+ * 每页条数对齐对标站（cjx8 首页 50 条）——线报是「扫一眼」场景，
+ * 一屏给足信息量比多次翻页更重要。列表单行只有 40px 高，50 条约 2000px。
+ */
+export const PAGE_SIZE = 50;
+
+/** LIKE 通配符转义：用户输入的 % / _ / \ 必须当字面量，配合 SQL 里的 ESCAPE '\' */
+function escapeLike(input: string): string {
+  return input.replace(/[\\%_]/g, (m) => `\\${m}`);
+}
+
+export async function getChannels(): Promise<ChannelWithCount[]> {
+  return cached("channels", 10_000, () =>
+    all<ChannelWithCount>(`
+    SELECT c.*,
+      (SELECT COUNT(*) FROM posts p WHERE p.channel_id = c.id AND p.status = 'published') AS post_count
+    FROM channels c
+    WHERE c.is_active = 1
+    ORDER BY c.sort ASC, c.id ASC
+  `)
+  );
+}
+
+export async function getChannelBySlug(slug: string) {
+  return one<ChannelWithCount>(
+    `SELECT c.*,
+      (SELECT COUNT(*) FROM posts p WHERE p.channel_id = c.id AND p.status = 'published') AS post_count
+     FROM channels c WHERE c.slug = ?`,
+    [slug]
+  );
+}
+
+export async function listPosts(opts: {
+  slug?: string;
+  page?: number;
+  pageSize?: number;
+  q?: string;
+}): Promise<{ items: FeedPost[]; total: number; page: number; pages: number }> {
+  // 关键词进缓存键前先截断：否则 `/search?q=很长的串` 每个变体都会生成一个永不命中的键
+  const q = (opts.q ?? "").trim().slice(0, 40);
+  const key = `posts:${opts.slug ?? ""}:${q}:${opts.page ?? 1}:${opts.pageSize ?? PAGE_SIZE}`;
+  return cached(key, 5_000, () => listPostsUncached({ ...opts, q }));
+}
+
+async function listPostsUncached(opts: {
+  slug?: string;
+  page?: number;
+  pageSize?: number;
+  q?: string;
+}): Promise<{ items: FeedPost[]; total: number; page: number; pages: number }> {
+  const pageSize = opts.pageSize ?? PAGE_SIZE;
+  // 页码封顶 + 取整：`?page=999999` 会产生巨大 OFFSET 并让 COUNT(*) 白跑；
+  // `page=2.5` 会让 OFFSET 变成小数，SQLite 截断后与相邻页重叠（页面层虽已 floor，这里再防一层）
+  const page = Math.min(Math.max(1, Math.floor(opts.page ?? 1)), 200);
+  const where: string[] = ["p.status = 'published'"];
+  const params: unknown[] = [];
+
+  if (opts.slug) {
+    where.push("c.slug = ?");
+    params.push(opts.slug);
+  }
+  if (opts.q) {
+    const term = opts.q.trim().slice(0, 40);
+    const match = buildMatchQuery(term);
+    // 冷启动（关掉调度器时）库是懒加载的，索引在 createStore 里才建好；
+    // 这里先确保 store 就绪，否则第一次搜索会误判「索引不可用」而走 LIKE
+    if (match) await getStore();
+    if (match && isFtsReady()) {
+      try {
+        const hit = await searchByFts(match, page, pageSize);
+        return {
+          items: hit.items,
+          total: hit.total,
+          page,
+          pages: Math.max(1, Math.ceil(hit.total / pageSize)),
+        };
+      } catch (err) {
+        console.error("[search] 全文检索失败，回退 LIKE：", err);
+      }
+    }
+    // LIKE 里的 % 和 _ 必须转义：否则 `q=%` 就是全表匹配，且无法走索引
+    where.push(
+      "(p.title LIKE ? ESCAPE '\\' OR p.content LIKE ? ESCAPE '\\' OR p.platform LIKE ? ESCAPE '\\')"
+    );
+    const like = `%${escapeLike(term)}%`;
+    params.push(like, like, like);
+  }
+
+  const whereSql = `WHERE ${where.join(" AND ")}`;
+  const totalRow = await one<{ c: number }>(
+    `SELECT COUNT(*) AS c FROM posts p JOIN channels c ON c.id = p.channel_id ${whereSql}`,
+    params
+  );
+  const total = Number(totalRow?.c ?? 0);
+  const pages = Math.max(1, Math.ceil(total / pageSize));
+
+  const items = await all<FeedPost>(
+    `${FEED_SELECT} ${whereSql}
+     ORDER BY p.is_pinned DESC, p.published_at DESC, p.id DESC
+     LIMIT ? OFFSET ?`,
+    [...params, pageSize, (page - 1) * pageSize]
+  );
+
+  return { items, total, page, pages };
+}
+
+/** 增量：比 since 更新的线报（用于 SSE 降级轮询） */
+export async function listNewer(since: number, slug?: string, limit = PAGE_SIZE) {
+  const where = ["p.status = 'published'", "p.id > ?"];
+  const params: unknown[] = [since];
+  if (slug) {
+    where.push("c.slug = ?");
+    params.push(slug);
+  }
+  return all<FeedPost>(`${FEED_SELECT} WHERE ${where.join(" AND ")} ORDER BY p.id DESC LIMIT ?`, [
+    ...params,
+    limit,
+  ]);
+}
+
+export async function getPost(id: number): Promise<PostDetail | undefined> {
+  const post = await one<PostDetail>(`${FEED_SELECT} WHERE p.id = ?`, [id]);
+  if (!post) return undefined;
+  post.links = await all<PostDetail["links"][number]>(
+    `SELECT id, label, target_url, clicks, is_broken, checked_at
+     FROM post_links WHERE post_id = ? ORDER BY id ASC`,
+    [id]
+  );
+
+  const rows = await all<PostImage>(
+    `SELECT id, url, width, height, sort, source FROM post_images
+      WHERE post_id = ? AND status = 'ok'
+      ORDER BY sort ASC, id ASC LIMIT 9`,
+    [id]
+  );
+  const images = rows.filter((row) => isUsableImage(row.url));
+  // 老帖只有 posts.image：回退成单元素图集，详情页无需分支
+  const legacyOk = post.image && !/og-cover|default-cover|placeholder/i.test(post.image);
+  post.images = images.length
+    ? images
+    : legacyOk
+      ? [{ id: 0, url: post.image, width: 0, height: 0, sort: 0, source: "legacy" }]
+      : [];
+  return post;
+}
+
+export async function getComments(postId: number, limit = 200): Promise<CommentRow[]> {
+  // 热门帖评论会无限增长：只取最近 limit 条（倒序取完再翻回正序，保持「旧在上」的阅读习惯）
+  const rows = await all<CommentRow>(
+    `SELECT * FROM comments WHERE post_id = ? AND status = 'published'
+     ORDER BY created_at DESC, id DESC LIMIT ?`,
+    [postId, limit]
+  );
+  return rows.reverse();
+}
+
+export async function getRelated(postId: number, channelId: number, limit = 6) {
+  return all<FeedPost>(
+    `${FEED_SELECT} WHERE p.status = 'published' AND p.channel_id = ? AND p.id <> ?
+     ORDER BY p.published_at DESC LIMIT ?`,
+    [channelId, postId, limit]
+  );
+}
+
+const WINDOW_MINUTES: Record<RankWindow, number> = { "1h": 60, "3h": 180, "6h": 360 };
+
+export async function rankPosts(window: RankWindow = "1h") {
+  const since = stampMinutesAgo(WINDOW_MINUTES[window]);
+  return cached(`rank:${window}:${since.slice(0, 16)}`, 15_000, () =>
+    rankPostsUncached(window, since)
+  );
+}
+
+function rankPostsUncached(window: RankWindow, since: string) {
+  return all<{
+    id: number;
+    title: string;
+    hot: number;
+    pv: number;
+    channel_prefix: string;
+    channel_color: string;
+    channel_name: string;
+    window_clicks: number;
+    score: number;
+  }>(
+    `SELECT p.id, p.title, p.hot, p.pv,
+            c.prefix AS channel_prefix, c.color AS channel_color, c.name AS channel_name,
+            (SELECT COUNT(*) FROM link_clicks lc WHERE lc.post_id = p.id AND lc.created_at >= ?) AS window_clicks,
+            (SELECT COUNT(*) FROM link_clicks lc WHERE lc.post_id = p.id AND lc.created_at >= ?) * 3
+              + p.hot * 2 + p.pv * 0.02 AS score
+     FROM posts p JOIN channels c ON c.id = p.channel_id
+     WHERE p.status = 'published'
+     ORDER BY score DESC
+     LIMIT 20`,
+    [since, since]
+  );
+}
+
+export async function getActivities(): Promise<Activity[]> {
+  return cached("activities", 30_000, () => {
+    const now = stampMinutesAgo(0);
+    return all<Activity>(
+      `SELECT * FROM activities WHERE is_active = 1 AND start_at <= ? AND end_at >= ? ORDER BY id ASC`,
+      [now, now]
+    );
+  });
+}
+
+export async function getStats() {
+  // 今日边界必须在 JS 侧按「站点时区」算好再作为参数传给 SQLite：
+  // date('now','localtime') 吃的是进程/emscripten 的时区，而写入侧用的是
+  // format.ts 的站点时区（TZ_OFFSET / SITE_TZ，默认 Asia/Shanghai）。
+  // 部署机 TZ 与站点时区不一致（裸 npm start 的 UTC 机器、只设了 TZ_OFFSET 的机器）时，
+  // 「今日入库」会整体偏 8 小时，跨零点尤其明显。
+  const todayStart = `${stampMinutesAgo(0).slice(0, 10)} 00:00:00`;
+  const row = await one<{
+    posts: number;
+    today: number;
+    pending: number;
+    comments: number;
+    clicks: number;
+  }>(
+    `
+    SELECT
+      (SELECT COUNT(*) FROM posts WHERE status = 'published') AS posts,
+      (SELECT COUNT(*) FROM posts WHERE status = 'published' AND published_at >= ?) AS today,
+      (SELECT COUNT(*) FROM posts WHERE status = 'draft') AS pending,
+      (SELECT COUNT(*) FROM comments) AS comments,
+      (SELECT COUNT(*) FROM link_clicks) AS clicks
+  `,
+    [todayStart]
+  );
+  return {
+    posts: Number(row?.posts ?? 0),
+    today: Number(row?.today ?? 0),
+    pending: Number(row?.pending ?? 0),
+    comments: Number(row?.comments ?? 0),
+    clicks: Number(row?.clicks ?? 0),
+  };
+}
+
+/* ---------------- 失效链接 ---------------- */
+
+export async function getLinksToCheck(limit = 25) {
+  const since = stampMinutesAgo(60 * 24);
+  return all<{ id: number; post_id: number; target_url: string }>(
+    `SELECT id, post_id, target_url FROM post_links
+     WHERE (checked_at = '' OR checked_at < ?)
+     ORDER BY checked_at ASC, id ASC LIMIT ?`,
+    [since, limit]
+  );
+}
+
+export async function markLinkChecked(id: number, broken: boolean) {
+  await run(`UPDATE post_links SET is_broken = ?, checked_at = ? WHERE id = ?`, [
+    broken ? 1 : 0,
+    stampMinutesAgo(0),
+    id,
+  ]);
+}
+
+export async function brokenLinkCount(): Promise<number> {
+  const row = await one<{ c: number }>(`SELECT COUNT(*) AS c FROM post_links WHERE is_broken = 1`);
+  return Number(row?.c ?? 0);
+}
+
+export async function listBrokenLinks(limit = 20) {
+  return all<{
+    id: number;
+    post_id: number;
+    target_url: string;
+    checked_at: string;
+    title: string;
+  }>(
+    `SELECT l.id, l.post_id, l.target_url, l.checked_at, p.title
+     FROM post_links l JOIN posts p ON p.id = l.post_id
+     WHERE l.is_broken = 1 ORDER BY l.checked_at DESC LIMIT ?`,
+    [limit]
+  );
+}
+
+export async function getLink(id: number) {
+  return one<{ id: number; post_id: number; target_url: string; clicks: number }>(
+    `SELECT id, post_id, target_url, clicks FROM post_links WHERE id = ?`,
+    [id]
+  );
+}
+
+export async function trackClick(linkId: number, postId: number) {
+  const now = stampMinutesAgo(0);
+  // 点击是全站最高频的写操作。这里不清读缓存：否则任何人点一次转链，
+  // 列表/频道/排行缓存就全部失效并各自回源，高峰时等于没有缓存。
+  await runNoCache(`INSERT INTO link_clicks (post_id, link_id, created_at) VALUES (?, ?, ?)`, [
+    postId,
+    linkId,
+    now,
+  ]);
+  await runNoCache(`UPDATE post_links SET clicks = clicks + 1 WHERE id = ?`, [linkId]);
+  await runNoCache(`UPDATE posts SET pv = pv + 1 WHERE id = ?`, [postId]);
+}
+
+export async function addComment(postId: number, author: string, content: string) {
+  await insert(
+    `INSERT INTO comments (post_id, author, content, status, created_at) VALUES (?, ?, ?, 'published', ?)`,
+    [postId, author || "匿名", content, stampMinutesAgo(0)]
+  );
+}
+
+export async function commentExistsRecent(postId: number, content: string, minutes = 10) {
+  const row = await one<{ c: number }>(
+    `SELECT COUNT(*) AS c FROM comments
+     WHERE post_id = ? AND content = ? AND created_at >= ?`,
+    [postId, content, stampMinutesAgo(minutes)]
+  );
+  return Number(row?.c ?? 0) > 0;
+}
+
+export async function listComments(limit = 100) {
+  return all<CommentRow & { post_title: string }>(
+    `SELECT cm.*, p.title AS post_title
+     FROM comments cm LEFT JOIN posts p ON p.id = cm.post_id
+     ORDER BY cm.id DESC LIMIT ?`,
+    [limit]
+  );
+}
+
+/* ---------------- feedback（/feedback 留言） ---------------- */
+
+type FeedbackRow = {
+  id: number;
+  content: string;
+  contact: string;
+  page_url: string;
+  status: string;
+  created_at: string;
+};
+
+export async function addFeedback(input: {
+  content: string;
+  contact: string;
+  pageUrl: string;
+}): Promise<number> {
+  return insert(
+    `INSERT INTO feedback (content, contact, page_url, status, created_at)
+     VALUES (?, ?, ?, 'open', ?)`,
+    [input.content, input.contact, input.pageUrl, stamp()]
+  );
+}
+
+export async function listFeedback(limit = 100): Promise<FeedbackRow[]> {
+  return all<FeedbackRow>(
+    `SELECT id, content, contact, page_url, status, created_at
+     FROM feedback ORDER BY created_at DESC, id DESC LIMIT ?`,
+    [limit]
+  );
+}
+
+export async function recentFeedbackExists(content: string, minutes = 10): Promise<boolean> {
+  const row = await one<{ c: number }>(
+    `SELECT COUNT(*) AS c FROM feedback WHERE content = ? AND created_at >= ?`,
+    [content, stampMinutesAgo(minutes)]
+  );
+  return Number(row?.c ?? 0) > 0;
+}
+
+export async function setCommentStatus(id: number, status: string) {
+  await run(`UPDATE comments SET status = ? WHERE id = ?`, [status, id]);
+}
+
+export async function deleteComment(id: number) {
+  await run(`DELETE FROM comments WHERE id = ?`, [id]);
+}
+
+/* ---------------- admin ---------------- */
+
+export async function listAdminPosts(status?: string, limit = 60) {
+  const params: unknown[] = [];
+  let where = "";
+  if (status) {
+    where = "WHERE p.status = ?";
+    params.push(status);
+  }
+  return all<FeedPost>(`${FEED_SELECT} ${where} ORDER BY p.published_at DESC LIMIT ?`, [
+    ...params,
+    limit,
+  ]);
+}
+
+export async function createPost(input: {
+  channelId: number;
+  title: string;
+  content: string;
+  platform: string;
+  price?: number | null;
+  coupon?: string;
+  status?: string;
+  isPinned?: boolean;
+  linkUrl?: string;
+}): Promise<number> {
+  const now = stampMinutesAgo(0);
+  const id = await insert(
+    `INSERT INTO posts (channel_id, title, content, source_name, source_url, platform, price, coupon,
+      status, is_pinned, is_ad, hot, pv, published_at, fingerprint, created_at)
+     VALUES (?, ?, ?, '线报局', '', ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)`,
+    [
+      input.channelId,
+      input.title,
+      input.content,
+      input.platform,
+      input.price ?? null,
+      input.coupon ?? "",
+      input.status ?? "draft",
+      input.isPinned ? 1 : 0,
+      now,
+      `manual-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      now,
+    ]
+  );
+  if (input.linkUrl) {
+    await insert(
+      `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks) VALUES (?, ?, ?, ?, 0)`,
+      [id, input.linkUrl, input.linkUrl, `${input.platform || "活动"}直达链接`]
+    );
+  }
+  return id;
+}
+
+export async function setPostStatus(id: number, status: string) {
+  await run(`UPDATE posts SET status = ? WHERE id = ?`, [status, id]);
+}
+
+export async function togglePin(id: number, pinned: boolean) {
+  await run(`UPDATE posts SET is_pinned = ? WHERE id = ?`, [pinned ? 1 : 0, id]);
+}
+
+export async function deletePost(id: number) {
+  // 先删所有子表再删 posts：库里没有外键级联（schema 只有 IF NOT EXISTS 建表），
+  // 漏删子表会在 sql.js 单文件全量落盘的库里留下永久孤儿行，持续推高每次写盘成本。
+  // 四张表都以 post_id 关联（link_clicks 同时带 link_id，但 post_id 就足够定位）。
+  await run(`DELETE FROM link_clicks WHERE post_id = ?`, [id]);
+  await run(`DELETE FROM favorites WHERE post_id = ?`, [id]);
+  await run(`DELETE FROM read_marks WHERE post_id = ?`, [id]);
+  await run(`DELETE FROM push_logs WHERE post_id = ?`, [id]);
+  await run(`DELETE FROM post_links WHERE post_id = ?`, [id]);
+  await run(`DELETE FROM post_images WHERE post_id = ?`, [id]);
+  await run(`DELETE FROM comments WHERE post_id = ?`, [id]);
+  await run(`DELETE FROM posts WHERE id = ?`, [id]);
+}
+
+export async function createChannel(input: {
+  slug: string;
+  name: string;
+  prefix: string;
+  color: string;
+  grp: string;
+}) {
+  const max = await one<{ m: number }>(`SELECT IFNULL(MAX(sort), 0) AS m FROM channels`);
+  await insert(
+    `INSERT INTO channels (slug, name, prefix, color, grp, sort, is_active) VALUES (?, ?, ?, ?, ?, ?, 1)`,
+    [input.slug, input.name, input.prefix, input.color, input.grp, Number(max?.m ?? 0) + 1]
+  );
+}
+
+export async function toggleChannel(id: number, active: boolean) {
+  await run(`UPDATE channels SET is_active = ? WHERE id = ?`, [active ? 1 : 0, id]);
+}
+
+/* ---------------- sources / worker ---------------- */
+
+export async function getSources(): Promise<Source[]> {
+  return all<Source>(`
+    SELECT s.*, c.name AS channel_name, c.prefix AS channel_prefix,
+           c.color AS channel_color, c.slug AS channel_slug
+    FROM sources s JOIN channels c ON c.id = s.channel_id
+    ORDER BY s.is_active DESC, s.id ASC
+  `);
+}
+
+export async function getSource(id: number): Promise<Source | undefined> {
+  return one<Source>(
+    `SELECT s.*, c.name AS channel_name, c.prefix AS channel_prefix,
+            c.color AS channel_color, c.slug AS channel_slug
+     FROM sources s JOIN channels c ON c.id = s.channel_id WHERE s.id = ?`,
+    [id]
+  );
+}
+
+export async function createSource(input: {
+  name: string;
+  type: string;
+  channelId: number;
+  url: string;
+  config: string;
+  platform: string;
+  intervalMin: number;
+}) {
+  await insert(
+    `INSERT INTO sources (name, type, channel_id, url, config, platform, interval_min, is_active)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1)`,
+    [
+      input.name,
+      input.type,
+      input.channelId,
+      input.url,
+      input.config || "{}",
+      input.platform,
+      input.intervalMin,
+    ]
+  );
+}
+
+export async function toggleSource(id: number, active: boolean) {
+  await run(`UPDATE sources SET is_active = ? WHERE id = ?`, [active ? 1 : 0, id]);
+}
+
+export async function recordSourceRun(input: {
+  sourceId: number;
+  startedAt: string;
+  finishedAt: string;
+  fetched: number;
+  added: number;
+  skipped: number;
+  error: string;
+  ok: boolean;
+}) {
+  await insert(
+    `INSERT INTO source_runs (source_id, started_at, finished_at, fetched, added, skipped, error)
+     VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [
+      input.sourceId,
+      input.startedAt,
+      input.finishedAt,
+      input.fetched,
+      input.added,
+      input.skipped,
+      input.error,
+    ]
+  );
+  await run(
+    `UPDATE sources SET last_run_at = ?, total_runs = total_runs + 1, ok_runs = ok_runs + ? WHERE id = ?`,
+    [input.finishedAt, input.ok ? 1 : 0, input.sourceId]
+  );
+}
+
+/**
+ * 清理历史明细表，控制单文件库体积。
+ *
+ * 为什么需要：`sql.js` 每次 `flush()` 都是**整库导出 + 全量写盘**，
+ * 而 `link_clicks` / `source_runs` / `push_logs` 只增不减。库越大，每次落盘越慢、
+ * 磁盘写放越大（实测 18.9MB 库、39 个源每天约 265 轮 ≈ 2GB/天写入）。
+ *
+ * 只删明细，不动 posts/channels/comments 这些业务数据；
+ * `search_queries` 是聚合表（按 q 唯一，带 hits），不按时间删。
+ */
+export async function pruneOldRecords(days = 30): Promise<void> {
+  const cutoff = `${stampMinutesAgo(days * 24 * 60).slice(0, 10)} 00:00:00`;
+  await run(`DELETE FROM link_clicks WHERE created_at < ?`, [cutoff]);
+  await run(`DELETE FROM source_runs WHERE started_at < ?`, [cutoff]);
+  await run(`DELETE FROM push_logs WHERE created_at < ?`, [cutoff]);
+}
+
+export async function getRecentRuns(limit = 20): Promise<SourceRun[]> {
+  return all<SourceRun>(
+    `SELECT r.*, s.name AS source_name FROM source_runs r
+     JOIN sources s ON s.id = r.source_id
+     ORDER BY r.id DESC LIMIT ?`,
+    [limit]
+  );
+}
+
+export async function getSourceHosts(): Promise<string[]> {
+  const rows = await all<{ url: string }>(`SELECT url FROM sources WHERE url <> ''`);
+  const hosts = new Set<string>();
+  for (const row of rows) {
+    try {
+      hosts.add(new URL(row.url).hostname.toLowerCase());
+    } catch {
+      /* 忽略非法 URL */
+    }
+  }
+  return Array.from(hosts);
+}
+
+/**
+ * 全文检索：FTS4 命中 + BM25（标题 > 平台 > 正文）排序，置顶仍在前。
+ *
+ * 性能要害是 CTE 有没有被物化，**不是** BM25 的 JS 回调：
+ * 实测（9919 条，q=「线报」命中 9534 行）
+ *  - `WITH hits AS (...)`：COUNT 那条要 45~55 秒。CTE 被内联后优化器把 posts 放外层、
+ *    FTS 放内层，于是 posts 的每一行都要重跑一次 MATCH + matchinfo。耗时只与 posts
+ *    总行数成正比（「红包 淘宝」仅命中 523 行也要 21 秒），与命中数无关。
+ *  - 加 `AS MATERIALIZED` 后 FTS 只扫一遍：COUNT 16ms、搜索整体 51ms。
+ *  - 对照：9534 行全部算一遍 BM25 只要 63ms —— 打分本身不慢。
+ *
+ * 为什么不裁候选集：命中 9534 / 全库 9919，裁到 3000 只能把 51ms 压到 ~25ms，
+ * 但代价是「第 3000 名之后的命中」永远进不了结果，且 total 与 items 口径不一致
+ * （页面显示 9534 条却翻不了几页）。当前体量不值得，保持全量精确排序。
+ *
+ * 成本按**命中数**线性增长，与 posts 总行数无关（下一句的「行数放大」已修掉）。
+ * 生产实例实测斜率：items ≈ 4.4µs/命中、COUNT ≈ 1.0µs/命中 —— 这 4 倍差正是
+ * 「COUNT 不算分」省下来的 matchinfo + JS 回调。库涨到 10 万条、宽命中查询约
+ * 9.5 万命中时按斜率外推 ≈450ms，届时要加候选集上限，且 total 必须同步改成
+ * 「候选集命中数」，否则会出现「显示 N 条但翻两页就空」。
+ */
+const FTS_HITS_CTE = (scored: boolean) => `
+  WITH hits AS MATERIALIZED (
+    SELECT docid${scored ? ", fts_rank(matchinfo(posts_fts, 'pcnalx'), ?, ?, ?) AS score" : ""}
+    FROM posts_fts
+    WHERE posts_fts MATCH ?
+  )
+`;
+
+async function searchByFts(
+  match: string,
+  page: number,
+  pageSize: number
+): Promise<{ items: FeedPost[]; total: number }> {
+  // 计数只要 docid：省掉「命中行数」次 matchinfo + fts_rank 回调（9534 次）
+  const totalRow = await one<{ c: number }>(
+    `${FTS_HITS_CTE(false)}
+     SELECT COUNT(*) AS c FROM hits JOIN posts p ON p.id = hits.docid WHERE p.status = 'published'`,
+    [match]
+  );
+  const items = await all<FeedPost>(
+    `${FTS_HITS_CTE(true)}
+     ${FEED_SELECT}
+     JOIN hits ON hits.docid = p.id
+     WHERE p.status = 'published'
+     ORDER BY p.is_pinned DESC, hits.score DESC, p.published_at DESC, p.id DESC
+     LIMIT ? OFFSET ?`,
+    [...FTS_WEIGHTS, match, pageSize, (page - 1) * pageSize]
+  );
+  // total 仍是「全库命中总数」（与旧实现口径一致，不是候选集大小）
+  return { items, total: Number(totalRow?.c ?? 0) };
+}
+
+/**
+ * 去重候选召回：用全文索引在全库里取最相近的标题（BM25 排序），
+ * 取代「只扫最近 300 条」的暴力比对；索引不可用时回退到旧逻辑。
+ */
+export async function getSimilarTitles(title: string, limit = 40) {
+  const match = buildMatchQuery(title);
+  if (!match || !isFtsReady()) return getRecentTitles(300);
+  try {
+    return await all<{ id: number; title: string; price: number | null }>(
+      `SELECT p.id, p.title, p.price
+       FROM posts_fts JOIN posts p ON p.id = posts_fts.docid
+       WHERE posts_fts MATCH ?
+       ORDER BY fts_rank(matchinfo(posts_fts, 'pcnalx'), ?, ?, ?) DESC, p.id DESC
+       LIMIT ?`,
+      [match, ...FTS_WEIGHTS, limit]
+    );
+  } catch (err) {
+    console.error("[dedupe] 候选召回失败，回退最近标题：", err);
+    return getRecentTitles(300);
+  }
+}
+
+/**
+ * 去重候选池。必须带 `price`：`findDuplicate` 的「价格差 >15% 不算重复」规则
+ * 依赖候选自身的价格，只给标题会让「同款更好价」在入库时被误杀。
+ */
+export async function getRecentTitles(limit = 300) {
+  return all<{ id: number; title: string; price: number | null }>(
+    `SELECT id, title, price FROM posts ORDER BY id DESC LIMIT ?`,
+    [limit]
+  );
+}
+
+/**
+ * 某个源已经入库过的 URL 集合。
+ *
+ * 翻页采集时先按它把老条目剃掉：否则 `maxPerAuthor` 的配额会被「第一页那些早就入库的帖子」吃光，
+ * 排在更深的页里的博主（天涯花花）永远轮不到。
+ */
+// 说明：posts 表没有 source_id 列（见 schema.ts），只能按 source_name 匹配；
+// 若未来加列，两个 getSourcePost* 都应改成按 source_id 过滤（同名源被改名后旧帖会漏匹配）。
+export async function getSourcePostUrls(sourceName: string, limit = 5000): Promise<Set<string>> {
+  // 旧上限 800 在 3000+ 条的大源上会漏掉最老的已入库条目：翻页采集时那些老帖
+  // 被当成新帖重新走一遍抓取/去重。提到 5000 覆盖全部历史。
+  const rows = await all<{ source_url: string }>(
+    `SELECT source_url FROM posts WHERE source_name = ? AND source_url <> ''
+     ORDER BY id DESC LIMIT ?`,
+    [sourceName, limit]
+  );
+  return new Set(rows.map((r) => r.source_url));
+}
+
+/**
+ * 某个源已入库的标题列表（前置过滤用）。
+ *
+ * 论坛源（赚客吧/小嘀咕/豆瓣）的置顶/bump 帖会反复以**新 URL** 出现，仅按 URL
+ * 过滤拦不住：它们先占满 limit 配额，再在入库前被语义去重杀掉，跳过率高达 71-94%。
+ * 标题集合让抓取层在扣作者配额之前就把这类帖子剃掉。
+ */
+export async function getSourcePostTitles(sourceName: string, limit = 800): Promise<string[]> {
+  const rows = await all<{ title: string }>(
+    `SELECT title FROM posts WHERE source_name = ? AND status = 'published'
+     ORDER BY id DESC LIMIT ?`,
+    [sourceName, limit]
+  );
+  return rows.map((r) => r.title);
+}
+
+/** 同源同 URL 的条目已入库时返回帖子 id（采集侧据此跳过，并可顺手做频道归位） */
+export async function getPostIdByFingerprint(fp: string): Promise<number | undefined> {
+  const row = await one<{ id: number }>(`SELECT id FROM posts WHERE fingerprint = ?`, [fp]);
+  return row ? Number(row.id) : undefined;
+}
+
+/* ---------------- ads ---------------- */
+
+export async function getActiveAds(): Promise<AdSlot[]> {
+  return cached("ads", 30_000, () => {
+    const now = stampMinutesAgo(0);
+    return all<AdSlot>(
+      `SELECT * FROM ad_slots WHERE is_active = 1 AND start_at <= ? AND end_at >= ? ORDER BY position ASC LIMIT 3`,
+      [now, now]
+    );
+  });
+}
+
+export async function listAds(): Promise<AdSlot[]> {
+  return all<AdSlot>(`SELECT * FROM ad_slots ORDER BY id DESC LIMIT 50`);
+}
+
+export async function createAd(input: {
+  title: string;
+  description: string;
+  url: string;
+  position: number;
+}) {
+  const now = stampMinutesAgo(0);
+  await insert(
+    `INSERT INTO ad_slots (title, description, url, position, start_at, end_at, is_active)
+     VALUES (?, ?, ?, ?, ?, ?, 1)`,
+    [input.title, input.description, input.url, input.position, now, stampMinutesAgo(-60 * 24 * 30)]
+  );
+}
+
+export async function toggleAd(id: number, active: boolean) {
+  await run(`UPDATE ad_slots SET is_active = ? WHERE id = ?`, [active ? 1 : 0, id]);
+}
+
+/* ---------------- push ---------------- */
+
+export async function getPushChannels(): Promise<PushChannel[]> {
+  return all<PushChannel>(`SELECT * FROM push_channels ORDER BY id DESC`);
+}
+
+export async function getEnabledPushChannels(): Promise<PushChannel[]> {
+  return all<PushChannel>(`SELECT * FROM push_channels WHERE enabled = 1 ORDER BY id ASC`);
+}
+
+export async function createPushChannel(input: { name: string; type: string; config: string }) {
+  await insert(
+    `INSERT INTO push_channels (user_id, name, type, config, enabled, created_at)
+     VALUES (0, ?, ?, ?, 1, ?)`,
+    [input.name, input.type, input.config, stampMinutesAgo(0)]
+  );
+}
+
+export async function togglePushChannel(id: number, enabled: boolean) {
+  await run(`UPDATE push_channels SET enabled = ?, fail_count = 0 WHERE id = ?`, [
+    enabled ? 1 : 0,
+    id,
+  ]);
+}
+
+export async function deletePushChannel(id: number) {
+  await run(`DELETE FROM push_channels WHERE id = ?`, [id]);
+}
+
+export async function bumpPushFail(id: number, disable: boolean) {
+  await run(`UPDATE push_channels SET fail_count = fail_count + ?, enabled = ? WHERE id = ?`, [
+    disable ? 100 : 1,
+    disable ? 0 : 1,
+    id,
+  ]);
+}
+
+export async function logPush(input: {
+  channelId: number;
+  postId: number;
+  type: string;
+  status: string;
+  detail: string;
+}) {
+  await insert(
+    `INSERT INTO push_logs (channel_id, post_id, type, status, detail, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [
+      input.channelId,
+      input.postId,
+      input.type,
+      input.status,
+      input.detail.slice(0, 300),
+      stampMinutesAgo(0),
+    ]
+  );
+}
+
+export async function getPushLogs(limit = 30) {
+  return all<{
+    id: number;
+    type: string;
+    status: string;
+    detail: string;
+    created_at: string;
+    name: string;
+  }>(
+    `SELECT l.*, c.name FROM push_logs l LEFT JOIN push_channels c ON c.id = l.channel_id
+     ORDER BY l.id DESC LIMIT ?`,
+    [limit]
+  );
+}
+
+export async function getPushSubscriptions() {
+  return all<{ id: number; endpoint: string; p256dh: string; auth: string }>(
+    `SELECT id, endpoint, p256dh, auth FROM push_subscriptions`
+  );
+}
+
+export async function savePushSubscription(input: {
+  endpoint: string;
+  p256dh: string;
+  auth: string;
+  userId: number;
+}) {
+  await insert(
+    `INSERT OR REPLACE INTO push_subscriptions (user_id, endpoint, p256dh, auth, created_at)
+     VALUES (?, ?, ?, ?, ?)`,
+    [input.userId, input.endpoint, input.p256dh, input.auth, stampMinutesAgo(0)]
+  );
+}
+
+/* ---------------- users ---------------- */
+
+export type UserRow = {
+  id: number;
+  email: string;
+  nickname: string;
+  role: string;
+  created_at: string;
+};
+
+export async function findUserByEmail(email: string) {
+  return one<UserRow>(`SELECT * FROM users WHERE email = ?`, [email]);
+}
+
+export async function getUser(id: number) {
+  return one<UserRow>(`SELECT * FROM users WHERE id = ?`, [id]);
+}
+
+export async function createUser(email: string, nickname: string) {
+  return insert(`INSERT INTO users (email, nickname, role, created_at) VALUES (?, ?, 'user', ?)`, [
+    email,
+    nickname,
+    stampMinutesAgo(0),
+  ]);
+}
+
+export async function saveLoginCode(email: string, code: string, ttlMinutes = 10) {
+  await run(`UPDATE login_codes SET used = 1 WHERE email = ? AND used = 0`, [email]);
+  await insert(
+    `INSERT INTO login_codes (email, code, expires_at, used, created_at) VALUES (?, ?, ?, 0, ?)`,
+    [email, code, stampMinutesAgo(-ttlMinutes), stampMinutesAgo(0)]
+  );
+}
+
+export async function consumeLoginCode(email: string, code: string): Promise<boolean> {
+  const row = await one<{ id: number }>(
+    `SELECT id FROM login_codes
+     WHERE email = ? AND code = ? AND used = 0 AND expires_at >= ?
+     ORDER BY id DESC LIMIT 1`,
+    [email, code, stampMinutesAgo(0)]
+  );
+  if (!row) return false;
+  await run(`UPDATE login_codes SET used = 1 WHERE id = ?`, [row.id]);
+  return true;
+}
+
+export async function toggleFavorite(userId: number, postId: number): Promise<boolean> {
+  const exists = await one<{ c: number }>(
+    `SELECT COUNT(*) AS c FROM favorites WHERE user_id = ? AND post_id = ?`,
+    [userId, postId]
+  );
+  if (Number(exists?.c ?? 0) > 0) {
+    await run(`DELETE FROM favorites WHERE user_id = ? AND post_id = ?`, [userId, postId]);
+    return false;
+  }
+  await run(`INSERT INTO favorites (user_id, post_id, created_at) VALUES (?, ?, ?)`, [
+    userId,
+    postId,
+    stampMinutesAgo(0),
+  ]);
+  return true;
+}
+
+export async function isFavorited(userId: number, postId: number): Promise<boolean> {
+  const row = await one<{ c: number }>(
+    `SELECT COUNT(*) AS c FROM favorites WHERE user_id = ? AND post_id = ?`,
+    [userId, postId]
+  );
+  return Number(row?.c ?? 0) > 0;
+}
+
+export async function listFavorites(userId: number, limit = 100) {
+  return all<FeedPost>(
+    `${FEED_SELECT} JOIN favorites f ON f.post_id = p.id AND f.user_id = ?
+     WHERE p.status = 'published' ORDER BY f.created_at DESC LIMIT ?`,
+    [userId, limit]
+  );
+}
+
+export async function markRead(userId: number, postId: number) {
+  await run(`INSERT OR IGNORE INTO read_marks (user_id, post_id, created_at) VALUES (?, ?, ?)`, [
+    userId,
+    postId,
+    stampMinutesAgo(0),
+  ]);
+}
+
+export async function getReadIds(userId: number, limit = 600) {
+  const rows = await all<{ post_id: number }>(
+    `SELECT post_id FROM read_marks WHERE user_id = ? ORDER BY created_at DESC LIMIT ?`,
+    [userId, limit]
+  );
+  return rows.map((r) => Number(r.post_id));
+}

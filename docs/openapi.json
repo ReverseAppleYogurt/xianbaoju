@@ -1,0 +1,349 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "线报局 API",
+    "version": "0.8.0",
+    "description": "站点对外接口契约。契约测试见 tests/api-contract.test.ts。"
+  },
+  "servers": [{ "url": "http://127.0.0.1:3301" }],
+  "paths": {
+    "/api/health": {
+      "get": {
+        "summary": "健康检查",
+        "description": "未鉴权时只返回 HealthPublic（ok/status/uptimeSec）；携带 x-worker-token 或 Bearer 时额外返回明细（counts/memory/sseClients 等）。",
+        "responses": {
+          "200": {
+            "description": "服务状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    { "$ref": "#/components/schemas/HealthPublic" },
+                    { "$ref": "#/components/schemas/Health" }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/feed": {
+      "get": {
+        "summary": "增量线报",
+        "parameters": [
+          { "name": "since", "in": "query", "schema": { "type": "integer" } },
+          { "name": "channel", "in": "query", "schema": { "type": "string" } }
+        ],
+        "responses": {
+          "200": {
+            "description": "最新线报列表",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/FeedResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/rank": {
+      "get": {
+        "summary": "排行",
+        "parameters": [
+          { "name": "window", "in": "query", "schema": { "enum": ["1h", "3h", "6h"] } }
+        ],
+        "responses": {
+          "200": {
+            "description": "排行列表",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RankResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/suggest": {
+      "get": {
+        "summary": "搜索建议",
+        "description": "q 为空时返回热门搜索词；单 IP 60 次/分钟，超限返回 429 + 空列表。",
+        "parameters": [
+          { "name": "q", "in": "query", "schema": { "type": "string", "maxLength": 40 } }
+        ],
+        "responses": {
+          "200": {
+            "description": "建议列表",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SuggestResponse" }
+              }
+            }
+          },
+          "429": {
+            "description": "限流",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/SuggestResponse" }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/read": {
+      "get": {
+        "summary": "已读 id（未登录返回空）",
+        "responses": {
+          "200": {
+            "description": "已读列表",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ReadResponse" }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "summary": "上报已读",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": { "ids": { "type": "array", "items": { "type": "integer" } } }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["ok"],
+                  "properties": {
+                    "ok": { "type": "boolean" },
+                    "saved": { "type": "integer" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/scheduler": {
+      "get": {
+        "summary": "调度状态（需 token 或后台 Cookie）",
+        "responses": {
+          "200": {
+            "description": "调度状态",
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Scheduler" }
+              }
+            }
+          },
+          "401": {
+            "description": "未授权",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/Error" } }
+            }
+          }
+        }
+      }
+    },
+    "/api/import": {
+      "post": {
+        "summary": "外部抓取结果导入（需 token）",
+        "responses": {
+          "200": {
+            "description": "导入结果",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["ok", "received", "accepted", "added", "skipped"],
+                  "properties": {
+                    "ok": { "type": "boolean" },
+                    "received": { "type": "integer" },
+                    "accepted": { "type": "integer" },
+                    "added": { "type": "integer" },
+                    "skipped": { "type": "integer" },
+                    "pushed": { "type": "integer" },
+                    "ids": { "type": "array", "items": { "type": "integer" } }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未授权",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/Error" } }
+            }
+          }
+        }
+      }
+    },
+    "/api/worker/run": {
+      "post": {
+        "summary": "触发采集（需 token）",
+        "responses": {
+          "200": { "description": "采集结果" },
+          "401": { "description": "未授权" }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Error": {
+        "type": "object",
+        "required": ["error"],
+        "properties": { "error": { "type": "string" } }
+      },
+      "FeedItem": {
+        "type": "object",
+        "required": ["id", "title", "channel_slug", "published_at"],
+        "properties": {
+          "id": { "type": "integer" },
+          "title": { "type": "string" },
+          "content": { "type": "string" },
+          "platform": { "type": "string" },
+          "price": { "type": ["number", "null"] },
+          "hot": { "type": "integer" },
+          "published_at": { "type": "string" },
+          "comment_count": { "type": "integer" },
+          "channel_slug": { "type": "string" },
+          "channel_name": { "type": "string" },
+          "channel_prefix": { "type": "string" },
+          "channel_color": { "type": "string" }
+        }
+      },
+      "FeedResponse": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/FeedItem" } }
+        }
+      },
+      "RankItem": {
+        "type": "object",
+        "required": ["id", "title", "hot", "window_clicks"],
+        "properties": {
+          "id": { "type": "integer" },
+          "title": { "type": "string" },
+          "hot": { "type": "integer" },
+          "window_clicks": { "type": "integer" },
+          "channel_slug": { "type": "string" },
+          "channel_name": { "type": "string" },
+          "channel_prefix": { "type": "string" },
+          "channel_color": { "type": "string" }
+        }
+      },
+      "RankResponse": {
+        "type": "object",
+        "required": ["window", "items"],
+        "properties": {
+          "window": { "enum": ["1h", "3h", "6h"] },
+          "items": { "type": "array", "items": { "$ref": "#/components/schemas/RankItem" } }
+        }
+      },
+      "ReadResponse": {
+        "type": "object",
+        "required": ["ids"],
+        "properties": { "ids": { "type": "array", "items": { "type": "integer" } } }
+      },
+      "SuggestResponse": {
+        "type": "object",
+        "required": ["items"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["text", "kind", "score"],
+              "properties": {
+                "text": { "type": "string" },
+                "kind": { "enum": ["query", "term", "name"] },
+                "score": { "type": "number" }
+              }
+            }
+          }
+        }
+      },
+      "HealthPublic": {
+        "type": "object",
+        "required": ["ok", "status", "uptimeSec"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "status": { "type": "string", "enum": ["ok", "degraded"] },
+          "uptimeSec": { "type": "number" }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "required": ["ok", "dbLatencyMs", "sseClients", "counts", "uptimeSec", "memory"],
+        "properties": {
+          "ok": { "type": "boolean" },
+          "status": { "type": "string", "enum": ["ok", "degraded"] },
+          "dbLatencyMs": { "type": "number" },
+          "sseClients": { "type": "integer" },
+          "uptimeSec": { "type": "number" },
+          "counts": {
+            "type": "object",
+            "required": ["posts", "comments", "clicks"],
+            "properties": {
+              "posts": { "type": "integer" },
+              "today": { "type": "integer" },
+              "pending": { "type": "integer" },
+              "comments": { "type": "integer" },
+              "clicks": { "type": "integer" }
+            }
+          },
+          "memory": {
+            "type": "object",
+            "required": ["rssMb", "heapUsedMb"],
+            "properties": {
+              "rssMb": { "type": "number" },
+              "heapUsedMb": { "type": "number" }
+            }
+          },
+          "lastRuns": { "type": "array" }
+        }
+      },
+      "Scheduler": {
+        "type": "object",
+        "required": ["startedAt", "running", "tickCount", "sources"],
+        "properties": {
+          "startedAt": { "type": "string" },
+          "lastTickAt": { "type": "string" },
+          "running": { "type": "boolean" },
+          "tickCount": { "type": "integer" },
+          "lastResults": { "type": "array" },
+          "sources": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["id", "name", "active", "intervalMin"],
+              "properties": {
+                "id": { "type": "integer" },
+                "name": { "type": "string" },
+                "active": { "type": "boolean" },
+                "intervalMin": { "type": "integer" },
+                "lastRunAt": { "type": "string" },
+                "successRate": { "type": ["integer", "null"] }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

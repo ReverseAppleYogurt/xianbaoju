@@ -1,0 +1,160 @@
+{
+  "samples": [
+    {
+      "t": 0,
+      "rss": 143.9,
+      "heap": 44.9,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 10,
+      "rss": 147.4,
+      "heap": 52.7,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 15,
+      "rss": 129.9,
+      "heap": 42.3,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 20,
+      "rss": 132.2,
+      "heap": 42.7,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 30,
+      "rss": 134.9,
+      "heap": 44,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 36,
+      "rss": 135.2,
+      "heap": 44.8,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 41,
+      "rss": 135.2,
+      "heap": 45.4,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 51,
+      "rss": 136.4,
+      "heap": 46.2,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 56,
+      "rss": 136.9,
+      "heap": 46.8,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 61,
+      "rss": 137.6,
+      "heap": 47.8,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 71,
+      "rss": 138.3,
+      "heap": 49.5,
+      "sseClients": 0,
+      "dbLatency": 2
+    },
+    {
+      "t": 76,
+      "rss": 139.5,
+      "heap": 44.6,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 81,
+      "rss": 139.6,
+      "heap": 45.3,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 91,
+      "rss": 139.3,
+      "heap": 46.2,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 96,
+      "rss": 139.3,
+      "heap": 47.2,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 101,
+      "rss": 139.3,
+      "heap": 47.7,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 111,
+      "rss": 139.8,
+      "heap": 48.2,
+      "sseClients": 0,
+      "dbLatency": 1
+    },
+    {
+      "t": 116,
+      "rss": 139.8,
+      "heap": 48.1,
+      "sseClients": 0,
+      "dbLatency": 1
+    }
+  ],
+  "cycles": [
+    {
+      "established": 10,
+      "clientsAfterClose": 0
+    },
+    {
+      "established": 10,
+      "clientsAfterClose": 0
+    },
+    {
+      "established": 10,
+      "clientsAfterClose": 0
+    },
+    {
+      "established": 10,
+      "clientsAfterClose": 0
+    },
+    {
+      "established": 10,
+      "clientsAfterClose": 0
+    },
+    {
+      "established": 10,
+      "clientsAfterClose": 0
+    }
+  ],
+  "errors": 0,
+  "growth": -4.099999999999994,
+  "leak": 0,
+  "pass": true
+}
