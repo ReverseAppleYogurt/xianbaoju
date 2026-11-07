@@ -36,7 +36,7 @@
 
 判定依据（不是感觉，是事实）：
 
-- 仓库尚未 `git init`，`.github/workflows/ci.yml` 从未在任何干净 runner 上跑过 → 「CI 绿」目前不构成证据。
+- 仓库已 `git init` 并首次 push，但 `.github/workflows/ci.yml` 仍未在任何干净 runner 上跑过 → 「CI 绿」目前不构成证据。
 - 测试、lint、smoke 全部由写代码的一方在本机执行 → 属于自证，不满足铁律 2。
 - 此前没有机器可读约束，规范只存在于对话与文档里。
 

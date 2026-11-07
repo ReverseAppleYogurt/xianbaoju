@@ -36,6 +36,18 @@
 
 质量门：`npm run verify -- --full` **8/8 PASS**（constraints / format / lint / typecheck / 55 单测 / 生产构建 / 23 条冒烟 / 15 条契约），证据 `artifacts/verify-20261107-001344.json`。E2E 与视觉基线本轮未跑：视觉基线只覆盖首页/详情页/移动端首页，均不受影响；E2E 的 `next start` 会与正在运行的 dev 争 `.next`。
 
+### 京东联盟转链配置化骨架（默认禁用）
+
+- 新增 `src/lib/jd-union.ts`（配置读取、签名、短链解析、限流/缓存/SSRF 注入点）、`src/lib/jd-union-pure.ts`、`src/app/go/[id]/route.ts` 的上游推广短链拦截、`ingest.ts` 的 converted 写库分支、`.env.example` 的 `JD_UNION_*`，以及 `tests/jd-union.test.ts`（新增 25 例，`npm test` 当前 81/81）。
+- 默认 `JD_UNION_ENABLED` 留空即禁用；当前默认 resolver 为 no-op，**即使启用也只解析、不写 `post_links`**，需注入真实 resolver 后才可能转链。测试已固化该降级行为。
+- `/go` 移除模块级 `hostCache`，动态源域名每次点击做「合法公网域名 + 非内网」校验；读源失败回落静态白名单。
+
+### 修复：首页 tooltip 的 hydration 属性不匹配
+
+- 根因：`toFeedItems()` 用 `plainText(content, 80)` 截断时，第 80 个 UTF-16 码元落在 emoji 代理对中间，HTML 经 UTF-8 传成 U+FFFD，而 RSC flight 的 `\ud83d` 仍是孤立代理项，`li[data-tooltip]` 两端不一致。
+- 修复：`html.ts` 新增 `stripLoneSurrogates()` 与边界回退；`plainText`/`excerpt` 统一走 `truncateUtf16`。实现刻意不用正则 lookbehind（旧 Safari 解析会 SyntaxError），并补 `tests/lib.test.ts` 回归用例（撤回修复即红）。
+- 该修复与 affiliate 功能同批进入提交 `1d362b5`，未单独成提交；为避免改写已推送历史，在此补记，后续改动独立提交。
+
 ## v0.9.12（2026-11-06）
 
 ### 修复「localhost 拒绝连接」：dev 反复挂掉的根因与自愈
