@@ -36,3 +36,17 @@
 - **建议做法（人类改，属于外循环资产）**：让测试自己加载 `.env.local`（`node --env-file=.env.local`，Node 22 已支持），或在 `scripts/verify.mjs` 里给 `contract` / `smoke` 步骤注入最小 env 集合，而不是继承调用方 shell。
 - **落地后的约束**：`verify.mjs` 的每个步骤显式声明所需 env；契约测试在「`.env.local` 存在随机 token」的环境下必须仍能绿。
 - **验收**：清空 shell 的 `WORKER_TOKEN` 后直接 `npm run verify -- --full` 8/8。
+
+---
+
+## #4  并发会话 / 端口占位导致 full 假红与证据锚点缺失（2026-11-07，AI 提）
+
+- **复发问题**：多个会话并行动手时，A 会话跑 `verify -- --full` / `next build`，B 会话的 `guard-stub.mjs` 占住 3000，`contract` 因「契约测试服务未就绪」15/15 假红；同时 `1d362b5` 把 hydration 修复并入 affiliate 提交，`artifacts/verify-20261107-022008.json` 是 quick 且 `gitCommit=null`，无法把证据锚到当前 HEAD。
+- **根因层级**：流程 / 环境。
+- **建议做法（人类改，属于外循环资产）**：
+  1. `scripts/verify.mjs` 启动前检查 3000/3200 是否被占、是否已有 build/verify 进程；发现即 `exit 2` 并提示先跑 `scripts/dev-stop.ps1`；
+  2. 证据包增加 `gitCommit` 必填校验，`quick` 模式显式标注「无 build/smoke/contract」；
+  3. 约定同一时间只允许一个会话跑 full，其余会话只做只读审查。
+- **落地后的约束**：`verify --full` 的 JSON 必须含 `environment.gitCommit == git rev-parse HEAD`；端口被占时不得继续跑 `contract`。
+- **验收**：构造「3000 被 guard-stub 占 + HEAD 有未提交改动」场景，`verify --full` 直接失败并打印可操作提示，不再产生误导性的 15/15 contract 失败。
+- **豁免风险**：低；只影响外循环入口，不改业务代码。
