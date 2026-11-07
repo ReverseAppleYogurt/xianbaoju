@@ -52,12 +52,50 @@ export function stripTags(html: string): string {
  * 未成对的 UTF-16 代理项。HTML 属性经 UTF-8 传出时会被替换成 U+FFFD，
  * 而 RSC flight 里的 `\ud83d` 转义在浏览器里仍还原成孤立代理项；
  * 两端字符串不一致会让 React 在 hydration 时判定属性不匹配（首页 data-tooltip）。
+ *
+ * 刻意不用正则 lookbehind：html.ts 会随 client component 进浏览器 bundle，
+ * Safari < 16.4 解析 lookbehind 会直接抛 SyntaxError，整页脚本挂掉。
  */
-const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+function stripLoneSurrogates(text: string): string {
+  // 快路径：绝大多数文本没有孤立代理项，先扫描再决定是否重建
+  let dirty = false;
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      if (next >= 0xdc00 && next <= 0xdfff) i++;
+      else {
+        dirty = true;
+        break;
+      }
+    } else if (code >= 0xdc00 && code <= 0xdfff) {
+      dirty = true;
+      break;
+    }
+  }
+  if (!dirty) return text;
+
+  let out = "";
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i);
+    if (code >= 0xd800 && code <= 0xdbff) {
+      const next = text.charCodeAt(i + 1);
+      // 合法代理对原样保留；孤立高位丢弃
+      if (next >= 0xdc00 && next <= 0xdfff) {
+        out += text[i] + text[i + 1];
+        i++;
+      }
+    } else if (code < 0xdc00 || code > 0xdfff) {
+      // 普通字符保留；孤立低位丢弃
+      out += text[i];
+    }
+  }
+  return out;
+}
 
 /** 按 UTF-16 码元截断，但不把 emoji / 数学字母等代理对切一半 */
 function truncateUtf16(text: string, max: number): string {
-  const safe = text.replace(LONE_SURROGATE_RE, "");
+  const safe = stripLoneSurrogates(text);
   if (max <= 0) return "";
   if (safe.length <= max) return safe;
   const last = safe.charCodeAt(max - 1);

@@ -4,16 +4,28 @@ import { isAllowedUrl } from "@/lib/allowlist";
 import { isUpstreamAffiliateUrl } from "@/lib/jd-union-pure";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
+import { assertPublicUrl } from "@/lib/ssrf";
 
 export const dynamic = "force-dynamic";
 
-let hostCache: { hosts: string[]; at: number } | null = null;
-
-async function sourceHosts(): Promise<string[]> {
-  if (!hostCache || Date.now() - hostCache.at > 60_000) {
-    hostCache = { hosts: await getSourceHosts(), at: Date.now() };
+/**
+ * 动态白名单只接受合法公网域名，且每次点击重新取。
+ *
+ * 之前用模块级 `hostCache`：既违反 constraints 的「跨请求缓存必须挂 globalThis 且可失效」，
+ * 又让 sources 表新写入的任意域名在 60 秒内自动获得跳转权限。这里不做 is_active 过滤——
+ * 采集源停用不应让历史帖子里的链接变 403；真正的闸门是「合法域名 + 非内网」。
+ */
+function isSafeRedirectHost(host: string): boolean {
+  if (!host || host.length > 253) return false;
+  const labels = host.split(".");
+  if (labels.length < 2) return false;
+  if (labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return false;
+  try {
+    assertPublicUrl(`https://${host}`);
+    return true;
+  } catch {
+    return false;
   }
-  return hostCache.hosts;
 }
 
 export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
@@ -23,7 +35,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     return NextResponse.redirect(new URL("/", req.url), 302);
   }
 
-  // 每次点击会写 3 条记录并触发 sql.js 整库落盘，不限流就是一个低成本的写放大放大器。
+  // 每次点击会写 3 条记录（WAL），不限流就是一个低成本的写放大放大器。
   // 120 次/分对真人足够（一页 20 条也不可能一分钟点 120 次）。
   const ip = await clientIp();
   if (!rateLimit(`go:${ip}`, 120, 60_000).ok) {
@@ -50,7 +62,13 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     return NextResponse.redirect(new URL(`/p/${link.post_id}`, req.url), 302);
   }
 
-  if (!isAllowedUrl(link.target_url, await sourceHosts())) {
+  let extraHosts: string[] = [];
+  try {
+    extraHosts = (await getSourceHosts()).filter(isSafeRedirectHost);
+  } catch {
+    /* 读源失败时只走静态白名单，不阻断跳转 */
+  }
+  if (!isAllowedUrl(link.target_url, extraHosts)) {
     return new NextResponse("目标域名不在白名单内", { status: 403 });
   }
 
