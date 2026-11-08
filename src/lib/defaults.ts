@@ -833,6 +833,8 @@ export function ensureDefaults(db: Database) {
   // 失效链接检测字段（老库自动升级）
   ensureColumn(db, "post_links", "is_broken", "is_broken INTEGER NOT NULL DEFAULT 0");
   ensureColumn(db, "post_links", "checked_at", "checked_at TEXT NOT NULL DEFAULT ''");
+  // 联盟转链来源：空串=采集原链，jd/pdd/tb=我们生成的推广链接
+  ensureColumn(db, "post_links", "provider", "provider TEXT NOT NULL DEFAULT ''");
   // 配图（老库自动升级）
   ensureColumn(db, "posts", "image", "image TEXT NOT NULL DEFAULT ''");
 

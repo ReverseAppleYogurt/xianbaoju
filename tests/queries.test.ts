@@ -267,3 +267,30 @@ test("详情图集：没有 post_images 时回退 posts.image", async () => {
   assert.equal(post?.images[0].source, "legacy");
   assert.equal(post?.images[0].url, "https://wx1.sinaimg.cn/mw2000/legacy.jpg");
 });
+
+test("详情页链接排序：已转链（provider 非空）的行必须排在 links[0]", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "京东好价 7.8 元" });
+  // 模拟 ingest 的真实写入顺序：先采集原链（id 小），再联盟转链行（id 大）
+  await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks, provider)
+     VALUES (?, ?, ?, ?, 0, '')`,
+    [
+      id,
+      "https://item.jd.com/100207553379.html",
+      "https://item.jd.com/100207553379.html",
+      "京东直达链接",
+    ]
+  );
+  await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks, provider)
+     VALUES (?, ?, ?, ?, 0, 'jd')`,
+    [id, "https://u.jd.com/eGeOky3", "https://u.jd.com/ours123", "去京东购买"]
+  );
+
+  const post = await queries.getPost(id);
+  assert.equal(post?.links.length, 2);
+  // 详情页只用 links[0] 渲染按钮，排不到第一等于转链白做
+  assert.equal(post?.links[0]?.label, "去京东购买");
+  assert.equal(post?.links[0]?.target_url, "https://u.jd.com/ours123");
+});

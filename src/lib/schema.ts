@@ -54,7 +54,10 @@ CREATE TABLE IF NOT EXISTS post_links (
   raw_url TEXT NOT NULL,
   target_url TEXT NOT NULL,
   label TEXT NOT NULL DEFAULT '直达链接',
-  clicks INTEGER NOT NULL DEFAULT 0
+  clicks INTEGER NOT NULL DEFAULT 0,
+  -- 联盟转链来源（jd/pdd/tb）；空串表示「采集来的原链」。
+  -- /go 用它区分「我们自己生成的推广短链」与「上游残留的推广短链」，见 src/app/go/[id]/route.ts
+  provider TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS link_clicks (

@@ -1,6 +1,6 @@
 {
   "name": "xianbaoju",
-  "version": "0.9.13",
+  "version": "0.9.14",
   "private": true,
   "scripts": {
     "dev": "next dev -p 3000",
@@ -15,6 +15,8 @@
     "dev:watch": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/watch-dev.ps1",
     "worker:run": "node scripts/run-source.mjs",
     "probe:authors": "node scripts/author-coverage.mjs",
+    "affiliate:backfill": "node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-backfill.mjs",
+    "affiliate:report": "node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-report.mjs",
     "fetch": "node tools/fetch.mjs",
     "loadtest": "node scripts/loadtest.mjs",
     "scan:console": "node scripts/scan-console.mjs",
@@ -30,13 +32,13 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "node --experimental-strip-types --test tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts tests/paging.test.ts tests/ingest.test.ts tests/queries.test.ts tests/post-images.test.ts tests/jd-union.test.ts",
+    "test": "node --experimental-strip-types --test tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts tests/paging.test.ts tests/ingest.test.ts tests/queries.test.ts tests/post-images.test.ts tests/jd-union.test.ts tests/affiliate.test.ts",
     "test:contract": "node --experimental-strip-types --test tests/api-contract.test.ts",
     "soak": "node scripts/soak.mjs",
     "test:coverage": "node --experimental-strip-types --test --experimental-test-coverage tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts"
   },
   "engines": {
-    "node": ">=22.6"
+    "node": ">=22.9"
   },
   "dependencies": {
     "better-sqlite3": "^13.0.3",

@@ -1,0 +1,687 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+
+import { convertAffiliateLinks } from "../src/lib/affiliate.ts";
+import { convertJdShortLinks } from "../src/lib/jd-union.ts";
+import type { JdUnionConfig, Transport, TransportRequest } from "../src/lib/jd-union.ts";
+import {
+  buildPddParams,
+  convertPddLinks,
+  parsePddLinks,
+  readPddUnionConfig,
+  signPddParams,
+} from "../src/lib/pdd-union.ts";
+import type { PddUnionConfig } from "../src/lib/pdd-union.ts";
+import {
+  convertTbLinks,
+  formatTopTimestamp,
+  parseTbLinks,
+  readTbUnionConfig,
+  signTopParams,
+} from "../src/lib/tb-union.ts";
+import type { TbUnionConfig } from "../src/lib/tb-union.ts";
+import { extractJdaUrl, isJdLandingPage, resolveShortLink } from "../src/lib/shortlink.ts";
+
+/* ---------------- 公共夹具 ---------------- */
+
+const JD_CONFIG: JdUnionConfig = {
+  appKey: "jd-key",
+  appSecret: "jd-secret-NEVER-LOG",
+  pid: "1234567",
+  siteId: "7654321",
+  positionId: "99887766",
+  apiUrl: "https://api.jd.com/routerjson",
+  timeoutMs: 1_000,
+  maxRetries: 0,
+  qps: 100,
+  cacheTtlMs: 1_000,
+};
+
+const PDD_CONFIG: PddUnionConfig = {
+  clientId: "pdd-client",
+  clientSecret: "pdd-secret-NEVER-LOG",
+  pid: "1234567_123456789",
+  apiUrl: "https://gw-api.pinduoduo.com/api/router",
+  methodDetail: "pdd.ddk.goods.detail",
+  methodPromotion: "pdd.ddk.goods.promotion.url.generate",
+  timeoutMs: 1_000,
+  qps: 100,
+  cacheTtlMs: 1_000,
+};
+
+const TB_CONFIG: TbUnionConfig = {
+  appKey: "tb-key",
+  appSecret: "tb-secret-NEVER-LOG",
+  adzoneId: "113700100001",
+  session: "",
+  apiUrl: "https://eco.taobao.com/router/rest",
+  method: "taobao.tbk.dg.material.optional",
+  itemParam: "item_url",
+  itemValue: "url",
+  timeoutMs: 1_000,
+  qps: 100,
+  cacheTtlMs: 1_000,
+};
+
+const noCache = <T>(_key: string, _ttl: number, fn: () => Promise<T>): Promise<T> => fn();
+const allowAll = () => ({ ok: true, remaining: 100, retryAfter: 0 });
+
+const AFFILIATE_ENV_KEYS = [
+  "JD_UNION_ENABLED",
+  "JD_UNION_APP_KEY",
+  "JD_UNION_APP_SECRET",
+  "JD_UNION_PID",
+  "JD_UNION_SITE_ID",
+  "JD_UNION_POSITION_ID",
+  "JD_UNION_API_URL",
+  "PDD_UNION_ENABLED",
+  "PDD_UNION_CLIENT_ID",
+  "PDD_UNION_CLIENT_SECRET",
+  "PDD_UNION_PID",
+  "PDD_UNION_API_URL",
+  "TB_UNION_ENABLED",
+  "TB_UNION_APP_KEY",
+  "TB_UNION_APP_SECRET",
+  "TB_UNION_ADZONE_ID",
+  "TB_UNION_METHOD",
+];
+
+async function withEnv<T>(vars: Record<string, string>, fn: () => T | Promise<T>): Promise<T> {
+  const saved = new Map<string, string | undefined>();
+  for (const key of AFFILIATE_ENV_KEYS) {
+    saved.set(key, process.env[key]);
+    delete process.env[key];
+  }
+  for (const [key, value] of Object.entries(vars)) process.env[key] = value;
+  try {
+    return await fn();
+  } finally {
+    for (const key of AFFILIATE_ENV_KEYS) {
+      const value = saved.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+function recordingTransport(
+  handler: (
+    req: TransportRequest,
+    attempt: number
+  ) => Promise<{ status: number; text: string }> | { status: number; text: string }
+) {
+  const seen: TransportRequest[] = [];
+  const transport: Transport = async (req) => {
+    seen.push(req);
+    return handler(req, seen.length);
+  };
+  return { transport, seen };
+}
+
+/* ---------------- 拼多多 ---------------- */
+
+test("拼多多：解析 goods_id、无 goods_id 的短链留给 resolver", () => {
+  const links = parsePddLinks(
+    "好价 https://mobile.yangkeduo.com/goods.html?goods_id=123456789&x=1 还有 https://p.pinduoduo.com/AbCdEf 以及 https://yangkeduo.com/duo_coupon_landing.html?goods_id=987654321。"
+  );
+  assert.equal(links.length, 3);
+  assert.equal(links[0]?.goodsId, "123456789");
+  assert.equal(links[1]?.goodsId, null);
+  assert.equal(links[2]?.goodsId, "987654321");
+  assert.equal(parsePddLinks("https://evil.example.com/goods.html?goods_id=1").length, 0);
+});
+
+test("拼多多：签名确定性、大写、与手工 MD5 一致、不含密钥", () => {
+  const params = { type: "pdd.ddk.goods.detail", client_id: "c", timestamp: "1700000000" };
+  const signature = signPddParams(params, "secret");
+  assert.equal(signature.length, 32);
+  assert.equal(signature, signature.toUpperCase());
+  assert.ok(!signature.includes("secret"));
+  const expected = crypto
+    .createHash("md5")
+    .update("secret" + "client_idc" + "timestamp1700000000" + "typepdd.ddk.goods.detail" + "secret")
+    .digest("hex")
+    .toUpperCase();
+  assert.equal(signature, expected);
+});
+
+test("拼多多：未配置零请求；配置齐全才启用", async () => {
+  await withEnv({}, () => {
+    assert.equal(readPddUnionConfig(), null);
+    assert.deepEqual(parsePddLinks("https://mobile.yangkeduo.com/goods.html?goods_id=123456"), [
+      { rawUrl: "https://mobile.yangkeduo.com/goods.html?goods_id=123456", goodsId: "123456" },
+    ]);
+  });
+
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: "{}" }));
+  const disabled = await convertPddLinks(
+    "https://mobile.yangkeduo.com/goods.html?goods_id=123456",
+    {
+      config: null,
+      transport,
+    }
+  );
+  assert.deepEqual(disabled, []);
+  assert.equal(seen.length, 0, "未配置时不得发请求");
+
+  await withEnv(
+    {
+      PDD_UNION_ENABLED: "1",
+      PDD_UNION_CLIENT_ID: "id",
+      PDD_UNION_CLIENT_SECRET: "sec",
+      PDD_UNION_PID: "1_2",
+    },
+    () => {
+      const config = readPddUnionConfig();
+      assert.ok(config);
+      assert.equal(config?.apiUrl, "https://gw-api.pinduoduo.com/api/router");
+      assert.equal(config?.methodPromotion, "pdd.ddk.goods.promotion.url.generate");
+    }
+  );
+});
+
+test("拼多多：两步转链成功，custom_parameters 带上归因位", async () => {
+  const { transport, seen } = recordingTransport(async (req) => {
+    const body = new URLSearchParams(req.body);
+    if (body.get("type") === PDD_CONFIG.methodDetail) {
+      return {
+        status: 200,
+        text: JSON.stringify({
+          goods_detail_response: { goods_details: [{ goods_sign: "SIGN123456" }] },
+        }),
+      };
+    }
+    return {
+      status: 200,
+      text: JSON.stringify({
+        goods_promotion_url_generate_response: {
+          goods_promotion_url_list: [{ mobile_short_url: "https://p.pinduoduo.com/OurOwn1" }],
+        },
+      }),
+    };
+  });
+
+  const results = await convertPddLinks(
+    "https://mobile.yangkeduo.com/goods.html?goods_id=123456789",
+    {
+      config: PDD_CONFIG,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      subUnionId: "post_42",
+    }
+  );
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, "https://p.pinduoduo.com/OurOwn1");
+  const promotionBody = new URLSearchParams(seen[1]?.body ?? "");
+  assert.match(promotionBody.get("custom_parameters") ?? "", /post_42/);
+  assert.equal(promotionBody.get("p_id"), PDD_CONFIG.pid);
+});
+
+test("拼多多：网关返回 error_response 或非法域名时 failed 且不返回 targetUrl", async () => {
+  const errorTransport = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({ error_response: { error_msg: "签名错误" } }),
+  }));
+  const r1 = await convertPddLinks("https://mobile.yangkeduo.com/goods.html?goods_id=123456789", {
+    config: PDD_CONFIG,
+    transport: errorTransport.transport,
+    cached: noCache,
+    rateLimit: allowAll,
+  });
+  assert.equal(r1[0]?.status, "failed");
+  assert.equal(r1[0]?.targetUrl, undefined);
+
+  const evilTransport = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      goods_detail_response: { goods_details: [{ goods_sign: "SIGN123456" }] },
+    }),
+  }));
+  const r2 = await convertPddLinks("https://mobile.yangkeduo.com/goods.html?goods_id=123456789", {
+    config: PDD_CONFIG,
+    transport: evilTransport.transport,
+    cached: noCache,
+    rateLimit: allowAll,
+  });
+  // 第二步详情响应里没有推广链接 → failed
+  assert.equal(r2[0]?.status, "failed");
+});
+
+/* ---------------- 淘宝 ---------------- */
+
+test("淘宝：TOP 签名与 UTC+8 时间戳", () => {
+  const params = { method: "taobao.tbk.dg.material.optional", app_key: "k", v: "2.0" };
+  const signature = signTopParams(params, "sec");
+  const expected = crypto
+    .createHash("md5")
+    .update("sec" + "app_keyk" + "methodtaobao.tbk.dg.material.optional" + "v2.0" + "sec")
+    .digest("hex")
+    .toUpperCase();
+  assert.equal(signature, expected);
+  assert.equal(formatTopTimestamp(Date.UTC(2026, 10, 8, 0, 0, 0)), "2026-11-08 08:00:00");
+});
+
+test("淘宝：缺 TB_UNION_METHOD 视为未配置（不猜接口名），解析只认淘系域", async () => {
+  await withEnv(
+    {
+      TB_UNION_ENABLED: "1",
+      TB_UNION_APP_KEY: "k",
+      TB_UNION_APP_SECRET: "s",
+      TB_UNION_ADZONE_ID: "1",
+    },
+    () => assert.equal(readTbUnionConfig(), null, "缺 method 必须禁用")
+  );
+
+  const links = parseTbLinks(
+    "https://item.taobao.com/item.htm?id=654321987 与 https://detail.tmall.com/item.htm?id=111222333 与 https://evil.example.com/item.htm?id=1"
+  );
+  assert.equal(links.length, 2);
+  assert.equal(links[0]?.itemId, "654321987");
+
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: "{}" }));
+  assert.deepEqual(
+    await convertTbLinks("https://item.taobao.com/item.htm?id=654321987", {
+      config: null,
+      transport,
+    }),
+    []
+  );
+  assert.equal(seen.length, 0);
+});
+
+test("淘宝：成功转链，relation_id 在签名前进入参数表", async () => {
+  const { transport, seen } = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      tbk_dg_material_optional_response: {
+        result_list: { map_data: [{ click_url: "https://s.click.taobao.com/ours" }] },
+      },
+    }),
+  }));
+  const results = await convertTbLinks("https://item.taobao.com/item.htm?id=654321987", {
+    config: TB_CONFIG,
+    transport,
+    cached: noCache,
+    rateLimit: allowAll,
+    subUnionId: "post_7",
+  });
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, "https://s.click.taobao.com/ours");
+
+  const body = new URLSearchParams(seen[0]?.body ?? "");
+  assert.equal(body.get("relation_id"), "post_7");
+  const unsigned: Record<string, string> = {};
+  for (const [k, v] of body) if (k !== "sign") unsigned[k] = v;
+  assert.equal(
+    body.get("sign"),
+    signTopParams(unsigned, TB_CONFIG.appSecret),
+    "relation_id 必须在签名内"
+  );
+});
+
+test("淘宝：click_url 落到非白名单域时 failed", async () => {
+  const { transport } = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({ resp: { data: [{ click_url: "https://evil.example.com/steal" }] } }),
+  }));
+  const results = await convertTbLinks("https://item.taobao.com/item.htm?id=654321987", {
+    config: TB_CONFIG,
+    transport,
+    cached: noCache,
+    rateLimit: allowAll,
+  });
+  assert.equal(results[0]?.status, "failed");
+});
+
+/* ---------------- 短链解析（纯函数部分） ---------------- */
+
+test("短链：u.jd.com 中转地址提取与京东落地页判定", () => {
+  const html =
+    "<script>location.href='https://u.jd.com/jda?e=1000521676&p=JF8BASkJK1olWAQLUV5eC00RBV8'</script>";
+  assert.equal(
+    extractJdaUrl(html),
+    "https://u.jd.com/jda?e=1000521676&p=JF8BASkJK1olWAQLUV5eC00RBV8"
+  );
+  assert.equal(extractJdaUrl(""), null);
+
+  assert.equal(isJdLandingPage("https://item.jd.com/100207553379.html?utm_source=x"), true);
+  assert.equal(isJdLandingPage("https://item.m.jd.com/product/100207553379.html"), true);
+  assert.equal(isJdLandingPage("https://plus.m.jd.com/page/oss/rights/points/index"), false);
+  assert.equal(isJdLandingPage("https://pro.jd.com/mall/active/AbC_123/index.html"), true);
+  assert.equal(isJdLandingPage("https://cfe.m.jd.com/privatedomain/risk_handler/0310/"), false);
+  assert.equal(isJdLandingPage("https://u.jd.com/eGeOky3"), false);
+  assert.equal(isJdLandingPage("http://item.jd.com/100207553379.html"), false);
+});
+
+test("短链：内网/本机地址直接拒绝，不发请求", async () => {
+  for (const bad of [
+    "http://169.254.169.254/latest/meta-data",
+    "http://127.0.0.1:3000/",
+    "http://localhost/",
+  ]) {
+    assert.equal(await resolveShortLink(bad, AbortSignal.timeout(1000)), null, `应拒绝 ${bad}`);
+  }
+});
+
+/* ---------------- 统一入口 ---------------- */
+
+test("统一入口：三平台都未配置时返回空数组且零请求", async () => {
+  await withEnv({}, async () => {
+    const { transport, seen } = recordingTransport(() => ({ status: 200, text: "{}" }));
+    const results = await convertAffiliateLinks(
+      "https://u.jd.com/eGeOky3 与 https://mobile.yangkeduo.com/goods.html?goods_id=123456 与 https://item.taobao.com/item.htm?id=654321987",
+      { postId: 24907, transport }
+    );
+    assert.deepEqual(results, []);
+    assert.equal(seen.length, 0, "未配置时不得发出任何请求");
+  });
+});
+
+test("统一入口：只开京东时仅产出京东链接，按钮文案说清去处", async () => {
+  const { transport } = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      jd_union_open_promotion_common_get_response: {
+        result: JSON.stringify({
+          code: "200",
+          data: { clickURL: "https://union.click.jd.com/abc" },
+        }),
+      },
+    }),
+  }));
+
+  const results = await convertAffiliateLinks("好价 https://u.jd.com/eGeOky3 速冲", {
+    postId: 24907,
+    jd: {
+      config: JD_CONFIG,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+      resolveShortLink: async () => ({
+        finalUrl: "https://item.jd.com/100207553379.html?utm_source=x",
+      }),
+    },
+    pdd: { config: null },
+    tb: { config: null },
+  });
+
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.provider, "jd");
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, "https://union.click.jd.com/abc");
+  assert.equal(results[0]?.label, "去京东购买");
+});
+
+test("京东：subUnionId 进入 360buy_param_json，且不同帖子缓存键不同", async () => {
+  const { transport, seen } = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      jd_union_open_promotion_common_get_response: {
+        result: JSON.stringify({
+          code: "200",
+          data: { clickURL: "https://union.click.jd.com/abc" },
+        }),
+      },
+    }),
+  }));
+
+  await convertJdShortLinks("https://u.jd.com/eGeOky3", {
+    config: JD_CONFIG,
+    transport,
+    cached: noCache,
+    rateLimit: allowAll,
+    assertPublic: async () => {},
+    resolveShortLink: async () => ({ finalUrl: "https://item.jd.com/100207553379.html" }),
+    subUnionId: "post_24907",
+  });
+
+  const body = new URLSearchParams(seen[0]?.body ?? "");
+  const payload = JSON.parse(body.get("360buy_param_json") ?? "{}") as {
+    promotionCodeReq: { subUnionId?: string };
+  };
+  assert.equal(payload.promotionCodeReq.subUnionId, "post_24907");
+});
+
+test("拼多多：buildPddParams 带公共参数与签名，且不含密钥", () => {
+  const params = buildPddParams(
+    PDD_CONFIG,
+    PDD_CONFIG.methodPromotion,
+    { p_id: PDD_CONFIG.pid },
+    { timestamp: "1700000000", signer: () => "INJECTED" }
+  );
+  assert.equal(params.type, PDD_CONFIG.methodPromotion);
+  assert.equal(params.client_id, PDD_CONFIG.clientId);
+  assert.equal(params.timestamp, "1700000000");
+  assert.equal(params.data_type, "JSON");
+  assert.equal(params.version, "V1");
+  assert.equal(params.sign, "INJECTED");
+  assert.ok(!JSON.stringify(params).includes(PDD_CONFIG.clientSecret));
+});
+
+/* ---------------- 短链解析：注入 fetch 覆盖跳转循环 ---------------- */
+
+/** 离线跑解析循环：放开内网校验，fetch 全部走桩 */
+async function withPrivateAllowed<T>(fn: () => Promise<T>): Promise<T> {
+  const saved = process.env.ALLOW_PRIVATE_SOURCES;
+  process.env.ALLOW_PRIVATE_SOURCES = "1";
+  try {
+    return await fn();
+  } finally {
+    if (saved === undefined) delete process.env.ALLOW_PRIVATE_SOURCES;
+    else process.env.ALLOW_PRIVATE_SOURCES = saved;
+  }
+}
+
+function stubFetch(handler: (url: string) => Response): typeof fetch {
+  return (async (input: string | URL | Request) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    return handler(url);
+  }) as typeof fetch;
+}
+
+test("短链：u.jd.com 的 HTML 中转 + 302 商品页，命中即停（不发第三跳）", async () => {
+  await withPrivateAllowed(async () => {
+    const seen: string[] = [];
+    const fetchImpl = stubFetch((url) => {
+      seen.push(url);
+      if (url === "https://u.jd.com/eGeOky3") {
+        return new Response("<script>location.href='https://u.jd.com/jda?e=1&p=ABC'</script>", {
+          status: 200,
+          headers: { "content-type": "text/html" },
+        });
+      }
+      if (url === "https://u.jd.com/jda?e=1&p=ABC") {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://item.jd.com/100207553379.html?utm_source=x" },
+        });
+      }
+      return new Response("should not be fetched", { status: 500 });
+    });
+
+    const resolved = await resolveShortLink(
+      "https://u.jd.com/eGeOky3",
+      AbortSignal.timeout(2000),
+      fetchImpl
+    );
+    assert.equal(resolved?.finalUrl, "https://item.jd.com/100207553379.html?utm_source=x");
+    assert.equal(seen.length, 2, "命中商品页后不得再跟到风控页");
+  });
+});
+
+test("短链：非商品落地页回传最后一跳，停在短链域则返回 null", async () => {
+  await withPrivateAllowed(async () => {
+    const plusFetch = stubFetch((url) => {
+      if (url.includes("u.jd.com")) {
+        return new Response(null, {
+          status: 302,
+          headers: { location: "https://plus.m.jd.com/page/oss/rights/points/index" },
+        });
+      }
+      return new Response("<html>login</html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      });
+    });
+    const resolved = await resolveShortLink(
+      "https://u.jd.com/eOeAjP1",
+      AbortSignal.timeout(2000),
+      plusFetch
+    );
+    assert.equal(resolved?.finalUrl, "https://plus.m.jd.com/page/oss/rights/points/index");
+
+    // 一直停在 u.jd.com：不能把短链本身当落地页
+    const loopFetch = stubFetch(
+      (url) =>
+        new Response(null, {
+          status: 302,
+          headers: { location: `${url}${url.endsWith("x") ? "y" : "x"}` },
+        })
+    );
+    assert.equal(
+      await resolveShortLink("https://u.jd.com/a", AbortSignal.timeout(2000), loopFetch),
+      null
+    );
+  });
+});
+
+test("短链：重定向跳数有上限（不会变成请求风暴）", async () => {
+  await withPrivateAllowed(async () => {
+    let calls = 0;
+    const fetchImpl = stubFetch((url) => {
+      calls++;
+      return new Response(null, { status: 302, headers: { location: `${url}h` } });
+    });
+    const resolved = await resolveShortLink(
+      "https://u.jd.com/eGeOky3",
+      AbortSignal.timeout(3000),
+      fetchImpl
+    );
+    assert.equal(resolved, null, "停在短链域必须判失败");
+    assert.ok(calls <= 8, `跳数必须有上限，实际发起 ${calls} 次`);
+  });
+});
+
+/* ---------------- 自有短链放行（provider 语义） ---------------- */
+
+test("京东：acceptOwnShortLink 打开后接受联盟返回的 u.jd.com 短链，关闭时拒绝", async () => {
+  const clickResponse = JSON.stringify({
+    jd_union_open_promotion_common_get_response: {
+      result: JSON.stringify({ code: "200", data: { clickURL: "https://u.jd.com/ourOwn1" } }),
+    },
+  });
+
+  const on = recordingTransport(() => ({ status: 200, text: clickResponse }));
+  const accepted = await convertJdShortLinks("https://u.jd.com/eGeOky3", {
+    config: { ...JD_CONFIG, acceptOwnShortLink: true },
+    transport: on.transport,
+    cached: noCache,
+    rateLimit: allowAll,
+    assertPublic: async () => {},
+    resolveShortLink: async () => ({ finalUrl: "https://item.jd.com/100207553379.html" }),
+  });
+  assert.equal(accepted[0]?.status, "converted");
+  assert.equal(accepted[0]?.targetUrl, "https://u.jd.com/ourOwn1");
+
+  const off = recordingTransport(() => ({ status: 200, text: clickResponse }));
+  const rejected = await convertJdShortLinks("https://u.jd.com/eGeOky3", {
+    config: { ...JD_CONFIG, acceptOwnShortLink: false },
+    transport: off.transport,
+    cached: noCache,
+    rateLimit: allowAll,
+    assertPublic: async () => {},
+    resolveShortLink: async () => ({ finalUrl: "https://item.jd.com/100207553379.html" }),
+  });
+  assert.equal(rejected[0]?.status, "failed");
+  assert.equal(rejected[0]?.targetUrl, undefined);
+});
+
+/* ---------------- 预算与异常隔离 ---------------- */
+
+test("预算：到点后不再发起网络调用，剩余链接快速判 unresolved", async () => {
+  const { transport, seen } = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      jd_union_open_promotion_common_get_response: {
+        result: JSON.stringify({ code: "200", data: { clickURL: "https://union.click.jd.com/x" } }),
+      },
+    }),
+  }));
+
+  const started = Date.now();
+  const results = await convertAffiliateLinks("https://u.jd.com/eGeOky3", {
+    postId: 1,
+    budgetMs: 5,
+    jd: {
+      config: JD_CONFIG,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+      // 故意慢于预算：预算到点后必须直接放弃，而不是继续等
+      resolveShortLink: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 60));
+        return { finalUrl: "https://item.jd.com/100207553379.html" };
+      },
+    },
+    pdd: { config: null },
+    tb: { config: null },
+  });
+
+  assert.ok(Date.now() - started < 1000, "预算到点必须快速返回");
+  assert.equal(seen.length, 0, "预算耗尽后不得再打网关");
+  // 到点时可能停在 unresolved（短链没解析完）或 failed（解析完了但网关被预算掐断），
+  // 唯一不能出现的是 converted —— 那意味着预算形同虚设。
+  assert.notEqual(results[0]?.status, "converted");
+});
+
+test("异常隔离：某平台内部抛错时其它平台结果照常返回", async () => {
+  await withEnv({}, async () => {
+    const results = await convertAffiliateLinks("https://u.jd.com/eGeOky3", {
+      postId: 1,
+      // 用 getter 抛错模拟「某一路在 try 之外炸掉」
+      jd: {
+        get config() {
+          throw new Error("boom");
+        },
+      } as unknown as { config: JdUnionConfig },
+      pdd: { config: null },
+      tb: { config: null },
+    });
+    assert.deepEqual(results, [], "一路炸掉不能让整个调用 reject");
+  });
+});
+
+test("归因位：显式传空串表示不下发子归因，参数里不应出现 subUnionId", async () => {
+  const { transport, seen } = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      jd_union_open_promotion_common_get_response: {
+        result: JSON.stringify({ code: "200", data: { clickURL: "https://union.click.jd.com/x" } }),
+      },
+    }),
+  }));
+
+  await convertAffiliateLinks("https://u.jd.com/eGeOky3", {
+    subUnionId: "",
+    jd: {
+      config: JD_CONFIG,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+      resolveShortLink: async () => ({ finalUrl: "https://item.jd.com/100207553379.html" }),
+    },
+    pdd: { config: null },
+    tb: { config: null },
+  });
+
+  const payload = JSON.parse(
+    new URLSearchParams(seen[0]?.body ?? "").get("360buy_param_json") ?? "{}"
+  ) as { promotionCodeReq: Record<string, string> };
+  assert.equal(payload.promotionCodeReq.subUnionId, undefined);
+});

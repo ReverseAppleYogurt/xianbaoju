@@ -20,7 +20,7 @@ import {
   recordSourceRun,
 } from "./queries";
 import { stripTags } from "./html";
-import { convertJdShortLinks } from "./jd-union.ts";
+import { convertAffiliateLinks } from "./affiliate.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
 import { tryLock } from "./lock";
 import { pickChannelSlug } from "./routing";
@@ -77,6 +77,38 @@ function safeLink(item: RawItem, sourceUrl: string): string | null {
   if (item.url && isJdShortLink(item.url)) return null;
   if (item.url && isAllowedUrl(item.url, sourceHost ? [sourceHost] : [])) return item.url;
   return null;
+}
+
+/** 只有这些域名才算「商品落地页」，其余一律是「原文」 */
+const SHOP_HOSTS = [
+  "jd.com",
+  "3.cn",
+  "taobao.com",
+  "tmall.com",
+  "tmall.hk",
+  "tb.cn",
+  "pinduoduo.com",
+  "yangkeduo.com",
+  "vip.com",
+  "meituan.com",
+  "ele.me",
+  "douyin.com",
+];
+
+/**
+ * 链接按钮文案必须说清「点去哪儿」。
+ * 之前统一拼 `${platform}直达链接`，导致微博原文页也标成「京东直达链接」，
+ * 用户点过去发现是微博，等于文案欺诈，点击统计也失去意义。
+ */
+function linkLabel(platform: string | null | undefined, targetUrl: string): string {
+  const host = safeHost(targetUrl);
+  if (host === "weibo.com" || host.endsWith(".weibo.com")) return "查看微博原文";
+  // 只有落在真实电商域上才写「直达链接」；聚合站/资讯站一律标成「查看原文详情」，
+  // 避免「京东直达链接」点过去是一条微博的文案欺诈。
+  if (SHOP_HOSTS.some((shop) => host === shop || host.endsWith(`.${shop}`))) {
+    return `${platform || "活动"}直达链接`;
+  }
+  return "查看原文详情";
 }
 
 /**
@@ -246,27 +278,37 @@ export async function ingestItems(input: {
       await insert(
         `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks)
          VALUES (?, ?, ?, ?, 0)`,
-        [id, item.url || link, link, `${platform || "活动"}直达链接`]
+        [id, item.url || link, link, linkLabel(platform, link)]
       );
     }
 
-    // 京东联盟转链：仅 converted 且过白名单才写 post_links；未配置时零请求、零写入。
+    // 联盟转链（京东/拼多多/淘宝）：仅 converted 且过白名单才写 post_links。
+    // 单帖预算 5s：宁可这帖先不转交给 backfill 补，也不能把整批入库拖到分钟级。
+    // 同一 raw_url 已有原链行时**原地升级**（UPDATE），而不是再插一行：
+    // 详情页只渲染 links[0]，插第二行等于转链结果永远点不到。
     try {
-      const converted = await convertJdShortLinks(content);
+      const converted = await convertAffiliateLinks(content, { postId: id, budgetMs: 5_000 });
       for (const result of converted) {
         if (result.status !== "converted" || !result.targetUrl) continue;
         if (!isAllowedUrl(result.targetUrl, [])) continue;
-        const exists = await one<{ c: number }>(
-          `SELECT COUNT(*) AS c FROM post_links WHERE post_id = ? AND raw_url = ?`,
+        const existing = await one<{ id: number }>(
+          `SELECT id FROM post_links WHERE post_id = ? AND raw_url = ?`,
           [id, result.rawUrl]
         );
-        if (Number(exists?.c ?? 0) > 0) continue;
-        await insert(
-          `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks)
-           SELECT ?, ?, ?, ?, 0
-           WHERE NOT EXISTS (SELECT 1 FROM post_links WHERE post_id = ? AND raw_url = ?)`,
-          [id, result.rawUrl, result.targetUrl, `${platform || "活动"}直达链接`, id, result.rawUrl]
-        );
+        if (existing) {
+          await run(`UPDATE post_links SET target_url = ?, label = ?, provider = ? WHERE id = ?`, [
+            result.targetUrl,
+            result.label,
+            result.provider,
+            existing.id,
+          ]);
+        } else {
+          await insert(
+            `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks, provider)
+             VALUES (?, ?, ?, ?, 0, ?)`,
+            [id, result.rawUrl, result.targetUrl, result.label, result.provider]
+          );
+        }
       }
     } catch {
       /* 转链失败只跳过链接，不影响帖子入库 */

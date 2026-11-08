@@ -1,0 +1,141 @@
+/**
+ * 存量帖子的联盟转链回填（默认 dry-run，只读库）。
+ *
+ * 用法：
+ *   node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-backfill.mjs --resolve --limit 20
+ *   node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-backfill.mjs --limit 50
+ *   node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-backfill.mjs --limit 50 --apply
+ *
+ * 三种模式：
+ *   --resolve  只解析短链（不需要任何联盟凭据），验证 u.jd.com → item.jd.com 这一步是否通
+ *   （默认）   走真实转链，未配置的平台零请求，输出会显示 disabled
+ *   --apply    把 converted 的链接写进 post_links（幂等：同 post+raw_url 不重复插）
+ *
+ * 这是独立脚本：直接开 better-sqlite3，不经过 src/lib/db.ts。
+ * 只写 post_links，不写 posts，所以不依赖 db.ts 里注册的自定义函数。
+ */
+import path from "node:path";
+
+import Database from "better-sqlite3";
+
+import { convertAffiliateLinks } from "../src/lib/affiliate.ts";
+import { parseJdShortLinks } from "../src/lib/jd-union.ts";
+import { isJdLandingPage, resolveShortLink } from "../src/lib/shortlink.ts";
+
+const argv = process.argv.slice(2);
+const has = (name) => argv.includes(name);
+const valueOf = (name, fallback) => {
+  const i = argv.indexOf(name);
+  return i >= 0 && argv[i + 1] ? argv[i + 1] : fallback;
+};
+
+const APPLY = has("--apply");
+const RESOLVE_ONLY = has("--resolve");
+const LIMIT = Math.max(1, Number(valueOf("--limit", "50")) || 50);
+const DB_PATH = process.env.DB_PATH || path.join("data", "zhxb.db");
+
+const db = new Database(DB_PATH, { readonly: !APPLY });
+
+// 老库可能还没有 provider 列（应用启动时 defaults.ts 才补）：脚本自己判断，避免直接崩
+const linkColumns = db
+  .prepare("PRAGMA table_info(post_links)")
+  .all()
+  .map((c) => c.name);
+const HAS_PROVIDER = linkColumns.includes("provider");
+
+const CANDIDATE_SQL = `
+  SELECT id, platform, title, content
+    FROM posts
+   WHERE status = 'published'
+     AND (content LIKE '%u.jd.com%' OR content LIKE '%3.cn%'
+       OR content LIKE '%pinduoduo.com%' OR content LIKE '%yangkeduo.com%'
+       OR content LIKE '%taobao.com%' OR content LIKE '%tmall.com%' OR content LIKE '%tb.cn%')
+     AND NOT EXISTS (
+       SELECT 1 FROM post_links pl
+        WHERE pl.post_id = posts.id AND ${HAS_PROVIDER ? "pl.provider <> ''" : "pl.label LIKE '去%购买'"}
+     )
+   ORDER BY id DESC
+   LIMIT ?
+`;
+
+const rows = db.prepare(CANDIDATE_SQL).all(LIMIT);
+console.log(
+  `模式=${RESOLVE_ONLY ? "resolve-only" : APPLY ? "APPLY" : "dry-run"}  库=${DB_PATH}  候选=${rows.length}` +
+    `${HAS_PROVIDER ? "" : "（老库无 provider 列，按 label 过滤）"}`
+);
+
+const findLink = db.prepare(`SELECT id FROM post_links WHERE post_id = ? AND raw_url = ?`);
+const updateLink = db.prepare(
+  `UPDATE post_links SET target_url = ?, label = ?${HAS_PROVIDER ? ", provider = ?" : ""} WHERE id = ?`
+);
+const insertLink = db.prepare(
+  `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks${HAS_PROVIDER ? ", provider" : ""})
+   VALUES (?, ?, ?, ?, 0${HAS_PROVIDER ? ", ?" : ""})`
+);
+
+let converted = 0;
+let unresolved = 0;
+let failed = 0;
+let written = 0;
+
+for (const row of rows) {
+  const title = String(row.title || "").slice(0, 36);
+  if (RESOLVE_ONLY) {
+    const hits = parseJdShortLinks(row.content)
+      .filter((h) => h.supported)
+      .slice(0, 2);
+    if (!hits.length) continue;
+    for (const hit of hits) {
+      const resolved = await resolveShortLink(hit.rawUrl, AbortSignal.timeout(8000)).catch(
+        () => null
+      );
+      const landing = resolved?.finalUrl ?? "";
+      const mark = landing ? (isJdLandingPage(landing) ? "[可转链]" : "[非商品页]") : "[解析失败]";
+      console.log(`#${row.id} ${mark} ${hit.rawUrl} -> ${landing.slice(0, 100) || "-"} | ${title}`);
+    }
+    continue;
+  }
+
+  const results = await convertAffiliateLinks(row.content, { postId: row.id });
+  if (!results.length) {
+    console.log(`#${row.id} 无可用 provider（三平台均未配置） | ${title}`);
+    continue;
+  }
+  for (const result of results) {
+    if (result.status === "converted" && result.targetUrl) {
+      converted++;
+      if (APPLY) {
+        // 幂等：同 post+raw_url 已有行就原地升级（详情页只渲染 links[0]，不能插第二行）
+        const existing = findLink.get(row.id, result.rawUrl);
+        const info = existing
+          ? updateLink.run(
+              result.targetUrl,
+              result.label,
+              ...(HAS_PROVIDER ? [result.provider] : []),
+              existing.id
+            )
+          : insertLink.run(
+              row.id,
+              result.rawUrl,
+              result.targetUrl,
+              result.label,
+              ...(HAS_PROVIDER ? [result.provider] : [])
+            );
+        if (info.changes > 0) written++;
+      }
+      console.log(
+        `#${row.id} [${result.provider}] ${result.label} ${result.targetUrl.slice(0, 90)}`
+      );
+    } else if (result.status === "unresolved") {
+      unresolved++;
+    } else {
+      failed++;
+    }
+  }
+}
+
+console.log(
+  `\n汇总：converted=${converted} unresolved=${unresolved} failed=${failed}` +
+    (APPLY ? ` 写入=${written}` : "（dry-run，未写库）")
+);
+db.close();

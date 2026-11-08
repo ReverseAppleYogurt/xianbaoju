@@ -1,5 +1,44 @@
 # 变更记录
 
+## v0.9.14（2026-11-08）
+
+### 联盟转链从「骨架」变成「真能跑」（京东 / 拼多多 / 淘宝）
+
+上一版 `jd-union.ts` 只是解析+签名骨架，默认 resolver 与 transport 都是 no-op，**即使配上凭据也永远返回 unresolved**。本轮补齐执行侧，并同时接入另外两家联盟。
+
+- **`src/lib/shortlink.ts`（新）**：真实短链解析。实测 `u.jd.com` 首跳是 `200 + HTML 内 JS 跳到 /jda?...`，再 302 到商品页；继续跟会被导到 `cfe.m.jd.com` 风控页。因此解析器「见到 `item/pro.jd.com` 商品页或活动页就停」，每跳都过 `assertPublicUrlDeep`（DNS 复查）、`redirect: manual`。
+- **`src/lib/jd-union.ts`**：新增 `createFetchTransport()`（默认仍是 NOOP，只有显式注入才发请求）；`subUnionId` 进 `promotionCodeReq` 与缓存键；`acceptOwnShortLink` 允许接受联盟接口返回的 `u.jd.com` 自有短链（默认开，`JD_UNION_ACCEPT_SHORT_LINK=0` 可关）；`stripTrackingParams` 追加剔除 `rid/cu/ad_od`。
+- **`src/lib/pdd-union.ts`（新）**：多多进宝两步转链（`goods_id → goods_sign → 推广链接`），`custom_parameters.sub = post_<id>`。
+- **`src/lib/tb-union.ts`（新）**：淘宝联盟 TOP 网关（签名 / UTC+8 时间戳 / `relation_id` 归因）。**`TB_UNION_METHOD` 必填、不猜默认值**：淘系接口按权限包发放，猜错的默认值只会运行时 400。
+- **`src/lib/affiliate.ts`（新）**：三平台统一入口。未配置零请求；单帖默认 8s 预算，到点后不再发新请求；三路各自兜异常（一路炸不影响另外两路）。
+
+### 修掉三处「按下去也不会变现」的断点
+
+1. **转链结果永远显示不出来**：`p/[id]/page.tsx:75` 只渲染 `links[0]`，而 `getPost` 按 `id ASC` 排序，后写入的转链行永远排第二 → 三平台转链在页面上完全不可见。修法：`getPost` 改为 `ORDER BY CASE WHEN provider <> '' THEN 0 ELSE 1 END, id ASC`，且 `ingest` 对同 `raw_url` **原地升级**（UPDATE）而不是插第二行。
+2. **`/go` 会拦掉自家收益**：京东联盟返回的 `clickURL` 常见形态就是 `u.jd.com`，而 `/go` 把 `u.jd.com` 一律当上游归因拦回详情页。修法：`post_links` 新增 `provider` 列（老库由 `defaults.ts` 的 `ensureColumn` 自动补），只有 `provider` 为空的行才拦上游短链。
+3. **入库被转链拖到分钟级**：单帖 8 条短链最坏 8×9s，`/api/import` 一次 40 条会远超 `maxDuration=300`。修法：单帖 5s 预算 + 三平台总预算 8s，超预算的留空交给 backfill 补。
+
+### 运维脚本
+
+- `scripts/affiliate-backfill.mjs`：存量回填。`--resolve` 只解析短链（**不需要任何凭据**）、默认 dry-run、`--apply` 才写库且幂等（`provider` 列缺失的老库自动降级按 label 过滤）。
+- `scripts/affiliate-report.mjs`：对账报表（平台开关状态 → 本地点击账 → 京东订单按 `subUnionId` 汇总 → 拼多多订单按 `custom_parameters.sub` 汇总）。账号标识只打后 4 位，网关错误体只打 code/msg。
+- npm 脚本：`affiliate:backfill`、`affiliate:report`。
+
+### 顺带修正
+
+- 按钮文案按域名判定：微博源标「查看微博原文」、聚合站标「查看原文详情」，只有真实电商域才写「XX直达链接」。修掉 `#24907` 那类「标注京东直达、点过去是微博」的文案欺诈。
+- `/about` 的 CPS 披露补上「淘宝联盟」。
+- `engines.node` 提到 `>=22.9`：新脚本用了 `--env-file-if-exists`（22.9 才有），原 `>=22.6` 的声明会在干净环境直接报 bad option。
+- 用例 81 → **104**（新增 `tests/affiliate.test.ts` 22 例 + `queries.test.ts` 的 links 排序回归）。
+
+### 实测（本机，只读）
+
+`u.jd.com` 抽样 11 条：**可转链 6 / 非商品页 5 / 解析失败 0**。非商品页分别是 PLUS 积分页、京粉加密券页、京东直播页、中间页——这几类结构上就不该转，代码里已明确判 null。也就是说「约一半短链有佣金可赚」，其余不要浪费请求。
+
+### 未联调（需要真实凭据）
+
+三家网关的请求/响应只用假 transport 在单测里验证过结构与签名，**没有打过真接口**；淘宝的取链方法名必须由账号权限包决定。
+
 ## v0.9.13（2026-11-07）
 
 ### 列表页彻底零图（含频道页/搜索页）

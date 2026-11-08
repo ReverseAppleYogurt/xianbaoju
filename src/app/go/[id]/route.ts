@@ -51,7 +51,9 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   }
 
   // 存量库里可能还留着未转链的上游推广短链：只拦截，不改库、不 trackClick。
-  if (isUpstreamAffiliateUrl(link.target_url)) {
+  // 但 provider 非空表示这条是「我们自己调用联盟接口生成的推广链接」——
+  // 京东联盟的 clickURL 本身就是 u.jd.com 形态，不区分来源会把自家收益也拦掉。
+  if (!link.provider && isUpstreamAffiliateUrl(link.target_url)) {
     console.warn(
       JSON.stringify({
         event: "upstream_affiliate_blocked",

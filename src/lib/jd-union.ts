@@ -19,6 +19,13 @@ export type JdUnionConfig = {
   maxRetries: number;
   qps: number;
   cacheTtlMs: number;
+  /**
+   * 是否接受联盟接口返回的「自有短链」（clickURL 常见形态就是 https://u.jd.com/xxxx）。
+   * 这些链接由我们签名请求生成，归因是我们自己的；但 URL 形态与上游残留短链一致，
+   * 所以必须靠 post_links.provider 标记区分，开启后 /go 只对 provider 非空的行放行。
+   * 未显式设置时按 false 处理（测试夹具不受影响）。
+   */
+  acceptOwnShortLink?: boolean;
 };
 
 export type TransportRequest = {
@@ -66,6 +73,11 @@ export type Deps = {
   cached?: typeof cached | undefined;
   rateLimit?: typeof rateLimit | undefined;
   assertPublic?: ((url: string) => Promise<void>) | undefined;
+  /**
+   * 归因位：写进 promotionCodeReq.subUnionId，京东联盟后台可据此把订单归到某条帖子。
+   * 约定格式 `post_<id>`；不传则不下发该字段（兼容未升级的老调用方）。
+   */
+  subUnionId?: string | undefined;
 };
 
 /* ---------------- 配置（只在服务端 process.env 读） ---------------- */
@@ -115,6 +127,8 @@ export function readJdUnionConfig(): JdUnionConfig | null {
     maxRetries: envInt("JD_UNION_MAX_RETRIES", 1, 0, 3),
     qps: envInt("JD_UNION_QPS", 2, 1, 50),
     cacheTtlMs: envInt("JD_UNION_CACHE_TTL_MS", 300_000, 1_000, 86_400_000),
+    // 默认接受（联盟接口返回的短链就是我们自己的收益）；设 JD_UNION_ACCEPT_SHORT_LINK=0 可关掉
+    acceptOwnShortLink: env("JD_UNION_ACCEPT_SHORT_LINK") !== "0",
   };
 }
 
@@ -147,8 +161,20 @@ function formatTimestamp(ms: number): string {
 export function buildPromotionParams(
   config: JdUnionConfig,
   materialId: string,
-  opts: { timestamp?: string | undefined; signer?: Signer | undefined } = {}
+  opts: {
+    timestamp?: string | undefined;
+    signer?: Signer | undefined;
+    subUnionId?: string | undefined;
+  } = {}
 ): Record<string, string> {
+  const promotionCodeReq: Record<string, string> = {
+    pid: config.pid,
+    siteId: config.siteId,
+    positionId: config.positionId,
+    materialId,
+  };
+  // 只有显式传入才下发，避免空串被京东当成非法归因位
+  if (opts.subUnionId) promotionCodeReq.subUnionId = opts.subUnionId;
   const unsigned: Record<string, string> = {
     method: "jd.union.open.promotion.common.get",
     app_key: config.appKey,
@@ -156,14 +182,7 @@ export function buildPromotionParams(
     format: "json",
     v: "2.0",
     sign_method: "md5",
-    "360buy_param_json": JSON.stringify({
-      promotionCodeReq: {
-        pid: config.pid,
-        siteId: config.siteId,
-        positionId: config.positionId,
-        materialId,
-      },
-    }),
+    "360buy_param_json": JSON.stringify({ promotionCodeReq }),
   };
   const signer = opts.signer ?? signParams;
   return { ...unsigned, sign: signer(unsigned, config.appSecret) };
@@ -250,7 +269,11 @@ export function stripTrackingParams(raw: string): string {
       lower === "jingfen" ||
       lower === "spm" ||
       lower === "sid" ||
-      lower === "pid"
+      lower === "pid" ||
+      // 上游短链落到商品页时附带的联盟归因参数：带进 materialId 只会污染缓存键
+      lower === "rid" ||
+      lower === "cu" ||
+      lower === "ad_od"
     )
       url.searchParams.delete(key);
   }
@@ -330,10 +353,15 @@ function parseClickUrl(text: string): string | null {
   return fallback?.[1] ?? null;
 }
 
-/** 只校验不改值：https + 无 userinfo + isAllowedUrl(url, []) + 无上游归因残留 */
+/**
+ * 只校验不改值：https + 无 userinfo + isAllowedUrl(url, []) + 无上游归因残留。
+ * allowOwnShortLink=true 时放行 u.jd.com/3.cn 形态——那是联盟接口为我们生成的推广短链，
+ * 不是上游残留；调用方（/go）靠 post_links.provider 再区分一次。
+ */
 function validateTargetUrl(
   raw: string,
-  isAllowed: (url: string, extraHosts?: string[]) => boolean
+  isAllowed: (url: string, extraHosts?: string[]) => boolean,
+  allowOwnShortLink = false
 ): string | null {
   let url: URL;
   try {
@@ -345,7 +373,7 @@ function validateTargetUrl(
   if (url.username || url.password) return null;
   if (url.port && url.port !== "443") return null;
   if (!isAllowed(raw, [])) return null;
-  if (isUpstreamAffiliateUrl(raw)) return null;
+  if (!allowOwnShortLink && isUpstreamAffiliateUrl(raw)) return null;
   for (const key of url.searchParams.keys()) {
     if (key.toLowerCase() === "utm_campaign") return null;
   }
@@ -357,6 +385,28 @@ function validateTargetUrl(
 
 const NOOP_TRANSPORT: Transport = async () => ({ status: 0, text: "" });
 const NOOP_RESOLVE: ResolveShortLink = async () => null;
+
+/**
+ * 真实 transport：只有在显式注入时才生效（默认仍是 NOOP，保证单测与未启用路径零请求）。
+ * manual redirect + 不发 cookie，错误由上层统一按 failed 处理。
+ */
+export function createFetchTransport(fetchImpl: typeof fetch = fetch): Transport {
+  return async (req) => {
+    try {
+      const res = await fetchImpl(req.url, {
+        method: req.method,
+        headers: req.headers,
+        body: req.body,
+        redirect: "manual",
+        signal: req.signal,
+      });
+      const text = await res.text().catch(() => "");
+      return { status: res.status, text };
+    } catch {
+      return { status: 0, text: "" };
+    }
+  };
+}
 
 function sha256(input: string): string {
   return crypto.createHash("sha256").update(input, "utf8").digest("hex");
@@ -377,6 +427,7 @@ type RequestArgs = {
   isAllowed: (url: string, extraHosts?: string[]) => boolean;
   limit: typeof rateLimit;
   nowFn: () => number;
+  subUnionId?: string | undefined;
 };
 
 async function requestPromotion(args: RequestArgs): Promise<string | null> {
@@ -388,6 +439,7 @@ async function requestPromotion(args: RequestArgs): Promise<string | null> {
     const params = buildPromotionParams(config, materialId, {
       timestamp: formatTimestamp(nowFn()),
       signer,
+      subUnionId: args.subUnionId,
     });
     const body = new URLSearchParams(params).toString();
     // 仅网络错误 / 5xx 重试，最多 1 次（200ms 退避）
@@ -411,7 +463,7 @@ async function requestPromotion(args: RequestArgs): Promise<string | null> {
       if (response.status !== 200) return null;
       const clickUrl = parseClickUrl(response.text);
       if (!clickUrl) return null;
-      return validateTargetUrl(clickUrl, isAllowed);
+      return validateTargetUrl(clickUrl, isAllowed, config.acceptOwnShortLink === true);
     }
     return null;
   } catch {
@@ -449,7 +501,9 @@ async function convertOne(
     const materialId = stripTrackingParams(material.materialId);
     if (isUpstreamAffiliateUrl(materialId)) return { rawUrl, status: "failed" };
 
-    const cacheKey = `jdunion:${sha256(`${materialId}|${config.pid}`)}`;
+    const subUnionId = deps.subUnionId;
+    // 归因位必须进缓存 key：同商品不同帖子要拿到各自 subUnionId 的推广链接
+    const cacheKey = `jdunion:${sha256(`${materialId}|${config.pid}|${subUnionId ?? ""}`)}`;
     // cached() 会把 null 也写进缓存；改成失败即抛错，让 cached 的 finally 不落盘
     const targetUrl = await cacheFn(cacheKey, config.cacheTtlMs, async () => {
       const promoted = await requestPromotion({
@@ -461,6 +515,7 @@ async function convertOne(
         isAllowed,
         limit,
         nowFn,
+        subUnionId,
       });
       if (!promoted) throw new Error("jd-union promotion failed");
       return promoted;
