@@ -1,5 +1,17 @@
 # 变更记录
 
+## v0.9.15（2026-11-08）
+
+v0.9.14 终审复核发现的三处残留，逐条修掉：
+
+1. **京东商品直链不参与转链**（影响最大）：`parseJdShortLinks` 原来只认 `u.jd.com` / `3.cn`，而不少源直接贴 `item.jd.com/{sku}.html`，`safeLink` 又把它当合法直达落库 → 按钮在、`provider` 为空、佣金为 0。现在 `item.jd.com` / `pro.jd.com` 直链与短链一起解析（`jd-union.ts` 的 `JD_DIRECT_RE`），回填脚本候选 SQL 同步加上 `item.jd.com` / `pro.jd.com`。
+2. **老库缺 `provider` 列时 `--apply` 会写入"点了等于没点"的数据**：`affiliate-backfill.mjs` 现在直接拒跑并提示「先启动一次应用自动补列」，不再静默降级。
+3. **回填输出误导**：`无可用 provider（三平台均未配置）` 改为 `无可转链接（已启用：jd/pdd）`，把「平台没配」与「这帖没有可转链接」分开。
+
+另修：`readJdUnionConfig` 的 `acceptOwnShortLink` 默认值与代码注释不一致（实际默认 true、注释写 false）；`docs/人工待办.md` 第 11 项补上 `JD_UNION_API_URL`（京东必填且无默认值，漏填会静默 disabled）。
+
+质量门：`npm run verify -- --full` **8/8 PASS**，单测 **105**（新增 1 例商品直链解析）。
+
 ## v0.9.14（2026-11-08）
 
 ### 联盟转链从「骨架」变成「真能跑」（京东 / 拼多多 / 淘宝）

@@ -50,3 +50,16 @@
 - **落地后的约束**：`verify --full` 的 JSON 必须含 `environment.gitCommit == git rev-parse HEAD`；端口被占时不得继续跑 `contract`。
 - **验收**：构造「3000 被 guard-stub 占 + HEAD 有未提交改动」场景，`verify --full` 直接失败并打印可操作提示，不再产生误导性的 15/15 contract 失败。
 - **豁免风险**：低；只影响外循环入口，不改业务代码。
+
+---
+
+## #5  dev 刚停就 build 会假失败（2026-11-08，AI 提）
+
+- **复发问题**：`scripts/dev-stop.ps1` 之后立刻 `npm run build`，进程 1.5s 内 `exit=1` 且 stdout/stderr 全空；等 5 秒后同一条命令 `exit=0`。`verify --full` 因此连续两轮红在 build（`artifacts/verify-20261108-135542.json`、`…143709.json`）。
+- **复发次数 / 涉及文件**：2 次；`scripts/verify.mjs`、`scripts/dev-stop.ps1`。
+- **根因层级**：环境（Windows 上 dev 进程退出后 `.next` 句柄未立刻释放，next build 拿不到目录锁后静默退出）。
+- **建议做法（人类改，属外循环资产）**：
+  1. `dev-stop.ps1` 在 kill 之后轮询「`.next` 目录可写」直到成功或 15s 超时再返回；
+  2. 或 `verify.mjs` 的 build 步骤若 `exit=1` 且日志为空，自动重试 1 次并在证据里记 `retry: true`。
+- **落地后的约束**：build `exit=1` + 空日志 = flake，必须自动重试一次，且两次结果都写进 `artifacts/verify-*.json`。
+- **豁免风险**：低；只影响外循环入口，不碰业务代码。

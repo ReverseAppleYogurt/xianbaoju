@@ -43,11 +43,29 @@ const linkColumns = db
   .map((c) => c.name);
 const HAS_PROVIDER = linkColumns.includes("provider");
 
+// 老库还没 provider 列时不能 --apply：写进去的行 provider 为空，/go 会把自有推广短链
+// 当成上游归因拦回详情页（点了等于没点）。先启动一次应用（defaults.ts 会补列）再回填。
+if (APPLY && !HAS_PROVIDER) {
+  console.error(
+    "库里没有 post_links.provider 列：请先启动一次应用（npm run dev:restart 或 docker compose up）自动补列，再跑 --apply。"
+  );
+  console.error("（可以先用 --resolve 验证解析是否正常，不写任何数据。）");
+  process.exit(2);
+}
+
+// 用于把「平台没配」和「配了但这帖没有可转链接」分开报，避免误导性输出
+const enabledProviders = [
+  process.env.JD_UNION_ENABLED === "1" ? "jd" : "",
+  process.env.PDD_UNION_ENABLED === "1" ? "pdd" : "",
+  process.env.TB_UNION_ENABLED === "1" ? "tb" : "",
+].filter(Boolean);
+
 const CANDIDATE_SQL = `
   SELECT id, platform, title, content
     FROM posts
    WHERE status = 'published'
      AND (content LIKE '%u.jd.com%' OR content LIKE '%3.cn%'
+       OR content LIKE '%item.jd.com%' OR content LIKE '%pro.jd.com%'
        OR content LIKE '%pinduoduo.com%' OR content LIKE '%yangkeduo.com%'
        OR content LIKE '%taobao.com%' OR content LIKE '%tmall.com%' OR content LIKE '%tb.cn%')
      AND NOT EXISTS (
@@ -98,7 +116,10 @@ for (const row of rows) {
 
   const results = await convertAffiliateLinks(row.content, { postId: row.id });
   if (!results.length) {
-    console.log(`#${row.id} 无可用 provider（三平台均未配置） | ${title}`);
+    // 区分「平台没配」和「配了但这帖没有可转的链接」，否则会误导成「三平台均未配置」
+    console.log(
+      `#${row.id} 无可转链接（已启用：${enabledProviders.join("/") || "无"}） | ${title}`
+    );
     continue;
   }
   for (const result of results) {

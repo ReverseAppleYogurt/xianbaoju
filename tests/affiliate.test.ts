@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import crypto from "node:crypto";
 
 import { convertAffiliateLinks } from "../src/lib/affiliate.ts";
-import { convertJdShortLinks } from "../src/lib/jd-union.ts";
+import { convertJdShortLinks, parseJdShortLinks } from "../src/lib/jd-union.ts";
 import type { JdUnionConfig, Transport, TransportRequest } from "../src/lib/jd-union.ts";
 import {
   buildPddParams,
@@ -654,6 +654,26 @@ test("异常隔离：某平台内部抛错时其它平台结果照常返回", as
     });
     assert.deepEqual(results, [], "一路炸掉不能让整个调用 reject");
   });
+});
+
+test("京东：正文商品直链（item.jd.com / pro.jd.com）也纳入转链", () => {
+  const sku = parseJdShortLinks("直达 https://item.jd.com/100207553379.html?utm_source=x 速冲");
+  assert.equal(sku.length, 1);
+  assert.equal(sku[0]?.supported, true);
+  assert.equal(sku[0]?.token, null, "直链没有短链 token");
+
+  const activity = parseJdShortLinks("活动 https://pro.jd.com/mall/active/AbC_123/index.html");
+  assert.equal(activity.length, 1);
+  assert.equal(activity[0]?.supported, true);
+
+  // 非商品路径不猜
+  assert.deepEqual(parseJdShortLinks("https://item.jd.com/abc.html"), []);
+  // 短链与直链混排时按出现顺序、去重
+  const mixed = parseJdShortLinks(
+    "https://item.jd.com/100207553379.html 和 https://u.jd.com/eGeOky3"
+  );
+  assert.equal(mixed.length, 2);
+  assert.equal(mixed[0]?.rawUrl, "https://item.jd.com/100207553379.html");
 });
 
 test("归因位：显式传空串表示不下发子归因，参数里不应出现 subUnionId", async () => {

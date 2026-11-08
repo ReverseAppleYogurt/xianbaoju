@@ -23,7 +23,8 @@ export type JdUnionConfig = {
    * 是否接受联盟接口返回的「自有短链」（clickURL 常见形态就是 https://u.jd.com/xxxx）。
    * 这些链接由我们签名请求生成，归因是我们自己的；但 URL 形态与上游残留短链一致，
    * 所以必须靠 post_links.provider 标记区分，开启后 /go 只对 provider 非空的行放行。
-   * 未显式设置时按 false 处理（测试夹具不受影响）。
+   * readJdUnionConfig() 默认给 true（JD_UNION_ACCEPT_SHORT_LINK=0 可关）；
+   * 手工构造的 config 不写该字段时按 false，既有「一律拒绝上游短链」用例因此保持原本语义。
    */
   acceptOwnShortLink?: boolean;
 };
@@ -197,6 +198,8 @@ const MAX_LINKS = 8;
 const PRICE_TAIL_RE = /^([A-Za-z0-9]{7})(\d{1,3}\.\d{1,2})$/;
 const JD_SHORT_RE = /(?:https?:\/\/)?u\.jd\.com\/([A-Za-z0-9]{7,}(?:\.\d{1,2})?)/giu;
 const CN3_SHORT_RE = /(?:https?:\/\/)?3\.cn\/[A-Za-z0-9._~-]+/giu;
+/** 正文里的京东商品/活动直链（不少源直接贴 item.jd.com/xxx.html，从来不是短链） */
+const JD_DIRECT_RE = /https?:\/\/(?:item|pro)(?:\.m)?\.jd\.com\/[^\s"'<>，。！？、（）()【】]*/giu;
 
 /** 防「evil.com/u.jd.com/xxx」这类把 u.jd.com 当路径子串误判 */
 function embeddedInOtherUrl(text: string, start: number): boolean {
@@ -237,6 +240,16 @@ export function parseJdShortLinks(content: string): ParsedJdShortLink[] {
       index,
       hit: { rawUrl: `https://${normalized}`, token: null, supported: false },
     });
+  }
+
+  // 商品直链：不再依赖「必须先有短链」。
+  // 之前只认 u.jd.com/3.cn，导致正文直接贴 item.jd.com/xxx.html 的帖子一直拿不到转链，
+  // 而 safeLink 会把它当合法直达落库 → 有按钮、provider 为空、0 佣金。
+  for (const match of text.matchAll(JD_DIRECT_RE)) {
+    const index = match.index ?? 0;
+    const raw = match[0].replace(/[.,;:]+$/, "");
+    if (!extractJdMaterialId(raw)) continue;
+    candidates.push({ index, hit: { rawUrl: raw, token: null, supported: true } });
   }
 
   candidates.sort((a, b) => a.index - b.index);
