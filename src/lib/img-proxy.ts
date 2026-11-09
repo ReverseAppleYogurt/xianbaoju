@@ -8,11 +8,22 @@ import crypto from "node:crypto";
  * 浏览器只请求本站，代理侧再做 SSRF / 内容类型 / 体积校验。
  * 签名防止该端点被当成任意 URL 的开放代理。
  */
+const g = globalThis as unknown as { __zhxbImgProxySecret?: string };
+
 function secret(): string {
   const configured = process.env.IMG_PROXY_SECRET?.trim() || process.env.ADMIN_SECRET?.trim();
   if (configured) return configured;
-  // 生产必须有 ADMIN_SECRET（auth.ts 已有启动告警）；开发环境给固定值便于本地/E2E
-  return process.env.NODE_ENV === "production" ? "" : "dev-img-proxy-secret";
+
+  // 不能因为漏配密钥就退回「外链图片」：CSP 已收紧到 'self'，那样会 100% 破图。
+  // 单实例部署用进程内随机密钥保证可用；多实例必须显式配置同一 IMG_PROXY_SECRET。
+  if (!g.__zhxbImgProxySecret) {
+    g.__zhxbImgProxySecret = crypto.randomBytes(32).toString("base64url");
+    console.error(
+      "[安全] 未设置 IMG_PROXY_SECRET / ADMIN_SECRET：图片代理使用进程内临时密钥；" +
+        "单实例可用，多实例必须配置同一密钥，重启后旧签名失效"
+    );
+  }
+  return g.__zhxbImgProxySecret;
 }
 
 export function imgProxySecretConfigured(): boolean {
@@ -29,8 +40,6 @@ export function verifyImageSig(raw: string, sig: string): boolean {
   return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
-/** 生产缺签名密钥时保留原外链（CSP 会拦截），不让页面渲染直接抛错 */
 export function imgProxyUrl(raw: string): string {
-  if (!imgProxySecretConfigured()) return raw;
   return `/api/img?u=${encodeURIComponent(raw)}&s=${signImageUrl(raw)}`;
 }

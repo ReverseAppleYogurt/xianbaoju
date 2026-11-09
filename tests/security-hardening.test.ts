@@ -5,6 +5,9 @@ import { escapeXml } from "../src/lib/html.ts";
 import { imgProxyUrl, signImageUrl, verifyImageSig } from "../src/lib/img-proxy.ts";
 import { isSafeColor, safeColor, safeExternalHref } from "../src/lib/safe-url.ts";
 
+// 自给密钥：自托管 runner 可能预设 NODE_ENV=production，不能依赖外部环境
+process.env.IMG_PROXY_SECRET ??= "test-img-secret";
+
 test("CSP 未启用时有可断言原因，Trusted Types 只在显式开关下生效", () => {
   assert.equal(cspDisabledReason({ NODE_ENV: "production" }), null);
   assert.equal(cspDisabledReason({ NODE_ENV: "development" }), "dev-hmr");

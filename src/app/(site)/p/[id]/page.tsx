@@ -187,7 +187,9 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
         </header>
 
         <PostGallery
-          images={post.images.map((image) => ({ ...image, url: imgProxyUrl(image.url) }))}
+          images={post.images
+            .filter((image) => isStorableImage(image.url))
+            .map((image) => ({ ...image, url: imgProxyUrl(image.url) }))}
           alt={post.title}
         />
 

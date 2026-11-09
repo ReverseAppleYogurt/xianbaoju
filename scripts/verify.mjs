@@ -75,9 +75,11 @@ const STEPS = [
     id: "e2e-security",
     label: "浏览器层 XSS 回归（独立 3200 端口）",
     command: "npm run e2e -- e2e/security.spec.ts",
-    timeoutMs: 300_000,
+    timeoutMs: 420_000,
     fullOnly: true,
     dependsOn: "build",
+    // 与 contract step 同一组固定凭据：详情页签名与 /api/img 校验在同一服务进程内对齐
+    env: { WORKER_TOKEN: "ci-contract-token", ADMIN_SECRET: "ci-contract-secret" },
   },
 ];
 

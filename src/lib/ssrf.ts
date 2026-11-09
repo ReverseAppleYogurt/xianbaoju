@@ -35,8 +35,11 @@ function isPrivateIPv6(host: string): boolean {
  * 注意：这是**字符串层面**的第一道闸。真正的防护还需要在请求时对 DNS 解析结果复查，
  * 并用 `redirect: "manual"` 逐跳校验（见 `assertPublicUrlDeep` 与 fetchers 的用法）。
  */
-export function assertPublicUrl(raw: string): void {
-  if (process.env.ALLOW_PRIVATE_SOURCES === "1") return;
+export function assertPublicUrl(
+  raw: string,
+  allowPrivate = process.env.ALLOW_PRIVATE_SOURCES === "1"
+): void {
+  if (allowPrivate) return;
 
   let url: URL;
   try {
@@ -68,9 +71,12 @@ export function assertPublicUrl(raw: string): void {
  * 在字符串校验之外再做一次 DNS 解析复查：
  * `http://attacker.com` 的 A 记录指向 127.0.0.1 时，纯字符串判断是拦不住的。
  */
-export async function assertPublicUrlDeep(raw: string): Promise<void> {
-  assertPublicUrl(raw);
-  if (process.env.ALLOW_PRIVATE_SOURCES === "1") return;
+export async function assertPublicUrlDeep(
+  raw: string,
+  allowPrivate = process.env.ALLOW_PRIVATE_SOURCES === "1"
+): Promise<void> {
+  assertPublicUrl(raw, allowPrivate);
+  if (allowPrivate) return;
 
   const url = new URL(raw);
   const host = normalizeHost(url.hostname);

@@ -31,7 +31,8 @@ export function proxy(req: NextRequest) {
 
   const nonce = crypto.randomUUID().replace(/-/g, "");
   const policy = buildCsp(nonce, {
-    trustedTypes: process.env.CSP_TRUSTED_TYPES === "enforce",
+    trustedTypes:
+      (process.env.NEXT_PUBLIC_CSP_TRUSTED_TYPES || process.env.CSP_TRUSTED_TYPES) === "enforce",
   });
   const enabled = cspEnabled();
 

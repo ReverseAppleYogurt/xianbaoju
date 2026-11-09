@@ -132,20 +132,34 @@
 | `stripTags` 反转义语义易被误用 | `src/lib/html.ts:44-46` | 改行为会改变存量正文显示效果，需一次数据回归 |
 | `sources.url` 可扩张 `/go` 动态跳转白名单的域名策略 | `src/app/admin/actions.ts:234-268`、`src/lib/queries.ts:617-628` | 需人先定允许哪些公网采集源域名；本轮只补了协议校验 |
 | 反代之后的 CSP 响应头无断言 | `deploy/nginx.conf`、`tests/api-contract.test.ts` 直连 3301 | 需部署环境或反代容器化测试，涉及外循环资产 |
-| E2E 未纳入 `verify --full` | `scripts/verify.mjs:42-70` | 该文件属未经批准不得修改资产，需人决定是否接入 |
+| E2E 曾未纳入 `verify --full` | `scripts/verify.mjs` | 当前 `STEPS` 含 `e2e-security` 步骤；该资产改动需人批准，见下方「请求修改外循环资产」 |
 
 ---
 
-## #11  本轮 bug 扫描结果与剩余边界（2026-11-09，AI 提；交人）
+## 附：本轮 bug 扫描结果与剩余边界（记录，非建议单；2026-11-09）
 
-本轮扫描（`P0 1 / P1 4 / P2 10`）后，代码层已处置：契约缺 `WORKER_TOKEN` 导致干净 CI 必红、伪造 `CF-Connecting-IP` 绕过限流、契约测试依赖宿主 DB、后台写入 URL 与 `/go` 口径不一致、颜色白名单误拒、URL 未归一化、限流桶混合窗口误删、`csp-report` 单桶被刷满。以下为**仍未在本轮处置**的项，均为框架或物理条件限制，交人评估：
+以下为现场复核记录，不作为交付结论。改动记录（命令输出见 `artifacts/`）：契约缺 `WORKER_TOKEN`、伪造 `CF-Connecting-IP`、契约依赖宿主 DB、后台写入 URL 与 `/go` 口径、颜色白名单误拒、URL 未归一化、限流桶混合窗口、`csp-report` 单桶，以及图片代理的限流单桶与漏配密钥破图。未处置项如下，均为框架或物理条件限制，交人评估：
 
 | 项 | 证据 | 边界 |
 |---|---|---|
-| `/p/999999`（格式合法但不存在）实测仍返回 200 软 404 | `src/proxy.ts:13,38`、`src/app/(site)/p/[id]/page.tsx:91-94`、`curl -s -o NUL -w "%{http_code}" http://127.0.0.1:3000/p/999999` → 200 | proxy 运行在 Edge 边界，不能直接 import `better-sqlite3` 查库；切换到 Node runtime 或改路由结构需框架级验证，本轮不引入该风险 |
-| `style-src` 完全去掉 `'unsafe-inline'` | 全站 200+ 处 React `style={{...}}` 动态属性 | 需把所有动态样式改成 CSS 变量 + class，属大范围重构；本轮仅提供 `CSP_TRUSTED_TYPES=enforce` 灰度开关，默认关闭 |
+| `/p/999999`（格式合法但不存在）实测仍返回 200 软 404 | `src/proxy.ts:13,38`、`src/app/(site)/p/[id]/page.tsx:91-94`、`curl -s -o NUL -w "%{http_code}" http://127.0.0.1:3000/p/999999` → 200 | proxy 运行在 Edge 边界，不能直接 import `better-sqlite3` 查库；切换到 Node runtime 或改路由结构需框架级验证 |
+| `style-src` 完全去掉 `'unsafe-inline'` | 全站 200+ 处 React `style={{...}}` 动态属性 | 需把所有动态样式改成 CSS 变量 + class，属大范围重构；当前仅提供 `NEXT_PUBLIC_CSP_TRUSTED_TYPES=enforce` 灰度开关，默认关闭 |
 | Trusted Types 强制 | `src/lib/csp.ts` 的 `buildCsp(opts.trustedTypes)` | Next 16 bootstrap / RSC flight 是否用 `innerHTML` 未在干净浏览器验证，贸然 `enforce` 可能白屏；需专人做 report-only 灰度后再定 |
-| GitHub 托管 runner 上的干净外循环证据 | `.github/workflows/ci.yml`（三个工作流分支已由并发会话统一为 `master`） | 本机无干净 runner 与 secrets，不能代跑；需人 push 后以 Actions 记录为准 |
-| 工作树未提交 / 并发会话在制品 / L0 逐行签字 | `git status --porcelain`、`constraints.json:8` | 外部进程状态与人工评审，代码层无法消除；本轮只产出证据包，不代签 |
+| 图片代理多实例密钥一致、DNS TOCTOU | `src/lib/img-proxy.ts`、`src/lib/ssrf.ts` | 单实例用进程内临时密钥；多实例必须显式配 `IMG_PROXY_SECRET`；DNS 复查与实际连接之间需 pin IP，属架构改造 |
+| GitHub 托管 runner 上的干净外循环证据 | `.github/workflows/ci.yml`（现场复核：三个工作流 branches 字段为 `master`） | 本机无干净 runner 与 secrets，不能代跑；需人 push 后以 Actions 记录为准 |
+| 工作树未提交 / 并发会话在制品 / L0 逐行签字 | `git status --porcelain`、`constraints.json:8` | 外部进程状态与人工评审，代码层无法消除；当前只产出证据包，不代签 |
+
+---
+
+## 请求修改外循环资产（交人批准）
+
+按 `AGENTS.md` 第 6 节，以下资产改动需人在逐行审时批准；AI 未改 `constraints.json` 的 `rules`、未放宽任何判定：
+
+| 资产 | 理由 | 影响面 |
+|---|---|---|
+| `scripts/verify.mjs` 新增 `e2e-security` 步骤 | 让浏览器层 XSS 回归进入唯一外循环入口 | full 步骤 8→9；`artifacts/verify-*.json` 的 `steps`/`summary` 结构变化；依赖 build；超时预算 420s；runner 需 Chromium |
+| `scripts/verify.mjs` 的 `contract` step 注入固定 `WORKER_TOKEN` / `ADMIN_SECRET` | 干净 runner 上 `/api/scheduler` 不再恒 401，存量 token 相关 skip 从跳过变执行 | 契约用例数变化；`/api/img` 从 503 路径改走 403 路径 |
+| `.github/workflows/ci.yml` 增 `playwright install --with-deps chromium` | 配合上述 e2e 步骤 | CI 需下载浏览器，时长增加；步骤名已同步为 9 项 |
+| `.github/workflows/{ci,codeql,e2e}.yml` 的 `branches: [master]` | 现场复核时已是 `master`（并发会话改动），修 #8 记录的 push 不触发 | 首次 push 会触发三条工作流；`e2e.yml` 全量 Playwright 与 verify 内安全 E2E 会重复执行，需人决定是否去重 |
 
 

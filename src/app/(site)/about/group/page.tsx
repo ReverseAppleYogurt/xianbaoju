@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { safeExternalHref } from "@/lib/safe-url";
 import { GROUP_NUMBER, GROUP_QR_URL } from "@/lib/site-config";
 
 export const metadata: Metadata = {
@@ -10,7 +11,8 @@ export const metadata: Metadata = {
 };
 
 export default function AboutGroupPage() {
-  const hasGroup = Boolean(GROUP_NUMBER || GROUP_QR_URL);
+  const qrHref = safeExternalHref(GROUP_QR_URL);
+  const hasGroup = Boolean(GROUP_NUMBER || qrHref);
 
   return (
     <>
@@ -34,10 +36,10 @@ export default function AboutGroupPage() {
           {GROUP_NUMBER ? (
             <div style={{ fontSize: 13, marginBottom: 12 }}>群号：{GROUP_NUMBER}</div>
           ) : null}
-          {/^https:\/\//.test(GROUP_QR_URL) ? (
+          {qrHref ? (
             <p style={{ fontSize: 13 }}>
               <a
-                href={GROUP_QR_URL}
+                href={qrHref}
                 target="_blank"
                 rel="nofollow noopener noreferrer"
                 style={{ color: "var(--color-primary)" }}

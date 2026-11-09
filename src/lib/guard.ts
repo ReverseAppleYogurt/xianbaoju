@@ -26,7 +26,8 @@ export async function requireAdminAction(): Promise<void> {
   const host = h.get("host");
   const origin = h.get("origin");
   let badOrigin = false;
-  if (origin) {
+  // "null" 是浏览器对 sandbox / file: 的合法取值，不代表跨站；此时只依赖 Sec-Fetch-Site
+  if (origin && origin !== "null") {
     try {
       const parsed = new URL(origin);
       badOrigin = Boolean(host && parsed.host !== host);

@@ -8,7 +8,15 @@ import { clientIp } from "@/lib/req";
 export const dynamic = "force-dynamic";
 
 const MAX_BYTES = 8 * 1024 * 1024;
-const ALLOWED_TYPES = new Set(["image/png", "image/jpeg", "image/webp", "image/gif", "image/avif"]);
+const MAX_REDIRECTS = 2;
+const ALLOWED_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/jpg",
+  "image/webp",
+  "image/gif",
+  "image/avif",
+]);
 
 function reject(status: number): NextResponse {
   return new NextResponse("forbidden", {
@@ -17,7 +25,7 @@ function reject(status: number): NextResponse {
   });
 }
 
-/** 同源图片代理：只取签名过的公网 https 图片，拒绝内网、SVG/HTML、超大响应与重定向 */
+/** 同源图片代理：只取签名过的公网 https 图片，逐跳校验，拒绝内网/SVG/HTML/超大响应 */
 export async function GET(req: NextRequest) {
   if (!imgProxySecretConfigured()) return reject(503);
 
@@ -26,22 +34,34 @@ export async function GET(req: NextRequest) {
   if (!raw || !verifyImageSig(raw, sig)) return reject(403);
   if (!isStorableImage(raw)) return reject(403);
 
-  try {
-    await assertPublicUrlDeep(raw);
-  } catch {
-    return reject(403);
-  }
-
+  // 两级限流：未配 TRUST_PROXY 时 clientIp() 恒为 "local"，只走放大的全局桶，
+  // 避免所有访客共用 120/min 单桶导致 13 个详情页 PV 后全站 429 破图。
+  if (!rateLimit("img-proxy:global", 1200, 60_000).ok) return reject(429);
   const ip = await clientIp().catch(() => "local");
-  if (!rateLimit(`img-proxy:${ip}`, 120, 60_000).ok) return reject(429);
+  if (ip !== "local" && !rateLimit(`img-proxy:${ip}`, 120, 60_000).ok) return reject(429);
 
   try {
-    const upstream = await fetch(raw, {
-      redirect: "manual",
-      signal: AbortSignal.timeout(8000),
-      headers: { accept: "image/*", "user-agent": "xianbaoju-img-proxy/1.0" },
-    });
-    if (!upstream.ok || upstream.status >= 300) return reject(502);
+    let target = raw;
+    let upstream: Response | null = null;
+    for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+      // ALLOW_PRIVATE_SOURCES 只服务采集本地测试源，图片代理必须始终拒绝内网
+      await assertPublicUrlDeep(target, false);
+      if (hop > 0 && !isStorableImage(target)) return reject(403);
+
+      upstream = await fetch(target, {
+        redirect: "manual",
+        signal: AbortSignal.timeout(15_000),
+        headers: { accept: "image/*", "user-agent": "xianbaoju-img-proxy/1.0" },
+      });
+      if (upstream.status >= 300 && upstream.status < 400) {
+        const location = upstream.headers.get("location");
+        if (!location || hop === MAX_REDIRECTS) return reject(502);
+        target = new URL(location, target).href;
+        continue;
+      }
+      break;
+    }
+    if (!upstream || !upstream.ok || upstream.status >= 300) return reject(502);
 
     const type = (upstream.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
     if (!ALLOWED_TYPES.has(type)) return reject(415);

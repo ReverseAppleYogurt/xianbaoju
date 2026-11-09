@@ -2,7 +2,7 @@
 
 ## v0.9.16（2026-11-09）
 
-按「7 个只读专项 agent + 1 个独立评审 + 1 个监督 agent」的交叉复核结果收口，只落地不破坏 CI / 既有断言的改动：
+按「6 个只读专项 agent + 1 个独立评审 + 1 个监督 agent」的交叉复核结果收口，只落地不破坏 CI / 既有断言的改动：
 
 1. **站点展示信息配置化**：新增 `src/lib/site-config.ts`，隐私政策 / 用户协议 / 页脚 / 友情链接 / 交流群全部改为 `NEXT_PUBLIC_*` 驱动；未配置时隐藏字段或显示中性空态，线上不再出现【待填】/ 示例站点 / 备案办理中 / example.com。生产模板 `deploy/generate-secrets.mjs`、`.env.example`、`deploy/.env.production` 同步补键。
 2. **反代信任与限流**：`docker-compose.yml` 显式注入 `TRUST_PROXY`；新增 `deploy/nginx-limits.conf`（http{} 上下文）与 `deploy/nginx.conf` 的 `limit_req` / `limit_conn`，SSE 长连接不挂限流；`setup-server.sh` 先装 limits 再 `nginx -t`，并补齐部署后人工清单。
@@ -12,7 +12,7 @@
 
 **监督裁决明确未做**（会破坏 CI / 既有断言，或需停机窗口）：生产缺 `TRUST_PROXY` 直接 throw、验证码同列 HMAC 覆写、ci.yml 固定 `WORKER_TOKEN`、删除 `SITE_URL` 回落、外键与索引版本化迁移。这些仍列在 `docs/架构级改进实施方案-20261109.md`。
 
-质量门：内循环 constraints / typecheck / lint / format:check 全绿，单测 139/139；外循环证据见 `artifacts/verify-*.json`（`gitCommit` 必须等于 HEAD）。信任阶梯维持 **L0 人工全审**，AI 未代签、未升阶。
+质量门：内循环 constraints / typecheck / lint / format:check 全绿，单测 139/139（本机口径，外循环 tail 以证据 JSON 为准）；外循环 `npm run verify -- --full` 为 **9/9**（含浏览器层 XSS 回归），`artifacts/verify-*.json` 的 `gitCommit` 必须等于 HEAD。信任阶梯维持 **L0 人工全审**，AI 未代签、未升阶。
 
 ## v0.9.15（2026-11-08）
 

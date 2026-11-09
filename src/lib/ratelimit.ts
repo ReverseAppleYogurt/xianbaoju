@@ -22,7 +22,8 @@ function effectiveLimit(limit: number): number {
 export function peekRateLimit(key: string, limit: number, windowMs: number): boolean {
   const bucket = store().get(key);
   const now = Date.now();
-  const hits = bucket ? bucket.hits.filter((t) => now - t < windowMs) : [];
+  const w = bucket?.windowMs ?? windowMs;
+  const hits = bucket ? bucket.hits.filter((t) => now - t < w) : [];
   return hits.length < effectiveLimit(limit);
 }
 
@@ -39,8 +40,8 @@ export function rateLimit(
   const cap = effectiveLimit(limit);
   const now = Date.now();
   const bucket = map.get(key) ?? { hits: [], windowMs };
-  bucket.windowMs = windowMs;
-  bucket.hits = bucket.hits.filter((t) => now - t < windowMs);
+  const w = bucket.windowMs;
+  bucket.hits = bucket.hits.filter((t) => now - t < w);
 
   if (bucket.hits.length >= cap) {
     const oldest = bucket.hits[0] ?? now;
@@ -48,7 +49,7 @@ export function rateLimit(
     return {
       ok: false,
       remaining: 0,
-      retryAfter: Math.max(1, Math.ceil((windowMs - (now - oldest)) / 1000)),
+      retryAfter: Math.max(1, Math.ceil((w - (now - oldest)) / 1000)),
     };
   }
 
