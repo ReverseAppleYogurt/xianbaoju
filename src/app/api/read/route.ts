@@ -35,6 +35,10 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  const contentType = req.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().startsWith("application/json")) {
+    return NextResponse.json({ ok: false, error: "unsupported media type" }, { status: 415 });
+  }
   const user = await currentUser();
   if (!user) return NextResponse.json({ ok: false });
 

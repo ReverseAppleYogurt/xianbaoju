@@ -11,6 +11,9 @@ const securityHeaders = [
   { key: "Strict-Transport-Security", value: "max-age=63072000; includeSubDomains" },
   // 隔离 window 引用，降低被 iframe/被打开页反向操作的风险
   { key: "Cross-Origin-Opener-Policy", value: "same-origin" },
+  // 禁止其他站点以 no-cors 方式复用本站资源；图片已统一走同源代理，不受影响
+  { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
+  { key: "X-Permitted-Cross-Domain-Policies", value: "none" },
 ];
 
 const nextConfig: NextConfig = {

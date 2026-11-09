@@ -13,6 +13,7 @@ function post(id: number, publishedAt: string, isPinned = 0): FeedPost {
     image: "",
     source_name: "",
     source_url: "",
+    author: "",
     platform: "",
     price: null,
     coupon: "",

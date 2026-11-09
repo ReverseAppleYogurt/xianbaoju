@@ -4,10 +4,22 @@ export async function register() {
   if (process.env.NEXT_RUNTIME !== "nodejs") return;
   if (process.env.NEXT_PHASE === "phase-production-build") return;
 
-  if (process.env.NODE_ENV === "production" && !process.env.TRUST_PROXY?.trim()) {
-    console.warn(
-      "[security] 未配置 TRUST_PROXY：所有请求共用 local 限流桶，登录/评论/SSE 可能互相挤占；反代部署请设 TRUST_PROXY=nginx"
-    );
+  if (process.env.NODE_ENV === "production") {
+    const { securityConfigIssues } = await import("./lib/security-config");
+    const issues = securityConfigIssues();
+    if (issues.length) {
+      // 只打 code/level：启动日志可能被 docker logs / 日志采集转发，不能带密钥或完整文案
+      console.error(
+        JSON.stringify({
+          event: "security_config_incomplete",
+          issues: issues.map((issue) => ({ code: issue.code, level: issue.level })),
+        })
+      );
+      if (process.env.SECURITY_STRICT === "1") {
+        console.error("[security] SECURITY_STRICT=1 且安全配置不完整，拒绝启动");
+        process.exit(1);
+      }
+    }
   }
 
   const { startScheduler } = await import("./lib/scheduler");

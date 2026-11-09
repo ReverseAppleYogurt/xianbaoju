@@ -7,6 +7,10 @@ import { clientIp } from "@/lib/req";
 export const dynamic = "force-dynamic";
 
 export async function POST(req: NextRequest) {
+  const contentType = req.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().startsWith("application/json")) {
+    return NextResponse.json({ error: "unsupported media type" }, { status: 415 });
+  }
   const ip = await clientIp();
   const limited = rateLimit(`push-sub:${ip}`, 10, 60_000);
   if (!limited.ok) {

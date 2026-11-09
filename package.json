@@ -32,7 +32,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "node --experimental-strip-types --test tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts tests/paging.test.ts tests/ingest.test.ts tests/queries.test.ts tests/post-images.test.ts tests/jd-union.test.ts tests/affiliate.test.ts tests/security.test.ts tests/security-hardening.test.ts tests/proxy-headers.test.ts tests/feed-merge.test.ts",
+    "test": "node --experimental-strip-types --test tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts tests/paging.test.ts tests/ingest.test.ts tests/queries.test.ts tests/post-images.test.ts tests/jd-union.test.ts tests/affiliate.test.ts tests/security.test.ts tests/security-hardening.test.ts tests/security-config.test.ts tests/proxy-headers.test.ts tests/feed-merge.test.ts tests/openapi-parse.test.ts",
     "test:contract": "node --experimental-strip-types --test tests/api-contract.test.ts",
     "soak": "node scripts/soak.mjs",
     "test:coverage": "node --experimental-strip-types --test --experimental-test-coverage tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts"

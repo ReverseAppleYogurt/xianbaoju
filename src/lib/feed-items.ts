@@ -42,6 +42,7 @@ export function toFeedItems(posts: FeedPost[]): FeedPost[] {
     channel_slug: "",
     source_name: "",
     source_url: "",
+    author: "",
     coupon: "",
     status: "",
     is_ad: 0,

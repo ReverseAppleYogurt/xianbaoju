@@ -20,7 +20,12 @@ function applyCspHeaders(res: NextResponse, policy: string): NextResponse {
     res.headers.set("x-csp-disabled", reason);
     return res;
   }
-  res.headers.set("Content-Security-Policy", policy);
+  // 灰度：新增第三方脚本时先用 Report-Only 观测，不直接阻断页面
+  const header =
+    process.env.CSP_REPORT_ONLY === "1"
+      ? "Content-Security-Policy-Report-Only"
+      : "Content-Security-Policy";
+  res.headers.set(header, policy);
   res.headers.set("Reporting-Endpoints", REPORTING_ENDPOINTS);
   return res;
 }
@@ -28,6 +33,15 @@ function applyCspHeaders(res: NextResponse, policy: string): NextResponse {
 export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const matched = /^\/p\/([^/]+)\/?$/.exec(pathname);
+
+  // 应用层请求体兜底：nginx 已限 2m，这里防止直连 3000 时无上限
+  const method = req.method.toUpperCase();
+  if (
+    (method === "POST" || method === "PUT" || method === "PATCH") &&
+    Number(req.headers.get("content-length") ?? 0) > 2 * 1024 * 1024
+  ) {
+    return new NextResponse("payload too large", { status: 413 });
+  }
 
   const nonce = crypto.randomUUID().replace(/-/g, "");
   const policy = buildCsp(nonce, {
@@ -40,6 +54,8 @@ export function proxy(req: NextRequest) {
   const requestHeaders = new Headers(req.headers);
   requestHeaders.set("x-nonce", nonce);
   if (enabled) {
+    // 请求头固定用 enforce 名称：Next 只从这段 CSP 里提取 nonce 注入框架脚本。
+    // Report-Only 只影响响应头（是否阻断），不能改请求头名，否则框架脚本会缺 nonce。
     requestHeaders.set("Content-Security-Policy", policy);
   }
 

@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { signIn, signOut } from "@/lib/auth";
 import { requireAdminAction } from "@/lib/guard";
@@ -77,10 +78,21 @@ export async function loginAction(formData: FormData) {
   // 全站桶无条件生效：默认部署未配 TRUST_PROXY 时 ip 恒为 "local"，
   // 旧写法在 ip === "local" 时整段跳过限流，单口令可被无限爆破。
   if (!checkAdminLoginLimit(ip)) {
+    console.warn(JSON.stringify({ event: "admin_login_rate_limited", ip }));
     redirect("/admin/login?error=rate");
   }
   const ok = await signIn(String(formData.get("password") ?? ""));
-  if (!ok) redirect("/admin/login?error=1");
+  if (!ok) {
+    const h = await headers();
+    console.warn(
+      JSON.stringify({
+        event: "admin_login_failed",
+        ip,
+        ua: (h.get("user-agent") ?? "").slice(0, 120),
+      })
+    );
+    redirect("/admin/login?error=1");
+  }
   redirect("/admin");
 }
 

@@ -20,6 +20,7 @@ export type FeedPost = {
   image: string;
   source_name: string;
   source_url: string;
+  author: string;
   platform: string;
   price: number | null;
   coupon: string;
@@ -81,7 +82,7 @@ export type RankWindow = "1h" | "3h" | "6h";
 export type Source = {
   id: number;
   name: string;
-  type: "demo" | "rss" | "json" | "html" | "weibo";
+  type: "demo" | "rss" | "json" | "html" | "weibo" | "openapi";
   channel_id: number;
   url: string;
   config: string;

@@ -39,3 +39,15 @@ export function verifyImageSig(raw: string, sig: string): boolean {
 export function imgProxyUrl(raw: string): string {
   return `/api/img?u=${encodeURIComponent(raw)}&s=${signImageUrl(raw)}`;
 }
+
+/**
+ * 部分图床按 Referer 防盗链：豆瓣无 Referer 返回 418 + 14 字节占位图，
+ * 带第三方站点 Referer 直接 403。代理侧按 host 补一个被认可的 Referer，
+ * 未知图床保持不发送，避免反而触发 403。
+ */
+export function upstreamImageReferer(hostname: string): string | null {
+  const host = String(hostname ?? "").toLowerCase();
+  if (host === "doubanio.com" || host.endsWith(".doubanio.com")) return "https://www.douban.com/";
+  if (host === "sinaimg.cn" || host.endsWith(".sinaimg.cn")) return "https://weibo.com/";
+  return null;
+}

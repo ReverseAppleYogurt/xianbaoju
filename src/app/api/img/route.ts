@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isStorableImage } from "@/lib/post-images";
 import { assertPublicUrlDeep } from "@/lib/ssrf";
-import { verifyImageSig } from "@/lib/img-proxy";
+import { upstreamImageReferer, verifyImageSig } from "@/lib/img-proxy";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 
@@ -51,10 +51,18 @@ export async function GET(req: NextRequest) {
       await assertPublicUrlDeep(target, false);
       if (hop > 0 && !isStorableImage(target)) return reject(403);
 
+      // 防盗链图床（豆瓣/微博）必须带被认可的 Referer，否则只会拿到占位图或 403
+      const headers: Record<string, string> = {
+        accept: "image/avif,image/webp,image/*,*/*;q=0.8",
+        "user-agent": "xianbaoju-img-proxy/1.0",
+      };
+      const referer = upstreamImageReferer(new URL(target).hostname);
+      if (referer) headers.referer = referer;
+
       upstream = await fetch(target, {
         redirect: "manual",
         signal: AbortSignal.timeout(15_000),
-        headers: { accept: "image/*", "user-agent": "xianbaoju-img-proxy/1.0" },
+        headers,
       });
       if (upstream.status >= 300 && upstream.status < 400) {
         const location = upstream.headers.get("location");
@@ -98,6 +106,8 @@ export async function GET(req: NextRequest) {
     }
     const body = Buffer.concat(chunks.map((c) => Buffer.from(c)));
     if (body.byteLength > MAX_BYTES) return reject(413);
+    // 防盗链图床常用几十字节的占位图回 200；这种图缓存下来就是永久破图
+    if (body.byteLength < 256) return reject(502);
 
     return new Response(body, {
       headers: {

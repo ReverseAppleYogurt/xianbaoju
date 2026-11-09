@@ -223,6 +223,13 @@ test("生产响应带 nonce 型 CSP，且每次请求 nonce 都不同", async ()
   assert.match(policy, /img-src 'self' data:(?![^;]*https:)/);
   assert.equal(first.headers.get("x-csp-disabled"), null);
   assert.match(first.headers.get("reporting-endpoints") ?? "", /csp-endpoint/);
+  // 基础安全响应头基线
+  assert.equal(first.headers.get("x-content-type-options"), "nosniff");
+  assert.match(first.headers.get("strict-transport-security") ?? "", /max-age=\d+/);
+  assert.match(first.headers.get("referrer-policy") ?? "", /strict-origin-when-cross-origin/);
+  assert.match(first.headers.get("permissions-policy") ?? "", /camera=\(\)/);
+  assert.equal(first.headers.get("cross-origin-resource-policy"), "same-origin");
+  assert.equal(first.headers.get("x-permitted-cross-domain-policies"), "none");
   assert.notEqual(policy, second.headers.get("content-security-policy"));
 });
 
@@ -275,6 +282,29 @@ test("生产响应无 fail-open 标记，且 RSS / sitemap 不含 XML 非法控�
       !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(xml),
       `${pathname} 含 XML 1.0 非法控制字符`
     );
+  }
+});
+
+test("写入接口拒绝非 JSON 请求，代理拒绝超大请求体", async () => {
+  const read = await get("/api/read", { method: "POST", body: "{}" });
+  assert.equal(read.status, 415);
+  const push = await get("/api/push/subscribe", { method: "POST", body: "{}" });
+  assert.equal(push.status, 415);
+  const big = await get("/api/read", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: "x".repeat(2 * 1024 * 1024 + 16),
+  });
+  assert.equal(big.status, 413);
+});
+
+test("安全配置探针只返回布尔/计数，不泄露密钥细节", async () => {
+  const res = await get("/api/security-status");
+  assert.equal(res.status, 200);
+  const data = (await res.json()) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(data).sort(), ["csp", "issueCount", "secretsReady", "trustProxy"]);
+  for (const value of Object.values(data)) {
+    assert.equal(["boolean", "number"].includes(typeof value), true);
   }
 });
 

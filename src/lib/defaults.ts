@@ -773,6 +773,16 @@ const REAL_SOURCES = [
     }),
     url: "",
   },
+  {
+    // 官方授权 OpenAPI：按分钟拉取，游标持久化在 channels_meta，令牌只从服务端环境变量读取
+    name: "超级线报 · 官方接口",
+    type: "openapi",
+    slug: "xianbaoku",
+    platform: "",
+    interval: 1,
+    config: JSON.stringify({ limit: 50, catchupMax: 20 }),
+    url: "https://cjx8.com/openapi/post",
+  },
 ];
 
 function channelId(db: Database, slug: string): number {
@@ -837,6 +847,8 @@ export function ensureDefaults(db: Database) {
   ensureColumn(db, "post_links", "provider", "provider TEXT NOT NULL DEFAULT ''");
   // 配图（老库自动升级）
   ensureColumn(db, "posts", "image", "image TEXT NOT NULL DEFAULT ''");
+  // 来源站作者（老库自动升级；空串表示未采集到）
+  ensureColumn(db, "posts", "author", "author TEXT NOT NULL DEFAULT ''");
 
   EXTRA_CHANNELS.forEach((c) => ensureChannel(db, c));
 

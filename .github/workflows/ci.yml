@@ -33,6 +33,12 @@ jobs:
           # 不要在这里设 SEED_DEMO：verify.mjs 的 smoke 步骤自带 SEED_DEMO=1，
           # 全局设置会透传给单测，让 freshDb() 种入演示数据导致 23 例假红。
 
+      # 放在外循环之后：先拿到功能验证结果，再做依赖漏洞门禁，
+      # 避免上游新 advisory 让核心验证根本没跑就红。
+      - name: 依赖漏洞审计
+        if: always()
+        run: npm audit --omit=dev --audit-level=high
+
       - name: 上传可审计证据
         if: always()
         uses: actions/upload-artifact@v4

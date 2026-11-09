@@ -17,3 +17,13 @@ test("反代清空的客户端可伪造 IP 头，且不再信任 CF-Connecting-I
   const req = fs.readFileSync(path.join(process.cwd(), "src", "lib", "req.ts"), "utf8");
   assert.match(req, /trust === "cloudflare"/);
 });
+
+test("反代基础加固：隐藏版本、限流状态码、超时与 Server 头", () => {
+  assert.match(conf, /server_tokens\s+off\s*;/);
+  assert.match(conf, /limit_req_status\s+429\s*;/);
+  assert.match(conf, /limit_conn_status\s+429\s*;/);
+  assert.match(conf, /client_body_timeout\s+15s\s*;/);
+  assert.match(conf, /client_header_timeout\s+15s\s*;/);
+  assert.match(conf, /send_timeout\s+30s\s*;/);
+  assert.match(conf, /proxy_hide_header\s+Server\s*;/);
+});

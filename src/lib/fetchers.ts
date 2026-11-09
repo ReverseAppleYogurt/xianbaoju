@@ -8,6 +8,7 @@ import { extractStorableImages } from "./post-images";
 import { buildPageUrls } from "./paging";
 import { searchWeibo, searchWeiboAuthor, weiboHotSearch, weiboHotTimeline } from "./weibo";
 import { assertPublicUrlDeep } from "./ssrf";
+import { openapiItems } from "./fetchers-openapi";
 
 export type RawItem = {
   title: string;
@@ -639,6 +640,8 @@ export async function fetchSource(
       return htmlItems(source, opts.knownUrls, opts.knownTitles);
     case "weibo":
       return weiboItems(source, opts.knownUrls, opts.knownTitles);
+    case "openapi":
+      return openapiItems(source);
     default:
       throw new Error(`未知的采集类型：${source.type}`);
   }

@@ -61,6 +61,19 @@ services:
       timeout: 5s
       retries: 3
       start_period: 20s
+    # 运行时加固：禁止提权、默认丢弃全部 capability（entrypoint 只需 chown + gosu）
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - SETUID
+      - SETGID
+    pids_limit: 256
+    tmpfs:
+      - /tmp
+
     logging:
       driver: json-file
       options:
@@ -123,6 +136,11 @@ services:
       # 只读挂载：备份进程绝不该改业务库
       - ./data:/app/data:ro
       - ./backups:/backups
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 128
     logging:
       driver: json-file
       options:

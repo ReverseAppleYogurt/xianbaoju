@@ -184,6 +184,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
               <IconComment /> &nbsp;{post.comment_count} 评论
             </span>
             <span className="dim">{post.clicks} 次转链</span>
+            {post.author ? <span className="dim">作者：{post.author}</span> : null}
             {post.source_name ? <span className="dim">来源：{post.source_name}</span> : null}
           </div>
         </header>

@@ -19,6 +19,7 @@ CREATE TABLE IF NOT EXISTS posts (
   image TEXT NOT NULL DEFAULT '',
   source_name TEXT NOT NULL DEFAULT '',
   source_url TEXT NOT NULL DEFAULT '',
+  author TEXT NOT NULL DEFAULT '',
   platform TEXT NOT NULL DEFAULT '',
   price REAL,
   coupon TEXT NOT NULL DEFAULT '',

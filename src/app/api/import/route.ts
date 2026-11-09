@@ -28,6 +28,10 @@ export async function POST(req: NextRequest) {
   if (!isWorkerAuthorized(req)) {
     return NextResponse.json(unauthorized(), { status: 401 });
   }
+  const contentType = req.headers.get("content-type") ?? "";
+  if (!contentType.toLowerCase().startsWith("application/json")) {
+    return NextResponse.json({ error: "unsupported media type" }, { status: 415 });
+  }
 
   const ip = await clientIp();
   const limited = rateLimit(`import:${ip}`, 60, 60_000);

@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import net from "node:net";
-import { canOptimize } from "./image-hosts";
+import { canOptimize } from "./image-hosts.ts";
 
 /** 头像 / 表情 / 占位图 / 站点图标：不是线报证据图，进详情页会变成噪声 */
 const SKIP =

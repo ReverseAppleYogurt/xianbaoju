@@ -231,9 +231,9 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
     const leadImage = isStorableImage(item.image ?? "") ? String(item.image) : "";
 
     const id = await insert(
-      `INSERT INTO posts (channel_id, title, content, image, source_name, source_url, platform, price,
+      `INSERT INTO posts (channel_id, title, content, image, source_name, source_url, author, platform, price,
         status, is_pinned, is_ad, hot, pv, published_at, fingerprint, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'published', 0, 0, 0, 0, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', 0, 0, 0, 0, ?, ?, ?)`,
       [
         postChannelId,
         title,
@@ -241,6 +241,7 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
         leadImage,
         sourceName,
         item.url || sourceUrl,
+        item.author?.trim() ?? "",
         platform,
         price,
         publishedAt,

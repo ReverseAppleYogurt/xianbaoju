@@ -28,6 +28,11 @@ export function schedulerState(): SchedulerState {
   return g.__zhxbScheduler?.state ?? emptyState();
 }
 
+/** openapi 源按分钟调度；其它源保持 5 分钟下限，避免后台误填 0 造成抓取风暴 */
+function intervalOf(s: { type: string; interval_min: number }): number {
+  return Math.max(s.type === "openapi" ? 1 : 5, Number(s.interval_min) || 1);
+}
+
 async function dueSources() {
   const sources = (await getSources()).filter((s) => s.is_active);
   const now = Date.now();
@@ -35,7 +40,7 @@ async function dueSources() {
     if (!s.last_run_at) return true;
     const last = parseStamp(s.last_run_at).getTime();
     if (Number.isNaN(last)) return true;
-    return now - last >= Math.max(5, s.interval_min) * 60_000;
+    return now - last >= intervalOf(s) * 60_000;
   });
 }
 
@@ -48,7 +53,17 @@ async function tick() {
   const results: SchedulerState["lastResults"] = [];
 
   try {
-    const due = (await dueSources()).slice(0, 4);
+    // 到期源按「超期倍率」排序：每分钟源与长周期源公平竞争，避免新源因 id 大而长期饿死
+    const now = Date.now();
+    const due = (await dueSources())
+      .map((s) => {
+        const last = s.last_run_at ? parseStamp(s.last_run_at).getTime() : 0;
+        const overdue = last ? (now - last) / (intervalOf(s) * 60_000) : Number.POSITIVE_INFINITY;
+        return { s, overdue };
+      })
+      .sort((a, b) => b.overdue - a.overdue)
+      .slice(0, 6)
+      .map((x) => x.s);
     for (const source of due) {
       try {
         const r = await runSource(source.id);
