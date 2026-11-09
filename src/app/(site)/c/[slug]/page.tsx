@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { cache } from "react";
 import { notFound } from "next/navigation";
 import Feed from "@/components/feed";
 import Pagination from "@/components/pagination";
@@ -8,14 +9,18 @@ import { toFeedItems } from "@/lib/feed-items";
 
 export const dynamic = "force-dynamic";
 
+/** metadata 与页面共用一次频道查询（React cache 按请求隔离） */
+const getChannelOnce = cache(getChannelBySlug);
+
 export async function generateMetadata({
   params,
 }: {
   params: Promise<{ slug: string }>;
 }): Promise<Metadata> {
   const { slug } = await params;
-  const channel = await getChannelBySlug(slug);
-  if (!channel) return { title: "频道不存在" };
+  const channel = await getChannelOnce(slug);
+  // 流式渲染下页面组件里的 notFound() 来不及改状态码，必须在 metadata 阶段判掉
+  if (!channel) notFound();
   return {
     title: `${channel.name}线报`,
     description: `${channel.name}频道：${channel.description || "实时更新线报"}。线报局实时聚合。`,
@@ -31,10 +36,10 @@ export default async function ChannelPage({
   searchParams: Promise<{ page?: string }>;
 }) {
   const [{ slug }, sp] = await Promise.all([params, searchParams]);
-  const channel = await getChannelBySlug(slug);
+  const channel = await getChannelOnce(slug);
   if (!channel) notFound();
-
   const page = Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1);
+  // 无效 slug 不能白跑列表/排行/广告查询，也不能把空结果写进跨请求 TTL 缓存
   const [{ items, total, pages, page: effectivePage }, rank, ads] = await Promise.all([
     listPosts({ slug, page }),
     rankPosts("1h"),

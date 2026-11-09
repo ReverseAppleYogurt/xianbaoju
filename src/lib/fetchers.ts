@@ -4,10 +4,10 @@ import type { Source } from "./types";
 import { detectPlatform, extractPrice } from "./ai";
 import { DEFAULT_DEAL_PATTERN } from "./deal-signal";
 import { cleanDetailText } from "./detail-text";
-import { extractImages } from "./post-images";
+import { extractStorableImages } from "./post-images";
 import { buildPageUrls } from "./paging";
 import { searchWeibo, searchWeiboAuthor, weiboHotSearch, weiboHotTimeline } from "./weibo";
-import { assertPublicUrl, assertPublicUrlDeep } from "./ssrf";
+import { assertPublicUrlDeep } from "./ssrf";
 
 export type RawItem = {
   title: string;
@@ -38,14 +38,15 @@ function normalizeTitle(title: string): string {
 /** 302/303/307 等重定向状态：fetch 用 redirect:"manual" 时需要逐跳复查 */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-async function fetchText(url: string): Promise<string> {
+/** fetchImpl 只用于回归测试注入桩，生产调用仍走全局 fetch */
+export async function fetchText(url: string, fetchImpl: typeof fetch = fetch): Promise<string> {
   // 入口 URL 先做 DNS 复查：域名解析到内网地址在字符串校验层是看不出来的
   await assertPublicUrlDeep(url);
   let current = url;
   for (let hop = 0; hop <= 3; hop++) {
     // redirect:"manual" 关掉底层自动跳转：默认 follow 会对每一跳放行，
     // 「源站 302 跳内网/元数据地址」就成了 SSRF 绕过，必须逐跳复查
-    const res = await fetch(current, {
+    const res = await fetchImpl(current, {
       headers: {
         "User-Agent": UA,
         Accept: "text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.8",
@@ -65,7 +66,9 @@ async function fetchText(url: string): Promise<string> {
         throw new Error(`重定向地址不合法：${location}`);
       }
       if (hop === 3) throw new Error("重定向超过 3 跳，已中止");
-      await assertPublicUrl(next);
+      // 每一跳都要做 DNS 复查：入口是公网域名、302 指向 DNS 解析到内网的域名时，
+      // 字符串层校验看不出来（DNS rebinding），只看入口就会把 SSRF 放过去。
+      await assertPublicUrlDeep(next);
       current = next;
       continue;
     }
@@ -509,7 +512,7 @@ async function htmlItems(
 
         // 多图：正文容器里的原图（微博 mw2000 / 线报站配图）统一走纯函数过滤
         if (bestNode) {
-          const gallery = extractImages(bestNode.html() ?? "", item.url, 9);
+          const gallery = extractStorableImages(bestNode.html() ?? "", item.url, 9);
           if (gallery.length) {
             item.images = gallery;
             item.image = gallery[0];

@@ -77,7 +77,9 @@ export async function assertPublicUrlDeep(raw: string): Promise<void> {
   if (net.isIP(host)) return; // 已经是 IP，上面校验过
 
   const dns = await import("node:dns/promises");
-  const results = await dns.lookup(host, { all: true, verbatim: true });
+  // 走 default（同一个 CJS 导出对象）而不是 ESM namespace 的独立绑定：
+  // 回归测试用 node:test 的 mock.method 替换 lookup 时能真实生效。
+  const results = await dns.default.lookup(host, { all: true, verbatim: true });
   for (const { address } of results) {
     if (net.isIP(address) === 4 && PRIVATE_V4.some(([re]) => re.test(address))) {
       throw new Error(`域名解析到内网地址：${address}`);

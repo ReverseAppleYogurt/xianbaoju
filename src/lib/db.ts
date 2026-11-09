@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import { AsyncLocalStorage } from "node:async_hooks";
 import type { Database } from "sql.js";
-import { SCHEMA_SQL } from "./schema";
+import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "./schema";
 import { installFts, setFtsReady } from "./fts";
 import { ensureDefaults } from "./defaults";
 import { purgeDemoOnce } from "./demo-purge";
@@ -31,6 +32,42 @@ type Store = {
 };
 
 const globalStore = globalThis as unknown as { __zhxb?: Promise<Store> };
+
+/**
+ * 采集写批次：只在**当前异步调用链**内抑制逐条缓存失效，结束时统一失效一次。
+ *
+ * 不能用裸全局计数：一轮采集跨多次 await（抓取/转链/推送，最长十几分钟），
+ * 全局标志会让同一时段的后台改状态、评论、收藏等并发写全部跳过失效，
+ * 等于把「写后立即可见」整段丢掉。AsyncLocalStorage 按请求上下文隔离，
+ * 上下文结束即自动失效，不需要手工清零，也不会残留。
+ */
+const globalBatch = globalThis as unknown as {
+  __zhxbWriteBatch?: AsyncLocalStorage<number>;
+};
+
+function batchStorage(): AsyncLocalStorage<number> {
+  if (!globalBatch.__zhxbWriteBatch) {
+    globalBatch.__zhxbWriteBatch = new AsyncLocalStorage<number>();
+  }
+  return globalBatch.__zhxbWriteBatch;
+}
+
+function writeBatching(): boolean {
+  return (batchStorage().getStore() ?? 0) > 0;
+}
+
+/** withWriteBatch(fn) 内的写只落盘，fn 结束（含抛错）后统一失效一次读缓存 */
+export async function withWriteBatch<T>(fn: () => Promise<T>): Promise<T> {
+  const storage = batchStorage();
+  const depth = storage.getStore() ?? 0;
+  return storage.run(depth + 1, async () => {
+    try {
+      return await fn();
+    } finally {
+      if (depth === 0) invalidateReadCache();
+    }
+  });
+}
 
 export const DB_PATH = process.env.DB_PATH
   ? path.resolve(process.env.DB_PATH)
@@ -76,6 +113,8 @@ async function createStore(): Promise<Store> {
   installFts(db);
   // 补列、建内置频道与采集源，并执行一次 purgeDemoOnce()（一次性标记写进 channels_meta）
   ensureDefaults(db);
+  // 依赖补列的索引只能放在这里：SCHEMA_SQL 执行时老库还没有 is_broken / checked_at
+  db.run(POST_DEFAULTS_INDEX_SQL);
 
   const store: Store = { db, compat, timer: null };
 
@@ -165,6 +204,8 @@ export async function flushNow(): Promise<void> {
  * 测试的 cleanup、以及优雅退出的场景都需要它。
  */
 export async function closeStore(): Promise<void> {
+  // 批次状态按异步上下文自动回收；这里显式重置 ALS 实例，避免跨库复用残留上下文
+  globalBatch.__zhxbWriteBatch = undefined;
   const pending = globalStore.__zhxb;
   if (!pending) return;
   globalStore.__zhxb = undefined;
@@ -215,7 +256,8 @@ export async function run(sql: string, params: unknown[] = []): Promise<void> {
   const ms = performance.now() - started;
   if (isSlow(ms)) logSlowQuery(ms, sql);
   persist(store);
-  invalidateReadCache();
+  // 采集批次内不逐条清缓存：一轮几百次 insert 会让全站读缓存命中率归零
+  if (!writeBatching()) invalidateReadCache();
 }
 
 export async function insert(sql: string, params: unknown[] = []): Promise<number> {
@@ -225,7 +267,7 @@ export async function insert(sql: string, params: unknown[] = []): Promise<numbe
   const ms = performance.now() - started;
   if (isSlow(ms)) logSlowQuery(ms, sql);
   persist(store);
-  invalidateReadCache();
+  if (!writeBatching()) invalidateReadCache();
   const res = store.db.exec("SELECT last_insert_rowid() AS id");
   return Number(res[0]?.values?.[0]?.[0] ?? 0);
 }
@@ -243,4 +285,42 @@ export async function runNoCache(sql: string, params: unknown[] = []): Promise<v
   const ms = performance.now() - started;
   if (isSlow(ms)) logSlowQuery(ms, sql);
   persist(store);
+}
+
+/** 原子 UPDATE 专用：返回受影响行数，调用方以 changes===1 判定「抢占成功」 */
+export async function runWithChanges(sql: string, params: unknown[] = []): Promise<number> {
+  const store = await getStore();
+  const started = performance.now();
+  const changes = store.compat.runChanges(sql, params);
+  const ms = performance.now() - started;
+  if (isSlow(ms)) logSlowQuery(ms, sql);
+  persist(store);
+  if (!writeBatching()) invalidateReadCache();
+  return changes;
+}
+
+/**
+ * 同步事务：回调内只允许同步 db.run(...)，**禁止 await**。
+ *
+ * 旧实现 `BEGIN → 每张图一次 await run() → COMMIT` 有两个问题：
+ * 事务期间别的请求写入会被卷进同一事务；每条 insert 还各清一次全站缓存 + 重置 checkpoint。
+ * better-sqlite3 的 transaction(fn) 在同一连接上一次性提交，这里顺带把失效收敛成一次。
+ */
+export async function transaction<T>(fn: (db: Database) => T): Promise<T> {
+  const store = await getStore();
+  const started = performance.now();
+  const result = store.compat.raw.transaction(() => {
+    const value = fn(store.db);
+    // better-sqlite3 会在回调返回 Promise 时立即 COMMIT，之后 await 到的写全在事务外，
+    // 异常也不会回滚。宁可抛错并回滚，也不留一个「看起来是事务」的假事务。
+    if (value instanceof Promise) {
+      throw new Error("transaction 回调必须同步执行，禁止 await 或返回 Promise");
+    }
+    return value;
+  })();
+  const ms = performance.now() - started;
+  if (isSlow(ms)) logSlowQuery(ms, "transaction");
+  persist(store);
+  if (!writeBatching()) invalidateReadCache();
+  return result;
 }

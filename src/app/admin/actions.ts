@@ -8,7 +8,7 @@ import { publish, type FeedEvent } from "@/lib/bus";
 import { publishDemoPost } from "@/lib/demo";
 import { PURGE_DEMO_SQL } from "@/lib/demo-purge";
 import { one, run } from "@/lib/db";
-import { rateLimit } from "@/lib/ratelimit";
+import { checkAdminLoginLimit } from "@/lib/login-limits";
 import { clientIp } from "@/lib/req";
 import {
   createAd,
@@ -71,9 +71,9 @@ async function announce(id: number) {
 
 export async function loginAction(formData: FormData) {
   const ip = await clientIp();
-  // 未配 TRUST_PROXY 时所有人共用 "local"，per-IP 桶会变成全站 8 次/10 分钟；
-  // 此时跳过它，后台口令本身仍有长度/恒定时间比较保护。
-  if (ip !== "local" && !rateLimit(`admin-login:${ip}`, 8, 10 * 60_000).ok) {
+  // 全站桶无条件生效：默认部署未配 TRUST_PROXY 时 ip 恒为 "local"，
+  // 旧写法在 ip === "local" 时整段跳过限流，单口令可被无限爆破。
+  if (!checkAdminLoginLimit(ip)) {
     redirect("/admin/login?error=rate");
   }
   const ok = await signIn(String(formData.get("password") ?? ""));

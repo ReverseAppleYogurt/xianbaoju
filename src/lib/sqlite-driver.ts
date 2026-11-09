@@ -87,6 +87,11 @@ export class SqlJsCompat {
     this.raw.prepare(sql).run(...(normalize(params) as never[]));
   }
 
+  /** 返回受影响行数：验证码「选中 + 消费」的原子 UPDATE 需要它判断成功与否 */
+  runChanges(sql: string, params: unknown[] = []): number {
+    return this.raw.prepare(sql).run(...(normalize(params) as never[])).changes;
+  }
+
   /**
    * sql.js 的 `exec` 返回 `[{ columns, values }]`（多语句时每句一项）。
    * 这里只对「单条返回行的语句」给出完整结果，其余执行后返回空数组——

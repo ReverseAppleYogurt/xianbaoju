@@ -63,3 +63,51 @@
   2. 或 `verify.mjs` 的 build 步骤若 `exit=1` 且日志为空，自动重试 1 次并在证据里记 `retry: true`。
 - **落地后的约束**：build `exit=1` + 空日志 = flake，必须自动重试一次，且两次结果都写进 `artifacts/verify-*.json`。
 - **豁免风险**：低；只影响外循环入口，不碰业务代码。
+
+---
+
+## #6  图床白名单耦合导致丢图（2026-11-09，AI 提；同类第 2 次）
+
+- **复发问题**：第 1 次是 `next/image` 白名单外图床让整页渲染中断（`docs/BUG经验记录.md` §5.1），修法是 `canOptimize()` + 原生 img 回退；第 2 次是采集侧继续用同一份白名单硬过滤，前端却已不用 optimizer，新图床的证据图**入库时即被永久丢弃**（`docs/项目分析报告-20261109.md` §3.1 P1）。本轮已用「宽松采集/展示 + 严格 optimizer」双通道修掉，并补了端到端用例。
+- **复发次数 / 涉及文件**：2 次；`src/lib/image-hosts.ts`、`src/lib/post-images.ts`、`src/lib/ingest.ts`、`src/lib/queries.ts`。
+- **根因层级**：数据 + 流程。同一份白名单同时承担「服务器端 optimizer 的 SSRF 边界」和「内容是否值得入库」两个完全不同的语义。
+- **建议做法（人类改，属于外循环资产）**：
+  1. 把 `IMAGE_HOSTS` 改名为 `OPTIMIZER_HOSTS`，在 `scripts/check-constraints.mjs` 增加规则：采集/展示路径（`post-images.ts` 的入库与过滤函数、`ingest.ts`、`queries.ts`）不得调用 `canOptimize()`；
+  2. CI 增加一条端到端用例：不在白名单的 https 图片能从详情 HTML → `RawItem.images` → `post_images` → `getPost().images`。
+- **验收**：往夹具里换一个全新图床域名，端到端用例仍绿；若有人把 `canOptimize` 接回采集链路，约束扫描必须红。
+- **豁免风险**：中；将来若真的重新启用 `next/image` 展示，需要人工调整规则，避免误伤。
+
+---
+
+## #7  认证链路「静默失败 / 假成功」（2026-11-09，AI 提；同类第 2 次）
+
+- **复发问题**：第 1 次是配了 SMTP 只打日志不发信却跳 `?sent=1`；第 2 次是评论表单四个失败分支直接 `return`、`sendCodeAction` 把 `redirect()` 放在 `try` 内被自己的 `catch` 吞掉（邮件已发出却提示失败）、以及限流桶可被攻击者借来锁死受害者邮箱。本轮已改为 `useActionState` 回执、redirect 出 try、限流「先预检再统一扣」。
+- **复发次数 / 涉及文件**：2 次；`src/app/(site)/p/[id]/actions.ts`、`src/app/(site)/login/actions.ts`、`src/lib/login-limits.ts`。
+- **根因层级**：流程 + 类型（Server Action 的返回值没有统一 schema，失败与成功无法区分）。
+- **建议做法（人类改，属于外循环资产）**：
+  1. CI 静态检查：`"use server"` 文件里的 `redirect(` 不得出现在 `try` 块内部；表单类 action 不得裸 `return`；
+  2. E2E 覆盖评论失败（空内容 / 纯链接 / 重复）与成功、发码失败提示，断言 `role="alert"` 出现且输入不被清空。
+- **验收**：把任一失败分支改回裸 `return`，CI 必须红；浏览器里失败时输入框内容仍在。
+- **豁免风险**：低；只对表单类 action 生效。
+
+---
+
+## #8  证据与 CI 锚点仍未闭环（2026-11-09，AI 提；交人）
+
+- **事实**：`.github/workflows/{ci,codeql,e2e}.yml` 的 `branches: [main]` 与实际分支 `master` 不一致，push 不会触发工作流；`constraints.json` 的 L0 rationale「仓库尚未 git init」已过期（已有多次提交）；#3/#4/#5 建议尚未落地；提交前生成的 `artifacts/verify-*.json` 的 `gitCommit` 指向父提交。
+- **建议做法（人类改，属于外循环资产）**：工作流分支统一为 `master`；由人更新 `constraints.json` 的 rationale 与信任阶梯评定（AI 无权改 rules）；把「提交后重跑 `verify --full` 且 `environment.gitCommit == HEAD`」写成提交前检查。
+- **验收**：push 后 GitHub Actions 有干净 runner 运行记录；证据 JSON 的 `gitCommit` 与 HEAD 一致。
+- **豁免风险**：低。
+
+---
+
+## #9  本轮扫描发现、未在代码层修的架构级项（2026-11-09，AI 提；交人评估）
+
+| 项 | 证据 | 为什么本轮不修 |
+|---|---|---|
+| SSRF 校验与实际连接之间 DNS TOCTOU | `src/lib/ssrf.ts` 的 `lookup` 与 `fetchers.ts` 的 undici `fetch` 各自解析 | 需自定义 undici Dispatcher 把已校验 IP pin 到连接，属架构改造 |
+| 反代模板信任 `CF-Connecting-IP` 且未剥离 | `src/lib/req.ts`、`deploy/nginx.conf` | 涉及部署配置与信任边界，需人确认反代拓扑 |
+| 多进程启动并发补列 / 索引未纳入版本化迁移 | `src/lib/defaults.ts`、`src/lib/migrations.ts`、`src/lib/schema.ts` | 需停机维护窗口、备份与回滚脚本（对应报告 P0 #5 外键迁移） |
+| 限流与会话状态为单实例内存态 | `src/lib/ratelimit.ts`、`src/lib/lock.ts` | 多副本前必须上 Redis/PG，属架构级 |
+| `scripts/prune.mjs` 用本地时区拼 cutoff，与运行时口径不一致 | `scripts/prune.mjs` | 脚本为独立 .mjs，不注册 TS 解析钩子，需单独改造 |
+| 验证码明文入库、会话不可吊销 | `src/lib/queries.ts`、`src/lib/auth.ts` | 需数据迁移与密钥方案，属报告第三梯队 |

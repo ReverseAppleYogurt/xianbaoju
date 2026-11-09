@@ -11,7 +11,7 @@ import os from "node:os";
 import path from "node:path";
 import { register } from "node:module";
 
-import { invalidateReadCache } from "../src/lib/cache.ts";
+import { cached, invalidateReadCache } from "../src/lib/cache.ts";
 import { stampMinutesAgo } from "../src/lib/format.ts";
 
 type DbModule = typeof import("../src/lib/db.ts");
@@ -293,4 +293,205 @@ test("详情页链接排序：已转链（provider 非空）的行必须排在 l
   // 详情页只用 links[0] 渲染按钮，排不到第一等于转链白做
   assert.equal(post?.links[0]?.label, "去京东购买");
   assert.equal(post?.links[0]?.target_url, "https://u.jd.com/ours123");
+});
+
+test("验证码：同一码只能消费一次，发新码不废掉旧码", async () => {
+  await freshDb();
+  const email = `code-${Date.now()}@example.com`;
+  await queries.saveLoginCode(email, "111111");
+  await queries.saveLoginCode(email, "222222");
+  assert.equal(await queries.consumeLoginCode(email, "111111"), true, "旧码应保留到过期");
+  assert.equal(await queries.consumeLoginCode(email, "111111"), false, "不能重复消费");
+  assert.equal(await queries.consumeLoginCode(email, "222222"), true);
+  assert.equal(await queries.consumeLoginCode(email, "222222"), false);
+});
+
+test("验证码：并发抢占同一码只允许一次成功（SELECT+UPDATE 回退会红）", async () => {
+  await freshDb();
+  const email = `race-${Date.now()}@example.com`;
+  await queries.saveLoginCode(email, "333333");
+  const results = await Promise.all(
+    Array.from({ length: 3 }, () => queries.consumeLoginCode(email, "333333"))
+  );
+  assert.equal(results.filter(Boolean).length, 1, "同一个码不能换多次登录");
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM login_codes WHERE code = ? AND used = 1", [
+      "333333",
+    ]),
+    1
+  );
+});
+
+test("验证码：过期码不可用，prune 只清失效码并保留有效码", async () => {
+  await freshDb();
+  const email = `prune-${Date.now()}@example.com`;
+  await queries.saveLoginCode(email, "123456");
+  const insertCode = (code: string, expires: string, used: number, created: string) =>
+    db.insert(
+      `INSERT INTO login_codes (email, code, expires_at, used, created_at) VALUES (?, ?, ?, ?, ?)`,
+      [email, code, expires, used, created]
+    );
+  await insertCode("999999", stampMinutesAgo(5), 0, stampMinutesAgo(60));
+  await insertCode("888888", stampMinutesAgo(-10), 1, stampMinutesAgo(60));
+  await insertCode("777777", stampMinutesAgo(-10), 0, stampMinutesAgo(40 * 24 * 60));
+  assert.equal(await queries.consumeLoginCode(email, "999999"), false);
+  await queries.pruneOldRecords(1);
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM login_codes"), 1, "有效码不能被清掉");
+  assert.equal(await queries.consumeLoginCode(email, "123456"), true);
+});
+
+test("索引：定义列序正确（同名旧索引不能假绿），补列索引已落地", async () => {
+  await freshDb();
+  const rows = await db.all<{ name: string }>(
+    `SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'`
+  );
+  const names = new Set(rows.map((row) => row.name));
+  for (const name of [
+    "idx_posts_channel_status",
+    "idx_posts_source",
+    "idx_links_checked",
+    "idx_links_broken",
+    "idx_clicks_time",
+    "idx_runs_time",
+    "idx_login_codes_created",
+  ]) {
+    assert.ok(names.has(name), `缺少索引 ${name}`);
+  }
+  const channelCols = await db.all<{ name: string }>(
+    `PRAGMA index_info('idx_posts_channel_status')`
+  );
+  assert.deepEqual(
+    channelCols.map((c) => c.name),
+    ["channel_id", "status", "is_pinned", "published_at", "id"]
+  );
+  const linkCols = await db.all<{ name: string }>(`PRAGMA index_info('idx_links_broken')`);
+  assert.deepEqual(
+    linkCols.map((c) => c.name),
+    ["is_broken", "checked_at"]
+  );
+});
+
+test("缓存失效：in-flight 旧查询不能把陈旧值写回", async () => {
+  let release: ((v: number) => void) | undefined;
+  const gate = new Promise<number>((resolve) => {
+    release = resolve;
+  });
+  const key = `inflight-${Date.now()}`;
+  const pending = cached(key, 60_000, async () => gate);
+  await Promise.resolve();
+  invalidateReadCache();
+  release?.(1);
+  assert.equal(await pending, 1);
+  assert.equal(await cached(key, 60_000, async () => 999), 999, "失效后必须重新查询");
+});
+
+test("缓存失效：旧任务结束不能删掉新任务的 in-flight 登记", async () => {
+  const key = `inflight-race-${Date.now()}`;
+  let releaseA: ((v: number) => void) | undefined;
+  let releaseB: ((v: number) => void) | undefined;
+  const gateA = new Promise<number>((resolve) => {
+    releaseA = resolve;
+  });
+  const gateB = new Promise<number>((resolve) => {
+    releaseB = resolve;
+  });
+  let calls = 0;
+  const a = cached(key, 60_000, async () => {
+    calls += 1;
+    return gateA;
+  });
+  await Promise.resolve();
+  invalidateReadCache();
+  const b = cached(key, 60_000, async () => {
+    calls += 1;
+    return gateB;
+  });
+  releaseA?.(1);
+  assert.equal(await a, 1);
+  const c = cached(key, 60_000, async () => {
+    calls += 1;
+    return 3;
+  });
+  releaseB?.(2);
+  assert.equal(await b, 2);
+  assert.equal(await c, 2, "c 必须复用仍在 flight 的 b");
+  assert.equal(calls, 2, "不能因旧任务结束而重复执行 fn");
+});
+
+test("详情图集：legacy 回退不接受 http / IP 字面量图片", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "脏 legacy 图" });
+  await db.run(`UPDATE posts SET image = ? WHERE id = ?`, ["http://127.0.0.1/pixel.jpg", id]);
+  assert.deepEqual((await queries.getPost(id))?.images, []);
+});
+
+test("同步事务：回调抛错整体回滚", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "事务回滚测试" });
+  await assert.rejects(
+    db.transaction((conn) => {
+      conn.run(
+        `INSERT INTO post_images (post_id, url, sort, source, hash, status, created_at)
+         VALUES (?, ?, 0, 'collect', '', 'ok', ?)`,
+        [id, "https://new-cdn.example.com/tx.jpg", stampMinutesAgo(0)]
+      );
+      throw new Error("boom");
+    }),
+    /boom/
+  );
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM post_images"), 0);
+});
+
+test("同步事务：async 回调必须被拒绝且不留半截写入", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "异步事务测试" });
+  await assert.rejects(
+    db.transaction(async (conn) => {
+      conn.run(
+        `INSERT INTO post_images (post_id, url, sort, source, hash, status, created_at)
+         VALUES (?, ?, 0, 'collect', '', 'ok', ?)`,
+        [id, "https://new-cdn.example.com/async.jpg", stampMinutesAgo(0)]
+      );
+      await Promise.resolve();
+    }),
+    /必须同步执行/
+  );
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM post_images"), 0);
+});
+
+test("写批次：四个写入口批内都不失效，结束/异常统一失效一次", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "批次缓存测试" });
+  const key = `batch-${Date.now()}`;
+  let calls = 0;
+  const read = () => cached(key, 60_000, async () => ++calls);
+  assert.equal(await read(), 1);
+
+  await db.withWriteBatch(async () => {
+    await db.run(`UPDATE posts SET pv = pv + 1 WHERE id = ?`, [id]);
+    await db.insert(
+      `INSERT INTO post_images (post_id, url, sort, source, hash, status, created_at)
+       VALUES (?, ?, 0, 'collect', '', 'ok', ?)`,
+      [id, "https://new-cdn.example.com/batch.jpg", stampMinutesAgo(0)]
+    );
+    await db.runWithChanges(`UPDATE posts SET pv = pv + 1 WHERE id = ?`, [id]);
+    await db.transaction((conn) => {
+      conn.run(`UPDATE posts SET pv = pv + 1 WHERE id = ?`, [id]);
+    });
+    assert.equal(await read(), 1, "批内任何写入都不该清掉全站读缓存");
+  });
+  assert.equal(await read(), 2, "批次结束必须失效缓存");
+
+  const key2 = `batch-fail-${Date.now()}`;
+  let calls2 = 0;
+  const read2 = () => cached(key2, 60_000, async () => ++calls2);
+  assert.equal(await read2(), 1);
+  await assert.rejects(
+    db.withWriteBatch(async () => {
+      await db.run(`UPDATE posts SET pv = pv + 1 WHERE id = ?`, [id]);
+      throw new Error("boom");
+    }),
+    /boom/
+  );
+  assert.equal(await read2(), 2, "异常批次也必须解除抑制，不能永久不失效");
 });

@@ -5,13 +5,15 @@
  * 用例开始时删库文件 + 丢掉进程内 store 缓存（globalThis.__zhxb），绝不碰 data/zhxb.db。
  * 全程不联网：push: false + 清掉 AI_API_KEY（标题走规则版 rewriteTitle）。
  */
-import test, { after, before } from "node:test";
+import test, { after, before, mock } from "node:test";
 import assert from "node:assert/strict";
+import dnsPromises from "node:dns/promises";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { register } from "node:module";
 
+import { assertPublicUrlDeep } from "../src/lib/ssrf.ts";
 import { similarity } from "../src/lib/dedupe.ts";
 import { parseStamp, stamp } from "../src/lib/format.ts";
 import { invalidateReadCache } from "../src/lib/cache.ts";
@@ -209,4 +211,54 @@ test("入库：posts/post_links 行数与来源运行记录一致", async () => 
   assert.equal(Number(source?.total_runs), 1);
   assert.equal(Number(source?.ok_runs), 1);
   assert.ok(String(source?.last_run_at).length > 0, "应回写最近运行时间");
+});
+
+test("入库：未知图床的 https 证据图不再被采集/展示链路丢弃", async () => {
+  await freshDb();
+  const image = "https://new-cdn.example.com/proof/1.jpg";
+  const batch = await ingestBatch([
+    {
+      title: "新图床证据图 到手19.9元",
+      url: "https://example.com/p/new-cdn",
+      images: [image],
+    },
+  ]);
+  assert.equal(batch.added, 1);
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM post_images"), 1);
+
+  const post = await queries.getPost(batch.ids[0]);
+  assert.deepEqual(
+    post?.images.map((img) => img.url),
+    [image]
+  );
+});
+
+test("SSRF：302 到 DNS rebinding 域名必须被逐跳拦下", async () => {
+  const savedAllow = process.env.ALLOW_PRIVATE_SOURCES;
+  delete process.env.ALLOW_PRIVATE_SOURCES;
+  const lookup = mock.method(dnsPromises, "lookup", ((host: string) =>
+    Promise.resolve([
+      { address: host.startsWith("rebind") ? "127.0.0.1" : "93.184.216.34", family: 4 },
+    ])) as unknown as typeof dnsPromises.lookup);
+  try {
+    // 先确认 mock 生效：字面公网域名解析到 127.0.0.1 时 deep 校验会拒绝
+    await assert.rejects(assertPublicUrlDeep("http://rebind.example.test/x"), /域名解析到内网地址/);
+    const { fetchText } = await import("../src/lib/fetchers.ts");
+    const calls: { url: string; redirect?: RequestRedirect }[] = [];
+    const stub = (async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ url: String(input), redirect: init?.redirect });
+      return new Response(null, {
+        status: 302,
+        headers: { location: "http://rebind.example.test/admin" },
+      });
+    }) as typeof fetch;
+    // 入口解析到公网 IP，只有重定向目标会触发 DNS 复查；浅校验会放它过去
+    await assert.rejects(fetchText("https://safe.example.test/start", stub), /域名解析到内网地址/);
+    assert.equal(calls.length, 1, "拦下重定向后不能再向内网发第二次请求");
+    assert.equal(calls[0]?.redirect, "manual", "必须关闭 fetch 的自动跟随重定向");
+  } finally {
+    lookup.mock.restore();
+    if (savedAllow === undefined) delete process.env.ALLOW_PRIVATE_SOURCES;
+    else process.env.ALLOW_PRIVATE_SOURCES = savedAllow;
+  }
 });

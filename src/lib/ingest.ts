@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { flushNow, insert, one, run } from "./db";
+import { flushNow, insert, one, run, transaction, withWriteBatch } from "./db";
 import { fetchSource, type RawItem } from "./fetchers";
 import { detectPlatform, extractPrice, hasRisk, rewriteTitle } from "./ai";
 import { findDuplicate } from "./dedupe";
@@ -24,7 +24,7 @@ import { convertAffiliateLinks } from "./affiliate.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
 import { tryLock } from "./lock";
 import { pickChannelSlug } from "./routing";
-import { imageHash, isUsableImage } from "./post-images";
+import { imageHash, isStorableImage } from "./post-images";
 
 export type IngestResult = {
   sourceId: number;
@@ -111,11 +111,7 @@ function linkLabel(platform: string | null | undefined, targetUrl: string): stri
   return "查看原文详情";
 }
 
-/**
- * 把一批原始条目走完「标题重写 → 风险过滤 → 去重 → 入库 → SSE → 推送」。
- * 供内部采集（runSource）与外部导入（/api/import）共用。
- */
-export async function ingestItems(input: {
+type IngestInput = {
   sourceId: number;
   sourceName: string;
   sourceUrl: string;
@@ -123,7 +119,21 @@ export async function ingestItems(input: {
   platform?: string;
   items: RawItem[];
   push?: boolean;
-}): Promise<IngestBatch> {
+};
+
+/**
+ * 把一批原始条目走完「标题重写 → 风险过滤 → 去重 → 入库 → SSE → 推送」。
+ * 供内部采集（runSource）与外部导入（/api/import）共用。
+ *
+ * 一轮采集 = 一个写批次：批内 insert 只落盘，结束统一失效一次读缓存。
+ * 批次按异步上下文隔离（AsyncLocalStorage），其它请求的写不受影响；
+ * 异常路径也会在 finally 里统一失效，不存在「深度残留导致永久不失效」。
+ */
+export async function ingestItems(input: IngestInput): Promise<IngestBatch> {
+  return withWriteBatch(() => ingestItemsInner(input));
+}
+
+async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
   const { sourceId, sourceName, sourceUrl, channelId, platform: sourcePlatform } = input;
   const recent = await getRecentTitles(300);
   const seen = new Set<string>();
@@ -217,6 +227,8 @@ export async function ingestItems(input: {
     // source_name / published_at 字段单独渲染，这串模板纯属冗余：它会被
     // 悬停预览带出来干扰阅读、被 FTS 索引成高频噪声词、还占 RSC payload。
     const content = body || title;
+    // 单图老帖也要过安全校验：posts.image 会经 legacy 回退直接进入详情页与 og:image
+    const leadImage = isStorableImage(item.image ?? "") ? String(item.image) : "";
 
     const id = await insert(
       `INSERT INTO posts (channel_id, title, content, image, source_name, source_url, platform, price,
@@ -226,7 +238,7 @@ export async function ingestItems(input: {
         postChannelId,
         title,
         content,
-        item.image ?? "",
+        leadImage,
         sourceName,
         item.url || sourceUrl,
         platform,
@@ -244,31 +256,33 @@ export async function ingestItems(input: {
 
     // 图集：新采集优先用 item.images，老源只有单图时也落一条，详情页逻辑保持统一
     const gallery = (item.images?.length ? item.images : item.image ? [item.image] : [])
-      .filter(isUsableImage)
+      .filter(isStorableImage)
       .slice(0, 9);
     if (gallery.length) {
       const createdAt = stamp();
-      // 一次事务写完：逐条 insert() 会每张图都清一次全站读缓存 + 重置 checkpoint
-      await run("BEGIN");
+      const source = item.images?.length ? "collect" : "legacy";
+      // 同步事务：回调里没有 await，别的请求写入不会被卷进本事务；
+      // 整批只 persist / 失效缓存一次，不再是每张图各一次。
       try {
-        for (let i = 0; i < gallery.length; i++) {
-          await run(
-            `INSERT OR IGNORE INTO post_images (post_id, url, sort, source, hash, status, created_at)
-             VALUES (?, ?, ?, ?, ?, 'ok', ?)`,
-            [
-              id,
-              gallery[i],
-              i,
-              item.images?.length ? "collect" : "legacy",
-              imageHash(gallery[i]),
-              createdAt,
-            ]
-          );
-        }
-        await run("COMMIT");
+        await transaction((db) => {
+          for (let i = 0; i < gallery.length; i++) {
+            db.run(
+              `INSERT OR IGNORE INTO post_images (post_id, url, sort, source, hash, status, created_at)
+               VALUES (?, ?, ?, ?, ?, 'ok', ?)`,
+              [id, gallery[i], i, source, imageHash(gallery[i]), createdAt]
+            );
+          }
+        });
       } catch (err) {
-        await run("ROLLBACK");
-        throw err;
+        // 帖子已在独立事务里入库：图集失败只降级，不能中断整轮采集
+        // （旧写法会把异常冒泡出 for 循环，导致 SSE/推送/统计整批不执行）。
+        console.warn(
+          JSON.stringify({
+            event: "gallery_write_failed",
+            postId: id,
+            reason: err instanceof Error ? err.message : String(err),
+          })
+        );
       }
     }
 

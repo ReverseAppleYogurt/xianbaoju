@@ -232,3 +232,19 @@ CREATE INDEX IF NOT EXISTS idx_login_codes_email ON login_codes(email);
 -- 反馈列表实为 ORDER BY created_at DESC，与索引列序一致可避免 filesort
 CREATE INDEX IF NOT EXISTS idx_feedback_time ON feedback(created_at DESC);
 `;
+
+/**
+ * 依赖 ensureDefaults() 补列的索引，必须在 ensureDefaults 之后执行（见 db.ts:createStore）。
+ * post_links.is_broken / checked_at 由 defaults.ts 的 ensureColumn 补；
+ * 放进 SCHEMA_SQL 会让老库在建表阶段就报 "no such column"。
+ * 同时补上按时间清理明细表所需的首列索引，避免 prune 全表扫描。
+ */
+export const POST_DEFAULTS_INDEX_SQL = `
+CREATE INDEX IF NOT EXISTS idx_posts_channel_status ON posts(channel_id, status, is_pinned DESC, published_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_source ON posts(source_name, id DESC);
+CREATE INDEX IF NOT EXISTS idx_links_checked ON post_links(checked_at);
+CREATE INDEX IF NOT EXISTS idx_links_broken ON post_links(is_broken, checked_at);
+CREATE INDEX IF NOT EXISTS idx_clicks_time ON link_clicks(created_at);
+CREATE INDEX IF NOT EXISTS idx_runs_time ON source_runs(started_at);
+CREATE INDEX IF NOT EXISTS idx_login_codes_created ON login_codes(created_at);
+`;

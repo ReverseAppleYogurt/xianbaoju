@@ -6,6 +6,8 @@ import { addComment, commentExistsRecent, toggleFavorite } from "@/lib/queries";
 import { currentUser } from "@/lib/user-auth";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
+import { one } from "@/lib/db";
+import type { CommentFormState } from "@/lib/types";
 
 export async function toggleFavoriteAction(formData: FormData) {
   const postId = Number(formData.get("postId"));
@@ -17,7 +19,12 @@ export async function toggleFavoriteAction(formData: FormData) {
   revalidatePath("/favorites");
 }
 
-export async function addCommentAction(formData: FormData) {
+/** useActionState 版：每个失败分支都给用户一句可见的原因，不再静默 return */
+export async function addCommentAction(
+  _prev: CommentFormState,
+  formData: FormData
+): Promise<CommentFormState> {
+  void _prev;
   const postId = Number(formData.get("postId"));
   const author =
     String(formData.get("author") ?? "")
@@ -25,12 +32,23 @@ export async function addCommentAction(formData: FormData) {
       .slice(0, 20) || "匿名";
   const raw = String(formData.get("content") ?? "").trim();
 
-  if (!postId || !raw) return;
+  const fields = { author, content: raw };
+  if (!postId) return { error: "参数错误，请刷新页面后重试。", fields };
+  if (!raw) return { error: "请输入评论内容。", fields };
+
+  // postId 来自客户端隐藏字段，必须校验帖子存在且已发布，否则可向任意 id 写孤儿评论
+  const post = await one<{ id: number }>(
+    `SELECT id FROM posts WHERE id = ? AND status = 'published' LIMIT 1`,
+    [postId]
+  );
+  if (!post) return { error: "线报不存在或已下线。", fields };
 
   const ip = await clientIp();
   // 未配 TRUST_PROXY 时 per-IP 桶会变成全站 6 条/5 分钟：跳过 per-IP，只留全站兜底。
   const perIpOk = ip === "local" || rateLimit(`comment:${ip}`, 6, 5 * 60_000).ok;
-  if (!perIpOk || !rateLimit("comment:__global", 120, 5 * 60_000).ok) return;
+  if (!perIpOk || !rateLimit("comment:__global", 120, 5 * 60_000).ok) {
+    return { error: "评论太频繁，请 5 分钟后再试。", fields };
+  }
 
   // 反垃圾：不带外链、不超过 200 字、10 分钟内不许重复
   const content = raw
@@ -38,9 +56,12 @@ export async function addCommentAction(formData: FormData) {
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 200);
-  if (!content) return;
-  if (await commentExistsRecent(postId, content, 10)) return;
+  if (!content) return { error: "评论内容不能只有链接，请补充文字。", fields };
+  if (await commentExistsRecent(postId, content, 10)) {
+    return { error: "10 分钟内已发表过相同评论。", fields };
+  }
 
   await addComment(postId, author, content);
   revalidatePath(`/p/${postId}`);
+  return { ok: true };
 }

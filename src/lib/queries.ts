@@ -1,8 +1,8 @@
-import { all, getStore, insert, one, run, runNoCache } from "./db";
+import { all, getStore, insert, one, run, runNoCache, runWithChanges } from "./db";
 import { cached } from "./cache";
 import { buildMatchQuery, FTS_WEIGHTS, isFtsReady } from "./fts";
 import { stamp, stampMinutesAgo } from "./format";
-import { isUsableImage } from "./post-images";
+import { isStorableImage } from "./post-images";
 import { isJdShortLink } from "./jd-union-pure.ts";
 import type {
   Activity,
@@ -169,9 +169,10 @@ export async function getPost(id: number): Promise<PostDetail | undefined> {
       ORDER BY sort ASC, id ASC LIMIT 9`,
     [id]
   );
-  const images = rows.filter((row) => isUsableImage(row.url));
-  // 老帖只有 posts.image：回退成单元素图集，详情页无需分支
-  const legacyOk = post.image && !/og-cover|default-cover|placeholder/i.test(post.image);
+  const images = rows.filter((row) => isStorableImage(row.url));
+  // 老帖只有 posts.image：回退成单元素图集，详情页无需分支。
+  // 必须走和 post_images 相同的安全校验，否则 http / data: / 内网 IP 会从这条旁路进入页面。
+  const legacyOk = isStorableImage(post.image);
   post.images = images.length
     ? images
     : legacyOk
@@ -597,6 +598,11 @@ export async function pruneOldRecords(days = 30): Promise<void> {
   await run(`DELETE FROM link_clicks WHERE created_at < ?`, [cutoff]);
   await run(`DELETE FROM source_runs WHERE started_at < ?`, [cutoff]);
   await run(`DELETE FROM push_logs WHERE created_at < ?`, [cutoff]);
+  // 验证码是明文，失效/过期后必须尽快删掉；旧实现从不清理 login_codes。
+  await run(`DELETE FROM login_codes WHERE used = 1 OR expires_at < ? OR created_at < ?`, [
+    stampMinutesAgo(0),
+    cutoff,
+  ]);
 }
 
 export async function getRecentRuns(limit = 20): Promise<SourceRun[]> {
@@ -893,15 +899,18 @@ export async function getUser(id: number) {
 }
 
 export async function createUser(email: string, nickname: string) {
-  return insert(`INSERT INTO users (email, nickname, role, created_at) VALUES (?, ?, 'user', ?)`, [
-    email,
-    nickname,
-    stampMinutesAgo(0),
-  ]);
+  // 同一邮箱并发首登时两个请求都可能查不到用户，OR IGNORE 避免第二个直接 500
+  return insert(
+    `INSERT OR IGNORE INTO users (email, nickname, role, created_at) VALUES (?, ?, 'user', ?)`,
+    [email, nickname, stampMinutesAgo(0)]
+  );
 }
 
 export async function saveLoginCode(email: string, code: string, ttlMinutes = 10) {
-  await run(`UPDATE login_codes SET used = 1 WHERE email = ? AND used = 0`, [email]);
+  // 发新码不再作废旧码：攻击者只要知道邮箱就能反复发码，把受害者刚收到的码持续置为失效。
+  // 只清掉已用 / 已过期的行，避免 login_codes 无限增长、明文验证码长期留库。
+  // 顺带清掉其它邮箱的失效码，避免明文验证码长期留库
+  await run(`DELETE FROM login_codes WHERE used = 1 OR expires_at < ?`, [stampMinutesAgo(0)]);
   await insert(
     `INSERT INTO login_codes (email, code, expires_at, used, created_at) VALUES (?, ?, ?, 0, ?)`,
     [email, code, stampMinutesAgo(-ttlMinutes), stampMinutesAgo(0)]
@@ -909,15 +918,18 @@ export async function saveLoginCode(email: string, code: string, ttlMinutes = 10
 }
 
 export async function consumeLoginCode(email: string, code: string): Promise<boolean> {
-  const row = await one<{ id: number }>(
-    `SELECT id FROM login_codes
-     WHERE email = ? AND code = ? AND used = 0 AND expires_at >= ?
-     ORDER BY id DESC LIMIT 1`,
+  // 「选中 + 置 used」合并成一条 UPDATE，以 changes===1 判定消费成功。
+  // 旧写法先 SELECT 再 UPDATE，并发交错下同一个码可以换两次登录。
+  const changes = await runWithChanges(
+    `UPDATE login_codes SET used = 1
+     WHERE id = (
+       SELECT id FROM login_codes
+       WHERE email = ? AND code = ? AND used = 0 AND expires_at >= ?
+       ORDER BY id DESC LIMIT 1
+     ) AND used = 0`,
     [email, code, stampMinutesAgo(0)]
   );
-  if (!row) return false;
-  await run(`UPDATE login_codes SET used = 1 WHERE id = ?`, [row.id]);
-  return true;
+  return changes === 1;
 }
 
 export async function toggleFavorite(userId: number, postId: number): Promise<boolean> {

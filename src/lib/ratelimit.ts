@@ -7,24 +7,41 @@ function store(): Map<string, Bucket> {
   return g.__zhxbRl;
 }
 
+/** 压测可放大倍数，但非法值（NaN / Infinity / 负数）必须回退 1，不能让限流静默 fail-open */
+const MULTIPLIER_RAW = Number(process.env.RATE_LIMIT_MULTIPLIER || 1);
+const MULTIPLIER = Number.isFinite(MULTIPLIER_RAW) && MULTIPLIER_RAW >= 1 ? MULTIPLIER_RAW : 1;
+
+function effectiveLimit(limit: number): number {
+  return Math.floor(limit * MULTIPLIER);
+}
+
+/**
+ * 只预检、不消耗配额。多层限流必须「先全部预检、再统一扣」，
+ * 否则最后一层的冷却拒绝会把前面几层的配额白白扣掉（可被用来耗尽受害者邮箱配额）。
+ */
+export function peekRateLimit(key: string, limit: number, windowMs: number): boolean {
+  const bucket = store().get(key);
+  const now = Date.now();
+  const hits = bucket ? bucket.hits.filter((t) => now - t < windowMs) : [];
+  return hits.length < effectiveLimit(limit);
+}
+
 /**
  * 简单的进程内滑动窗口限流（单实例够用）。
  * 返回 ok=false 时调用方应拒绝请求，并可用 retryAfter 提示。
  */
-const MULTIPLIER = Math.max(1, Number(process.env.RATE_LIMIT_MULTIPLIER || 1));
-
 export function rateLimit(
   key: string,
   limit: number,
   windowMs: number
 ): { ok: boolean; remaining: number; retryAfter: number } {
   const map = store();
-  limit = Math.floor(limit * MULTIPLIER);
+  const cap = effectiveLimit(limit);
   const now = Date.now();
   const bucket = map.get(key) ?? { hits: [] };
   bucket.hits = bucket.hits.filter((t) => now - t < windowMs);
 
-  if (bucket.hits.length >= limit) {
+  if (bucket.hits.length >= cap) {
     const oldest = bucket.hits[0] ?? now;
     map.set(key, bucket);
     return {
@@ -44,5 +61,5 @@ export function rateLimit(
     }
   }
 
-  return { ok: true, remaining: limit - bucket.hits.length, retryAfter: 0 };
+  return { ok: true, remaining: cap - bucket.hits.length, retryAfter: 0 };
 }

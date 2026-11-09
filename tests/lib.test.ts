@@ -10,7 +10,8 @@ import { isAllowedUrl } from "../src/lib/allowlist.ts";
 import { assertPublicUrl } from "../src/lib/ssrf.ts";
 import { parseStamp, relativeTime } from "../src/lib/format.ts";
 import { escapeHtml, excerpt, plainText, renderContent, stripTags } from "../src/lib/html.ts";
-import { rateLimit } from "../src/lib/ratelimit.ts";
+import { peekRateLimit, rateLimit } from "../src/lib/ratelimit.ts";
+import { checkAdminLoginLimit, checkSendCodeLimit } from "../src/lib/login-limits.ts";
 import { tryLock, lockState } from "../src/lib/lock.ts";
 import { cached, invalidateReadCache } from "../src/lib/cache.ts";
 import { pickChannelSlug } from "../src/lib/routing.ts";
@@ -300,4 +301,25 @@ test("演示数据清理：清掉种子与演示源产出并打标记，真实�
   // 二次执行：标记已存在，直接返回，不再动库
   assert.deepEqual(purgeDemoOnce(db), { posts: 0, sources: 0 });
   assert.equal(count("SELECT COUNT(*) FROM posts"), 1);
+});
+
+test("发码限流：同一邮箱 60 秒冷却跨 IP 生效", () => {
+  const email = `send-${Date.now()}@example.com`;
+  assert.equal(checkSendCodeLimit("203.0.113.1", email), true);
+  assert.equal(checkSendCodeLimit("203.0.113.2", email), false, "换 IP 也不能给同一邮箱连发");
+});
+
+test("后台登录限流：ip=local 时全站桶仍生效", () => {
+  for (let i = 0; i < 20; i++) assert.equal(checkAdminLoginLimit("local"), true);
+  assert.equal(checkAdminLoginLimit("local"), false, "默认部署不能再无限爆破");
+});
+
+test("发码限流：冷却拒绝时不消耗单邮箱小时配额", () => {
+  const email = `precheck-${Date.now()}@example.com`;
+  assert.equal(checkSendCodeLimit("198.51.100.1", email), true);
+  for (let i = 0; i < 5; i++) {
+    assert.equal(checkSendCodeLimit("198.51.100.2", email), false);
+  }
+  // 逐层「检查即扣」的旧实现会在这里把 3 次配额扣光，预检实现必须仍有余量
+  assert.equal(peekRateLimit(`login-send:email:${email}`, 3, 60 * 60_000), true);
 });

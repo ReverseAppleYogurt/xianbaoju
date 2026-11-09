@@ -1,13 +1,17 @@
 "use server";
 
+import { randomInt } from "node:crypto";
 import { redirect } from "next/navigation";
 import { consumeLoginCode, createUser, findUserByEmail, saveLoginCode } from "@/lib/queries";
 import { setUserCookie } from "@/lib/user-auth";
 import { rateLimit } from "@/lib/ratelimit";
+import { checkSendCodeLimit } from "@/lib/login-limits";
 import { mailConfigured, sendLoginCode } from "@/lib/mail";
 import { clientIp } from "@/lib/req";
 
-const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+/** 控制字符不属于 \s，必须显式排除，否则等价地址变体可绕开按邮箱计数的桶 */
+const EMAIL_RE =
+  /^[^\s@\u0000-\u001f\u007f]+@[^\s@\u0000-\u001f\u007f]+\.[^\s@\u0000-\u001f\u007f]+$/;
 
 /**
  * 只允许站内路径作为登录后跳转目标。
@@ -29,34 +33,31 @@ function normalizeEmail(raw: FormDataEntryValue | null): string {
 }
 
 export async function sendCodeAction(formData: FormData) {
-  const ip = await clientIp();
-  // 未配 TRUST_PROXY 时 ip 恒为 "local"，per-IP 桶会退化成「全站 6 次/10 分钟」：
-  // 一个人就能锁死全站登录。这种部署只保留全站桶（90 次/10 分钟）。
-  const perIp = ip !== "local";
-  if (
-    (perIp && !rateLimit(`login-send:${ip}`, 6, 10 * 60_000).ok) ||
-    !rateLimit("login-send:__global", 90, 10 * 60_000).ok
-  ) {
-    redirect("/login?error=rate");
-  }
-
   const email = normalizeEmail(formData.get("email"));
   if (!EMAIL_RE.test(email)) {
     redirect("/login?error=email");
   }
 
-  const code = String(Math.floor(100000 + Math.random() * 900000));
+  const ip = await clientIp();
+  if (!checkSendCodeLimit(ip, email)) {
+    redirect("/login?error=rate");
+  }
+
+  // CSPRNG：Math.random() 不是密码学安全的随机源，6 位验证码不该由它生成
+  const code = String(randomInt(100000, 1000000));
   await saveLoginCode(email, code);
 
   // 配了 SMTP 就必须真的把信发出去：不发而只跳 ?sent=1 会让用户一直等一封永远不来的邮件
   if (mailConfigured()) {
+    // redirect() 靠抛 NEXT_REDIRECT 实现，放在 try 内会被自己的 catch 吞掉：
+    // 邮件已发出却跳 ?error=send，用户反复点击会重复发信并耗尽限流配额。
     try {
       await sendLoginCode(email, code);
-      redirect(`/login?sent=1&email=${encodeURIComponent(email)}`);
     } catch (err) {
       console.error("[login] 验证码邮件发送失败", err);
       redirect("/login?error=send");
     }
+    redirect(`/login?sent=1&email=${encodeURIComponent(email)}`);
   }
 
   // 安全：验证码一旦进入 URL 就等于「知道邮箱即可登录任意账号」。
@@ -87,9 +88,13 @@ export async function verifyCodeAction(formData: FormData) {
   if (!EMAIL_RE.test(email) || !/^\d{6}$/.test(code)) {
     redirect(`/login?error=code&email=${encodeURIComponent(email)}`);
   }
-
   const ok = await consumeLoginCode(email, code);
   if (!ok) {
+    // 只统计**失败**尝试：若在校验前无条件扣桶，攻击者乱填 10 次就能把受害者的
+    // 正确验证码挡在门外，等于把刚修掉的「配额锁死」又引回验证链路。
+    if (!rateLimit(`login-verify:email:${email}`, 10, 10 * 60_000).ok) {
+      redirect("/login?error=rate");
+    }
     redirect(`/login?error=invalid&email=${encodeURIComponent(email)}`);
   }
 

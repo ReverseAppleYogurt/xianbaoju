@@ -47,6 +47,13 @@ export type PostImage = {
   source: string;
 };
 
+/** 评论表单的 Server Action 返回状态（useActionState 用，不能放在 "use server" 文件里导出） */
+export type CommentFormState = {
+  error?: string;
+  ok?: boolean;
+  fields?: { author?: string; content?: string };
+};
+
 export type PostDetail = FeedPost & {
   /** 详情页图集（按 sort 升序）；无 post_images 行时回退 posts.image */
   images: PostImage[];

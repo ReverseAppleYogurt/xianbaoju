@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { cache } from "react";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -9,12 +10,31 @@ import { getComments, getPost, getRelated, isFavorited } from "@/lib/queries";
 import { excerpt, renderContent } from "@/lib/html";
 import { money, relativeTime, shortStamp } from "@/lib/format";
 import { currentUser } from "@/lib/user-auth";
-import { addCommentAction, toggleFavoriteAction } from "./actions";
+import { isStorableImage } from "@/lib/post-images";
+import { toggleFavoriteAction } from "./actions";
+import CommentForm from "./comment-form";
 import { IconComment, IconExternal, IconFolder } from "@/components/icons";
 
 export const dynamic = "force-dynamic";
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+
+/** generateMetadata 与页面在同一请求内共用一次查询，详情页不再查两遍 getPost */
+const getPostOnce = cache((id: number) => getPost(id));
+
+/**
+ * metadata 与 JSON-LD 共用一套绝对化规则。
+ * 手写字符串拼接会把 //host/x 变成「本站的 //host/x 路径」、把 img/a.jpg 拼成缺斜杠的 URL。
+ */
+function absoluteImage(url: string): string {
+  if (!url) return "";
+  try {
+    const u = new URL(url, SITE_URL);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.toString() : "";
+  } catch {
+    return "";
+  }
+}
 
 /** /p/abc 之类非法 id 直接判 404，避免把 NaN 绑进 SQL */
 function parsePostId(raw: string): number | null {
@@ -43,15 +63,25 @@ export async function generateMetadata({
   // 必须在 metadata 阶段就 404：页面是 force-dynamic 的流式渲染，
   // 一旦开始 flush，HTTP 状态码已经发出，之后再调 notFound() 只会换 UI 而状态码仍是 200。
   if (!postId) notFound();
-  const post = await getPost(postId);
-  // 格式合法但不存在的 id：middleware 拦不到（需要查库），流式渲染下状态码已发 200，
-  // 至少禁止索引，避免「软 404」被当成有效页面收录。
-  if (!post) return { title: "线报不存在", robots: { index: false, follow: false } };
+  const post = await getPostOnce(postId);
+  // 格式合法但不存在的 id 也要在 metadata 阶段就 404：页面是流式渲染，
+  // 等到页面组件里再 notFound() 时状态码已发 200，会变成可索引的软 404。
+  if (!post) notFound();
+  // og:image 由社交平台服务端抓取，只输出通过安全校验的 https 外链，
+  // 避免把 IP 字面量、内网地址、http/SVG 之类不可抓取的 URL 塞进分享卡片。
+  const rawImage = absoluteImage(post.images[0]?.url || post.image);
+  const image = isStorableImage(rawImage) ? rawImage : "";
   return {
     title: post.title,
     description: excerpt(post.content, 120),
     alternates: { canonical: `/p/${post.id}` },
-    openGraph: { title: post.title, description: excerpt(post.content, 120), type: "article" },
+    openGraph: {
+      title: post.title,
+      description: excerpt(post.content, 120),
+      type: "article",
+      ...(image ? { images: [image] } : {}),
+    },
+    ...(image ? { twitter: { card: "summary_large_image" as const, images: [image] } } : {}),
   };
 }
 
@@ -59,7 +89,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
   const { id } = await params;
   const postId = parsePostId(id);
   if (!postId) notFound();
-  const post = await getPost(postId);
+  const post = await getPostOnce(postId);
   if (!post) notFound();
 
   // 生产 CSP 用 nonce 放行内联 JSON-LD；开发环境没有 CSP，取不到也不影响
@@ -75,11 +105,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
   const link = post.links[0];
   const postUrl = `${SITE_URL}/p/${post.id}`;
   const leadImage = post.images[0]?.url || post.image;
-  const imageUrl = leadImage
-    ? leadImage.startsWith("http")
-      ? leadImage
-      : `${SITE_URL}${leadImage.startsWith("/") ? "" : "/"}${leadImage}`
-    : "";
+  const imageUrl = absoluteImage(leadImage);
 
   const jsonLd = [
     {
@@ -90,11 +116,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
       articleSection: post.channel_name,
       author: { "@type": "Organization", name: "线报局" },
       ...(post.images.length
-        ? {
-            image: post.images.map((i) =>
-              i.url.startsWith("http") ? i.url : `${SITE_URL}${i.url}`
-            ),
-          }
+        ? { image: post.images.map((i) => absoluteImage(i.url)).filter(Boolean) }
         : imageUrl
           ? { image: [imageUrl] }
           : {}),
@@ -205,32 +227,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
       <section style={{ paddingTop: 22 }}>
         <div className="section-title">评论（{comments.length}）</div>
 
-        <form className="comment-form" action={addCommentAction}>
-          <input type="hidden" name="postId" value={post.id} />
-          <div className="name">
-            <label className="sr-only" htmlFor="comment-author">
-              昵称
-            </label>
-            <input id="comment-author" name="author" placeholder="昵称（可空）" maxLength={20} />
-          </div>
-          <div style={{ flex: 1 }}>
-            <label className="sr-only" htmlFor="comment-content">
-              评论内容
-            </label>
-            <textarea
-              id="comment-content"
-              name="content"
-              placeholder="说点什么，比如：已上车 / 券没了 / 地区无货"
-              required
-              maxLength={500}
-            />
-            <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
-              <button className="btn btn-primary" type="submit">
-                发表评论
-              </button>
-            </div>
-          </div>
-        </form>
+        <CommentForm postId={post.id} />
 
         {comments.length === 0 ? (
           <div className="empty" style={{ padding: "30px 10px" }}>
