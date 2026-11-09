@@ -66,9 +66,11 @@ export async function generateMetadata({
   // 一旦开始 flush，HTTP 状态码已经发出，之后再调 notFound() 只会换 UI 而状态码仍是 200。
   if (!postId) notFound();
   const post = await getPostOnce(postId);
-  // 格式合法但不存在的 id 也要在 metadata 阶段就 404：页面是流式渲染，
-  // 等到页面组件里再 notFound() 时状态码已发 200，会变成可索引的软 404。
-  if (!post) notFound();
+  if (!post) {
+    // 软 404：流式渲染下状态码已发 200，metadata 里的 notFound() 改不了它。
+    // 至少让搜索引擎不要收录（页面组件仍会 notFound() 渲染 404 UI）。
+    return { title: "线报不存在", robots: { index: false, follow: false } };
+  }
   // og:image 由社交平台服务端抓取，只输出通过安全校验的 https 外链，
   // 避免把 IP 字面量、内网地址、http/SVG 之类不可抓取的 URL 塞进分享卡片。
   const rawImage = absoluteImage(post.images[0]?.url || post.image);

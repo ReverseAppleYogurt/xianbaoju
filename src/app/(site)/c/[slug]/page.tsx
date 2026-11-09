@@ -20,8 +20,11 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const { slug } = await params;
   const channel = await getChannelOnce(slug);
-  // 流式渲染下页面组件里的 notFound() 来不及改状态码，必须在 metadata 阶段判掉
-  if (!channel) notFound();
+  if (!channel) {
+    // 软 404：Next 16 流式渲染下状态码已发 200，metadata 里的 notFound() 改不了它。
+    // 这里至少让搜索引擎不要收录（页面组件仍会 notFound() 渲染 404 UI）。
+    return { title: "频道不存在", robots: { index: false, follow: false } };
+  }
   return {
     title: `${channel.name}线报`,
     description: `${channel.name}频道：${channel.description || "实时更新线报"}。线报局实时聚合。`,
