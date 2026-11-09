@@ -31,6 +31,9 @@ let seq = 0;
 before(async () => {
   // 必须在 import db.ts 之前设置：DB_PATH 是模块级常量，只读一次
   process.env.DB_PATH = DB_FILE;
+  // CI 可能全局导出 SEED_DEMO=1（冒烟用），测试库必须保持干净；
+  // 否则 freshDb() 会种入演示数据，「新库不应带演示数据」等断言集体假红。
+  delete process.env.SEED_DEMO;
   fs.mkdirSync(TMP_DIR, { recursive: true });
   db = await import("../src/lib/db.ts");
   queries = await import("../src/lib/queries.ts");

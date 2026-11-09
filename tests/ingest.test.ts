@@ -37,6 +37,8 @@ let channelId = 0;
 before(async () => {
   // 必须在 import db.ts 之前设置：DB_PATH 是模块级常量，只读一次
   process.env.DB_PATH = DB_FILE;
+  // CI 可能全局导出 SEED_DEMO=1（冒烟用），测试库必须保持干净
+  delete process.env.SEED_DEMO;
   // 有 key 会走 LLM 改写标题（联网 + 标题不可预测），测试只要规则版
   delete process.env.AI_API_KEY;
   fs.mkdirSync(TMP_DIR, { recursive: true });

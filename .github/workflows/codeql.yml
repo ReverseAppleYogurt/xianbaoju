@@ -1,11 +1,10 @@
 name: CodeQL
 
+# 私有仓库跑 CodeQL 需要 GitHub Advanced Security 许可；未开通时
+# SARIF 上传会报 "Resource not accessible by integration" 并让 workflow 红。
+# 因此只保留手动触发，开通 GHAS 后可恢复 push / pull_request / schedule。
 on:
-  push:
-    branches: [master]
-  pull_request:
-  schedule:
-    - cron: "0 4 * * 1"
+  workflow_dispatch:
 
 jobs:
   analyze:

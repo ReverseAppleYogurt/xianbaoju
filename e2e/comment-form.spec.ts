@@ -20,7 +20,10 @@ test("评论：纯链接被拒绝时给出提示且保留已输入内容", async
   await page.fill("#comment-content", content);
   await page.getByRole("button", { name: "发表评论" }).click();
 
-  await expect(page.getByRole("alert")).toContainText("评论内容不能只有链接");
+  // getByRole('alert') 会同时命中 Next 的 __next-route-announcer__，用文案收窄
+  await expect(
+    page.locator(".notice.warn").filter({ hasText: "评论内容不能只有链接" })
+  ).toBeVisible();
   // 失败时 Server Action 回填 fields，表单重挂载后 defaultValue 应仍是原文
   await expect(page.locator("#comment-content")).toHaveValue(content);
 });

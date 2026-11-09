@@ -30,8 +30,8 @@ jobs:
         run: npm run verify -- --full
         env:
           NEXT_TELEMETRY_DISABLED: "1"
-          # 全新库默认不写演示数据，冒烟要打 /p/1，必须显式打开
-          SEED_DEMO: "1"
+          # 不要在这里设 SEED_DEMO：verify.mjs 的 smoke 步骤自带 SEED_DEMO=1，
+          # 全局设置会透传给单测，让 freshDb() 种入演示数据导致 23 例假红。
 
       - name: 上传可审计证据
         if: always()
