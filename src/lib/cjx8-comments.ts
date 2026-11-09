@@ -29,10 +29,15 @@ export type ParsedComment = {
 const MAX_CONTENT = 500;
 const CN_OFFSET_MS = 8 * 3600_000;
 
-/** 去标签/折叠空白/限长；空串由调用方丢弃 */
+/**
+ * 去标签/折叠空白/限长，并做最小 PII 处理：
+ * 评论区常出现「加微信」「看链接」，展示为纯文本虽不可点击，但仍不该原样上屏。
+ */
 export function normCommentText(raw: string): string {
   return stripTags(raw ?? "")
     .replace(/\u00a0/g, " ")
+    .replace(/https?:\/\/\S+/gi, "[链接]")
+    .replace(/(?<!\d)1[3-9]\d{9}(?!\d)/g, "1**********")
     .replace(/[ \t]+/g, " ")
     .replace(/\n{3,}/g, "\n\n")
     .trim()
@@ -49,6 +54,9 @@ export function combineCommentTime(
   if (!m) return undefined;
   const [mo, d, h, mi] = [Number(m[1]), Number(m[2]), Number(m[3]), Number(m[4])];
   if (mo < 1 || mo > 12 || d < 1 || d > 31 || h > 23 || mi > 59) return undefined;
+  // 02-31 这类日期会被 Date.UTC 自动滚到 3 月，必须拒绝
+  const probe = new Date(Date.UTC(2000, mo - 1, d));
+  if (probe.getUTCMonth() !== mo - 1) return undefined;
 
   const cnNow = new Date(now + CN_OFFSET_MS);
   const baseYear = /^\d{4}-\d{2}-\d{2}/.test(postPublishedAt ?? "")

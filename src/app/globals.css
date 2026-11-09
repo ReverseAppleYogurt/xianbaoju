@@ -1498,6 +1498,11 @@ ol {
 }
 
 /* 上游站点导入的评论：引用块 + 来源声明 */
+.comment-upstream {
+  border-left: 2px solid var(--color-primary);
+  padding-left: 10px;
+}
+
 .comment-quote {
   margin: 2px 0 4px;
   padding: 6px 10px;

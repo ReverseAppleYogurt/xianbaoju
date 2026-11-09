@@ -65,7 +65,10 @@ test("cjx8 评论：解析作者、时间、正文与引用", () => {
 });
 
 test("cjx8 评论：作者名不把「作者」标签与时间算进去", () => {
-  const list = parseComments(FIXTURE, { postPublishedAt: "2026-11-09 20:15:05" });
+  const list = parseComments(FIXTURE, {
+    postPublishedAt: "2026-11-09 20:15:05",
+    now: Date.UTC(2026, 10, 9, 13, 0),
+  });
   for (const c of list) {
     assert.ok(!c.author.includes("作者"));
     assert.ok(!c.author.includes("20:2"));

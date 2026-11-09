@@ -61,7 +61,7 @@ const CAND = `SELECT p.id, p.source_url, p.title, p.image
    AND NOT EXISTS (SELECT 1 FROM post_images pi WHERE pi.post_id=p.id)
    ${ONE_ID ? "AND p.id=?" : ""}
  ORDER BY p.id DESC LIMIT ?`;
-const rows = ONE_ID ? db.prepare(CAND).all(ONE_ID) : db.prepare(CAND).all(LIMIT);
+const rows = ONE_ID ? db.prepare(CAND).all(ONE_ID, LIMIT) : db.prepare(CAND).all(LIMIT);
 
 if (!rows.length) {
   console.log("[backfill] 没有候选");
@@ -179,3 +179,5 @@ console.log(
   `[backfill] candidates=${rows.length} written=${written} noImage=${noImage} failed=${failed} apply=${APPLY}`
 );
 console.log(`[backfill] 证据：${outPath}`);
+// 有失败就让调用方（cron/人工）能感知，而不是永远 exit 0
+if (failed > 0) process.exitCode = 1;

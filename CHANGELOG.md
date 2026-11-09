@@ -1,5 +1,12 @@
 # 变更记录
 
+## v0.9.17（2026-11-09）
+
+1. **上游评论导入（混入现有 comments 表）**：迁移 v3 增加 `source` / `source_id` / `quote`，并建部分唯一索引 `(post_id, source, source_id) WHERE source_id <> ''` 做跨轮去重；本站评论标记 `source='site'`。新增 `src/lib/cjx8-comments.ts` 解析详情页 `.comment-item`（作者、时间、正文、引用、作者标记），`scripts/cjx8-comments.mjs` 默认 dry-run、默认 `pending`（加 `--publish` 才直接发布）、限速 4s、WAF/4xx 即停、单帖备份。详情页显示「原帖」标签 + 引用块 + 来源声明；后台评论页支持来源筛选、分页、批量通过/隐藏与「按来源撤下」。
+2. **图片回填**：新增 `scripts/cjx8-image-backfill.mjs`，从详情页重新提取图片（复用 `itemToRaw` 还原 `douban-proxy`），只填空值、单帖备份、限速 2.5–3.7s、WAF 连续两次停止。
+3. **图床防盗链**：`img-proxy` 按 host 补 Referer（doubanio→douban.com、sinaimg→weibo.com），并拒绝 <256B 的占位图，避免缓存成永久破图。
+4. **测试**：新增 `tests/cjx8-comments.test.ts`（5 例，解析/时间/WAF/PII）与 `tests/comments-schema.test.ts`（3 例，迁移列与去重语义），`npm test` 163/163。
+
 ## v0.9.16（2026-11-09）
 
 按「6 个只读专项 agent + 1 个独立评审 + 1 个监督 agent」的交叉复核结果收口，只落地不破坏 CI / 既有断言的改动：

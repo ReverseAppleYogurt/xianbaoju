@@ -42,7 +42,8 @@ const num = (raw, fallback) => {
 };
 
 const APPLY = has("apply");
-const PENDING = has("pending");
+// 默认先审后发：入库 pending，后台批量通过后才上站；--publish 才直接发布
+const PENDING = !has("publish");
 const DELAY = Math.max(1500, num(arg("delay", "4000"), 4000));
 const LIMIT = Math.min(30, Math.max(1, num(arg("limit", "5"), 5)));
 const ONE_ID = Number(arg("id", "0")) || 0;
@@ -123,10 +124,10 @@ for (const row of rows) {
   const url = row.source_url;
   try {
     const { status, html } = await fetchText(url, cookie);
-    if (looksWaf(html, status)) {
+    if (looksWaf(html, status) || status >= 400) {
       failed += 1;
-      report.push({ postId: row.id, url, status, result: "waf" });
-      console.warn(`[comments] WAF/风控 ${url} status=${status}，本轮停止`);
+      report.push({ postId: row.id, url, status, result: status >= 400 ? "http-error" : "waf" });
+      console.warn(`[comments] 请求失败 ${url} status=${status}，本轮停止`);
       break;
     }
     const comments = parseComments(html, { postPublishedAt: row.published_at });
@@ -190,3 +191,4 @@ console.log(
   `[comments] posts=${rows.length} inserted=${inserted} skipped=${skipped} failed=${failed} apply=${APPLY}`
 );
 console.log(`[comments] 证据：${outPath}`);
+if (failed > 0) process.exitCode = 1;
