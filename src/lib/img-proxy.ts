@@ -26,10 +26,6 @@ function secret(): string {
   return g.__zhxbImgProxySecret;
 }
 
-export function imgProxySecretConfigured(): boolean {
-  return Boolean(secret());
-}
-
 export function signImageUrl(raw: string): string {
   return crypto.createHmac("sha256", secret()).update(`img:${raw}`).digest("hex").slice(0, 32);
 }

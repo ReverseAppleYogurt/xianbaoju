@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { isStorableImage } from "@/lib/post-images";
 import { assertPublicUrlDeep } from "@/lib/ssrf";
-import { imgProxySecretConfigured, verifyImageSig } from "@/lib/img-proxy";
+import { verifyImageSig } from "@/lib/img-proxy";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 
@@ -25,17 +25,20 @@ function reject(status: number): NextResponse {
   });
 }
 
+/** 未消费的 upstream body 会占住 undici 连接，提前丢弃 */
+async function drop(res: Response | null): Promise<void> {
+  await res?.body?.cancel().catch(() => {});
+}
+
 /** 同源图片代理：只取签名过的公网 https 图片，逐跳校验，拒绝内网/SVG/HTML/超大响应 */
 export async function GET(req: NextRequest) {
-  if (!imgProxySecretConfigured()) return reject(503);
-
   const raw = req.nextUrl.searchParams.get("u") ?? "";
   const sig = req.nextUrl.searchParams.get("s") ?? "";
   if (!raw || !verifyImageSig(raw, sig)) return reject(403);
   if (!isStorableImage(raw)) return reject(403);
 
   // 两级限流：未配 TRUST_PROXY 时 clientIp() 恒为 "local"，只走放大的全局桶，
-  // 避免所有访客共用 120/min 单桶导致 13 个详情页 PV 后全站 429 破图。
+  // 避免所有访客共用 120/min 单桶导致少量详情页 PV 后全站 429 破图。
   if (!rateLimit("img-proxy:global", 1200, 60_000).ok) return reject(429);
   const ip = await clientIp().catch(() => "local");
   if (ip !== "local" && !rateLimit(`img-proxy:${ip}`, 120, 60_000).ok) return reject(429);
@@ -55,17 +58,30 @@ export async function GET(req: NextRequest) {
       });
       if (upstream.status >= 300 && upstream.status < 400) {
         const location = upstream.headers.get("location");
-        if (!location || hop === MAX_REDIRECTS) return reject(502);
+        if (!location || hop === MAX_REDIRECTS) {
+          await drop(upstream);
+          return reject(502);
+        }
         target = new URL(location, target).href;
+        await drop(upstream);
         continue;
       }
       break;
     }
-    if (!upstream || !upstream.ok || upstream.status >= 300) return reject(502);
+    if (!upstream || !upstream.ok || upstream.status >= 300) {
+      await drop(upstream);
+      return reject(502);
+    }
 
     const type = (upstream.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-    if (!ALLOWED_TYPES.has(type)) return reject(415);
-    if (Number(upstream.headers.get("content-length") ?? 0) > MAX_BYTES) return reject(413);
+    if (!ALLOWED_TYPES.has(type)) {
+      await drop(upstream);
+      return reject(415);
+    }
+    if (Number(upstream.headers.get("content-length") ?? 0) > MAX_BYTES) {
+      await drop(upstream);
+      return reject(413);
+    }
 
     const reader = upstream.body?.getReader();
     const chunks: Uint8Array[] = [];

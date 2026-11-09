@@ -68,7 +68,7 @@ const STEPS = [
     fullOnly: true,
     // 生产模式没有 dev-local-only 兜底：必须给测试进程和被它 spawn 的服务同一枚令牌，
     // 否则 /api/scheduler 恒 401，干净 CI runner 上契约测试必红。
-    // ADMIN_SECRET 同时是图片代理签名密钥；干净 runner 也必须给，否则 /api/img 恒 503
+    // 固定凭据让契约 / E2E 的 worker 令牌与图片签名在干净 runner 上可复现
     env: { WORKER_TOKEN: "ci-contract-token", ADMIN_SECRET: "ci-contract-secret" },
   },
   {

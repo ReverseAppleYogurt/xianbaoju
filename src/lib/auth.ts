@@ -103,7 +103,9 @@ export function securityWarnings(): string[] {
   if (!process.env.ADMIN_SECRET) warns.push("未设置 ADMIN_SECRET（会话可被伪造）");
   if (!process.env.WORKER_TOKEN) warns.push("未设置 WORKER_TOKEN（采集接口复用 ADMIN_SECRET）");
   if (!process.env.IMG_PROXY_SECRET && !process.env.ADMIN_SECRET) {
-    warns.push("未设置 IMG_PROXY_SECRET / ADMIN_SECRET（图片代理签名不可用，外链图会被 CSP 拦截）");
+    warns.push(
+      "未设置 IMG_PROXY_SECRET / ADMIN_SECRET（图片代理使用进程内临时密钥；多副本必须显式配置同一密钥）"
+    );
   }
   return warns;
 }

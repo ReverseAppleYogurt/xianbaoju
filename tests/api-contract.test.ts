@@ -279,8 +279,8 @@ test("生产响应无 fail-open 标记，且 RSS / sitemap 不含 XML 非法控�
 });
 
 test("图片代理拒绝无签名与危险协议，且不会返回 200", async () => {
-  // 契约服务未配 IMG_PROXY_SECRET / ADMIN_SECRET 时会 fail-closed 返回 503，
-  // 配了则缺签名返回 403；两种情况都不允许变成开放代理。
+  // 图片代理用进程内临时密钥兜底，未签名/危险协议一律 403；
+  // 断言只要求「不得返回 200」，不把拒绝码与部署配置绑定。
   for (const pathname of [
     "/api/img",
     "/api/img?u=javascript%3Aalert(1)&s=x",

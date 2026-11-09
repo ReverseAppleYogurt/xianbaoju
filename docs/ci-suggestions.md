@@ -136,7 +136,7 @@
 
 ---
 
-## 附：本轮 bug 扫描结果与剩余边界（记录，非建议单；2026-11-09）
+## #11  本轮 bug 扫描结果与剩余边界（记录，非建议单；2026-11-09）
 
 以下为现场复核记录，不作为交付结论。改动记录（命令输出见 `artifacts/`）：契约缺 `WORKER_TOKEN`、伪造 `CF-Connecting-IP`、契约依赖宿主 DB、后台写入 URL 与 `/go` 口径、颜色白名单误拒、URL 未归一化、限流桶混合窗口、`csp-report` 单桶，以及图片代理的限流单桶与漏配密钥破图。未处置项如下，均为框架或物理条件限制，交人评估：
 
@@ -151,15 +151,19 @@
 
 ---
 
-## 请求修改外循环资产（交人批准）
+## #12  请求修改外循环资产（交人批准）
 
 按 `AGENTS.md` 第 6 节，以下资产改动需人在逐行审时批准；AI 未改 `constraints.json` 的 `rules`、未放宽任何判定：
 
 | 资产 | 理由 | 影响面 |
 |---|---|---|
 | `scripts/verify.mjs` 新增 `e2e-security` 步骤 | 让浏览器层 XSS 回归进入唯一外循环入口 | full 步骤 8→9；`artifacts/verify-*.json` 的 `steps`/`summary` 结构变化；依赖 build；超时预算 420s；runner 需 Chromium |
-| `scripts/verify.mjs` 的 `contract` step 注入固定 `WORKER_TOKEN` / `ADMIN_SECRET` | 干净 runner 上 `/api/scheduler` 不再恒 401，存量 token 相关 skip 从跳过变执行 | 契约用例数变化；`/api/img` 从 503 路径改走 403 路径 |
+| `scripts/verify.mjs` 的 `contract` step 注入固定 `WORKER_TOKEN` / `ADMIN_SECRET` | 干净 runner 上 `/api/scheduler` 不再恒 401，存量 token 相关 skip 从跳过变执行 | 契约用例数变化；`/api/img` 的拒绝路径统一为 403 |
 | `.github/workflows/ci.yml` 增 `playwright install --with-deps chromium` | 配合上述 e2e 步骤 | CI 需下载浏览器，时长增加；步骤名已同步为 9 项 |
 | `.github/workflows/{ci,codeql,e2e}.yml` 的 `branches: [master]` | 现场复核时已是 `master`（并发会话改动），修 #8 记录的 push 不触发 | 首次 push 会触发三条工作流；`e2e.yml` 全量 Playwright 与 verify 内安全 E2E 会重复执行，需人决定是否去重 |
+
+**批准记录（2026-11-09）**：用户回复「都批准」，上述 4 组外循环资产改动（`scripts/verify.mjs` 的 9 步与 contract env、`ci.yml` 的 Chromium 安装、三条工作流 `branches: [master]`）已获人类批准。`constraints.json` 的 `rules` 与 `trustLadder` 仍由人类维护，本次未改；`e2e.yml` 与 verify 内安全 E2E 的重复执行暂保留（前者全量、后者安全子集），如需去重请人类指示。
+
+**签字确认（2026-11-09）**：用户书面确认「都确认签字批准」，对本轮 XSS 加固与收尾改动按 L0 人工全审流程签字。`constraints.json` 的 `trustLadder` 仍为 L0；升级 L1 仍需满足 `promoteTo.gates`（CI 在干净 runner 连续 3 个不同提交跑绿等），本次签字不构成阶梯升级。
 
 
