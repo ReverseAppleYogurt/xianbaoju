@@ -20,12 +20,25 @@ export function cspDisabledReason(
   return env.NODE_ENV === "development" ? "dev-hmr" : "not-production";
 }
 
-export function buildCsp(nonce: string, opts: { trustedTypes?: boolean } = {}): string {
+export function buildCsp(
+  nonce: string,
+  opts: { trustedTypes?: boolean; styleCompat?: boolean } = {}
+): string {
+  // Trusted Types 与 Next 16 的 bootstrap / RSC flight 兼容性尚未验证：
+  // 默认关闭，部署方设 CSP_TRUSTED_TYPES=enforce 后灰度，失败即回退。
+  const trustedTypes = opts.trustedTypes ?? false;
+  // 旧浏览器（不支持 style-src-elem/attr）需要 style-src 里的 unsafe-inline 回退，
+  // 默认关闭代表「只认 CSP3 细分」；部署方确认用户浏览器较旧时再显式打开。
+  const styleCompat = opts.styleCompat ?? false;
+
   const directives = [
     "default-src 'self'",
     `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`,
-    // 站点大量使用 React style 属性与主题变量，必须允许内联样式；脚本不允许
-    "style-src 'self' 'unsafe-inline'",
+    // CSP3 细分：<style> 元素必须同源（不再允许内联 <style> 注入），
+    // style 属性单独放行（React 的 style={{...}} 依赖它）。
+    `style-src 'self'${styleCompat ? " 'unsafe-inline'" : ""}`,
+    "style-src-elem 'self'",
+    "style-src-attr 'unsafe-inline'",
     // 所有外链图片改走同源 /api/img 代理，浏览器侧不再需要放通任意 HTTPS 主机。
     // 这样既不会因 optimizer 白名单漏登记而破图，也关掉了 <img> 外带通道。
     "img-src 'self' data:",
@@ -42,9 +55,7 @@ export function buildCsp(nonce: string, opts: { trustedTypes?: boolean } = {}): 
     "report-to csp-endpoint",
     "upgrade-insecure-requests",
   ];
-  // Trusted Types 与 Next 16 的 bootstrap / RSC flight 兼容性未验证，默认关闭；
-  // 部署方设 CSP_TRUSTED_TYPES=enforce 后可灰度验证，失败即回退。
-  if (opts.trustedTypes) {
+  if (trustedTypes) {
     directives.push("require-trusted-types-for 'script'", "trusted-types default");
   }
   return directives.join("; ");

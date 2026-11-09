@@ -31,3 +31,11 @@ test("图片代理不接受未签名的外链", async ({ request }) => {
   const res = await request.get("/api/img?u=https%3A%2F%2Fexample.com%2Fa.png&s=bad");
   expect(res.status()).toBeGreaterThanOrEqual(400);
 });
+
+test("详情页正文在 CSP/TT 下正常渲染", async ({ page, request }) => {
+  const sitemap = await (await request.get("/sitemap.xml")).text();
+  const id = /\/p\/(\d+)<\/loc>/.exec(sitemap)?.[1];
+  expect(id).toBeTruthy();
+  await page.goto(`/p/${id}`);
+  await expect(page.locator("body")).toContainText(/评论|来源|作者|次转链/);
+});

@@ -516,9 +516,14 @@ test("buildPromotionParams：字段齐全、签名可注入、不含密钥", () 
   assert.equal(params.app_key, CONFIG.appKey);
   assert.equal(params.timestamp, "2026-01-01 00:00:00");
   assert.equal(params.format, "json");
-  assert.equal(params.v, "2.0");
+  assert.equal(params.v, "1.0");
   assert.equal(params.sign_method, "md5");
   assert.equal(params.sign, "INJECTED");
+  // 默认 timestamp 必须是北京时间（UTC+8）；生产容器 TZ=UTC，退回 toISOString() 会差 8 小时
+  const auto = buildPromotionParams(CONFIG, FINAL_URL, { signer: () => "INJECTED" });
+  assert.match(auto.timestamp, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+  const asUtcMs = Date.parse(`${auto.timestamp.replace(" ", "T")}Z`) - 8 * 3_600_000;
+  assert.ok(Math.abs(asUtcMs - Date.now()) < 120_000, `timestamp 非北京时间: ${auto.timestamp}`);
   const req = JSON.parse(params["360buy_param_json"] ?? "{}") as {
     promotionCodeReq: { pid: string; siteId: string; positionId: string; materialId: string };
   };

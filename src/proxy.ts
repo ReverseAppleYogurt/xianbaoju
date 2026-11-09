@@ -45,8 +45,10 @@ export function proxy(req: NextRequest) {
 
   const nonce = crypto.randomUUID().replace(/-/g, "");
   const policy = buildCsp(nonce, {
-    trustedTypes:
-      (process.env.NEXT_PUBLIC_CSP_TRUSTED_TYPES || process.env.CSP_TRUSTED_TYPES) === "enforce",
+    // 与 Next 16 的 RSC/框架脚本兼容性尚未验证：默认不强制，需显式设 CSP_TRUSTED_TYPES=enforce 灰度
+    trustedTypes: process.env.CSP_TRUSTED_TYPES === "enforce",
+    // 旧浏览器兼容回退：只有显式开启才在 style-src 里加 unsafe-inline
+    styleCompat: process.env.CSP_STYLE_COMPAT === "1",
   });
   const enabled = cspEnabled();
 

@@ -155,8 +155,13 @@ export function signParams(params: Record<string, string>, secret: string): stri
   return crypto.createHash("md5").update(raw, "utf8").digest("hex").toUpperCase();
 }
 
+/**
+ * 京东网关要求 timestamp 为北京时间 `yyyy-MM-dd HH:mm:ss`。
+ * 显式按 UTC+8 计算，不依赖宿主时区：生产容器默认 TZ=UTC，
+ * 直接 toISOString() 会差 8 小时，被网关判成 timestamp 非法/签名不匹配。
+ */
 function formatTimestamp(ms: number): string {
-  return new Date(ms).toISOString().replace("T", " ").slice(0, 19);
+  return new Date(ms + 8 * 3_600_000).toISOString().replace("T", " ").slice(0, 19);
 }
 
 export function buildPromotionParams(
@@ -181,7 +186,8 @@ export function buildPromotionParams(
     app_key: config.appKey,
     timestamp: opts.timestamp ?? formatTimestamp(Date.now()),
     format: "json",
-    v: "2.0",
+    // 京东联盟必须 v=1.0：实测 v=2.0 下全部 jd.union.open.* 返回 code=15「不存在的方法名」
+    v: "1.0",
     sign_method: "md5",
     "360buy_param_json": JSON.stringify({ promotionCodeReq }),
   };
