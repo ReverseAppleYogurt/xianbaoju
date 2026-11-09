@@ -35,9 +35,8 @@ function secret(): string {
 }
 
 export function adminPassword(): string {
-  const dir = path.dirname(
-    path.resolve(process.env.DB_PATH?.trim() || path.join(process.cwd(), "data", "zhxb.db"))
-  );
+  // 固定在 data/ 下：Turbopack 对动态 path.resolve(DB_PATH) 会判定「全项目 tracing」并报错
+  const dir = path.join(process.cwd(), "data");
   const file = path.join(dir, ".admin-password");
 
   const configured = readEnv("ADMIN_PASSWORD");

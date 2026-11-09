@@ -239,25 +239,36 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
 
         <CommentForm postId={post.id} />
 
+        {comments.some((c) => c.source && c.source !== "site") ? (
+          <p className="comment-source-note">
+            部分评论来自原站讨论区，仅供参考；如涉侵权，可通过「留言反馈」要求下架。
+          </p>
+        ) : null}
+
         {comments.length === 0 ? (
           <div className="empty" style={{ padding: "30px 10px" }}>
             还没有评论，来抢第一条。
           </div>
         ) : (
           <div>
-            {comments.map((c) => (
-              <div className="comment" key={c.id}>
-                <div className="comment-avatar">{c.author.slice(-1)}</div>
-                <div className="comment-main">
-                  <div className="comment-head">
-                    <span>{c.author}</span>
-                    <span>·</span>
-                    <time dateTime={c.created_at}>{relativeTime(c.created_at)}</time>
+            {comments.map((c) => {
+              const upstream = Boolean(c.source && c.source !== "site");
+              return (
+                <div className={`comment${upstream ? " comment-upstream" : ""}`} key={c.id}>
+                  <div className="comment-avatar">{c.author.slice(-1)}</div>
+                  <div className="comment-main">
+                    <div className="comment-head">
+                      <span>{c.author}</span>
+                      <span>·</span>
+                      <time dateTime={c.created_at}>{relativeTime(c.created_at)}</time>
+                      {upstream ? <span className="tag tag-orange">原帖</span> : null}
+                    </div>
+                    {c.quote ? <blockquote className="comment-quote">{c.quote}</blockquote> : null}
+                    <div className="comment-body">{c.content}</div>
                   </div>
-                  <div className="comment-body">{c.content}</div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

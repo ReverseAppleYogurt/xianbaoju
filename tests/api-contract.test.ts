@@ -68,9 +68,17 @@ before(async () => {
   throw new Error("契约测试服务未就绪");
 });
 
-after(() => {
+after(async () => {
   child?.kill("SIGKILL");
-  if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+  // Windows 上 next start 退出稍慢；DB 仍被占用时 rmSync 会 EBUSY，先等再清
+  await new Promise((resolve) => setTimeout(resolve, 800));
+  if (tmpDir) {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      /* 清理失败不影响断言结果 */
+    }
+  }
 });
 
 test("GET /api/health 未鉴权只返回公开字段（HealthPublic）", async () => {

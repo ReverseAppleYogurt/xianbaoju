@@ -341,9 +341,41 @@ export async function trackClick(linkId: number, postId: number) {
 
 export async function addComment(postId: number, author: string, content: string) {
   await insert(
-    `INSERT INTO comments (post_id, author, content, status, created_at) VALUES (?, ?, ?, 'published', ?)`,
+    `INSERT INTO comments (post_id, author, content, status, created_at, source) VALUES (?, ?, ?, 'published', ?, 'site')`,
     [postId, author || "匿名", content, stampMinutesAgo(0)]
   );
+}
+
+/**
+ * 写入一条上游评论；靠 (post_id, source, source_id) 部分唯一索引做跨轮去重。
+ * 冲突时 changes=0，返回 false —— 调用方据此统计「新增 / 跳过」。
+ */
+export async function addUpstreamComment(input: {
+  postId: number;
+  author: string;
+  content: string;
+  source: string;
+  sourceId: string;
+  quote?: string;
+  createdAt?: string;
+  status?: string;
+}): Promise<boolean> {
+  const changes = await runWithChanges(
+    `INSERT INTO comments (post_id, author, content, status, created_at, source, source_id, quote)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+     ON CONFLICT DO NOTHING`,
+    [
+      input.postId,
+      input.author || "匿名",
+      input.content,
+      input.status ?? "published",
+      input.createdAt ?? stampMinutesAgo(0),
+      input.source,
+      input.sourceId,
+      input.quote ?? "",
+    ]
+  );
+  return changes === 1;
 }
 
 export async function commentExistsRecent(postId: number, content: string, minutes = 10) {
@@ -355,13 +387,33 @@ export async function commentExistsRecent(postId: number, content: string, minut
   return Number(row?.c ?? 0) > 0;
 }
 
-export async function listComments(limit = 100) {
+export async function listComments(limit = 100, opts: { source?: string; offset?: number } = {}) {
+  const source = opts.source ?? "";
+  const offset = Math.max(0, Number(opts.offset ?? 0) || 0);
   return all<CommentRow & { post_title: string }>(
     `SELECT cm.*, p.title AS post_title
      FROM comments cm LEFT JOIN posts p ON p.id = cm.post_id
-     ORDER BY cm.id DESC LIMIT ?`,
-    [limit]
+     WHERE (? = '' OR cm.source = ?)
+     ORDER BY cm.id DESC LIMIT ? OFFSET ?`,
+    [source, source, limit, offset]
   );
+}
+
+/** 后台批量审核：一次性改多条状态（空数组直接返回，避免 IN () 语法错误） */
+export async function setCommentsStatus(ids: number[], status: string) {
+  const clean = ids.filter((id) => Number.isInteger(id) && id > 0);
+  if (!clean.length) return;
+  await run(`UPDATE comments SET status = ? WHERE id IN (${clean.map(() => "?").join(",")})`, [
+    status,
+    ...clean,
+  ]);
+}
+
+/** 按来源整批撤下（上游评论被举报/原站删除时用） */
+export async function hideCommentsBySource(source: string) {
+  await run(`UPDATE comments SET status = 'spam' WHERE source = ? AND status = 'published'`, [
+    source,
+  ]);
 }
 
 /* ---------------- feedback（/feedback 留言） ---------------- */

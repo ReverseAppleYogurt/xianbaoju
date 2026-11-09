@@ -1497,6 +1497,24 @@ ol {
   word-break: break-word;
 }
 
+/* 上游站点导入的评论：引用块 + 来源声明 */
+.comment-quote {
+  margin: 2px 0 4px;
+  padding: 6px 10px;
+  border-left: 2px solid var(--line-strong);
+  background: var(--bg-tertiary);
+  font-size: 13px;
+  color: var(--color-text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.comment-source-note {
+  margin: 0 0 10px;
+  font-size: 12px;
+  color: var(--color-text-tertiary);
+}
+
 /* ============================================================
    Footer —— 卷宗封底
    ============================================================ */

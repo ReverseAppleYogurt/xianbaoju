@@ -17,7 +17,9 @@ export async function register() {
       );
       if (process.env.SECURITY_STRICT === "1") {
         console.error("[security] SECURITY_STRICT=1 且安全配置不完整，拒绝启动");
-        process.exit(1);
+        // 通过 globalThis 访问：Next 会把 instrumentation 也编译到 Edge，
+        // 静态写 process.exit 会触发「Node API not supported in Edge Runtime」并破坏产物。
+        (globalThis as { process?: NodeJS.Process }).process?.exit(1);
       }
     }
   }

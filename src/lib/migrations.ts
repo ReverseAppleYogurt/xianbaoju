@@ -80,6 +80,23 @@ export const MIGRATIONS: Migration[] = [
         WHERE image <> '' AND image LIKE 'http%'`,
     ],
   },
+  {
+    version: 3,
+    name: "comments_upstream_source",
+    // 上游评论混入现有 comments 表：source='site' 是本站（默认值，顺带回填老行）。
+    // 去重靠部分唯一索引 (post_id, source, source_id)：本站行 source_id 为空，不参与唯一约束，
+    // 否则所有本站评论都会因 ('site','') 相同而互相冲突。
+    // 注意：不要再把这 3 列写进 schema.ts —— 新库会先建旧表，再由本迁移 ADD COLUMN，
+    // 两处都写会导致 duplicate column name，启动直接失败。
+    sql: [
+      `ALTER TABLE comments ADD COLUMN source TEXT NOT NULL DEFAULT 'site'`,
+      `ALTER TABLE comments ADD COLUMN source_id TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE comments ADD COLUMN quote TEXT NOT NULL DEFAULT ''`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_comments_source
+         ON comments(post_id, source, source_id) WHERE source_id <> ''`,
+      `CREATE INDEX IF NOT EXISTS idx_comments_source ON comments(source, id DESC)`,
+    ],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

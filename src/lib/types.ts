@@ -75,6 +75,12 @@ export type CommentRow = {
   content: string;
   status: string;
   created_at: string;
+  /** 'site' = 本站用户；其它值 = 上游站点标识（如 'cjx8'） */
+  source?: string;
+  /** 上游评论的稳定指纹或 id，用于跨轮去重；本站为空 */
+  source_id?: string;
+  /** 被引用的原文，形如「冲冲冲：蹲蹲链接」 */
+  quote?: string;
 };
 
 export type RankWindow = "1h" | "3h" | "6h";

@@ -24,6 +24,8 @@ import {
   getPost,
   getPushChannels,
   setCommentStatus,
+  setCommentsStatus,
+  hideCommentsBySource,
   setPostStatus,
   toggleAd,
   toggleChannel,
@@ -228,6 +230,29 @@ export async function hideCommentAction(id: number) {
 export async function deleteCommentAction(id: number) {
   await requireAdminAction();
   await deleteComment(id);
+  revalidatePath("/admin/comments");
+}
+
+/** 勾选多条后批量通过/隐藏（上游导入的评论量大，逐条点不现实） */
+export async function batchCommentAction(formData: FormData) {
+  await requireAdminAction();
+  const op = String(formData.get("op") ?? "");
+  const ids = formData
+    .getAll("ids")
+    .map((v) => Number(v))
+    .filter((n) => Number.isInteger(n) && n > 0);
+  const status = op === "approve" ? "published" : op === "hide" ? "spam" : "";
+  if (!status || !ids.length) return;
+  await setCommentsStatus(ids, status);
+  revalidatePath("/admin/comments");
+}
+
+/** 按来源一键撤下（例如原站批量删评、或收到侵权投诉） */
+export async function hideBySourceAction(formData: FormData) {
+  await requireAdminAction();
+  const source = String(formData.get("source") ?? "").trim();
+  if (!source || source === "site") return;
+  await hideCommentsBySource(source);
   revalidatePath("/admin/comments");
 }
 

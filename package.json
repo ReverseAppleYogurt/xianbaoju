@@ -14,6 +14,8 @@
     "dev:safe": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-dev.ps1",
     "dev:watch": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/watch-dev.ps1",
     "worker:run": "node scripts/run-source.mjs",
+    "import:comments": "node --experimental-strip-types scripts/cjx8-comments.mjs",
+    "backfill:images": "node --experimental-strip-types scripts/cjx8-image-backfill.mjs",
     "probe:authors": "node scripts/author-coverage.mjs",
     "affiliate:backfill": "node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-backfill.mjs",
     "affiliate:report": "node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-report.mjs",
@@ -32,7 +34,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "node --experimental-strip-types --test tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts tests/paging.test.ts tests/ingest.test.ts tests/queries.test.ts tests/post-images.test.ts tests/jd-union.test.ts tests/affiliate.test.ts tests/security.test.ts tests/security-hardening.test.ts tests/security-config.test.ts tests/proxy-headers.test.ts tests/feed-merge.test.ts tests/openapi-parse.test.ts",
+    "test": "node --experimental-strip-types --test tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts tests/paging.test.ts tests/ingest.test.ts tests/queries.test.ts tests/post-images.test.ts tests/jd-union.test.ts tests/affiliate.test.ts tests/security.test.ts tests/security-hardening.test.ts tests/security-config.test.ts tests/proxy-headers.test.ts tests/feed-merge.test.ts tests/openapi-parse.test.ts tests/cjx8-comments.test.ts",
     "test:contract": "node --experimental-strip-types --test tests/api-contract.test.ts",
     "soak": "node scripts/soak.mjs",
     "test:coverage": "node --experimental-strip-types --test --experimental-test-coverage tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts"
