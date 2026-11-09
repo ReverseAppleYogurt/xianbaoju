@@ -277,6 +277,31 @@
 - 单帖 8 条短链最坏 8×9s；`/api/import` 一次 40 条 → 远超 `maxDuration=300`，worker 超时重试还会二次打网关。
 - **规则**：任何「入库时调外部 API」的增强，必须有**单条 + 整批双层预算**（本次 5s/帖、8s/三平台），超预算的留空交给离线回填脚本补。
 
+---
+
+## 十、CSP 加固与 Trusted Types 实测（2026-11-09）
+
+### 10.1 `style-src 'unsafe-inline'` 可以用 CSP3 细分替代
+
+- **现象**：审计要求去掉 `style-src 'unsafe-inline'`，但全站 200+ 处 React `style={{...}}` 依赖它。
+- **根因**：`style-src` 是 `style-src-elem`（`<style>` 元素）与 `style-src-attr`（`style` 属性）的合并回退，去掉回退不等于属性也不允许。
+- **修复**：`style-src 'self'; style-src-elem 'self'; style-src-attr 'unsafe-inline'`；旧浏览器需要回退时设 `CSP_STYLE_COMPAT=1` 才在 `style-src` 里加回 `'unsafe-inline'`。
+- **验证**：`next build` + `next start` + `curl -D -` 确认响应头；Playwright 访问首页/详情页无 console error。
+- **规则**：CSP 指令有「回退」语义，细分指令只在支持 CSP3 的浏览器生效；不要把「策略文本里有 unsafe-inline」直接等同于「浏览器允许」。
+
+### 10.2 Trusted Types 默认强制在 Next 16 生产可用，但必须实测
+
+- **现象**：`require-trusted-types-for 'script'` 会不会拦 React 的 `dangerouslySetInnerHTML`（详情页正文 / JSON-LD）？
+- **实测**：Next 16 生产构建 + 客户端导航 + 详情页，Playwright 收集 console error 为空，首页/详情页正文长度正常（2659 / 996）。
+- **原因**：服务端 RSC 直接输出 HTML，客户端 hydration 复用 DOM，不重新执行 `innerHTML`；项目客户端没有其它 `innerHTML` 赋值。
+- **结论**：默认强制 TT 安全；保留 `CSP_TRUSTED_TYPES=off` 与 `CSP_STYLE_COMPAT=1` 两个回退开关。
+- **规则**：TT 兼容性不能靠框架版本猜，必须用生产构建 + 真实浏览器跑「首页 → 客户端导航 → 详情页」并收集 console error。
+
+### 10.3 多会话共享工作树：改完立刻提交，否则会被覆盖
+
+- **现象**：本地把 `csp.ts` 改成「TT 默认强制」后，另一会话提交了同名文件的旧版本，工作树被改回「TT 默认关闭」。
+- **规则**：多 agent / 多会话共享工作树时，改完要立即 `git add` 明确文件并提交；验证前先 `git show HEAD:file` 确认落盘版本，不能只看自己上一轮写的内容。
+
 ### 9.5 淘宝联盟不能照抄京东/拼多多
 
 - 淘系取链接口按「权限包」发放，没有宇宙通用方法名；猜一个默认值只会在运行时 400。

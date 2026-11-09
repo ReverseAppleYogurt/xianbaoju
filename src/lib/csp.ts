@@ -24,9 +24,8 @@ export function buildCsp(
   nonce: string,
   opts: { trustedTypes?: boolean; styleCompat?: boolean } = {}
 ): string {
-  // Trusted Types 与 Next 16 的 bootstrap / RSC flight 兼容性尚未验证：
-  // 默认关闭，部署方设 CSP_TRUSTED_TYPES=enforce 后灰度，失败即回退。
-  const trustedTypes = opts.trustedTypes ?? false;
+  // Trusted Types 默认强制；实测若与框架冲突，可设 CSP_TRUSTED_TYPES=off 回退。
+  const trustedTypes = opts.trustedTypes ?? true;
   // 旧浏览器（不支持 style-src-elem/attr）需要 style-src 里的 unsafe-inline 回退，
   // 默认关闭代表「只认 CSP3 细分」；部署方确认用户浏览器较旧时再显式打开。
   const styleCompat = opts.styleCompat ?? false;

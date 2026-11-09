@@ -58,9 +58,8 @@ test("频道 slug 只允许小写字母数字连字符", () => {
   assert.equal(isSafeSlug("a".repeat(65)), false);
 });
 
-test("CSP 策略：脚本无 unsafe-inline/eval，style 细分，Trusted Types 显式开启", () => {
+test("CSP 策略：脚本无 unsafe-inline/eval，style 细分，默认强制 Trusted Types", () => {
   const policy = buildCsp("abc123");
-  const enforced = buildCsp("abc123", { trustedTypes: true });
   const directives = policy.split(";").map((d) => d.trim());
   const find = (prefix: string) => directives.find((d) => d.startsWith(prefix)) ?? "";
   const scriptSrc = find("script-src ");
@@ -78,10 +77,10 @@ test("CSP 策略：脚本无 unsafe-inline/eval，style 细分，Trusted Types �
   // 外链图片统一走 /api/img 同源代理后，img-src 不再放通任意 HTTPS 主机
   assert.ok(!imgSrc.includes("https:"));
   assert.ok(!imgSrc.includes("https://*."));
-  // 默认不强制（与 Next 16 RSC 的兼容性未验证），显式开启才下发
-  assert.ok(!policy.includes("require-trusted-types-for"));
-  assert.match(enforced, /require-trusted-types-for 'script'/);
-  assert.match(enforced, /trusted-types default/);
+  // 默认强制 TT；显式关闭时不下发
+  assert.match(policy, /require-trusted-types-for 'script'/);
+  assert.match(policy, /trusted-types default/);
+  assert.ok(!buildCsp("x", { trustedTypes: false }).includes("require-trusted-types-for"));
   assert.match(policy, /report-uri \/api\/csp-report/);
   assert.match(policy, /report-to csp-endpoint/);
   assert.match(policy, /object-src 'none'/);
