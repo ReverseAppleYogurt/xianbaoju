@@ -4,8 +4,10 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "rea
 import Link from "next/link";
 import { parseStamp, relativeTime, shortStamp } from "@/lib/format";
 import { plainText } from "@/lib/html";
+import { safeColor, safeExternalHref } from "@/lib/safe-url";
 // 高亮词表改走轻量实现，避免把服务端的 fts（bm25 / 索引）打进客户端包
 import { extractTerms } from "@/lib/terms";
+import { mergeFeedItems } from "@/lib/feed-merge";
 import type { FeedPost } from "@/lib/types";
 import { IconComment, IconCopy, IconExternal, IconFolder } from "./icons";
 import Highlight from "./highlight";
@@ -13,6 +15,8 @@ import Highlight from "./highlight";
 const READ_KEY = "zh_read_ids";
 /** 超过 90 天的线报：券大多已失效，列表里挂个提示标签 */
 const STALE_MS = 90 * 24 * 60 * 60 * 1000;
+/** SSE 为主、轮询兜底：写库后最长 POLL_MS 内补齐，防 SSE 静默丢事件 */
+const POLL_MS = 10_000;
 
 function loadRead(): number[] {
   try {
@@ -41,7 +45,7 @@ export default function Feed({
   page: number;
   keyword?: string;
   ad?: { title: string; description: string; url: string; position: number };
-  /** 默认开启 SSE（频道/搜索页）；首页显式关闭以保持纯 SSR 首屏 */
+  /** 默认开启 SSE；首页同样开启，首屏仍由 SSR 直出，之后实时追加新帖 */
   liveEnabled?: boolean;
 }) {
   const [items, setItems] = useState<FeedPost[]>(initialItems);
@@ -179,11 +183,7 @@ export default function Feed({
       const fresh = incoming.filter((p) => !seen.has(p.id));
       if (!fresh.length) return;
 
-      fresh.sort((a, b) => (a.published_at < b.published_at ? 1 : -1));
-      const merged = [...fresh, ...prev];
-      const pinned = merged.filter((p) => p.is_pinned === 1);
-      const normal = merged.filter((p) => p.is_pinned !== 1).slice(0, pageSize);
-      const next = [...pinned, ...normal];
+      const next = mergeFeedItems(prev, fresh, pageSize);
 
       itemsRef.current = next;
       setItems(next);
@@ -193,27 +193,30 @@ export default function Feed({
       pillTimer.current = setTimeout(() => setPill(0), 8000);
     };
 
+    /** 连接建立后先拉一次补齐空窗，再按 POLL_MS 常驻兜底（SSE 正常时也跑） */
+    const refresh = async () => {
+      try {
+        const since = itemsRef.current[0]?.id ?? 0;
+        const res = await fetch(`/api/feed?since=${since}${channel ? `&channel=${channel}` : ""}`, {
+          cache: "no-store",
+        });
+        const data = (await res.json()) as { items: FeedPost[] };
+        applyIncoming(data.items ?? []);
+      } catch {
+        /* 网络抖动忽略 */
+      }
+    };
     const startPolling = () => {
       if (poll || disposed) return;
-      poll = setInterval(async () => {
-        try {
-          const since = itemsRef.current[0]?.id ?? 0;
-          const res = await fetch(
-            `/api/feed?since=${since}${channel ? `&channel=${channel}` : ""}`,
-            { cache: "no-store" }
-          );
-          const data = (await res.json()) as { items: FeedPost[] };
-          applyIncoming(data.items ?? []);
-        } catch {
-          /* 网络抖动忽略 */
-        }
-      }, 30_000);
+      void refresh();
+      poll = setInterval(() => void refresh(), POLL_MS);
     };
 
     try {
       es = new EventSource(
         `/api/feed/stream${channel ? `?channel=${encodeURIComponent(channel)}` : ""}`
       );
+      startPolling();
       es.addEventListener("post", (event) => {
         try {
           applyIncoming([JSON.parse((event as MessageEvent).data) as FeedPost]);
@@ -422,7 +425,7 @@ export default function Feed({
                   <span className="item-title">
                     {p.is_pinned ? <i className="pinned-flag">置顶</i> : null}
                     {/* 前端只靠 color 给票戳描边上色，底色留白，统一成手盖印 */}
-                    <b className="prefix" style={{ color: p.channel_color }}>
+                    <b className="prefix" style={{ color: safeColor(p.channel_color) }}>
                       {p.channel_prefix}
                     </b>
                     <Highlight text={p.title} terms={terms} />
@@ -454,7 +457,7 @@ export default function Feed({
               {ad && index === Math.max(0, ad.position - 1) ? (
                 <li>
                   <a
-                    href={ad.url}
+                    href={safeExternalHref(ad.url) ?? "#"}
                     target="_blank"
                     rel="nofollow noopener sponsored"
                     title={ad.description}

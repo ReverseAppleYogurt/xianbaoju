@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { ICP_NUMBER, SITE_NAME } from "@/lib/site-config";
 
 export default function Footer() {
   return (
@@ -6,12 +7,12 @@ export default function Footer() {
       <div className="footer-inner">
         <div className="footer-note">
           <div style={{ color: "var(--color-text-secondary)", marginBottom: 6 }}>
-            <strong style={{ letterSpacing: 2 }}>线报局</strong>
+            <strong style={{ letterSpacing: 2 }}>{SITE_NAME}</strong>
             <span className="dim"> · 全网线报，一局掌握</span>
           </div>
           本站线报由程序采集与人工整理，价格与库存随时间变化，请以下单页为准。
           <br />
-          ICP 备案：备案办理中 · © 2026 线报局 All Rights Reserved
+          {ICP_NUMBER ? `ICP 备案：${ICP_NUMBER} · ` : ""}© 2026 {SITE_NAME} All Rights Reserved
         </div>
         <div className="footer-links">
           <Link href="/about">关于本站</Link>

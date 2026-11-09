@@ -1,4 +1,6 @@
 import type { Metadata } from "next";
+import Link from "next/link";
+import { GROUP_NUMBER, GROUP_QR_URL } from "@/lib/site-config";
 
 export const metadata: Metadata = {
   title: "线报交流群",
@@ -8,6 +10,8 @@ export const metadata: Metadata = {
 };
 
 export default function AboutGroupPage() {
+  const hasGroup = Boolean(GROUP_NUMBER || GROUP_QR_URL);
+
   return (
     <>
       <h1 className="sr-only">线报交流群</h1>
@@ -22,69 +26,44 @@ export default function AboutGroupPage() {
         </p>
       </div>
 
-      {/* 上线前替换为真实群号与二维码图片 */}
-      <div className="panel" style={{ padding: "16px 18px", marginBottom: 18 }}>
+      {hasGroup ? (
         <div
+          className="panel"
+          style={{ padding: "16px 18px", marginBottom: 18, textAlign: "center" }}
+        >
+          {GROUP_NUMBER ? (
+            <div style={{ fontSize: 13, marginBottom: 12 }}>群号：{GROUP_NUMBER}</div>
+          ) : null}
+          {/^https:\/\//.test(GROUP_QR_URL) ? (
+            <p style={{ fontSize: 13 }}>
+              <a
+                href={GROUP_QR_URL}
+                target="_blank"
+                rel="nofollow noopener noreferrer"
+                style={{ color: "var(--color-primary)" }}
+              >
+                查看群二维码 →
+              </a>
+            </p>
+          ) : null}
+        </div>
+      ) : (
+        <div
+          className="panel"
           style={{
-            display: "grid",
-            gridTemplateColumns: "repeat(auto-fill,minmax(220px,1fr))",
-            gap: 16,
+            padding: "16px 18px",
+            marginBottom: 18,
+            fontSize: 13,
+            color: "var(--color-text-secondary)",
           }}
         >
-          <div style={{ textAlign: "center" }}>
-            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 6 }}>线报局 · 主群</div>
-            <div
-              style={{
-                fontSize: 12,
-                color: "var(--color-text-secondary)",
-                marginBottom: 12,
-              }}
-            >
-              群号：待补充
-            </div>
-            <div
-              style={{
-                width: 160,
-                height: 160,
-                margin: "0 auto",
-                background: "var(--bg-tertiary)",
-                display: "grid",
-                placeItems: "center",
-                fontSize: 12,
-                color: "var(--color-text-tertiary)",
-              }}
-            >
-              二维码待补
-            </div>
-          </div>
-          <div style={{ textAlign: "center" }}>
-            <div style={{ fontSize: 13, fontWeight: 500, marginBottom: 6 }}>线报局 · 交流群</div>
-            <div
-              style={{
-                fontSize: 12,
-                color: "var(--color-text-secondary)",
-                marginBottom: 12,
-              }}
-            >
-              群号：待补充
-            </div>
-            <div
-              style={{
-                width: 160,
-                height: 160,
-                margin: "0 auto",
-                background: "var(--bg-tertiary)",
-                display: "grid",
-                placeItems: "center",
-                fontSize: 12,
-                color: "var(--color-text-tertiary)",
-              }}
-            >
-              二维码待补
-            </div>
-          </div>
+          交流群暂未开放，可通过站内
+          <Link href="/feedback" style={{ color: "var(--color-primary)" }}>
+            留言反馈
+          </Link>
+          联系我们。
         </div>
-      </div>
+      )}
 
       <div className="panel" style={{ padding: "16px 18px" }}>
         <h2 style={{ fontSize: 14, margin: "0 0 8px" }}>加群须知</h2>

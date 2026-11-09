@@ -7,8 +7,8 @@
  * 注意：会直接改写库文件，**执行前请先停掉 dev/生产进程**，
  * 否则运行中的连接会与这里的写入互相干扰。
  *
- * 为什么需要：link_clicks / source_runs / push_logs 只增不减，而库越大，
- * checkpoint 与 VACUUM 的成本越高、磁盘占用越大。
+ * 为什么需要：link_clicks / source_runs / push_logs / login_codes 只增不减，
+ * 而库越大，checkpoint 与 VACUUM 的成本越高、磁盘占用越大。
  *
  * 数据层已迁到 better-sqlite3 + WAL：这里直接用它的 API，
  * 不再走 sql.js 的「读整文件 → export → 写回」（那样会漏掉 WAL 里的最新数据）。
@@ -27,8 +27,14 @@ if (!fs.existsSync(file)) {
 }
 
 const pad = (n) => String(n).padStart(2, "0");
-const d = new Date(Date.now() - days * 86_400_000);
-const cutoff = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} 00:00:00`;
+// 与 src/lib/format.ts 的站点时区口径一致：容器 TZ 不一定是 Asia/Shanghai，
+// 用进程本地 new Date() 会让 cutoff 偏最多一天，进而误删当天记录。
+const offsetMatch = /^([+-]?)(\d{1,2})(?::?(\d{2}))?$/.exec((process.env.TZ_OFFSET ?? "").trim());
+const offsetMin = offsetMatch
+  ? (offsetMatch[1] === "-" ? -1 : 1) * (Number(offsetMatch[2]) * 60 + Number(offsetMatch[3] ?? 0))
+  : 8 * 60; // 默认 Asia/Shanghai = UTC+8
+const shifted = new Date(Date.now() - days * 86_400_000 + offsetMin * 60_000);
+const cutoff = `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} 00:00:00`;
 
 const sizeBefore = fs.statSync(file).size;
 
@@ -52,6 +58,7 @@ try {
     link_clicks: count("link_clicks", "created_at"),
     source_runs: count("source_runs", "started_at"),
     push_logs: count("push_logs", "created_at"),
+    login_codes: count("login_codes", "created_at"),
   };
 
   const del = (table, column) =>
@@ -60,6 +67,11 @@ try {
   del("link_clicks", "created_at");
   del("source_runs", "started_at");
   del("push_logs", "created_at");
+  // 已使用的验证码立即清、过期的按窗口清；有效未用的码必须保留，
+  // 否则用户刚收到就被删，登录链路会莫名失败。
+  const loginCodes = db
+    .prepare(`DELETE FROM login_codes WHERE used = 1 OR created_at < ?`)
+    .run(cutoff).changes;
 
   // VACUUM 重建文件，把删除留下的空洞真正还回去（WAL 下需先 checkpoint）
   db.pragma("wal_checkpoint(TRUNCATE)");
@@ -68,7 +80,7 @@ try {
   const sizeAfter = fs.statSync(file).size;
   console.log(`[prune] 保留 ${days} 天，截止 ${cutoff}`);
   console.log(
-    `  link_clicks ${plan.link_clicks} 条 / source_runs ${plan.source_runs} 条 / push_logs ${plan.push_logs} 条`
+    `  link_clicks ${plan.link_clicks} 条 / source_runs ${plan.source_runs} 条 / push_logs ${plan.push_logs} 条 / login_codes ${loginCodes} 条`
   );
   console.log(
     `  文件 ${(sizeBefore / 1048576).toFixed(2)} MB -> ${(sizeAfter / 1048576).toFixed(2)} MB（备份 ${path.basename(backup)}）`

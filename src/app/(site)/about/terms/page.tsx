@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { CONTACT_EMAIL, LEGAL_ENTITY } from "@/lib/site-config";
 
 export const metadata: Metadata = {
   title: "用户协议",
@@ -13,15 +14,11 @@ export default function TermsPage() {
       <div className="section-title" style={{ marginTop: 0 }}>
         用户协议
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
-          最后更新：2026-10-22
+          最后更新：2026-11-09
         </span>
       </div>
 
       <div className="post-body" style={{ paddingTop: 0, fontSize: 14 }}>
-        <p className="dim">
-          本文为模板，上线前请由运营主体核对并补齐【】中的信息，必要时请律师审阅。
-        </p>
-
         <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>一、服务内容</h2>
         <p>
           线报局（下称“本站”）提供优惠信息聚合、线报检索、收藏与推送服务。
@@ -57,9 +54,22 @@ export default function TermsPage() {
 
         <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>七、联系我们</h2>
         <p>
-          运营主体：【待填】
-          <br />
-          联系邮箱：【待填】
+          {LEGAL_ENTITY ? (
+            <>
+              运营主体：{LEGAL_ENTITY}
+              <br />
+            </>
+          ) : null}
+          {CONTACT_EMAIL ? <>联系邮箱：{CONTACT_EMAIL}</> : null}
+          {!LEGAL_ENTITY && !CONTACT_EMAIL ? (
+            <>
+              如需联系，请使用站内
+              <Link href="/feedback" style={{ color: "var(--color-primary)" }}>
+                留言反馈
+              </Link>
+              。
+            </>
+          ) : null}
         </p>
 
         <p style={{ marginTop: 18 }}>

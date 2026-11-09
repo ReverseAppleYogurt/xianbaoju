@@ -1,4 +1,4 @@
-type Bucket = { hits: number[] };
+type Bucket = { hits: number[]; windowMs: number };
 
 const g = globalThis as unknown as { __zhxbRl?: Map<string, Bucket> };
 
@@ -38,7 +38,8 @@ export function rateLimit(
   const map = store();
   const cap = effectiveLimit(limit);
   const now = Date.now();
-  const bucket = map.get(key) ?? { hits: [] };
+  const bucket = map.get(key) ?? { hits: [], windowMs };
+  bucket.windowMs = windowMs;
   bucket.hits = bucket.hits.filter((t) => now - t < windowMs);
 
   if (bucket.hits.length >= cap) {
@@ -57,7 +58,9 @@ export function rateLimit(
   // 避免长期运行后 Map 膨胀
   if (map.size > 5000) {
     for (const [k, v] of map) {
-      if (!v.hits.length || now - v.hits[v.hits.length - 1] > windowMs) map.delete(k);
+      // 按「该桶自己的窗口」判断，不能用当前调用的 windowMs：
+      // 否则 60s 的调用会把 1h 窗口的登录/发码桶提前清掉。
+      if (!v.hits.length || now - v.hits[v.hits.length - 1] > v.windowMs) map.delete(k);
     }
   }
 

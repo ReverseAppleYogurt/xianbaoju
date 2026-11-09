@@ -8,7 +8,10 @@ import Ajv from "ajv";
 
 const PORT = Number(process.env.CONTRACT_PORT || 3301);
 const BASE = `http://127.0.0.1:${PORT}`;
-const TOKEN = process.env.WORKER_TOKEN || process.env.ADMIN_SECRET || "zhxb-dev-secret";
+// 测试进程与它 spawn 的服务必须用同一枚令牌：生产模式没有 dev-local-only 兜底，
+// 缺 WORKER_TOKEN 时 /api/scheduler 恒 401（干净 CI 上的既有 P0）。
+const CONTRACT_TOKEN = process.env.WORKER_TOKEN || "zhxb-contract-token";
+const TOKEN = process.env.WORKER_TOKEN || process.env.ADMIN_SECRET || CONTRACT_TOKEN;
 
 const spec = JSON.parse(fs.readFileSync(path.join(process.cwd(), "docs", "openapi.json"), "utf8"));
 const ajv = new Ajv({ strict: false, allErrors: true });
@@ -44,7 +47,9 @@ before(async () => {
     env: {
       ...process.env,
       DB_PATH: db,
-      DISABLE_SCHEDULER: "1",
+      // 契约测试自带种子数据与令牌，不依赖宿主 DB / .env.local / CI secrets
+      SEED_DEMO: "1",
+      WORKER_TOKEN: CONTRACT_TOKEN,
       RATE_LIMIT_MULTIPLIER: "50",
       NODE_ENV: "production",
     },
@@ -197,4 +202,91 @@ test("RSS / sitemap 内容类型正确", async () => {
   const sitemap = await get("/sitemap.xml");
   assert.equal(sitemap.status, 200);
   assert.match(sitemap.headers.get("content-type") || "", /xml/);
+});
+
+/* ---------------- 安全响应头 / XSS 回归（新增断言，不改动既有断言） ---------------- */
+
+test("生产响应带 nonce 型 CSP，且每次请求 nonce 都不同", async () => {
+  const [first, second] = await Promise.all([get("/"), get("/")]);
+  const policy = first.headers.get("content-security-policy") ?? "";
+  const scriptSrc =
+    policy
+      .split(";")
+      .map((d) => d.trim())
+      .find((d) => d.startsWith("script-src ")) ?? "";
+
+  assert.match(scriptSrc, /'nonce-[A-Za-z0-9+/_-]+'/);
+  assert.match(scriptSrc, /'strict-dynamic'/);
+  assert.ok(!scriptSrc.includes("unsafe-inline"));
+  assert.ok(!scriptSrc.includes("unsafe-eval"));
+  assert.match(policy, /report-uri \/api\/csp-report/);
+  assert.match(policy, /img-src 'self' data:(?![^;]*https:)/);
+  assert.equal(first.headers.get("x-csp-disabled"), null);
+  assert.match(first.headers.get("reporting-endpoints") ?? "", /csp-endpoint/);
+  assert.notEqual(policy, second.headers.get("content-security-policy"));
+});
+
+test("页面每个 script 都带与响应头一致的 nonce（含 404 分支）", async () => {
+  for (const path of ["/", "/p/abc", "/search?q=x"]) {
+    const res = await get(path);
+    const nonce = /'nonce-([A-Za-z0-9+/_-]+)'/.exec(
+      res.headers.get("content-security-policy") ?? ""
+    )?.[1];
+    assert.ok(nonce, `${path} 应下发带 nonce 的 CSP`);
+    const html = await res.text();
+    assert.ok(/<html|<!DOCTYPE/i.test(html), `${path} 应返回 HTML`);
+    const scripts = [...html.matchAll(/<script\b[^>]*>/g)].map((m) => m[0]);
+    assert.ok(scripts.length > 0, `${path} 应有框架脚本`);
+    // strict-dynamic 下缺任何一个 nonce 都会让脚本被拦；这里逐个查，不只看带 nonce 的正例
+    for (const tag of scripts) {
+      assert.match(tag, new RegExp(`nonce="${nonce}"`), `缺 nonce：${tag.slice(0, 160)}`);
+    }
+  }
+});
+
+test("搜索关键词不会被反射成可执行标签", async () => {
+  const q = encodeURIComponent("<img src=x onerror=alert(1)><script>alert(1)</script>");
+  const res = await get(`/search?q=${q}`);
+  assert.equal(res.status, 200);
+  const html = await res.text();
+  assert.ok(/<html|<!DOCTYPE/i.test(html), "搜索页应返回 HTML，而不是空白/错误响应");
+  assert.ok(!html.includes("<img src=x onerror=alert(1)>"));
+  assert.ok(!html.includes("<script>alert(1)</script>"));
+  assert.ok(html.includes("搜索"), "payload 应被当作页面文本处理");
+});
+
+test("CSP 上报端点接受报告且不回显报告体", async () => {
+  const res = await get("/api/csp-report", {
+    method: "POST",
+    headers: { "content-type": "application/csp-report" },
+    body: JSON.stringify({ "csp-report": { "violated-directive": "script-src" } }),
+  });
+  assert.equal(res.status, 204);
+  assert.equal(await res.text(), "");
+});
+
+test("生产响应无 fail-open 标记，且 RSS / sitemap 不含 XML 非法控制字符", async () => {
+  const home = await get("/");
+  assert.equal(home.headers.get("x-csp-disabled"), null);
+  for (const pathname of ["/rss.xml", "/sitemap.xml"]) {
+    const xml = await (await get(pathname)).text();
+    assert.ok(xml.startsWith("<?xml"), `${pathname} 应是 XML 文档`);
+    assert.ok(
+      !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(xml),
+      `${pathname} 含 XML 1.0 非法控制字符`
+    );
+  }
+});
+
+test("图片代理拒绝无签名与危险协议，且不会返回 200", async () => {
+  // 契约服务未配 IMG_PROXY_SECRET / ADMIN_SECRET 时会 fail-closed 返回 503，
+  // 配了则缺签名返回 403；两种情况都不允许变成开放代理。
+  for (const pathname of [
+    "/api/img",
+    "/api/img?u=javascript%3Aalert(1)&s=x",
+    "/api/img?u=https%3A%2F%2F127.0.0.1%2Fa.png&s=x",
+  ]) {
+    const res = await get(pathname);
+    assert.ok(res.status >= 400, `${pathname} 应被拒绝，实际 ${res.status}`);
+  }
 });

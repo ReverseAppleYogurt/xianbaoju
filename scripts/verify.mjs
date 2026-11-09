@@ -66,6 +66,18 @@ const STEPS = [
     command: "npm run test:contract",
     timeoutMs: 300_000,
     fullOnly: true,
+    // 生产模式没有 dev-local-only 兜底：必须给测试进程和被它 spawn 的服务同一枚令牌，
+    // 否则 /api/scheduler 恒 401，干净 CI runner 上契约测试必红。
+    // ADMIN_SECRET 同时是图片代理签名密钥；干净 runner 也必须给，否则 /api/img 恒 503
+    env: { WORKER_TOKEN: "ci-contract-token", ADMIN_SECRET: "ci-contract-secret" },
+  },
+  {
+    id: "e2e-security",
+    label: "浏览器层 XSS 回归（独立 3200 端口）",
+    command: "npm run e2e -- e2e/security.spec.ts",
+    timeoutMs: 300_000,
+    fullOnly: true,
+    dependsOn: "build",
   },
 ];
 

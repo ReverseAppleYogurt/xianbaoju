@@ -1,4 +1,5 @@
 import { getChannels, listPosts } from "@/lib/queries";
+import { escapeXml } from "@/lib/html";
 
 export const dynamic = "force-dynamic";
 
@@ -42,9 +43,9 @@ export async function GET() {
 ${urls
   .map(
     (u) =>
-      `  <url><loc>${SITE}${u.loc}</loc>${
-        "lastmod" in u && u.lastmod ? `<lastmod>${u.lastmod}</lastmod>` : ""
-      }<priority>${u.priority}</priority></url>`
+      `  <url><loc>${escapeXml(`${SITE}${u.loc}`)}</loc>${
+        "lastmod" in u && u.lastmod ? `<lastmod>${escapeXml(u.lastmod)}</lastmod>` : ""
+      }<priority>${escapeXml(u.priority)}</priority></url>`
   )
   .join("\n")}
 </urlset>`;

@@ -20,6 +20,10 @@ jobs:
       - name: 安装依赖
         run: npm ci
 
+      # verify --full 已含浏览器层 XSS 用例，干净 runner 需要自带 Chromium
+      - name: 安装 Playwright 浏览器
+        run: npx playwright install --with-deps chromium
+
       # 外循环：单一入口跑完全部判定，并把每步退出码/耗时/日志落盘成 artifacts/。
       # 不再拆成多个 step —— 防止有人只重跑某一步就宣称"CI 绿"。
       - name: 外循环验证（约束 / 风格 / lint / 类型 / 单测 / 构建 / 冒烟 / 契约）

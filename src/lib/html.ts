@@ -10,6 +10,27 @@ export function escapeHtml(input: string): string {
     .replace(/'/g, "&#39;");
 }
 
+/** XML 1.0 不允许的码点；RSS / sitemap 必须过滤，否则整份文档不可解析 */
+const XML_ILLEGAL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g;
+
+function dropLoneSurrogates(text: string): string {
+  let out = "";
+  for (const ch of text) {
+    // for...of 按码点迭代：合法 emoji 是长度 2 的字符串，孤立代理项长度为 1
+    if (ch.length === 1) {
+      const code = ch.charCodeAt(0);
+      if (code >= 0xd800 && code <= 0xdfff) continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/** HTML 转义 + XML 合法字符清洗，供 RSS / sitemap 的所有插值统一使用 */
+export function escapeXml(input: string): string {
+  return escapeHtml(dropLoneSurrogates(String(input ?? ""))).replace(XML_ILLEGAL_RE, "");
+}
+
 const URL_RE = /(https?:\/\/[^\s<>"']+)/g;
 
 /** 纯文本 -> 安全 HTML（保留换行、自动识别链接） */

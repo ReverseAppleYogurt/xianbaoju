@@ -1,5 +1,5 @@
 import { listPosts } from "@/lib/queries";
-import { escapeHtml } from "@/lib/html";
+import { escapeXml } from "@/lib/html";
 
 export const dynamic = "force-dynamic";
 
@@ -12,19 +12,19 @@ export async function GET() {
 <rss version="2.0">
   <channel>
     <title>线报局</title>
-    <link>${SITE}</link>
+    <link>${escapeXml(SITE)}</link>
     <description>全网线报，一局掌握。实时线报流。</description>
     <language>zh-CN</language>
-    <lastBuildDate>${new Date().toUTCString()}</lastBuildDate>
+    <lastBuildDate>${escapeXml(new Date().toUTCString())}</lastBuildDate>
 ${items
   .map(
     (p) => `    <item>
-      <title>${escapeHtml(p.title)}</title>
-      <link>${SITE}/p/${p.id}</link>
-      <guid isPermaLink="false">${SITE}/p/${p.id}</guid>
-      <category>${escapeHtml(p.channel_name)}</category>
-      <pubDate>${new Date(p.published_at.replace(" ", "T")).toUTCString()}</pubDate>
-      <description>${escapeHtml(p.content.slice(0, 200))}</description>
+      <title>${escapeXml(p.title)}</title>
+      <link>${escapeXml(`${SITE}/p/${p.id}`)}</link>
+      <guid isPermaLink="false">${escapeXml(`${SITE}/p/${p.id}`)}</guid>
+      <category>${escapeXml(p.channel_name)}</category>
+      <pubDate>${escapeXml(new Date(p.published_at.replace(" ", "T")).toUTCString())}</pubDate>
+      <description>${escapeXml(p.content.slice(0, 200))}</description>
     </item>`
   )
   .join("\n")}

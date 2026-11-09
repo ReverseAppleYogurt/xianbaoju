@@ -111,3 +111,41 @@
 | 限流与会话状态为单实例内存态 | `src/lib/ratelimit.ts`、`src/lib/lock.ts` | 多副本前必须上 Redis/PG，属架构级 |
 | `scripts/prune.mjs` 用本地时区拼 cutoff，与运行时口径不一致 | `scripts/prune.mjs` | 脚本为独立 .mjs，不注册 TS 解析钩子，需单独改造 |
 | 验证码明文入库、会话不可吊销 | `src/lib/queries.ts`、`src/lib/auth.ts` | 需数据迁移与密钥方案，属报告第三梯队 |
+
+---
+
+## #10  CI 建议单：图床白名单第三次被复用到浏览器加载边界（2026-11-09，AI 提；交人落地）
+
+- **复发问题**：同一份 `src/lib/image-hosts.ts` 的 `IMAGE_HOSTS` 被同时当作「next/image optimizer 的服务端 SSRF 边界」「采集/展示的宽松入库边界」与「CSP `img-src` 的浏览器加载边界」。本轮曾把 CSP `img-src` 收到该白名单，会确定性拦掉所有未登记图床（`post-gallery.tsx` 用原生 `<img>` 直连），已撤回。
+- **已复发次数 / 涉及文件**：3 次（#6 已记 2 次）；`src/lib/image-hosts.ts`、`src/lib/post-images.ts`、`src/components/post-gallery.tsx`、`src/lib/csp.ts`、`next.config.ts`、`tests/post-images.test.ts:59-83`。
+- **根因层级**：数据 / 流程（单一白名单承载三种互斥语义，且没有构建期校验防止再次耦合）。
+- **建议脚本**：`scripts/check-csp-images.mjs` 扫描 `data/zhxb.db` 的 `post_images.url` / `posts.image` / 正文 `<img>` 实际域名，与 `buildCsp()` 的 `img-src` 比对，接在 `scripts/verify.mjs` 的 constraints 之后；新图床出现时要么自动登记、要么走同源图片代理，不再靠白名单硬卡浏览器。
+- **或建议约束**：由人给 `constraints.json` 增 `{ id: "no-csp-optimizer-host-coupling", severity: "block", pattern: "img-src[^\\n]*(?:IMAGE_HOSTS|https://\\*\\.)", instead: "展示层用 img-src https: + report-to 观测；optimizer 白名单只服务 next.config.ts" }`（`rules` 数组仅人类可改）。
+- **豁免风险**：低；脚本只比对域名并报警，不拦截采集内容。
+
+以下为未覆盖项清单（非建议单，交人评估，不作为本轮交付结论）：
+
+| 项 | 证据 | 未覆盖原因 |
+|---|---|---|
+| 管理员会话对「同源 XSS 提权」无二次校验 | `src/lib/guard.ts:9`、`src/app/admin/actions.ts` 共 23 个 action | `HttpOnly` 只挡读 cookie；要防需给全部后台动作加 CSRF token / 二次口令，属产品与交互决策 |
+| `trusted-types` 强制 | `src/lib/csp.ts` | Next 16 的 bootstrap / RSC flight 内联脚本兼容性未验证，贸然启用会整站白屏 |
+| `stripTags` 反转义语义易被误用 | `src/lib/html.ts:44-46` | 改行为会改变存量正文显示效果，需一次数据回归 |
+| `sources.url` 可扩张 `/go` 动态跳转白名单的域名策略 | `src/app/admin/actions.ts:234-268`、`src/lib/queries.ts:617-628` | 需人先定允许哪些公网采集源域名；本轮只补了协议校验 |
+| 反代之后的 CSP 响应头无断言 | `deploy/nginx.conf`、`tests/api-contract.test.ts` 直连 3301 | 需部署环境或反代容器化测试，涉及外循环资产 |
+| E2E 未纳入 `verify --full` | `scripts/verify.mjs:42-70` | 该文件属未经批准不得修改资产，需人决定是否接入 |
+
+---
+
+## #11  本轮 bug 扫描结果与剩余边界（2026-11-09，AI 提；交人）
+
+本轮扫描（`P0 1 / P1 4 / P2 10`）后，代码层已处置：契约缺 `WORKER_TOKEN` 导致干净 CI 必红、伪造 `CF-Connecting-IP` 绕过限流、契约测试依赖宿主 DB、后台写入 URL 与 `/go` 口径不一致、颜色白名单误拒、URL 未归一化、限流桶混合窗口误删、`csp-report` 单桶被刷满。以下为**仍未在本轮处置**的项，均为框架或物理条件限制，交人评估：
+
+| 项 | 证据 | 边界 |
+|---|---|---|
+| `/p/999999`（格式合法但不存在）实测仍返回 200 软 404 | `src/proxy.ts:13,38`、`src/app/(site)/p/[id]/page.tsx:91-94`、`curl -s -o NUL -w "%{http_code}" http://127.0.0.1:3000/p/999999` → 200 | proxy 运行在 Edge 边界，不能直接 import `better-sqlite3` 查库；切换到 Node runtime 或改路由结构需框架级验证，本轮不引入该风险 |
+| `style-src` 完全去掉 `'unsafe-inline'` | 全站 200+ 处 React `style={{...}}` 动态属性 | 需把所有动态样式改成 CSS 变量 + class，属大范围重构；本轮仅提供 `CSP_TRUSTED_TYPES=enforce` 灰度开关，默认关闭 |
+| Trusted Types 强制 | `src/lib/csp.ts` 的 `buildCsp(opts.trustedTypes)` | Next 16 bootstrap / RSC flight 是否用 `innerHTML` 未在干净浏览器验证，贸然 `enforce` 可能白屏；需专人做 report-only 灰度后再定 |
+| GitHub 托管 runner 上的干净外循环证据 | `.github/workflows/ci.yml`（三个工作流分支已由并发会话统一为 `master`） | 本机无干净 runner 与 secrets，不能代跑；需人 push 后以 Actions 记录为准 |
+| 工作树未提交 / 并发会话在制品 / L0 逐行签字 | `git status --porcelain`、`constraints.json:8` | 外部进程状态与人工评审，代码层无法消除；本轮只产出证据包，不代签 |
+
+

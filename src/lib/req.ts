@@ -40,8 +40,12 @@ export async function clientIp(): Promise<string> {
   const trustSingleHeader = Boolean(trust) && trust !== "0" && trust !== "left";
 
   if (trustSingleHeader) {
-    const cf = pickIp(h.get("cf-connecting-ip"), true);
-    if (cf) return cf;
+    // CF-Connecting-IP 由 Cloudflare 注入；nginx 模板并不覆盖它，客户端可原样伪造。
+    // 只有部署方明确声明 TRUST_PROXY=cloudflare 时才采信，否则一律忽略。
+    if (trust === "cloudflare") {
+      const cf = pickIp(h.get("cf-connecting-ip"), true);
+      if (cf) return cf;
+    }
 
     const real = pickIp(h.get("x-real-ip"), true);
     if (real) return real;

@@ -1,5 +1,5 @@
 import { getChannelBySlug, listPosts } from "@/lib/queries";
-import { escapeHtml } from "@/lib/html";
+import { escapeXml } from "@/lib/html";
 
 export const dynamic = "force-dynamic";
 
@@ -15,19 +15,19 @@ export async function GET(_req: Request, ctx: { params: Promise<{ slug: string }
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">
   <channel>
-    <title>${escapeHtml(channel.name)}线报 - 线报局</title>
-    <link>${SITE}/c/${channel.slug}</link>
-    <description>${escapeHtml(channel.description || `${channel.name}频道的实时线报`)}</description>
+    <title>${escapeXml(channel.name)}线报 - 线报局</title>
+    <link>${escapeXml(`${SITE}/c/${channel.slug}`)}</link>
+    <description>${escapeXml(channel.description || `${channel.name}频道的实时线报`)}</description>
     <language>zh-CN</language>
-    <lastBuildDate>${new Date().toUTCString()}</lastBuildDate>
+    <lastBuildDate>${escapeXml(new Date().toUTCString())}</lastBuildDate>
 ${items
   .map(
     (p) => `    <item>
-      <title>${escapeHtml(p.title)}</title>
-      <link>${SITE}/p/${p.id}</link>
-      <guid isPermaLink="false">${SITE}/p/${p.id}</guid>
-      <pubDate>${new Date(p.published_at.replace(" ", "T")).toUTCString()}</pubDate>
-      <description>${escapeHtml(p.content.slice(0, 200))}</description>
+      <title>${escapeXml(p.title)}</title>
+      <link>${escapeXml(`${SITE}/p/${p.id}`)}</link>
+      <guid isPermaLink="false">${escapeXml(`${SITE}/p/${p.id}`)}</guid>
+      <pubDate>${escapeXml(new Date(p.published_at.replace(" ", "T")).toUTCString())}</pubDate>
+      <description>${escapeXml(p.content.slice(0, 200))}</description>
     </item>`
   )
   .join("\n")}

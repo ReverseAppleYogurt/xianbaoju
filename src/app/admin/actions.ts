@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
 import { signIn, signOut } from "@/lib/auth";
-import { requireAdmin } from "@/lib/guard";
+import { requireAdminAction } from "@/lib/guard";
 import { publish, type FeedEvent } from "@/lib/bus";
 import { publishDemoPost } from "@/lib/demo";
 import { PURGE_DEMO_SQL } from "@/lib/demo-purge";
@@ -29,10 +29,13 @@ import {
   togglePin,
   togglePushChannel,
   toggleSource,
+  getSourceHosts,
 } from "@/lib/queries";
+import { isAllowedUrl } from "@/lib/allowlist";
 import { runActiveSources, runSource } from "@/lib/ingest";
 import { testChannel } from "@/lib/push";
 import { checkLinks } from "@/lib/linkcheck";
+import { isSafeColor, isSafeSlug, safeExternalHref } from "@/lib/safe-url";
 
 function refreshAll() {
   revalidatePath("/");
@@ -83,7 +86,7 @@ export async function loginAction(formData: FormData) {
 
 /** 清理演示数据，准备上线（与启动期一次性迁移共用同一组语句，避免两处口径漂移） */
 export async function purgeDemoAction() {
-  await requireAdmin();
+  await requireAdminAction();
   for (const sql of PURGE_DEMO_SQL) await run(sql);
   await run(`INSERT OR REPLACE INTO channels_meta (k, v) VALUES ('demo_purged', '1')`);
   refreshAll();
@@ -96,32 +99,32 @@ export async function logoutAction() {
 }
 
 export async function approveAction(id: number) {
-  await requireAdmin();
+  await requireAdminAction();
   await setPostStatus(id, "published");
   await announce(id);
   refreshAll();
 }
 
 export async function rejectAction(id: number) {
-  await requireAdmin();
+  await requireAdminAction();
   await setPostStatus(id, "draft");
   refreshAll();
 }
 
 export async function pinAction(id: number, pinned: boolean) {
-  await requireAdmin();
+  await requireAdminAction();
   await togglePin(id, pinned);
   refreshAll();
 }
 
 export async function removeAction(id: number) {
-  await requireAdmin();
+  await requireAdminAction();
   await deletePost(id);
   refreshAll();
 }
 
 export async function createPostAction(formData: FormData) {
-  await requireAdmin();
+  await requireAdminAction();
   const channelId = Number(formData.get("channelId"));
   const title = String(formData.get("title") ?? "").trim();
   const content = String(formData.get("content") ?? "").trim();
@@ -131,6 +134,10 @@ export async function createPostAction(formData: FormData) {
   const status = String(formData.get("status") ?? "draft");
 
   if (!channelId || !title) return;
+  // 归一化后入库；写入闸门与 /go 运行时闸门必须一致，否则合法外链会变成点击 403 的死链
+  const href = safeExternalHref(linkUrl);
+  if (linkUrl && !href) return;
+  if (href && !isAllowedUrl(href, await getSourceHosts())) return;
 
   const id = await createPost({
     channelId,
@@ -139,7 +146,7 @@ export async function createPostAction(formData: FormData) {
     platform,
     price: priceRaw ? Number(priceRaw) : null,
     status: status === "published" ? "published" : "draft",
-    linkUrl: linkUrl || undefined,
+    linkUrl: href || undefined,
   });
 
   if (status === "published") await announce(id);
@@ -147,13 +154,13 @@ export async function createPostAction(formData: FormData) {
 }
 
 export async function publishDemoAction() {
-  await requireAdmin();
+  await requireAdminAction();
   await publishDemoPost();
   refreshAll();
 }
 
 export async function createChannelAction(formData: FormData) {
-  await requireAdmin();
+  await requireAdminAction();
   const slug = String(formData.get("slug") ?? "")
     .trim()
     .toLowerCase();
@@ -164,7 +171,10 @@ export async function createChannelAction(formData: FormData) {
   const color = String(formData.get("color") ?? "#1677ff").trim();
   const grp = String(formData.get("grp") ?? "其他线报").trim();
 
-  if (!slug || !name || !prefix) redirect("/admin/channels?error=invalid");
+  // slug 会进 URL / sitemap / RSS，color 会进内联样式；两者都在写入层卡格式
+  if (!isSafeSlug(slug) || !name || !prefix || !isSafeColor(color)) {
+    redirect("/admin/channels?error=invalid");
+  }
   if (await getChannelBySlug(slug)) redirect("/admin/channels?error=duplicate");
   const nameTaken = await one<{ taken: number }>(
     `SELECT 1 AS taken FROM channels WHERE name = ? LIMIT 1`,
@@ -182,7 +192,7 @@ export async function createChannelAction(formData: FormData) {
 }
 
 export async function toggleChannelAction(id: number, active: boolean) {
-  await requireAdmin();
+  await requireAdminAction();
   await toggleChannel(id, active);
   revalidatePath("/admin/channels");
   revalidatePath("/nav");
@@ -192,19 +202,19 @@ export async function toggleChannelAction(id: number, active: boolean) {
 /* ---------------- 评论 ---------------- */
 
 export async function approveCommentAction(id: number) {
-  await requireAdmin();
+  await requireAdminAction();
   await setCommentStatus(id, "published");
   revalidatePath("/admin/comments");
 }
 
 export async function hideCommentAction(id: number) {
-  await requireAdmin();
+  await requireAdminAction();
   await setCommentStatus(id, "spam");
   revalidatePath("/admin/comments");
 }
 
 export async function deleteCommentAction(id: number) {
-  await requireAdmin();
+  await requireAdminAction();
   await deleteComment(id);
   revalidatePath("/admin/comments");
 }
@@ -212,27 +222,27 @@ export async function deleteCommentAction(id: number) {
 /* ---------------- 采集源 ---------------- */
 
 export async function runSourceAction(id: number) {
-  await requireAdmin();
+  await requireAdminAction();
   await runSource(id);
   revalidatePath("/admin/sources");
   revalidatePath("/");
 }
 
 export async function checkLinksAction() {
-  await requireAdmin();
+  await requireAdminAction();
   await checkLinks(25);
   revalidatePath("/admin/sources");
 }
 
 export async function runAllSourcesAction() {
-  await requireAdmin();
+  await requireAdminAction();
   await runActiveSources();
   revalidatePath("/admin/sources");
   revalidatePath("/");
 }
 
 export async function addSourceAction(formData: FormData) {
-  await requireAdmin();
+  await requireAdminAction();
   const name = String(formData.get("name") ?? "").trim();
   const type = String(formData.get("type") ?? "demo");
   const channelId = Number(formData.get("channelId"));
@@ -241,6 +251,9 @@ export async function addSourceAction(formData: FormData) {
   const intervalMin = Number(formData.get("intervalMin") ?? 30);
   const config = String(formData.get("config") ?? "").trim() || "{}";
 
+  // sources.url 会进入 /go 的动态跳转白名单，必须归一化后写入
+  const sourceHref = safeExternalHref(url);
+  if (url && !sourceHref) redirect("/admin/sources?error=invalid");
   if (
     !name ||
     !Number.isFinite(channelId) ||
@@ -261,7 +274,15 @@ export async function addSourceAction(formData: FormData) {
   );
   if (nameTaken) redirect("/admin/sources?error=duplicate");
   try {
-    await createSource({ name, type, channelId, url, config, platform, intervalMin });
+    await createSource({
+      name,
+      type,
+      channelId,
+      url: sourceHref ?? url,
+      config,
+      platform,
+      intervalMin,
+    });
   } catch (err) {
     redirect(`/admin/sources?error=${errorSuffix(err)}`);
   }
@@ -269,7 +290,7 @@ export async function addSourceAction(formData: FormData) {
 }
 
 export async function toggleSourceAction(id: number, active: boolean) {
-  await requireAdmin();
+  await requireAdminAction();
   await toggleSource(id, active);
   revalidatePath("/admin/sources");
 }
@@ -277,7 +298,7 @@ export async function toggleSourceAction(id: number, active: boolean) {
 /* ---------------- 推送 ---------------- */
 
 export async function addPushChannelAction(formData: FormData) {
-  await requireAdmin();
+  await requireAdminAction();
   const name = String(formData.get("name") ?? "").trim();
   const type = String(formData.get("type") ?? "bark");
   const config = String(formData.get("config") ?? "").trim() || "{}";
@@ -293,7 +314,7 @@ export async function addPushChannelAction(formData: FormData) {
 }
 
 export async function testPushAction(id: number) {
-  await requireAdmin();
+  await requireAdminAction();
   const channel = (await getPushChannels()).find((c) => c.id === id);
   if (!channel) return;
   const result = await testChannel(channel);
@@ -302,13 +323,13 @@ export async function testPushAction(id: number) {
 }
 
 export async function togglePushAction(id: number, enabled: boolean) {
-  await requireAdmin();
+  await requireAdminAction();
   await togglePushChannel(id, enabled);
   revalidatePath("/admin/push");
 }
 
 export async function deletePushAction(id: number) {
-  await requireAdmin();
+  await requireAdminAction();
   await deletePushChannel(id);
   revalidatePath("/admin/push");
 }
@@ -316,14 +337,18 @@ export async function deletePushAction(id: number) {
 /* ---------------- 广告位 ---------------- */
 
 export async function addAdAction(formData: FormData) {
-  await requireAdmin();
+  await requireAdminAction();
   const title = String(formData.get("title") ?? "").trim();
   const description = String(formData.get("description") ?? "").trim();
   const url = String(formData.get("url") ?? "").trim();
   const position = Number(formData.get("position") ?? 8);
-  if (!title || !url || !Number.isFinite(position)) redirect("/admin/ads?error=invalid");
+  // 推广位 URL 会被直接放进 <a href>：只填非空会让 javascript: / data: 混进页面
+  const adHref = safeExternalHref(url);
+  if (!title || !adHref || !Number.isFinite(position)) {
+    redirect("/admin/ads?error=invalid");
+  }
   try {
-    await createAd({ title, description, url, position });
+    await createAd({ title, description, url: adHref, position });
   } catch (err) {
     redirect(`/admin/ads?error=${errorSuffix(err)}`);
   }
@@ -332,7 +357,7 @@ export async function addAdAction(formData: FormData) {
 }
 
 export async function toggleAdAction(id: number, active: boolean) {
-  await requireAdmin();
+  await requireAdminAction();
   await toggleAd(id, active);
   revalidatePath("/admin/ads");
   revalidatePath("/");

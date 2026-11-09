@@ -2,8 +2,11 @@ import type { Metadata, Viewport } from "next";
 import { cookies } from "next/headers";
 import "./globals.css";
 import WorkCurtain from "@/components/work-curtain";
+import { OG_IMAGE_URL } from "@/lib/site-config";
 
 const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+// 只接受 https 的自定义分享图；未配置时保持现有 /icon.svg，避免输出无效或外域图片
+const OG_IMAGE = /^https:\/\//.test(OG_IMAGE_URL) ? OG_IMAGE_URL : `${SITE_URL}/icon.svg`;
 
 const SITE_TITLE = "线报局 - 实时监控 · AI 精选 · 好价羊毛一网打尽";
 const SITE_DESCRIPTION =
@@ -25,7 +28,7 @@ export const metadata: Metadata = {
     title: "线报局 - 全网线报，一局掌握",
     description: "实时线报流 · AI 精选 · 多通道推送",
     locale: "zh_CN",
-    images: [{ url: `${SITE_URL}/icon.svg` }], // TODO: 换成 1200×630 的 og.png 后替换
+    images: [{ url: OG_IMAGE }],
   },
   twitter: {
     card: "summary_large_image",

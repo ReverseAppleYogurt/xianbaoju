@@ -3,6 +3,7 @@ import Feed from "@/components/feed";
 import Pagination from "@/components/pagination";
 import { getChannels, listPosts, PAGE_SIZE } from "@/lib/queries";
 import { toFeedItems } from "@/lib/feed-items";
+import { safeColor } from "@/lib/safe-url";
 
 export const dynamic = "force-dynamic";
 
@@ -34,7 +35,7 @@ export default async function HomePage({
       <nav className="chan-bar" aria-label="频道">
         {topChannels.map((c) => (
           <Link key={c.slug} className="chan" href={`/c/${c.slug}`}>
-            <b style={{ color: c.color }}>{c.prefix}</b>
+            <b style={{ color: safeColor(c.color) }}>{c.prefix}</b>
             {c.name}
           </Link>
         ))}
@@ -45,7 +46,7 @@ export default async function HomePage({
         total={total}
         pageSize={PAGE_SIZE}
         page={effectivePage}
-        liveEnabled={false}
+        liveEnabled
       />
 
       <Pagination page={effectivePage} pages={pages} base="/" />

@@ -6,6 +6,7 @@ import Pagination from "@/components/pagination";
 import Ranking from "@/components/ranking";
 import { getActiveAds, getChannelBySlug, listPosts, rankPosts, PAGE_SIZE } from "@/lib/queries";
 import { toFeedItems } from "@/lib/feed-items";
+import { safeColor } from "@/lib/safe-url";
 
 export const dynamic = "force-dynamic";
 
@@ -60,7 +61,7 @@ export default async function ChannelPage({
       <div className="section-title" style={{ marginTop: 0 }}>
         <span
           className="prefix"
-          style={{ color: channel.color, width: 20, height: 20, lineHeight: "18px" }}
+          style={{ color: safeColor(channel.color), width: 20, height: 20, lineHeight: "18px" }}
         >
           {channel.prefix}
         </span>

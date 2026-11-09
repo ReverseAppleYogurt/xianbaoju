@@ -1,30 +1,28 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { buildCsp, cspDisabledReason, cspEnabled } from "./lib/csp";
 
 /**
  * Next 16 的 proxy（原 middleware）：
  * 1. 非法详情页 id 返回真正的 404，避免流式渲染下的软 404 被搜索引擎收录；
- * 2. 生产环境下发 nonce 型 CSP，Next 会把 nonce 注入框架脚本，JSON-LD 手动带。
+ * 2. 下发 nonce 型 CSP，Next 会把 nonce 注入框架脚本，JSON-LD 手动带。
+ *    策略本身在 lib/csp.ts（纯函数，可被单测断言），开关由 cspEnabled() 决定：
+ *    生产强制启用；next dev 一律关闭（HMR 依赖 eval / 无 nonce 内联脚本）；
+ *    非开发态 NODE_ENV 误配时可用 CSP_ENFORCE=1 兜底。
  */
 
 const POST_ID_RE = /^[1-9]\d{0,9}$/;
+const REPORTING_ENDPOINTS = 'csp-endpoint="/api/csp-report"';
 
-function csp(nonce: string): string {
-  return [
-    "default-src 'self'",
-    `script-src 'self' 'nonce-${nonce}' 'strict-dynamic'`,
-    // 站点大量使用 React style 属性与主题变量，必须允许内联样式；脚本不允许
-    "style-src 'self' 'unsafe-inline'",
-    "img-src 'self' data: https:",
-    "font-src 'self' data:",
-    "connect-src 'self'",
-    "media-src 'self' https:",
-    "manifest-src 'self'",
-    "object-src 'none'",
-    "base-uri 'self'",
-    "form-action 'self'",
-    "frame-ancestors 'self'",
-    "upgrade-insecure-requests",
-  ].join("; ");
+function applyCspHeaders(res: NextResponse, policy: string): NextResponse {
+  const reason = cspDisabledReason();
+  if (reason) {
+    // 不静默 fail-open：部署自检与契约测试都能断言这个头
+    res.headers.set("x-csp-disabled", reason);
+    return res;
+  }
+  res.headers.set("Content-Security-Policy", policy);
+  res.headers.set("Reporting-Endpoints", REPORTING_ENDPOINTS);
+  return res;
 }
 
 export function proxy(req: NextRequest) {
@@ -32,12 +30,15 @@ export function proxy(req: NextRequest) {
   const matched = /^\/p\/([^/]+)\/?$/.exec(pathname);
 
   const nonce = crypto.randomUUID().replace(/-/g, "");
-  const policy = csp(nonce);
+  const policy = buildCsp(nonce, {
+    trustedTypes: process.env.CSP_TRUSTED_TYPES === "enforce",
+  });
+  const enabled = cspEnabled();
 
   // Next 会从请求头的 CSP 里取 nonce 并注入自己的脚本；响应头再下发同一份策略
   const requestHeaders = new Headers(req.headers);
   requestHeaders.set("x-nonce", nonce);
-  if (process.env.NODE_ENV === "production") {
+  if (enabled) {
     requestHeaders.set("Content-Security-Policy", policy);
   }
 
@@ -49,17 +50,11 @@ export function proxy(req: NextRequest) {
       status: 404,
       request: { headers: requestHeaders },
     });
-    if (process.env.NODE_ENV === "production") {
-      res.headers.set("Content-Security-Policy", policy);
-    }
-    return res;
+    return applyCspHeaders(res, policy);
   }
 
   const res = NextResponse.next({ request: { headers: requestHeaders } });
-  if (process.env.NODE_ENV === "production") {
-    res.headers.set("Content-Security-Policy", policy);
-  }
-  return res;
+  return applyCspHeaders(res, policy);
 }
 
 /** 只跳过静态产物，所有 HTML/接口路由统一带 CSP 与 nonce */

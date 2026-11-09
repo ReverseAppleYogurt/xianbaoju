@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { CONTACT_EMAIL, ICP_NUMBER, LEGAL_ENTITY } from "@/lib/site-config";
 
 export const metadata: Metadata = {
   title: "隐私政策",
@@ -13,15 +14,11 @@ export default function PrivacyPage() {
       <div className="section-title" style={{ marginTop: 0 }}>
         隐私政策
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
-          最后更新：2026-10-22
+          最后更新：2026-11-09
         </span>
       </div>
 
       <div className="post-body" style={{ paddingTop: 0, fontSize: 14 }}>
-        <p className="dim">
-          本文为模板，上线前请由运营主体核对并补齐【】中的信息，必要时请律师审阅。
-        </p>
-
         <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>一、我们收集的信息</h2>
         <p>
           1. 账号信息：你登录时提供的邮箱地址，以及由邮箱前缀生成的昵称。
@@ -66,11 +63,28 @@ export default function PrivacyPage() {
 
         <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>七、联系我们</h2>
         <p>
-          运营主体：【待填：公司/个人名称】
-          <br />
-          联系邮箱：【待填：contact@example.com】
-          <br />
-          备案号：【待填：ICP 备案号】
+          {LEGAL_ENTITY ? (
+            <>
+              运营主体：{LEGAL_ENTITY}
+              <br />
+            </>
+          ) : null}
+          {CONTACT_EMAIL ? (
+            <>
+              联系邮箱：{CONTACT_EMAIL}
+              <br />
+            </>
+          ) : null}
+          {ICP_NUMBER ? <>备案号：{ICP_NUMBER}</> : null}
+          {!LEGAL_ENTITY && !CONTACT_EMAIL && !ICP_NUMBER ? (
+            <>
+              如需行使上述权利，请使用站内
+              <Link href="/feedback" style={{ color: "var(--color-primary)" }}>
+                留言反馈
+              </Link>
+              联系我们。
+            </>
+          ) : null}
         </p>
 
         <p style={{ marginTop: 18 }}>

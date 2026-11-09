@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { dateOnly } from "@/lib/format";
 import { getActivities } from "@/lib/queries";
+import { safeColor, safeExternalHref } from "@/lib/safe-url";
 import type { Activity } from "@/lib/types";
 
 export const metadata: Metadata = {
@@ -99,7 +100,7 @@ export default async function HuodongPage({
                   width: 40,
                   height: 40,
                   borderRadius: 10,
-                  background: activity.color,
+                  background: safeColor(activity.color),
                   color: "#fff",
                   display: "grid",
                   placeItems: "center",
@@ -124,7 +125,7 @@ export default async function HuodongPage({
 
               <a
                 className="btn btn-primary"
-                href={activity.url}
+                href={safeExternalHref(activity.url) ?? "#"}
                 target="_blank"
                 rel="nofollow noopener noreferrer"
                 style={{ flex: "0 0 auto" }}

@@ -35,31 +35,28 @@ const ROW_WIDTHS = [
   "45%",
 ];
 
-/** 首页骨架：6 宫格快捷区 + 30 行列表 */
+/** 首页骨架：与真实首页一致的单行列表（50 条/页）；首页已移除六宫格快捷区 */
 export default function HomeLoading() {
   return (
     <div aria-busy="true" aria-label="加载中">
-      <div className="quick-grid">
-        {Array.from({ length: 6 }, (_, i) => (
-          <div key={`tile-${i}`} className="skeleton" style={bar("100%", 34)} />
-        ))}
-      </div>
-
       <ul className="list">
-        {ROW_WIDTHS.map((width) => (
-          <li
-            key={width}
-            style={{ display: "flex", alignItems: "center", gap: 14, padding: "7px 10px" }}
-          >
-            <span className="skeleton" style={{ ...bar(40, 40), flex: "0 0 auto" }} />
-            <span
-              style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}
+        {Array.from({ length: 50 }, (_, i) => {
+          const width = ROW_WIDTHS[i % ROW_WIDTHS.length];
+          return (
+            <li
+              key={i}
+              style={{ display: "flex", alignItems: "center", gap: 14, padding: "7px 10px" }}
             >
-              <span className="skeleton" style={bar(width, 13)} />
-              <span className="skeleton" style={bar("28%", 10)} />
-            </span>
-          </li>
-        ))}
+              <span className="skeleton" style={{ ...bar(40, 40), flex: "0 0 auto" }} />
+              <span
+                style={{ flex: 1, minWidth: 0, display: "flex", flexDirection: "column", gap: 6 }}
+              >
+                <span className="skeleton" style={bar(width, 13)} />
+                <span className="skeleton" style={bar("28%", 10)} />
+              </span>
+            </li>
+          );
+        })}
       </ul>
     </div>
   );

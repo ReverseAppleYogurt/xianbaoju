@@ -25,7 +25,10 @@ if [ ! -f "$APP_DIR/package.json" ]; then
   echo "没找到 $APP_DIR/package.json：请先把项目上传到 $APP_DIR"; exit 1
 fi
 if [ ! -f "$APP_DIR/deploy/.env.production" ]; then
-  echo "缺少生产配置：先在本机跑 node deploy/generate-secrets.mjs 并一并上传"; exit 1
+  echo "缺少生产配置 deploy/.env.production（含随机密钥，已被 .gitignore 排除，不会随 git clone 带过来）。"
+  echo "请在本机已 npm install 的目录执行：node deploy/generate-secrets.mjs"
+  echo "再把生成的 deploy/.env.production 上传到 $APP_DIR/deploy/ 后重跑本脚本。"
+  exit 1
 fi
 
 echo "==> 1/7 安装免费组件（Docker / Nginx / certbot）"
@@ -72,7 +75,10 @@ else
   echo "沿用现有 .env.local（不覆盖，保护已填的 SMTP 等配置）"
 fi
 
-echo "==> 3/7 配置 Nginx 反代（SSE 关缓冲 / 采集接口长超时）"
+echo "==> 3/7 配置 Nginx 反代（SSE 关缓冲 / 采集接口长超时 / 反代层限流）"
+# limit_req_zone 只能定义在 http{}：conf.d/*.conf 会被 nginx.conf 的 http{} include，
+# 必须先安装再生成站点配置，否则 nginx -t 会因未定义 zone 失败。
+install -m 644 "$APP_DIR/deploy/nginx-limits.conf" /etc/nginx/conf.d/xianbaoju-limits.conf
 sed "s/__DOMAIN__/$DOMAIN/g" "$APP_DIR/deploy/nginx.conf" \
   > /etc/nginx/sites-available/xianbaoju
 ln -sf /etc/nginx/sites-available/xianbaoju /etc/nginx/sites-enabled/xianbaoju
@@ -129,11 +135,15 @@ echo "  后台：https://$DOMAIN/admin（密码见 $APP_DIR/.env.local 的 ADMIN
 echo "  采集日志：/var/log/xianbaoju-worker.log"
 echo "  拨测日志：/var/log/xianbaoju-health.log"
 echo
-echo "还需你补三项（都不花钱）："
-echo "  1. .env.local 的 SMTP_USER / SMTP_PASS（QQ 邮箱授权码），不配则用户邮箱登录被拒"
-echo "  2. .env.local 的 VAPID_SUBJECT 改成真实邮箱"
-echo "  3. 备案号填进 /about/privacy 与页脚"
-echo "改完执行：cd $APP_DIR && docker compose --env-file .env.local up -d --build"
+echo "还需你补齐（按优先级，页面已支持留空隐藏，不会出现【待填】占位）："
+echo "  1. SMTP_USER / SMTP_PASS（QQ 邮箱授权码），不配则用户邮箱登录被拒"
+echo "  2. VAPID_SUBJECT 改成真实邮箱；NTFY_TOPIC 填随机串开启异常告警"
+echo "  3. NEXT_PUBLIC_LEGAL_ENTITY / CONTACT_EMAIL / ICP_NUMBER：填了才显示主体与备案号"
+echo "  4. NEXT_PUBLIC_OG_IMAGE_URL（1200x630 分享图）、GROUP_NUMBER / GROUP_QR_URL、FRIEND_LINKS"
+echo "  5. 联盟三家键（可选，只影响变现）；Sentry DSN 或外部每分钟 /api/health 拨测"
+echo "  6. 采集源授权与图片版权确认；首次备份恢复到测试目录演练一次"
+echo "改运行时变量：cd $APP_DIR && docker compose --env-file .env.local up -d"
+echo "只有改了 NEXT_PUBLIC_* 才需要重建：cd $APP_DIR && docker compose --env-file .env.local up -d --build"
 echo
 echo "免费告警：在 .env.local 填 NTFY_TOPIC=随机串，异常会推到 https://ntfy.sh/<topic>"
 echo "验证：curl -s -H \"x-worker-token: <.env.local 里的 WORKER_TOKEN>\" https://$DOMAIN/api/health"

@@ -8,9 +8,11 @@ import PostGallery from "@/components/post-gallery";
 import ShareButton from "@/components/share-button";
 import { getComments, getPost, getRelated, isFavorited } from "@/lib/queries";
 import { excerpt, renderContent } from "@/lib/html";
+import { imgProxyUrl } from "@/lib/img-proxy";
 import { money, relativeTime, shortStamp } from "@/lib/format";
 import { currentUser } from "@/lib/user-auth";
 import { isStorableImage } from "@/lib/post-images";
+import { safeColor } from "@/lib/safe-url";
 import { toggleFavoriteAction } from "./actions";
 import CommentForm from "./comment-form";
 import { IconComment, IconExternal, IconFolder } from "@/components/icons";
@@ -159,7 +161,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           <h1 className="post-title">{post.title}</h1>
           <div className="post-meta">
             <span>
-              <b className="prefix" style={{ color: post.channel_color }}>
+              <b className="prefix" style={{ color: safeColor(post.channel_color) }}>
                 {post.channel_prefix}
               </b>
               {post.channel_name}
@@ -184,7 +186,10 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           </div>
         </header>
 
-        <PostGallery images={post.images} alt={post.title} />
+        <PostGallery
+          images={post.images.map((image) => ({ ...image, url: imgProxyUrl(image.url) }))}
+          alt={post.title}
+        />
 
         <div
           className="post-body"
@@ -260,7 +265,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
               <li key={r.id}>
                 <Link href={`/p/${r.id}`}>
                   <span className="item-title">
-                    <b className="prefix" style={{ color: r.channel_color }}>
+                    <b className="prefix" style={{ color: safeColor(r.channel_color) }}>
                       {r.channel_prefix}
                     </b>
                     {r.title}

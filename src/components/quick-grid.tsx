@@ -1,13 +1,14 @@
 import Link from "next/link";
 import type { Activity } from "@/lib/types";
+import { safeColor, safeExternalHref } from "@/lib/safe-url";
 
 export default function QuickGrid({ activities }: { activities: Activity[] }) {
   const tiles = [
     ...activities.map((a) => ({
       prefix: a.title.slice(0, 1),
       label: a.platform === "京东" ? "京东超红" : a.platform === "淘宝" ? "淘宝超红" : "百亿补贴",
-      href: a.url,
-      color: a.color,
+      href: safeExternalHref(a.url) ?? "#",
+      color: safeColor(a.color),
       external: true,
     })),
     { prefix: "榜", label: "一小时排行", href: "/rank/1h", color: "#c0362c", external: false },

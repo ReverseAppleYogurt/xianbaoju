@@ -122,11 +122,13 @@ async function sendWebpush(_cfg: Config, p: PushPayload) {
   const publicKey = process.env.VAPID_PUBLIC_KEY;
   const privateKey = process.env.VAPID_PRIVATE_KEY;
   if (!publicKey || !privateKey) throw new Error("未配置 VAPID 密钥");
-  webpush.setVapidDetails(
-    process.env.VAPID_SUBJECT || "mailto:admin@example.com",
-    publicKey,
-    privateKey
-  );
+  // 优先用运营方配置；否则退到本站 https 域名（web-push 要求 mailto: 或 https://），
+  // 两者都没有时用中性本地值，绝不把 example.com 这类示例地址带进生产请求。
+  const site = (process.env.NEXT_PUBLIC_SITE_URL ?? "").trim();
+  const subject =
+    process.env.VAPID_SUBJECT?.trim() ||
+    (/^https:\/\//.test(site) ? site : "mailto:admin@localhost");
+  webpush.setVapidDetails(subject, publicKey, privateKey);
 
   const subs = await getPushSubscriptions();
   if (!subs.length) throw new Error("没有已订阅的浏览器");
