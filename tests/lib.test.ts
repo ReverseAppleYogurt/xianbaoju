@@ -8,7 +8,7 @@ import { findDuplicate, normalize, similarity } from "../src/lib/dedupe.ts";
 import { detectPlatform, extractPrice, hasRisk, ruleTitle } from "../src/lib/ai.ts";
 import { isAllowedUrl } from "../src/lib/allowlist.ts";
 import { assertPublicUrl } from "../src/lib/ssrf.ts";
-import { parseStamp, relativeTime } from "../src/lib/format.ts";
+import { parseStamp, relativeTime, stamp } from "../src/lib/format.ts";
 import { escapeHtml, excerpt, plainText, renderContent, stripTags } from "../src/lib/html.ts";
 import { peekRateLimit, rateLimit } from "../src/lib/ratelimit.ts";
 import { checkAdminLoginLimit, checkSendCodeLimit } from "../src/lib/login-limits.ts";
@@ -189,12 +189,9 @@ test("读缓存：命中后不再执行取数函数，写操作可清空", async
 });
 
 test("时间格式：刚刚 / 分钟前", () => {
-  const now = new Date();
-  const stampStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(
-    now.getDate()
-  ).padStart(2, "0")} ${String(now.getHours()).padStart(2, "0")}:${String(
-    now.getMinutes()
-  ).padStart(2, "0")}:00`;
+  // 必须用 stamp()（站点时区）生成字符串：用 new Date() 的本地字段拼，
+  // 在 UTC runner 上会被按 Asia/Shanghai 解释成 8 小时前（CI 假红）。
+  const stampStr = stamp();
   assert.equal(relativeTime(stampStr), "刚刚");
   assert.ok(parseStamp(stampStr).getTime() <= Date.now());
 });
