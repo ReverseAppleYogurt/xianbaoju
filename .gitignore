@@ -41,3 +41,6 @@ blob-report/
 .env
 .env.*
 !.env.example
+
+# IDE 会话数据（CodeBuddy 本地记忆/缓存），不属于工程资产
+.workbuddy/
