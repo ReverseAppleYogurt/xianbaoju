@@ -9,6 +9,12 @@ RUN npm ci --omit=dev --no-audit --no-fund
 
 FROM node:22-bookworm-slim AS builder
 WORKDIR /app
+# better-sqlite3 在 Linux 上若没命中预编译二进制会回退 node-gyp 源码编译，
+# 而 slim 镜像不带 Python 与编译器（CI 实测 gyp ERR! find Python → 构建失败）。
+# 显式装齐构建工具：只影响 builder 层，不进最终 runner 镜像。
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends python3 make g++ \
+  && rm -rf /var/lib/apt/lists/*
 COPY package.json package-lock.json ./
 RUN npm ci --no-audit --no-fund
 COPY . .
