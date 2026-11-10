@@ -365,3 +365,63 @@
 
 - 本次五个角色（盈利模式分析 / 测试缺口 / 代码评审 / 约束监督 / 终审复核）共提出 3 个阻断级、8 个建议级问题，其中「转链结果不可见」「/go 拦掉自家收益」「商品直链不参与转链」都是**单测和 typecheck 全绿也发现不了**的逻辑断点。
 - **规则**：功能"跑通"后必须再跑一次独立评审，且评审必须带 file:line 证据；终审要在修复后重跑，防止"改了一半"。
+
+---
+
+## 十二、安全收口与并发交付（2026-11-11）
+
+### 12.1 并发会话共享工作树：任何「当前状态」都必须现场复核
+
+- **现象**：同一工作区有多会话并发改/提交，本轮 HEAD 连续变化 `3ebea1a → dcd134d → 2a87e1f → 0292ddb → a388523`；提交前 `porcelain` 从 0 涨到 41；`constraints.json` 被另一会话提交升级 L1；`format:check` 被并发新增的 `e2e/filters.spec.ts` 挡住。
+- **根因**：工作树没有文件锁，多个 agent/人会话共用同一 git 工作区，状态天然漂移。
+- **修复**：每轮开工/交付现场跑 `git log -1` + `git status --porcelain`；提交只 `git add -- <本轮明确路径>`，禁止 `add -A`；证据包记录 `gitCommit` 与冻结窗口；并发新增文件只做纯格式化，不纳入暂存区。
+- **规则**：没有现场复核的「当前状态」一律不可信；交付必须写清哪些改动属于本轮、哪些属于并发会话。
+
+### 12.2 `guard-verify.ps1` 不能同步跑：约 12 分钟工具超时会杀掉 build
+
+- **现象**：同步执行 guard 在 `[6/9] 生产构建` 处被中断，`verify_exit=-1`；但 `manifest.json` 仍把 15 分钟窗口内**旧的** `verify-*.json` 当本次结果，出现 `verdict.ok=true` 与 `verifyExit=-1` 矛盾。
+- **根因**：IDE 工具对单次命令有时长上限；guard 取证按文件修改时间取「最新」，不校验时间戳是否属于本次运行。
+- **修复**：`Start-Process powershell -ArgumentList ... -RedirectStandardOutput` 后台启动，轮询最新 `guard-<stamp>/recovery.json`；判定前打开原始 `verify-*.json` 核对 `gitCommit`/`steps`，再看 manifest 的 `verifyExit`/`prohibitions`。
+- **规则**：长构建一律后台 + 轮询；manifest 只是索引，不能只看 `verdict.ok`。
+
+### 12.3 `.mjs` 里写 TS 类型注解：`npm test` 绿但 prettier 直接 SyntaxError
+
+- **现象**：`scripts/verify.mjs` 写了 `function scrub(text: string)`，`npm test` 仍 195/195 绿，`prettier --check` 报 `SyntaxError: Unexpected token, expected "," (50:20)`，`format:check` exit 2。
+- **根因**：`.mjs` 由 Node 直接解析、无 TS 转换；单测不覆盖该文件，所以「测试绿」是假信号。
+- **规则**：改 `.mjs` 只看 test 等于自证；`npm run format:check` 是这类语法的唯一闸门。
+
+### 12.4 `NODE_ENV` 单点降级：漏配一个变量就把公开口令/固定令牌带上公网
+
+- **现象**：`auth.ts` 非 production 返回 `zihai2026`、`worker-auth.ts` 返回 `dev-local-only`、`csp.ts` 非 production 关闭 CSP；standalone/PM2 漏设 `NODE_ENV` 时整套防护静默失效，`security-status` 还返回 404 让人看不出来。
+- **根因**：把「是否生产」当成唯一安全开关，dev 便捷值与生产默认值共用同一分支。
+- **修复**：唯一豁免点 `insecureDevAllowed()`（`NODE_ENV=development` **且** `ALLOW_INSECURE_DEV=1`）；其余按生产口径；非生产也报 critical 但不阻断；CSP 只在真正的 `next dev` 关闭；登录验证码打印、预览隧道、采集脚本同步该口径。
+- **规则**：安全默认值只允许「显式双条件」豁免，不能用「非生产」当放行。
+
+### 12.5 E2E 凭据在 webServer 与测试进程之间不共享
+
+- **现象**：`playwright.config.ts` 的 `webServer.env` 只作用于 server 子进程，`e2e/admin.spec.ts` 读测试进程自己的 `process.env`；两端各自回退 `zihai2026` 才「碰巧对齐」。只改一端必红；本地 `reuseExistingServer: true` 还会复用旧凭据的常驻服务。
+- **修复**：config 顶层 `Object.assign(process.env, creds)` + `webServer.env` 双注入同一组 `randomBytes`；`e2e-server.mjs` 与 `admin.spec.ts` 缺失即 fail-fast；`reuseExistingServer=false`。
+- **规则**：跨进程凭据必须有单一生成点并双注入，不能靠两端相同的 fallback 字面量。
+
+### 12.6 URL 白名单只比 hostname 会被 userinfo/端口/编码绕过
+
+- **现象**：`isAllowedUrl` 只看 `url.hostname`，`https://evil@jd.com/x`、`https://jd.com:8080/x`、反斜杠与 `%2f` 变体都能通过；`/go` 再把 DB 原串直接交给 `Location`。
+- **修复**：结构闸门（协议 / userinfo / 与协议匹配的端口 / IP 字面量 / 控制字符 / 反斜杠 / hostname 结构）并返回归一化 `url.href` 再 302；逐跳端口收紧做成 **opt-in**，只给跟随不可信 302 的采集/短链/失效检测开启。
+- **规则**：白名单必须校验结构并输出归一化值；通用收紧要按调用点 opt-in，避免图片 CDN/联盟网关/自定义端口源被误杀。
+
+### 12.7 CSP 探针把 Report-Only 报成「已强制」
+
+- **现象**：`securityFlags.csp` 只调 `cspEnabled`，`CSP_REPORT_ONLY=1` 时页面完全不阻断，探针仍 `csp:true`。
+- **修复**：`csp = cspEnabled && CSP_REPORT_ONLY !== "1"`；灰度只记 **warn**，因为 critical 会被 `SECURITY_STRICT=1` 直接拒绝启动。
+- **规则**：探针必须区分「已生成」与「已强制」；灰度开关的告警级别不能把灰度本身打死。
+
+### 12.8 部署脚本不在 verify 的 10 步里
+
+- **现象**：`deploy/setup-server.sh`、`preview-tunnel.ps1`、`docker-compose.yml` 改动后 `npm run verify -- --full` 仍 10/10，但不代表部署行为正确；`certbot` 失败若直接 `exit 1` 会跳过 cron 安装，形成「纯 HTTP 在跑却没有采集/拨测」的半部署。
+- **修复**：shell 用 `bash -n`、PowerShell 用 `[Parser]::ParseFile` 做语法闸门；证书/nginx 校验失败先装 cron 再中止；真机验收落到 `deploy/verify-deployment.sh`（`check` 必检、`todo` 待落地）。
+- **规则**：部署脚本改动必须在交付里标注「不在外循环覆盖范围」，并用真机脚本验收。
+
+### 12.9 `constraints.json` 的 rules 只允许人改
+
+- **现象**：用户说「全批准」，但 `AGENTS.md` 第 0 节仍写「rules 数组只允许人类修改」；#12 先例也是人批准外循环资产、rules 仍由人维护。
+- **规则**：「全批准」不等于授权 AI 改 `rules`/`trustLadder`；AI 只给可粘贴文本 + `scan` 扩展建议，阶段升级由人提交（本次人自己提交 `0292ddb` 升 L1）。
