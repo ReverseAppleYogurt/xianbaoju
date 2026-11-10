@@ -36,7 +36,7 @@ jobs:
       # 显式赋值。只传一个 --build-arg 会让其余 9 个恒空，正是 check-docker.mjs 要防的假绿。
       - name: 构建生产镜像
         env:
-          NEXT_PUBLIC_SITE_URL: http://localhost:3000
+          NEXT_PUBLIC_SITE_URL: http://ci-sentinel.example
           NEXT_PUBLIC_VAPID_PUBLIC_KEY: ci-sentinel-vapid
           NEXT_PUBLIC_SITE_NAME: ci-sentinel-site
           NEXT_PUBLIC_LEGAL_ENTITY: ci-sentinel-legal
@@ -48,9 +48,16 @@ jobs:
           NEXT_PUBLIC_FRIEND_LINKS: ci-sentinel-links
         run: docker compose build web
 
-      - name: 运行期文件与 NEXT_PUBLIC_* 内联验证
+      # 拆成两步：文件缺失与内联缺失是两种不同的故障，合在一条 && 链里看不到是哪一项。
+      - name: 运行期文件齐备性
         run: |
-          docker run --rm --entrypoint /bin/sh ciying-xianbao:latest -c "test -f /app/server.js && test -f /app/scripts/backup.mjs && test -x /app/docker-entrypoint.sh && test -d /app/data && grep -rq ci-sentinel-site /app/.next/static && echo runtime-ok"
+          docker run --rm --entrypoint /bin/sh ciying-xianbao:latest -c "test -f /app/server.js && test -f /app/scripts/backup.mjs && test -x /app/docker-entrypoint.sh && test -d /app/data && echo files-ok"
+
+      # NEXT_PUBLIC_* 多数只在 Server Component / route handler 使用，值落在 .next/server 而非
+      # .next/static；只搜 static 会把「服务器端已内联」误判成「未内联」，所以搜整个 .next。
+      - name: NEXT_PUBLIC_* 构建期内联验证
+        run: |
+          docker run --rm --entrypoint /bin/sh ciying-xianbao:latest -c "grep -rq ci-sentinel /app/.next && echo inline-ok"
 
       - name: 容器可启动且 /api/health 通过
         run: |

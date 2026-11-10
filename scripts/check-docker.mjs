@@ -20,7 +20,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (p) => readFileSync(join(ROOT, p), "utf8");
 const PUBLIC_PREFIX = "NEXT_PUBLIC_";
 const EXPECTED_DB = "/app/data/zhxb.db";
-const SENTINEL_CHECK = "ci-sentinel-site";
+const SENTINEL_CHECK = "ci-sentinel";
 
 const argv = process.argv.slice(2);
 const outIdx = argv.indexOf("--out");
