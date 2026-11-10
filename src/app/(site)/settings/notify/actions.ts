@@ -11,6 +11,7 @@ import {
   togglePushRule,
 } from "@/lib/queries";
 import { isPushRuleKind, normalizeKeyword } from "@/lib/push-rules";
+import { invalidatePushRulesCache } from "@/lib/push";
 import { isSafeSlug } from "@/lib/safe-url";
 import { currentUser } from "@/lib/user-auth";
 import { rateLimit } from "@/lib/ratelimit";
@@ -75,6 +76,7 @@ export async function addPushRuleAction(formData: FormData) {
     value,
     minPrice: parseMinPrice(text(formData, "minPrice")),
   });
+  invalidatePushRulesCache();
   revalidatePath("/settings/notify");
   redirect("/settings/notify?ok=add");
 }
@@ -86,6 +88,7 @@ export async function deletePushRuleAction(formData: FormData) {
   const id = Number(formData.get("id"));
   if (!Number.isInteger(id) || id <= 0) redirect("/settings/notify?error=id");
   await deletePushRule(user.id, id);
+  invalidatePushRulesCache();
   revalidatePath("/settings/notify");
 }
 
@@ -96,6 +99,7 @@ export async function togglePushRuleAction(formData: FormData) {
   const id = Number(formData.get("id"));
   if (!Number.isInteger(id) || id <= 0) redirect("/settings/notify?error=id");
   await togglePushRule(user.id, id, text(formData, "enabled") === "1");
+  invalidatePushRulesCache();
   revalidatePath("/settings/notify");
 }
 

@@ -8,6 +8,7 @@ import {
   logPush,
 } from "./queries";
 import { shouldNotify, type PushRule, type PushTarget } from "./push-rules";
+import { assertPublicUrl } from "./ssrf";
 import type { FeedPost, PushChannel } from "./types";
 
 export type PushPayload = {
@@ -22,6 +23,38 @@ type Config = Record<string, string>;
 /** markdown 渠道（钉钉/企微/飞书 lark_md）不能直接拼用户可控文本，否则可注入链接/图片 */
 function mdSafe(text: string): string {
   return String(text ?? "").replace(/([\\`*_{}[\]()#|<>~])/g, "\\$1");
+}
+
+/**
+ * 推送通道配置的出站地址校验。
+ * 后台新增通道与 /api/push/test 必须共用同一口径，否则「测试接口安全、入库后每次采集真发请求」。
+ */
+export function assertPushChannelConfig(config: Record<string, unknown>): void {
+  for (const key of ["server", "webhook", "url", "endpoint", "host"]) {
+    const value = config[key];
+    if (typeof value === "string" && value.trim()) assertPublicUrl(value.trim());
+  }
+}
+
+/**
+ * 分发时每帖都会查一次规则；5 秒短缓存把「一次采集 50 条 = 50 次全表读」压成 1 次。
+ * 用户改规则后由 action 主动失效，最多 5 秒延迟。
+ */
+const rulesCache = ((
+  globalThis as { __zhxbPushRulesCache?: { at: number; rules: PushRule[] } }
+).__zhxbPushRulesCache ??= { at: 0, rules: [] });
+
+export function invalidatePushRulesCache(): void {
+  rulesCache.at = 0;
+}
+
+async function getAllPushRulesCached(): Promise<PushRule[]> {
+  const now = Date.now();
+  if (now - rulesCache.at < 5000) return rulesCache.rules;
+  const rules = await getAllPushRules();
+  rulesCache.at = now;
+  rulesCache.rules = rules;
+  return rules;
 }
 
 function parseConfig(channel: PushChannel): Config {
@@ -153,7 +186,7 @@ async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
   // 没有 post（测试通道）时不过滤，保持「点测试必须收到」的预期。
   const rulesByUser = new Map<number, PushRule[]>();
   if (post) {
-    for (const rule of await getAllPushRules()) {
+    for (const rule of await getAllPushRulesCached()) {
       const list = rulesByUser.get(rule.user_id);
       if (list) list.push(rule);
       else rulesByUser.set(rule.user_id, [rule]);

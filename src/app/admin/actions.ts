@@ -36,7 +36,7 @@ import {
 } from "@/lib/queries";
 import { isAllowedUrl } from "@/lib/allowlist";
 import { runActiveSources, runSource } from "@/lib/ingest";
-import { testChannel } from "@/lib/push";
+import { assertPushChannelConfig, testChannel } from "@/lib/push";
 import { checkLinks } from "@/lib/linkcheck";
 import { isSafeColor, isSafeSlug, safeExternalHref } from "@/lib/safe-url";
 
@@ -341,8 +341,16 @@ export async function addPushChannelAction(formData: FormData) {
   const config = String(formData.get("config") ?? "").trim() || "{}";
 
   if (!name) return;
+  let parsed: unknown;
   try {
-    JSON.parse(config);
+    parsed = JSON.parse(config);
+  } catch {
+    return;
+  }
+  if (!parsed || typeof parsed !== "object") return;
+  try {
+    // 与 /api/push/test 同一口径：入库后再校验就晚了（采集时会真发请求）
+    assertPushChannelConfig(parsed as Record<string, unknown>);
   } catch {
     return;
   }

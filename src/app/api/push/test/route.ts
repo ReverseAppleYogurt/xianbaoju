@@ -1,6 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { sendToChannel } from "@/lib/push";
-import { assertPublicUrl } from "@/lib/ssrf";
+import { assertPushChannelConfig, sendToChannel } from "@/lib/push";
 import type { PushChannel } from "@/lib/types";
 import { isWorkerAuthorized, unauthorized } from "@/lib/worker-auth";
 
@@ -28,15 +27,10 @@ export async function POST(req: NextRequest) {
   }
 
   const cfg = (body.config ?? {}) as Record<string, unknown>;
-  for (const key of ["server", "webhook", "url", "endpoint", "host"]) {
-    const value = cfg[key];
-    if (typeof value === "string" && value.trim()) {
-      try {
-        assertPublicUrl(value.trim());
-      } catch (err) {
-        return NextResponse.json({ error: (err as Error).message }, { status: 400 });
-      }
-    }
+  try {
+    assertPushChannelConfig(cfg);
+  } catch (err) {
+    return NextResponse.json({ error: (err as Error).message }, { status: 400 });
   }
 
   const channel: PushChannel = {
