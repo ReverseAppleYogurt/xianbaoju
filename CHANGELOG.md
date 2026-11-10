@@ -8,6 +8,7 @@
 2. **Docker 构建失败**：`node:22-bookworm-slim` 缺 `python3/make/g++`，`better-sqlite3` 回退 `node-gyp` 编译失败。deps / builder / runner 三个阶段统一安装编译工具（runner 只需 gosu），并把 Debian apt 源切到腾讯云内网镜像。
 3. **容器启动即退出**：`cap_drop: ALL` 去掉 `DAC_OVERRIDE` 后，entrypoint 以 root 也读不了 700 的 bind mount 目录，`chown /app/data` 失败。compose 补 `DAC_OVERRIDE`（仍保持最小能力集）。
 4. **备份静默 24 小时**：backup sidecar 失败只 `sleep 86400`。改为先等库文件出现，失败 5 分钟重试、连续 3 次才退避到 24 小时。
+5. **生产采集不刷新（运维）**：`/etc/cron.d/xianbaoju` 从 Windows 上传时带 CRLF，cron 把 shell 解析成 `/bin/bash\r`，所有任务静默失败。转 LF 并重启 cron 后恢复（posts 302 → 594、首页显示 07:20 新数据），详见 `docs/BUG经验录.md` 第十一节。
 
 质量门（本机内循环）：constraints PASS、typecheck 0、lint 0、format:check 通过、单测 **210/210**。外循环 `npm run verify -- --full` 为 **10/10**（含 `build-context` 与 `e2e-security`），证据见 `artifacts/verify-*.json`，`gitCommit` 必须等于提交后的 HEAD。信任阶梯 **L1**（2026-11-10 人类授权 AI 依证据自证）；未改 `constraints.json` 的 rules，未放宽既有断言。
 
@@ -140,10 +141,10 @@ v0.9.14 终审复核发现的三处残留，逐条修掉：
 
 故障注入验收（本机实测）：
 
-| 场景 | 结果 |
-|---|---|
-| 只杀 dev 进程树 | 00:30:37 杀 → 00:31:17 恢复（2 次探测 + 4.5s 启动，约 40s） |
-| 同时杀 keeper 与 dev，再执行注册表里的登录自启命令 | keeper 起 → 连续 2 次失败 → 00:40:05 dev 恢复 |
+| 场景                                               | 结果                                                        |
+| -------------------------------------------------- | ----------------------------------------------------------- |
+| 只杀 dev 进程树                                    | 00:30:37 杀 → 00:31:17 恢复（2 次探测 + 4.5s 启动，约 40s） |
+| 同时杀 keeper 与 dev，再执行注册表里的登录自启命令 | keeper 起 → 连续 2 次失败 → 00:40:05 dev 恢复               |
 
 ### 顺带修正
 
@@ -209,13 +210,13 @@ v0.9.14 终审复核发现的三处残留，逐条修掉：
 
 sql.js 的根本问题是**内存库 + 每次落盘整库导出**：库已 21 MB，39 个采集源每天约 265 轮，意味着每次写入都要把 21 MB 序列化后全量写盘，日写放大约 2 GB 且随库线性恶化。POC（`scripts/poc-better-sqlite3.mjs`，只读副本）实测：
 
-| 指标 | sql.js | better-sqlite3 | 改善 |
-|---|---|---|---|
-| 单条写入 | 6.53 ms（insert + 整库 export + 写盘） | **0.231 ms**（WAL 追加） | **28×** |
-| 每次落盘字节 | **22.28 MB**（整库） | **53.5 KB**（增量） | **416×** |
-| `listPosts` | 12.8 ms | **6.9 ms** | 1.85× |
-| `rankPosts` | 9.85 ms | **5.69 ms** | 1.73× |
-| FTS 结果一致性 | — | 3 个真实查询：命中数/排序/BM25 分数/结果集**完全一致（分数差 0）** | 1:1 |
+| 指标           | sql.js                                 | better-sqlite3                                                     | 改善     |
+| -------------- | -------------------------------------- | ------------------------------------------------------------------ | -------- |
+| 单条写入       | 6.53 ms（insert + 整库 export + 写盘） | **0.231 ms**（WAL 追加）                                           | **28×**  |
+| 每次落盘字节   | **22.28 MB**（整库）                   | **53.5 KB**（增量）                                                | **416×** |
+| `listPosts`    | 12.8 ms                                | **6.9 ms**                                                         | 1.85×    |
+| `rankPosts`    | 9.85 ms                                | **5.69 ms**                                                        | 1.73×    |
+| FTS 结果一致性 | —                                      | 3 个真实查询：命中数/排序/BM25 分数/结果集**完全一致（分数差 0）** | 1:1      |
 
 **迁移方式：兼容层而非全量重写。** 项目里 96 处调用 sql.js 专有 API（`db.exec()[0].values`、`prepare().bind().step().getAsObject()`、`create_function`）分布在 `defaults`/`seed`/`demo-purge`/`fts`/`migrations`。新增 `src/lib/sqlite-driver.ts` 实现同样的方法签名，底层用 better-sqlite3——**这 96 处一行未改**，只有 `db.ts` 换引擎。
 
@@ -238,13 +239,13 @@ WAL 模式下最新写入先进 `-wal` 文件，**用 sql.js 读文件会漏数�
 
 改为 `idx_posts_status_pin(status, is_pinned DESC, published_at DESC, id DESC)`，并通过**第一条版本化迁移**（v1）重建老库索引（`CREATE INDEX IF NOT EXISTS` 对已存在的索引不生效）：
 
-| 实测（21MB / 9263 条 published） | 改前 | 改后 |
-|---|---|---|
-| offset 0 | 9.37 ms | **0.73 ms**（12.8×） |
-| offset 5000 | 36.5 ms | **3.8 ms**（9.7×） |
-| offset 9000 | 64.3 ms | **6.1 ms**（10.5×） |
-| 生产首页 TTFB | 37 ms | **27 ms** |
-| 生产 `/?page=9` TTFB | 退化 | **27 ms（与首页持平）** |
+| 实测（21MB / 9263 条 published） | 改前    | 改后                    |
+| -------------------------------- | ------- | ----------------------- |
+| offset 0                         | 9.37 ms | **0.73 ms**（12.8×）    |
+| offset 5000                      | 36.5 ms | **3.8 ms**（9.7×）      |
+| offset 9000                      | 64.3 ms | **6.1 ms**（10.5×）     |
+| 生产首页 TTFB                    | 37 ms   | **27 ms**               |
+| 生产 `/?page=9` TTFB             | 退化    | **27 ms（与首页持平）** |
 
 `EXPLAIN` 复查：`SEARCH p USING INDEX idx_posts_status_pin (status=?)`，`TEMP B-TREE` 已消失。
 
@@ -261,24 +262,24 @@ WAL 模式下最新写入先进 `-wal` 文件，**用 sql.js 读文件会漏数�
 
 把生产首页 HTML 逐段拆解（`20261012125003/analyze_home.mjs`），发现之前的分析都漏了最大一块：
 
-| 构成 | 字节 | 占比 |
-|---|---|---|
-| 列表 `<li>` 50 条 | 178,224 B | **58%**（平均 3,564 B/条，但纯文字只有约 200 B） |
-| 其中 `srcSet` | **114,980 B** | **37%** |
-| `/_next/image?url=` 出现 **560 次** | 107,712 B | 35% |
-| RSC flight | 92,148 B | 30% |
-| `\"` 转义 | 11,936 次 ≈ 12 KB | 3.9% |
-| `class="skeleton"` | 96 次 | loading fallback 被 HTML + flight 各写一遍 |
+| 构成                                | 字节              | 占比                                             |
+| ----------------------------------- | ----------------- | ------------------------------------------------ |
+| 列表 `<li>` 50 条                   | 178,224 B         | **58%**（平均 3,564 B/条，但纯文字只有约 200 B） |
+| 其中 `srcSet`                       | **114,980 B**     | **37%**                                          |
+| `/_next/image?url=` 出现 **560 次** | 107,712 B         | 35%                                              |
+| RSC flight                          | 92,148 B          | 30%                                              |
+| `\"` 转义                           | 11,936 次 ≈ 12 KB | 3.9%                                             |
+| `class="skeleton"`                  | 96 次             | loading fallback 被 HTML + flight 各写一遍       |
 
 根因：`next/image` 为**一张固定 40×40 的缩略图**生成 16 个响应式候选宽度（`deviceSizes` + `imageSizes`），每个候选都把来源 URL（sogoucdn 代理 URL 编码后 265 B）重抄一遍 → **单个 `<img>` 标签 4,292 B**。而 `sizes="40px"` 根本用不上其余 15 个候选。
 
 修复：新增 `src/lib/thumb.ts` 的 `thumbSrc()`，只取一个 `w=96`（覆盖 2× 屏）的 optimizer URL，保留降采样收益、去掉 srcset；白名单外的图床仍走原图避免 400。列表改用原生 `<img>`（已实测 `w=96` 返回 200）。
 
-| 实测 | 修前 | 修后 |
-|---|---|---|
-| HTML 解码 | 307.2 KB | **186.1 KB**（-39%） |
-| gzip 传输 | 33.2 KB | **29.6 KB**（-11%） |
-| RSC flight | 92.1 KB | 90.6 KB（不变） |
+| 实测       | 修前     | 修后                 |
+| ---------- | -------- | -------------------- |
+| HTML 解码  | 307.2 KB | **186.1 KB**（-39%） |
+| gzip 传输  | 33.2 KB  | **29.6 KB**（-11%）  |
+| RSC flight | 92.1 KB  | 90.6 KB（不变）      |
 
 **反直觉点**：srcset 占未压缩 HTML 的 37%，但 gzip 后只省 11%——重复 URL 压缩率极高。真正收益是浏览器解析量（307→186 KB）与 DOM 属性内存，不是传输字节。
 
@@ -288,11 +289,11 @@ WAL 模式下最新写入先进 `-wal` 文件，**用 sql.js 读文件会漏数�
 
 把生产首页引用的 10 个 JS chunk 逐个下载排序，并识别内容：
 
-| chunk | gzip | 内容 |
-|---|---|---|
+| chunk                         | gzip         | 内容                                       |
+| ----------------------------- | ------------ | ------------------------------------------ |
 | 2 个 react-dom / Next runtime | **122.4 KB** | 框架，**只要有一个 client 组件就必须加载** |
-| 1 个 core-js polyfill | 39.6 KB | 带 `noModule`，**现代浏览器根本不下载** |
-| 其余 7 个 app chunk 合计 | 29.6 KB | feed / ranking / theme / search / 侧栏等 |
+| 1 个 core-js polyfill         | 39.6 KB      | 带 `noModule`，**现代浏览器根本不下载**    |
+| 其余 7 个 app chunk 合计      | 29.6 KB      | feed / ranking / theme / search / 侧栏等   |
 
 所以实际首屏 JS 是 **152 KB gzip**（不是 191 KB），其中 80% 是框架。perf-compare 之前报的 154 KB 口径正确，我先前把 `noModule` 那份算进去了。
 
@@ -373,11 +374,11 @@ zhxb_memory_rss_bytes / zhxb_memory_heap_used_bytes
 
 `login/actions.ts` 里对 `SMTP_HOST` 的处理是**假实现**：只 `console.log` 一行「请配置 SMTP 发信」，然后 `redirect('/login?sent=1')`，页面提示「请查收邮件」——但信从未发出。也就是说：
 
-| 环境 | 旧行为 |
-|---|---|
-| 生产未配 SMTP | 拒绝登录（正确） |
+| 环境          | 旧行为                                                      |
+| ------------- | ----------------------------------------------------------- |
+| 生产未配 SMTP | 拒绝登录（正确）                                            |
 | 生产配了 SMTP | **跳「已发送」，但用户永远收不到 → 无法登录**（比不配更糟） |
-| 开发 | 控制台打印验证码（正确） |
+| 开发          | 控制台打印验证码（正确）                                    |
 
 - 新增 `src/lib/mail.ts`（`nodemailer`）：`mailConfigured()` + `sendLoginCode()`，465 端口走隐式 TLS、其余走 STARTTLS，带连接/握手/套接字三重超时（避免 SMTP 不响应把 Server Action 挂住）
 - `login/actions.ts` 配了 SMTP 就真正发信，失败 `redirect('/login?error=send')` 并打日志；新增对应错误文案
@@ -414,13 +415,13 @@ zhxb_memory_rss_bytes / zhxb_memory_heap_used_bytes
 
 39 个源里大部分是 HTML 选择器解析，源站改版当天会静默变 0 条。`/admin/sources` 现在给每个源一个状态徽标：
 
-| 徽标 | 判定 |
-|---|---|
-| 红「停摆」 | `last_run_at` 为空，或距今 > `max(interval,5)×3` 分钟 |
-| 红「异常」 | 成功率 < 50%（title 写明具体比例） |
+| 徽标         | 判定                                                           |
+| ------------ | -------------------------------------------------------------- |
+| 红「停摆」   | `last_run_at` 为空，或距今 > `max(interval,5)×3` 分钟          |
+| 红「异常」   | 成功率 < 50%（title 写明具体比例）                             |
 | 黄「零产出」 | 最近一轮 `added=0` 且 `fetched>0`（或 `fetched=0` 且无 error） |
-| 灰「停用」 | `is_active=0`，不算故障 |
-| 绿「正常」 | 其余 |
+| 灰「停用」   | `is_active=0`，不算故障                                        |
+| 绿「正常」   | 其余                                                           |
 
 `getRecentRuns(12)` 改为 96 条以覆盖更多源的最近轮次（仍是同一个查询函数，未新增查询）。
 
@@ -441,9 +442,9 @@ zhxb_memory_rss_bytes / zhxb_memory_heap_used_bytes
 
 代价实测（生产构建，curl）：
 
-| | 未压缩 | gzip 后 |
-|---|---|---|
-| 20 条/页 | 111.5 KB | 22.1 KB |
+|              | 未压缩       | gzip 后     |
+| ------------ | ------------ | ----------- |
+| 20 条/页     | 111.5 KB     | 22.1 KB     |
 | **50 条/页** | **152.9 KB** | **25.7 KB** |
 
 **信息量 2.5×，压缩后传输只增加 16%**——长 HTML 的压缩率更高（6.3:1），这个交换非常划算。
@@ -491,11 +492,11 @@ zhxb_memory_rss_bytes / zhxb_memory_heap_used_bytes
 
 代码已完整回退（`feed.tsx` 恢复原状，实验文件删除，体积回到 111.5KB）。由此明确了体积的真实构成：
 
-| 构成 | 占比 |
-|---|---|
+| 构成                                         | 占比                      |
+| -------------------------------------------- | ------------------------- |
 | RSC flight（路由树 + 模块引用 + 组件 props） | 59%（66KB，框架固定成本） |
-| 列表渲染后的 HTML（可见内容） | 17%（20KB） |
-| header / sidebar / aside / head | 24% |
+| 列表渲染后的 HTML（可见内容）                | 17%（20KB）               |
+| header / sidebar / aside / head              | 24%                       |
 
 对标站 45KB 是「PHP SSR + jQuery、零 hydration」换来的。要在保留 SSE/预览/长按/已读的前提下压到 45KB，只能放弃 RSC 改纯 SSR+原生 JS，等于重写前端——**收益不匹配，不做**。
 
@@ -558,17 +559,17 @@ zhxb_memory_rss_bytes / zhxb_memory_heap_used_bytes
 
 ### 功能完整度（cjx8 已有而线报局缺失/弱于）
 
-| 项 | 处理 |
-|---|---|
-| 红包活动页 | 新增 `/huodong`（`cat=index/jd/taobao/pdd` tab、复用 `getActivities()`、空状态、失效反馈提示） |
-| APP / PWA 说明页 | 新增 `/app`（Chromium / iOS 分步安装 + FAQ），首页 PWA 卡片改指向它 |
-| 友情链接 | 新增 `/friend`（占位数据已标注上线前替换） |
-| 留言反馈 | 新增 `feedback` 表 + `/feedback` 页面 + server action（限流、去链、去重、公开列表不展示联系方式）；`/about` 反馈链接不再指向后台登录页 |
-| 推送教程 | `/push` 从 3 组扩到 6 个渠道（Web Push / Bark / ntfy / 钉钉 / 飞书 / 企微），每渠道带锚点与「适用平台 / 准备 / 步骤 / 注意」四段 |
-| 详情页分享 | 新增 `components/share-button.tsx`（navigator.share → 剪贴板降级）与「回到首页」 |
-| 导航 | 主导航加「活动」；页脚补 3 个新页面，并移除对访客暴露的 `/admin` |
-| PWA | manifest 补 `lang` / `scope` / `orientation` / `categories` + 3 个桌面快捷方式 |
-| sitemap | 详情页收录从 500 条提到 5000 条（库已 2400+），补全部新页面 |
+| 项               | 处理                                                                                                                                   |
+| ---------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| 红包活动页       | 新增 `/huodong`（`cat=index/jd/taobao/pdd` tab、复用 `getActivities()`、空状态、失效反馈提示）                                         |
+| APP / PWA 说明页 | 新增 `/app`（Chromium / iOS 分步安装 + FAQ），首页 PWA 卡片改指向它                                                                    |
+| 友情链接         | 新增 `/friend`（占位数据已标注上线前替换）                                                                                             |
+| 留言反馈         | 新增 `feedback` 表 + `/feedback` 页面 + server action（限流、去链、去重、公开列表不展示联系方式）；`/about` 反馈链接不再指向后台登录页 |
+| 推送教程         | `/push` 从 3 组扩到 6 个渠道（Web Push / Bark / ntfy / 钉钉 / 飞书 / 企微），每渠道带锚点与「适用平台 / 准备 / 步骤 / 注意」四段       |
+| 详情页分享       | 新增 `components/share-button.tsx`（navigator.share → 剪贴板降级）与「回到首页」                                                       |
+| 导航             | 主导航加「活动」；页脚补 3 个新页面，并移除对访客暴露的 `/admin`                                                                       |
+| PWA              | manifest 补 `lang` / `scope` / `orientation` / `categories` + 3 个桌面快捷方式                                                         |
+| sitemap          | 详情页收录从 500 条提到 5000 条（库已 2400+），补全部新页面                                                                            |
 
 **明确不做（数据不支持）**：生活服务 4 个频道（实测外卖 37 / 打车 20 / 酒店 ~5 / 号卡 ~4 条，建了就是空壳，且需 `pickChannelByKeywords` 采集侧改动）、「精选」新频道（作者路由已把 83.8% 内容吸到微博线报组）、用户级推送通道（需 `user_push_rules` 表 + 扇出改造）、mega 菜单（侧栏已覆盖同一信息）、短链/二维码（要引依赖 + 新表）。
 
@@ -609,15 +610,15 @@ zhxb_memory_rss_bytes / zhxb_memory_heap_used_bytes
 
 先摸清事实（全是实测，不是猜）：
 
-| 入口 | 结果 |
-|---|---|
-| `/category-weibo/` 第 2–25 页 | 每页约 100 条；**天涯花花在第 2/3/4/5/11/12/14/16/17/18/23/24/25 页，共 18 条** |
-| 同上，`妖娆本娆` / `白给王酸菜` | **25 页 2500 条里 0 条**（聚合站没收录这两位） |
-| `weibo.com/ajax/statuses/mymblog?uid=` | 访客 Cookie → 403「请登录后使用」 |
-| `m.weibo.cn/api/container/getIndex` | 访客 Cookie → `ok:-100` |
-| `weibo.com/ajax/profile/info` | 200（只有资料，没有时间线） |
-| `weibo.com/ajax/statuses/search` | 200 可用；`q=昵称` 能命中本人少量博文 |
-| 公共 RSSHub 实例 ×4 | 全部 503 / 连接失败 |
+| 入口                                   | 结果                                                                            |
+| -------------------------------------- | ------------------------------------------------------------------------------- |
+| `/category-weibo/` 第 2–25 页          | 每页约 100 条；**天涯花花在第 2/3/4/5/11/12/14/16/17/18/23/24/25 页，共 18 条** |
+| 同上，`妖娆本娆` / `白给王酸菜`        | **25 页 2500 条里 0 条**（聚合站没收录这两位）                                  |
+| `weibo.com/ajax/statuses/mymblog?uid=` | 访客 Cookie → 403「请登录后使用」                                               |
+| `m.weibo.cn/api/container/getIndex`    | 访客 Cookie → `ok:-100`                                                         |
+| `weibo.com/ajax/profile/info`          | 200（只有资料，没有时间线）                                                     |
+| `weibo.com/ajax/statuses/search`       | 200 可用；`q=昵称` 能命中本人少量博文                                           |
+| 公共 RSSHub 实例 ×4                    | 全部 503 / 连接失败                                                             |
 
 据此做两件事：
 
@@ -773,12 +774,12 @@ zhxb_memory_rss_bytes / zhxb_memory_heap_used_bytes
 
 以前每次排查都要现写 sql.js 片段和 PowerShell 重启脚本，落盘到 `scripts/` 并挂上 npm 命令：
 
-| 脚本 | 命令 | 用途 |
-|---|---|---|
-| `scripts/db-stats.mjs` | `npm run db:stats`（`--json` 机读） | 库体检：条数/带图/今日、演示残留、空频道、各源累计与最近运行、FTS 是否同步；读文件前两次重试（避开 300ms 落盘） |
-| `scripts/run-source.mjs` | `npm run worker:run -- 12` | 手动触发采集，不用自己拼 token 与 JSON（PowerShell 里 `curl -d "{\"sourceId\":12}"` 的转义会被吃掉，body 变非法 → 路由 catch 成空对象 → 变成跑全部源） |
-| `scripts/author-coverage.mjs` | `npm run probe:authors -- --source 12` | 聚合栏目作者覆盖探测：给定 limit/maxPerAuthor 能覆盖哪些作者、哪些空频道能补上；从库里读该源的 url 与选择器 |
-| `scripts/dev-restart.ps1` | `npm run dev:restart` | Windows 重启 dev：按端口找 PID（记住的 PID 下次就失效）→ `taskkill /T /F` → 起 `next dev` → 轮询 `/api/health` → 打印日志尾部 |
+| 脚本                          | 命令                                   | 用途                                                                                                                                                   |
+| ----------------------------- | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `scripts/db-stats.mjs`        | `npm run db:stats`（`--json` 机读）    | 库体检：条数/带图/今日、演示残留、空频道、各源累计与最近运行、FTS 是否同步；读文件前两次重试（避开 300ms 落盘）                                        |
+| `scripts/run-source.mjs`      | `npm run worker:run -- 12`             | 手动触发采集，不用自己拼 token 与 JSON（PowerShell 里 `curl -d "{\"sourceId\":12}"` 的转义会被吃掉，body 变非法 → 路由 catch 成空对象 → 变成跑全部源） |
+| `scripts/author-coverage.mjs` | `npm run probe:authors -- --source 12` | 聚合栏目作者覆盖探测：给定 limit/maxPerAuthor 能覆盖哪些作者、哪些空频道能补上；从库里读该源的 url 与选择器                                            |
+| `scripts/dev-restart.ps1`     | `npm run dev:restart`                  | Windows 重启 dev：按端口找 PID（记住的 PID 下次就失效）→ `taskkill /T /F` → 起 `next dev` → 轮询 `/api/health` → 打印日志尾部                          |
 
 ### 其它
 

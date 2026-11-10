@@ -93,11 +93,11 @@
 
 ## 三、框架机制：三次实验证伪，别再试
 
-| 实验 | 结果 | 结论 |
-|---|---|---|
-| Feed 拆成 Server 列表 + 极小 client 交互层 | 首页 111.5 → **141 KB**，flight 66 → 83.7 KB | ❌ 反向恶化 +29KB |
-| Server 组件**内部自己取数**（items 完全不经过 props 边界） | flight 90.2 → **105.2 KB** | ❌ 仍涨 15KB |
-| 最简页面 `/about`（零业务数据） | flight 仍有 **60.5 KB**（dev） | 框架基线，不可压缩 |
+| 实验                                                       | 结果                                         | 结论               |
+| ---------------------------------------------------------- | -------------------------------------------- | ------------------ |
+| Feed 拆成 Server 列表 + 极小 client 交互层                 | 首页 111.5 → **141 KB**，flight 66 → 83.7 KB | ❌ 反向恶化 +29KB  |
+| Server 组件**内部自己取数**（items 完全不经过 props 边界） | flight 90.2 → **105.2 KB**                   | ❌ 仍涨 15KB       |
+| 最简页面 `/about`（零业务数据）                            | flight 仍有 **60.5 KB**（dev）               | 框架基线，不可压缩 |
 
 - **根因**：Next 15/16 的 RSC flight 序列化的是**整棵组件树的渲染结果**，Server Component 的输出本身就是 flight 数据，Next 把同一份树既序列化进内联脚本又渲染成 HTML。这是 App Router 的固有机制，不是「多传了一份 props」。
 - **量化结论**：生产首页 gzip 后 25.7–33 KB，其中 RSC flight 是框架固定成本；`108KB → 60KB`（未压缩）**不可达**。
@@ -188,32 +188,32 @@
 
 ### 5.5 其它平台细节
 
-| 陷阱 | 正确做法 |
-|---|---|
-| `node --experimental-strip-types` 不支持**参数属性**（`constructor(readonly x: T)`） | 改成显式字段 + `this.x = x` |
-| `db.export()` 会关库重开，`create_function` 注册的函数全丢 | flush 后 `registerFtsFunctions()`；迁移到 WAL 后不再有此问题 |
-| sql.js 只有 FTS3/FTS4，`USING fts5` 报 `no such module` | FTS4 + `matchinfo(t,'pcnalx')` 自己算 BM25 |
-| FTS4 列限定只对**裸 token** 生效，`title:"京 东"` 静默返回 0 命中 | 用 `FTS_WEIGHTS` 加权，别用列限定短语 |
-| `JSON.stringify` 不转义 `<`，标题含 `</script>` 可闭合标签 | JSON-LD 输出前 `.replace(/</g,"\\u003c")` |
-| `Invoke-WebRequest` 对无 charset 的 JSON 按 Latin-1 解码，中文源名像乱码 | 用 `npm run db:stats` 或浏览器核对 |
-| TS/Node ESM 不做扩展名补全，`import "./schema"` 在单测里 `ERR_MODULE_NOT_FOUND` | 测试用 `tests/support/loader.mjs` 解析钩子 |
-| Windows `node_modules/.bin/next` 是 sh 脚本，`spawn` 直接 ENOENT | `process.execPath` + `next/dist/bin/next` |
+| 陷阱                                                                                 | 正确做法                                                     |
+| ------------------------------------------------------------------------------------ | ------------------------------------------------------------ |
+| `node --experimental-strip-types` 不支持**参数属性**（`constructor(readonly x: T)`） | 改成显式字段 + `this.x = x`                                  |
+| `db.export()` 会关库重开，`create_function` 注册的函数全丢                           | flush 后 `registerFtsFunctions()`；迁移到 WAL 后不再有此问题 |
+| sql.js 只有 FTS3/FTS4，`USING fts5` 报 `no such module`                              | FTS4 + `matchinfo(t,'pcnalx')` 自己算 BM25                   |
+| FTS4 列限定只对**裸 token** 生效，`title:"京 东"` 静默返回 0 命中                    | 用 `FTS_WEIGHTS` 加权，别用列限定短语                        |
+| `JSON.stringify` 不转义 `<`，标题含 `</script>` 可闭合标签                           | JSON-LD 输出前 `.replace(/</g,"\\u003c")`                    |
+| `Invoke-WebRequest` 对无 charset 的 JSON 按 Latin-1 解码，中文源名像乱码             | 用 `npm run db:stats` 或浏览器核对                           |
+| TS/Node ESM 不做扩展名补全，`import "./schema"` 在单测里 `ERR_MODULE_NOT_FOUND`      | 测试用 `tests/support/loader.mjs` 解析钩子                   |
+| Windows `node_modules/.bin/next` 是 sh 脚本，`spawn` 直接 ENOENT                     | `process.execPath` + `next/dist/bin/next`                    |
 
 ---
 
 ## 六、数据正确性
 
-| Bug | 根因 | 修复 |
-|---|---|---|
-| 「今日入库」跨时区偏 8 小时 | SQL 用 SQLite `date('now','localtime')`（吃进程 TZ），写入用站点时区 `stampMinutesAgo()` | JS 侧算 `${stampMinutesAgo(0).slice(0,10)} 00:00:00` 作为**参数**传入 |
-| 删帖留孤儿行 | `deletePost()` 只删 posts / post_links / comments | 补删 `link_clicks` / `favorites` / `read_marks` / `push_logs` 的 `post_id` |
-| `q="%"` / `q="_"` 搜出全库 | LIKE 通配符未转义 | ESCAPE 转义；`q=""` 不过滤 |
-| `page=2.5` 与相邻页重叠 | OFFSET 变小数被 SQLite 截断 | `Math.floor` 归一化（页面层 + 查询层各一层） |
-| `parseStamp("2026-02-31")` 变成 03-03 | `Date.UTC` 静默归一化 | 反解比对年/月/日，不一致返回 `Invalid Date` |
-| 最高效的源被标红 | 用**累计** `ok_runs/total_runs`，历史故障永远算进去（实测误报 5 个） | 改「最近 10 轮」，样本 <3 轮不下结论 → 误报归零 |
-| 翻页采到的老帖标「刚刚」、未来时间钉顶 | 丢弃来源发布时间，`stampMinutesAgo(0)` 兜底 | `RawItem.publishedAt` 全链路 + `resolvePublishedAt()` 校验格式合法且不晚于 now |
-| 伪造京东直达链接 | `safeLink` 把非白名单域名替换成 `https://www.jd.com` | 丢弃该 link（误导用户 + 点击统计失真） |
-| tooltip / meta description 里带「来源：… 抓取时间：…」 | 入库时把模板拼接进 `content`，而详情页已用字段单独渲染 | 入库只存纯正文；`html.ts` 的 `stripTemplateLines()` 兼容存量数据；不批量 UPDATE（会触发 FTS 触发器，独立脚本没注册 `cjk_tokens`） |
+| Bug                                                    | 根因                                                                                     | 修复                                                                                                                              |
+| ------------------------------------------------------ | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| 「今日入库」跨时区偏 8 小时                            | SQL 用 SQLite `date('now','localtime')`（吃进程 TZ），写入用站点时区 `stampMinutesAgo()` | JS 侧算 `${stampMinutesAgo(0).slice(0,10)} 00:00:00` 作为**参数**传入                                                             |
+| 删帖留孤儿行                                           | `deletePost()` 只删 posts / post_links / comments                                        | 补删 `link_clicks` / `favorites` / `read_marks` / `push_logs` 的 `post_id`                                                        |
+| `q="%"` / `q="_"` 搜出全库                             | LIKE 通配符未转义                                                                        | ESCAPE 转义；`q=""` 不过滤                                                                                                        |
+| `page=2.5` 与相邻页重叠                                | OFFSET 变小数被 SQLite 截断                                                              | `Math.floor` 归一化（页面层 + 查询层各一层）                                                                                      |
+| `parseStamp("2026-02-31")` 变成 03-03                  | `Date.UTC` 静默归一化                                                                    | 反解比对年/月/日，不一致返回 `Invalid Date`                                                                                       |
+| 最高效的源被标红                                       | 用**累计** `ok_runs/total_runs`，历史故障永远算进去（实测误报 5 个）                     | 改「最近 10 轮」，样本 <3 轮不下结论 → 误报归零                                                                                   |
+| 翻页采到的老帖标「刚刚」、未来时间钉顶                 | 丢弃来源发布时间，`stampMinutesAgo(0)` 兜底                                              | `RawItem.publishedAt` 全链路 + `resolvePublishedAt()` 校验格式合法且不晚于 now                                                    |
+| 伪造京东直达链接                                       | `safeLink` 把非白名单域名替换成 `https://www.jd.com`                                     | 丢弃该 link（误导用户 + 点击统计失真）                                                                                            |
+| tooltip / meta description 里带「来源：… 抓取时间：…」 | 入库时把模板拼接进 `content`，而详情页已用字段单独渲染                                   | 入库只存纯正文；`html.ts` 的 `stripTemplateLines()` 兼容存量数据；不批量 UPDATE（会触发 FTS 触发器，独立脚本没注册 `cjk_tokens`） |
 
 ---
 
@@ -297,6 +297,18 @@
 - **结论**：默认强制 TT 安全；保留 `CSP_TRUSTED_TYPES=off` 与 `CSP_STYLE_COMPAT=1` 两个回退开关。
 - **规则**：TT 兼容性不能靠框架版本猜，必须用生产构建 + 真实浏览器跑「首页 → 客户端导航 → 详情页」并收集 console error。
 
+---
+
+## 十一、Linux 侧配置文件必须是 LF（2026-11-11）
+
+### 11.1 Windows 上传的 `/etc/cron.d/*` 带 CRLF，cron 静默不执行
+
+- **现象**：生产站首页从 01:47 起不再更新；`/var/log/xianbaoju-worker.log` 只有首条手动触发记录，但 `systemctl status cron` 一直是 active。
+- **根因**：从 Windows 上传的 `/etc/cron.d/xianbaoju` 每行以 `\r\n` 结尾。`cat -A` 显示 `SHELL=/bin/bash^M$`，cron 把 shell 解析成 `/bin/bash\r`（不存在），任务解析失败；`journalctl -u cron` 只留下 `(CRON) info (No MTA installed, discarding output)`，极易被当成正常输出。
+- **修复**：`sudo sed -i 's/\r$//' /etc/cron.d/xianbaoju && sudo systemctl restart cron`。
+- **验证**：`cat -A` 行尾只剩 `$`；每分钟 health 任务出现 `ok`；5 分钟后 `posts` 从 302 涨到 594，首页渲染出 07:20 的新数据。
+- **规则**：上传到 Linux 的 `.sh` / `.service` / `.cron` / `.conf` 必须是 LF。用 FTP/SFTP 从 Windows 传文本文件后，先 `sed -i 's/\r$//'` 或 `dos2unix`，再用 `cat -A` 抽查行尾；cron 对 CRLF 不报明显错误，只静默失败。
+
 ### 10.3 多会话共享工作树：改完立刻提交，否则会被覆盖
 
 - **现象**：本地把 `csp.ts` 改成「TT 默认强制」后，另一会话提交了同名文件的旧版本，工作树被改回「TT 默认关闭」。
@@ -350,11 +362,11 @@
 
 ### 9.6 三类「看似成功」的假信号
 
-| 假信号 | 真相 | 规则 |
-|---|---|---|
-| `git push` 在 `Start-Job` 里用 `$LASTEXITCODE` 判定 | 实际推送失败也报 True（本次 v0.9.14 tag 实际没推上去） | 远端状态只认 `git ls-remote` 的 SHA 比对 |
-| `npm run build` 紧跟 `dev-stop.ps1` | 1.5s 内 `exit=1` 且无任何输出，等 5–10s 重跑即绿 | 已记 `docs/ci-suggestions.md` #5 |
-| 回填脚本输出「三平台均未配置」 | 其实是「这帖没有可转链接」 | 降级日志必须区分「没配置 / 没匹配 / 调失败」 |
+| 假信号                                              | 真相                                                   | 规则                                         |
+| --------------------------------------------------- | ------------------------------------------------------ | -------------------------------------------- |
+| `git push` 在 `Start-Job` 里用 `$LASTEXITCODE` 判定 | 实际推送失败也报 True（本次 v0.9.14 tag 实际没推上去） | 远端状态只认 `git ls-remote` 的 SHA 比对     |
+| `npm run build` 紧跟 `dev-stop.ps1`                 | 1.5s 内 `exit=1` 且无任何输出，等 5–10s 重跑即绿       | 已记 `docs/ci-suggestions.md` #5             |
+| 回填脚本输出「三平台均未配置」                      | 其实是「这帖没有可转链接」                             | 降级日志必须区分「没配置 / 没匹配 / 调失败」 |
 
 ### 9.7 Windows 下写含中文的 `.ps1`
 
