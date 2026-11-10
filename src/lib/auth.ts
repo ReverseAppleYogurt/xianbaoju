@@ -5,7 +5,20 @@ import { cookies } from "next/headers";
 import { securityConfigIssues } from "./security-config";
 
 const COOKIE = "zh_admin";
-const TTL_MS = 1000 * 60 * 60 * 24 * 7;
+const DEFAULT_TTL_HOURS = 12;
+
+/** 绝对寿命上限：即使 cookie 被续期，也不能超过此值 */
+function maxSessionMs(): number {
+  const raw = Number(process.env.ADMIN_SESSION_MAX_HOURS ?? 24);
+  return (Number.isFinite(raw) && raw > 0 ? raw : 24) * 60 * 60 * 1000;
+}
+
+/** 会话时长可配，但必须与绝对寿命同源取小；Math.round 防止小数小时把 token 撑成 4 段 */
+function ttlMs(): number {
+  const raw = Number(process.env.ADMIN_SESSION_TTL_HOURS ?? DEFAULT_TTL_HOURS);
+  const hours = Number.isFinite(raw) && raw > 0 ? Math.min(raw, 24 * 7) : DEFAULT_TTL_HOURS;
+  return Math.min(Math.round(hours * 60 * 60 * 1000), maxSessionMs());
+}
 
 const g = globalThis as unknown as {
   __zhxbEphemeralSecret?: string;
@@ -95,7 +108,9 @@ function sign(payload: string): string {
  * 后者用于「只吊销会话、不换签名密钥」的场景（如怀疑 cookie 泄露）。
  */
 function issueToken(): string {
-  const payload = String(Date.now() + TTL_MS);
+  const now = Date.now();
+  // payload 带签发时间：既能算绝对寿命，也能在排查时区分「旧 cookie」与「伪造」
+  const payload = `${now + ttlMs()}.${now}`;
   return `${payload}.${sign(payload)}`;
 }
 
@@ -110,10 +125,21 @@ export async function isAdmin(): Promise<boolean> {
   const raw = jar.get(COOKIE)?.value;
   if (!raw) return false;
 
-  const [payload, sig] = raw.split(".");
-  if (!payload || !sig) return false;
+  const parts = raw.split(".");
+  if (parts.length !== 3) return false;
+  const [exp, iat, sig] = parts;
+  if (!exp || !iat || !sig) return false;
+
+  const payload = `${exp}.${iat}`;
   if (!safeEqual(sig, sign(payload))) return false;
-  return Number(payload) > Date.now();
+
+  const expMs = Number(exp);
+  const iatMs = Number(iat);
+  if (!Number.isFinite(expMs) || !Number.isFinite(iatMs) || expMs <= Date.now()) return false;
+
+  // 绝对寿命：即使 cookie 被续期，也不能超过 ADMIN_SESSION_MAX_HOURS（默认 24h）
+  if (iatMs > Date.now() + 60_000) return false;
+  return Date.now() - iatMs <= maxSessionMs();
 }
 
 /** 仅在 Server Action / Route Handler 中调用 */
@@ -125,7 +151,7 @@ export async function signIn(password: string): Promise<boolean> {
     sameSite: "lax",
     secure: process.env.NODE_ENV === "production",
     path: "/",
-    maxAge: Math.floor(TTL_MS / 1000),
+    maxAge: Math.floor(ttlMs() / 1000),
   });
   return true;
 }

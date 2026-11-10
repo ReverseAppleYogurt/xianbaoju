@@ -9,6 +9,7 @@ import { buildPageUrls } from "./paging";
 import { searchWeibo, searchWeiboAuthor, weiboHotSearch, weiboHotTimeline } from "./weibo";
 import { assertPublicUrlDeep } from "./ssrf";
 import { openapiItems } from "./fetchers-openapi";
+import { readTextLimited } from "./read-text";
 
 export type RawItem = {
   title: string;
@@ -69,12 +70,12 @@ export async function fetchText(url: string, fetchImpl: typeof fetch = fetch): P
       if (hop === 3) throw new Error("重定向超过 3 跳，已中止");
       // 每一跳都要做 DNS 复查：入口是公网域名、302 指向 DNS 解析到内网的域名时，
       // 字符串层校验看不出来（DNS rebinding），只看入口就会把 SSRF 放过去。
-      await assertPublicUrlDeep(next);
+      await assertPublicUrlDeep(next, undefined, { rejectNonDefaultPort: true });
       current = next;
       continue;
     }
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    return res.text();
+    return readTextLimited(res);
   }
   throw new Error("重定向超过 3 跳，已中止");
 }

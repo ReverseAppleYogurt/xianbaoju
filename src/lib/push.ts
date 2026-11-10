@@ -1,6 +1,13 @@
 import webpush from "web-push";
 import { run } from "./db";
-import { bumpPushFail, getEnabledPushChannels, getPushSubscriptions, logPush } from "./queries";
+import {
+  bumpPushFail,
+  getAllPushRules,
+  getEnabledPushChannels,
+  getPushSubscriptions,
+  logPush,
+} from "./queries";
+import { shouldNotify, type PushRule, type PushTarget } from "./push-rules";
 import type { FeedPost, PushChannel } from "./types";
 
 export type PushPayload = {
@@ -11,6 +18,11 @@ export type PushPayload = {
 };
 
 type Config = Record<string, string>;
+
+/** markdown 渠道（钉钉/企微/飞书 lark_md）不能直接拼用户可控文本，否则可注入链接/图片 */
+function mdSafe(text: string): string {
+  return String(text ?? "").replace(/([\\`*_{}[\]()#|<>~])/g, "\\$1");
+}
 
 function parseConfig(channel: PushChannel): Config {
   try {
@@ -81,7 +93,7 @@ async function sendDingtalk(cfg: Config, p: PushPayload) {
     msgtype: "markdown",
     markdown: {
       title: p.title,
-      text: `### ${p.title}\n\n${p.body}\n\n[查看线报](${absolute(p.url)})`,
+      text: `### ${mdSafe(p.title)}\n\n${mdSafe(p.body)}\n\n[查看线报](${absolute(p.url)})`,
     },
   });
 }
@@ -93,7 +105,7 @@ async function sendFeishu(cfg: Config, p: PushPayload) {
     card: {
       header: { title: { tag: "plain_text", content: p.title } },
       elements: [
-        { tag: "div", text: { tag: "lark_md", content: p.body } },
+        { tag: "div", text: { tag: "lark_md", content: mdSafe(p.body) } },
         {
           tag: "action",
           actions: [
@@ -114,12 +126,16 @@ async function sendWecom(cfg: Config, p: PushPayload) {
   if (!cfg.webhook) throw new Error("缺少企微 webhook");
   await postJson(cfg.webhook, {
     msgtype: "markdown",
-    markdown: { content: `**${p.title}**\n${p.body}\n[查看线报](${absolute(p.url)})` },
+    markdown: {
+      content: `**${mdSafe(p.title)}**\n${mdSafe(p.body)}\n[查看线报](${absolute(p.url)})`,
+    },
   });
 }
 
-async function sendWebpush(_cfg: Config, p: PushPayload) {
-  const publicKey = process.env.VAPID_PUBLIC_KEY;
+async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
+  // 兼容两种部署口径：README/设置页只要求 NEXT_PUBLIC_VAPID_PUBLIC_KEY，
+  // 服务端发送却只读 VAPID_PUBLIC_KEY 会让「后台显示就绪、实际推送全失败」。
+  const publicKey = process.env.VAPID_PUBLIC_KEY || process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
   const privateKey = process.env.VAPID_PRIVATE_KEY;
   if (!publicKey || !privateKey) throw new Error("未配置 VAPID 密钥");
   // 优先用运营方配置；否则退到本站 https 域名（web-push 要求 mailto: 或 https://），
@@ -132,8 +148,27 @@ async function sendWebpush(_cfg: Config, p: PushPayload) {
 
   const subs = await getPushSubscriptions();
   if (!subs.length) throw new Error("没有已订阅的浏览器");
+
+  // 一次取全量启用规则再按用户分组：逐台设备查库会把一次推送放大成 N 次查询。
+  // 没有 post（测试通道）时不过滤，保持「点测试必须收到」的预期。
+  const rulesByUser = new Map<number, PushRule[]>();
+  if (post) {
+    for (const rule of await getAllPushRules()) {
+      const list = rulesByUser.get(rule.user_id);
+      if (list) list.push(rule);
+      else rulesByUser.set(rule.user_id, [rule]);
+    }
+  }
+  const target: PushTarget | null = post
+    ? { title: post.title, channel_slug: post.channel_slug, price: post.price ?? null }
+    : null;
+
+  let attempted = 0;
   let ok = 0;
   for (const sub of subs) {
+    // 没有任何规则的老订阅者 shouldNotify 返回 true，升级前后行为一致
+    if (target && !shouldNotify(rulesByUser.get(sub.user_id) ?? [], target)) continue;
+    attempted++;
     try {
       await webpush.sendNotification(
         { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
@@ -148,12 +183,14 @@ async function sendWebpush(_cfg: Config, p: PushPayload) {
       }
     }
   }
+  // 全部被规则过滤 = 正常静默，不是通道故障，不能记成失败
+  if (!attempted) return;
   if (!ok) throw new Error("全部订阅已失效");
 }
 
 /* ------------------------------- dispatch ------------------------------- */
 
-export async function sendToChannel(channel: PushChannel, payload: PushPayload) {
+export async function sendToChannel(channel: PushChannel, payload: PushPayload, post?: FeedPost) {
   const cfg = parseConfig(channel);
   switch (channel.type) {
     case "bark":
@@ -167,7 +204,7 @@ export async function sendToChannel(channel: PushChannel, payload: PushPayload) 
     case "wecom":
       return sendWecom(cfg, payload);
     case "webpush":
-      return sendWebpush(cfg, payload);
+      return sendWebpush(cfg, payload, post);
     default:
       throw new Error(`未知通道类型：${channel.type}`);
   }
@@ -195,7 +232,7 @@ export async function dispatchPost(post: FeedPost) {
   for (const channel of channels) {
     if (!matches(channel, post)) continue;
     try {
-      await sendToChannel(channel, payload);
+      await sendToChannel(channel, payload, post);
       sent++;
       await logPush({
         channelId: channel.id,

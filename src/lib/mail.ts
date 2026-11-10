@@ -1,4 +1,5 @@
 import nodemailer from "nodemailer";
+import { escapeHtml } from "./html.ts";
 
 /** SMTP 是否已配置（只有配了才真正发信，否则由调用方决定如何降级） */
 export function mailConfigured(): boolean {
@@ -40,7 +41,7 @@ export async function sendLoginCode(email: string, code: string): Promise<void> 
     subject: "线报局登录验证码",
     text: `你的登录验证码是 ${code}，10 分钟内有效。\n\n如非本人操作，请忽略本邮件。`,
     html:
-      `<p>你的登录验证码是 <b style="font-size:18px;letter-spacing:2px">${code}</b>，` +
+      `<p>你的登录验证码是 <b style="font-size:18px;letter-spacing:2px">${escapeHtml(code)}</b>，` +
       `10 分钟内有效。</p><p style="color:#888">如非本人操作，请忽略本邮件。</p>`,
   });
 }

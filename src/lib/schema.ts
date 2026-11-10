@@ -200,6 +200,22 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   created_at TEXT NOT NULL
 );
 
+-- 用户级推送规则：没有规则的订阅者收全站（向后兼容），
+-- 一旦建了规则就只收命中项（kind=all 表示显式全站）。
+-- 与 push_channels 的区别：push_channels 是站长级外部通道（Bark/钉钉…），
+-- 这张表只作用于该用户自己的浏览器订阅（push_subscriptions.user_id）。
+CREATE TABLE IF NOT EXISTS push_rules (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  kind TEXT NOT NULL,
+  value TEXT NOT NULL DEFAULT '',
+  min_price REAL,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at TEXT NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_push_rules ON push_rules (user_id, kind, value);
+CREATE INDEX IF NOT EXISTS idx_push_rules_user ON push_rules (user_id, enabled);
+
 CREATE TABLE IF NOT EXISTS ad_slots (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   title TEXT NOT NULL,

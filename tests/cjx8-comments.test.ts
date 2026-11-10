@@ -76,9 +76,20 @@ test("cjx8 评论：作者名不把「作者」标签与时间算进去", () => 
 });
 
 test("cjx8 评论：时间跨年与非法值", () => {
-  assert.equal(combineCommentTime("11-09 20:20", "2026-11-09 20:15:05"), "2026-11-09 20:20:00");
-  assert.equal(combineCommentTime("01-02 08:00", "2025-12-30 10:00:00"), "2026-01-02 08:00:00");
-  assert.equal(combineCommentTime("12-31 23:59", "2026-01-02 00:00:00"), "2025-12-31 23:59:00");
+  // 固定 now，避免 2027 年后墙钟变化让跨年回退断言变红
+  const now = Date.UTC(2026, 10, 9, 13, 0);
+  assert.equal(
+    combineCommentTime("11-09 20:20", "2026-11-09 20:15:05", now),
+    "2026-11-09 20:20:00"
+  );
+  assert.equal(
+    combineCommentTime("01-02 08:00", "2025-12-30 10:00:00", now),
+    "2026-01-02 08:00:00"
+  );
+  assert.equal(
+    combineCommentTime("12-31 23:59", "2026-01-02 00:00:00", now),
+    "2025-12-31 23:59:00"
+  );
   assert.equal(combineCommentTime("13-40 99:99"), undefined);
   assert.equal(combineCommentTime(""), undefined);
 });

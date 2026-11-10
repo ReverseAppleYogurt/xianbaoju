@@ -3,7 +3,10 @@ import { cached } from "./cache";
 import { buildMatchQuery, FTS_WEIGHTS, isFtsReady } from "./fts";
 import { stamp, stampMinutesAgo } from "./format";
 import { isStorableImage } from "./post-images";
+import { isAllowedUrl } from "./allowlist.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
+import { linkLabel } from "./shop-link.ts";
+import type { PushRule } from "./push-rules";
 import type {
   Activity,
   AdSlot,
@@ -360,6 +363,8 @@ export async function addUpstreamComment(input: {
   createdAt?: string;
   status?: string;
 }): Promise<boolean> {
+  // 空 sourceId 会绕开部分唯一索引，重复采集时每轮都插一条
+  if (!input.sourceId) throw new Error("addUpstreamComment: sourceId 不能为空");
   const changes = await runWithChanges(
     `INSERT INTO comments (post_id, author, content, status, created_at, source, source_id, quote)
      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
@@ -368,7 +373,7 @@ export async function addUpstreamComment(input: {
       input.postId,
       input.author || "匿名",
       input.content,
-      input.status ?? "published",
+      input.status ?? "pending",
       input.createdAt ?? stampMinutesAgo(0),
       input.source,
       input.sourceId,
@@ -411,9 +416,8 @@ export async function setCommentsStatus(ids: number[], status: string) {
 
 /** 按来源整批撤下（上游评论被举报/原站删除时用） */
 export async function hideCommentsBySource(source: string) {
-  await run(`UPDATE comments SET status = 'spam' WHERE source = ? AND status = 'published'`, [
-    source,
-  ]);
+  // pending 也要撤下，否则待审评论之后仍会被批量通过而「复活」
+  await run(`UPDATE comments SET status = 'spam' WHERE source = ? AND status <> 'spam'`, [source]);
 }
 
 /* ---------------- feedback（/feedback 留言） ---------------- */
@@ -509,10 +513,12 @@ export async function createPost(input: {
     ]
   );
   // 京东上游短链不落直达链接：未转链时不能把 u.jd.com / 3.cn 当成 target_url。
-  if (input.linkUrl && !isJdShortLink(input.linkUrl)) {
+  // 同时要求过白名单：否则后台填个站外域名，点击时被 /go 判 403，变成死按钮。
+  if (input.linkUrl && !isJdShortLink(input.linkUrl) && isAllowedUrl(input.linkUrl, [])) {
     await insert(
       `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks) VALUES (?, ?, ?, ?, 0)`,
-      [id, input.linkUrl, input.linkUrl, `${input.platform || "活动"}直达链接`]
+      // 文案按落地页域名判定（与采集侧同一规则）：后台手填微博链接不能标成「京东直达链接」
+      [id, input.linkUrl, input.linkUrl, linkLabel(input.platform, input.linkUrl)]
     );
   }
   return id;
@@ -914,8 +920,8 @@ export async function getPushLogs(limit = 30) {
 }
 
 export async function getPushSubscriptions() {
-  return all<{ id: number; endpoint: string; p256dh: string; auth: string }>(
-    `SELECT id, endpoint, p256dh, auth FROM push_subscriptions`
+  return all<{ id: number; user_id: number; endpoint: string; p256dh: string; auth: string }>(
+    `SELECT id, user_id, endpoint, p256dh, auth FROM push_subscriptions`
   );
 }
 
@@ -930,6 +936,81 @@ export async function savePushSubscription(input: {
      VALUES (?, ?, ?, ?, ?)`,
     [input.userId, input.endpoint, input.p256dh, input.auth, stampMinutesAgo(0)]
   );
+}
+
+/* ---------------- user push rules ---------------- */
+
+/**
+ * 仅后台展示/统计用，**不要用于推送分发**：
+ * 分发必须用 getAllPushRules，否则「用户把规则全部暂停」会被误判成「从未配置」。
+ */
+export async function getEnabledPushRules(): Promise<PushRule[]> {
+  return all<PushRule>(
+    `SELECT id, user_id, kind, value, min_price, enabled, created_at
+       FROM push_rules WHERE enabled = 1 ORDER BY user_id, id`
+  );
+}
+
+/**
+ * 推送分发专用：返回**包含已暂停**的全部规则。
+ *
+ * 不能只取 enabled=1：用户把规则全部暂停后，查询结果为空，
+ * shouldNotify 会把它当成「从未配置」而继续推全站，与 UI 承诺相反。
+ */
+export async function getAllPushRules(): Promise<PushRule[]> {
+  return all<PushRule>(
+    `SELECT id, user_id, kind, value, min_price, enabled, created_at
+       FROM push_rules ORDER BY user_id, id`
+  );
+}
+
+export async function getPushRules(userId: number): Promise<PushRule[]> {
+  return all<PushRule>(
+    `SELECT id, user_id, kind, value, min_price, enabled, created_at
+       FROM push_rules WHERE user_id = ? ORDER BY id`,
+    [userId]
+  );
+}
+
+export async function findPushRule(userId: number, kind: string, value: string) {
+  return one<PushRule>(
+    `SELECT id, user_id, kind, value, min_price, enabled, created_at
+       FROM push_rules WHERE user_id = ? AND kind = ? AND value = ? LIMIT 1`,
+    [userId, kind, value]
+  );
+}
+
+/**
+ * 唯一索引 (user_id, kind, value) 上做 upsert：
+ * 用户重复添加同一条规则时按「更新门槛 + 重新启用」处理，而不是静默忽略，
+ * 否则调低/调高最低价必须先去删一条，容易以为没生效。
+ */
+export async function addPushRule(input: {
+  userId: number;
+  kind: string;
+  value: string;
+  minPrice: number | null;
+}) {
+  await insert(
+    `INSERT INTO push_rules (user_id, kind, value, min_price, enabled, created_at)
+     VALUES (?, ?, ?, ?, 1, ?)
+     ON CONFLICT(user_id, kind, value)
+     DO UPDATE SET min_price = excluded.min_price, enabled = 1`,
+    [input.userId, input.kind, input.value, input.minPrice, stampMinutesAgo(0)]
+  );
+}
+
+export async function deletePushRule(userId: number, id: number) {
+  // user_id 参与 WHERE：即便 id 猜对，也只能删自己的规则
+  await run(`DELETE FROM push_rules WHERE id = ? AND user_id = ?`, [id, userId]);
+}
+
+export async function togglePushRule(userId: number, id: number, enabled: boolean) {
+  await run(`UPDATE push_rules SET enabled = ? WHERE id = ? AND user_id = ?`, [
+    enabled ? 1 : 0,
+    id,
+    userId,
+  ]);
 }
 
 /* ---------------- users ---------------- */

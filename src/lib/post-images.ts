@@ -4,14 +4,15 @@ import { canOptimize } from "./image-hosts.ts";
 
 /** 头像 / 表情 / 占位图 / 站点图标：不是线报证据图，进详情页会变成噪声 */
 const SKIP =
-  /(face\.t\.sinajs\.cn|\/face\/|\/emotion|\/emoji|sprite|avatar|logo|placeholder|og[-_]?cover|default[-_]?cover)/i;
+  /(face\.t\.sinajs\.cn|\/face\/|\/emotion|\/emoji|sprite|avatar|logo|placeholder|og[-_]?cover|default[-_]?cover|_web_default|timeline_card)/i;
 /** gif/svg 多为表情或图标，不是高清截图 */
 const TINY = /\.(gif|svg)(\?|$)/i;
 
 function pickSrc(attrs: string): string {
   for (const key of ["data-src", "data-original", "data-lazy-src", "src"]) {
     const m = new RegExp(`${key}\\s*=\\s*["']([^"']+)["']`, "i").exec(attrs);
-    if (m) return m[1].trim();
+    // 属性值里的 &amp; 不解码会把 ?url=…&w=480 的第二个参数污染成 amp;w
+    if (m) return m[1].trim().replace(/&amp;/g, "&").replace(/&#38;/g, "&");
   }
   return "";
 }

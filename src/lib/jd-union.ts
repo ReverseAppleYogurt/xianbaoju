@@ -204,13 +204,25 @@ const MAX_LINKS = 8;
 const PRICE_TAIL_RE = /^([A-Za-z0-9]{7})(\d{1,3}\.\d{1,2})$/;
 const JD_SHORT_RE = /(?:https?:\/\/)?u\.jd\.com\/([A-Za-z0-9]{7,}(?:\.\d{1,2})?)/giu;
 const CN3_SHORT_RE = /(?:https?:\/\/)?3\.cn\/[A-Za-z0-9._~-]+/giu;
-/** 正文里的京东商品/活动直链（不少源直接贴 item.jd.com/xxx.html，从来不是短链） */
-const JD_DIRECT_RE = /https?:\/\/(?:item|pro)(?:\.m)?\.jd\.com\/[^\s"'<>，。！？、（）()【】]*/giu;
+/**
+ * 正文里的京东商品/活动直链（不少源直接贴 item.jd.com/xxx.html，从来不是短链）。
+ * 字符类额外排除汉字与全角字符：微博正文常写成「…/100012043978.html今天10点开抢」，
+ * 不排除会把「今天10点开抢」吞进 URL，随后 extractJdMaterialId 的 .html 尾锚失配，
+ * 整条链接既选不上也转不了链。
+ */
+const JD_DIRECT_RE =
+  /https?:\/\/(?:item|pro)(?:\.m)?\.jd\.com\/[^\s"'<>，。！？、（）()【】\u4e00-\u9fff]*/giu;
 
-/** 防「evil.com/u.jd.com/xxx」这类把 u.jd.com 当路径子串误判 */
+/**
+ * 防「evil.com/u.jd.com/xxx」「evil.com/x?u=https://item.jd.com/1.html」这类
+ * 把外链内层地址当成正文链接的误判（否则按钮会把用户送到攻击者指定的商品页）。
+ */
 function embeddedInOtherUrl(text: string, start: number): boolean {
   if (start <= 0) return false;
-  return /[A-Za-z0-9._~%\-/@]/.test(text.charAt(start - 1));
+  if (/[A-Za-z0-9._~%\-/@]/.test(text.charAt(start - 1))) return true;
+  // 紧邻的前文本身就是一个未结束的 URL（同一段里没有空白隔开）→ 当前命中在被嵌的那条里
+  const head = text.slice(Math.max(0, start - 240), start);
+  return /https?:\/\/[^\s]+$/.test(head);
 }
 
 export function parseJdShortLinks(content: string): ParsedJdShortLink[] {
@@ -253,6 +265,8 @@ export function parseJdShortLinks(content: string): ParsedJdShortLink[] {
   // 而 safeLink 会把它当合法直达落库 → 有按钮、provider 为空、0 佣金。
   for (const match of text.matchAll(JD_DIRECT_RE)) {
     const index = match.index ?? 0;
+    // 同 short 链：防止「https://evil.com/x?u=https://item.jd.com/1.html」里的内层链被当成正文链接
+    if (embeddedInOtherUrl(text, index)) continue;
     const raw = match[0].replace(/[.,;:]+$/, "");
     if (!extractJdMaterialId(raw)) continue;
     candidates.push({ index, hit: { rawUrl: raw, token: null, supported: true } });
@@ -360,7 +374,8 @@ function findClickUrl(value: unknown, depth: number): string | null {
   return null;
 }
 
-function parseClickUrl(text: string): string | null {
+/** 从网关响应里取 clickURL（含「result/data 是字符串化 JSON」的常见形态）；自检脚本也用它 */
+export function parseClickUrl(text: string): string | null {
   if (!text) return null;
   try {
     const found = findClickUrl(JSON.parse(text) as unknown, 0);

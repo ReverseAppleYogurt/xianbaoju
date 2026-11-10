@@ -143,8 +143,8 @@
 | 项 | 证据 | 边界 |
 |---|---|---|
 | `/p/999999`（格式合法但不存在）实测仍返回 200 软 404 | `src/proxy.ts:13,38`、`src/app/(site)/p/[id]/page.tsx:91-94`、`curl -s -o NUL -w "%{http_code}" http://127.0.0.1:3000/p/999999` → 200 | proxy 运行在 Edge 边界，不能直接 import `better-sqlite3` 查库；切换到 Node runtime 或改路由结构需框架级验证 |
-| `style-src` 完全去掉 `'unsafe-inline'` | 全站 200+ 处 React `style={{...}}` 动态属性 | 需把所有动态样式改成 CSS 变量 + class，属大范围重构；当前仅提供 `NEXT_PUBLIC_CSP_TRUSTED_TYPES=enforce` 灰度开关，默认关闭 |
-| Trusted Types 强制 | `src/lib/csp.ts` 的 `buildCsp(opts.trustedTypes)` | Next 16 bootstrap / RSC flight 是否用 `innerHTML` 未在干净浏览器验证，贸然 `enforce` 可能白屏；需专人做 report-only 灰度后再定 |
+| `style-src` 完全去掉 `'unsafe-inline'` | 全站 200+ 处 React `style={{...}}` 动态属性 | 需把所有动态样式改成 CSS 变量 + class，属大范围重构；旧浏览器可用 `CSP_STYLE_COMPAT=1` 临时兼容（旧文档写的 `NEXT_PUBLIC_CSP_TRUSTED_TYPES` 键名不存在，已修正） |
+| Trusted Types 强制 | `src/lib/csp.ts` 的 `buildCsp(opts.trustedTypes)` | 当前默认强制，回退开关是 `CSP_TRUSTED_TYPES=off`（非 `NEXT_PUBLIC_*`）；上线前先 `CSP_REPORT_ONLY=1` 灰度观测，确认无违规再正式强制 |
 | 图片代理多实例密钥一致、DNS TOCTOU | `src/lib/img-proxy.ts`、`src/lib/ssrf.ts` | 单实例用进程内临时密钥；多实例必须显式配 `IMG_PROXY_SECRET`；DNS 复查与实际连接之间需 pin IP，属架构改造 |
 | GitHub 托管 runner 上的干净外循环证据 | `.github/workflows/ci.yml`（现场复核：三个工作流 branches 字段为 `master`） | 本机无干净 runner 与 secrets，不能代跑；需人 push 后以 Actions 记录为准 |
 | 工作树未提交 / 并发会话在制品 / L0 逐行签字 | `git status --porcelain`、`constraints.json:8` | 外部进程状态与人工评审，代码层无法消除；当前只产出证据包，不代签 |
@@ -167,5 +167,40 @@
 **签字确认（2026-11-09）**：用户书面确认「都确认签字批准」，对本轮 XSS 加固与收尾改动按 L0 人工全审流程签字。`constraints.json` 的 `trustLadder` 仍为 L0；升级 L1 仍需满足 `promoteTo.gates`（CI 在干净 runner 连续 3 个不同提交跑绿等），本次签字不构成阶梯升级。
 
 **基础防御加固签字（2026-11-09）**：用户书面确认「L0确认签字」，对基础防御加固（启动自检、凭据治理、会话代际、审计、请求面、响应头、nginx、容器运行时、备份恢复、依赖审计）按 L0 人工全审签字。`trustLadder` 仍为 L0，未升级。
+
+---
+
+## #13  CSP 默认值变更留下互斥断言，`npm test` 恒 1 红（2026-11-10，AI 提；交人批准）
+
+- **事实**：`a2c9afe`「默认强制 Trusted Types」把 `src/lib/csp.ts:28` 改成 `opts.trustedTypes ?? true`，同时更新了 `tests/security.test.ts:61,80-82`（断言 `buildCsp("abc123")` **含** TT），但漏了 `tests/security-hardening.test.ts:11,16`（断言 `buildCsp("abc")` **不含** TT）。两条既有断言对同一个无参调用给出相反期望，**改实现无法同时满足**：默认值 true 则后者红，默认值 false 则前者红。
+- **影响**：`npm test` 恒为 178/179，`npm run verify -- --full` 恒 FAIL；本次 `artifacts/verify-20261110-114033.json` 是 9 步中 8 步绿、仅 `test` 红。`build 745.7s / smoke 6.7s / contract 6.1s / e2e-security 12.8s` 均通过，与本次「用户级推送规则」改动无关（该提交与两个测试文件均未被本轮修改，`git show HEAD:` 已复核）。
+- **根因层级**：流程（安全策略默认值变更没有「所有引用点」清单）+ 测试资产（同一契约被两处断言重复表达）。
+- **建议做法（人类改，属于外循环资产，AI 未改）**：二选一，且**任一方案都必须修改一条 `tests/**` 既有断言**，按 `AGENTS.md` 第 6 节需人批准：
+  1. **保留默认强制**（推荐，与 `a2c9afe` 及 `src/proxy.ts:47-52` 意图一致）：把 `tests/security-hardening.test.ts` 的标题改为「Trusted Types 默认强制、可显式关闭」，第 16 行改为断言默认含 `require-trusted-types-for`，并把第 17 行的显式 true 改成显式 `{ trustedTypes: false }` 断言不含；
+  2. **回退默认强制**：`src/lib/csp.ts:28` 改回 `?? false`（`proxy.ts` 已显式传 `CSP_TRUSTED_TYPES !== "off"`，生产行为不变），同时把 `tests/security.test.ts:61,80-82` 改成显式 `buildCsp("abc123", { trustedTypes: true })`。
+- **落地后的约束**：把 TT 默认值抽成单一导出常量，两个测试都引用该常量，禁止再各自写「默认含/不含」的字面量；CI 增一条检查：改动 `src/lib/csp.ts` 时，所有 `buildCsp(` 调用点的断言必须同步出现在同一提交。
+- **验收**：`npm test` → 179/179；`npm run verify -- --full` → 9/9 PASS 且 `artifacts/verify-*.json` 的 `ok=true`。
+- **豁免风险**：低；只统一测试口径，不改线上 CSP 响应头（方案 1 完全不动实现）。
+- **批准与落地（2026-11-10）**：用户选择**方案 1** 并明确批准修改 `tests/**` 既有断言。已把 `tests/security-hardening.test.ts` 的标题与两条断言统一到「默认强制 TT、显式关闭才不下发」；`src/lib/csp.ts` 与 `src/proxy.ts` 一字未改，线上 CSP 响应头不变。
+- **验收结果（2026-11-10）**：`npm test` → 179/179；`npm run verify -- --full` → `artifacts/verify-20261110-211455.json` 的 `ok=true`、`summary=9/9 passed`、`gitCommit=a2c9afe`（build 798.7s）。全程走 `guard-verify.ps1`：先一次性停真实 dev，用 200 stub 占 3000 避免自愈守护清 `.next/lock`，finally 恢复 dev（`/api/health` 实测 200）。guard 证据在 `C:\Users\Administrator\CodeBuddy\20261012125003\artifacts\guard-20261110-211450\`。
+
+---
+
+## #14  多 agent 防黑客评审遗留项（2026-11-10，AI 提；交人决定，AI 未落地）
+
+- **背景**：5 个只读子代理分别评审认证/接口（A）、数据/注入/SSRF（B）、基础设施/响应头（C）、测试证据覆盖（D）与竞品防护情报（E）；竞品仅用本地存档，未发起网络抓取（cjx8 robots.txt 封 AI 爬虫）。完整评审输出与本次改动清单/证据见交付包。
+- **本轮已落地（内循环可改文件）**：`isAllowedUrl` 结构闸门 + `/go` 归一化跳转、IPv6 展开写法与逐跳端口校验、`x-real-ip` 信任收窄、`safeNext` 统一（针对 cjx8 WAF `redirect` 未白名单）、`/api/import` 输入夹取、采集响应体 2MB 上限、413 分支补 CSP 头、`/api` chunked 拒绝、`.dockerignore` 排除真实密钥、runner 只带 `backup.mjs`、nginx 全 location 限流、备份文件 0600、样例去弱口令 + `SECURITY_STRICT=1`、运维日志 0600。
+- **不重复提单**：DNS rebinding 的 IP pinning（#9:108）、验证码明文/会话吊销（#9:113）、同源 XSS→后台提权（#10:130）、`sources.url` 扩张 `/go` 动态白名单（#10:133）、反代后 CSP 端到端断言（#10:134）均已在册，本轮只是把能独立验证的外围闸门补齐。
+- **请求人评估的运行时/架构项（改实现会动到既有断言或需要真机 Docker 验证，AI 未改）**：
+  1. **安全开关单点绑 `NODE_ENV`**：`src/lib/auth.ts:55,79` 非生产回退公开口令、`worker-auth.ts:19` 回退 `dev-local-only`、`csp.ts:10` 非生产无 CSP；而 `tests/security-config.test.ts:42-49` 把 dev「零告警/secretsReady=true」固化为正确行为。要改实现必须同时改既有断言 → 需人批准。
+  2. **SSRF 根治**：`assertPublicUrlDeep` 与 `fetch` 之间存在 DNS rebinding TOCTOU，需 undici `Agent({connect.lookup})` 固定 IP；涉及 `fetchers.ts`/`shortlink.ts`/`linkcheck.ts`/`api/img`，且需在生产验证采集兼容性。
+  3. **接口鉴权/越权**：`/api/security-status` 与 `x-csp-disabled` 匿名泄露安全配置；`/api/push/subscribe` 匿名可 `INSERT OR REPLACE` 覆盖他人订阅；`worker-auth.ts` 允许 `WORKER_TOKEN` 回退 `ADMIN_SECRET`；`/api/health` 自建一套鉴权。前两项会改变 `tests/api-contract.test.ts` 已有 200/415 断言，需人批准后再动。
+  4. **部署真机验证项**：backup sidecar 降权到 `user: "999:999"`（依赖宿主 `./backups` 属主，本机无 Docker 未验证，故未改）、`data/backups` 宿主 chmod 700、certbot 失败时 `exit 1` + 80→443 强制跳转与 server 级 HSTS、nginx 直出 4xx/5xx 补安全头（SSE location 已有 `add_header`，需注意继承覆盖）。
+- **外循环资产请求（AGENTS.md 第 6 节，需人批准）**：`.github/workflows/ci.yml` 的 actions pin 到 commit SHA + `permissions: contents: read`；CI 增镜像层/构建上下文密钥扫描与 `npm audit --audit-level=moderate`；`artifacts/` 上传前脱敏；`scripts/verify.mjs:72,82` 固定测试凭据改运行时随机；`constraints.json` 新增规则（nginx 每个 location 必须有限流、`.env.example` 禁弱口令字面量、`backup.mjs` 必须 chmod）。
+- **约束/证据层**：`tests/security*.test.ts` 与 `tests/proxy-headers.test.ts` 本轮只**追加**断言，未放宽/删除任何既有断言，也未改 `package.json` 的 `--test` 文件列表（新增断言落在已登记的 3 个文件内）。放行结论仍只认 `npm run verify -- --full` 的 `artifacts/` 证据包。
+- **二次终审与收口（2026-11-10）**：独立终审 2 未再发现阻断/高危；据其意见补齐：逐跳端口收紧改为 opt-in（入口、图片代理、联盟网关、自定义端口采集源不再误拒；`shortlink.ts` 入口保持兼容、`linkcheck.ts` 逐跳同步）、IPv4-compatible/SIIT/NAT64 变体、登录 `next` 全链路续传（含「换个邮箱」）、`withNext` / `isOversizedRequest` / `readTextLimited` 的运行时断言、无流回退分支 2MB 断言。
+- **存量数据兼容性实测（只读）**：`SELECT target_url FROM post_links` 共 39646 条，统计 `explicitPort=0 / userinfo=0 / invalidOrTrailingDot=0`，新的 URL 结构闸门不会把现有转链打成 403（命令见交付包）。
+- **未覆盖项（如实列出）**：DNS rebinding 的 IP pinning、backup sidecar 降权、HTTPS 强制、`security-status` / `push-subscribe` 鉴权、`CSP_REPORT_ONLY` 探针口径、CI 供应链与镜像扫描均需人批准或真机验证；本机无 Docker，nginx 模板未跑 `nginx -t`；放行结论以 `artifacts/verify-*.json` 为准。
+
 
 

@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { flushNow, insert, one, run, transaction, withWriteBatch } from "./db";
+import { all, flushNow, insert, one, run, transaction, withWriteBatch } from "./db";
 import { fetchSource, type RawItem } from "./fetchers";
 import { detectPlatform, extractPrice, hasRisk, rewriteTitle } from "./ai";
 import { findDuplicate } from "./dedupe";
@@ -22,6 +22,8 @@ import {
 import { stripTags } from "./html";
 import { convertAffiliateLinks } from "./affiliate.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
+import { linkLabel, pickShopLink } from "./shop-link.ts";
+import { stripTrackingParams } from "./jd-union.ts";
 import { tryLock } from "./lock";
 import { pickChannelSlug } from "./routing";
 import { imageHash, isStorableImage } from "./post-images";
@@ -79,37 +81,7 @@ function safeLink(item: RawItem, sourceUrl: string): string | null {
   return null;
 }
 
-/** 只有这些域名才算「商品落地页」，其余一律是「原文」 */
-const SHOP_HOSTS = [
-  "jd.com",
-  "3.cn",
-  "taobao.com",
-  "tmall.com",
-  "tmall.hk",
-  "tb.cn",
-  "pinduoduo.com",
-  "yangkeduo.com",
-  "vip.com",
-  "meituan.com",
-  "ele.me",
-  "douyin.com",
-];
-
-/**
- * 链接按钮文案必须说清「点去哪儿」。
- * 之前统一拼 `${platform}直达链接`，导致微博原文页也标成「京东直达链接」，
- * 用户点过去发现是微博，等于文案欺诈，点击统计也失去意义。
- */
-function linkLabel(platform: string | null | undefined, targetUrl: string): string {
-  const host = safeHost(targetUrl);
-  if (host === "weibo.com" || host.endsWith(".weibo.com")) return "查看微博原文";
-  // 只有落在真实电商域上才写「直达链接」；聚合站/资讯站一律标成「查看原文详情」，
-  // 避免「京东直达链接」点过去是一条微博的文案欺诈。
-  if (SHOP_HOSTS.some((shop) => host === shop || host.endsWith(`.${shop}`))) {
-    return `${platform || "活动"}直达链接`;
-  }
-  return "查看原文详情";
-}
+/* 商品落地页识别与按钮文案统一在 src/lib/shop-link.ts（脚本也要复用同一套规则） */
 
 type IngestInput = {
   sourceId: number;
@@ -287,13 +259,23 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
       }
     }
 
-    const link = safeLink(item, sourceUrl);
+    /**
+     * 落地链接优先级：正文里的商品页实链 > 来源页（item.url）。
+     *
+     * 以前固定用 item.url，而聚合站的 item.url 是「线报详情页」（cjx8 / news.ixbk.net）：
+     * 用户点「直达」还要再点一次才能进商品页，转换率与点击统计全部失真。
+     * 用商品页实链后，同一个 raw_url 既是按钮目标、也是转链 UPDATE 的匹配键，
+     * 凭据到位后原地升级成推广链，不会再插第二行。
+     */
+    const shopLink = pickShopLink(content);
+    const fallbackLink = safeLink(item, sourceUrl);
+    const link = shopLink ?? fallbackLink;
     // 非白名单链接不落 post_links：详情页没有 link 行就不渲染「直达」按钮
     if (link) {
       await insert(
         `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks)
          VALUES (?, ?, ?, ?, 0)`,
-        [id, item.url || link, link, linkLabel(platform, link)]
+        [id, shopLink ?? item.url ?? link, link, linkLabel(platform, link)]
       );
     }
 
@@ -306,10 +288,15 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
       for (const result of converted) {
         if (result.status !== "converted" || !result.targetUrl) continue;
         if (!isAllowedUrl(result.targetUrl, [])) continue;
-        const existing = await one<{ id: number }>(
-          `SELECT id FROM post_links WHERE post_id = ? AND raw_url = ?`,
-          [id, result.rawUrl]
+        // 归一化后比较，不能逐字符比：转链侧返回的 rawUrl 保留 utm/hash/默认端口/大写 host，
+        // 而落库的 raw_url 已经过 stripTrackingParams。原写法在带营销参数时必然匹配不上，
+        // 会给同一商品插第二行（详情页仍按 provider 排序取 links[0]，但行数与点击统计被拆散）。
+        const key = stripTrackingParams(result.rawUrl);
+        const rows = await all<{ id: number; raw_url: string }>(
+          `SELECT id, raw_url FROM post_links WHERE post_id = ?`,
+          [id]
         );
+        const existing = rows.find((row) => stripTrackingParams(row.raw_url) === key);
         if (existing) {
           await run(`UPDATE post_links SET target_url = ?, label = ?, provider = ? WHERE id = ?`, [
             result.targetUrl,
@@ -321,7 +308,7 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
           await insert(
             `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks, provider)
              VALUES (?, ?, ?, ?, 0, ?)`,
-            [id, result.rawUrl, result.targetUrl, result.label, result.provider]
+            [id, key, result.targetUrl, result.label, result.provider]
           );
         }
       }

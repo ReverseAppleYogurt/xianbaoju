@@ -8,23 +8,11 @@ import { rateLimit } from "@/lib/ratelimit";
 import { checkSendCodeLimit } from "@/lib/login-limits";
 import { mailConfigured, sendLoginCode } from "@/lib/mail";
 import { clientIp } from "@/lib/req";
+import { safeNext, withNext } from "@/lib/safe-url";
 
 /** 控制字符不属于 \s，必须显式排除，否则等价地址变体可绕开按邮箱计数的桶 */
 const EMAIL_RE =
   /^[^\s@\u0000-\u001f\u007f]+@[^\s@\u0000-\u001f\u007f]+\.[^\s@\u0000-\u001f\u007f]+$/;
-
-/**
- * 只允许站内路径作为登录后跳转目标。
- * 仅判断 startsWith("/") 会放行 "//evil.com"（协议相对 URL）造成开放重定向。
- */
-function safeNext(raw: string): string {
-  const v = raw.trim();
-  if (!v.startsWith("/")) return "/";
-  if (v.startsWith("//") || v.startsWith("/\\")) return "/";
-  // 过滤控制字符，避免 CRLF / 头注入类载荷
-  if (/[\u0000-\u001f\u007f]/.test(v)) return "/";
-  return v;
-}
 
 function normalizeEmail(raw: FormDataEntryValue | null): string {
   return String(raw ?? "")
@@ -34,13 +22,14 @@ function normalizeEmail(raw: FormDataEntryValue | null): string {
 
 export async function sendCodeAction(formData: FormData) {
   const email = normalizeEmail(formData.get("email"));
+  const next = safeNext(String(formData.get("next") ?? "/"));
   if (!EMAIL_RE.test(email)) {
-    redirect("/login?error=email");
+    redirect(withNext("/login?error=email", next));
   }
 
   const ip = await clientIp();
   if (!checkSendCodeLimit(ip, email)) {
-    redirect("/login?error=rate");
+    redirect(withNext("/login?error=rate", next));
   }
 
   // CSPRNG：Math.random() 不是密码学安全的随机源，6 位验证码不该由它生成
@@ -55,47 +44,47 @@ export async function sendCodeAction(formData: FormData) {
       await sendLoginCode(email, code);
     } catch (err) {
       console.error("[login] 验证码邮件发送失败", err);
-      redirect("/login?error=send");
+      redirect(withNext("/login?error=send", next));
     }
-    redirect(`/login?sent=1&email=${encodeURIComponent(email)}`);
+    redirect(withNext(`/login?sent=1&email=${encodeURIComponent(email)}`, next));
   }
 
   // 安全：验证码一旦进入 URL 就等于「知道邮箱即可登录任意账号」。
   // 生产环境必须配置 SMTP_HOST，绝不回显；开发环境只打印到服务端控制台。
   if (process.env.NODE_ENV === "production") {
     console.error("[login] 生产环境未配置 SMTP_HOST，无法发送验证码，已拒绝登录请求");
-    redirect("/login?error=smtp");
+    redirect(withNext("/login?error=smtp", next));
   }
 
   console.warn(`[login] 开发模式（未配置 SMTP_HOST）${email} 验证码：${code}`);
-  redirect(`/login?sent=1&email=${encodeURIComponent(email)}&dev=console`);
+  redirect(withNext(`/login?sent=1&email=${encodeURIComponent(email)}&dev=console`, next));
 }
 
 export async function verifyCodeAction(formData: FormData) {
   const ip = await clientIp();
+  const next = safeNext(String(formData.get("next") ?? "/"));
   const perIp = ip !== "local";
   if (
     (perIp && !rateLimit(`login-verify:${ip}`, 10, 10 * 60_000).ok) ||
     !rateLimit("login-verify:__global", 120, 10 * 60_000).ok
   ) {
-    redirect("/login?error=rate");
+    redirect(withNext("/login?error=rate", next));
   }
 
   const email = normalizeEmail(formData.get("email"));
   const code = String(formData.get("code") ?? "").trim();
-  const next = String(formData.get("next") ?? "/");
 
   if (!EMAIL_RE.test(email) || !/^\d{6}$/.test(code)) {
-    redirect(`/login?error=code&email=${encodeURIComponent(email)}`);
+    redirect(withNext(`/login?error=code&email=${encodeURIComponent(email)}`, next));
   }
   const ok = await consumeLoginCode(email, code);
   if (!ok) {
     // 只统计**失败**尝试：若在校验前无条件扣桶，攻击者乱填 10 次就能把受害者的
     // 正确验证码挡在门外，等于把刚修掉的「配额锁死」又引回验证链路。
     if (!rateLimit(`login-verify:email:${email}`, 10, 10 * 60_000).ok) {
-      redirect("/login?error=rate");
+      redirect(withNext("/login?error=rate", next));
     }
-    redirect(`/login?error=invalid&email=${encodeURIComponent(email)}`);
+    redirect(withNext(`/login?error=invalid&email=${encodeURIComponent(email)}`, next));
   }
 
   let user = await findUserByEmail(email);
@@ -103,7 +92,7 @@ export async function verifyCodeAction(formData: FormData) {
     const nickname = email.split("@")[0].slice(0, 16);
     const id = await createUser(email, nickname);
     user = await findUserByEmail(email);
-    if (!id || !user) redirect("/login?error=create");
+    if (!id || !user) redirect(withNext("/login?error=create", next));
   }
 
   await setUserCookie(user.id);

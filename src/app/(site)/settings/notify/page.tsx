@@ -1,14 +1,43 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import PushOptIn from "@/components/push-opt-in";
+import { getChannels, getPushRules } from "@/lib/queries";
+import type { PushRule } from "@/lib/push-rules";
 import { currentUser } from "@/lib/user-auth";
+import { addPushRuleAction, deletePushRuleAction, togglePushRuleAction } from "./actions";
 
 export const metadata: Metadata = { title: "推送设置", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
-export default async function NotifySettings() {
+const ERRORS: Record<string, string> = {
+  kind: "规则类型不正确",
+  channel: "频道不存在",
+  keyword: "关键词不能为空",
+  limit: "最多 20 条规则，请先删除不用的",
+  rate: "操作太频繁，请稍后再试",
+};
+
+function ruleLabel(rule: PushRule, channelNames: Map<string, string>): string {
+  if (rule.kind === "all") return "全部线报";
+  if (rule.kind === "channel") return `频道 · ${channelNames.get(rule.value) ?? rule.value}`;
+  return `关键词 · ${rule.value}`;
+}
+
+export default async function NotifySettings({
+  searchParams,
+}: {
+  searchParams: Promise<{ ok?: string; error?: string }>;
+}) {
+  const sp = await searchParams;
   const user = await currentUser();
-  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY ?? "";
+  // 兼容两套 env 口径：老部署常只配 VAPID_PUBLIC_KEY（服务端），前端也要能读到
+  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || process.env.VAPID_PUBLIC_KEY || "";
+  const [rules, channels] = await Promise.all([
+    user ? getPushRules(user.id) : Promise.resolve([] as PushRule[]),
+    getChannels(),
+  ]);
+  const channelNames = new Map(channels.map((channel) => [channel.slug, channel.name]));
+  const error = sp.error ? (ERRORS[sp.error] ?? "操作失败，请重试") : "";
 
   return (
     <>
@@ -33,6 +62,142 @@ export default async function NotifySettings() {
             <code className="mono">npx web-push generate-vapid-keys</code>， 把公私钥分别写入
             `NEXT_PUBLIC_VAPID_PUBLIC_KEY` 与 `VAPID_PRIVATE_KEY` 后重启。
           </div>
+        )}
+      </div>
+
+      <div className="panel" style={{ padding: 18, marginBottom: 16 }}>
+        <h2 style={{ fontSize: 14, marginBottom: 8 }}>推送规则</h2>
+        <p style={{ margin: "0 0 12px", fontSize: 13, color: "var(--color-text-secondary)" }}>
+          不建规则就收全站线报；建了规则只收命中的，多条规则是「或」的关系。规则只作用于你自己的浏览器订阅，不影响站长的外部通道；推送开关由站长在后台统一控制。
+        </p>
+
+        {!user ? (
+          <div className="notice" style={{ marginBottom: 12 }}>
+            规则需要绑定账号才能跨设备保存。
+            <Link
+              className="btn btn-primary"
+              href="/login?next=/settings/notify"
+              style={{ marginLeft: 10 }}
+            >
+              登录后配置
+            </Link>
+          </div>
+        ) : (
+          <>
+            {error && (
+              <div className="notice warn" style={{ marginBottom: 12 }}>
+                {error}
+              </div>
+            )}
+            {sp.ok && !error && (
+              <div className="notice" style={{ marginBottom: 12 }}>
+                已保存。
+              </div>
+            )}
+
+            {rules.length ? (
+              <ul style={{ listStyle: "none", padding: 0, margin: "0 0 16px" }}>
+                {rules.map((rule) => (
+                  <li
+                    key={rule.id}
+                    style={{
+                      display: "flex",
+                      alignItems: "center",
+                      gap: 10,
+                      flexWrap: "wrap",
+                      padding: "8px 0",
+                      borderTop: "1px solid var(--line-soft, rgba(128,128,128,.18))",
+                    }}
+                  >
+                    <span style={{ fontSize: 13 }}>{ruleLabel(rule, channelNames)}</span>
+                    {rule.min_price ? (
+                      <span className="tag tag-price">≥￥{rule.min_price}</span>
+                    ) : null}
+                    {rule.enabled ? null : <span className="tag">已暂停</span>}
+                    <span style={{ flex: 1 }} />
+                    <form action={togglePushRuleAction}>
+                      <input type="hidden" name="id" value={rule.id} />
+                      <input type="hidden" name="enabled" value={rule.enabled ? "0" : "1"} />
+                      <button className="btn btn-ghost" type="submit">
+                        {rule.enabled ? "暂停" : "启用"}
+                      </button>
+                    </form>
+                    <form action={deletePushRuleAction}>
+                      <input type="hidden" name="id" value={rule.id} />
+                      <button className="btn btn-ghost" type="submit">
+                        删除
+                      </button>
+                    </form>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p style={{ margin: "0 0 16px", fontSize: 13, color: "var(--color-text-tertiary)" }}>
+                暂无规则：当前会收到全部新线报。
+              </p>
+            )}
+
+            <div className="form-row">
+              <form className="field" action={addPushRuleAction}>
+                <input type="hidden" name="kind" value="keyword" />
+                <label htmlFor="rule-keyword">关键词</label>
+                <input
+                  id="rule-keyword"
+                  name="value"
+                  placeholder="如 显卡 / 京东"
+                  maxLength={30}
+                  required
+                />
+                <input
+                  name="minPrice"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="最低价（可选）"
+                  aria-label="最低价"
+                  style={{ marginTop: 8 }}
+                />
+                <button className="btn" type="submit" style={{ marginTop: 8 }}>
+                  添加关键词
+                </button>
+              </form>
+
+              <form className="field" action={addPushRuleAction}>
+                <input type="hidden" name="kind" value="channel" />
+                <label htmlFor="rule-channel">频道</label>
+                <select id="rule-channel" name="value" defaultValue={channels[0]?.slug ?? ""}>
+                  {channels.map((channel) => (
+                    <option key={channel.slug} value={channel.slug}>
+                      {channel.name}
+                    </option>
+                  ))}
+                </select>
+                <input
+                  name="minPrice"
+                  type="number"
+                  min="0"
+                  step="0.01"
+                  placeholder="最低价（可选）"
+                  aria-label="最低价"
+                  style={{ marginTop: 8 }}
+                />
+                <button className="btn" type="submit" style={{ marginTop: 8 }}>
+                  添加频道
+                </button>
+              </form>
+
+              <form className="field" action={addPushRuleAction}>
+                <input type="hidden" name="kind" value="all" />
+                <label>全部线报</label>
+                <p style={{ margin: 0, fontSize: 12, color: "var(--color-text-tertiary)" }}>
+                  已有其它规则时，加这条会覆盖「只收命中项」的语义。
+                </p>
+                <button className="btn btn-ghost" type="submit" style={{ marginTop: 8 }}>
+                  显式收全部
+                </button>
+              </form>
+            </div>
+          </>
         )}
       </div>
 

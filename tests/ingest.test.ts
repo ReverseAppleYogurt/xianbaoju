@@ -264,3 +264,82 @@ test("SSRF：302 到 DNS rebinding 域名必须被逐跳拦下", async () => {
     else process.env.ALLOW_PRIVATE_SOURCES = savedAllow;
   }
 });
+
+test("落地链接：正文商品实链优先，上游短链与聚合站一律不选", async () => {
+  const { pickShopLink } = await import("../src/lib/shop-link.ts");
+  // 京东商品直链：可落 target，且 utm 归因参数被剔掉
+  assert.equal(
+    pickShopLink("好价 https://item.jd.com/100012043978.html?utm_source=x&spm=y 速冲"),
+    "https://item.jd.com/100012043978.html"
+  );
+  // 京东活动页（pro.m）同样可落
+  assert.equal(
+    pickShopLink("https://pro.m.jd.com/mall/active/2xgcc7tN17DxZvKs7XQchcootw4h/index.html"),
+    "https://pro.m.jd.com/mall/active/2xgcc7tN17DxZvKs7XQchcootw4h/index.html"
+  );
+  // 上游联盟短链：落成 target 等于替上游挣钱 → 必须放弃
+  assert.equal(pickShopLink("https://u.jd.com/oDKCAS0 快抢"), null);
+  assert.equal(pickShopLink("https://3.cn/abc-def"), null);
+  // 聚合站/资讯站不是商品页
+  assert.equal(pickShopLink("https://www.cjx8.com/post/123"), null);
+  // 拼多多 / 淘宝可识别
+  assert.ok(pickShopLink("https://mobile.yangkeduo.com/goods.html?goods_id=123456789"));
+  assert.ok(pickShopLink("https://item.taobao.com/item.htm?id=123456789"));
+  // 淘宝客 / 多多进宝自己的推广链同样不能当商品页：落成 target 等于替上游挣钱
+  assert.equal(pickShopLink("https://s.click.taobao.com/t?e=abcdef"), null);
+  assert.equal(pickShopLink("https://uland.taobao.com/coupon/edetail?e=1"), null);
+  assert.equal(pickShopLink("https://m.tb.cn/h.abc123"), null);
+  assert.equal(pickShopLink("https://p.pinduoduo.com/abcd1234"), null);
+  // 链接后紧跟汉字（微博常见）：不能把「今天10点开抢」吞进 URL
+  assert.equal(
+    pickShopLink("https://item.jd.com/100012043978.html今天10点开抢"),
+    "https://item.jd.com/100012043978.html"
+  );
+  // 顺序按正文出现先后：先出现的淘宝商品不能被后面的京东链抢走
+  assert.equal(
+    pickShopLink(
+      "淘宝 https://item.taobao.com/item.htm?id=123456789 京东 https://item.jd.com/100012043978.html"
+    ),
+    "https://item.taobao.com/item.htm?id=123456789"
+  );
+  // 把 jd 链接当查询参数的钓鱼 URL：内层链不能被选为按钮目标
+  assert.equal(
+    pickShopLink("https://evil.example.org/x?u=https://item.jd.com/100012043978.html"),
+    null
+  );
+});
+
+test("按钮文案：以落地页域名为准，聚合站标原文、电商站标平台", async () => {
+  const { linkLabel } = await import("../src/lib/shop-link.ts");
+  // 微博帖子贴了京东商品：文案必须是京东，不能是「微博直达链接」
+  assert.equal(linkLabel("微博", "https://item.jd.com/1.html"), "京东直达链接");
+  // 上游短链不是商品页：/go 会拦回详情页，文案不能写成「京东直达链接」
+  assert.equal(linkLabel("", "https://u.jd.com/ours123"), "查看原文详情");
+  assert.equal(linkLabel("京东", "https://m.tb.cn/h.abc123"), "查看原文详情");
+  assert.equal(linkLabel("京东", "https://www.cjx8.com/post/123"), "查看原文详情");
+  assert.equal(linkLabel("京东", "https://news.ixbk.net/x"), "查看原文详情");
+  assert.equal(linkLabel("京东", "https://m.weibo.com/1/abc"), "查看微博原文");
+  assert.equal(linkLabel("拼多多", "https://mobile.yangkeduo.com/goods.html"), "拼多多直达链接");
+});
+
+test("入库：正文里的商品页优先落库，按钮不再指向上游聚合站", async () => {
+  await freshDb();
+  const batch = await ingestBatch([
+    {
+      title: "京东 婴儿湿巾80抽 到手9.9元",
+      url: "https://www.cjx8.com/post/999",
+      platform: "京东",
+      description: "下单链接 https://item.jd.com/100012043978.html?utm_source=x&spm=y 速抢",
+    },
+  ]);
+  assert.equal(batch.added, 1);
+  const row = await db.one<{ raw_url: string; target_url: string; label: string }>(
+    "SELECT raw_url, target_url, label FROM post_links WHERE post_id = ?",
+    [batch.ids[0]]
+  );
+  // target 必须是商品页（带 utm/spm 也已被剔除），不是 cjx8 的线报详情页
+  assert.equal(row?.target_url, "https://item.jd.com/100012043978.html");
+  // raw_url 与 target 一致，转链成功后才能原地 UPDATE 而不是再插一行
+  assert.equal(row?.raw_url, "https://item.jd.com/100012043978.html");
+  assert.equal(row?.label, "京东直达链接");
+});

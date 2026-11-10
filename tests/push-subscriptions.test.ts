@@ -1,0 +1,112 @@
+/**
+ * 推送订阅与用户规则的 DB 层回归。
+ *
+ * 纯函数单测（push-rules.test.ts）证明不了这两件事：
+ * - 匿名重订阅会不会把已绑定用户的订阅降级成 user_id=0（会绕过全部规则、变成全站推送）；
+ * - 分发取到的规则集是否包含「已暂停」的规则（只取 enabled=1 会把暂停误判成从未配置）。
+ * 这两个断言必须打在真实 SQLite 上，用与 queries.test.ts 相同的独立临时库。
+ */
+import test, { after, before } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { register } from "node:module";
+
+// src/ 内部 import 不带扩展名，测试进程补一个 .ts 解析钩子（见 tests/support/loader.mjs）
+register("./support/loader.mjs", import.meta.url);
+
+type DbModule = typeof import("../src/lib/db.ts");
+type QueriesModule = typeof import("../src/lib/queries.ts");
+
+const TMP_DIR = path.join(os.tmpdir(), `zhxb-push-${process.pid}-${Date.now()}`);
+const DB_FILE = path.join(TMP_DIR, "test.db");
+
+let db: DbModule;
+let queries: QueriesModule;
+
+before(async () => {
+  // 必须在 import db.ts 之前设置：DB_PATH 是模块级常量，只读一次
+  process.env.DB_PATH = DB_FILE;
+  delete process.env.SEED_DEMO;
+  fs.mkdirSync(TMP_DIR, { recursive: true });
+  db = await import("../src/lib/db.ts");
+  queries = await import("../src/lib/queries.ts");
+  await db.one<{ x: number }>("SELECT 1 AS x");
+});
+
+after(async () => {
+  if (db) await db.closeStore();
+  fs.rmSync(TMP_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+const ENDPOINT = "https://fcm.googleapis.com/fcm/send/test-endpoint";
+
+test("匿名重订阅不得把已绑定用户的订阅降级为 user_id=0", async () => {
+  await queries.savePushSubscription({
+    endpoint: ENDPOINT,
+    p256dh: "key-1",
+    auth: "auth-1",
+    userId: 7,
+  });
+  await queries.savePushSubscription({
+    endpoint: ENDPOINT,
+    p256dh: "key-anon",
+    auth: "auth-anon",
+    userId: 0,
+  });
+
+  const row = (await queries.getPushSubscriptions()).find((s) => s.endpoint === ENDPOINT);
+  assert.equal(row?.user_id, 7, "匿名重订阅不能抹掉用户绑定，否则规则全部失效");
+  assert.equal(row?.p256dh, "key-1", "匿名重订阅也不能替换密钥");
+  assert.equal(row?.auth, "auth-1");
+});
+
+test("已登录重订阅可以更新绑定用户与密钥，且不产生第二条记录", async () => {
+  await queries.savePushSubscription({
+    endpoint: ENDPOINT,
+    p256dh: "key-2",
+    auth: "auth-2",
+    userId: 8,
+  });
+  const rows = (await queries.getPushSubscriptions()).filter((s) => s.endpoint === ENDPOINT);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].user_id, 8);
+  assert.equal(rows[0].p256dh, "key-2");
+});
+
+test("分发用 getAllPushRules 必须包含已暂停规则，统计口径只取启用", async () => {
+  await queries.addPushRule({ userId: 42, kind: "channel", value: "yaya", minPrice: null });
+  const created = (await queries.getAllPushRules()).find(
+    (r) => r.user_id === 42 && r.value === "yaya"
+  );
+  assert.ok(created, "新规则应可被分发查询到");
+
+  await queries.togglePushRule(42, created.id, false);
+  const all = await queries.getAllPushRules();
+  const enabled = await queries.getEnabledPushRules();
+  assert.ok(all.some((r) => r.id === created.id), "暂停后分发仍要看到这条规则");
+  assert.ok(!enabled.some((r) => r.id === created.id), "统计口径应过滤掉暂停规则");
+  assert.ok(all.find((r) => r.id === created.id)?.enabled === 0);
+});
+
+test("重复添加同一规则走 upsert：更新最低价并重新启用，不新增行", async () => {
+  await queries.addPushRule({ userId: 43, kind: "keyword", value: "显卡", minPrice: null });
+  await queries.addPushRule({ userId: 43, kind: "keyword", value: "显卡", minPrice: 500 });
+  const rows = (await queries.getPushRules(43)).filter((r) => r.value === "显卡");
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].min_price, 500);
+  assert.equal(rows[0].enabled, 1);
+});
+
+test("删除/停用规则带 user_id 约束，不能操作他人规则", async () => {
+  await queries.addPushRule({ userId: 44, kind: "channel", value: "shuma", minPrice: null });
+  const rule = (await queries.getPushRules(44)).find((r) => r.value === "shuma");
+  assert.ok(rule);
+
+  await queries.deletePushRule(999, rule.id);
+  await queries.togglePushRule(999, rule.id, false);
+  const afterWrongUser = (await queries.getPushRules(44)).find((r) => r.id === rule.id);
+  assert.ok(afterWrongUser, "他人不能删除这条规则");
+  assert.equal(afterWrongUser.enabled, 1, "他人不能停用这条规则");
+});

@@ -47,8 +47,13 @@ export async function clientIp(): Promise<string> {
       if (cf) return cf;
     }
 
-    const real = pickIp(h.get("x-real-ip"), true);
-    if (real) return real;
+    // x-real-ip 只有在反代明确会用 $remote_addr 覆盖它时才可信。
+    // TRUST_PROXY=1 常见于 Caddy / 直连 / 自建网关，客户端可原样伪造该头，
+    // 每个请求换一个合法 IP 就能让所有 per-IP 限流失效（deploy/nginx.conf 会重写它）。
+    if (trust === "nginx") {
+      const real = pickIp(h.get("x-real-ip"), true);
+      if (real) return real;
+    }
   }
 
   // 未显式声明可信反代（TRUST_PROXY 为空 / "0"）时一律不采信 XFF：

@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getLink, getSourceHosts, trackClick } from "@/lib/queries";
-import { isAllowedUrl } from "@/lib/allowlist";
+import { allowedExternalUrl } from "@/lib/allowlist";
 import { isUpstreamAffiliateUrl } from "@/lib/jd-union-pure";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
@@ -70,7 +70,10 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   } catch {
     /* 读源失败时只走静态白名单，不阻断跳转 */
   }
-  if (!isAllowedUrl(link.target_url, extraHosts)) {
+  // 用结构校验后的归一化 URL 跳转：DB 里的历史脏数据可能带 userinfo、反斜杠
+  // 或编码变体，直接把原串交给 Location 会造成地址栏伪装 / 开放重定向。
+  const target = allowedExternalUrl(link.target_url, extraHosts);
+  if (!target) {
     return new NextResponse("目标域名不在白名单内", { status: 403 });
   }
 
@@ -80,5 +83,5 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     /* 统计失败不影响跳转 */
   }
 
-  return NextResponse.redirect(link.target_url, 302);
+  return NextResponse.redirect(target.href, 302);
 }

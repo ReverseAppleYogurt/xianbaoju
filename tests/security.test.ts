@@ -7,7 +7,10 @@ import {
   isSafeSlug,
   safeColor,
   safeExternalHref,
+  safeNext,
 } from "../src/lib/safe-url.ts";
+import { allowedExternalUrl, isAllowedUrl } from "../src/lib/allowlist.ts";
+import { assertPublicUrl } from "../src/lib/ssrf.ts";
 
 test("外链协议白名单：只放行结构合法的 http(s) 绝对地址", () => {
   assert.equal(isSafeExternalHref("https://u.jd.com/abc?x=1"), true);
@@ -108,4 +111,69 @@ test("CSP 开关：生产强制，开发态一律关闭，非开发态可兜底"
   assert.equal(cspEnabled({ NODE_ENV: "development", CSP_ENFORCE: "1" }), false);
   assert.equal(cspEnabled({ CSP_ENFORCE: "1" }), true);
   assert.equal(cspEnabled({}), false);
+});
+
+test("转链白名单拒绝 userinfo / 端口 / IP 字面量 / 编码混淆", () => {
+  assert.equal(isAllowedUrl("https://u.jd.com/abc?x=1"), true);
+  assert.equal(isAllowedUrl("https://news.ixbk.net/a.html", ["news.ixbk.net"]), true);
+  assert.equal(allowedExternalUrl("https://jd.com")?.href, "https://jd.com/");
+  assert.equal(isAllowedUrl("https://jd.com./x"), true); // 合法 FQDN 尾点不误杀
+  for (const bad of [
+    "https://evil.example@jd.com/x",
+    "https://jd.com@evil.example/x",
+    "https://jd.com:8080/x",
+    "http://jd.com:443/x", // 协议与端口错配
+    "https://jd.com\\@evil.example/x",
+    "https://[0:0:0:0:0:0:0:1]@jd.com/x",
+    "https://127.0.0.1/x",
+    "https://jd.com/\u0000x",
+    "x".repeat(3000),
+  ]) {
+    assert.equal(isAllowedUrl(bad), false, `应拒绝：${JSON.stringify(bad)}`);
+  }
+});
+
+test("SSRF：IPv6 展开 / IPv4 嵌入 / NAT64 变体同样按内网拒绝", async () => {
+  for (const bad of [
+    "http://[0:0:0:0:0:0:0:1]/",
+    "http://[0:0:0:0:0:ffff:7f00:1]/",
+    "http://[::ffff:127.0.0.1]/",
+    "http://[::127.0.0.1]/", // IPv4-compatible，终审 H1 的绕过写法
+    "http://[::ffff:0:127.0.0.1]/", // SIIT
+    "http://[64:ff9b::7f00:1]/", // NAT64 映射回 127.0.0.1
+    "http://[fd00::1]/",
+    "http://[fe80::1]/",
+  ]) {
+    assert.throws(() => assertPublicUrl(bad), /本机|内网/, `应拒绝：${bad}`);
+  }
+  assert.doesNotThrow(() => assertPublicUrl("https://[2606:4700::1111]/"));
+  assert.doesNotThrow(() => assertPublicUrl("https://[::ffff:8.8.8.8]/")); // 公网映射地址不误杀
+  const { assertPublicUrlDeep } = await import("../src/lib/ssrf.ts");
+  // opt-in 的逐跳端口闸门：在 DNS 复查之前就拒绝，不需要真实网络
+  await assert.rejects(
+    () => assertPublicUrlDeep("https://sspai.com:8443/", false, { rejectNonDefaultPort: true }),
+    /端口/
+  );
+});
+
+test("站内跳转目标拒绝协议相对与百分号编码变体", async () => {
+  assert.equal(safeNext("/p/123?a=1"), "/p/123?a=1");
+  assert.equal(safeNext("/p/1?tag=100%"), "/p/1?tag=100%"); // 孤立 % 不该丢目标
+  const { withNext } = await import("../src/lib/safe-url.ts");
+  assert.equal(
+    withNext("/login?sent=1&email=a%40b.com", "/p/1?x=1"),
+    "/login?sent=1&email=a%40b.com&next=%2Fp%2F1%3Fx%3D1"
+  );
+  assert.equal(withNext("/login", "//evil.com"), "/login?next=%2F");
+  for (const bad of [
+    "//evil.com",
+    "/\\evil.com",
+    "/%2f%2fevil.com",
+    "/%5cevil.com",
+    "https://evil.com",
+    "/p/1\r\nX-Injected: 1",
+    "",
+  ]) {
+    assert.equal(safeNext(bad), "/", `应拒绝：${JSON.stringify(bad)}`);
+  }
 });

@@ -18,6 +18,19 @@ const ALLOWED_TYPES = new Set([
   "image/avif",
 ]);
 
+/** 上游 content-type 可伪造：靠魔数确认确实是图片，避免错误页被当图缓存 */
+function hasImageMagic(buf: Buffer, type: string): boolean {
+  const head = buf.subarray(0, 16);
+  const hex = (start: number, end: number) => head.subarray(start, end).toString("hex");
+  const ascii = (start: number, end: number) => head.subarray(start, end).toString("ascii");
+  if (type === "image/png") return hex(0, 8) === "89504e470d0a1a0a";
+  if (type === "image/jpeg" || type === "image/jpg") return hex(0, 3) === "ffd8ff";
+  if (type === "image/gif") return ascii(0, 6) === "GIF87a" || ascii(0, 6) === "GIF89a";
+  if (type === "image/webp") return ascii(0, 4) === "RIFF" && ascii(8, 12) === "WEBP";
+  if (type === "image/avif") return ascii(4, 12).includes("ftyp");
+  return false;
+}
+
 function reject(status: number): NextResponse {
   return new NextResponse("forbidden", {
     status,
@@ -108,11 +121,13 @@ export async function GET(req: NextRequest) {
     if (body.byteLength > MAX_BYTES) return reject(413);
     // 防盗链图床常用几十字节的占位图回 200；这种图缓存下来就是永久破图
     if (body.byteLength < 256) return reject(502);
+    if (!hasImageMagic(body, type)) return reject(415);
 
     return new Response(body, {
       headers: {
         "Content-Type": type,
-        "Cache-Control": "public, max-age=86400",
+        // 上游随时可能换图/失效：短缓存 + 后台复验，避免假图驻留一整天
+        "Cache-Control": "public, max-age=600, stale-while-revalidate=86400",
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'",
       },

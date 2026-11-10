@@ -115,6 +115,9 @@ else
 fi
 
 echo "==> 7/7 安装免费 cron（采集 + 健康拨测）"
+# 拨测日志会带采集源名/停滞明细，先建 0600 文件，避免同机任意用户可读
+touch /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log
+chmod 600 /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log
 chmod +x "$APP_DIR"/deploy/*.sh
 cat > /etc/cron.d/xianbaoju <<EOF
 SHELL=/bin/bash

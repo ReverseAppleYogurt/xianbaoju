@@ -67,22 +67,29 @@ export function normStamp(raw?: string): string | undefined {
   return `${m[1]}-${p(m[2])}-${p(m[3])} ${p(m[4])}:${m[5]}:${m[6] ?? "00"}`;
 }
 
-const PROXY_IMG_ATTR =
-  /((?:data-src|data-original|data-lazy-src|src)=["'])([^"']*\/douban-proxy\?[^"']*)(["'])/gi;
+const IMG_ATTR = /((?:data-src|data-original|data-lazy-src|src)=["'])([^"']+)(["'])/gi;
 
 /**
- * cjx8 的部分图片走自家 `/douban-proxy?sign=…&url=<encoded>`：sign 会过期、域名属于对方，
+ * cjx8 的图片常被包一层代理：
+ * - 自家 `/douban-proxy?sign=…&url=<encoded>`（sign 会过期）
+ * - 搜狗缩略图 `img01.sogoucdn.com/v2/thumb/…?url=<encoded>`（搜索引擎缩略图，非原图）
  * 直接入库既不能长期显示，又会被「排除对标站图床」的规则整条丢掉。
- * 这里只还原 img 的 src（data-* 懒加载属性同样处理），把原始 https 图地址交给后续过滤。
+ * 这里把 `url=` 里的原始 https 图地址还原出来，再交给后续过滤。
  */
 function unwrapProxyImages(html: string, origin: string): string {
-  if (!html.includes("/douban-proxy")) return html;
-  return html.replace(PROXY_IMG_ATTR, (whole: string, pre: string, src: string, post: string) => {
+  return html.replace(IMG_ATTR, (whole: string, pre: string, src: string, post: string) => {
     try {
-      const inner = new URL(src, origin).searchParams.get("url");
+      const decoded = src.replace(/&amp;/g, "&").replace(/&#38;/g, "&");
+      const u = new URL(decoded, origin);
+      const isSogou = u.hostname === "sogoucdn.com" || u.hostname.endsWith(".sogoucdn.com");
+      const isDoubanProxy = u.pathname === "/douban-proxy" || u.pathname.endsWith("/douban-proxy");
+      if (!isSogou && !isDoubanProxy) return whole;
+      const inner = u.searchParams.get("url");
       if (!inner) return whole;
       const real = new URL(inner);
-      return real.protocol === "https:" ? `${pre}${real.toString()}${post}` : whole;
+      // 内层非 https（例如 http://img.zuanke8.cn）不能存：解包失败就把这张图整条丢掉，
+      // 否则搜狗缩略图会被当原图入库，页面长期破图且无法回溯。
+      return real.protocol === "https:" ? `${pre}${real.toString()}${post}` : `${pre}${post}`;
     } catch {
       return whole;
     }

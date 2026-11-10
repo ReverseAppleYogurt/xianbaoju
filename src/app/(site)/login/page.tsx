@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { currentUser } from "@/lib/user-auth";
 import { sendCodeAction, verifyCodeAction } from "./actions";
+import { safeNext } from "@/lib/safe-url";
 
 export const metadata: Metadata = { title: "登录", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -15,15 +16,6 @@ const ERRORS: Record<string, string> = {
   smtp: "站点未配置邮件服务，暂时无法发送验证码，请联系管理员",
   send: "验证码邮件发送失败，请稍后重试或联系管理员",
 };
-
-/** 只允许站内路径，杜绝 //evil.com 这类协议相对跳转 */
-function safeNext(raw: string | undefined): string {
-  const v = (raw ?? "").trim();
-  if (!v.startsWith("/")) return "/";
-  if (v.startsWith("//") || v.startsWith("/\\")) return "/";
-  if (/[\u0000-\u001f\u007f]/.test(v)) return "/";
-  return v;
-}
 
 export default async function LoginPage({
   searchParams,
@@ -61,6 +53,7 @@ export default async function LoginPage({
 
         {!sp.sent ? (
           <form action={sendCodeAction}>
+            <input type="hidden" name="next" value={next} />
             <div className="field">
               <label htmlFor="email">邮箱</label>
               <input
@@ -97,7 +90,10 @@ export default async function LoginPage({
               登录
             </button>
             <p style={{ marginTop: 12, textAlign: "center" }}>
-              <a href="/login" style={{ color: "var(--color-primary)", fontSize: 12 }}>
+              <a
+                href={`/login?next=${encodeURIComponent(next)}`}
+                style={{ color: "var(--color-primary)", fontSize: 12 }}
+              >
                 换个邮箱
               </a>
             </p>

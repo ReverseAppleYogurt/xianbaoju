@@ -1,5 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { buildCsp, cspDisabledReason, cspEnabled } from "./lib/csp";
+import { isOversizedRequest } from "./lib/body-guard";
 
 /**
  * Next 16 的 proxy（原 middleware）：
@@ -21,11 +22,12 @@ function applyCspHeaders(res: NextResponse, policy: string): NextResponse {
     return res;
   }
   // 灰度：新增第三方脚本时先用 Report-Only 观测，不直接阻断页面
-  const header =
-    process.env.CSP_REPORT_ONLY === "1"
-      ? "Content-Security-Policy-Report-Only"
-      : "Content-Security-Policy";
+  const reportOnly = process.env.CSP_REPORT_ONLY === "1";
+  const header = reportOnly ? "Content-Security-Policy-Report-Only" : "Content-Security-Policy";
   res.headers.set(header, policy);
+  // 拨测/审计要能区分「CSP 已强制」与「只上报」；探针口径由人另行收口，
+  // 这里先给出可断言的机器信号，避免误配时外部完全看不出来。
+  if (reportOnly) res.headers.set("x-csp-mode", "report-only");
   res.headers.set("Reporting-Endpoints", REPORTING_ENDPOINTS);
   return res;
 }
@@ -34,15 +36,7 @@ export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const matched = /^\/p\/([^/]+)\/?$/.exec(pathname);
 
-  // 应用层请求体兜底：nginx 已限 2m，这里防止直连 3000 时无上限
-  const method = req.method.toUpperCase();
-  if (
-    (method === "POST" || method === "PUT" || method === "PATCH") &&
-    Number(req.headers.get("content-length") ?? 0) > 2 * 1024 * 1024
-  ) {
-    return new NextResponse("payload too large", { status: 413 });
-  }
-
+  // 请求体上限与 CSP 头都要在所有早退分支生效，先生成策略
   const nonce = crypto.randomUUID().replace(/-/g, "");
   const policy = buildCsp(nonce, {
     // 默认强制 Trusted Types；设 CSP_TRUSTED_TYPES=off 可只保留其余策略
@@ -50,6 +44,19 @@ export function proxy(req: NextRequest) {
     // 旧浏览器兼容回退：只有显式开启才在 style-src 里加 unsafe-inline
     styleCompat: process.env.CSP_STYLE_COMPAT === "1",
   });
+
+  // 判定逻辑在 lib/body-guard.ts（纯函数，可被单测直接断言），这里只负责早退并统一带头
+  if (
+    isOversizedRequest({
+      method: req.method,
+      pathname,
+      contentLength: req.headers.get("content-length"),
+      transferEncoding: req.headers.get("transfer-encoding"),
+    })
+  ) {
+    return applyCspHeaders(new NextResponse("payload too large", { status: 413 }), policy);
+  }
+
   const enabled = cspEnabled();
 
   // Next 会从请求头的 CSP 里取 nonce 并注入自己的脚本；响应头再下发同一份策略

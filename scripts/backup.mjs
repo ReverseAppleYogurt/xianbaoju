@@ -22,7 +22,7 @@ if (!fs.existsSync(src)) {
   process.exit(1);
 }
 
-fs.mkdirSync(dir, { recursive: true });
+fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 
 const stamp = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
 const dest = path.join(dir, `zhxb-${stamp}.db`);
@@ -38,6 +38,9 @@ try {
 } finally {
   handle.close();
 }
+
+// 备份含用户邮箱、订阅与全量帖子；宿主上默认 0644 等于同机任意用户可读
+fs.chmodSync(dest, 0o600);
 
 const files = fs
   .readdirSync(dir)

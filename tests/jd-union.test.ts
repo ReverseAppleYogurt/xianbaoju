@@ -507,6 +507,18 @@ test("stripTrackingParams：剔除全部 utm_* / jingfen 与 fragment", () => {
   );
 });
 
+test("自检签名：去掉 sign 后再签一次必须与原 sign 一致（affiliate:check 的判据）", () => {
+  // signParams 会把传入对象的全部 key 拼进摘要；拿「已含 sign 的对象」再签一次必然不等，
+  // 自检脚本必须先摘掉 sign 再比对，否则会在凭据正确时误报「签名函数不稳定」。
+  const params = buildPromotionParams(CONFIG, FINAL_URL, {
+    timestamp: "2026-01-01 00:00:00",
+  });
+  const { sign, ...unsigned } = params;
+  assert.equal(sign, signParams(unsigned, CONFIG.appSecret));
+  // 反例：直接把含 sign 的对象再签一次，必然不等（这就是修复前的写法）
+  assert.notEqual(sign, signParams(params, CONFIG.appSecret));
+});
+
 test("buildPromotionParams：字段齐全、签名可注入、不含密钥", () => {
   const params = buildPromotionParams(CONFIG, FINAL_URL, {
     timestamp: "2026-01-01 00:00:00",

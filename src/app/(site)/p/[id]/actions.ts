@@ -11,7 +11,7 @@ import type { CommentFormState } from "@/lib/types";
 
 export async function toggleFavoriteAction(formData: FormData) {
   const postId = Number(formData.get("postId"));
-  if (!postId) return;
+  if (!Number.isInteger(postId) || postId <= 0) return;
   const user = await currentUser();
   if (!user) redirect(`/login?next=/p/${postId}`);
   await toggleFavorite(user.id, postId);

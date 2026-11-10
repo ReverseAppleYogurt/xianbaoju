@@ -97,6 +97,24 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_comments_source ON comments(source, id DESC)`,
     ],
   },
+  {
+    version: 4,
+    name: "push_rules",
+    // 用户级推送规则。新库由 schema.ts 直接建，老库靠这条补齐；
+    // 表用 IF NOT EXISTS + 唯一索引，重复执行幂等，不会和 schema.ts 冲突。
+    sql: [
+      `CREATE TABLE IF NOT EXISTS push_rules (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         user_id INTEGER NOT NULL,
+         kind TEXT NOT NULL,
+         value TEXT NOT NULL DEFAULT '',
+         min_price REAL,
+         enabled INTEGER NOT NULL DEFAULT 1,
+         created_at TEXT NOT NULL)`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_push_rules ON push_rules (user_id, kind, value)`,
+      `CREATE INDEX IF NOT EXISTS idx_push_rules_user ON push_rules (user_id, enabled)`,
+    ],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

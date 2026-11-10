@@ -45,7 +45,7 @@ async function fetchWithGuard(
       return res;
     }
     if (hop === MAX_HOPS) throw new Error(`重定向超过 ${MAX_HOPS} 跳，已中止`);
-    await assertPublicUrlDeep(next);
+    await assertPublicUrlDeep(next, undefined, { rejectNonDefaultPort: true });
     current = next;
   }
 

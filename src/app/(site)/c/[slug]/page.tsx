@@ -4,9 +4,18 @@ import { notFound } from "next/navigation";
 import Feed from "@/components/feed";
 import Pagination from "@/components/pagination";
 import Ranking from "@/components/ranking";
-import { getActiveAds, getChannelBySlug, listPosts, rankPosts, PAGE_SIZE } from "@/lib/queries";
+import {
+  findPushRule,
+  getActiveAds,
+  getChannelBySlug,
+  listPosts,
+  rankPosts,
+  PAGE_SIZE,
+} from "@/lib/queries";
 import { toFeedItems } from "@/lib/feed-items";
 import { safeColor } from "@/lib/safe-url";
+import { currentUser } from "@/lib/user-auth";
+import { toggleChannelSubscribeAction } from "../../settings/notify/actions";
 
 export const dynamic = "force-dynamic";
 
@@ -37,18 +46,21 @@ export default async function ChannelPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ page?: string }>;
+  searchParams: Promise<{ page?: string; sub?: string; unsub?: string }>;
 }) {
   const [{ slug }, sp] = await Promise.all([params, searchParams]);
   const channel = await getChannelOnce(slug);
   if (!channel) notFound();
   const page = Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1);
   // 无效 slug 不能白跑列表/排行/广告查询，也不能把空结果写进跨请求 TTL 缓存
-  const [{ items, total, pages, page: effectivePage }, rank, ads] = await Promise.all([
-    listPosts({ slug, page }),
-    rankPosts("1h"),
-    getActiveAds(),
-  ]);
+  const user = await currentUser();
+  const [{ items, total, pages, page: effectivePage }, rank, ads, subscribedRule] =
+    await Promise.all([
+      listPosts({ slug, page }),
+      rankPosts("1h"),
+      getActiveAds(),
+      user ? findPushRule(user.id, "channel", channel.slug) : Promise.resolve(null),
+    ]);
   const ad = ads[0]
     ? {
         title: ads[0].title,
@@ -72,7 +84,28 @@ export default async function ChannelPage({
         <span className="dim" style={{ letterSpacing: 0, fontSize: 12 }}>
           {channel.description}
         </span>
+        <span style={{ flex: 1 }} />
+        <form action={toggleChannelSubscribeAction}>
+          <input type="hidden" name="slug" value={channel.slug} />
+          <button className={`btn${subscribedRule ? " btn-brand" : ""}`} type="submit">
+            {subscribedRule ? "已订阅 · 取消" : "订阅本频道"}
+          </button>
+        </form>
       </div>
+
+      {sp.unsub ? (
+        <div className="notice" style={{ marginBottom: 12 }}>
+          已取消订阅这个频道。
+        </div>
+      ) : sp.sub ? (
+        <div className="notice" style={{ marginBottom: 12 }}>
+          {sp.sub === "limit"
+            ? "规则已达 20 条上限，请到推送设置里清理。"
+            : sp.sub === "rate"
+              ? "操作太频繁，请稍后再试。"
+              : "已订阅：这个频道的新线报会推送到你的浏览器（需先在推送设置里开启浏览器推送）。"}
+        </div>
+      ) : null}
 
       <Feed
         items={toFeedItems(items)}

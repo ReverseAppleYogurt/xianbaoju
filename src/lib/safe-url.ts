@@ -23,7 +23,7 @@ export function safeExternalHref(raw: string): string | null {
   if (url.protocol !== "https:" && url.protocol !== "http:") return null;
   // userinfo 既能混淆目标域名，也不该出现在推广链接里
   if (url.username || url.password) return null;
-  const host = url.hostname.toLowerCase();
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
   if (!host.includes(".") || host.startsWith(".") || host.endsWith(".")) return null;
   if (!HOST_RE.test(host)) return null;
   // 推广位不该指向 IP 字面量（含 new URL 归一化后的十进制写法）
@@ -60,4 +60,42 @@ export function safeColor(raw: string, fallback = "#1677ff"): string {
 /** 频道 slug 只允许小写字母 / 数字 / 连字符，避免污染 URL 与 XML 输出 */
 export function isSafeSlug(raw: string): boolean {
   return /^[a-z0-9][a-z0-9-]{0,63}$/.test(String(raw ?? "").trim());
+}
+
+/**
+ * 登录后 / 登录前跳转目标：只接受站内绝对路径。
+ *
+ * 竞品 cjx8 的 WAF 校验页把 `redirect` 查询参数直接赋给 `window.location.href`，
+ * 没有同域白名单；这里同时挡住 `//evil.com`、`/\\evil.com`、控制字符和
+ * `/%2f%2fevil.com` 这类编码变体（部分框架会先解码再当 Location 使用）。
+ */
+export function safeNext(raw: string | undefined | null): string {
+  const value = String(raw ?? "").trim();
+  if (!value || value.length > 512 || !value.startsWith("/")) return "/";
+  if (/[\u0000-\u001f\u007f\\]/.test(value)) return "/";
+
+  // 合法站内路径可能含孤立的 %（/p/1?tag=100%）；解码失败时按原值继续判定，
+  // 不要因为 URIError 就把用户的目标路径丢掉。
+  let decoded = value;
+  try {
+    decoded = decodeURIComponent(value);
+  } catch {
+    decoded = value;
+  }
+  if (decoded.startsWith("//") || /[\u0000-\u001f\u007f\\]/.test(decoded)) return "/";
+
+  let url: URL;
+  try {
+    url = new URL(value, "https://site.invalid");
+  } catch {
+    return "/";
+  }
+  if (url.origin !== "https://site.invalid" || !url.pathname.startsWith("/")) return "/";
+  return url.pathname + url.search + url.hash;
+}
+
+/** 登录链路的所有错误/成功跳转都要续传已净化的 next，抽出来便于单测断言 */
+export function withNext(path: string, next: string): string {
+  const safe = safeNext(next);
+  return `${path}${path.includes("?") ? "&" : "?"}next=${encodeURIComponent(safe)}`;
 }

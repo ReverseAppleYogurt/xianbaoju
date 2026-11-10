@@ -59,8 +59,8 @@ COPY --from=builder /app/public ./public
 # standalone 会带上原生模块）；sql.js 仍留在 package.json 里，这行只为兼容旧脚本。
 COPY --from=builder /app/node_modules/sql.js ./node_modules/sql.js
 
-# 备份脚本
-COPY --from=builder /app/scripts ./scripts
+# 备份脚本：runner 只带运行期需要的那一个，运维/测试脚本与固定 CI 凭据不进镜像
+COPY --from=builder /app/scripts/backup.mjs ./scripts/backup.mjs
 
 # 入口脚本：以 root 启动 → chown 数据卷 → gosu 降权。原因见脚本头部注释
 # （bind mount ./data:/app/data 会覆盖镜像里 chown 好的属主，不修就是 EACCES）

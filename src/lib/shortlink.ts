@@ -49,12 +49,13 @@ export function isJdLandingPage(raw: string): boolean {
   return JD_SKU_PATH.test(url.pathname) || JD_ACTIVITY_PATH.test(url.pathname);
 }
 
-async function safeNext(next: string): Promise<string | null> {
+/** 入口不收紧端口（历史短链可能带自定义端口），只在跟随不可信跳转时收紧 */
+async function safeNext(next: string, rejectNonDefaultPort = false): Promise<string | null> {
   try {
     const url = new URL(next);
     if (url.protocol !== "https:" && url.protocol !== "http:") return null;
     if (url.username || url.password) return null;
-    await assertPublicUrlDeep(next);
+    await assertPublicUrlDeep(next, undefined, { rejectNonDefaultPort });
     return next;
   } catch {
     return null;
@@ -119,7 +120,7 @@ export async function resolveShortLink(
       } catch {
         return fallback();
       }
-      const next = await safeNext(absolute);
+      const next = await safeNext(absolute, true);
       if (!next) return fallback();
       current = next;
       continue;
@@ -131,7 +132,7 @@ export async function resolveShortLink(
       const html = await res.text().catch(() => "");
       const jda = extractJdaUrl(html);
       if (!jda) return fallback();
-      const next = await safeNext(jda);
+      const next = await safeNext(jda, true);
       if (!next) return fallback();
       current = next;
       continue;

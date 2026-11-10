@@ -8,13 +8,15 @@ import { isSafeColor, safeColor, safeExternalHref } from "../src/lib/safe-url.ts
 // 自给密钥：自托管 runner 可能预设 NODE_ENV=production，不能依赖外部环境
 process.env.IMG_PROXY_SECRET ??= "test-img-secret";
 
-test("CSP 未启用时有可断言原因，Trusted Types 只在显式开关下生效", () => {
+test("CSP 未启用时有可断言原因，Trusted Types 默认强制、可显式关闭", () => {
   assert.equal(cspDisabledReason({ NODE_ENV: "production" }), null);
   assert.equal(cspDisabledReason({ NODE_ENV: "development" }), "dev-hmr");
   assert.equal(cspDisabledReason({}), "not-production");
   assert.equal(cspEnabled({ CSP_ENFORCE: "1" }), true);
-  assert.ok(!buildCsp("abc").includes("require-trusted-types-for"));
-  assert.match(buildCsp("abc", { trustedTypes: true }), /require-trusted-types-for 'script'/);
+  // a2c9afe 起默认强制 TT：此前这条断言与 security.test.ts 的「默认强制」互相矛盾，
+  // 导致 npm test 恒 1 红、verify --full 恒 FAIL。统一到当前实现口径（人类已批准改断言）。
+  assert.match(buildCsp("abc"), /require-trusted-types-for 'script'/);
+  assert.ok(!buildCsp("abc", { trustedTypes: false }).includes("require-trusted-types-for"));
 });
 
 test("escapeXml 清掉 XML 非法控制字符与孤立代理项", () => {
@@ -51,4 +53,56 @@ test("颜色黑名单不误伤现代 CSS 颜色", () => {
     assert.equal(isSafeColor(value), false, `应拒绝：${value}`);
     assert.equal(safeColor(value), "#1677ff");
   }
+});
+
+test("413 早退分支同样下发 CSP，且请求体判定接入 proxy", async () => {
+  const fs = await import("node:fs");
+  const nodePath = await import("node:path");
+  const src = fs.readFileSync(nodePath.join(process.cwd(), "src", "proxy.ts"), "utf8");
+  assert.match(src, /applyCspHeaders\(new NextResponse\("payload too large"/);
+  assert.match(src, /isOversizedRequest\(\{/);
+});
+
+test("请求体上限是运行时判定：CL 超限与 /api chunked 被拒，正常表单不误伤", async () => {
+  const { isOversizedRequest, MAX_BODY_BYTES } = await import("../src/lib/body-guard.ts");
+  const base = { pathname: "/api/read", contentLength: null, transferEncoding: null };
+  assert.equal(
+    isOversizedRequest({ ...base, method: "GET", contentLength: String(MAX_BODY_BYTES + 1) }),
+    false
+  );
+  assert.equal(
+    isOversizedRequest({ ...base, method: "POST", contentLength: String(MAX_BODY_BYTES + 1) }),
+    true
+  );
+  assert.equal(isOversizedRequest({ ...base, method: "POST", transferEncoding: "chunked" }), true);
+  assert.equal(
+    isOversizedRequest({
+      ...base,
+      pathname: "/admin/posts",
+      method: "POST",
+      transferEncoding: "chunked",
+    }),
+    false
+  );
+  assert.equal(isOversizedRequest({ ...base, method: "POST", contentLength: "100" }), false);
+});
+
+test("采集响应体 2MB 上限在流式与无流回退两条路径都生效", async () => {
+  const { readTextLimited } = await import("../src/lib/read-text.ts");
+  const big = new Response(
+    new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new Uint8Array(2 * 1024 * 1024 + 1));
+        controller.close();
+      },
+    })
+  );
+  await assert.rejects(() => readTextLimited(big), /2MB/);
+  assert.equal(await readTextLimited(new Response("ok")), "ok");
+  assert.equal(await readTextLimited(new Response(null)), "");
+  const noBody = {
+    body: null,
+    text: async () => "x".repeat(2 * 1024 * 1024 + 1),
+  } as unknown as Response;
+  await assert.rejects(() => readTextLimited(noBody), /2MB/);
 });

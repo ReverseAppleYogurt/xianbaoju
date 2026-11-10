@@ -1,0 +1,136 @@
+/**
+ * 商品落地页识别 + 按钮文案。
+ *
+ * 抽成独立模块的两个原因：
+ *  1) ingest 落 post_links 时要优先用「正文里的真实商品页」，而不是上游聚合站页面
+ *     （cjx8 / news.ixbk.net）。按钮指向聚合页时用户还要再点一次，转链收益与点击统计全失真；
+ *  2) scripts/fix-link-labels.mjs 需要重算历史脏文案，必须复用同一套规则，
+ *     否则脚本里复制一份规则必然与主代码漂移。
+ *
+ * 依赖约定：本模块不碰 db / 不发网络请求，但**经 jd-union.ts 间接依赖 node:crypto、node:net
+ * 与 process.env 读取**，因此只能从服务端（page.tsx / route.ts / scripts）引用；
+ * 一旦被 "use client" 组件或 middleware(edge) 引入，构建会报 Module not found: node:crypto。
+ */
+import { isAllowedUrl, safeHost } from "./allowlist.ts";
+import { isUpstreamAffiliateUrl } from "./jd-union-pure.ts";
+import { parseJdShortLinks, stripTrackingParams } from "./jd-union.ts";
+import { parsePddLinks } from "./pdd-union.ts";
+import { parseTbLinks } from "./tb-union.ts";
+
+/** 只有这些域名才算「商品落地页」，其余一律是「原文」 */
+const SHOP_HOSTS = [
+  "jd.com",
+  "3.cn",
+  "taobao.com",
+  "tmall.com",
+  "tmall.hk",
+  "tb.cn",
+  "pinduoduo.com",
+  "yangkeduo.com",
+  "vip.com",
+  "meituan.com",
+  "ele.me",
+  "douyin.com",
+];
+
+/**
+ * 上游联盟自己的推广域：落成 target_url 等于替上游挣钱（我方 0 佣金），必须排除。
+ * isUpstreamAffiliateUrl() 只认京东系（u.jd.com / 3.cn / jingfen），淘宝客与多多进宝的
+ * 短链域要在这里单独挡：/go 的拦截同样只看京东系，provider 为空时会被直接放行。
+ */
+const UPSTREAM_AFFILIATE_HOSTS = ["s.click.taobao.com", "uland.taobao.com", "p.pinduoduo.com"];
+/** 淘宝客短链是整域（m.tb.cn / tb.cn / h5.tb.cn），没有「商品页」形态 */
+const UPSTREAM_SHORT_DOMAINS = ["tb.cn"];
+
+/** 域名 → 平台名：platform 缺失或与落地页不符时（微博帖子贴京东商品）用它兜底 */
+const HOST_PLATFORMS: { host: string; name: string }[] = [
+  { host: "jd.com", name: "京东" },
+  { host: "3.cn", name: "京东" },
+  { host: "taobao.com", name: "淘宝" },
+  { host: "tmall.com", name: "淘宝" },
+  { host: "tmall.hk", name: "淘宝" },
+  { host: "tb.cn", name: "淘宝" },
+  { host: "pinduoduo.com", name: "拼多多" },
+  { host: "yangkeduo.com", name: "拼多多" },
+  { host: "vip.com", name: "唯品会" },
+  { host: "meituan.com", name: "美团" },
+  { host: "ele.me", name: "饿了么" },
+  { host: "douyin.com", name: "抖音" },
+];
+
+function hostMatches(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+export function isShopHost(host: string): boolean {
+  const h = host.toLowerCase();
+  return SHOP_HOSTS.some((shop) => hostMatches(h, shop));
+}
+
+/** 由落地页域名推断平台名；认不出返回空串 */
+export function shopPlatformOf(targetUrl: string): string {
+  const host = safeHost(targetUrl);
+  if (!host) return "";
+  const hit = HOST_PLATFORMS.find(({ host: shop }) => hostMatches(host, shop));
+  return hit?.name ?? "";
+}
+
+/** 上游归因链：京东走 jd-union-pure，淘宝客/多多进宝在这里补 */
+export function isUpstreamAffiliateLink(rawUrl: string): boolean {
+  if (isUpstreamAffiliateUrl(rawUrl)) return true;
+  const host = safeHost(rawUrl);
+  if (!host) return false;
+  if (UPSTREAM_AFFILIATE_HOSTS.includes(host)) return true;
+  return UPSTREAM_SHORT_DOMAINS.some((domain) => hostMatches(host, domain));
+}
+
+/**
+ * 链接按钮文案必须说清「点去哪儿」。
+ * 之前统一拼 `${platform}直达链接`，导致微博原文页也标成「京东直达链接」，
+ * 用户点过去发现是微博，等于文案欺诈，点击统计也失去意义。
+ * 现在以**落地页域名**为准，来源平台只作兜底。
+ */
+export function linkLabel(platform: string | null | undefined, targetUrl: string): string {
+  const host = safeHost(targetUrl);
+  if (host === "weibo.com" || host.endsWith(".weibo.com")) return "查看微博原文";
+  // 上游短链不是商品页：/go 会把它拦回详情页，文案不能写成「京东直达链接」
+  if (isUpstreamAffiliateLink(targetUrl)) return "查看原文详情";
+  const shopPlatform = shopPlatformOf(targetUrl);
+  if (shopPlatform) return `${shopPlatform}直达链接`;
+  if (isShopHost(host)) return `${platform || "活动"}直达链接`;
+  return "查看原文详情";
+}
+
+/**
+ * 从正文里挑一个「可直接点去商品页」的链接，挑不到返回 null。
+ *
+ * 明确排除：上游联盟归因链（u.jd.com / 3.cn / tb.cn / s.click.taobao.com / p.pinduoduo.com）、
+ * 聚合站与资讯站、非白名单域名。
+ * 选择顺序按**链接在正文里出现的先后**——固定「京东优先」会导致「标题讲淘宝、按钮去京东」。
+ */
+export function pickShopLink(content: string): string | null {
+  if (typeof content !== "string" || !content) return null;
+
+  const candidates: { index: number; rawUrl: string }[] = [];
+  const collect = (rawUrl: string) => {
+    const index = content.indexOf(rawUrl);
+    candidates.push({ index: index < 0 ? Number.MAX_SAFE_INTEGER : index, rawUrl });
+  };
+  for (const hit of parseJdShortLinks(content)) collect(hit.rawUrl);
+  for (const hit of parsePddLinks(content)) collect(hit.rawUrl);
+  for (const hit of parseTbLinks(content)) collect(hit.rawUrl);
+  candidates.sort((a, b) => a.index - b.index);
+
+  for (const { rawUrl } of candidates) {
+    if (!isAllowedUrl(rawUrl, [])) continue;
+    if (isUpstreamAffiliateLink(rawUrl)) continue;
+    if (!isShopHost(safeHost(rawUrl))) continue;
+    // 商品页上的 utm/spm/pid 等归因参数一律剔除，避免把别人的归因带进 target_url
+    const cleaned = stripTrackingParams(rawUrl);
+    if (!isAllowedUrl(cleaned, [])) continue;
+    if (isUpstreamAffiliateLink(cleaned)) continue;
+    if (!isShopHost(safeHost(cleaned))) continue;
+    return cleaned;
+  }
+  return null;
+}

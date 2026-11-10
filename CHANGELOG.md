@@ -1,5 +1,38 @@
 # 变更记录
 
+## v0.9.19（2026-11-10）
+
+按「3 个 bug 扫描 + 2 个工程管理 + 1 个独立评审 + 1 个独立监督」共 7 个只读 agent 的交叉复核结果修复，只落地不破坏既有断言的改动：
+
+1. **代理图解包**：`openapi-parse.ts` 遇到内层非 https（`http://img.zuanke8.cn`）时整张图丢弃，不再把搜狗缩略图当原图入库；同步清洗存量 **21 行 / 19 帖**并补跑一轮。该图床不支持 https，这批帖按规则归为「无图」而非存一个坏链。
+2. **回填证据与幂等**：解析失败（非 200 / 正文容器缺失）不再被当成「真无图」写永久占位；APPLY 分支补写 `no-image` 明细供审计；无候选退出码统一为 `2`，循环驱动按 code 停止并保留 `candidates=0` 文本兜底。
+3. **评论审核语义**：`hideCommentsBySource` 覆盖 `pending`（原来只处理 published，待审评论会被批量通过后「复活」）；`addUpstreamComment` 默认 `pending` 且拒绝空 `sourceId`（空指纹会绕开部分唯一索引导致重复入库）。
+4. **图片代理**：按魔数校验图片类型，成功缓存由 24h 降为 10min + `stale-while-revalidate`，防止错误页 / 软占位图被当真图长期驻留。
+5. **CSP 回退开关**：`.env.example` 与 `deploy/generate-secrets.mjs` 补 `CSP_TRUSTED_TYPES` / `CSP_STYLE_COMPAT` / `CSP_ENFORCE`；修正 `docs/ci-suggestions.md` 里并不存在的 `NEXT_PUBLIC_CSP_TRUSTED_TYPES` 键名，并写明「TT 默认强制、回退用 `CSP_TRUSTED_TYPES=off`、上线先 `CSP_REPORT_ONLY=1` 灰度」。
+6. **测试与文档**：跨年用例固定 `now`，消除 2027 年后墙钟变红；上线清单 / 就绪报告 / 人工待办 / 架构方案对齐 **187/187**、契约 23、9 步 verify、`a2c9afe` 证据锚点，去掉「已可上线 / 可放行」式表述。
+
+**监督裁决明确未做**：不改 `csp.ts` 的 Trusted Types 默认值（已与两个测试一致，且 `artifacts/verify-20261110-211455.json` 的 9/9 与安全 E2E 4/4 已验证）；不做外键 / 索引版本化 / DNS pin 等需停机窗口的架构项。
+
+质量门（本机）：constraints PASS、typecheck 0、lint 0、format:check 通过、单测 **187/187**。最新外循环证据 `artifacts/verify-20261110-211455.json`（9/9、`gitCommit=a2c9afe`）；本提交后 HEAD 前移，需重跑 `npm run verify -- --full` 使 `gitCommit == 新 HEAD`。信任阶梯维持 **L0 人工全审**，AI 未代签、未升阶；本机自证不构成放行。
+
+## v0.9.18（2026-11-09）
+
+变现链路收口。凭据仍未到位（京东联盟需要站点审核后的 appKey/appSecret），代码侧做到「凭据一到即可转链」，并先把所有会白跑的地方修掉：
+
+1. **京东网关参数实测修正**：`jd.union.open.*` 必须 `v=1.0`——真实网关在 `v=2.0` 下对所有 `jd.union.open.*` 返回 `code=15 不存在的方法名`；`timestamp` 改为显式 UTC+8 北京时间（生产容器 `TZ=UTC` 时旧实现差 8 小时，会被判 timestamp 非法）。`tests/jd-union.test.ts` 同步断言 `v==="1.0"` 与「timestamp 必须是北京时间」。
+2. **按钮指向商品页而不是聚合站**：新增 `src/lib/shop-link.ts`（`pickShopLink` / `linkLabel` / `isShopHost` / `shopPlatformOf`）。`ingest` 落 `post_links` 时优先取正文里的商品页实链（`item.jd.com` / `pro.m.jd.com` / 拼多多 / 淘宝），抽不到才退回来源页；`raw_url` 与 `target_url` 取同值，转链成功后原地 `UPDATE`，不会再插第二行导致「转链结果永远点不到」。
+3. **文案不再欺诈**：`linkLabel` 以**落地页域名**判定平台（微博帖子贴京东商品 → 「京东直达链接」），聚合站/资讯站一律「查看原文详情」；`queries.ts` 后台建帖也改用同一函数（原来硬拼 `${platform}直达链接`）。存量用 `scripts/fix-link-labels.mjs` 重算：本次对 24807 行执行 `--apply`（当时库内 36148 行，改前值全量备份在 `data/backups/link-labels-*.jsonl`），重算后只剩「查看原文详情」/「查看微博原文」两种真实文案，假「京东直达链接」0 行；脚本可重复执行（幂等，第二次输出 0 条待改）。
+4. **凭据自检**：新增 `scripts/affiliate-check.mjs`（`npm run affiliate:check`），真实调用一次 `jd.union.open.promotion.common.get` 并直接打印网关原始 `code`/`zh_desc`（常见 21 app_key 无效 / 16 签名错误 / 24 时间戳非法 / 无转链权限），未配置时列出缺失 env 并以退出码 1 结束；不打印任何密钥。
+5. **测试**：`tests/ingest.test.ts` 新增 3 例（商品页优先抽取、上游短链与聚合站必须放弃、文案按域名判定、入库端到端 `target_url=item.jd.com`），`tests/jd-union.test.ts` 新增 1 例锁定「自检签名」判据。
+6. **独立复核（只读 code-explorer agent）抓出并修掉的 4 个阻断**：
+   - `affiliate-check` 用「已含 sign 的对象」再签一次做比对，恒不相等 → 凭据正确时也会 exit 2；改为先摘掉 `sign` 再比。
+   - `affiliate-check` 把 `code=200` 但取不到 `clickURL`（京东常把 `data` 塞成字符串化 JSON）判成成功；改用生产同款 `parseClickUrl` 递归解析，并且同时兼容 `_responce` / `_response` 两种网关拼写。
+   - `isUpstreamAffiliateUrl` 只认京东，`s.click.taobao.com` / `uland.taobao.com` / `m.tb.cn` / `p.pinduoduo.com` 会被当成商品页落库（`/go` 放行 → 直接给上游导流）；`shop-link.ts` 补 `isUpstreamAffiliateLink()`。
+   - 自检脚本会打印 `JD_UNION_APP_SECRET` 首尾各 4 位、失败时 dump 原始响应（京东错误文案会回显 `app_key`）；改为密钥只报长度、错误文案按已知值脱敏、不 dump 原文，并补 `redirect: "manual"` + `assertDeepPublic` 与生产 transport 对齐。
+7. **同轮修掉的非阻断**：转链回写由「字符串精确匹配 raw_url」改为 `stripTrackingParams` 归一化比较（否则带 utm 的商品页必然插第二行）；`JD_DIRECT_RE` 排除汉字（`…/100012043978.html今天10点开跑` 原来整条被吞）并补 `embeddedInOtherUrl` 守卫（`evil.com/x?u=https://item.jd.com/1.html` 的内层链不再被选为按钮目标）；`pickShopLink` 改为按正文出现顺序取（不再固定京东优先）；`createPost` 增加 `isAllowedUrl` 校验（后台填站外域名不再变成 403 死按钮）；`fix-link-labels.mjs` 补 `provider` 列守卫。
+
+质量门（本轮，当时口径）：单测 **168/168**、`tsc --noEmit` 通过、`eslint` 改动文件 0 问题、`scripts/check-constraints.mjs` PASS、`prettier --check` 通过。外循环 `npm run verify -- --full` 未在本轮执行（部署/构建窗口另行安排）。**未验证项**：真凭据下的 200 响应（无 appKey，`affiliate:check` 的成功分支只能等凭据到位后验证）。信任阶梯维持 L0 人工全审。
+
 ## v0.9.17（2026-11-09）
 
 1. **上游评论导入（混入现有 comments 表）**：迁移 v3 增加 `source` / `source_id` / `quote`，并建部分唯一索引 `(post_id, source, source_id) WHERE source_id <> ''` 做跨轮去重；本站评论标记 `source='site'`。新增 `src/lib/cjx8-comments.ts` 解析详情页 `.comment-item`（作者、时间、正文、引用、作者标记），`scripts/cjx8-comments.mjs` 默认 dry-run、默认 `pending`（加 `--publish` 才直接发布）、限速 4s、WAF/4xx 即停、单帖备份。详情页显示「原帖」标签 + 引用块 + 来源声明；后台评论页支持来源筛选、分页、批量通过/隐藏与「按来源撤下」。
