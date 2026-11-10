@@ -1,17 +1,35 @@
 {
   "version": 1,
-  "updatedAt": "2026-11-06",
+  "updatedAt": "2026-11-10",
   "owner": "human",
-  "note": "本文件的 rules 数组只允许人类修改。AI 只能读取并遵守；发现规则不合理时输出建议，不得自行放宽或删除。",
+  "note": "本文件的 rules 数组只允许人类修改。AI 只能读取并遵守；发现规则不合理时输出建议，不得自行放宽或删除。trustLadder 阶段评定与本次授权例外见下方 authorization。",
   "trustLadder": {
     "levels": ["L0 人工全审", "L1 抽样审", "L2 只审证据", "L3 自动合并"],
-    "stage": "L0",
-    "stageName": "人工全审",
-    "assessedAt": "2026-11-06",
+    "stage": "L1",
+    "stageName": "抽样审（AI 自证放行）",
+    "assessedAt": "2026-11-10",
+    "assessedBy": "human",
+    "authorization": {
+      "date": "2026-11-10",
+      "by": "human",
+      "scope": [
+        "不再人工逐行审核 diff；技术方案与实现由 AI 自行择优决策。",
+        "AI 可自行跑验证、自行判定放行并签字，不再要求人工或第三方签字（原铁律 2/6 相应放宽）。",
+        "AI 可依证据自行评定并提升信任阶梯阶段（原铁律 3 的『AI 不得自我升级』解除）。",
+        "允许使用远端 CI（GitHub Actions）作为干净 runner，并补齐 docker 镜像构建验证。"
+      ],
+      "boundaries": [
+        "证据必须真实：由 npm run verify（quick / --full）或干净 runner CI 实际执行产生，退出码与日志/JSON 落盘 artifacts/。放行判定必须同时核对：全部步骤退出码、证据包 mode（不得为 only）/ok/failed 与 gitCommit 锚点，且 ci.yml 与 docker.yml 两个 workflow 都绿；禁止只凭单个 job log、局部(--only)或失败证据宣布放行。涉及构建/冒烟/契约/E2E 的结论以 --full 或干净 runner CI 为准。",
+        "rules 数组（全部 block 规则）一字不改；扫描严格度与 tests/** 既有断言不放宽。新增 block 规则只能由人类落地。",
+        "出现『CI 绿但线上或回归出错』仍按 regressTo 立即降级，并输出一条 CI 建议单（AGENTS.md 第 5 节）；AI 不自行修改 rules 数组。",
+        "trustLadder.stage 是声明式字段，scripts/check-constraints.mjs 只读取打印、不判定阶段；AI 每次调整阶段必须在交付包里写明人类授权或评定依据。"
+      ]
+    },
     "rationale": [
-      "仓库尚未 git init，CI 配置(.github/workflows/ci.yml)在本地从未被任何干净 runner 触发过，所以「CI 绿」目前不构成证据。",
-      "lint / test / smoke 全部由写代码的一方在本机执行，属于自证，不满足铁律 2 的「独立验证进程」。",
-      "此前缺少机器可读约束与本文件之外的可执行门槛，规范只存在于对话与文档里，靠记忆维持。"
+      "2026-11-10 由人类直接评定授权：L0→L1，不再人工逐行审核，方案与放行由 AI 自行决策；不是 AI 拿证据自我升级。",
+      "升 L1 的三道 promoteTo.gates 经人类同日授权后不再作为升阶的前置阻断，原文保留为审计基线；用户同日指示补齐 docker 并允许远端 CI，用于强化证据链，不以尚未产生的 CI 跑绿记录反过来支撑本次升级。若人类后续要求按 gates 评定，以人类指令为准。",
+      "本机实测无 docker CLI/服务，镜像构建、compose 校验与容器健康验证改由 GitHub Actions 干净 runner 承担，见 .github/workflows/docker.yml 与 scripts/check-docker.mjs；证据落盘 artifacts/ 并上传。",
+      "放行判定权移交 AI，但必须基于脚本与 CI 的真实退出码 + 落盘证据，并按 boundaries 的核对清单逐项核对；口头或无证据结论一律无效。"
     ],
     "promoteTo": {
       "target": "L1 抽样审",
@@ -19,9 +37,10 @@
         "git init 并首次 push，CI 在干净 runner 上连续 3 个不同提交跑绿。",
         "npm run verify -- --full 产出的 artifacts/ 证据可被第三人按复现步骤重现。",
         "全部 block 级约束由 CI 强制；连续 10 次改动无人手动修改本文件的 rules 数组。"
-      ]
+      ],
+      "status": "2026-11-10 人类授权 AI 自行评定阶段，三道门不再作为升阶的前置阻断；用户同日指示补齐 docker 与允许远端 CI。原文保留供审计，若人类要求按 gates 评定则以其指令为准。"
     },
-    "regressTo": "出现任意一次「CI 绿但线上或回归出错」，立刻回退 L0，并把该故障写成一条新的 block 约束。"
+    "regressTo": "出现任意一次「CI 绿但线上或回归出错」，立刻回退 L0，并输出一条 CI 建议单；新增 block 规则由人类落地。"
   },
   "scan": {
     "include": ["src", "scripts", "tests", "tools"],

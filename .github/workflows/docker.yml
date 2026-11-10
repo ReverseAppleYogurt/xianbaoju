@@ -1,0 +1,77 @@
+name: Docker
+
+# 本机无 docker CLI / 服务，镜像构建与运行期验证只能放在干净 runner 上跑。
+# 证据落盘 artifacts/ 并上传，供放行判定核对（不能只凭 job log）。
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  docker-verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+
+      - name: 准备证据目录
+        run: mkdir -p artifacts
+
+      - name: Dockerfile / compose / CI 三方一致性
+        run: node scripts/check-docker.mjs --out artifacts/docker-check.json
+
+      - name: compose 版本与配置校验
+        run: |
+          docker compose version | tee artifacts/compose-version.txt
+          docker compose config --quiet
+
+      # 用 compose 自己的 build.args（全部 10 个）构建，并由 env 给每个 NEXT_PUBLIC_*
+      # 显式赋值。只传一个 --build-arg 会让其余 9 个恒空，正是 check-docker.mjs 要防的假绿。
+      - name: 构建生产镜像
+        env:
+          NEXT_PUBLIC_SITE_URL: http://localhost:3000
+          NEXT_PUBLIC_VAPID_PUBLIC_KEY: ci-sentinel-vapid
+          NEXT_PUBLIC_SITE_NAME: ci-sentinel-site
+          NEXT_PUBLIC_LEGAL_ENTITY: ci-sentinel-legal
+          NEXT_PUBLIC_CONTACT_EMAIL: ci@example.invalid
+          NEXT_PUBLIC_ICP_NUMBER: ci-sentinel-icp
+          NEXT_PUBLIC_OG_IMAGE_URL: ci-sentinel-og
+          NEXT_PUBLIC_GROUP_NUMBER: ci-sentinel-group
+          NEXT_PUBLIC_GROUP_QR_URL: ci-sentinel-qr
+          NEXT_PUBLIC_FRIEND_LINKS: ci-sentinel-links
+        run: docker compose build web
+
+      - name: 运行期文件与 NEXT_PUBLIC_* 内联验证
+        run: |
+          docker run --rm --entrypoint /bin/sh ciying-xianbao:latest -c "test -f /app/server.js && test -f /app/scripts/backup.mjs && test -x /app/docker-entrypoint.sh && test -d /app/data && grep -rq ci-sentinel-site /app/.next/static && echo runtime-ok"
+
+      - name: 容器可启动且 /api/health 通过
+        run: |
+          docker run -d --name xbj-ci -p 127.0.0.1:3000:3000 ciying-xianbao:latest
+          for i in $(seq 1 30); do
+            if curl -fsS http://127.0.0.1:3000/api/health > artifacts/health.json; then
+              echo "health-ok"
+              exit 0
+            fi
+            sleep 2
+          done
+          docker logs xbj-ci
+          exit 1
+
+      - name: 上传 docker 侧证据
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: docker-evidence
+          path: |
+            artifacts/docker-check.json
+            artifacts/compose-version.txt
+            artifacts/health.json
+          if-no-files-found: error
