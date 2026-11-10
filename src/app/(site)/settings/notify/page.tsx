@@ -15,6 +15,7 @@ const ERRORS: Record<string, string> = {
   keyword: "关键词不能为空",
   limit: "最多 20 条规则，请先删除不用的",
   rate: "操作太频繁，请稍后再试",
+  id: "参数错误，请刷新页面后重试",
 };
 
 function ruleLabel(rule: PushRule, channelNames: Map<string, string>): string {
@@ -53,7 +54,8 @@ export default async function NotifySettings({
         <h2 style={{ fontSize: 14, marginBottom: 8 }}>浏览器推送（Web Push）</h2>
         <p style={{ margin: "0 0 12px", fontSize: 13, color: "var(--color-text-secondary)" }}>
           不装 App 也能收：授权后，命中的新线报会推送到当前浏览器。iOS 需要 16.4+
-          并先「添加到主屏幕」。
+          并先「添加到主屏幕」。推送还需站长在后台启用 Web Push 通道并配好 VAPID 密钥，
+          否则订阅只会被保存、不会发出通知。
         </p>
         <PushOptIn publicKey={publicKey} />
         {!publicKey && (
@@ -68,7 +70,7 @@ export default async function NotifySettings({
       <div className="panel" style={{ padding: 18, marginBottom: 16 }}>
         <h2 style={{ fontSize: 14, marginBottom: 8 }}>推送规则</h2>
         <p style={{ margin: "0 0 12px", fontSize: 13, color: "var(--color-text-secondary)" }}>
-          不建规则就收全站线报；建了规则只收命中的，多条规则是「或」的关系。规则只作用于你自己的浏览器订阅，不影响站长的外部通道；推送开关由站长在后台统一控制。
+          不建规则就收全站线报；建了规则只收命中的，多条规则是「或」的关系。规则只作用于你自己的浏览器订阅；站长通道的过滤条件会叠加在你的规则之上（两层都命中才推送），不影响站长的外部通道。
         </p>
 
         {!user ? (

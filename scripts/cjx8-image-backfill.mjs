@@ -153,6 +153,7 @@ if (APPLY) fs.mkdirSync(path.dirname(backupFile), { recursive: true });
 
 let written = 0;
 let noImage = 0;
+let parseFailed = 0;
 let failed = 0;
 let wafStreak = 0;
 let wafStop = false;
@@ -165,6 +166,12 @@ const insertImage = db.prepare(
 const insertSkip = db.prepare(
   `INSERT OR IGNORE INTO post_images (post_id, url, sort, source, hash, status, created_at)
    VALUES (?, '', 0, 'backfill-none', '', 'none', ?)`
+);
+// 解析失败也占位，但用不同 source 便于事后筛选重跑；否则失败帖 id 最大、
+// 每轮都排在最前，会永久占满候选窗口并触发 exit 1 让循环停摆。
+const insertSkipFailed = db.prepare(
+  `INSERT OR IGNORE INTO post_images (post_id, url, sort, source, hash, status, created_at)
+   VALUES (?, '', 0, 'backfill-failed', '', 'none', ?)`
 );
 
 for (const row of rows) {
@@ -196,8 +203,10 @@ for (const row of rows) {
 
     // 解析失败不能当成「真无图」：占位行会让该帖永久退出候选队列，再也补不回来
     if (status !== 200 || !body || !parsed) {
-      failed += 1;
+      parseFailed += 1;
       report.push({ id: row.id, status, result: "parse-failed" });
+      // 单独计数：这是页面结构问题，不该当成瞬时故障触发 exit 1 / 循环退避
+      if (APPLY) withBusyRetry(() => insertSkipFailed.run(row.id, nowStamp()));
       continue;
     }
 
@@ -242,7 +251,16 @@ fs.mkdirSync(path.dirname(outPath), { recursive: true });
 fs.writeFileSync(
   outPath,
   JSON.stringify(
-    { apply: APPLY, candidates: rows.length, written, noImage, failed, wafStop, report },
+    {
+      apply: APPLY,
+      candidates: rows.length,
+      written,
+      noImage,
+      parseFailed,
+      failed,
+      wafStop,
+      report,
+    },
     null,
     2
   ),

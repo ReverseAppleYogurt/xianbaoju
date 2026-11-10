@@ -931,9 +931,16 @@ export async function savePushSubscription(input: {
   auth: string;
   userId: number;
 }) {
+  // 不能用 INSERT OR REPLACE：REPLACE 是 DELETE+INSERT，匿名重订阅（userId=0）
+  // 会把已登录用户绑定的订阅抹成 user_id=0，分发时查不到该用户的规则 → 全站全量推送。
+  // 匿名请求也不得替换密钥，否则拿到 endpoint 的人可以劫持/瘫痪别人的推送。
   await insert(
-    `INSERT OR REPLACE INTO push_subscriptions (user_id, endpoint, p256dh, auth, created_at)
-     VALUES (?, ?, ?, ?, ?)`,
+    `INSERT INTO push_subscriptions (user_id, endpoint, p256dh, auth, created_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(endpoint) DO UPDATE SET
+       user_id = CASE WHEN excluded.user_id > 0 THEN excluded.user_id ELSE push_subscriptions.user_id END,
+       p256dh  = CASE WHEN excluded.user_id > 0 THEN excluded.p256dh  ELSE push_subscriptions.p256dh END,
+       auth    = CASE WHEN excluded.user_id > 0 THEN excluded.auth    ELSE push_subscriptions.auth END`,
     [input.userId, input.endpoint, input.p256dh, input.auth, stampMinutesAgo(0)]
   );
 }

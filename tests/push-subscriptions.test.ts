@@ -85,7 +85,10 @@ test("分发用 getAllPushRules 必须包含已暂停规则，统计口径只取
   await queries.togglePushRule(42, created.id, false);
   const all = await queries.getAllPushRules();
   const enabled = await queries.getEnabledPushRules();
-  assert.ok(all.some((r) => r.id === created.id), "暂停后分发仍要看到这条规则");
+  assert.ok(
+    all.some((r) => r.id === created.id),
+    "暂停后分发仍要看到这条规则"
+  );
   assert.ok(!enabled.some((r) => r.id === created.id), "统计口径应过滤掉暂停规则");
   assert.ok(all.find((r) => r.id === created.id)?.enabled === 0);
 });

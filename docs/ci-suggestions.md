@@ -144,7 +144,7 @@
 |---|---|---|
 | `/p/999999`（格式合法但不存在）实测仍返回 200 软 404 | `src/proxy.ts:13,38`、`src/app/(site)/p/[id]/page.tsx:91-94`、`curl -s -o NUL -w "%{http_code}" http://127.0.0.1:3000/p/999999` → 200 | proxy 运行在 Edge 边界，不能直接 import `better-sqlite3` 查库；切换到 Node runtime 或改路由结构需框架级验证 |
 | `style-src` 完全去掉 `'unsafe-inline'` | 全站 200+ 处 React `style={{...}}` 动态属性 | 需把所有动态样式改成 CSS 变量 + class，属大范围重构；旧浏览器可用 `CSP_STYLE_COMPAT=1` 临时兼容（旧文档写的 `NEXT_PUBLIC_CSP_TRUSTED_TYPES` 键名不存在，已修正） |
-| Trusted Types 强制 | `src/lib/csp.ts` 的 `buildCsp(opts.trustedTypes)` | 当前默认强制，回退开关是 `CSP_TRUSTED_TYPES=off`（非 `NEXT_PUBLIC_*`）；上线前先 `CSP_REPORT_ONLY=1` 灰度观测，确认无违规再正式强制 |
+| Trusted Types 强制 | `src/lib/csp.ts` 的 `buildCsp(opts.trustedTypes)` | 当前**默认强制**，且已由本机安全 E2E 4/4 验证详情页正常渲染；回退开关是 `CSP_TRUSTED_TYPES=off`；上线前仍建议先 `CSP_REPORT_ONLY=1` 灰度观测 |
 | 图片代理多实例密钥一致、DNS TOCTOU | `src/lib/img-proxy.ts`、`src/lib/ssrf.ts` | 单实例用进程内临时密钥；多实例必须显式配 `IMG_PROXY_SECRET`；DNS 复查与实际连接之间需 pin IP，属架构改造 |
 | GitHub 托管 runner 上的干净外循环证据 | `.github/workflows/ci.yml`（现场复核：三个工作流 branches 字段为 `master`） | 本机无干净 runner 与 secrets，不能代跑；需人 push 后以 Actions 记录为准 |
 | 工作树未提交 / 并发会话在制品 / L0 逐行签字 | `git status --porcelain`、`constraints.json:8` | 外部进程状态与人工评审，代码层无法消除；当前只产出证据包，不代签 |
@@ -201,6 +201,19 @@
 - **二次终审与收口（2026-11-10）**：独立终审 2 未再发现阻断/高危；据其意见补齐：逐跳端口收紧改为 opt-in（入口、图片代理、联盟网关、自定义端口采集源不再误拒；`shortlink.ts` 入口保持兼容、`linkcheck.ts` 逐跳同步）、IPv4-compatible/SIIT/NAT64 变体、登录 `next` 全链路续传（含「换个邮箱」）、`withNext` / `isOversizedRequest` / `readTextLimited` 的运行时断言、无流回退分支 2MB 断言。
 - **存量数据兼容性实测（只读）**：`SELECT target_url FROM post_links` 共 39646 条，统计 `explicitPort=0 / userinfo=0 / invalidOrTrailingDot=0`，新的 URL 结构闸门不会把现有转链打成 403（命令见交付包）。
 - **未覆盖项（如实列出）**：DNS rebinding 的 IP pinning、backup sidecar 降权、HTTPS 强制、`security-status` / `push-subscribe` 鉴权、`CSP_REPORT_ONLY` 探针口径、CI 供应链与镜像扫描均需人批准或真机验证；本机无 Docker，nginx 模板未跑 `nginx -t`；放行结论以 `artifacts/verify-*.json` 为准。
+
+---
+
+## #15  多 agent 上线评审：订阅推送规则的复核与收口（2026-11-10）
+
+- **团队**：1 独立评审 agent（只读代码评审）+ 2 只读探查 agent（未覆盖项 / 合规证据链）+ 1 监督 agent（复核其它 agent 的结论、越权与漏报）。4 个 agent 均未修改文件、未输出 `.env.local` 任何密钥值。
+- **监督复核纠正了两条结论**：① 评审 agent 的「A1 暂停规则反而收全站」为**误报**——工作树已由并发会话新增 `getAllPushRules()`（含已暂停规则）并接入分发，`getEnabledPushRules()` 只剩统计用途；② 合规 agent 的「guard 引用两个不存在的日志」为**误报**——`verify-output.log` / `dev-restore.log` 真实存在（列目录时被工具过滤）。合规 agent 的 B1（缺文件级 diff）、B2（证据只锚 HEAD 不锚工作树）成立。
+- **监督 agent 补出的真阻断 S1**：`src/lib/queries.ts` 的 `savePushSubscription` 原为 `INSERT OR REPLACE`，`/api/push/subscribe` 对匿名请求写 `userId: 0`；已绑定用户的设备被匿名重订阅后会降级成 `user_id=0`，分发查不到该用户的规则 → **全站全量误推**，且 `REPLACE` 会重置行 id/时间。已改为 `ON CONFLICT(endpoint) DO UPDATE`，匿名时保留原 `user_id` 与密钥，仅登录态才更新绑定。
+- **本轮同时修掉**：M1（upsert 与 20 条上限冲突）、S2（Server Action 靠 `NEXT_REDIRECT` 异常截断，改为显式 `if/else`）、S4（未登录按钮文案改为「登录后订阅本频道」+ `isSafeSlug` 卡 redirect）、M5（频道页表单带 `page`，回跳保留分页）、L1（非法 id 给 `?error=id` 回执）、L2（删/停规则补限流）、L3（最低价 <0.01 归 null）、H1（设置页明示「需站长启用 Web Push 通道」「站长通道过滤会叠加」）。
+- **补上的自动化覆盖**：`tests/push-subscriptions.test.ts`（DB 层 5 例：匿名不降级、登录可更新绑定、分发含暂停规则、upsert 更新门槛、越权删停无效）、`e2e/notify.spec.ts`（浏览器层 2 例：设置页与频道页订阅入口；实测 2/2 通过）。`package.json` 的 `npm test` 追加新测试文件。
+- **未覆盖项实测结论**：`.env.local` 存在但 `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` / `NEXT_PUBLIC_VAPID_PUBLIC_KEY` / `VAPID_SUBJECT` **四键全缺**（只核键名、未读值），真机 Web Push 四步验收在本机无条件完成，必须由人配好密钥、HTTPS 域名与真实设备后执行。既有 3 张视觉基线实测 3/3 失败，差异来自数据漂移（首页像素差约 0.17），与本轮改动无关；**未擅自重生成基线**，否则会把当前数据状态固化成新期望，命令为 `$env:VISUAL="1"; npx playwright test --project=visual --update-snapshots`。
+- **仍未修、交人决定**：S3（并发 add 可突破 20 条上限 / lost update）、S5（VAPID 公钥口径不一致时 401/403 被静默吞）、M2（全被规则过滤仍记「成功」日志）、S6（`scripts/verify.mjs` 的 evidence 无 `changedFiles`/`diffSha256`/`worktreeDirty`，属第 6 节资产需人批准）。以上均不阻断本轮功能，但会在多实例/真机推送场景暴露。
+- **AI 不得代做的部分**：L0 逐行审签、信任阶梯评定、`verify.mjs` 证据模型改造、真机 Web Push 验收、视觉基线是否重生成。
 
 
 

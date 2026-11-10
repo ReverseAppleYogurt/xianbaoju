@@ -87,8 +87,9 @@ export default async function ChannelPage({
         <span style={{ flex: 1 }} />
         <form action={toggleChannelSubscribeAction}>
           <input type="hidden" name="slug" value={channel.slug} />
+          <input type="hidden" name="page" value={effectivePage} />
           <button className={`btn${subscribedRule ? " btn-brand" : ""}`} type="submit">
-            {subscribedRule ? "已订阅 · 取消" : "订阅本频道"}
+            {subscribedRule ? "已订阅 · 取消" : user ? "订阅本频道" : "登录后订阅本频道"}
           </button>
         </form>
       </div>

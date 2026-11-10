@@ -11,22 +11,38 @@ import {
   togglePushRule,
 } from "@/lib/queries";
 import { isPushRuleKind, normalizeKeyword } from "@/lib/push-rules";
+import { isSafeSlug } from "@/lib/safe-url";
 import { currentUser } from "@/lib/user-auth";
 import { rateLimit } from "@/lib/ratelimit";
 
 const MAX_RULES = 20;
+const MAX_PAGE = 200;
 
 function text(formData: FormData, name: string): string {
   const value = formData.get(name);
   return typeof value === "string" ? value : "";
 }
 
-/** 空串 = 不限价；非法/负数同样按不限价处理，不让表单把错误值写进库 */
+/** 空串 / 非法 / 小于一分钱都按「不限价」处理，避免四舍五入成 0 后误伤无价格帖 */
 function parseMinPrice(raw: string): number | null {
   if (!raw.trim()) return null;
   const value = Number(raw);
-  if (!Number.isFinite(value) || value <= 0) return null;
+  if (!Number.isFinite(value) || value < 0.01) return null;
   return Math.min(Math.round(value * 100) / 100, 1_000_000);
+}
+
+/** 频道页回跳要保留分页；page 来自表单，必须校验成有界整数 */
+function safePage(raw: string): number {
+  const value = Number(raw);
+  return Number.isInteger(value) && value > 1 && value <= MAX_PAGE ? value : 1;
+}
+
+function allowed(userId: number): boolean {
+  return rateLimit(`push-rule:${userId}`, 30, 60 * 60_000).ok;
+}
+
+function pageSuffix(page: number): string {
+  return page > 1 ? `&page=${page}` : "";
 }
 
 export async function addPushRuleAction(formData: FormData) {
@@ -35,13 +51,7 @@ export async function addPushRuleAction(formData: FormData) {
 
   const kind = text(formData, "kind");
   if (!isPushRuleKind(kind)) redirect("/settings/notify?error=kind");
-
-  // 规则是登录态资源，按用户限流；单用户上限 20 条，避免把设置页当批量写入接口
-  if (!rateLimit(`push-rule:${user.id}`, 30, 60 * 60_000).ok) {
-    redirect("/settings/notify?error=rate");
-  }
-  const existing = await getPushRules(user.id);
-  if (existing.length >= MAX_RULES) redirect("/settings/notify?error=limit");
+  if (!allowed(user.id)) redirect("/settings/notify?error=rate");
 
   let value = "";
   if (kind === "channel") {
@@ -51,6 +61,12 @@ export async function addPushRuleAction(formData: FormData) {
   } else if (kind === "keyword") {
     value = normalizeKeyword(text(formData, "value"));
     if (!value) redirect("/settings/notify?error=keyword");
+  }
+
+  // 重复添加同一条走 upsert，不新增行数，因此不该被 20 条上限挡住
+  const existing = await findPushRule(user.id, kind, value);
+  if (!existing && (await getPushRules(user.id)).length >= MAX_RULES) {
+    redirect("/settings/notify?error=limit");
   }
 
   await addPushRule({
@@ -66,8 +82,9 @@ export async function addPushRuleAction(formData: FormData) {
 export async function deletePushRuleAction(formData: FormData) {
   const user = await currentUser();
   if (!user) redirect("/login?next=/settings/notify");
+  if (!allowed(user.id)) redirect("/settings/notify?error=rate");
   const id = Number(formData.get("id"));
-  if (!Number.isInteger(id) || id <= 0) return;
+  if (!Number.isInteger(id) || id <= 0) redirect("/settings/notify?error=id");
   await deletePushRule(user.id, id);
   revalidatePath("/settings/notify");
 }
@@ -75,8 +92,9 @@ export async function deletePushRuleAction(formData: FormData) {
 export async function togglePushRuleAction(formData: FormData) {
   const user = await currentUser();
   if (!user) redirect("/login?next=/settings/notify");
+  if (!allowed(user.id)) redirect("/settings/notify?error=rate");
   const id = Number(formData.get("id"));
-  if (!Number.isInteger(id) || id <= 0) return;
+  if (!Number.isInteger(id) || id <= 0) redirect("/settings/notify?error=id");
   await togglePushRule(user.id, id, text(formData, "enabled") === "1");
   revalidatePath("/settings/notify");
 }
@@ -84,13 +102,21 @@ export async function togglePushRuleAction(formData: FormData) {
 /**
  * 频道页的一键订阅/取消。
  *
- * 未登录先带去登录；next 指回频道页，登录后可以一键回来再点。
- * 命中取消时用 unsub=1、订阅成功用 sub=1，方便频道页给一句反馈。
+ * 未登录先带去登录（next 带原分页）；登录后需要用户再点一次，
+ * 所以按钮在未登录时明确写成「登录后订阅本频道」，不假装已订阅。
  */
 export async function toggleChannelSubscribeAction(formData: FormData) {
   const slug = text(formData, "slug").trim();
+  const page = safePage(text(formData, "page"));
+  const suffix = pageSuffix(page);
+  // slug 会拼进 redirect：先卡死字符集，防止 ?sub=1 之类的伪造提示
+  if (!isSafeSlug(slug)) redirect("/");
+
   const user = await currentUser();
-  if (!user) redirect(`/login?next=${encodeURIComponent(`/c/${slug}`)}`);
+  if (!user) {
+    const next = `/c/${slug}${page > 1 ? `?page=${page}` : ""}`;
+    redirect(`/login?next=${encodeURIComponent(next)}`);
+  }
 
   const channel = await getChannelBySlug(slug);
   if (!channel) redirect("/");
@@ -99,16 +125,14 @@ export async function toggleChannelSubscribeAction(formData: FormData) {
   if (rule) {
     await deletePushRule(user.id, rule.id);
     revalidatePath(`/c/${channel.slug}`);
-    redirect(`/c/${channel.slug}?unsub=1`);
+    redirect(`/c/${channel.slug}?unsub=1${suffix}`);
+  } else {
+    if (!allowed(user.id)) redirect(`/c/${channel.slug}?sub=rate${suffix}`);
+    if ((await getPushRules(user.id)).length >= MAX_RULES) {
+      redirect(`/c/${channel.slug}?sub=limit${suffix}`);
+    }
+    await addPushRule({ userId: user.id, kind: "channel", value: channel.slug, minPrice: null });
+    revalidatePath(`/c/${channel.slug}`);
+    redirect(`/c/${channel.slug}?sub=1${suffix}`);
   }
-
-  if (!rateLimit(`push-rule:${user.id}`, 30, 60 * 60_000).ok) {
-    redirect(`/c/${channel.slug}?sub=rate`);
-  }
-  const rules = await getPushRules(user.id);
-  if (rules.length >= MAX_RULES) redirect(`/c/${channel.slug}?sub=limit`);
-
-  await addPushRule({ userId: user.id, kind: "channel", value: channel.slug, minPrice: null });
-  revalidatePath(`/c/${channel.slug}`);
-  redirect(`/c/${channel.slug}?sub=1`);
 }

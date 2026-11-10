@@ -126,7 +126,7 @@ export async function GET(req: NextRequest) {
     return new Response(body, {
       headers: {
         "Content-Type": type,
-        // 上游随时可能换图/失效：短缓存 + 后台复验，避免假图驻留一整天
+        // 挡住错误页靠上面的魔数校验；这里缩短强缓存，让上游换图后最多 10 分钟生效
         "Cache-Control": "public, max-age=600, stale-while-revalidate=86400",
         "X-Content-Type-Options": "nosniff",
         "Content-Security-Policy": "default-src 'none'",

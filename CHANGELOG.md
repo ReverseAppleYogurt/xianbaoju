@@ -13,7 +13,7 @@
 
 **监督裁决明确未做**：不改 `csp.ts` 的 Trusted Types 默认值（已与两个测试一致，且 `artifacts/verify-20261110-211455.json` 的 9/9 与安全 E2E 4/4 已验证）；不做外键 / 索引版本化 / DNS pin 等需停机窗口的架构项。
 
-质量门（本机）：constraints PASS、typecheck 0、lint 0、format:check 通过、单测 **187/187**。最新外循环证据 `artifacts/verify-20261110-211455.json`（9/9、`gitCommit=a2c9afe`）；本提交后 HEAD 前移，需重跑 `npm run verify -- --full` 使 `gitCommit == 新 HEAD`。信任阶梯维持 **L0 人工全审**，AI 未代签、未升阶；本机自证不构成放行。
+质量门（本机内循环自测）：constraints PASS、typecheck 0、lint 0、format:check 通过、单测 **192/192**（并发会话持续补用例，后续以 `npm test` 现场输出为准；**暂无对应本提交的 full 证据**）。最新外循环证据仍是 `artifacts/verify-20261110-211455.json`（9/9、单测 179/179、`gitCommit=a2c9afe`）；本提交后 HEAD 前移，需重跑 `npm run verify -- --full` 使 `gitCommit == 新 HEAD`。信任阶梯维持 **L0 人工全审**，AI 未代签、未升阶；本机自证不构成放行。
 
 ## v0.9.18（2026-11-09）
 
