@@ -111,7 +111,10 @@ test("订阅归属可读：匿名创建为 0，登录后重订阅更新为本人
     userId: 0,
   });
   assert.equal((await queries.getPushSubscriptionOwner(anonymousEndpoint))?.user_id, 0);
-  assert.equal(await queries.getPushSubscriptionOwner("https://fcm.googleapis.com/none"), undefined);
+  assert.equal(
+    await queries.getPushSubscriptionOwner("https://fcm.googleapis.com/none"),
+    undefined
+  );
 
   await queries.savePushSubscription({
     endpoint: anonymousEndpoint,
