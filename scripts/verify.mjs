@@ -122,7 +122,9 @@ function gitCommit() {
       .toString()
       .trim();
   } catch {
-    return null;
+    // GitHub Actions 上 git 可能因 safe.directory 未配置而抛错；
+    // GITHUB_SHA 是 runner 侧给出的同一锚点，兜底后证据包仍带 commit 字段。
+    return process.env.GITHUB_SHA ? process.env.GITHUB_SHA.slice(0, 7) : null;
   }
 }
 
