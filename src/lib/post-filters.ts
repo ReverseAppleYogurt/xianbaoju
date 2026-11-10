@@ -1,0 +1,88 @@
+/**
+ * 列表筛选参数的解析与序列化。
+ *
+ * 交互设计：筛选状态全部放在 URL query 里，页面仍是 Server Component 直出，
+ * 表单是无 JS 的 GET，因此链接可分享、可收藏、翻页不丢条件，搜索引擎也不会
+ * 看到需要执行脚本才有内容的空壳。这里保持纯函数，便于单测覆盖边界值。
+ */
+
+export type PostFilters = {
+  platform: string;
+  minPrice: number | null;
+  maxPrice: number | null;
+  coupon: boolean;
+};
+
+export const EMPTY_FILTERS: PostFilters = Object.freeze({
+  platform: "",
+  minPrice: null,
+  maxPrice: null,
+  coupon: false,
+});
+
+const MAX_PRICE = 1_000_000;
+/** 与 getPlatforms() 的口径必须一致，否则真实平台名会被截断到永远筛不中 */
+export const MAX_PLATFORM = 60;
+
+type RawParams = Record<string, string | string[] | undefined>;
+
+function first(raw: RawParams, key: string): string {
+  const value = raw[key];
+  if (Array.isArray(value)) return value[0] ?? "";
+  return typeof value === "string" ? value : "";
+}
+
+/** 非法/负数一律按「不限制」；超上限封顶，但不做四舍五入，避免 0.001 被舍成 0 */
+function price(raw: string): number | null {
+  if (!raw.trim()) return null;
+  const value = Number(raw);
+  if (!Number.isFinite(value) || value < 0) return null;
+  return Math.min(value, MAX_PRICE);
+}
+
+export function parsePostFilters(raw: RawParams): PostFilters {
+  const platform = first(raw, "platform")
+    .replace(/[\r\n\t]+/g, " ")
+    .trim()
+    .slice(0, MAX_PLATFORM);
+
+  let minPrice = price(first(raw, "minPrice"));
+  let maxPrice = price(first(raw, "maxPrice"));
+  // 用户把下限填得比上限大时交换，而不是返回空结果让人以为没数据
+  if (minPrice !== null && maxPrice !== null && minPrice > maxPrice) {
+    [minPrice, maxPrice] = [maxPrice, minPrice];
+  }
+
+  return {
+    platform,
+    minPrice,
+    maxPrice,
+    coupon: first(raw, "coupon") === "1",
+  };
+}
+
+export function hasPostFilters(filters: PostFilters): boolean {
+  return (
+    filters.platform !== "" ||
+    filters.minPrice !== null ||
+    filters.maxPrice !== null ||
+    filters.coupon
+  );
+}
+
+/** 生成可拼进分页 base 的 query（不含 page，分页组件自己管） */
+export function postFilterQuery(filters: PostFilters, q?: string): string {
+  const params = new URLSearchParams();
+  if (q) params.set("q", q);
+  if (filters.platform) params.set("platform", filters.platform);
+  if (filters.minPrice !== null) params.set("minPrice", String(filters.minPrice));
+  if (filters.maxPrice !== null) params.set("maxPrice", String(filters.maxPrice));
+  if (filters.coupon) params.set("coupon", "1");
+  const query = params.toString();
+  return query ? `?${query}` : "";
+}
+
+/** 缓存键必须包含全部筛选维度，否则不同条件会命中同一份列表 */
+export function postFilterCacheKey(filters: PostFilters): string {
+  return `${filters.platform}:${filters.minPrice ?? ""}:${filters.maxPrice ?? ""}:${filters.coupon ? 1 : 0}`;
+}

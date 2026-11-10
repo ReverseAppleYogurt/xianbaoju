@@ -1,16 +1,27 @@
 import type { Metadata } from "next";
 import Feed from "@/components/feed";
+import FilterBar from "@/components/filter-bar";
 import Pagination from "@/components/pagination";
-import { listPosts, PAGE_SIZE } from "@/lib/queries";
+import { getPlatforms, listPosts, PAGE_SIZE } from "@/lib/queries";
+import { hasPostFilters, parsePostFilters, postFilterQuery } from "@/lib/post-filters";
 import { toFeedItems } from "@/lib/feed-items";
 import { recordSearchQuery } from "@/lib/suggest";
 
 export const dynamic = "force-dynamic";
 
+type SearchParams = {
+  q?: string;
+  page?: string;
+  platform?: string;
+  minPrice?: string;
+  maxPrice?: string;
+  coupon?: string;
+};
+
 export async function generateMetadata({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string }>;
+  searchParams: Promise<SearchParams>;
 }): Promise<Metadata> {
   const { q } = await searchParams;
   return {
@@ -23,18 +34,27 @@ export async function generateMetadata({
 export default async function SearchPage({
   searchParams,
 }: {
-  searchParams: Promise<{ q?: string; page?: string }>;
+  searchParams: Promise<SearchParams>;
 }) {
   const sp = await searchParams;
   const q = (sp.q ?? "").trim();
   const page = Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1);
+  const filters = parsePostFilters({
+    platform: sp.platform,
+    minPrice: sp.minPrice,
+    maxPrice: sp.maxPrice,
+    coupon: sp.coupon,
+  });
+  // 没搜索词也没筛选条件时保持原来的空态，避免把 /search 变成第二个首页
+  const showResults = q !== "" || hasPostFilters(filters);
 
-  const {
-    items,
-    total,
-    pages,
-    page: effectivePage,
-  } = q ? await listPosts({ q, page }) : { items: [], total: 0, pages: 1, page: 1 };
+  const [result, platforms] = await Promise.all([
+    showResults
+      ? listPosts({ q, page, filters })
+      : Promise.resolve({ items: [], total: 0, pages: 1, page: 1 }),
+    getPlatforms(),
+  ]);
+  const { items, total, pages, page: effectivePage } = result;
 
   // 只统计首页的搜索词（翻页不算新搜索），且不阻塞渲染
   if (q && page === 1) void recordSearchQuery(q).catch(() => {});
@@ -45,9 +65,11 @@ export default async function SearchPage({
       <div className="section-title" style={{ marginTop: 0 }}>
         {q ? `搜索「${q}」` : "搜索线报"}
         <span className="dim" style={{ letterSpacing: 0, fontSize: 12 }}>
-          {q ? `共 ${total} 条结果` : "输入关键词，如：纸巾 / 京东 / 红包"}
+          {showResults ? `共 ${total} 条结果` : "输入关键词，或直接用下方条件筛选"}
         </span>
       </div>
+
+      <FilterBar base="/search" q={q} filters={filters} platforms={platforms} total={total} />
 
       <Feed
         items={toFeedItems(items)}
@@ -61,7 +83,7 @@ export default async function SearchPage({
         <Pagination
           page={effectivePage}
           pages={pages}
-          base={`/search?q=${encodeURIComponent(q)}`}
+          base={`/search${postFilterQuery(filters, q)}`}
         />
       )}
     </>

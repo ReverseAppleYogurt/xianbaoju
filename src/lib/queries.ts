@@ -6,6 +6,13 @@ import { isStorableImage } from "./post-images";
 import { isAllowedUrl } from "./allowlist.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
 import { linkLabel } from "./shop-link.ts";
+import {
+  EMPTY_FILTERS,
+  hasPostFilters,
+  MAX_PLATFORM,
+  postFilterCacheKey,
+  type PostFilters,
+} from "./post-filters";
 import type { PushRule } from "./push-rules";
 import type {
   Activity,
@@ -66,16 +73,32 @@ export async function getChannelBySlug(slug: string) {
   );
 }
 
+/** 平台下拉的可选项来自真实数据，避免写死一组常量后新平台永远筛不到 */
+export async function getPlatforms(): Promise<string[]> {
+  return cached("platforms", 30_000, async () => {
+    const rows = await all<{ platform: string }>(
+      `SELECT DISTINCT platform FROM posts
+        WHERE status = 'published' AND platform <> ''
+        ORDER BY platform ASC LIMIT 50`
+    );
+    // 与 parsePostFilters 的截断上限保持一致：下拉里不出现「点了也筛不中」的超长平台名
+    return rows.map((row) => row.platform).filter((name) => name.length <= MAX_PLATFORM);
+  });
+}
+
 export async function listPosts(opts: {
   slug?: string;
   page?: number;
   pageSize?: number;
   q?: string;
+  filters?: PostFilters;
 }): Promise<{ items: FeedPost[]; total: number; page: number; pages: number }> {
   // 关键词进缓存键前先截断：否则 `/search?q=很长的串` 每个变体都会生成一个永不命中的键
   const q = (opts.q ?? "").trim().slice(0, 40);
-  const key = `posts:${opts.slug ?? ""}:${q}:${opts.page ?? 1}:${opts.pageSize ?? PAGE_SIZE}`;
-  return cached(key, 5_000, () => listPostsUncached({ ...opts, q }));
+  const filters = opts.filters ?? EMPTY_FILTERS;
+  // 筛选维度必须进缓存键，否则「只看京东」和「全部」会命中同一份列表
+  const key = `posts:${opts.slug ?? ""}:${q}:${opts.page ?? 1}:${opts.pageSize ?? PAGE_SIZE}:${postFilterCacheKey(filters)}`;
+  return cached(key, 5_000, () => listPostsUncached({ ...opts, q, filters }));
 }
 
 async function listPostsUncached(opts: {
@@ -83,8 +106,10 @@ async function listPostsUncached(opts: {
   page?: number;
   pageSize?: number;
   q?: string;
+  filters?: PostFilters;
 }): Promise<{ items: FeedPost[]; total: number; page: number; pages: number }> {
   const pageSize = opts.pageSize ?? PAGE_SIZE;
+  const filters = opts.filters ?? EMPTY_FILTERS;
   // 页码封顶 + 取整：`?page=999999` 会产生巨大 OFFSET 并让 COUNT(*) 白跑；
   // `page=2.5` 会让 OFFSET 变成小数，SQLite 截断后与相邻页重叠（页面层虽已 floor，这里再防一层）
   const page = Math.min(Math.max(1, Math.floor(opts.page ?? 1)), 200);
@@ -101,7 +126,9 @@ async function listPostsUncached(opts: {
     // 冷启动（关掉调度器时）库是懒加载的，索引在 createStore 里才建好；
     // 这里先确保 store 就绪，否则第一次搜索会误判「索引不可用」而走 LIKE
     if (match) await getStore();
-    if (match && isFtsReady()) {
+    // FTS 分支会直接 return，绕过下面的筛选条件；带筛选时改走 LIKE + 参数化 WHERE，
+    // 保证「搜索 + 筛选」组合的条件不被静默丢弃（正确性优先于全文索引的排序质量）。
+    if (match && isFtsReady() && !hasPostFilters(filters)) {
       try {
         const hit = await searchByFts(match, page, pageSize);
         return {
@@ -121,6 +148,21 @@ async function listPostsUncached(opts: {
     const like = `%${escapeLike(term)}%`;
     params.push(like, like, like);
   }
+
+  // 服务端筛选：状态来自 URL query，全部参数化，不拼字符串进 SQL
+  if (filters.platform) {
+    where.push("p.platform = ?");
+    params.push(filters.platform);
+  }
+  if (filters.minPrice !== null) {
+    where.push("p.price >= ?");
+    params.push(filters.minPrice);
+  }
+  if (filters.maxPrice !== null) {
+    where.push("p.price <= ?");
+    params.push(filters.maxPrice);
+  }
+  if (filters.coupon) where.push("p.coupon <> ''");
 
   const whereSql = `WHERE ${where.join(" AND ")}`;
   const totalRow = await one<{ c: number }>(

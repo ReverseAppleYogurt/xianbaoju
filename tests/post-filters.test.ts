@@ -1,0 +1,72 @@
+/**
+ * 列表筛选参数的边界回归：状态全部来自 URL，解析错一次就是「筛选静默失效」
+ * 或「不同条件命中同一份缓存」，所以纯函数层必须有独立断言。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import {
+  EMPTY_FILTERS,
+  hasPostFilters,
+  parsePostFilters,
+  postFilterCacheKey,
+  postFilterQuery,
+} from "../src/lib/post-filters.ts";
+
+test("空参数得到全空筛选，且不算「有条件」", () => {
+  const filters = parsePostFilters({});
+  assert.deepEqual(filters, EMPTY_FILTERS);
+  assert.equal(hasPostFilters(filters), false);
+});
+
+test("正常参数：平台去空白、价格保留、只看有券", () => {
+  const filters = parsePostFilters({
+    platform: "  京东  ",
+    minPrice: "10.5",
+    maxPrice: "200",
+    coupon: "1",
+  });
+  assert.equal(filters.platform, "京东");
+  assert.equal(filters.minPrice, 10.5);
+  assert.equal(filters.maxPrice, 200);
+  assert.equal(filters.coupon, true);
+  assert.equal(hasPostFilters(filters), true);
+});
+
+test("下限大于上限时交换，不返回空结果", () => {
+  const filters = parsePostFilters({ minPrice: "500", maxPrice: "100" });
+  assert.equal(filters.minPrice, 100);
+  assert.equal(filters.maxPrice, 500);
+});
+
+test("非法/负数/超上限价格按不限制或封顶处理", () => {
+  assert.equal(parsePostFilters({ minPrice: "abc" }).minPrice, null);
+  assert.equal(parsePostFilters({ minPrice: "-1" }).minPrice, null);
+  assert.equal(parsePostFilters({ minPrice: "Infinity" }).minPrice, null);
+  assert.equal(parsePostFilters({ maxPrice: "99999999999" }).maxPrice, 1_000_000);
+  assert.equal(parsePostFilters({ minPrice: "0.001" }).minPrice, 0.001, "不能被四舍五入成 0");
+});
+
+test("平台截断到统一上限并压掉换行，coupon 只认 1", () => {
+  const filters = parsePostFilters({ platform: `x\ny`.repeat(40), coupon: "true" });
+  assert.equal(filters.platform.length, 60);
+  assert.ok(!filters.platform.includes("\n"));
+  assert.equal(filters.coupon, false);
+});
+
+test("query 编码中文搜索词，且无条件时不产生问号", () => {
+  assert.equal(postFilterQuery(EMPTY_FILTERS, ""), "");
+  const q = postFilterQuery(parsePostFilters({ platform: "京东", coupon: "1" }), "纸巾");
+  assert.match(q, /^\?q=/);
+  assert.match(q, /platform=/);
+  assert.match(q, /coupon=1/);
+  assert.ok(!q.includes("page="), "page 由分页组件自己管");
+});
+
+test("不同筛选条件的缓存键必须不同", () => {
+  const a = postFilterCacheKey(EMPTY_FILTERS);
+  const b = postFilterCacheKey(parsePostFilters({ platform: "京东" }));
+  const c = postFilterCacheKey(parsePostFilters({ minPrice: "100" }));
+  const d = postFilterCacheKey(parsePostFilters({ coupon: "1" }));
+  assert.equal(new Set([a, b, c, d]).size, 4);
+});

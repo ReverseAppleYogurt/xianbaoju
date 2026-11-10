@@ -2,16 +2,19 @@ import type { Metadata } from "next";
 import { cache } from "react";
 import { notFound } from "next/navigation";
 import Feed from "@/components/feed";
+import FilterBar from "@/components/filter-bar";
 import Pagination from "@/components/pagination";
 import Ranking from "@/components/ranking";
 import {
   findPushRule,
   getActiveAds,
   getChannelBySlug,
+  getPlatforms,
   listPosts,
   rankPosts,
   PAGE_SIZE,
 } from "@/lib/queries";
+import { hasPostFilters, parsePostFilters, postFilterQuery } from "@/lib/post-filters";
 import { toFeedItems } from "@/lib/feed-items";
 import { safeColor } from "@/lib/safe-url";
 import { currentUser } from "@/lib/user-auth";
@@ -46,20 +49,35 @@ export default async function ChannelPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ page?: string; sub?: string; unsub?: string }>;
+  searchParams: Promise<{
+    page?: string;
+    sub?: string;
+    unsub?: string;
+    platform?: string;
+    minPrice?: string;
+    maxPrice?: string;
+    coupon?: string;
+  }>;
 }) {
   const [{ slug }, sp] = await Promise.all([params, searchParams]);
   const channel = await getChannelOnce(slug);
   if (!channel) notFound();
   const page = Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1);
+  const filters = parsePostFilters({
+    platform: sp.platform,
+    minPrice: sp.minPrice,
+    maxPrice: sp.maxPrice,
+    coupon: sp.coupon,
+  });
   // 无效 slug 不能白跑列表/排行/广告查询，也不能把空结果写进跨请求 TTL 缓存
   const user = await currentUser();
-  const [{ items, total, pages, page: effectivePage }, rank, ads, subscribedRule] =
+  const [{ items, total, pages, page: effectivePage }, rank, ads, subscribedRule, platforms] =
     await Promise.all([
-      listPosts({ slug, page }),
+      listPosts({ slug, page, filters }),
       rankPosts("1h"),
       getActiveAds(),
       user ? findPushRule(user.id, "channel", channel.slug) : Promise.resolve(null),
+      getPlatforms(),
     ]);
   const ad = ads[0]
     ? {
@@ -88,6 +106,10 @@ export default async function ChannelPage({
         <form action={toggleChannelSubscribeAction}>
           <input type="hidden" name="slug" value={channel.slug} />
           <input type="hidden" name="page" value={effectivePage} />
+          <input type="hidden" name="platform" value={filters.platform} />
+          <input type="hidden" name="minPrice" value={filters.minPrice ?? ""} />
+          <input type="hidden" name="maxPrice" value={filters.maxPrice ?? ""} />
+          <input type="hidden" name="coupon" value={filters.coupon ? "1" : ""} />
           <button className={`btn${subscribedRule ? " btn-brand" : ""}`} type="submit">
             {subscribedRule ? "已订阅 · 取消" : user ? "订阅本频道" : "登录后订阅本频道"}
           </button>
@@ -108,6 +130,13 @@ export default async function ChannelPage({
         </div>
       ) : null}
 
+      <FilterBar
+        base={`/c/${channel.slug}`}
+        filters={filters}
+        platforms={platforms}
+        total={total}
+      />
+
       <Feed
         items={toFeedItems(items)}
         total={total}
@@ -115,9 +144,16 @@ export default async function ChannelPage({
         page={effectivePage}
         channel={channel.slug}
         ad={ad}
+        // 增量接口 /api/feed 不带筛选条件：开着 SSE 会把不符合条件的淘宝/超价
+        // 新帖插进筛选结果，服务端筛选会被静默污染，因此筛选时关掉实时追加。
+        liveEnabled={!hasPostFilters(filters)}
       />
 
-      <Pagination page={effectivePage} pages={pages} base={`/c/${channel.slug}`} />
+      <Pagination
+        page={effectivePage}
+        pages={pages}
+        base={`/c/${channel.slug}${postFilterQuery(filters)}`}
+      />
 
       <div className="aside">
         <div className="section-title">本频道热门</div>

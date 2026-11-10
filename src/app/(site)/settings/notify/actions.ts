@@ -11,6 +11,7 @@ import {
   togglePushRule,
 } from "@/lib/queries";
 import { isPushRuleKind, normalizeKeyword } from "@/lib/push-rules";
+import { parsePostFilters, postFilterQuery } from "@/lib/post-filters";
 import { invalidatePushRulesCache } from "@/lib/push";
 import { isSafeSlug } from "@/lib/safe-url";
 import { currentUser } from "@/lib/user-auth";
@@ -112,13 +113,25 @@ export async function togglePushRuleAction(formData: FormData) {
 export async function toggleChannelSubscribeAction(formData: FormData) {
   const slug = text(formData, "slug").trim();
   const page = safePage(text(formData, "page"));
-  const suffix = pageSuffix(page);
+  // 订阅/取消是整页跳转：把当前筛选条件原样带回频道页，否则一点订阅就丢条件，
+  // 且 page=N 会指向「未筛选列表」的第 N 页。
+  const filters = parsePostFilters({
+    platform: text(formData, "platform"),
+    minPrice: text(formData, "minPrice"),
+    maxPrice: text(formData, "maxPrice"),
+    coupon: text(formData, "coupon"),
+  });
+  const filterQuery = postFilterQuery(filters).replace(/^\?/, "&");
+  const suffix = pageSuffix(page) + filterQuery;
   // slug 会拼进 redirect：先卡死字符集，防止 ?sub=1 之类的伪造提示
   if (!isSafeSlug(slug)) redirect("/");
 
   const user = await currentUser();
   if (!user) {
-    const next = `/c/${slug}${page > 1 ? `?page=${page}` : ""}`;
+    const params = new URLSearchParams(postFilterQuery(filters).replace(/^\?/, ""));
+    if (page > 1) params.set("page", String(page));
+    const query = params.toString();
+    const next = `/c/${slug}${query ? `?${query}` : ""}`;
     redirect(`/login?next=${encodeURIComponent(next)}`);
   }
 
