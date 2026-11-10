@@ -27,7 +27,27 @@ export default function PushOptIn({ publicKey }: { publicKey: string }) {
       // eslint-disable-next-line react-hooks/set-state-in-effect
       setStatus("unsupported");
       setMessage("当前浏览器不支持 Web Push（iOS 需 16.4+ 且添加到主屏幕）");
+      return;
     }
+
+    // 已有订阅可能是在未登录时创建的（user_id=0）。登录后进到本页静默重报一次，
+    // 让服务端把绑定更新成当前账号；否则分发查不到该用户的规则，会按「无规则」全量推送。
+    // 用 getRegistration 而不是 ready：没注册过 SW 时 ready 会永远 pending。
+    void (async () => {
+      try {
+        if (Notification.permission !== "granted") return;
+        const reg = await navigator.serviceWorker.getRegistration();
+        const sub = await reg?.pushManager.getSubscription();
+        if (!sub) return;
+        await fetch("/api/push/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(sub.toJSON()),
+        });
+      } catch {
+        // 重绑失败不影响页面可用性，用户仍可手动点「开启浏览器推送」
+      }
+    })();
   }, []);
 
   const enable = async () => {

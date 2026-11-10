@@ -925,6 +925,14 @@ export async function getPushSubscriptions() {
   );
 }
 
+/** 订阅归属校验：登录态不能把已绑定他人的 endpoint 改绑到自己名下 */
+export async function getPushSubscriptionOwner(endpoint: string) {
+  return one<{ user_id: number }>(
+    `SELECT user_id FROM push_subscriptions WHERE endpoint = ? LIMIT 1`,
+    [endpoint]
+  );
+}
+
 export async function savePushSubscription(input: {
   endpoint: string;
   p256dh: string;

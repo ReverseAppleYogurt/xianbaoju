@@ -55,7 +55,7 @@ export default async function NotifySettings({
         <p style={{ margin: "0 0 12px", fontSize: 13, color: "var(--color-text-secondary)" }}>
           不装 App 也能收：授权后，命中的新线报会推送到当前浏览器。iOS 需要 16.4+
           并先「添加到主屏幕」。推送还需站长在后台启用 Web Push 通道并配好 VAPID 密钥，
-          否则订阅只会被保存、不会发出通知。
+          否则订阅只会被保存、不会发出通知。若先匿名订阅、之后登录，本页会自动把已有订阅绑定到你的账号。
         </p>
         <PushOptIn publicKey={publicKey} />
         {!publicKey && (

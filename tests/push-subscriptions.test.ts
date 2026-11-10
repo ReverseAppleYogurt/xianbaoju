@@ -102,6 +102,26 @@ test("重复添加同一规则走 upsert：更新最低价并重新启用，不�
   assert.equal(rows[0].enabled, 1);
 });
 
+test("订阅归属可读：匿名创建为 0，登录后重订阅更新为本人", async () => {
+  const anonymousEndpoint = "https://fcm.googleapis.com/fcm/send/anon-endpoint";
+  await queries.savePushSubscription({
+    endpoint: anonymousEndpoint,
+    p256dh: "anon-key",
+    auth: "anon-auth",
+    userId: 0,
+  });
+  assert.equal((await queries.getPushSubscriptionOwner(anonymousEndpoint))?.user_id, 0);
+  assert.equal(await queries.getPushSubscriptionOwner("https://fcm.googleapis.com/none"), undefined);
+
+  await queries.savePushSubscription({
+    endpoint: anonymousEndpoint,
+    p256dh: "bound-key",
+    auth: "bound-auth",
+    userId: 55,
+  });
+  assert.equal((await queries.getPushSubscriptionOwner(anonymousEndpoint))?.user_id, 55);
+});
+
 test("删除/停用规则带 user_id 约束，不能操作他人规则", async () => {
   await queries.addPushRule({ userId: 44, kind: "channel", value: "shuma", minPrice: null });
   const rule = (await queries.getPushRules(44)).find((r) => r.value === "shuma");

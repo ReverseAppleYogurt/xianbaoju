@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { savePushSubscription } from "@/lib/queries";
+import { getPushSubscriptionOwner, savePushSubscription } from "@/lib/queries";
 import { currentUser } from "@/lib/user-auth";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
@@ -55,6 +55,14 @@ export async function POST(req: NextRequest) {
   }
 
   const user = await currentUser();
+  // 只放行「未绑定 / 匿名 / 绑定给本人」的订阅：否则登录用户拿一个已知的
+  // endpoint 就能把它改绑到自己名下，让原用户的规则失效并可能全量误推。
+  if (user) {
+    const owner = await getPushSubscriptionOwner(body.endpoint);
+    if (owner && owner.user_id > 0 && owner.user_id !== user.id) {
+      return NextResponse.json({ error: "该订阅已绑定其它账号" }, { status: 403 });
+    }
+  }
   await savePushSubscription({
     endpoint: body.endpoint,
     p256dh: body.keys.p256dh,
