@@ -20,12 +20,12 @@ const flag = (name, fallback) => {
 const sourceArg = argv.find((a) => /^\d+$/.test(a));
 const port = Number(flag("port", process.env.PORT || 3000));
 
-// 服务端从 .env.local 读 WORKER_TOKEN，脚本也从同一份文件取，不用每次手动 export
+// 服务端只认 WORKER_TOKEN，脚本也从同一份文件取同一个键，不用每次手动 export
 const tokenFromFile = () => {
   for (const file of [".env.local", ".env"]) {
     try {
       const text = fs.readFileSync(path.resolve(process.cwd(), file), "utf8");
-      const hit = text.match(/^\s*(?:WORKER_TOKEN|ADMIN_SECRET)\s*=\s*(.+?)\s*$/m);
+      const hit = text.match(/^\s*WORKER_TOKEN\s*=\s*(.+?)\s*$/m);
       if (hit) return hit[1].replace(/^['"]|['"]$/g, "");
     } catch {
       /* 文件不存在就继续 */
@@ -34,13 +34,15 @@ const tokenFromFile = () => {
   return "";
 };
 
-// 生产必须显式配置令牌；开发态与服务端 workerToken() 的兜底保持一致，本地 dev 开箱即用
+// 与服务端 workerToken() 的豁免门控保持一致：只有显式放行开发态才有固定值，
+// 其余情况一律要求 WORKER_TOKEN（不再回退 ADMIN_SECRET）。
 const token =
   flag("token") ||
   process.env.WORKER_TOKEN ||
-  process.env.ADMIN_SECRET ||
   tokenFromFile() ||
-  (process.env.NODE_ENV !== "production" ? "dev-local-only" : "");
+  (process.env.NODE_ENV !== "production" && process.env.ALLOW_INSECURE_DEV === "1"
+    ? "dev-local-only"
+    : "");
 if (!token) {
   console.error("缺少令牌：请设置 WORKER_TOKEN 环境变量，或传 --token <值>");
   process.exit(2);

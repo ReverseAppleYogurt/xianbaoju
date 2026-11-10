@@ -89,6 +89,9 @@ systemctl reload nginx
 echo "==> 4/7 构建并启动容器（NEXT_PUBLIC_* 必须在 build 时注入）"
 cd "$APP_DIR"
 mkdir -p data backups
+# backup sidecar 覆盖 entrypoint，不会自己 chown；宿主必须先修属主，否则 uid 999 写不进 ./backups
+chown -R 999:999 data backups
+chmod 700 data backups
 # --env-file 用于 compose 的 ${...} 插值；服务级 env_file 读的是同一份 .env.local
 docker compose --env-file .env.local up -d --build
 
@@ -103,15 +106,24 @@ if [ "$ok" -ne 1 ]; then
 fi
 
 echo "==> 6/7 申请免费 HTTPS 证书并开启自动续期"
+# 证书失败要中止部署但不能跳过 7/7 的 cron 安装，否则变成「纯 HTTP 在跑却没有采集/拨测」的半部署
+certbot_ok=1
 if certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos \
     -m "$EMAIL" --redirect --no-eff-email; then
   systemctl enable --now certbot.timer >/dev/null 2>&1 || true
-  nginx -t && systemctl reload nginx || true
-  echo "证书已签发，自动续期 timer 已开启"
+  if ! nginx -t; then
+    echo "证书签发后 nginx 配置校验失败，稍后将中止部署"
+    certbot_ok=0
+  else
+    systemctl reload nginx
+    echo "证书已签发，自动续期 timer 已开启"
+  fi
 else
   echo "证书申请失败（域名未解析 / 80 未放行 / 备案未通过都会导致）。"
-  echo "站点当前可用 http 访问；解析生效后重跑："
+  echo "纯 HTTP 下 HSTS 被浏览器忽略、会话 cookie 可被明文劫持，稍后将中止部署。"
+  echo "解析生效后重跑："
   echo "  sudo certbot --nginx -d $DOMAIN --non-interactive --agree-tos -m $EMAIL --redirect --no-eff-email"
+  certbot_ok=0
 fi
 
 echo "==> 7/7 安装免费 cron（采集 + 健康拨测）"
@@ -130,6 +142,11 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 EOF
 chmod 644 /etc/cron.d/xianbaoju
 systemctl restart cron 2>/dev/null || systemctl restart crond 2>/dev/null || true
+
+if [ "$certbot_ok" -ne 1 ]; then
+  echo "证书未签发：定时任务已安装，但站点仍为纯 HTTP、HSTS 不生效，请勿对外宣称已上线。"
+  exit 1
+fi
 
 echo
 echo "部署完成："

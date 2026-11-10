@@ -105,12 +105,13 @@ test("CSP 灰度开关：TT 可关，旧浏览器可用 style 兼容回退", () 
   assert.ok(compat.includes("style-src-elem 'self'"));
 });
 
-test("CSP 开关：生产强制，开发态一律关闭，非开发态可兜底", () => {
+test("CSP 开关：仅 next dev 关闭，NODE_ENV 误配仍强制", () => {
   assert.equal(cspEnabled({ NODE_ENV: "production" }), true);
   assert.equal(cspEnabled({ NODE_ENV: "development" }), false);
   assert.equal(cspEnabled({ NODE_ENV: "development", CSP_ENFORCE: "1" }), false);
   assert.equal(cspEnabled({ CSP_ENFORCE: "1" }), true);
-  assert.equal(cspEnabled({}), false);
+  assert.equal(cspEnabled({}), true);
+  assert.equal(cspEnabled({ NODE_ENV: "test" }), true);
 });
 
 test("转链白名单拒绝 userinfo / 端口 / IP 字面量 / 编码混淆", () => {

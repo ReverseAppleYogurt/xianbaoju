@@ -87,7 +87,7 @@ const content = [
   "MAX_SSE_PER_IP=6",
   "SLOW_QUERY_MS=50",
   "",
-  "# ===== CSP 灰度与回退（Trusted Types 默认强制；出现兼容问题无需重建镜像）=====",
+  "# ===== CSP 灰度与回退（CSP 除 next dev 外默认强制；CSP_ENFORCE 仅兼容保留）=====",
   "# 首次上线建议先设 CSP_REPORT_ONLY=1 观测；确认无违规再清空。",
   "# 若 Next RSC 与 Trusted Types 冲突，设 CSP_TRUSTED_TYPES=off 立即回退。",
   "CSP_REPORT_ONLY=",

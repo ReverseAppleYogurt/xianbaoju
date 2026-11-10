@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import type { NextRequest } from "next/server";
+import { insecureDevAllowed } from "./security-config";
 
 /**
  * 运维 / 采集接口的令牌校验。
@@ -11,12 +12,14 @@ import type { NextRequest } from "next/server";
  * 3. 恒定时间比较，避免时序侧信道。
  */
 export function workerToken(): string | null {
-  const token = process.env.WORKER_TOKEN?.trim() || process.env.ADMIN_SECRET?.trim();
+  // 只认 WORKER_TOKEN：它过去回退 ADMIN_SECRET，等于让采集令牌与后台会话 HMAC 同钥，
+  // 任一处泄露即可按 auth.ts 离线伪造 zh_admin cookie。
+  const token = process.env.WORKER_TOKEN?.trim();
   if (token) return token;
 
-  // 开发环境给一个只在本机有效的固定值，让 `npm run worker:run` 开箱即用；
-  // 生产环境绝不提供任何兜底，缺配置一律 401。
-  if (process.env.NODE_ENV !== "production") return "dev-local-only";
+  // 只有显式放行的开发态才有固定本地值；生产或 NODE_ENV 误配一律 401，
+  // 不能用「非 production」作为放行进后台接口的依据。
+  if (insecureDevAllowed()) return "dev-local-only";
   return null;
 }
 

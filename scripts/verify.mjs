@@ -18,6 +18,7 @@
  *
  * 退出码：0 全绿；1 有步骤失败；2 脚本自身/参数错误。
  */
+import { randomBytes } from "node:crypto";
 import { spawnSync, execSync } from "node:child_process";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
@@ -39,7 +40,29 @@ const only = onlyArg
 
 const BASE_ENV = { ...process.env, NEXT_TELEMETRY_DISABLED: "1" };
 
+// 同一次 verify 进程内共享的随机凭据：contract 与 e2e-security 必须用同一组值，
+// 否则图片签名与 worker 令牌在两步之间对不上。不再把固定口令写进仓库或 CI 日志。
+const CI_TOKEN = randomBytes(24).toString("hex");
+const CI_SECRET = randomBytes(24).toString("hex");
+
+// 写盘前抹掉本次凭据与一次性后台口令：artifacts 会被上传/留档，
+// 不能让证据包本身成为长期有效的口令来源。
+function scrub(text) {
+  return String(text)
+    .split(CI_TOKEN)
+    .join("[redacted]")
+    .split(CI_SECRET)
+    .join("[redacted]")
+    .replace(/一次性后台密码：\S+/g, "一次性后台密码：[redacted]");
+}
+
 const STEPS = [
+  {
+    id: "build-context",
+    label: "构建上下文密钥门禁",
+    command: "node scripts/check-build-context.mjs",
+    timeoutMs: 120_000,
+  },
   {
     id: "constraints",
     label: "约束扫描",
@@ -68,8 +91,9 @@ const STEPS = [
     fullOnly: true,
     // 生产模式没有 dev-local-only 兜底：必须给测试进程和被它 spawn 的服务同一枚令牌，
     // 否则 /api/scheduler 恒 401，干净 CI runner 上契约测试必红。
-    // 固定凭据让契约 / E2E 的 worker 令牌与图片签名在干净 runner 上可复现
-    env: { WORKER_TOKEN: "ci-contract-token", ADMIN_SECRET: "ci-contract-secret" },
+    // 随机凭据在同一 verify 进程内生成一次：契约 / E2E 的令牌与图片签名始终对齐，
+    // 且不在仓库、CI 日志或 artifacts 里留下可复用的固定口令
+    env: { WORKER_TOKEN: CI_TOKEN, ADMIN_SECRET: CI_SECRET },
   },
   {
     id: "e2e-security",
@@ -78,8 +102,8 @@ const STEPS = [
     timeoutMs: 420_000,
     fullOnly: true,
     dependsOn: "build",
-    // 与 contract step 同一组固定凭据：详情页签名与 /api/img 校验在同一服务进程内对齐
-    env: { WORKER_TOKEN: "ci-contract-token", ADMIN_SECRET: "ci-contract-secret" },
+    // 与 contract step 共享同一次运行的随机凭据，避免跨步签名口径不一致
+    env: { WORKER_TOKEN: CI_TOKEN, ADMIN_SECRET: CI_SECRET },
   },
 ];
 
@@ -176,12 +200,12 @@ function main() {
       status,
       exitCode,
       durationMs,
-      tail: tail(output),
+      tail: tail(scrub(output)),
     });
     statusById.set(step.id, status);
 
     logParts.push(
-      `===== ${step.id} | ${step.label} | ${status} | exit=${exitCode} | ${durationMs}ms =====\n${output}`
+      `===== ${step.id} | ${step.label} | ${status} | exit=${exitCode} | ${durationMs}ms =====\n${scrub(output)}`
     );
 
     const mark = status === "pass" ? "✔" : "✘";
@@ -190,7 +214,7 @@ function main() {
     );
     if (status === "fail") {
       console.log("  ---- 输出尾部 ----");
-      for (const line of tail(output, 25).split(/\r?\n/)) console.log(`  ${line}`);
+      for (const line of tail(scrub(output), 25).split(/\r?\n/)) console.log(`  ${line}`);
       console.log("  ------------------");
     }
     console.log("");

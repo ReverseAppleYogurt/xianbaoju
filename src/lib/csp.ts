@@ -5,19 +5,17 @@
 export function cspEnabled(
   env: { NODE_ENV?: string; CSP_ENFORCE?: string } = process.env
 ): boolean {
-  // Next dev 的 HMR 依赖 eval / 无 nonce 的内联脚本，严格 CSP 会让开发态白屏：
-  // development 一律不下发，即便显式设了 CSP_ENFORCE=1。
-  if (env.NODE_ENV === "development") return false;
-  // 生产强制；非开发态却 NODE_ENV 误配时，可用 CSP_ENFORCE=1 兜底（仅限 next start 类构建）。
-  return env.NODE_ENV === "production" || env.CSP_ENFORCE === "1";
+  // Next dev 的 HMR 依赖 eval / 无 nonce 的内联脚本，严格 CSP 会让开发态白屏。
+  // 除此之外一律强制（含 NODE_ENV 漏配 / standalone）；CSP_ENFORCE 已无必要，
+  // 保留参数只为兼容旧部署脚本与探针的调用签名。
+  return env.NODE_ENV !== "development";
 }
 
 /** 未启用 CSP 时给出可断言的原因，避免「静默 fail-open」无人察觉 */
 export function cspDisabledReason(
   env: { NODE_ENV?: string; CSP_ENFORCE?: string } = process.env
 ): string | null {
-  if (cspEnabled(env)) return null;
-  return env.NODE_ENV === "development" ? "dev-hmr" : "not-production";
+  return cspEnabled(env) ? null : "dev-hmr";
 }
 
 export function buildCsp(

@@ -9,6 +9,7 @@ import { checkSendCodeLimit } from "@/lib/login-limits";
 import { mailConfigured, sendLoginCode } from "@/lib/mail";
 import { clientIp } from "@/lib/req";
 import { safeNext, withNext } from "@/lib/safe-url";
+import { insecureDevAllowed } from "@/lib/security-config";
 
 /** 控制字符不属于 \s，必须显式排除，否则等价地址变体可绕开按邮箱计数的桶 */
 const EMAIL_RE =
@@ -50,13 +51,13 @@ export async function sendCodeAction(formData: FormData) {
   }
 
   // 安全：验证码一旦进入 URL 就等于「知道邮箱即可登录任意账号」。
-  // 生产环境必须配置 SMTP_HOST，绝不回显；开发环境只打印到服务端控制台。
-  if (process.env.NODE_ENV === "production") {
-    console.error("[login] 生产环境未配置 SMTP_HOST，无法发送验证码，已拒绝登录请求");
+  // 只有显式放行的开发态才把码打到服务端控制台；NODE_ENV 误配也按生产拒绝。
+  if (!insecureDevAllowed()) {
+    console.error("[login] 未配置 SMTP_HOST，无法发送验证码，已拒绝登录请求");
     redirect(withNext("/login?error=smtp", next));
   }
 
-  console.warn(`[login] 开发模式（未配置 SMTP_HOST）${email} 验证码：${code}`);
+  console.warn(`[login] 显式放行开发态（未配置 SMTP_HOST）${email} 验证码：${code}`);
   redirect(withNext(`/login?sent=1&email=${encodeURIComponent(email)}&dev=console`, next));
 }
 

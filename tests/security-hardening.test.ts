@@ -11,7 +11,8 @@ process.env.IMG_PROXY_SECRET ??= "test-img-secret";
 test("CSP 未启用时有可断言原因，Trusted Types 默认强制、可显式关闭", () => {
   assert.equal(cspDisabledReason({ NODE_ENV: "production" }), null);
   assert.equal(cspDisabledReason({ NODE_ENV: "development" }), "dev-hmr");
-  assert.equal(cspDisabledReason({}), "not-production");
+  assert.equal(cspDisabledReason({}), null); // NODE_ENV 误配不再静默关闭 CSP
+  assert.equal(cspEnabled({}), true);
   assert.equal(cspEnabled({ CSP_ENFORCE: "1" }), true);
   // a2c9afe 起默认强制 TT：此前这条断言与 security.test.ts 的「默认强制」互相矛盾，
   // 导致 npm test 恒 1 红、verify --full 恒 FAIL。统一到当前实现口径（人类已批准改断言）。

@@ -147,6 +147,7 @@ services:
         max-size: "10m"
         max-file: "3"
 
-    # 若希望备份文件在宿主上属主是 app(999) 而不是 root，加上：
-    # user: "999:999"
-    # （前提是 web 的 entrypoint 已经把 ./backups chown 给过 app）
+    # 备份进程加载 better-sqlite3 原生模块，按最小权限以 app(999) 运行。
+    # 宿主 ./backups 属主由 deploy/setup-server.sh 预置为 999（sidecar 覆盖了 entrypoint，
+    # 不会自己 chown），否则非 root 写不进备份目录。
+    user: "999:999"

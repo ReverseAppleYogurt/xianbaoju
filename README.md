@@ -26,7 +26,7 @@ npm run db:backup    # 备份到 data/backups/，保留最近 7 份
 npm run build && npm start
 ```
 
-后台：`/admin`，密码由 `ADMIN_PASSWORD` 配置。开发环境默认为 `zihai2026`；**生产未配置时会生成一次性随机密码并打到启动日志**（不再有公开默认口令）。
+后台：`/admin`，密码由 `ADMIN_PASSWORD` 配置。仅当 `NODE_ENV=development` 且 `ALLOW_INSECURE_DEV=1` 显式放行开发态时才使用开发默认口令；其余情况（含 `NODE_ENV` 误配）未配置时生成一次性随机密码写入 `data/.admin-password`（600），不回退公开口令。
 
 ## 功能
 
@@ -270,7 +270,7 @@ brotli_types text/html text/css application/javascript application/json image/sv
 
 | 变量 | 未配置时的行为 | 说明 |
 |---|---|---|
-| `ADMIN_PASSWORD` | 开发用 `zihai2026`；**生产生成一次性随机密码并打到启动日志** | 后台密码，生产必配（不再有公开默认口令） |
+| `ADMIN_PASSWORD` | 仅显式放行开发态用默认口令；其余生成一次性随机密码（写入 600 文件） | 后台密码，生产必配（不再有公开默认口令） |
 | `ADMIN_SECRET` | 生成进程内随机密钥，重启后后台会话失效 | 后台 Cookie HMAC，生产必配 |
 | `USER_SECRET` | 复用 `ADMIN_SECRET`；两者都缺时同样用进程内随机密钥 | 用户会话签名，生产必配 |
 | `WORKER_TOKEN` | 复用 `ADMIN_SECRET`；**两者都缺时采集/运维接口一律 401** | 采集接口令牌，生产必配 |

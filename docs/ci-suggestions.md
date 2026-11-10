@@ -221,5 +221,109 @@
 - **仍未修、交人决定**：S3（并发 add 可突破 20 条上限 / lost update）、S5（VAPID 公钥口径不一致时 401/403 被静默吞）、M2（全被规则过滤仍记「成功」日志）、S6（`scripts/verify.mjs` 的 evidence 无 `changedFiles`/`diffSha256`/`worktreeDirty`，属第 6 节资产需人批准）。以上均不阻断本轮功能，但会在多实例/真机推送场景暴露。
 - **AI 不得代做的部分**：L0 逐行审签、信任阶梯评定、`verify.mjs` 证据模型改造、真机 Web Push 验收、视觉基线是否重生成。
 
+---
+
+## #16  「都按推荐的选项批准」落地记录（2026-11-10）
+
+- **批准依据**：用户回复「都按推荐的选项批准，读经验规则继续」。按 #12「都批准」先例与 `AGENTS.md:12,105-113`：外循环资产（`.github/**`、`scripts/verify.mjs`、`tests/**` 既有断言）本次可改；`constraints.json` 的 `rules` / `trustLadder` 仍只能由人类维护，AI 只给文本；信任阶梯仍为 **L0**，本次批准不构成升级（#12 签字先例、#13 方案 1 先例）。
+- **开工自检**：重读 `AGENTS.md` / `constraints.json` / `BUG经验录.md` 速查 6 条 / `工程规范.md`，`npm run verify:constraints` → PASS（196 文件），现场 `HEAD=3ebea1a`、`porcelain=0`。按经验录第 1、6 条先做调用点 grep 再改，且本轮改动文件不与并发会话重叠。
+
+### 已落地（按批准的推荐选项）
+
+| 项 | 文件 | 说明 |
+|---|---|---|
+| NODE_ENV 单点降级 | `src/lib/security-config.ts`、`auth.ts`、`worker-auth.ts`、`csp.ts`、`instrumentation.ts`（仅保留 production 阻断）、`.env.example` | 新增唯一豁免点 `insecureDevAllowed()`（`NODE_ENV=development` **且** `ALLOW_INSECURE_DEV=1`）；其余态一律按生产口径（公开口令/固定令牌不再自动出现、CSP 不再静默关闭、非生产也报 critical 但不阻断） |
+| 既有断言同步 | `tests/security-config.test.ts:42-49`、`tests/security.test.ts:108-114`、`tests/security-hardening.test.ts:14` | 按批准改为「误配仍告警 / 空 env 也强制 CSP」，并追加双条件豁免回归 |
+| 本地采集脚本口径 | `scripts/run-source.mjs:37-45` | `dev-local-only` 兜底改为同样双条件；`.env.local` 的 `WORKER_TOKEN` 仍由 `tokenFromFile()` 读取，`npm run worker:run` 不断 |
+| 安全配置探针鉴权 | `src/app/api/security-status/route.ts`、`tests/api-contract.test.ts:309-317` | 生产匿名 401、带 `x-worker-token` 200；非生产仍 404。`x-csp-disabled` 因 CSP 默认强制后只可能在 `development` 下发，匿名泄露面自然收窄 |
+| CI 供应链 | `.github/workflows/ci.yml` | 三个 actions pin 到 `git ls-remote` 实测 SHA（`checkout 11d5960a…` / `setup-node 49933ea5…` / `upload-artifact ea165f8d…`）；`permissions: contents: read` 原有保留；`audit-level` 降到 moderate 并补全量审计；artifact 只上传 `*.json`、排除 `*.log`、retention 7 天、`if-no-files-found: error` |
+| 构建上下文门禁 | `scripts/check-build-context.mjs`（新增）+ ci.yml 新 step | 静态校验 `.dockerignore` 排除规则、runner scripts 白名单、`git ls-files` 中非样例 `.env*`；不读取任何密钥值 |
+| 固定测试凭据 | `scripts/verify.mjs` | 顶层 `randomBytes(24)` 生成 `CI_TOKEN` / `CI_SECRET`，contract 与 e2e-security 共享；`tests/api-contract.test.ts` 的 spawn 注入闭环不变 |
+| 部署 | `docker-compose.yml`、`deploy/setup-server.sh` | backup sidecar `user: "999:999"`；宿主预置 `chown 999 + chmod 700 data backups`；certbot 或 `nginx -t` 失败即 `exit 1`，不再宣称 https |
+
+### 批准但受环境限制未落地（如实列出，交人）
+
+1. **DNS rebinding 的 IP pinning**：`undici@7.30.1` 只是 cheerio 的传递依赖（幽灵依赖），`Dockerfile` 的 runner 不带它；要落地需人联网 `npm install undici`、改 `package.json`/lock 与 runner COPY，并在真机验证 `dispatcher` 与 Node 22 内置 fetch 的兼容性。可离线替代是用 `node:https` 的 `lookup` 固定已校验 IP，但需重写 4 个出站入口（`fetchers.ts`/`shortlink.ts`/`linkcheck.ts`/`api/img`），属架构改造。
+2. **手写 80→443 / server 级 HSTS / nginx 直出错误页安全头**：`setup-server.sh` 已由 `certbot --nginx --redirect` 自动补 443 与跳转，手写 443 会与之冲突；`add_header` 在 SSE location 已有 `X-Accel-Buffering` 时会覆盖 server 级全部头；本机无 Docker、无法 `nginx -t`。方案见 #14 与本次影响面分析，须真机执行。
+3. **`worker-auth.ts` 的 `WORKER_TOKEN || ADMIN_SECRET` 回退、`/api/health` 自建鉴权、`CSP_REPORT_ONLY` 探针口径**：改动会波及 `deploy/worker-cron.sh`、`health-cron.sh` 与多条既有断言，建议单独收口；`push/subscribe` 强制 401 **不做**——#15 的 S1 已把 `INSERT OR REPLACE` 改成 `ON CONFLICT ... DO UPDATE` 并保留 `user_id`，匿名订阅是产品既有能力。
+4. **其它工作流与镜像 digest**：`codeql.yml` / `e2e.yml` / `soak.yml` 的 actions 与 `node:22-bookworm-slim` digest 未统一 pin，需人取 SHA 后粘贴。
+5. **密钥轮换**：`deploy/.env.production` 曾可能进入 builder 层，本轮只堵入口，未轮换。
+
+### `constraints.json` 新增规则建议文本（**只交人粘贴，AI 未写进 `rules` 数组**）
+
+> 前置：现有 `scan.include` 只有 `src/scripts/tests/tools`、`extensions` 只有 `.ts/.tsx/.mjs/.js`，下面 3 条即使粘贴也扫不到 `deploy/**`、`.env.example`；需人同步扩展，或改走「建议脚本」路线（`tests/proxy-headers.test.ts` 已有等价断言）。
+
+```json
+{ "id": "nginx-location-rate-limit", "severity": "block", "enforcement": "manual",
+  "title": "每个 nginx location 必须显式挂限流闸门",
+  "why": "SSE 与 /api/worker/ 曾裸奔，server 级 limit_req 会被子级覆盖",
+  "instead": "每个 location 内显式写 limit_req zone=... 与 limit_conn xbj_conn N",
+  "files": ["deploy/**/*.conf"], "allowFiles": [] }
+```
+```json
+{ "id": "no-weak-secret-literal", "severity": "block", "enforcement": "scan",
+  "title": "样例环境文件不得出现非空密钥或弱口令字面量",
+  "why": "照抄样例上线等于公开后台口令",
+  "instead": "密钥键一律留空；测试凭据改运行时 randomBytes",
+  "files": [".env.example", "scripts/**/*.mjs"], "allowFiles": [],
+  "pattern": "(?:ADMIN_PASSWORD|ADMIN_SECRET|USER_SECRET|WORKER_TOKEN|IMG_PROXY_SECRET|VAPID_PRIVATE_KEY|SMTP_PASS|AI_API_KEY|.*_APP_SECRET|.*OPENAPI_TOKEN)\\s*=\\s*[^\\s#][^\\s]*",
+  "flags": "i" }
+```
+```json
+{ "id": "no-fixed-ci-credentials", "severity": "warn", "enforcement": "scan",
+  "title": "禁止仓库内固定测试凭据",
+  "why": "固定口令被误抄进生产 .env 即成后门",
+  "instead": "运行时 randomBytes(24).toString('hex')，见 scripts/verify.mjs",
+  "files": ["scripts/**/*.mjs"], "allowFiles": [],
+  "pattern": "ci-contract-(token|secret)|e2e-(admin-secret|worker-token)|zihai2026", "flags": "i" }
+```
+
+### 真机验收清单（人）
+
+`docker compose exec backup id`（uid 999）、`ls -ld data backups`（700/999）、`zhxb-*.db` 600；`curl -I http://DOMAIN` 301、`https://DOMAIN` 带 HSTS；触发 429/413 时错误页安全头完整；SSE 仍实时；`nginx -t` 通过；`deploy/.env.production` 密钥轮换；L0 逐行审签本次 diff 与 `artifacts/verify-*.json`。
+
+- **终审复核与收口（2026-11-10）**：独立终审未发现阻断/越权；据此补齐 H1（登录验证码打印改为 `!insecureDevAllowed()` 时拒绝，页面提示同步）、H2（`deploy/preview-tunnel.ps1` 拒绝 `ALLOW_INSECURE_DEV=1` 与缺 `WORKER_TOKEN`）、M6（certbot 失败改为标志位，cron 装完再 `exit 1`，避免「纯 HTTP 在跑却没定时任务」的半部署）、M1（清理 `CSP_ENFORCE` 死分支与不可达 `not-production` reason，同步 proxy 注释）、M2（401 响应体纳入 OpenAPI `Error` 校验）、M4（门禁改为 runner 段逐行 COPY 解析 + `.env`/`**/.env` 规则 + 无 git 显式失败）、M5（门禁接入 `scripts/verify.mjs` 的 STEPS，内外循环判定一致，步骤数 9→10）、M3（写证据前 `scrub` 掉本次随机凭据与一次性后台口令）。
+- **仍在册（中/低，交人排期）**：`e2e.yml` / `codeql.yml` / `soak.yml` 的 actions pin、`/api/security-status` 尚未登记进 `docs/openapi.json` 的 `paths`、`docs/会话交接.md` 的 dev 默认口令旧文案、`src/app/layout.tsx` devGuard 的 NODE_ENV 单点、`worker-auth.ts` 的 `ADMIN_SECRET` 回退与 `/api/health` 自建鉴权、`CSP_REPORT_ONLY` 探针口径、pin SHA 是否为 annotated tag 对象（人用 `refs/tags/v4^{}` 复核）、`scripts/e2e-server.mjs` 与 `tests/api-contract.test.ts` 的测试回退常量仍为固定字面量。
+- **外循环证据（2026-11-10 23:24）**：后台启动 `guard-verify.ps1`（BG_PID 8356，stamp `guard-20261110-230917`，避免同步执行被工具超时打断）→ `verify_exit=0`、`ok=true`、`guardOk=true`。证据 `artifacts/verify-20261110-230923.json`：`ok=true`、`summary=10/10 passed / 0 failed`、`gitCommit=dcd134d`；10 步（新增 `build-context`）全部 `exit=0`，`build 840.7s`、smoke 9.5s、contract 8.4s、e2e-security 10.7s。`manifest.json` 的 `prohibitions` 全为 false、`constraintsHashBefore==After`、`trustLadderStageBefore==After=L0`；`recovery.json` 的 `health.http200=true`、stub 已退出、dev 已恢复。现场复核 `HEAD=dcd134d`、`porcelain=23`（未提交改动含本轮与并发会话，L0 逐行审签需按文件区分）。
+- **二次终审后的小修（2026-11-10）**：按终审补 H2 的 dotenv 解析（引号 / 行内注释 / 空值不再绕过预览隧道拦截）、M6 的 `nginx -t` 失败也改为标志位（cron 照常安装后再中止），并同步 `CSP_ENFORCE` 在 `.env.example` / `deploy/generate-secrets.mjs` / `src/lib/security-config.ts` 的注释口径。这些文件都不在 `verify.mjs` 的 10 步直接执行范围（部署脚本与 PowerShell 只能真机验证），完整外循环证据覆盖的是这些小修之前的工作树；小修后另跑 `npm run verify`（快速循环）作内循环证据，L0 审签时请一并核对，勿把部署脚本当作已被 CI 验证。
+
+---
+
+## #17  全批准放行后：未覆盖项与交人事项收口（2026-11-10 / 11）
+
+- **批准与阶段**：用户「全批准放行，能推的都推了，读经验规则继续未覆盖项与交人事项」。开工重读 `AGENTS.md` / `constraints.json` / 工作区 `AGENTS.md` / `GIT_PUSH_PLAYBOOK.md`，`verify:constraints` PASS。**人工评定已把 `constraints.json` 的 `trustLadder.stage` 从 L0 升为 L1**（提交 `0292ddb chore(governance): promote trust ladder to L1 and add docker CI verification`，`updatedAt=2026-11-10`），`rules` 仍为 8 条、`scan.include` 仍 4 目录；`AGENTS.md:35` 与 `:39-41` 仍写 L0，属文档漂移，需人同步（AI 不改阶段）。guard manifest 的 `constraintsFileModified=true` / `hashSame=false` 即来自这次人的提交，不是 AI 绕过铁律 7。
+- **本轮落地（运行时）**：`src/lib/worker-auth.ts` 去掉 `WORKER_TOKEN || ADMIN_SECRET` 回退；`src/app/api/health/route.ts` 删除自建 `isTrusted` 并复用 `isWorkerAuthorized`；`scripts/run-source.mjs` / `scripts/loadtest.mjs` 同步只认 WORKER_TOKEN；`src/lib/security-config.ts` 的 `worker-token-missing` 文案改为「一律 401、不再复用」，新增 `csp-report-only` **warn**（critical 会让 `SECURITY_STRICT=1` 拒绝灰度启动），`securityFlags.csp` 在 `CSP_REPORT_ONLY=1` 时报 false；`tests/api-contract.test.ts` 的 `TOKEN` 与 `HAS_TOKEN` 改为与服务端注入的 `CONTRACT_TOKEN` 同源、固定回退常量改 `randomBytes`；`tests/security-config.test.ts` 新增灰度探针断言。
+- **本轮落地（供应链/契约）**：`docs/openapi.json` 登记 `/api/security-status`（200 → `SecurityFlags`、401 → `Error`）；`e2e.yml` / `soak.yml` / `codeql.yml` 的 actions 全部 pin 到实测 commit SHA（`checkout 11d5960a…`、`setup-node 49933ea5…`、`upload-artifact ea165f8d…`；codeql v3 是 annotated tag，用 `refs/tags/v3^{}` 解引用后的 `9418214d…`）；`playwright.config.ts` 单点生成随机凭据并同时注入 worker 与 webServer、`reuseExistingServer=false`，`scripts/e2e-server.mjs` 与 `e2e/admin.spec.ts` 去掉 `zihai2026` 等固定回退、缺失即失败。
+- **本轮落地（交人事项脚本化）**：新增 `deploy/verify-deployment.sh`（只读，`check` 为必检、`todo` 为待落地），把 uid 999 / 目录 700 / 备份 600 / `nginx -t` / cron 与日志 0600 / HTTP→HTTPS / HSTS / 错误页安全头 / SSE / egress / 未跟踪 `.env*` / 密钥轮换变成可执行验收；用法 `DOMAIN=example.com APP_DIR=/opt/xianbaoju bash deploy/verify-deployment.sh`。
+- **证据**：内循环 `format:check` / `verify:constraints` / `check-build-context.mjs` / `npm test 195 pass` / `typecheck` / `lint` / `bash -n deploy/verify-deployment.sh` 全部 exit=0；外循环 `artifacts/verify-20261110-235312.json` → `ok=true`、`summary=10/10`、`gitCommit=2a87e1f`、10 步全 exit=0（build 872.5s），`guard-20261110-235307` 的 `guardOk=true`、`health200=true`；额外 `npm run e2e -- e2e/admin.spec.ts` → 2 passed，随机凭据链路闭环。注意证据锚 `2a87e1f`，其后人又提交 `0292ddb`（L1 升级）与本轮提交，冻结窗口后按 L1 抽检口径复核即可。
+- **未落地 / 仍需人（如实列出）**：
+  1. **DNS rebinding 的 IP pinning 未改 4 个出站入口**。判断依据：零依赖方案需把 `node:http(s).request` 的 `lookup` 固定到已校验 IP，但会同时改变 gzip/br 解压、TLS SNI/证书、keep-alive/HTTP2、多 A 记录 failover 与 `Response` 语义（204/HEAD、多值头、背压），影响 `fetchers.ts` / `shortlink.ts` / `linkcheck.ts` / `api/img` 及 `weibo.ts` / `push.ts` / `ai.ts` / `jd-union.ts` 等更多出口；本机无 Docker 无法验证生产采集兼容性。可离线替代（保留逐跳 Deep + manual redirect、白名单图床、体长/跳数/超时上限）已具备；网络层硬隔离（egress 拒绝 RFC1918 / `169.254.169.254` / `::1` / `100.64/10`）由 `verify-deployment.sh` 的 `todo` 检查交人。若要根治：人联网装 `undici` 并让 `Dockerfile` runner 携带，或按 `node:https` 方案先在 `fetchers.ts` 单入口试点 + 可控 DNS rebinding 演练，再干净 runner 跑 `npm run verify -- --full`。
+  2. **constraints 3 条规则文本**（#16 已给）仍只交人粘贴；`AGENTS.md:12` 明确 `rules` 数组只允许人类修改，AI 未写。粘贴前需人把 `scan.include` 扩到 `deploy`/`.github` 并加 `.conf`/`.yml`/`.example` 扩展，否则规则扫不到目标文件。
+  3. **真机项**：Docker / `nginx -t` / 80→443 / HSTS / 错误页安全头 / backup uid 与权限 / 证书失败后的 cron 行为，全部按 `deploy/verify-deployment.sh` 在真机执行；`deploy/.env.production` 密钥轮换命令 `node deploy/generate-secrets.mjs --force`（会改实值，AI 未执行，避免影响线上与并发会话）。
+  4. **文档同步**：`AGENTS.md` 第 2 节 L0 文案、`constraints.json` 的 `trustLadder.rationale`（仍写「仓库尚未 git init」）已过期，只能由人更新。
+  5. **冻结窗口**：并发会话持续提交，任何「当前状态」都要现场复核 `HEAD` + `porcelain`；人按 L1 抽检时请以 `artifacts/verify-*.json` 的 `gitCommit` 与冻结 HEAD 比对为准。
+
+---
+
+## #18  L0→L1 多 agent 评审：三道门未齐，按最快合法路径上线（2026-11-10，AI 提；交人评定）
+
+- **团队**：3 个只读核查 agent（gate1/gate3、gate2 证据可复现性、L1 合规边界）+ 1 个监督 agent（复核其它 agent 的误报/夸大/越权）。全部未修改文件、未输出任何凭据值。
+- **总判定**：三道 gate **全未齐，本轮不能由人评定 L1**。`AGENTS.md:18,35,43`（阶段由人评定、三道门缺一不可、判定须基于事实）、`constraints.json:16-23`；用户「L0 提到 L1」按 #16 同款措辞先例属于**升级意向 + 沿用推荐选项授权**，不构成评定，也不豁免任一 gate。**AI 未改 `trustLadder.stage` / `rules`，未代签，未自升。**
+- **监督 agent 纠正的事实错误**（供人评定时以订正后口径为准）：
+  1. 合规 agent 称「`artifacts/` 内无任何 `verify-*.json`、全库 JSON 仅 13 个」为**误报**（实有 106 文件 / 40+ 份 verify JSON，系 gitignore 过滤所致）；其引 `CHANGELOG.md:16`「暂无对应本提交的 full 证据」亦已被 `verify-20261110-224114.json` 的 `gitCommit=dcd134d` 满足。
+  2. gate1 的「本机无任何绿记录」应限定为「无任何**干净 runner** 绿记录」；本机 9/9 是 `win32-x64` 自证，不计入门槛。干净 runner 留存的 4 份日志 + 2 份 runner JSON 全红，`delivery-20261109-4.json:9-11` 的「4527445 成功」与该 run-id 的 FAIL 日志矛盾。
+  3. `constraints.json:12` 的 `rationale[0]`「仓库尚未 git init」**已过期**（29 次提交、remote 已同步），与 `AGENTS.md:39` 自相矛盾；人评定前须先订正，且**不要动 `rules` 数组**以免重置 10 次冻结计数。
+- **gate2 硬阻断**：`verify-20261110-224114.json` 的冻结窗口破碎 —— guard 启动 `HEAD=ad92740`，verify 运行中并发提交 `dcd134d`，而 `scripts/verify.mjs:237` 的 `gitCommit()` 在结束时才取值，故证据锚点不代表 9 步所跑代码；`build` 步 870s 横跨该提交。该证据**不得计入 gate2**，但 9 步结果本身不必判错。
+- **按推荐选项已落地（AI 可做部分）**：
+  1. 开工基线 `npm run verify:constraints` → PASS（197 文件）。
+  2. 远端同步：`git ls-remote origin refs/heads/master` 第 1 次即成功，`dcd134d..2a87e1f master -> master`，远端 == 本地 HEAD。
+  3. **干净 worktree 复现暴露并修掉两个真实障碍**：`core.autocrlf=true` 会让干净 checkout 变 CRLF → `prettier --check` 229 文件假红（修法 `git -c core.autocrlf=false worktree add`）；Turbopack 不跟随 `node_modules` junction → `next build` 报 `Could not find the Next.js package`（修法：干净 runner 里真实 `npm ci`，不要 junction）。工具落盘 `20261012125003/repro-cleanworktree.ps1`（纯 ASCII、`-File` 执行）。
+  4. **修掉一个会让 CI 红的真实缺陷**：`tests/push-subscriptions.test.ts` 的单行 `assert.equal` 在工作树被 prettier 格式化过但提交 `dcd134d` 里仍是未格式化版本 → 干净 checkout 的 `format:check` 必红。已提交 `2a87e1f fix(test): format push-subscriptions test for clean-checkout prettier` 并推送。
+  5. 干净树（detach `2a87e1f`、`porcelain=0`、LF）快循环 5/5 PASS：`verify-20261110-233054.json`（constraints / format / lint / typecheck / test 全 `exit=0`）。完整 `full` 的 build/smoke/contract/e2e 仍须在真实 `npm ci` 的干净 runner 上跑，本机 junction 不构成证据。
+  6. 打并推送附注 tag `2026-11-10T23-31-48`，`tag^{commit} == HEAD == 2a87e1fbc2f43187060438f1acc92e42fc7ac965`（L0 放行前置之一）。
+- **最快合法路径（监督 agent 的核心建议，与三份核查 agent 的最大分歧）**：**维持 L0 把功能上线，L1 作为随后独立流程**。`constraints.json:16-23` 的 3 连绿 / 第三人复现 / 10 次冻结计数是 `promoteTo.L1` 的门，**不是 L0 放行门**；`docs/上线清单.md:5,126` 把 3 连绿误列为 L0 放行前置，需人批准修订该耦合措辞。L0 放行只需：人逐行签字 + 1 次干净 runner `verify --full` 绿 + 冻结窗口干净 + `tag^{commit}==HEAD`。
+- **必须人做（AI 绝对不代做）**：① L0 逐行审签本轮 diff；② push **3 个真实、有内容、不同**的提交并在 Actions 页确认连续 3 次绿（AI 造提交刷 CI = gaming，禁止）；③ 批准并落地 `verify.mjs` 证据模型补齐（`reproduceCommands` / `startedHead`+`endedHead` 完整 SHA / `gitPorcelainLines` / `changedFiles`+`diffSha256` / 双锚硬校验，见 #15 S6），并让第三人在干净冻结窗口复现 9/9 后书面签字；④ 逐提交出具「连续 10 次未手改 `rules`」的 diff 审计，订正 `rationale` / `assessedAt`；⑤ 三 gates 齐备后由人修改 `stage` / `stageName` 并评定 L1；⑥ 外部资源：域名/ICP/服务器/SMTP/VAPID/联盟资质、真机 Docker / `nginx -t` / HTTPS。
+- **本轮未触碰的禁区**：`constraints.json` 的 `stage` / `rules` / `trustLadder`、L0 签字、`scripts/verify.mjs` 证据模型、`.github/**` 的上传口径（`.log` 排除、7 天保留与 `AGENTS.md:84` 的 14 天不一致，交人）。
+
 
 

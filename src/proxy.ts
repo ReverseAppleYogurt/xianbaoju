@@ -7,8 +7,8 @@ import { isOversizedRequest } from "./lib/body-guard";
  * 1. 非法详情页 id 返回真正的 404，避免流式渲染下的软 404 被搜索引擎收录；
  * 2. 下发 nonce 型 CSP，Next 会把 nonce 注入框架脚本，JSON-LD 手动带。
  *    策略本身在 lib/csp.ts（纯函数，可被单测断言），开关由 cspEnabled() 决定：
- *    生产强制启用；next dev 一律关闭（HMR 依赖 eval / 无 nonce 内联脚本）；
- *    非开发态 NODE_ENV 误配时可用 CSP_ENFORCE=1 兜底。
+ *    除 next dev 外一律强制启用（NODE_ENV 漏配也不再静默关闭 CSP）；
+ *    next dev 关闭是因为 HMR 依赖 eval / 无 nonce 内联脚本。
  */
 
 const POST_ID_RE = /^[1-9]\d{0,9}$/;

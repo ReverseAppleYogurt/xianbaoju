@@ -46,7 +46,7 @@ export default async function LoginPage({
         {sp.sent ? (
           <div className="notice">
             {sp.dev
-              ? "验证码已生成：开发模式下未配置 SMTP，请查看服务器控制台日志（10 分钟内有效）"
+              ? "验证码已生成：显式放行开发态未配置 SMTP，请查看服务器控制台日志（10 分钟内有效）"
               : "验证码已生成，请查收邮件（10 分钟内有效）"}
           </div>
         ) : null}

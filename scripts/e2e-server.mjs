@@ -44,17 +44,23 @@ console.log(
   `[e2e] ${useStandalone ? "standalone" : hasBuild ? "next start" : "next dev"} on :${PORT}`
 );
 
+// 凭据由 playwright.config.ts 单点生成并注入；缺失即失败，不再回退到仓库里的固定口令
+for (const key of ["ADMIN_PASSWORD", "ADMIN_SECRET", "WORKER_TOKEN"]) {
+  if (!process.env[key]) {
+    console.error(`[e2e] 缺少 ${key}：请通过 playwright.config.ts 注入运行时凭据`);
+    process.exit(2);
+  }
+}
+
 const env = {
   ...process.env,
   DB_PATH: e2eDb,
   DISABLE_SCHEDULER: "1",
   // 全新库默认不种演示数据，e2e 断言依赖种子内容，所以测试进程必须显式打开
   SEED_DEMO: "1",
-  // 生产构建下这三个值缺失时会生成随机值，E2E 的固定密码/固定 token 就会失效，
-  // 所以测试进程必须显式给一组固定的测试凭据。
-  ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || "zihai2026",
-  ADMIN_SECRET: process.env.ADMIN_SECRET || "e2e-admin-secret",
-  WORKER_TOKEN: process.env.WORKER_TOKEN || "e2e-worker-token",
+  ADMIN_PASSWORD: process.env.ADMIN_PASSWORD,
+  ADMIN_SECRET: process.env.ADMIN_SECRET,
+  WORKER_TOKEN: process.env.WORKER_TOKEN,
   // E2E 会反复登录/评论，放大限流窗口，避免本地联调被自己限死
   RATE_LIMIT_MULTIPLIER: process.env.RATE_LIMIT_MULTIPLIER || "50",
   NEXT_TELEMETRY_DISABLED: "1",

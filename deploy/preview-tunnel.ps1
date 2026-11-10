@@ -25,6 +25,21 @@ if ((Test-Path $envFile) -and -not (Select-String -Path $envFile -Pattern '^ADMI
   exit 1
 }
 
+# dotenv accepts quotes and trailing comments; parse values instead of bare literals.
+if (Test-Path $envFile) {
+  $raw = Get-Content -LiteralPath $envFile -Raw
+  $insecure = [regex]::Match($raw, '(?m)^\s*ALLOW_INSECURE_DEV\s*=\s*([^\r\n#]+)').Groups[1].Value.Trim().Trim('"').Trim("'")
+  $worker = [regex]::Match($raw, '(?m)^\s*WORKER_TOKEN\s*=\s*([^\r\n#]+)').Groups[1].Value.Trim().Trim('"').Trim("'")
+  if ($insecure -eq '1') {
+    Write-Host "Blocked: ALLOW_INSECURE_DEV=1 must not be used with a public tunnel." -ForegroundColor Red
+    exit 1
+  }
+  if ([string]::IsNullOrWhiteSpace($worker)) {
+    Write-Host "Blocked: .env.local has no WORKER_TOKEN; worker APIs would be exposed." -ForegroundColor Red
+    exit 1
+  }
+}
+
 try {
   $client = New-Object System.Net.Sockets.TcpClient
   $client.Connect("127.0.0.1", $Port)

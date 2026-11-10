@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { cookies } from "next/headers";
-import { securityConfigIssues } from "./security-config";
+import { insecureDevAllowed, securityConfigIssues } from "./security-config";
 
 const COOKIE = "zh_admin";
 const DEFAULT_TTL_HOURS = 12;
@@ -63,33 +63,31 @@ export function adminPassword(): string {
     return configured;
   }
 
-  // 生产环境绝不回退到 README 里公开的 zihai2026（那等于公网后台默认口令）。
-  // 改为本次进程随机密码并写入 600 权限文件；重启即失效。
-  if (process.env.NODE_ENV === "production") {
-    if (!g.__zhxbAdminPassword) {
-      g.__zhxbAdminPassword = crypto.randomBytes(9).toString("base64url");
-      try {
-        fs.mkdirSync(dir, { recursive: true });
-        fs.writeFileSync(file, `${g.__zhxbAdminPassword}\n`, { mode: 0o600 });
-        try {
-          fs.chmodSync(file, 0o600);
-        } catch {
-          /* Windows 上 chmod 可能无效，不阻断 */
-        }
-        console.error(
-          `[安全] 未设置 ADMIN_PASSWORD，已生成一次性后台密码并写入 ${file}（权限 600，重启失效；请尽快配置 ADMIN_PASSWORD）`
-        );
-      } catch (err) {
-        // 写文件失败才退回日志；明确标注这行含凭据，避免被当作普通日志转发
-        console.error(
-          `[安全] 未设置 ADMIN_PASSWORD，一次性后台密码：${g.__zhxbAdminPassword}（此行含凭据，请勿转发；写文件失败：${String(err)}）`
-        );
-      }
-    }
-    return g.__zhxbAdminPassword;
-  }
+  // 只有显式放行的开发态才用 README 里的公开默认口令；其余（含 NODE_ENV 误配）
+  // 一律生成一次性随机口令，避免把默认口令带到公网。
+  if (insecureDevAllowed()) return "zihai2026";
 
-  return "zihai2026";
+  if (!g.__zhxbAdminPassword) {
+    g.__zhxbAdminPassword = crypto.randomBytes(9).toString("base64url");
+    try {
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(file, `${g.__zhxbAdminPassword}\n`, { mode: 0o600 });
+      try {
+        fs.chmodSync(file, 0o600);
+      } catch {
+        /* Windows 上 chmod 可能无效，不阻断 */
+      }
+      console.error(
+        `[安全] 未设置 ADMIN_PASSWORD，已生成一次性后台密码并写入 ${file}（权限 600，重启失效；请尽快配置 ADMIN_PASSWORD）`
+      );
+    } catch (err) {
+      // 写文件失败才退回日志；明确标注这行含凭据，避免被当作普通日志转发
+      console.error(
+        `[安全] 未设置 ADMIN_PASSWORD，一次性后台密码：${g.__zhxbAdminPassword}（此行含凭据，请勿转发；写文件失败：${String(err)}）`
+      );
+    }
+  }
+  return g.__zhxbAdminPassword;
 }
 
 function sessionEpoch(): string {

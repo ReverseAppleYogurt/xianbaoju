@@ -13,15 +13,21 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      # pin 到 v4 标签实际指向的 commit SHA，避免可变标签被投毒；
+      # 升级时由人核对 git ls-remote 的新 SHA 再改这里。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
           cache: npm
 
       - name: 安装依赖
         run: npm ci
+
+      # 构建上下文门禁：真实密钥不得进入 builder 镜像层，runner 不带全量 scripts
+      - name: 构建上下文密钥门禁
+        run: node scripts/check-build-context.mjs
 
       # verify --full 已含浏览器层 XSS 用例，干净 runner 需要自带 Chromium
       - name: 安装 Playwright 浏览器
@@ -38,15 +44,22 @@ jobs:
 
       # 放在外循环之后：先拿到功能验证结果，再做依赖漏洞门禁，
       # 避免上游新 advisory 让核心验证根本没跑就红。
-      - name: 依赖漏洞审计
+      - name: 依赖漏洞审计（生产依赖）
         if: always()
-        run: npm audit --omit=dev --audit-level=high
+        run: npm audit --omit=dev --audit-level=moderate
 
+      - name: 依赖漏洞审计（全量，含 dev）
+        if: always()
+        run: npm audit --audit-level=moderate
+
+      # 只上传结构化证据：完整 stdout/stderr 日志可能含路径与一次性口令，留在 runner 内
       - name: 上传可审计证据
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: verify-evidence
-          path: artifacts/
-          retention-days: 14
-          if-no-files-found: warn
+          path: |
+            artifacts/*.json
+            !artifacts/*.log
+          retention-days: 7
+          if-no-files-found: error

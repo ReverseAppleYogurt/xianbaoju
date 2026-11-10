@@ -1,5 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
@@ -10,8 +11,8 @@ const PORT = Number(process.env.CONTRACT_PORT || 3301);
 const BASE = `http://127.0.0.1:${PORT}`;
 // 测试进程与它 spawn 的服务必须用同一枚令牌：生产模式没有 dev-local-only 兜底，
 // 缺 WORKER_TOKEN 时 /api/scheduler 恒 401（干净 CI 上的既有 P0）。
-const CONTRACT_TOKEN = process.env.WORKER_TOKEN || "zhxb-contract-token";
-const TOKEN = process.env.WORKER_TOKEN || process.env.ADMIN_SECRET || CONTRACT_TOKEN;
+const CONTRACT_TOKEN = process.env.WORKER_TOKEN || randomBytes(24).toString("hex");
+const TOKEN = CONTRACT_TOKEN;
 
 const spec = JSON.parse(fs.readFileSync(path.join(process.cwd(), "docs", "openapi.json"), "utf8"));
 const ajv = new Ajv({ strict: false, allErrors: true });
@@ -93,11 +94,12 @@ test("GET /api/health 未鉴权只返回公开字段（HealthPublic）", async (
   assert.equal(data.sseClients, undefined);
 });
 
-const HAS_TOKEN = Boolean(process.env.WORKER_TOKEN || process.env.ADMIN_SECRET);
+// 服务恒注入 WORKER_TOKEN: CONTRACT_TOKEN，明细用例不该再因宿主缺变量被 skip
+const HAS_TOKEN = Boolean(CONTRACT_TOKEN);
 
 test(
   "GET /api/health 带 token 返回明细（Health）",
-  { skip: HAS_TOKEN ? false : "未配置 WORKER_TOKEN / ADMIN_SECRET，跳过明细校验" },
+  { skip: HAS_TOKEN ? false : "缺少契约令牌，跳过明细校验" },
   async () => {
     const res = await get("/api/health", { headers: { "x-worker-token": TOKEN } });
     assert.equal(res.status, 200);
@@ -306,8 +308,11 @@ test("写入接口拒绝非 JSON 请求，代理拒绝超大请求体", async ()
   assert.equal(big.status, 413);
 });
 
-test("安全配置探针只返回布尔/计数，不泄露密钥细节", async () => {
-  const res = await get("/api/security-status");
+test("安全配置探针需要 worker 令牌，且只返回布尔/计数", async () => {
+  const denied = await get("/api/security-status");
+  assert.equal(denied.status, 401);
+  validate("Error", await denied.json());
+  const res = await get("/api/security-status", { headers: { "x-worker-token": TOKEN } });
   assert.equal(res.status, 200);
   const data = (await res.json()) as Record<string, unknown>;
   assert.deepEqual(Object.keys(data).sort(), ["csp", "issueCount", "secretsReady", "trustProxy"]);

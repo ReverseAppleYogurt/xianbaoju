@@ -191,6 +191,25 @@
         }
       }
     },
+    "/api/security-status": {
+      "get": {
+        "summary": "安全配置探针（需 worker 令牌，仅布尔/计数）",
+        "responses": {
+          "200": {
+            "description": "安全配置标志",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/SecurityFlags" } }
+            }
+          },
+          "401": {
+            "description": "未授权",
+            "content": {
+              "application/json": { "schema": { "$ref": "#/components/schemas/Error" } }
+            }
+          }
+        }
+      }
+    },
     "/api/worker/run": {
       "post": {
         "summary": "触发采集（需 token）",
@@ -207,6 +226,17 @@
         "type": "object",
         "required": ["error"],
         "properties": { "error": { "type": "string" } }
+      },
+      "SecurityFlags": {
+        "type": "object",
+        "required": ["csp", "trustProxy", "secretsReady", "issueCount"],
+        "additionalProperties": false,
+        "properties": {
+          "csp": { "type": "boolean" },
+          "trustProxy": { "type": "boolean" },
+          "secretsReady": { "type": "boolean" },
+          "issueCount": { "type": "integer" }
+        }
       },
       "FeedItem": {
         "type": "object",

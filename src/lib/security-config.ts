@@ -20,8 +20,18 @@ function read(env: Env, name: string): string {
   return (env[name] ?? "").trim();
 }
 
+/**
+ * 唯一的「不安全开发态」豁免点：必须同时显式声明 NODE_ENV=development 与
+ * ALLOW_INSECURE_DEV=1。standalone / PM2 / NODE_ENV 误配时一律按生产口径处理，
+ * 避免漏配一个环境变量就把公开后台口令与固定采集令牌带到公网。
+ */
+export function insecureDevAllowed(env: Env = process.env): boolean {
+  return env.NODE_ENV === "development" && env.ALLOW_INSECURE_DEV === "1";
+}
+
 export function securityConfigIssues(env: Env = process.env): SecurityConfigIssue[] {
-  if (env.NODE_ENV !== "production") return [];
+  // 非生产照样报 critical；阻断只由 instrumentation.ts 在 production + SECURITY_STRICT=1 时执行
+  if (insecureDevAllowed(env)) return [];
 
   const issues: SecurityConfigIssue[] = [];
   const adminPassword = read(env, "ADMIN_PASSWORD");
@@ -48,7 +58,7 @@ export function securityConfigIssues(env: Env = process.env): SecurityConfigIssu
     issues.push({
       code: "worker-token-missing",
       level: "critical",
-      message: "未设置 WORKER_TOKEN：采集接口将复用 ADMIN_SECRET（一钥多职）",
+      message: "未设置 WORKER_TOKEN：采集/运维接口一律 401，不再复用 ADMIN_SECRET",
     });
   } else if (adminSecret && workerToken === adminSecret) {
     issues.push({
@@ -83,6 +93,13 @@ export function securityConfigIssues(env: Env = process.env): SecurityConfigIssu
       message: "IMG_PROXY_SECRET 与 ADMIN_SECRET 相同：建议使用独立密钥",
     });
   }
+  if (read(env, "CSP_REPORT_ONLY") === "1") {
+    issues.push({
+      code: "csp-report-only",
+      level: "warn", // critical 会让 SECURITY_STRICT=1 直接拒绝灰度启动
+      message: "CSP_REPORT_ONLY=1：CSP 仅上报不阻断，灰度结束请清空",
+    });
+  }
   if (!read(env, "TRUST_PROXY")) {
     issues.push({
       code: "trust-proxy-missing",
@@ -104,8 +121,11 @@ export type SecurityFlags = {
 export function securityFlags(env: Env = process.env): SecurityFlags {
   const issues = securityConfigIssues(env);
   return {
-    // 必须复用 cspEnabled：否则 development + CSP_ENFORCE=1 时探针会说谎
-    csp: cspEnabled({ NODE_ENV: env.NODE_ENV, CSP_ENFORCE: env.CSP_ENFORCE }),
+    // 必须复用 cspEnabled：探针不能自己另算一份 CSP 状态（CSP_ENFORCE 已不再影响结果）。
+    // Report-Only 只上报不阻断，不能再把它报成「CSP 已强制」。
+    csp:
+      cspEnabled({ NODE_ENV: env.NODE_ENV, CSP_ENFORCE: env.CSP_ENFORCE }) &&
+      read(env, "CSP_REPORT_ONLY") !== "1",
     trustProxy: Boolean(read(env, "TRUST_PROXY")),
     secretsReady: !issues.some((issue) => issue.level === "critical"),
     issueCount: issues.length,

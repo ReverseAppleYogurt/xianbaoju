@@ -135,7 +135,7 @@ async function sseBench(count, duration) {
 async function health() {
   try {
     // 明细字段需要 token：未配置时只会拿到公开字段，报告里相应项会缺失
-    const token = process.env.WORKER_TOKEN || process.env.ADMIN_SECRET || "";
+    const token = process.env.WORKER_TOKEN || "";
     const res = await fetch(`${BASE}/api/health`, {
       headers: token ? { "x-worker-token": token } : {},
       signal: AbortSignal.timeout(8000),

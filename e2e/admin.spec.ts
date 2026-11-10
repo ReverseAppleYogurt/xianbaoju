@@ -1,6 +1,7 @@
 import { test, expect } from "./fixtures";
 
-const PASSWORD = process.env.ADMIN_PASSWORD || "zihai2026";
+const PASSWORD = process.env.ADMIN_PASSWORD;
+if (!PASSWORD) throw new Error("缺少 ADMIN_PASSWORD：应由 playwright.config.ts 注入");
 
 test("后台：未登录跳转 → 登录 → 概览与关键页可用", async ({ page, errors }) => {
   await page.goto("/admin");

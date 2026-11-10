@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import { NextRequest, NextResponse } from "next/server";
-import { timingSafeEqual } from "node:crypto";
 import { subscriberCount } from "@/lib/bus";
+import { isWorkerAuthorized } from "@/lib/worker-auth";
 import { DATA_DIR, one } from "@/lib/db";
 import { parseStamp } from "@/lib/format";
 import { getRecentRuns, getSources, getStats } from "@/lib/queries";
@@ -11,35 +11,13 @@ export const runtime = "nodejs";
 
 const NO_STORE = { "Cache-Control": "no-store" } as const;
 
-function safeEqual(a: string, b: string): boolean {
-  const x = Buffer.from(a, "utf8");
-  const y = Buffer.from(b, "utf8");
-  if (x.length !== y.length) return false;
-  return timingSafeEqual(x, y);
-}
-
-/** 明细（counts / memory / sseClients）只给持有 WORKER_TOKEN 或 ADMIN_SECRET 的调用方 */
-function isTrusted(req: NextRequest): boolean {
-  const expected = [process.env.WORKER_TOKEN, process.env.ADMIN_SECRET].filter((t): t is string =>
-    Boolean(t && t.trim())
-  );
-  if (!expected.length) return false;
-
-  const auth = req.headers.get("authorization") ?? "";
-  const bearer = /^Bearer\s+(.+)$/i.exec(auth.trim())?.[1]?.trim();
-  const provided = [req.headers.get("x-worker-token"), bearer].filter((t): t is string =>
-    Boolean(t)
-  );
-
-  return provided.some((p) => expected.some((e) => safeEqual(p, e)));
-}
-
 export async function GET(req: NextRequest) {
   const started = Date.now();
   const base = { ok: true, status: "ok" as const, uptimeSec: Math.round(process.uptime()) };
 
   try {
-    if (!isTrusted(req)) {
+    // 明细与其他运维接口共用同一把 WORKER_TOKEN，避免 health 自建一套「认 ADMIN_SECRET」的旁路
+    if (!isWorkerAuthorized(req)) {
       // 未鉴权也要确认「库能读、数据目录能写」：
       // 否则容器里 bind mount 权限不对（落盘 EACCES）时健康检查永远是绿的，表现为「服务在但没数据」。
       try {
