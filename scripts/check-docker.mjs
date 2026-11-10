@@ -120,7 +120,11 @@ for (let i = 0; i < argBlocks.length; i += 1) {
 
 const imageNames = [...compose.matchAll(/^[ \t]+image:[ \t]*(\S+)/gm)].map((m) => m[1]);
 checks.composeImages = [...new Set(imageNames)];
-if (imageNames.length >= 2 && new Set(imageNames).size !== 1) {
+if (imageNames.length < 2) {
+  problems.push(
+    `compose 的 image 少于 2 处（实际 ${imageNames.length}），删掉一个服务即可绕过同名校验`
+  );
+} else if (new Set(imageNames).size !== 1) {
   problems.push(`compose 各服务 image 名不一致：${imageNames.join(", ")}`);
 }
 
@@ -129,8 +133,8 @@ checks.ciEnvKeys = ciKeys.length;
 for (const a of publicArgs) {
   if (!ciKeys.includes(a)) problems.push(`docker.yml 的构建 env 缺少 ${a}，CI 构建会让该值恒空`);
 }
-if (!workflow.includes(SENTINEL_CHECK)) {
-  problems.push(`docker.yml 缺少内联哨兵值 ${SENTINEL_CHECK} 的验证`);
+if (!new RegExp(`grep[^\\n]*${SENTINEL_CHECK}`).test(workflow)) {
+  problems.push(`docker.yml 缺少对哨兵值 ${SENTINEL_CHECK} 的镜像内联验证命令（grep）`);
 }
 
 const dbPaths = [...compose.matchAll(/^[ \t]*DB_PATH[ \t]*:[ \t]*(\S+)/gm)].map((m) =>
