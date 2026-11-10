@@ -71,12 +71,22 @@ function withBusyRetry(fn, tries = 3) {
 const db = new Database(DB_PATH, { readonly: !APPLY, fileMustExist: true });
 db.pragma("busy_timeout = 15000");
 
+// 不限定 source_name：cjx8 既有 openapi 源，也有 HTML 列表源（超级线报），
+// 两者详情页结构一致，统一按 URL 判定，否则 HTML 源的帖子永远补不到图。
 const CAND = `SELECT p.id, p.source_url, p.title, p.image
   FROM posts p
- WHERE p.source_name='cjx8-openapi' AND p.status='published'
+ WHERE p.status='published'
    AND IFNULL(p.image,'')=''
    AND p.source_url LIKE 'https://cjx8.com/post/%'
-   AND NOT EXISTS (SELECT 1 FROM post_images pi WHERE pi.post_id=p.id)
+   AND NOT EXISTS (
+     SELECT 1 FROM post_images pi
+      WHERE pi.post_id=p.id AND (pi.status='ok' OR pi.source='backfill-none')
+   )
+   AND NOT EXISTS (
+     SELECT 1 FROM post_images pf
+      WHERE pf.post_id=p.id AND pf.source='backfill-failed'
+        AND pf.created_at > datetime('now','-7 days','localtime')
+   )
    ${ONE_ID ? "AND p.id=?" : ""}
  ORDER BY p.id DESC LIMIT ?`;
 const rows = ONE_ID ? db.prepare(CAND).all(ONE_ID, LIMIT) : db.prepare(CAND).all(LIMIT);
@@ -173,16 +183,29 @@ const insertSkipFailed = db.prepare(
   `INSERT OR IGNORE INTO post_images (post_id, url, sort, source, hash, status, created_at)
    VALUES (?, '', 0, 'backfill-failed', '', 'none', ?)`
 );
+// 帖子已删（404/410）：永久退出队列，来源单独标记便于审计
+const insertSkipGone = db.prepare(
+  `INSERT OR IGNORE INTO post_images (post_id, url, sort, source, hash, status, created_at)
+   VALUES (?, '', 0, 'backfill-gone', '', 'none', ?)`
+);
 
 for (const row of rows) {
   await sleep(DELAY + Math.floor(Math.random() * 1200));
   try {
     const { status, html } = await fetchDetail(row.source_url);
+    // 404/410 是「帖子已删」，不是封禁：写 gone 占位退出队列，不能每轮反复命中
+    if (status === 404 || status === 410) {
+      noImage += 1;
+      report.push({ id: row.id, status, result: "gone" });
+      if (APPLY) withBusyRetry(() => insertSkipGone.run(row.id, nowStamp()));
+      continue;
+    }
+    // 只有明确的限流/挑战页才算 WAF。短页面可能是正常无图帖或页面结构变化，
+    // 之前把 <2000 字当 WAF 会让同一批短页帖每轮占满候选窗口、静默空转。
     const softWaf =
       status === 403 ||
       status === 429 ||
       status === 503 ||
-      html.length < 2000 ||
       /安全校验|人机校验|Just a moment|cf-challenge/i.test(html.slice(0, 5000));
     if (softWaf) {
       failed += 1;
@@ -196,6 +219,11 @@ for (const row of rows) {
       continue;
     }
     wafStreak = 0;
+    if (status >= 400) {
+      failed += 1;
+      report.push({ id: row.id, status, result: "http-error" });
+      continue;
+    }
 
     const body = articleHtml(html);
     const srcId = (/\/post\/(\d+)/.exec(row.source_url) ?? [])[1] ?? "";
@@ -267,8 +295,10 @@ fs.writeFileSync(
   "utf8"
 );
 console.log(
-  `[backfill] candidates=${rows.length} written=${written} noImage=${noImage} failed=${failed} apply=${APPLY}`
+  `[backfill] candidates=${rows.length} written=${written} noImage=${noImage} parseFailed=${parseFailed} failed=${failed} apply=${APPLY}`
 );
 console.log(`[backfill] 证据：${outPath}`);
 if (wafStop) process.exitCode = 3;
 else if (failed > 0) process.exitCode = 1;
+// 整轮一条都没写、却有解析失败：通常是站点改版，必须让 cron 侧看到红灯
+else if (parseFailed > 0 && written === 0) process.exitCode = 1;

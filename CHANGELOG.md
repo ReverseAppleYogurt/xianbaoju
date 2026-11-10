@@ -1,5 +1,19 @@
 # 变更记录
 
+## v0.9.21（2026-11-11）
+
+图片回填常态化（生产 `43.143.21.3` 实测）：
+
+1. **候选放宽**：`cjx8-image-backfill.mjs` 不再限定 `source_name='cjx8-openapi'`，改按 `source_url LIKE 'https://cjx8.com/post/%'` 判定。此前 HTML 列表源（超级线报）的 580 条帖子永远补不到图（`candidates=0`）。
+2. **队列锁死修复**：`backfill-failed` 占位行不再永久排除该帖（7 天后自动重试）；404/410 写 `backfill-gone` 占位；真无图（`backfill-none`）仍永久排除。
+3. **WAF 判定收紧**：只有 403/429/503 或 challenge 关键字才算封禁；`html.length<2000` 不再当 WAF（否则短页帖每轮占满候选窗口、静默空转）。
+4. **并发与可观测**：`deploy/image-backfill-cron.sh` 加 `flock` 单实例；汇总行补 `parseFailed`，整轮零写入且有解析失败时返回非零（避免站点改版后 cron 假绿）。
+5. **部署一致性**：`setup-server.sh` 的 cron 增加每日 04:30 回填条目，并安装 `deploy/logrotate-xianbaoju`（14 天、`su root root`），日志不再无限增长。
+
+实测：50 条 → 42 写入、8 无图、0 失败；带图帖子 69 → 113，`post_images` 143 → 206；`/p/739` 图片代理 `200 / image/jpeg / 171KB`。剩余约 530 条由后台批量与每日 cron 补齐。
+
+质量门：内循环 constraints / typecheck / lint / format 全绿、`npm test` 以现场输出为准；full verify 证据须 `gitCommit == 提交后 HEAD`。本机到 GitHub 不通，CI 两个 workflow 未执行，如实记录。
+
 ## v0.9.20（2026-11-11）
 
 线上首次部署（`43.143.21.3`，Ubuntu 22.04 + Docker）暴露的 4 个真实缺陷，均已在生产验证：

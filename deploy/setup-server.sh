@@ -126,10 +126,10 @@ else
   certbot_ok=0
 fi
 
-echo "==> 7/7 安装免费 cron（采集 + 健康拨测）"
+echo "==> 7/7 安装免费 cron（采集 + 健康拨测 + 图片回填）"
 # 拨测日志会带采集源名/停滞明细，先建 0600 文件，避免同机任意用户可读
-touch /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log
-chmod 600 /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log
+touch /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-backfill.log
+chmod 600 /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-backfill.log
 chmod +x "$APP_DIR"/deploy/*.sh
 cat > /etc/cron.d/xianbaoju <<EOF
 SHELL=/bin/bash
@@ -138,9 +138,13 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 */5 * * * * root $APP_DIR/deploy/worker-cron.sh >> /var/log/xianbaoju-worker.log 2>&1
 # 健康拨测：每分钟检查 stalledSources，连续 2 次异常才告警
 * * * * * root $APP_DIR/deploy/health-cron.sh >> /var/log/xianbaoju-health.log 2>&1
+# 图片回填：每天 04:30，与采集错开；需要宿主机有 node（/usr/local/bin/node），未装时脚本会跳过并记日志
+30 4 * * * root $APP_DIR/deploy/image-backfill-cron.sh >> /var/log/xianbaoju-backfill.log 2>&1
 # 备份不在这里配：compose 的 backup sidecar 每天跑一次，两套并写同一目录会冲突
 EOF
 chmod 644 /etc/cron.d/xianbaoju
+# 日志轮转：worker 每 5 分钟、health 每分钟追加，不轮转会无限增长
+install -m 644 "$APP_DIR/deploy/logrotate-xianbaoju" /etc/logrotate.d/xianbaoju
 systemctl restart cron 2>/dev/null || systemctl restart crond 2>/dev/null || true
 
 if [ "$certbot_ok" -ne 1 ]; then
