@@ -70,6 +70,9 @@ services:
       - CHOWN
       - SETUID
       - SETGID
+      # entrypoint 要在 root 下 chown bind mount 的 ./data（宿主常见 700/999），
+      # 没有 DAC_OVERRIDE 时 root 也读不了非自己属主的 700 目录，容器会启动即退出。
+      - DAC_OVERRIDE
     pids_limit: 256
     tmpfs:
       - /tmp
@@ -127,10 +130,28 @@ services:
     command:
       - |
         set -u
+        # 刚起的栈可能还没建库：先等文件出现，避免只读挂载下 SQLite 初始化失败后白等 24 小时
+        while [ ! -f /app/data/zhxb.db ]; do
+          echo "[backup] 等待数据库生成…"
+          sleep 10
+        done
+        fails=0
         while true; do
-          echo "[backup] $(date '+%Y-%m-%d %H:%M:%S') 开始备份"
-          node scripts/backup.mjs || echo "[backup] 本轮失败（库还没生成？），等下一轮"
-          sleep 86400
+          echo "[backup] $$(date '+%Y-%m-%d %H:%M:%S') 开始备份"
+          if node scripts/backup.mjs; then
+            fails=0
+            sleep 86400
+          else
+            fails=$$((fails + 1))
+            echo "[backup] 本轮失败（连续 $$fails 次），5 分钟后重试"
+            if [ "$$fails" -ge 3 ]; then
+              echo "[backup] 连续失败 3 次，退到 24 小时后再试"
+              fails=0
+              sleep 86400
+            else
+              sleep 300
+            fi
+          fi
         done
     volumes:
       # 只读挂载：备份进程绝不该改业务库

@@ -88,6 +88,8 @@ test("CSP 策略：脚本无 unsafe-inline/eval，style 细分，默认强制 Tr
   assert.match(policy, /report-to csp-endpoint/);
   assert.match(policy, /object-src 'none'/);
   assert.notEqual(buildCsp("one"), buildCsp("two"));
+  // 纯 HTTP 部署（未备案只能用 IP）不能下发升级指令，否则静态资源会被升到 443
+  assert.ok(!buildCsp("abc123", { secure: false }).includes("upgrade-insecure-requests"));
 });
 
 test("CSP 灰度开关：TT 可关，旧浏览器可用 style 兼容回退", () => {

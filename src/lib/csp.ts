@@ -20,13 +20,17 @@ export function cspDisabledReason(
 
 export function buildCsp(
   nonce: string,
-  opts: { trustedTypes?: boolean; styleCompat?: boolean } = {}
+  opts: { trustedTypes?: boolean; styleCompat?: boolean; secure?: boolean } = {}
 ): string {
   // Trusted Types 默认强制；实测若与框架冲突，可设 CSP_TRUSTED_TYPES=off 回退。
   const trustedTypes = opts.trustedTypes ?? true;
   // 旧浏览器（不支持 style-src-elem/attr）需要 style-src 里的 unsafe-inline 回退，
   // 默认关闭代表「只认 CSP3 细分」；部署方确认用户浏览器较旧时再显式打开。
   const styleCompat = opts.styleCompat ?? false;
+  // 只有 HTTPS 请求才升级子资源。纯 HTTP 部署（备案未下来、只能用 IP 访问）时若
+  // 下发 upgrade-insecure-requests，浏览器会把 /_next/static 下的 CSS/JS 升级到 443，
+  // 443 未就绪时整站就变成无样式的裸 HTML。
+  const secure = opts.secure ?? true;
 
   const directives = [
     "default-src 'self'",
@@ -50,8 +54,8 @@ export function buildCsp(
     // 被拦下来的注入尝试要能观测到：老浏览器走 report-uri，新浏览器走 report-to
     "report-uri /api/csp-report",
     "report-to csp-endpoint",
-    "upgrade-insecure-requests",
   ];
+  if (secure) directives.push("upgrade-insecure-requests");
   if (trustedTypes) {
     directives.push("require-trusted-types-for 'script'", "trusted-types default");
   }

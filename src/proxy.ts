@@ -38,11 +38,20 @@ export function proxy(req: NextRequest) {
 
   // 请求体上限与 CSP 头都要在所有早退分支生效，先生成策略
   const nonce = crypto.randomUUID().replace(/-/g, "");
+  // Nginx 会带 X-Forwarded-Proto；纯 HTTP 部署时不能下发 upgrade-insecure-requests，
+  // 否则浏览器把静态资源升级到 443，443 未放行时页面会丢样式/脚本。
+  // 多层代理可能给出 "https, http" 这类列表，取第一段并归一化再比较。
+  const forwardedProto = (req.headers.get("x-forwarded-proto") ?? "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  const isHttps = forwardedProto === "https" || req.nextUrl.protocol === "https:";
   const policy = buildCsp(nonce, {
     // 默认强制 Trusted Types；设 CSP_TRUSTED_TYPES=off 可只保留其余策略
     trustedTypes: process.env.CSP_TRUSTED_TYPES !== "off",
     // 旧浏览器兼容回退：只有显式开启才在 style-src 里加 unsafe-inline
     styleCompat: process.env.CSP_STYLE_COMPAT === "1",
+    secure: isHttps,
   });
 
   // 判定逻辑在 lib/body-guard.ts（纯函数，可被单测直接断言），这里只负责早退并统一带头

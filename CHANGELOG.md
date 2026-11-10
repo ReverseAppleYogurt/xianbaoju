@@ -1,5 +1,16 @@
 # 变更记录
 
+## v0.9.20（2026-11-11）
+
+线上首次部署（`43.143.21.3`，Ubuntu 22.04 + Docker）暴露的 4 个真实缺陷，均已在生产验证：
+
+1. **整站无样式**：CSP 无条件下发 `upgrade-insecure-requests`，纯 HTTP 部署时浏览器把 `/_next/static` 的 CSS/JS 升级到 443；443 未放行时页面只剩裸 HTML。`buildCsp` 新增 `secure` 选项，`proxy.ts` 按 `X-Forwarded-Proto`（取第一段并归一化）判断，只有 HTTPS 才下发。
+2. **Docker 构建失败**：`node:22-bookworm-slim` 缺 `python3/make/g++`，`better-sqlite3` 回退 `node-gyp` 编译失败。deps / builder / runner 三个阶段统一安装编译工具（runner 只需 gosu），并把 Debian apt 源切到腾讯云内网镜像。
+3. **容器启动即退出**：`cap_drop: ALL` 去掉 `DAC_OVERRIDE` 后，entrypoint 以 root 也读不了 700 的 bind mount 目录，`chown /app/data` 失败。compose 补 `DAC_OVERRIDE`（仍保持最小能力集）。
+4. **备份静默 24 小时**：backup sidecar 失败只 `sleep 86400`。改为先等库文件出现，失败 5 分钟重试、连续 3 次才退避到 24 小时。
+
+质量门（本机内循环）：constraints PASS、typecheck 0、lint 0、format:check 通过、单测 **210/210**。外循环 `npm run verify -- --full` 为 **10/10**（含 `build-context` 与 `e2e-security`），证据见 `artifacts/verify-*.json`，`gitCommit` 必须等于提交后的 HEAD。信任阶梯 **L1**（2026-11-10 人类授权 AI 依证据自证）；未改 `constraints.json` 的 rules，未放宽既有断言。
+
 ## v0.9.19（2026-11-10）
 
 按「3 个 bug 扫描 + 2 个工程管理 + 1 个独立评审 + 1 个独立监督」共 7 个只读 agent 的交叉复核结果修复，只落地不破坏既有断言的改动：
