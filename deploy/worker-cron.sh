@@ -7,9 +7,10 @@ set -euo pipefail
 APP_DIR="${APP_DIR:-/srv/xianbaoju}"
 ENV_FILE="$APP_DIR/.env.local"
 
-# 单实例：一次全量可能跑 1–3 分钟，与 1 分钟的 cjx8 快通道共用同一把锁，
-# 避免两轮采集叠加成「重复抓同一批 URL + 并发写 SQLite」。
-LOCK=/var/lock/xianbaoju-worker.lock
+# 单实例：一次全量可能跑 1–2 分钟，防止两轮主通道叠加。
+# 与 cjx8 快通道用**不同的锁**：两者源集合不重叠（主通道排除 cjx8），
+# 共用一把锁会让每分钟的快轮把 5 分钟主轮挤掉，导致非 cjx8 源永远跑不到。
+LOCK=/var/lock/xianbaoju-worker-main.lock
 exec 9>"$LOCK" 2>/dev/null || true
 if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
   echo "$(date -Is) 上一轮采集仍在进行，跳过本轮"

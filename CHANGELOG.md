@@ -1,5 +1,33 @@
 # 变更记录
 
+## v0.9.23（2026-11-11）
+
+线上 `http://43.143.21.3/p/651` 与源站 `https://cjx8.com/post/2173191` 逐项比对后的「内容缺失」收口：图片、链接、标题、正文四处缺失各有根因，全部在采集/解析链路修掉，并补了存量回填。
+
+1. **标题不再压到 30 字**：入库改用完整标题（上限 120 字），30 字压缩只留给列表卡片与去重键（`shortenTitle`）。此前长标题被永久截成「…微压瘦腿袜69.9元，…」，省略号还写进了库。
+2. **详情页正文保留外链明文**：新增 `src/lib/detail-html.ts`，`<a href>` 变成「锚文本 + 绝对地址」；同源 `/link/{id}`、`/post/{id}` 只留锚文本（对方 robots 禁 `/link/`，我们只展示不抓取）。此前 `node.text()` 把商品/领券链接全丢光，`pickShopLink` 只能退回聚合站来源页。
+3. **cjx8 HTML 列表源开启详情抓取**：`CJX8_ITEM_CONFIG` 加 `detail`（`#content`，`detailLimit` 与 `limit` 对齐），详情页 `<h1>` 覆盖列表压缩标题。列表 `data-tooltip` 是站方截断快照——实测 20 条里 95% 把链接抹成「网页链接」、图片抹成「[图]」，45% 以 `..` 结尾；同一批详情页 100% 有图、35% 有站外链接。
+4. **代理图解包进通用链路**：`resolveProxiedImage` 下沉到 `post-images.ts`，`extractStorableImages` 直接产出内层原图（sogoucdn → sinaimg）；内层 http 时回退外层 https 代理地址（不再整张丢图），代理域名但取不到内层参数按无图处理。
+5. **详情页会话与可观测**：`fetchDetailPage` 按 origin 缓存首页 Cookie（负缓存 60s + in-flight 合并），命中 WAF 挑战页换 Cookie 重试一次并打 `detail_waf` 结构化日志；正文取不到打 `detail_empty`，不再静默退回 tooltip。
+6. **展示与推送侧收口**：`.post-title` 与后台表格补断词；meta description 先剥 URL（正则排除中文与全角标点，避免吃掉「，券后29.9」）；推送标题 60 字带省略号；后台标题文案 30→120 字。
+7. **存量回填**：新增 `scripts/cjx8-detail-backfill.mjs`（dry-run 默认、单帖 before 备份、30 天记账原子落盘、部分失败非零退出、重定向只允许站内 `/post/` 与首页）+ `deploy/detail-backfill-cron.sh`（每天 05:10，与 04:30 图片回填错开）。
+8. **测试**：新增 `tests/detail-html.test.ts`（7 例）并加入 `npm test` 显式文件清单。
+
+实测：本地库 18160 条 cjx8 帖里，标题以「…」结尾 6924 条、正文含占位/截断 14092 条、无图 13234 条、99.8% 的「直达」按钮指向聚合站来源页。`/post/2173191` 解析结果：标题完整、正文 346 字且含 `coupon.m.jd.com` 明文、图 1 张解包为 `wx3.sinaimg.cn` 原图、无 `/link/` 噪音。单帖 `--id 45321 --apply` 后正文 102→303 字、补图 2 张，重跑 `candidates=0`（幂等）。
+
+质量门（内循环）：constraints PASS、typecheck 0、lint 0、format:check 通过、`npm test` **238/238**。未跑 `npm run verify -- --full`（本机到 GitHub 不通，CI 未执行）；线上需人工执行 `deploy/` 流程后才会生效。
+
+## v0.9.22（2026-11-11）
+
+后台入口收口（生产 `43.143.21.3` 上 `http://43.143.21.3/admin/login` 匿名可见）：
+
+1. **前台彻底不暴露后台**：移除侧栏「后台管理」链接，全站不再渲染任何指向 `/admin` 的 `<a>`；登录页补 `robots: follow:false`，proxy 对 `/admin*` 统一加 `X-Robots-Tag: noindex, nofollow`（`robots.ts` 原有 `Disallow: /admin` 保留）。
+2. **来源 IP 白名单（新增 `ADMIN_ALLOWED_IPS`）**：新增纯函数 `src/lib/admin-gate.ts`，配置后白名单之外的来源访问 `/admin*` 一律重写成 **404**（与「页面不存在」完全一致，连登录页都看不到），支持精确 IP 与 IPv4 CIDR；未配置 / `0` / `off` 为 no-op，拿不到可信 IP 时不阻断（避免把管理员一起锁死），白名单写错成域名等非法条目时按「全部拒绝」处理。
+3. **IP 采信逻辑单一来源**：抽到 `src/lib/client-ip.ts`，`src/lib/req.ts`（限流键）与 `src/proxy.ts`（白名单）共用同一份实现，不再两处各写一份。
+4. **HTTP 部署可登录**：后台会话 cookie 的 `Secure` 由 `NODE_ENV === "production"` 改为跟随 `X-Forwarded-Proto`。原写死 Secure 时，纯 http 访问（`http://43.143.21.3`）浏览器会直接丢弃 Set-Cookie，表现为口令正确却一直停在登录页；非 https 时打印 `admin_cookie_insecure` 告警。**这只是让 http 部署能用，口令仍是明文传输，安全上必须尽快上 HTTPS。**
+
+质量门（本机内循环）：`verify:constraints` PASS、`typecheck` 0、`eslint` 0、`prettier --check` 通过、单测 **231/231**（新增 `tests/admin-gate.test.ts` 8 例）。本机 `next build` 未执行——另一并发会话的构建自 07:36 起一直占用 `.next`（`Another next build process is already running`），按「dev/build 不并行」的约束让行，构建证据以部署机 `docker compose build` 为准。
+
 ## v0.9.21（2026-11-11）
 
 图片回填常态化（生产 `43.143.21.3` 实测）：

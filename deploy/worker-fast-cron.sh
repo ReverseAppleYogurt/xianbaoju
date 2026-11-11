@@ -1,13 +1,14 @@
 #!/usr/bin/env bash
 # 每 1 分钟由 /etc/cron.d/xianbaoju 调用：只跑 cjx8 系源（HTML 列表源 + openapi），
 # 让分钟级更新的内容尽快入库；其余源仍由 5 分钟的 worker-cron.sh 负责。
-# 两个脚本共用 /var/lock/xianbaoju-worker.lock，避免与主通道叠加抓同一批 URL。
+# 与主通道用不同的锁：源集合不重叠（主通道排除 cjx8），共用一把锁会让
+# 每分钟的快轮把 5 分钟主轮挤掉。SQLite 并发写由 busy_timeout 兜底。
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/srv/xianbaoju}"
 ENV_FILE="$APP_DIR/.env.local"
 
-LOCK=/var/lock/xianbaoju-worker.lock
+LOCK=/var/lock/xianbaoju-worker-cjx8.lock
 exec 9>"$LOCK" 2>/dev/null || true
 if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
   exit 0
