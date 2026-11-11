@@ -123,8 +123,13 @@ const IXBK_LIST_CONFIG = {
 /**
  * 对标站（cjx8.com）的频道页是公开的结构化列表：li[data-id] 带原文 tooltip、
  * 精确 data-time、平台，分页 `?cat=17&page=2` 也开放。当成「补充源」采，
- * 不碰登录态：标题保留其压缩重写版本，正文用原文 tooltip，时间用原文时间，
+ * 不碰登录态：标题保留其压缩重写版本，正文优先用详情页，时间用原文时间，
  * source_url 指向对方帖子页，来源名写明出处。
+ *
+ * 必须抓详情页：列表的 `data-tooltip` 是站方截断过的快照（2026-11-11 实测 20 条里
+ * 95% 把链接抹成「网页链接」、图片抹成「[图]」，45% 以 ".." 结尾）。只读 tooltip
+ * 会让入库帖「正文缺尾巴 + 永久无图 + 无商品链接」，而详情页 `#content` 里
+ * 这些全都在（同一批 20 条详情页 100% 有图、35% 有站外商品/领券链接）。
  */
 const CJX8_ITEM_CONFIG = {
   item: "li[data-id]",
@@ -140,6 +145,14 @@ const CJX8_ITEM_CONFIG = {
   limit: 30,
   pages: 3,
   pageDelayMs: 600,
+  detail: true,
+  detailSelector: "#content",
+  // 与 limit 对齐：`out` 已由 knownUrls/knownTitles 过滤，全是本轮新帖，
+  // 只有前 12 条抓详情会让第 13 条起继续入库 tooltip 快照（缺图缺链接）。
+  // 稳态每轮新帖只有个位数，成本可控；首轮大批量会被 worker 300s 截断，
+  // 但截断的条目本轮不入库、下一轮会重新采到，属延迟而非丢失。
+  detailLimit: 30,
+  detailDelayMs: 500,
 };
 
 const REAL_SOURCES = [
@@ -266,7 +279,8 @@ const REAL_SOURCES = [
   },
   // 以下 12 个源补齐对标站其余微博博主频道。这些频道的作者在 routing.ts 的
   // AUTHOR_CHANNEL 里已有映射、频道也已存在，因此新增源后内容会自动落到对应频道。
-  // 注意：cjx8 列表项自带 data-tooltip 全文，无需再抓详情页（CJX8_ITEM_CONFIG 不含 detail）。
+  // 注意：列表 data-tooltip 只是截断快照（链接变「网页链接」、图片变「[图]」），
+  // 正文/图片/商品链接都要靠 CJX8_ITEM_CONFIG 里的 detail 二次抓详情页补齐。
   {
     name: "超级线报 · 佩奇线报",
     type: "html",

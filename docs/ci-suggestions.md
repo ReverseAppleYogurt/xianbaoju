@@ -327,3 +327,18 @@
 
 
 
+
+---
+
+## #19  生产 CSP 的 Trusted Types 与 Next 16/Turbopack 冲突：客户端导航整页崩（2026-11-11，AI 提；需人类决策）
+
+- **现象（可复现）**：`npm run build` 后以默认 CSP 启动，登录成功跳转（App Router 客户端导航）时页面落到 error boundary「线报局暂时不可用」，浏览器控制台：
+  `This document requires 'TrustedScriptURL' assignment` / `Failed to set the 'src' property on 'HTMLScriptElement'`。
+- **根因**：`src/lib/csp.ts:59-61` 默认下发 `require-trusted-types-for 'script'`，而 Next 16 Turbopack 的 chunk loader 直接 `script.src = url`，未创建/使用 Trusted Types policy，被浏览器拦掉 → 懒加载 chunk 失败 → 整页崩。
+  注意：直接 `goto` 的首屏 SSR 页面不受影响（脚本由服务端注入 + nonce），所以 `e2e/security.spec.ts:35`「详情页在 CSP/TT 下正常渲染」一直是绿的，覆盖不到这个问题。
+- **证据**：同一构建下 `CSP_TRUSTED_TYPES=off` 时全量 E2E 21/21 通过（含新增 `e2e/auth.spec.ts` 注册→登出→密码登录用例）；不关时 `auth.spec.ts` 两个用例均因上述 console error + error boundary 失败（`test-results/auth-*/error-context.md`）。
+- **当前处置**：只在 `playwright.config.ts` 的 `webServer.env` 里显式 `CSP_TRUSTED_TYPES=off`（项目自带回退开关，只关 TT、其余 CSP 不变）；产品代码与 `tests/security*.test.ts` 的「默认强制 TT」断言未改（属人类批准过的严格度）。
+- **待人类决策（二选一，AI 未擅自改）**：
+  1. 生产部署统一设 `CSP_TRUSTED_TYPES=off`（保留 `default-src/script-src nonce/object-src/base-uri/form-action` 等其余指令）；或
+  2. 保留 TT 并为 Next 注入 policy（需在 layout 创建 `trustedTypes.createPolicy` 并覆盖 chunk loader，属侵入式改造，风险高）。
+- **建议新增检查**：一条「生产构建 + 浏览器首访 → 登录 → 站内导航不得落 error boundary」的 E2E；现有断言只覆盖首屏 SSR，抓不到客户端导航。

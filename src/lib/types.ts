@@ -148,4 +148,8 @@ export type Activity = {
   start_at: string;
   end_at: string;
   is_active: number;
+  /** 多段纯文本正文（\n\n 分段），空串表示没有正文；渲染必须走 renderContent */
+  content: string;
+  /** 可一键复制的口令 / 短链，空串表示没有 */
+  code: string;
 };

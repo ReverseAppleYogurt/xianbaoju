@@ -162,8 +162,8 @@ export default async function AdminHome() {
         </div>
 
         <div className="field">
-          <label htmlFor="title">标题（≤30 字，含价格与机制）</label>
-          <input id="title" name="title" maxLength={60} required />
+          <label htmlFor="title">标题（≤120 字，含价格与机制）</label>
+          <input id="title" name="title" maxLength={120} required />
         </div>
 
         <div className="field">

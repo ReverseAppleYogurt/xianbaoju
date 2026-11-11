@@ -1,16 +1,29 @@
 import type { Metadata, Viewport } from "next";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import "./globals.css";
 import WorkCurtain from "@/components/work-curtain";
 import { OG_IMAGE_URL } from "@/lib/site-config";
-
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+import { SITE_URL, jsonLdSafe, siteJsonLd } from "@/lib/seo-geo";
 // 只接受 https 的自定义分享图；未配置时保持现有 /icon.svg，避免输出无效或外域图片
 const OG_IMAGE = /^https:\/\//.test(OG_IMAGE_URL) ? OG_IMAGE_URL : `${SITE_URL}/icon.svg`;
 
 const SITE_TITLE = "线报局 - 实时监控 · AI 精选 · 好价羊毛一网打尽";
 const SITE_DESCRIPTION =
   "线报局：全网实时追踪电商活动、红包、好价与羊毛线报，AI 去重精选，支持 Bark / ntfy / 钉钉 / 飞书 推送。";
+
+// 站长平台验证改为配置驱动：不配就不输出 meta 标签，避免把占位 token 发到线上。
+// 对应的域名所有权验证与 sitemap 提交由运营侧完成，见 docs/SEO-GEO管理手册.md。
+const otherVerification: Record<string, string> = {};
+if (process.env.BAIDU_SITE_VERIFICATION) {
+  otherVerification["baidu-site-verification"] = process.env.BAIDU_SITE_VERIFICATION;
+}
+if (process.env.BING_SITE_VERIFICATION) {
+  otherVerification["msvalidate.01"] = process.env.BING_SITE_VERIFICATION;
+}
+const verification: NonNullable<Metadata["verification"]> = {
+  ...(process.env.GOOGLE_SITE_VERIFICATION ? { google: process.env.GOOGLE_SITE_VERIFICATION } : {}),
+  ...(Object.keys(otherVerification).length ? { other: otherVerification } : {}),
+};
 
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
@@ -38,6 +51,7 @@ export const metadata: Metadata = {
   robots: { index: true, follow: true },
   // canonical 由各页面自行声明，根级声明会污染所有子页
   alternates: { types: { "application/rss+xml": "/rss.xml" } },
+  ...(Object.keys(verification).length ? { verification } : {}),
 };
 
 export const viewport: Viewport = {
@@ -51,6 +65,9 @@ export const viewport: Viewport = {
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const jar = await cookies();
+  // 生产 CSP 用 nonce 放行内联 JSON-LD；与 proxy.ts 注入的 x-nonce 保持一致
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
+  const siteLd = jsonLdSafe(siteJsonLd(SITE_URL));
   const theme = jar.get("theme")?.value;
   const cls =
     theme === "dark-theme" ? "dark-theme" : theme === "work-theme" ? "work-theme" : "light-theme";
@@ -66,8 +83,14 @@ if(!f&&m.indexOf('getBoundingClientRect')!==-1){e.preventDefault();}
   return (
     <html lang="zh-CN">
       <head>
+        {/* 站点级实体图谱：WebSite + SearchAction + Organization，供搜索引擎与生成式引擎识别 */}
+        <script
+          type="application/ld+json"
+          nonce={nonce}
+          dangerouslySetInnerHTML={{ __html: siteLd }}
+        />
         {process.env.NODE_ENV !== "production" ? (
-          <script dangerouslySetInnerHTML={{ __html: devGuard }} />
+          <script nonce={nonce} dangerouslySetInnerHTML={{ __html: devGuard }} />
         ) : null}
       </head>
       <body className={cls}>

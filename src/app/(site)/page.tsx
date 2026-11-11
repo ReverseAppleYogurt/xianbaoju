@@ -1,7 +1,7 @@
 import Link from "next/link";
 import Feed from "@/components/feed";
 import Pagination from "@/components/pagination";
-import { getChannels, listPosts, PAGE_SIZE } from "@/lib/queries";
+import { getActiveAds, getChannels, listPosts, PAGE_SIZE } from "@/lib/queries";
 import { toFeedItems } from "@/lib/feed-items";
 import { safeColor } from "@/lib/safe-url";
 
@@ -10,8 +10,9 @@ export const dynamic = "force-dynamic";
 /**
  * 首页：零图、一行一条、SSR 直出。
  *
- * 活动磁贴/排行/PWA/广告都已有独立入口（/huodong、/rank/[window]、/app），
- * 首页只保留「搜索 + 频道 + 50 条列表 + 分页」，对齐线报站「扫一眼」的使用场景。
+ * 活动磁贴/排行/PWA 都已有独立入口（/huodong、/rank/[window]、/app），
+ * 首页保持「搜索 + 频道 + 50 条列表 + 分页」的信息密度；仅当后台配置了有效推广位时，
+ * 由 Feed 在指定位置插入 1 条标注「推广」的入口（默认种子广告仍处于激活状态），让首页内容也具备变现能力。
  */
 export default async function HomePage({
   searchParams,
@@ -26,6 +27,8 @@ export default async function HomePage({
     listPosts({ page }),
     getChannels(),
   ]);
+  // 推广位查询异常不能拖垮首页：降级为空数组，信息流照常 SSR 直出
+  const ads = await getActiveAds().catch(() => []);
   const topChannels = channels.filter((c) => c.post_count > 0).slice(0, 16);
 
   return (
@@ -43,6 +46,7 @@ export default async function HomePage({
 
       <Feed
         items={toFeedItems(items)}
+        ad={ads[0]}
         total={total}
         pageSize={PAGE_SIZE}
         page={effectivePage}

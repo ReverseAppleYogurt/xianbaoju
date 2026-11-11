@@ -156,6 +156,17 @@ CREATE TABLE IF NOT EXISTS login_codes (
   created_at TEXT NOT NULL
 );
 
+-- 图形验证码票据：答案留在服务端（不放 cookie），cookie 只带 id，校验时一次性置 used。
+-- 注意：这里不建 users.password_hash —— 老库要 ALTER TABLE 补列，见 migrations.ts v5；
+-- 两处都写会让新库先建出带列的表、迁移再 ADD COLUMN 时 duplicate column 报错（同 v3 的教训）。
+CREATE TABLE IF NOT EXISTS captchas (
+  id TEXT PRIMARY KEY,
+  code TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  used INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS favorites (
   user_id INTEGER NOT NULL,
   post_id INTEGER NOT NULL,
@@ -246,6 +257,8 @@ CREATE INDEX IF NOT EXISTS idx_posts_status_pin ON posts(
 CREATE INDEX IF NOT EXISTS idx_read_marks_user_time ON read_marks(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_favorites_user_time ON favorites(user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_login_codes_email ON login_codes(email);
+-- 每次出图前按 (used, expires_at) 清失效票据，清理与校验都靠这张表的行数增长
+CREATE INDEX IF NOT EXISTS idx_captchas_expires ON captchas(expires_at);
 -- 反馈列表实为 ORDER BY created_at DESC，与索引列序一致可避免 filesort
 CREATE INDEX IF NOT EXISTS idx_feedback_time ON feedback(created_at DESC);
 `;

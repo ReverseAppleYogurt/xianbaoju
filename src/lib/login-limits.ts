@@ -42,3 +42,41 @@ export function checkAdminLoginLimit(ip: string): boolean {
   if (ip !== "local") buckets.push([`admin-login:${ip}`, 8, 10 * 60_000]);
   return consumeAll(buckets);
 }
+
+/**
+ * 图形验证码出图限流。出图会写一行 captchas，必须有上限，否则就是磁盘/CPU 放大器的入口。
+ * per-IP 桶在 ip === "local" 时退化为全站桶会锁死所有人，故只在拿到真实 IP 时启用。
+ */
+export function checkCaptchaLimit(ip: string): boolean {
+  const buckets: Bucket[] = [["captcha:__global", 600, 10 * 60_000]];
+  if (ip !== "local") buckets.push([`captcha:${ip}`, 30, 10 * 60_000]);
+  return consumeAll(buckets);
+}
+
+/**
+ * 密码登录的「每次尝试」限流（IP + 全站）。
+ *
+ * 单邮箱维度不能放在这里同步扣：密码错误才该计入，否则攻击者随便试 10 次
+ * 就能把受害者邮箱的桶打满、让其无法登录（与验证码链路同一条教训，见 checkSendCodeLimit 注释）。
+ * 失败计数由 action 在 verifyPassword 返回 false 后调用 penalizePasswordFail。
+ */
+export function checkPasswordLoginLimit(ip: string): boolean {
+  const buckets: Bucket[] = [["login-pwd:__global", 200, 10 * 60_000]];
+  if (ip !== "local") buckets.push([`login-pwd:${ip}`, 10, 10 * 60_000]);
+  return consumeAll(buckets);
+}
+
+/** 记录一次密码登录失败；返回 false 表示该邮箱失败次数已超限，应直接拒绝继续尝试 */
+export function penalizePasswordFail(email: string): boolean {
+  return rateLimit(`login-pwd:email:${email}`, 10, 10 * 60_000).ok;
+}
+
+/**
+ * 注册限流。注册是「写库 + 发信」的组合动作，比登录更贵：
+ * per-IP 5 次/小时足够真人用，全站 30 次/小时防止被当成批量养号入口。
+ */
+export function checkRegisterLimit(ip: string): boolean {
+  const buckets: Bucket[] = [["register:__global", 30, 60 * 60_000]];
+  if (ip !== "local") buckets.push([`register:${ip}`, 5, 60 * 60_000]);
+  return consumeAll(buckets);
+}

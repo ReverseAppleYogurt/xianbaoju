@@ -24,6 +24,45 @@ function pickSrc(attrs: string): string {
  * 所以图床白名单在这里不产生任何收益，只会在采集阶段永久丢掉新图床的证据图。
  * 白名单仍然只服务于 optimizer（image-hosts.ts / next.config.ts），两者从此解耦。
  */
+/** 代理图容器：搜狗缩略图 / 豆瓣代理，真实图地址在 `?url=` 参数里 */
+const PROXY_HOST_RE = /(^|\.)sogoucdn\.com$/i;
+const PROXY_PATH_RE = /\/douban-proxy$/i;
+
+/**
+ * 代理图 → 内层原图。
+ *
+ * 返回 `undefined` 表示「不是代理图，调用方按原样处理」；
+ * 返回 `null` 表示「是代理图但内层不是 https，必须整张丢弃」——
+ * 搜狗/豆瓣缩略图会过期、且不支持 https 的图床存进来就是长期破图，
+ * 这种情况按「无图」处理，比存一个不可用地址更诚实。
+ */
+export function resolveProxiedImage(raw: string, baseUrl: string): string | null | undefined {
+  const value = String(raw ?? "").trim();
+  if (!value) return undefined;
+  let url: URL;
+  try {
+    url = new URL(value, baseUrl || "https://example.invalid");
+  } catch {
+    return undefined;
+  }
+  const isProxy = PROXY_HOST_RE.test(url.hostname) || PROXY_PATH_RE.test(url.pathname);
+  if (!isProxy) return undefined;
+  const inner = url.searchParams.get("url");
+  // 已经是代理域名却取不到内层地址（参数缺失/被裁掉）：按无图处理，
+  // 别把会过期的缩略图当成原图入库
+  if (!inner) return null;
+  try {
+    const real = new URL(inner);
+    if (real.protocol === "https:") return real.toString();
+    // 内层是 http（该图床不支持 https）：外层代理地址本身是 https 且能正常显示，
+    // 退回用它。整张丢弃会让这类帖永久「无图」，与「补齐图片」的目标相反。
+    if (real.protocol === "http:") return url.toString();
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 function isSafeImageUrl(value: string): boolean {
   const v = String(value ?? "").trim();
   if (!v || v.startsWith("data:") || SKIP.test(v) || TINY.test(v)) return false;
@@ -57,12 +96,18 @@ function collectImages(
     const raw = pickSrc(match[1]);
     if (!raw || raw.startsWith("data:") || SKIP.test(raw) || TINY.test(raw)) continue;
 
+    // 搜狗缩略图 / 豆瓣代理还原成内层原图：不还原就会把会过期的缩略图当证据图入库
+    const proxied = resolveProxiedImage(raw, baseUrl);
+    if (proxied === null) continue; // 内层不是 https：按「无图」处理，不存坏链
+
     let url: string;
     try {
-      url = new URL(raw, baseUrl || "https://example.invalid").toString();
+      url = new URL(proxied ?? raw, baseUrl || "https://example.invalid").toString();
     } catch {
       continue;
     }
+    // 解包后的真实地址同样要过表情/图标过滤（内层可能是 .gif）
+    if (SKIP.test(url) || TINY.test(url)) continue;
     if (!accept(url) || seen.has(url)) continue;
 
     seen.add(url);

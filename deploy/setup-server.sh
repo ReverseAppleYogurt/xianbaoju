@@ -69,11 +69,12 @@ echo "==> 2/7 部署 .env.local（随机密钥 + 真实域名）"
 if [ ! -f "$APP_DIR/.env.local" ]; then
   cp "$APP_DIR/deploy/.env.production" "$APP_DIR/.env.local"
   sed -i "s|^NEXT_PUBLIC_SITE_URL=.*|NEXT_PUBLIC_SITE_URL=https://$DOMAIN|" "$APP_DIR/.env.local"
-  chmod 600 "$APP_DIR/.env.local"
   echo "已生成 .env.local"
 else
   echo "沿用现有 .env.local（不覆盖，保护已填的 SMTP 等配置）"
 fi
+# 无条件收紧：手工 scp/cp 上来的 .env.local 常是 644，里面有 ADMIN_PASSWORD/WORKER_TOKEN/SMTP_PASS
+chmod 600 "$APP_DIR/.env.local"
 
 echo "==> 3/7 配置 Nginx 反代（SSE 关缓冲 / 采集接口长超时 / 反代层限流）"
 # limit_req_zone 只能定义在 http{}：conf.d/*.conf 会被 nginx.conf 的 http{} include，
@@ -145,6 +146,8 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # 详情回填（完整正文 + 标题 + 图片 + 商品链接）：每天 05:10，与图片回填错开，避免同一时段双份爬取触发 WAF
 10 5 * * * root $APP_DIR/deploy/detail-backfill-cron.sh >> /var/log/xianbaoju-backfill.log 2>&1
 # 备份不在这里配：compose 的 backup sidecar 每天跑一次，两套并写同一目录会冲突
+# Docker 清理：每次 up --build 都会留下悬空镜像，40G 盘不清会被吃满
+15 5 * * * root docker image prune -f --filter "until=168h" >/dev/null 2>&1; docker builder prune -f --filter "until=168h" >/dev/null 2>&1
 EOF
 chmod 644 /etc/cron.d/xianbaoju
 # 日志轮转：worker 每 5 分钟、health 每分钟追加，不轮转会无限增长

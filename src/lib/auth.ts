@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { insecureDevAllowed, securityConfigIssues } from "./security-config";
 
 const COOKIE = "zh_admin";
@@ -140,14 +140,35 @@ export async function isAdmin(): Promise<boolean> {
   return Date.now() - iatMs <= maxSessionMs();
 }
 
+/**
+ * cookie 的 Secure 只取决于「本次请求是否真的走 https」。
+ *
+ * 原先写死 `NODE_ENV === "production"`：纯 http 部署（未备案只能用 IP 访问）时，
+ * 浏览器会直接丢弃带 Secure 的 Set-Cookie，表现为「口令正确但一直停在登录页」。
+ * `x-forwarded-proto` 由 deploy/nginx.conf 用 `$scheme` 覆盖，客户端伪造无效；
+ * 没有该头（本机直连）时退回 NODE_ENV 判断，保持原有行为。
+ * 注意：http 下 cookie 与口令都是明文传输，这只是让部署能用，不等于安全——应尽快上 https。
+ */
+async function requestIsHttps(): Promise<boolean> {
+  const h = await headers();
+  const proto = (h.get("x-forwarded-proto") ?? "").split(",")[0].trim().toLowerCase();
+  if (proto === "https") return true;
+  if (proto === "http") return false;
+  return process.env.NODE_ENV === "production";
+}
+
 /** 仅在 Server Action / Route Handler 中调用 */
 export async function signIn(password: string): Promise<boolean> {
   if (!safeEqual(password, adminPassword())) return false;
+  const secure = await requestIsHttps();
+  if (!secure) {
+    console.warn(JSON.stringify({ event: "admin_cookie_insecure", reason: "plain-http" }));
+  }
   const jar = await cookies();
   jar.set(COOKIE, issueToken(), {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure,
     path: "/",
     maxAge: Math.floor(ttlMs() / 1000),
   });

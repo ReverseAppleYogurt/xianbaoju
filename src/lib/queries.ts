@@ -278,14 +278,36 @@ function rankPostsUncached(window: RankWindow, since: string) {
   );
 }
 
-export async function getActivities(): Promise<Activity[]> {
-  return cached("activities", 30_000, () => {
+/**
+ * 活动页要同时展示「进行中」和「已结束」两段：只查有效活动的话，一条活动到期后
+ * 整页会静默变空（2026-11-11 实测京东/淘宝两条 11-09 到期后 /huodong 只剩拼多多一条，
+ * 京东/淘宝两个 tab 直接显示"暂无活动"）。
+ *
+ * 分组用的 now 在查询层取一次，页面渲染期间不再调 Date.now()（会触发 react-hooks/purity）。
+ */
+export async function getActivitiesWithState(): Promise<{ live: Activity[]; ended: Activity[] }> {
+  return cached("activities:all", 30_000, async () => {
     const now = stampMinutesAgo(0);
-    return all<Activity>(
-      `SELECT * FROM activities WHERE is_active = 1 AND start_at <= ? AND end_at >= ? ORDER BY id ASC`,
+    // 两条 SQL 而不是「查全表再在 JS 里打标」：返回的每行都是纯 Activity，
+    // 不用解构剔除派生字段（否则 eslint 会为占位的 _live 报 unused-vars）。
+    const live = await all<Activity>(
+      `SELECT * FROM activities
+        WHERE is_active = 1 AND start_at <= ? AND end_at >= ? ORDER BY id ASC`,
       [now, now]
     );
+    const ended = await all<Activity>(
+      `SELECT * FROM activities
+        WHERE is_active = 1 AND (start_at > ? OR end_at < ?) ORDER BY id ASC`,
+      [now, now]
+    );
+    return { live, ended };
   });
+}
+
+/** 只要「当前有效」的活动（历史调用方语义不变） */
+export async function getActivities(): Promise<Activity[]> {
+  const { live } = await getActivitiesWithState();
+  return live;
 }
 
 export async function getStats() {
@@ -1078,6 +1100,8 @@ export type UserRow = {
   nickname: string;
   role: string;
   created_at: string;
+  /** 空串 = 该账号没设过密码（仅验证码登录创建的老账号），不能用它做校验 */
+  password_hash?: string;
 };
 
 export async function findUserByEmail(email: string) {
@@ -1094,6 +1118,66 @@ export async function createUser(email: string, nickname: string) {
     `INSERT OR IGNORE INTO users (email, nickname, role, created_at) VALUES (?, ?, 'user', ?)`,
     [email, nickname, stampMinutesAgo(0)]
   );
+}
+
+/**
+ * 注册：建号时就带上密码哈希。
+ * OR IGNORE 与 createUser 同理（并发注册同一邮箱只落一行），调用方必须回查确认
+ * password_hash 真的是自己写进去的那份，否则会出现「注册成功但密码是别人的」。
+ */
+export async function createUserWithPassword(
+  email: string,
+  nickname: string,
+  passwordHash: string
+) {
+  return insert(
+    `INSERT OR IGNORE INTO users (email, nickname, role, password_hash, created_at)
+     VALUES (?, ?, 'user', ?, ?)`,
+    [email, nickname, passwordHash, stampMinutesAgo(0)]
+  );
+}
+
+/** 给「仅验证码登录创建过」的账号补设密码（注册流程里的升级路径） */
+export async function setUserPassword(userId: number, passwordHash: string): Promise<boolean> {
+  const changes = await runWithChanges(`UPDATE users SET password_hash = ? WHERE id = ?`, [
+    passwordHash,
+    userId,
+  ]);
+  return changes === 1;
+}
+
+/* ---------------- captchas（图形验证码票据） ---------------- */
+
+/**
+ * 落一张图形验证码票据。答案只存服务端，cookie 里只有 id。
+ * 顺手清掉已用/过期的行：与 saveLoginCode 同思路，避免明文答案长期留库、表无限增长。
+ */
+export async function insertCaptcha(id: string, code: string, ttlMinutes = 3) {
+  await run(`DELETE FROM captchas WHERE used = 1 OR expires_at < ?`, [stampMinutesAgo(0)]);
+  await insert(
+    `INSERT INTO captchas (id, code, expires_at, used, created_at) VALUES (?, ?, ?, 0, ?)`,
+    [id, code, stampMinutesAgo(-ttlMinutes), stampMinutesAgo(0)]
+  );
+}
+
+/**
+ * 一次性消费图形验证码。
+ *
+ * 与 consumeLoginCode 同样把「选中 + 置 used」合并成一条 UPDATE，用 changes===1 判定：
+ * 先 SELECT 再 UPDATE 的话，并发两个请求可以用同一张图各提交一次。
+ * 无论对错都要置 used —— 否则同一张图可以被反复用来猜密码。
+ */
+export async function consumeCaptcha(id: string, code: string): Promise<boolean> {
+  const changes = await runWithChanges(
+    `UPDATE captchas SET used = 1 WHERE id = ? AND code = ? AND used = 0 AND expires_at >= ?`,
+    [id, code, stampMinutesAgo(0)]
+  );
+  // 命中失败也要把这张票据作废（可能是答案错，也可能是过期）；单独一条 UPDATE 保证
+  // 「答案错但票据仍有效」不会发生，从而杜绝离线/在线反复试同一张图。
+  if (changes !== 1) {
+    await run(`UPDATE captchas SET used = 1 WHERE id = ? AND used = 0`, [id]);
+  }
+  return changes === 1;
 }
 
 export async function saveLoginCode(email: string, code: string, ttlMinutes = 10) {

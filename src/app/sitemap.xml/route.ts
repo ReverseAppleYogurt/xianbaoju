@@ -1,56 +1,55 @@
 import { getChannels, listPosts } from "@/lib/queries";
-import { escapeXml } from "@/lib/html";
+import { SITEMAP_PAGE_SIZE, SITE_URL, buildUrlset, isoDay, type SitemapEntry } from "@/lib/seo-geo";
 
 export const dynamic = "force-dynamic";
 
-const SITE = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
-
 export async function GET() {
-  // 库已过 2000 条，只收前 500 条会让大部分详情页进不了索引（单文件 sitemap 上限是 5 万条）
+  // 主表覆盖最新 5000 条；更早的线报由 /sitemap-index.xml 指向的分片承载，
+  // 避免库增长后大量详情页掉出索引（原先硬上限 5000 是隐形天花板）。
   const [channels, { items }] = await Promise.all([
     getChannels(),
-    listPosts({ page: 1, pageSize: 5000 }),
+    listPosts({ page: 1, pageSize: SITEMAP_PAGE_SIZE }),
   ]);
 
-  // 静态页内容随构建变化，用请求时间作为 lastmod
-  const now = new Date().toISOString();
+  // 同一天内保持稳定：此前用请求时间的完整 ISO 串，每次抓取 lastmod 都变，
+  // 会让搜索引擎误判整站频繁更新。
+  const today = isoDay(new Date());
   // 空频道不进 sitemap：post_count 为 0 的频道没有已发布内容，会拉低质量分
   const visibleChannels = channels.filter((c) => Number(c.post_count || 0) > 0);
 
-  const urls = [
-    { loc: "/", priority: "1.0", lastmod: now },
-    { loc: "/rank/1h", priority: "0.8", lastmod: now },
-    { loc: "/rank/3h", priority: "0.8", lastmod: now },
-    { loc: "/rank/6h", priority: "0.8", lastmod: now },
-    { loc: "/huodong", priority: "0.8", lastmod: now },
-    { loc: "/nav", priority: "0.6", lastmod: now },
-    { loc: "/push", priority: "0.6", lastmod: now },
-    { loc: "/app", priority: "0.5", lastmod: now },
-    { loc: "/friend", priority: "0.3", lastmod: now },
-    { loc: "/about", priority: "0.4", lastmod: now },
-    { loc: "/about/privacy", priority: "0.3", lastmod: now },
-    { loc: "/about/terms", priority: "0.3", lastmod: now },
-    ...visibleChannels.map((c) => ({ loc: `/c/${c.slug}`, priority: "0.7", lastmod: now })),
+  const staticPages: SitemapEntry[] = [
+    { path: "/", priority: "1.0", changefreq: "hourly", lastmod: today },
+    { path: "/rank/1h", priority: "0.8", changefreq: "hourly", lastmod: today },
+    { path: "/rank/3h", priority: "0.8", changefreq: "hourly", lastmod: today },
+    { path: "/rank/6h", priority: "0.8", changefreq: "hourly", lastmod: today },
+    { path: "/huodong", priority: "0.8", changefreq: "daily", lastmod: today },
+    { path: "/nav", priority: "0.6", changefreq: "weekly", lastmod: today },
+    { path: "/push", priority: "0.6", changefreq: "monthly", lastmod: today },
+    { path: "/app", priority: "0.5", changefreq: "monthly", lastmod: today },
+    { path: "/friend", priority: "0.3", changefreq: "monthly", lastmod: today },
+    { path: "/about", priority: "0.4", changefreq: "monthly", lastmod: today },
+    { path: "/about/privacy", priority: "0.3", changefreq: "monthly", lastmod: today },
+    { path: "/about/terms", priority: "0.3", changefreq: "monthly", lastmod: today },
+  ];
+
+  const entries: SitemapEntry[] = [
+    ...staticPages,
+    ...visibleChannels.map((c) => ({
+      path: `/c/${c.slug}`,
+      priority: "0.7",
+      changefreq: "hourly",
+      lastmod: today,
+    })),
     ...items.map((p) => ({
-      loc: `/p/${p.id}`,
+      path: `/p/${p.id}`,
       priority: "0.6",
-      lastmod: p.published_at.replace(" ", "T"),
+      changefreq: "never",
+      // 只用日期，不带时区后缀：本地时间串直接拼 T 会被当成 UTC，造成 8 小时偏差
+      lastmod: isoDay(p.published_at),
     })),
   ];
 
-  const xml = `<?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${urls
-  .map(
-    (u) =>
-      `  <url><loc>${escapeXml(`${SITE}${u.loc}`)}</loc>${
-        "lastmod" in u && u.lastmod ? `<lastmod>${escapeXml(u.lastmod)}</lastmod>` : ""
-      }<priority>${escapeXml(u.priority)}</priority></url>`
-  )
-  .join("\n")}
-</urlset>`;
-
-  return new Response(xml, {
+  return new Response(buildUrlset(SITE_URL, entries), {
     headers: {
       "Content-Type": "application/xml; charset=utf-8",
       "Cache-Control": "public, max-age=300",

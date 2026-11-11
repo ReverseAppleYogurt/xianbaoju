@@ -419,14 +419,26 @@ async function runSourceUnlocked(sourceId: number): Promise<IngestResult> {
     error = (err as Error).message || "抓取失败";
   }
 
-  const batch = await ingestItems({
-    sourceId: source.id,
-    sourceName: source.name,
-    sourceUrl: source.url,
-    channelId: source.channel_id,
-    platform: source.platform,
-    items,
-  });
+  // 入库异常必须自己兜住：抛出去会让 recordSourceRun 不执行（该源永远停在旧 last_run_at），
+  // 并顺着 runActiveSources 的串行循环把后面所有源一起带走。
+  let batch: Awaited<ReturnType<typeof ingestItems>> = {
+    added: 0,
+    skipped: 0,
+    pushed: 0,
+    ids: [],
+  };
+  try {
+    batch = await ingestItems({
+      sourceId: source.id,
+      sourceName: source.name,
+      sourceUrl: source.url,
+      channelId: source.channel_id,
+      platform: source.platform,
+      items,
+    });
+  } catch (err) {
+    error = error || (err as Error).message || "入库失败";
+  }
 
   const finishedAt = stamp();
   await recordSourceRun({
@@ -470,7 +482,20 @@ export async function runActiveSources(
   });
   const results: IngestResult[] = [];
   for (const source of sources) {
-    results.push(await runSource(source.id));
+    // 单源异常不能拖垮整批：快通道 7 个源、主通道 9 个源串行，一个 throw 会让后面全跳过
+    try {
+      results.push(await runSource(source.id));
+    } catch (err) {
+      results.push({
+        sourceId: source.id,
+        sourceName: source.name,
+        fetched: 0,
+        added: 0,
+        skipped: 0,
+        error: (err as Error).message || "采集异常",
+        pushed: 0,
+      });
+    }
   }
   return results;
 }

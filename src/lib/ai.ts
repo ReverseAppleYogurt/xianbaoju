@@ -77,24 +77,29 @@ function clip(text: string, max = MAX_TITLE): string {
   return chars.length > max ? `${chars.slice(0, max).join("")}…` : text;
 }
 
+/** 去重 / 列表预览用的短标题（30 字 + 省略号），口径与历史数据保持一致 */
+export function shortenTitle(text: string, max = MAX_TITLE): string {
+  return clip(text, max);
+}
+
 /** 规则版标题：保价格、保机制词、去语气词与链接 */
-export function ruleTitle(raw: string): string {
+export function ruleTitle(raw: string, maxTitle = MAX_TITLE): string {
   let text = clean(raw);
   text = text.replace(/^(线报|羊毛|好价|爆料)[：:]\s*/, "");
   text = text.replace(/[!！~～]{2,}/g, "！");
   text = text.replace(/(有没有|有没有人|姐妹们|家人们|速冲|冲冲冲|赶紧)/g, " ");
   text = text.replace(/\s+/g, " ").trim();
   if (!text) text = "新线报";
-  return clip(text);
+  return clip(text, maxTitle);
 }
 
 type LlmResult = { title: string; engine: "llm" | "rule" };
 
-async function llmTitle(raw: string, platform: string): Promise<LlmResult> {
+async function llmTitle(raw: string, platform: string, maxTitle = MAX_TITLE): Promise<LlmResult> {
   const base = process.env.AI_BASE_URL || "https://api.deepseek.com/v1";
   const key = process.env.AI_API_KEY;
   const model = process.env.AI_MODEL || "deepseek-chat";
-  const fallback: LlmResult = { title: ruleTitle(raw), engine: "rule" };
+  const fallback: LlmResult = { title: ruleTitle(raw, maxTitle), engine: "rule" };
   if (!key) return fallback;
 
   try {
@@ -111,8 +116,7 @@ async function llmTitle(raw: string, platform: string): Promise<LlmResult> {
         messages: [
           {
             role: "system",
-            content:
-              "你是中文优惠线报编辑。把用户给的原文压成一条标题：不超过30个汉字，保留价格、券额、件数等关键数字与机制词（领券/叠加/拍2件/国补后），去掉表情、链接、口语寒暄和夸张词。只输出标题本身，不要引号。",
+            content: `你是中文优惠线报编辑。把用户给的原文整理成一条标题：不超过${maxTitle}个字符，保留价格、券额、件数等关键数字与机制词（领券/叠加/拍2件/国补后），去掉表情、链接、口语寒暄和夸张词。只输出标题本身，不要引号。`,
           },
           {
             role: "user",
@@ -128,12 +132,24 @@ async function llmTitle(raw: string, platform: string): Promise<LlmResult> {
     };
     const content = data.choices?.[0]?.message?.content?.trim();
     if (!content) return fallback;
-    return { title: clip(clean(content)), engine: "llm" };
+    return { title: clip(clean(content), maxTitle), engine: "llm" };
   } catch {
     return fallback;
   }
 }
 
-export async function rewriteTitle(raw: string, platform = ""): Promise<LlmResult> {
-  return llmTitle(raw, platform);
+/**
+ * 标题重写。
+ *
+ * `maxTitle` 默认仍是 30（列表卡片 / 去重口径），入库时传更大的值：
+ * 原来对所有来源一律压到 30 字，聚合站的长标题会被永久截断成
+ * 「SIINSIIN服饰合集39.9元起，微压瘦腿袜69.9元，…」，尾部商品名与价格全丢，
+ * 而且省略号是**存进库**的，展示层再想还原也还原不回来。
+ */
+export async function rewriteTitle(
+  raw: string,
+  platform = "",
+  maxTitle = MAX_TITLE
+): Promise<LlmResult> {
+  return llmTitle(raw, platform, maxTitle);
 }

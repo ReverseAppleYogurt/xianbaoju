@@ -8,6 +8,7 @@ import PostGallery from "@/components/post-gallery";
 import ShareButton from "@/components/share-button";
 import { getComments, getPost, getRelated, isFavorited } from "@/lib/queries";
 import { excerpt, renderContent } from "@/lib/html";
+import { expandTarget, monetizedLinks, stripExpandPlaceholder } from "@/lib/post-cta";
 import { imgProxyUrl } from "@/lib/img-proxy";
 import { money, relativeTime, shortStamp } from "@/lib/format";
 import { currentUser } from "@/lib/user-auth";
@@ -75,13 +76,20 @@ export async function generateMetadata({
   // 避免把 IP 字面量、内网地址、http/SVG 之类不可抓取的 URL 塞进分享卡片。
   const rawImage = absoluteImage(post.images[0]?.url || post.image);
   const image = isStorableImage(rawImage) ? rawImage : "";
+  // 正文现在保留商品外链明文（用户能直接点），但摘要里一条 URL 就能吃掉大半个预算，
+  // 还常被截成半截 URL —— 生成 meta 前先剥掉，摘要只留可读文案。
+  // 字符类必须排除中文与全角标点：`\S+` 会一路吃到行尾，把「，券后29.9」整段删掉。
+  const summarySource = stripExpandPlaceholder(post.content).replace(
+    /https?:\/\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g,
+    " "
+  );
   return {
     title: post.title,
-    description: excerpt(post.content, 120),
+    description: excerpt(summarySource, 120),
     alternates: { canonical: `/p/${post.id}` },
     openGraph: {
       title: post.title,
-      description: excerpt(post.content, 120),
+      description: excerpt(summarySource, 120),
       type: "article",
       ...(image ? { images: [image] } : {}),
     },
@@ -106,7 +114,10 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
 
   const user = await currentUser();
   const favorited = user ? await isFavorited(user.id, post.id) : false;
-  const link = post.links[0];
+  const links = monetizedLinks(post.links);
+  const link = links[0];
+  const bodyContent = stripExpandPlaceholder(post.content);
+  const expand = expandTarget(post.links, post.content);
   const postUrl = `${SITE_URL}/p/${post.id}`;
   const leadImage = post.images[0]?.url || post.image;
   const imageUrl = absoluteImage(leadImage);
@@ -189,16 +200,16 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           </div>
         </header>
 
+        <div
+          className="post-body"
+          dangerouslySetInnerHTML={{ __html: renderContent(bodyContent) }}
+        />
+
         <PostGallery
           images={post.images
             .filter((image) => isStorableImage(image.url))
             .map((image) => ({ ...image, url: imgProxyUrl(image.url) }))}
           alt={post.title}
-        />
-
-        <div
-          className="post-body"
-          dangerouslySetInnerHTML={{ __html: renderContent(post.content) }}
         />
 
         <div className="post-actions">
@@ -213,9 +224,30 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
               >
                 <IconExternal /> {link.is_broken ? "仍要打开" : link.label || "打开活动页"}
               </a>
+              {expand?.truncated && !link.is_broken ? (
+                <a
+                  className="btn btn-ghost"
+                  href={expand.href}
+                  target="_blank"
+                  rel="nofollow noopener noreferrer"
+                >
+                  <IconExternal /> 展开全文 · 查看完整内容
+                </a>
+              ) : null}
               <span className="tag">推广</span>
             </>
           ) : null}
+          {links.slice(1).map((extra) => (
+            <a
+              key={extra.id}
+              className="btn btn-ghost"
+              href={`/go/${extra.id}`}
+              target="_blank"
+              rel="nofollow noopener noreferrer"
+            >
+              <IconExternal /> {extra.label || "打开活动页"}
+            </a>
+          ))}
           <CopyButton text={post.title} label="复制标题" />
           {link ? <CopyButton text={link.target_url} label="复制链接" /> : null}
           <ShareButton title={post.title} url={postUrl} />

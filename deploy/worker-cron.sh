@@ -25,9 +25,15 @@ if [ -z "$TOKEN" ]; then
 fi
 
 echo "$(date -Is) 触发采集"
+# token 走 header 文件：写在 -H "x-worker-token: $TOKEN" 里会出现在 ps 的 argv，
+# 同机任何用户都能读 /proc/<pid>/cmdline。
+HDR=$(mktemp)
+chmod 600 "$HDR"
+printf 'x-worker-token: %s\n' "$TOKEN" > "$HDR"
 curl -fsS --max-time 310 -X POST \
+  -H @"$HDR" \
   -H "content-type: application/json" \
-  -H "x-worker-token: $TOKEN" \
   -d '{}' \
-  "http://127.0.0.1:3000/api/worker/run"
+  "http://127.0.0.1:3000/api/worker/run" || true
+rm -f "$HDR"
 echo

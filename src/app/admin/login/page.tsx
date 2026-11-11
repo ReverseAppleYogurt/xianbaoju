@@ -1,7 +1,11 @@
 import type { Metadata } from "next";
 import { loginAction } from "../actions";
 
-export const metadata: Metadata = { title: "后台登录", robots: { index: false } };
+// 后台登录页不被索引、不被跟链：地址只掌握在管理员手里，不靠搜索引擎发现
+export const metadata: Metadata = {
+  title: "后台登录",
+  robots: { index: false, follow: false },
+};
 
 export default async function AdminLoginPage({
   searchParams,

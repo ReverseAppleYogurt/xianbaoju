@@ -253,6 +253,36 @@ test("正文清洗：去掉面包屑/版权/评论/内联脚本噪声", () => {
   assert.ok(!looksPolluted(out), "清洗后不再被判脏");
 });
 
+test("正文清洗：含 URL 的「查看原文」行保留，纯占位行仍删除", () => {
+  const raw = [
+    "查看原文原文收藏文章收藏复制文案复制",
+    "查看原文 https://item.jd.com/100012043978.html",
+    "原文收藏 https://coupon.m.jd.com/coupons/show.action?linkKey=ABC",
+    "云南白药 养元青洗发水",
+  ].join("\n");
+  const out = cleanDetailText(raw);
+  assert.ok(out.includes("https://item.jd.com/100012043978.html"), "外链明文不能被整行删掉");
+  assert.ok(out.includes("https://coupon.m.jd.com/coupons/show.action?linkKey=ABC"));
+  assert.ok(!out.includes("查看原文原文收藏文章收藏复制文案复制"), "纯占位行仍要清掉");
+  assert.ok(out.includes("云南白药"), "正常正文不受影响");
+});
+
+test("正文清洗：含 URL 的模板噪声行仍按原规则删除", () => {
+  const raw = [
+    "首页/微博线报/果蔬/文章 https://news.ixbk.net/a.html",
+    "版权说明：https://news.ixbk.net/copyright",
+    'var u="https://evil.example.com/x"',
+    "查看原文原文收藏文章收藏复制文案复制",
+    "云南白药 养元青洗发水",
+  ].join("\n");
+  const out = cleanDetailText(raw);
+  assert.ok(!out.includes("首页/微博线报"), "含 URL 的面包屑仍是噪声");
+  assert.ok(!out.includes("版权说明"), "含 URL 的版权行仍是噪声");
+  assert.ok(!out.includes("var u="), "含 URL 的脚本残片仍是噪声");
+  assert.ok(!out.includes("查看原文原文收藏文章收藏复制文案复制"));
+  assert.ok(out.includes("云南白药"), "正常正文不受影响");
+});
+
 test("演示数据清理：清掉种子与演示源产出并打标记，真实内容不动（幂等）", async () => {
   const SQL = await initSqlJs({
     wasmBinary: Uint8Array.from(fs.readFileSync("node_modules/sql.js/dist/sql-wasm.wasm")).buffer,
@@ -319,4 +349,98 @@ test("发码限流：冷却拒绝时不消耗单邮箱小时配额", () => {
   }
   // 逐层「检查即扣」的旧实现会在这里把 3 次配额扣光，预检实现必须仍有余量
   assert.equal(peekRateLimit(`login-send:email:${email}`, 3, 60 * 60_000), true);
+});
+
+import {
+  stripExpandPlaceholder,
+  isTruncatedSnapshot,
+  monetizedLinks,
+  expandTarget,
+} from "../src/lib/post-cta.ts";
+
+test("展开占位：必胜客类文本剥掉尾部「...展开」且保留主要文字", () => {
+  const raw = "必胜客 59 元双人餐，两份主食加饮品，全国门店通用\n...展开";
+  const out = stripExpandPlaceholder(raw);
+  assert.ok(!out.includes("展开"), "占位控件文案不能留在正文里");
+  assert.ok(out.includes("必胜客"), "主要文字必须保留");
+  assert.ok(out.includes("59 元双人餐"), "价格与商品信息必须保留");
+});
+
+test("展开占位：无占位原样返回，正文中间的「展开」二字不误删", () => {
+  const plain = "必胜客 59 元双人餐，全国门店通用";
+  assert.equal(stripExpandPlaceholder(plain), plain);
+  const mid = "展开后可见完整菜单：必胜客 59 元双人餐\n...展开";
+  const out = stripExpandPlaceholder(mid);
+  assert.ok(out.includes("展开后可见完整菜单"), "正文中间的「展开」是正常语义，不能删");
+  assert.ok(!out.endsWith("...展开"));
+  assert.ok(out.endsWith("59 元双人餐"));
+});
+
+test("截断快照：尾部省略号/展开占位判 true，含锚文本「网页链接」的正常详情正文判 false", () => {
+  // 详情正文按设计保留「锚文本 + 绝对地址」，含「网页链接」不等于截断快照
+  const normal = "必胜客 59 元双人餐，网页链接 https://item.jd.com/1.html，全国门店通用。";
+  for (const s of [
+    "必胜客 59 元双人餐..",
+    "必胜客 59 元双人餐…",
+    "必胜客 59 元双人餐…展开",
+    "必胜客 59 元双人餐...展开全文",
+    "必胜客 59 元双人餐...查看全文",
+  ]) {
+    assert.equal(isTruncatedSnapshot(s), true, `应判截断：${s}`);
+  }
+  assert.equal(isTruncatedSnapshot(normal), false);
+  assert.equal(stripExpandPlaceholder(normal), normal);
+});
+
+test("展开占位：中间行的「...展开」也会被剥掉，正文两段都保留", () => {
+  const raw = "第一段内容\n...展开\n第二段内容";
+  const out = stripExpandPlaceholder(raw);
+  assert.ok(!out.includes("展开"), "中间行的占位控件同样不能留在正文里");
+  assert.ok(out.includes("第一段内容") && out.includes("第二段内容"));
+});
+
+test("正文清洗：cleanDetailText 剥掉尾部「...展开」", () => {
+  const out = cleanDetailText("正文内容\n...展开");
+  assert.ok(!out.includes("展开"), "上游截断占位不能进详情页正文");
+  assert.ok(out.includes("正文内容"), "正文主体要保留");
+});
+
+test("变现链接：过滤非法 id、默认最多 3 条、保持原顺序", () => {
+  const links = [
+    { id: 0, label: "非法零" },
+    { id: 11, label: "A" },
+    { id: -3, label: "非法负数" },
+    { id: 12, label: "B" },
+    { id: 1.5, label: "非法小数" },
+    { id: 13, label: "C" },
+    { id: 14, label: "D" },
+    { id: 15, label: "E" },
+  ];
+  assert.deepEqual(
+    monetizedLinks(links).map((link) => link.id),
+    [11, 12, 13]
+  );
+  assert.deepEqual(
+    monetizedLinks(links, 2).map((link) => link.id),
+    [11, 12]
+  );
+  assert.deepEqual(monetizedLinks(undefined), []);
+});
+
+test("展开目标：指向 /go/{第一条 id}，空链接返回 null，truncated 按快照判定", () => {
+  const links = [
+    { id: 42, label: "京东直达" },
+    { id: 43, label: "淘宝直达" },
+    { id: 0, label: "非法" },
+  ];
+  assert.deepEqual(expandTarget(links, "必胜客 59 元双人餐，全国门店通用，随时可退"), {
+    href: "/go/42",
+    truncated: false,
+  });
+  assert.deepEqual(expandTarget(links, "必胜客 59 元双人餐...展开"), {
+    href: "/go/42",
+    truncated: true,
+  });
+  assert.equal(expandTarget([], "正常正文"), null);
+  assert.equal(expandTarget(undefined, "正常正文"), null);
 });

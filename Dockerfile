@@ -69,7 +69,7 @@ RUN (sed -i 's|deb.debian.org|mirrors.tencentyun.com|g' /etc/apt/sources.list.d/
   && apt-get update \
   && apt-get install -y --no-install-recommends gosu \
   && rm -rf /var/lib/apt/lists/* \
-  && groupadd -r app && useradd -r -g app app
+  && groupadd -r -g 999 app && useradd -r -u 999 -g app app
 
 # standalone 运行所需文件
 COPY --from=builder /app/.next/standalone ./

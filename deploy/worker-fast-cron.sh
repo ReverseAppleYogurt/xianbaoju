@@ -21,10 +21,16 @@ if [ -z "$TOKEN" ]; then
 fi
 
 echo "$(date -Is) 触发 cjx8 快采"
-# 55s 上限：小于 cron 间隔，慢源自己会被截断，不让两轮叠在一起
-curl -fsS --max-time 55 -X POST \
+# 超时必须大于服务端一轮的耗时：55s 先于服务端完成会让 flock 提前释放，
+# 下一分钟照常发起新一轮，尾部源在 tryLock busy 时被静默跳过（不写 source_runs）。
+# token 走 header 文件，避免出现在 ps 的 argv 里被同机其他用户看到。
+HDR=$(mktemp)
+chmod 600 "$HDR"
+printf 'x-worker-token: %s\n' "$TOKEN" > "$HDR"
+curl -fsS --max-time 120 -X POST \
+  -H @"$HDR" \
   -H "content-type: application/json" \
-  -H "x-worker-token: $TOKEN" \
   -d '{"onlyCjx8":true}' \
-  "http://127.0.0.1:3000/api/worker/run"
+  "http://127.0.0.1:3000/api/worker/run" || true
+rm -f "$HDR"
 echo

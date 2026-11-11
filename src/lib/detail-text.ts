@@ -1,10 +1,12 @@
 /**
- * 详情页正文清洗（纯函数，无依赖）。
+ * 详情页正文清洗（纯函数，不依赖运行时 IO）。
  *
  * 聚合站详情页的 `.article-content` 常常取不到，兜底选择器（article/main）会把
  * 面包屑、作者行、举报、版权声明、评论区、甚至内联 <script> 一起抓进来。
  * 这里负责把这类模板噪声去掉，只留正文段落。
  */
+
+import { stripExpandPlaceholder } from "./post-cta.ts";
 
 /** 整行匹配这些模式就直接丢弃 */
 const DROP_LINE_RES = [
@@ -30,10 +32,19 @@ const DROP_LINE_RES = [
   /^\s*(?:var|let|const|function|if|for|while|try|catch)\b.*$/,
   /^\(\s*(?:function|\(\))\b.*$/, // 内联脚本残片：(function(){
   /^\s*[(){}\[\];,.]{1,4}\s*$/,
+  /^(?:…|\.{2,})\s*展开(?:全文)?$/, // 列表 tooltip 的截断快照控件文案
 ];
 
 /** 行内出现这些就整行丢弃（评论/脚本尾巴） */
 const DROP_LINE_HINTS = ["window.xbCmt", "document.getElementById", "icon-comment", "data-sbmods"];
+
+/**
+ * detailHtmlToText 会把 <a href> 展开成「锚文本 + 绝对 URL」明文；锚文本恰好是
+ * 下面这些占位词时，整行会命中 DROP_LINE_RES 的模板行正则而被删掉，刚补回来的
+ * 商品/领券链接又消失。只对这种组合豁免，含 URL 的面包屑/版权/脚本残片行
+ * 仍按原规则删除，避免正文清洗整体放松。
+ */
+const ANCHOR_URL_LINE_RE = /^(?:查看原文|原文收藏|收藏复制|复制文案|网页链接)\s+https?:\/\//i;
 
 export function cleanDetailText(input: string, maxChars = 1500): string {
   const text = String(input ?? "")
@@ -45,12 +56,11 @@ export function cleanDetailText(input: string, maxChars = 1500): string {
     const line = rawLine.replace(/[ \t]{2,}/g, " ").trim();
     if (!line) continue;
     if (DROP_LINE_HINTS.some((hint) => line.includes(hint))) continue;
-    if (DROP_LINE_RES.some((re) => re.test(line))) continue;
+    if (DROP_LINE_RES.some((re) => re.test(line)) && !ANCHOR_URL_LINE_RE.test(line)) continue;
     kept.push(line);
   }
 
-  return kept
-    .join("\n")
+  return stripExpandPlaceholder(kept.join("\n"))
     .replace(/\n{3,}/g, "\n\n")
     .trim()
     .slice(0, maxChars);

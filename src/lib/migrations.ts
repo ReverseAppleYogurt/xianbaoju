@@ -115,6 +115,33 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_push_rules_user ON push_rules (user_id, enabled)`,
     ],
   },
+  {
+    version: 5,
+    name: "users_password_hash",
+    // 邮箱+密码登录。空串代表「这个账号没设过密码」——老账号（仅验证码登录创建）
+    // 和升级前的所有用户都落在这个状态，密码登录必须显式判断，不能把空串当可校验哈希。
+    // 不要把这列同时写进 schema.ts 的 CREATE TABLE：新库会先建含列的表，迁移再 ADD COLUMN 直接
+    // duplicate column name 报错（v3 已踩过同款坑）。
+    sql: [
+      `ALTER TABLE users ADD COLUMN password_hash TEXT NOT NULL DEFAULT ''`,
+      // 登录按 email 精确查（已有 UNIQUE 索引，这里不重复建）；
+      // 注册要判断「已存在但没密码 → 允许设置密码」，靠的就是上面这列的默认值。
+      `CREATE INDEX IF NOT EXISTS idx_users_created ON users(created_at)`,
+    ],
+  },
+  {
+    version: 6,
+    name: "activities_content_code",
+    // 活动页从「一张卡片三个字段」升级为长图文攻略页（参照同类站的信息密度）：
+    // content 存多段纯文本（渲染走 src/lib/html.ts 的 renderContent，不存 HTML，杜绝 XSS），
+    // code 存可一键复制的口令/短链，空串表示这条活动没有口令。
+    // 同样不要写进 schema.ts 的 CREATE TABLE：新库先建旧表再由本迁移补列，
+    // 两处都写会 duplicate column name（v3 / v5 的教训）。
+    sql: [
+      `ALTER TABLE activities ADD COLUMN content TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE activities ADD COLUMN code TEXT NOT NULL DEFAULT ''`,
+    ],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

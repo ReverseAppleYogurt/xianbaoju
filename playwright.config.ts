@@ -53,7 +53,17 @@ export default defineConfig({
     url: `${baseURL}/api/health`,
     // 本地也不复用：常驻旧服务持有的是上一次运行的凭据，会与本次随机值冲突
     reuseExistingServer: false,
-    env: { ...creds },
+    env: {
+      ...creds,
+      /**
+       * Trusted Types 与 Next 16 / Turbopack 的 chunk 加载器不兼容：
+       * 生产构建下 `script.src = <url>` 会被 `require-trusted-types-for 'script'` 拦掉，
+       * 表现为客户端导航后整页落到 error boundary（「线报局暂时不可用」）。
+       * 这是项目已文档化的回退开关（csp.ts 默认强制，CSP_TRUSTED_TYPES=off 只关 TT、其余 CSP 不变），
+       * E2E 必须用它，否则测的是浏览器报错页而不是业务页面。
+       */
+      CSP_TRUSTED_TYPES: "off",
+    },
     timeout: 120_000,
     stdout: "ignore",
     stderr: "pipe",

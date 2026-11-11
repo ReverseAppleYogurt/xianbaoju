@@ -3,8 +3,8 @@ import { XMLParser } from "fast-xml-parser";
 import type { Source } from "./types";
 import { detectPlatform, extractPrice } from "./ai";
 import { DEFAULT_DEAL_PATTERN } from "./deal-signal";
-import { cleanDetailText } from "./detail-text";
-import { extractStorableImages } from "./post-images";
+import { detailHtmlToText, preferFullerTitle } from "./detail-html";
+import { extractStorableImages, isStorableImage, resolveProxiedImage } from "./post-images";
 import { buildPageUrls } from "./paging";
 import { searchWeibo, searchWeiboAuthor, weiboHotSearch, weiboHotTimeline } from "./weibo";
 import { assertPublicUrlDeep } from "./ssrf";
@@ -41,9 +41,14 @@ function normalizeTitle(title: string): string {
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /** fetchImpl 只用于回归测试注入桩，生产调用仍走全局 fetch */
-export async function fetchText(url: string, fetchImpl: typeof fetch = fetch): Promise<string> {
+export async function fetchText(
+  url: string,
+  fetchImpl: typeof fetch = fetch,
+  extraHeaders?: Record<string, string>
+): Promise<string> {
   // 入口 URL 先做 DNS 复查：域名解析到内网地址在字符串校验层是看不出来的
   await assertPublicUrlDeep(url);
+  const origin = hostOrigin(url);
   let current = url;
   for (let hop = 0; hop <= 3; hop++) {
     // redirect:"manual" 关掉底层自动跳转：默认 follow 会对每一跳放行，
@@ -53,6 +58,8 @@ export async function fetchText(url: string, fetchImpl: typeof fetch = fetch): P
         "User-Agent": UA,
         Accept: "text/html,application/xhtml+xml,application/xml,application/json;q=0.9,*/*;q=0.8",
         "Accept-Language": "zh-CN,zh;q=0.9",
+        // Cookie 只发给入口同源：跨域跳转时继续带就等于把会话泄给第三方
+        ...(extraHeaders && hostOrigin(current) === origin ? extraHeaders : undefined),
       },
       signal: AbortSignal.timeout(15_000),
       cache: "no-store",
@@ -78,6 +85,89 @@ export async function fetchText(url: string, fetchImpl: typeof fetch = fetch): P
     return readTextLimited(res);
   }
   throw new Error("重定向超过 3 跳，已中止");
+}
+
+function hostOrigin(url: string): string {
+  try {
+    return new URL(url).origin;
+  } catch {
+    return "";
+  }
+}
+
+/** 详情页拿到挑战/校验页的特征：此时页面是 200 且「正文为空」，不识别就会当成无内容帖 */
+const WAF_PAGE_RE = /安全校验|人机校验|访问验证|waf\/captcha|Just a moment|cf-challenge|\/waf\?/i;
+const SESSION_COOKIE_TTL = 10 * 60_000;
+/** 负缓存：首页没下发 Cookie 也要记住，否则每条详情前都先打一次首页（WAF 站点等于自找封禁） */
+const COOKIE_NEGATIVE_TTL = 60_000;
+const sessionCookieCache = new Map<string, { cookie: string; at: number }>();
+/** 同一 origin 的首页请求合并：15 个源并发跑时不至于同时打 15 次首页 */
+const cookieInFlight = new Map<string, Promise<string>>();
+
+async function fetchHomeCookie(origin: string): Promise<string> {
+  try {
+    await assertPublicUrlDeep(`${origin}/`);
+    const res = await fetch(`${origin}/`, {
+      headers: { "User-Agent": UA, Accept: "text/html", "Accept-Language": "zh-CN,zh;q=0.9" },
+      redirect: "manual",
+      signal: AbortSignal.timeout(15_000),
+    });
+    const raw = res.headers.getSetCookie?.() ?? [];
+    await res.body?.cancel().catch(() => {});
+    return raw.map((c) => c.split(";")[0]).join("; ");
+  } catch {
+    return "";
+  }
+}
+
+/** 取首页 Set-Cookie（聚合站常常靠这个 Cookie 才放行详情页）；空结果也缓存 60s */
+async function homeCookie(origin: string): Promise<string> {
+  if (!origin) return "";
+  const cached = sessionCookieCache.get(origin);
+  const ttl = cached?.cookie ? SESSION_COOKIE_TTL : COOKIE_NEGATIVE_TTL;
+  if (cached && Date.now() - cached.at < ttl) return cached.cookie;
+
+  const running = cookieInFlight.get(origin);
+  if (running) return running;
+
+  const task = (async () => {
+    try {
+      const cookie = await fetchHomeCookie(origin);
+      sessionCookieCache.set(origin, { cookie, at: Date.now() });
+      return cookie;
+    } finally {
+      cookieInFlight.delete(origin);
+    }
+  })();
+  cookieInFlight.set(origin, task);
+  return task;
+}
+
+/**
+ * 抓详情页（带同源会话）。
+ *
+ * cjx8 这类聚合站对详情页做了 WAF：首次无 Cookie 会 302 到 `/waf` 校验页，
+ * 老实现直接 `fetchText` 只会拿到校验页，正文为空 → 帖子无图无链接还看不出报错。
+ * 这里按 origin 缓存首页 Cookie（10 分钟 / 空结果 60 秒），命中挑战页换一次 Cookie 重试。
+ */
+async function fetchDetailPage(url: string, referer: string): Promise<string> {
+  const origin = hostOrigin(url);
+  const request = (value: string) =>
+    fetchText(url, fetch, { ...(value ? { Cookie: value } : {}), Referer: referer });
+
+  let cookie = origin ? await homeCookie(origin) : "";
+  let html = await request(cookie);
+  if (origin && WAF_PAGE_RE.test(html.slice(0, 4000))) {
+    // 缓存的 Cookie 可能已过期：删掉强制重取一次（负缓存会挡住对首页的雪崩式重试）
+    sessionCookieCache.delete(origin);
+    cookie = await homeCookie(origin);
+    html = await request(cookie);
+    if (WAF_PAGE_RE.test(html.slice(0, 4000))) {
+      // 带 Cookie 仍是挑战页：必须留痕，否则 WAF 加严那天全站帖会静默退回「缺图缺链接」
+      console.warn(JSON.stringify({ event: "detail_waf", url, referer }));
+    }
+  }
+  return html;
 }
 
 /* ------------------------------ demo ------------------------------ */
@@ -447,14 +537,17 @@ async function htmlItems(
     for (const item of out.slice(0, detailLimit)) {
       if (!item.url) continue;
       try {
-        const page = await fetchText(item.url);
+        // 带同源 Cookie：cjx8 这类站详情页无 Cookie 会 302 到 /waf 校验页，
+        // 拿到的是「200 但正文为空」，帖子会静默变成无图无链接
+        const page = await fetchDetailPage(item.url, source.url);
         const $d = cheerio.load(page);
 
+        // 正文必须保留 <a href> 的明文地址：锚文本常常只有「网页链接」四个字，
+        // 用 .text() 取会把商品/领券链接丢光，pickShopLink 只能退回来源页
         const collect = (sel: string) => {
           const node = $d(sel).first();
           if (!node.length) return { node: null, text: "" };
-          node.find("script,style,noscript").remove();
-          return { node, text: cleanDetailText(node.text()) };
+          return { node, text: detailHtmlToText(node.html() ?? "", item.url ?? "") };
         };
 
         // 先用配置的选择器；取不到足够正文才逐个兜底，且取「第一个够用的」，
@@ -472,16 +565,31 @@ async function htmlItems(
 
         const best = picked.text;
         const bestNode = picked.node;
-        if (best.length > 20) {
+        // 标题：详情页 <h1> 才是完整标题，列表 span 常是站方压缩版（只增不减）
+        const detailTitle = ($d("#title").first().text() || $d("h1").first().text() || "").trim();
+        if (detailTitle) item.title = preferFullerTitle(detailTitle, item.title);
+        // 正文：详情页比 tooltip 更完整才覆盖；但 tooltip 带「网页链接 / [图] / ..」
+        // 这类占位时，即使详情更短也是更干净的版本，必须换掉
+        const prevDesc = item.description ?? "";
+        // 「…展开」是列表 tooltip 的截断快照控件文案（同 src/lib/post-cta.ts 的 isTruncatedSnapshot），
+        // 命中时详情正文即使更短也必须覆盖，否则假按钮与省略号会永久留在库里
+        const prevPolluted = /网页链接|\[图\]|\.\.\s*$|(?:…|\.{2,})\s*展开(?:全文)?\s*$/.test(
+          prevDesc
+        );
+        if (best.length > 20 && (best.length >= prevDesc.length || prevPolluted)) {
           item.description = best;
           if (!item.platform) item.platform = detectPlatform(best) || undefined;
           if (item.price === null || item.price === undefined) {
             item.price = extractPrice(best);
           }
+        } else if (best.length <= 20) {
+          // 详情页 200 但正文容器取不到：WAF 改版时全站帖会静默退回 tooltip，必须留痕
+          console.warn(JSON.stringify({ event: "detail_empty", url: item.url }));
         }
 
         // 首图：优先取正文容器里的，取不到再看整页 og:image
         const pickImg = () => {
+          const base = item.url ?? "";
           const srcs: string[] = [];
           if (bestNode) {
             bestNode.find("img").each((_, el) => {
@@ -500,9 +608,12 @@ async function htmlItems(
           for (const src of srcs) {
             if (!src || src.startsWith("data:")) continue;
             if (/\.(gif|svg)(\?|$)/i.test(src)) continue;
+            // 代理图（搜狗缩略图 / 豆瓣代理）先还原内层原图，内层非 https 直接跳过
+            const proxied = resolveProxiedImage(src, base);
+            if (proxied === null) continue;
             try {
-              const abs = new URL(src, item.url).toString();
-              if (abs.startsWith("http")) return abs;
+              const abs = new URL(proxied ?? src, base).toString();
+              if (isStorableImage(abs)) return abs;
             } catch {
               /* 忽略非法 URL */
             }

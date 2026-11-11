@@ -65,10 +65,19 @@ function parseConfig(channel: PushChannel): Config {
   }
 }
 
+/** 推送标题上限：Bark / 钉钉 / 飞书都在 60 字上下截断，这里统一收口并补省略号 */
+const PUSH_TITLE_MAX = 60;
+
+function clipPushTitle(text: string): string {
+  const chars = Array.from(text);
+  return chars.length > PUSH_TITLE_MAX ? `${chars.slice(0, PUSH_TITLE_MAX).join("")}…` : text;
+}
+
 function postPayload(post: FeedPost): PushPayload {
   const bits = [post.channel_name, post.platform].filter(Boolean).join(" · ");
   return {
-    title: `[${post.channel_prefix}] ${post.title}`.slice(0, 60),
+    // 入库标题放宽到 120 字后，硬切 slice(0,60) 会把推送标题切成断头串（没有省略号）
+    title: clipPushTitle(`[${post.channel_prefix}] ${post.title}`),
     body: `${bits}${post.price ? ` · ￥${post.price}` : ""}`,
     url: `/p/${post.id}`,
     tag: `post-${post.id}`,

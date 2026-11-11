@@ -1,6 +1,8 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { buildCsp, cspDisabledReason, cspEnabled } from "./lib/csp";
+import { adminGateBlocks, isAdminPath } from "./lib/admin-gate";
 import { isOversizedRequest } from "./lib/body-guard";
+import { clientIpFromHeaders } from "./lib/client-ip";
+import { buildCsp, cspDisabledReason, cspEnabled } from "./lib/csp";
 
 /**
  * Next 16 的 proxy（原 middleware）：
@@ -8,7 +10,9 @@ import { isOversizedRequest } from "./lib/body-guard";
  * 2. 下发 nonce 型 CSP，Next 会把 nonce 注入框架脚本，JSON-LD 手动带。
  *    策略本身在 lib/csp.ts（纯函数，可被单测断言），开关由 cspEnabled() 决定：
  *    除 next dev 外一律强制启用（NODE_ENV 漏配也不再静默关闭 CSP）；
- *    next dev 关闭是因为 HMR 依赖 eval / 无 nonce 内联脚本。
+ *    next dev 关闭是因为 HMR 依赖 eval / 无 nonce 内联脚本；
+ * 3. 后台入口收敛：配置 ADMIN_ALLOWED_IPS 后，非白名单来源访问 /admin* 一律 404
+ *    （判定在 lib/admin-gate.ts，纯函数可单测），并给后台响应加 X-Robots-Tag。
  */
 
 const POST_ID_RE = /^[1-9]\d{0,9}$/;
@@ -30,6 +34,14 @@ function applyCspHeaders(res: NextResponse, policy: string): NextResponse {
   if (reportOnly) res.headers.set("x-csp-mode", "report-only");
   res.headers.set("Reporting-Endpoints", REPORTING_ENDPOINTS);
   return res;
+}
+
+/** 真正的 404（重写到 not-found 并保留 404 状态码），用于「不该让人知道存在」的路径 */
+function hardNotFound(req: NextRequest, requestHeaders: Headers): NextResponse {
+  const url = req.nextUrl.clone();
+  url.pathname = "/_not-found";
+  url.search = "";
+  return NextResponse.rewrite(url, { status: 404, request: { headers: requestHeaders } });
 }
 
 export function proxy(req: NextRequest) {
@@ -77,18 +89,28 @@ export function proxy(req: NextRequest) {
     requestHeaders.set("Content-Security-Policy", policy);
   }
 
+  // 后台入口收敛：白名单之外的来源连登录页都看不到，响应与「页面不存在」完全一致。
+  // 未配置 ADMIN_ALLOWED_IPS 时是 no-op，判定顺序见 lib/admin-gate.ts。
+  const adminPath = isAdminPath(pathname);
+  if (
+    adminPath &&
+    adminGateBlocks({
+      pathname,
+      ip: clientIpFromHeaders(req.headers),
+      raw: process.env.ADMIN_ALLOWED_IPS,
+    })
+  ) {
+    console.warn(JSON.stringify({ event: "admin_access_blocked", path: pathname.slice(0, 60) }));
+    return applyCspHeaders(hardNotFound(req, requestHeaders), policy);
+  }
+
   if (matched && !POST_ID_RE.test(matched[1])) {
-    const url = req.nextUrl.clone();
-    url.pathname = "/_not-found";
-    url.search = "";
-    const res = NextResponse.rewrite(url, {
-      status: 404,
-      request: { headers: requestHeaders },
-    });
-    return applyCspHeaders(res, policy);
+    return applyCspHeaders(hardNotFound(req, requestHeaders), policy);
   }
 
   const res = NextResponse.next({ request: { headers: requestHeaders } });
+  // 即便被白名单放行，后台页面也不该进搜索引擎与网页快照
+  if (adminPath) res.headers.set("X-Robots-Tag", "noindex, nofollow");
   return applyCspHeaders(res, policy);
 }
 

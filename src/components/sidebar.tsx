@@ -77,10 +77,11 @@ export default function Sidebar({
         <SideLink href="/about" className="side-link">
           关于本站
         </SideLink>
-        {/* 后台入口：robots.ts 已 disallow /admin（不进 sitemap/搜索结果），rel="nofollow" 双保险 */}
-        <SideLink href="/admin" className="side-link" rel="nofollow">
-          后台管理
-        </SideLink>
+        {/*
+          后台入口刻意不在前台暴露：任何页面都不渲染指向 /admin 的链接。
+          后台靠「直接输地址 + 口令」进入，并由 src/proxy.ts 的 ADMIN_ALLOWED_IPS
+          白名单收敛来源 IP（白名单之外一律 404），robots.ts 同时 disallow /admin。
+        */}
       </div>
     </aside>
   );

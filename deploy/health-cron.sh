@@ -15,6 +15,13 @@ STAMP="$(date -Is)"
 TOKEN="$(awk '/^WORKER_TOKEN=/{sub(/^WORKER_TOKEN=/, ""); print; exit}' "$ENV_FILE")"
 TOPIC="$(awk '/^NTFY_TOPIC=/{sub(/^NTFY_TOPIC=/, ""); print; exit}' "$ENV_FILE")"
 
+# 没有 token 时 /api/health 走匿名分支，永远不返回 stalledSources，
+# 监控会「一直 ok」——这比报错更危险，直接失败让 cron 日志可见。
+if [ -z "$TOKEN" ]; then
+  echo "$STAMP 缺少 WORKER_TOKEN，无法获取 stalledSources"
+  exit 1
+fi
+
 notify() {
   local msg="$1"
   if [ -z "$TOPIC" ]; then
@@ -33,8 +40,13 @@ case "$prev" in
   ''|*[!0-9]*) prev=0 ;;
 esac
 
-body="$(curl -fsS --max-time 15 -H "x-worker-token: $TOKEN" \
+# token 走 header 文件，避免出现在 ps 的 argv 里
+HDR=$(mktemp)
+chmod 600 "$HDR"
+printf 'x-worker-token: %s\n' "$TOKEN" > "$HDR"
+body="$(curl -fsS --max-time 15 -H @"$HDR" \
   "http://127.0.0.1:3000/api/health" 2>/dev/null || true)"
+rm -f "$HDR"
 
 problem=""
 if [ -z "$body" ]; then
@@ -50,6 +62,9 @@ except Exception:
 msgs = []
 if not d.get("ok") or d.get("status") != "ok":
     msgs.append("health=" + str(d.get("status")))
+# counts 是带 token 分支独有的字段；缺失说明 token 没生效，stalledSources 不可信
+if "counts" not in d:
+    msgs.append("token 未生效（响应无 counts）")
 s = d.get("stalledSources") or []
 if s:
     msgs.append("采集停滞 " + str(len(s)) + " 个源：" + ", ".join(str(x.get("name")) for x in s[:3]))

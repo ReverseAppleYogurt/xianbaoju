@@ -1,14 +1,16 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import CopyButton from "@/components/copy-button";
 import { dateOnly } from "@/lib/format";
-import { getActivities } from "@/lib/queries";
+import { renderContent } from "@/lib/html";
+import { getActivitiesWithState } from "@/lib/queries";
 import { safeColor, safeExternalHref } from "@/lib/safe-url";
 import type { Activity } from "@/lib/types";
 
 export const metadata: Metadata = {
   title: "红包活动",
   description:
-    "线报局红包活动聚合：京东超级红包、淘宝超级红包、拼多多百亿补贴等活动入口实时更新，失效可反馈。",
+    "线报局红包活动聚合：京东超级红包、淘宝超级红包、拼多多百亿补贴等活动入口与口令，含玩法路径与加码时间，实时更新，失效可反馈。",
   alternates: { canonical: "/huodong" },
 };
 
@@ -43,6 +45,107 @@ function matchCat(activity: Activity, cat: Exclude<Cat, "index">): boolean {
   return PLATFORM_KEYWORDS[cat].some((keyword) => platform.includes(keyword));
 }
 
+/**
+ * 一条活动 = 标题 + 时间 + 正文 + 可选口令。
+ *
+ * 正文只存纯文本、渲染走 renderContent（转义 + 白名单链接），不存 HTML：
+ * 活动正文是运营手填的，任何「存 HTML 再 dangerouslySetInnerHTML」都是自找 XSS。
+ */
+function ActivityCard({ activity, ended }: { activity: Activity; ended?: boolean }) {
+  const href = safeExternalHref(activity.url);
+
+  return (
+    <article
+      className="panel"
+      style={{ padding: "16px 18px", marginBottom: 14, opacity: ended ? 0.72 : 1 }}
+    >
+      <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
+        <span
+          style={{
+            width: 40,
+            height: 40,
+            borderRadius: 10,
+            background: safeColor(activity.color),
+            color: "#fff",
+            display: "grid",
+            placeItems: "center",
+            fontSize: 14,
+            fontWeight: 500,
+            flex: "0 0 auto",
+          }}
+        >
+          {activity.platform.slice(0, 1) || "活"}
+        </span>
+
+        <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, letterSpacing: 0.5 }}>
+          {activity.title}
+        </h2>
+
+        <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
+          {activity.platform}
+          {" · "}
+          {dateOnly(activity.start_at)} 至 {dateOnly(activity.end_at)}
+        </span>
+
+        {ended ? (
+          <span
+            style={{
+              fontSize: 12,
+              padding: "1px 6px",
+              borderRadius: 4,
+              border: "1px solid var(--line-strong)",
+              color: "var(--color-text-tertiary)",
+            }}
+          >
+            已结束
+          </span>
+        ) : null}
+      </div>
+
+      {activity.content ? (
+        <div
+          className="post-body"
+          dangerouslySetInnerHTML={{ __html: renderContent(activity.content) }}
+        />
+      ) : null}
+
+      {activity.code ? (
+        <div style={{ display: "flex", gap: 8, alignItems: "center", marginTop: 4 }}>
+          <code
+            style={{
+              flex: 1,
+              minWidth: 0,
+              padding: "6px 10px",
+              borderRadius: 6,
+              background: "var(--bg-code)",
+              color: "#c5c8c6",
+              fontFamily: "var(--font-mono)",
+              fontSize: 13,
+              whiteSpace: "pre-wrap",
+              wordBreak: "break-all",
+            }}
+          >
+            {activity.code}
+          </code>
+          <CopyButton text={activity.code} label="复制口令" />
+        </div>
+      ) : null}
+
+      {href && !ended ? (
+        <a
+          className="btn btn-primary"
+          href={href}
+          target="_blank"
+          rel="nofollow sponsored noopener noreferrer"
+          style={{ display: "inline-block", marginTop: 12 }}
+        >
+          去参与
+        </a>
+      ) : null}
+    </article>
+  );
+}
+
 export default async function HuodongPage({
   searchParams,
 }: {
@@ -50,12 +153,12 @@ export default async function HuodongPage({
 }) {
   const params = await searchParams;
   const cat = toCat(params.cat);
-  const activities = await getActivities();
+  const { live, ended } = await getActivitiesWithState();
 
-  // getActivities() 只返回「当前有效」的活动（SQL 已按 start_at/end_at 过滤），
-  // 所以这里不需要再判断过期：原来的 expired 分支恒为 false（死代码），
-  // 而在 render 期间调 Date.now() 还会触发 react-hooks/purity。
-  const rows = cat === "index" ? activities : activities.filter((a) => matchCat(a, cat));
+  const pick = (rows: Activity[]) =>
+    cat === "index" ? rows : rows.filter((activity) => matchCat(activity, cat));
+  const liveRows = pick(live);
+  const endedRows = pick(ended);
 
   return (
     <>
@@ -63,7 +166,7 @@ export default async function HuodongPage({
       <div className="section-title" style={{ marginTop: 0 }}>
         红包活动
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
-          京东 / 淘宝 / 拼多多 红包与补贴入口，实时更新
+          京东 / 淘宝 / 拼多多 红包与补贴入口，含口令与玩法
         </span>
       </div>
 
@@ -80,62 +183,35 @@ export default async function HuodongPage({
         ))}
       </nav>
 
-      {rows.length === 0 ? (
-        <div className="empty">暂无活动，稍后再来看看</div>
-      ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: 10 }}>
-          {rows.map((activity) => (
-            <article
-              key={activity.id}
-              className="panel"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: 12,
-                padding: "14px 16px",
-              }}
-            >
-              <span
-                style={{
-                  width: 40,
-                  height: 40,
-                  borderRadius: 10,
-                  background: safeColor(activity.color),
-                  color: "#fff",
-                  display: "grid",
-                  placeItems: "center",
-                  fontSize: 14,
-                  fontWeight: 500,
-                  flex: "0 0 auto",
-                }}
-              >
-                {activity.platform.slice(0, 1) || "活"}
-              </span>
+      {liveRows.map((activity) => (
+        <ActivityCard key={activity.id} activity={activity} />
+      ))}
 
-              <div style={{ flex: 1, minWidth: 0 }}>
-                <b style={{ display: "block", fontSize: 14, fontWeight: 500, marginBottom: 4 }}>
-                  {activity.title}
-                </b>
-                <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
-                  {activity.platform}
-                  {" · "}
-                  {dateOnly(activity.start_at)} 至 {dateOnly(activity.end_at)}
-                </span>
-              </div>
-
-              <a
-                className="btn btn-primary"
-                href={safeExternalHref(activity.url) ?? "#"}
-                target="_blank"
-                rel="nofollow noopener noreferrer"
-                style={{ flex: "0 0 auto" }}
-              >
-                去参与
-              </a>
-            </article>
-          ))}
+      {/* 空态给出「怎么用」，而不是一句"暂无活动"：活动是按平台分类放的，
+          当前分类没有内容不代表整页没内容。 */}
+      {liveRows.length === 0 ? (
+        <div className="empty">
+          暂无进行中的活动，可切换上方分类查看，或到{" "}
+          <Link href="/feedback" style={{ color: "inherit", textDecoration: "underline" }}>
+            留言反馈
+          </Link>{" "}
+          告诉我们你想要的平台。
         </div>
-      )}
+      ) : null}
+
+      {endedRows.length > 0 ? (
+        <>
+          <div className="section-title" style={{ marginTop: 18 }}>
+            已结束
+            <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
+              仅作存档，入口可能已失效
+            </span>
+          </div>
+          {endedRows.map((activity) => (
+            <ActivityCard key={activity.id} activity={activity} ended />
+          ))}
+        </>
+      ) : null}
 
       <div className="notice" style={{ marginTop: 18 }}>
         本页活动信息实时更新，以上线时间为准；下单前请先领券再叠加优惠。若遇到链接失效或活动提前结束，欢迎到{" "}
