@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { all, flushNow, insert, one, run, transaction, withWriteBatch } from "./db";
 import { fetchSource, type RawItem } from "./fetchers";
-import { detectPlatform, extractPrice, hasRisk, rewriteTitle } from "./ai";
+import { detectPlatform, extractPrice, hasRisk, rewriteTitle, shortenTitle } from "./ai";
 import { findDuplicate } from "./dedupe";
 import { isAllowedUrl, safeHost } from "./allowlist";
 import { publish } from "./bus";
@@ -27,6 +27,15 @@ import { stripTrackingParams } from "./jd-union.ts";
 import { tryLock } from "./lock";
 import { pickChannelSlug } from "./routing";
 import { imageHash, isStorableImage } from "./post-images";
+
+/**
+ * 入库标题上限。
+ *
+ * 30 字是「列表卡片够看」的长度，不是「标题真实长度」：聚合站的长标题被压到 30 字后
+ * 尾部商品名/价格全丢，且省略号会写进库。120 字足以容纳实测最长的完整商品标题，
+ * 又不至于让一条标题变成一段正文。
+ */
+const TITLE_MAX_CHARS = 120;
 
 export type IngestResult = {
   sourceId: number;
@@ -164,22 +173,30 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
     seen.add(fp);
 
     const platform = item.platform || sourcePlatform || detectPlatform(item.title);
-    const { title } = await rewriteTitle(item.title, platform);
+    // 入库存完整标题：原来所有来源一律压到 30 字，聚合站的长标题会被永久截成
+    // 「…微压瘦腿袜69.9元，…」，省略号连尾巴一起进了库。列表卡片仍在展示层
+    // 单行省略（.item-title），详情页 h1 正常换行显示全文。
+    const { title } = await rewriteTitle(item.title, platform, TITLE_MAX_CHARS);
     if (!title) {
       skipped++;
       continue;
     }
+    // 去重仍按 30 字短标题：历史库里的标题都是这个口径，改成完整标题比对会
+    // 让「同款不同博主改写」的相似度掉到 0.82 以下，等于把去重关掉。
+    const dedupeKey = shortenTitle(title);
 
     // 候选池 = 最近 300 条 ∪ 全文索引召回的相近标题（全库，不限时间窗口）
     // 必须带上候选的 price：否则「同款更好价」在入库路线径上仍会被 0.82 的相似度判重丢掉
     // （dedupe.ts 的价格豁免只有在两边都有价格时才生效）。
     const candidates = new Map<number, { title: string; price: number | null }>();
-    for (const row of recent) candidates.set(row.id, { title: row.title, price: row.price });
-    for (const row of await getSimilarTitles(title)) {
-      candidates.set(row.id, { title: row.title, price: row.price });
+    for (const row of recent) {
+      candidates.set(row.id, { title: shortenTitle(row.title), price: row.price });
+    }
+    for (const row of await getSimilarTitles(dedupeKey)) {
+      candidates.set(row.id, { title: shortenTitle(row.title), price: row.price });
     }
     const dup = findDuplicate(
-      title,
+      dedupeKey,
       Array.from(candidates, ([id, row]) => ({ id, title: row.title, price: row.price })),
       0.82,
       { price: item.price ?? null }
@@ -436,8 +453,21 @@ async function runSourceUnlocked(sourceId: number): Promise<IngestResult> {
   };
 }
 
-export async function runActiveSources(): Promise<IngestResult[]> {
-  const sources = (await getSources()).filter((s) => s.is_active);
+export async function runActiveSources(
+  opts: {
+    /** 只跑 URL 含该子串的源（例如 cjx8.com 的分钟级快通道） */
+    urlIncludes?: string;
+    /** 跳过 URL 含该子串的源（主通道排除快通道负责的源，避免重复抓） */
+    excludeUrlIncludes?: string;
+  } = {}
+): Promise<IngestResult[]> {
+  const sources = (await getSources()).filter((s) => {
+    if (!s.is_active) return false;
+    const url = String(s.url ?? "");
+    if (opts.urlIncludes && !url.includes(opts.urlIncludes)) return false;
+    if (opts.excludeUrlIncludes && url.includes(opts.excludeUrlIncludes)) return false;
+    return true;
+  });
   const results: IngestResult[] = [];
   for (const source of sources) {
     results.push(await runSource(source.id));
