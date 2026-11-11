@@ -5,10 +5,15 @@
 FROM node:22-bookworm-slim AS deps
 WORKDIR /app
 # better-sqlite3 无可用预编译包时需要 node-gyp 本地编译；slim 镜像不带 python3/make/g++
-# 容器内 Debian 源默认 deb.debian.org，国内极慢，切腾讯云内网镜像
+# 容器内 Debian 源默认 deb.debian.org，国内极慢，切腾讯云内网镜像。
+# 该镜像只在腾讯云主机可解析；干净 runner（GitHub Actions）解析失败时 apt-get update
+# 会 exit 100，因此下面三段都带「回退官方源」分支，避免 docker workflow 假失败。
 RUN (sed -i 's|deb.debian.org|mirrors.tencentyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
      || sed -i 's|deb.debian.org|mirrors.tencentyun.com|g' /etc/apt/sources.list) \
-  && apt-get update \
+  && (apt-get update \
+      || (sed -i 's|mirrors.tencentyun.com|deb.debian.org|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
+          || sed -i 's|mirrors.tencentyun.com|deb.debian.org|g' /etc/apt/sources.list; \
+          apt-get update)) \
   && apt-get install -y --no-install-recommends python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
 # 国内构建默认走镜像源；海外可用 --build-arg NPM_REGISTRY=https://registry.npmjs.org 覆盖
@@ -23,7 +28,10 @@ WORKDIR /app
 # 显式装齐构建工具：只影响 builder 层，不进最终 runner 镜像。
 RUN (sed -i 's|deb.debian.org|mirrors.tencentyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
      || sed -i 's|deb.debian.org|mirrors.tencentyun.com|g' /etc/apt/sources.list) \
-  && apt-get update \
+  && (apt-get update \
+      || (sed -i 's|mirrors.tencentyun.com|deb.debian.org|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
+          || sed -i 's|mirrors.tencentyun.com|deb.debian.org|g' /etc/apt/sources.list; \
+          apt-get update)) \
   && apt-get install -y --no-install-recommends python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
 ARG NPM_REGISTRY=https://registry.npmmirror.com
@@ -66,7 +74,10 @@ ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0 TZ=Asia/Shanghai
 # 与 deps/builder 一致切国内 Debian 源，否则这一层会卡在 deb.debian.org
 RUN (sed -i 's|deb.debian.org|mirrors.tencentyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
      || sed -i 's|deb.debian.org|mirrors.tencentyun.com|g' /etc/apt/sources.list) \
-  && apt-get update \
+  && (apt-get update \
+      || (sed -i 's|mirrors.tencentyun.com|deb.debian.org|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
+          || sed -i 's|mirrors.tencentyun.com|deb.debian.org|g' /etc/apt/sources.list; \
+          apt-get update)) \
   && apt-get install -y --no-install-recommends gosu \
   && rm -rf /var/lib/apt/lists/* \
   && groupadd -r -g 999 app && useradd -r -u 999 -g app app
