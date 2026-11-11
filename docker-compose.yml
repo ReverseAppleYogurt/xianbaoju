@@ -21,6 +21,8 @@ services:
         NEXT_PUBLIC_GROUP_NUMBER: ${NEXT_PUBLIC_GROUP_NUMBER:-}
         NEXT_PUBLIC_GROUP_QR_URL: ${NEXT_PUBLIC_GROUP_QR_URL:-}
         NEXT_PUBLIC_FRIEND_LINKS: ${NEXT_PUBLIC_FRIEND_LINKS:-}
+        APT_MIRROR: ${APT_MIRROR:-deb.debian.org}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
     image: ciying-xianbao:latest
     container_name: ciying-web
     restart: unless-stopped
@@ -110,6 +112,8 @@ services:
         NEXT_PUBLIC_GROUP_NUMBER: ${NEXT_PUBLIC_GROUP_NUMBER:-}
         NEXT_PUBLIC_GROUP_QR_URL: ${NEXT_PUBLIC_GROUP_QR_URL:-}
         NEXT_PUBLIC_FRIEND_LINKS: ${NEXT_PUBLIC_FRIEND_LINKS:-}
+        APT_MIRROR: ${APT_MIRROR:-deb.debian.org}
+        NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
     image: ciying-xianbao:latest
     container_name: ciying-backup
     restart: unless-stopped

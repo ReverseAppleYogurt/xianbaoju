@@ -5,19 +5,16 @@
 FROM node:22-bookworm-slim AS deps
 WORKDIR /app
 # better-sqlite3 无可用预编译包时需要 node-gyp 本地编译；slim 镜像不带 python3/make/g++
-# 容器内 Debian 源默认 deb.debian.org，国内极慢，切腾讯云内网镜像。
-# 该镜像只在腾讯云主机可解析；干净 runner（GitHub Actions）解析失败时 apt-get update
-# 会 exit 100，因此下面三段都带「回退官方源」分支，避免 docker workflow 假失败。
-RUN (sed -i 's|deb.debian.org|mirrors.tencentyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-     || sed -i 's|deb.debian.org|mirrors.tencentyun.com|g' /etc/apt/sources.list) \
-  && (apt-get update \
-      || (sed -i 's|mirrors.tencentyun.com|deb.debian.org|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-          || sed -i 's|mirrors.tencentyun.com|deb.debian.org|g' /etc/apt/sources.list; \
-          apt-get update)) \
+# apt 镜像可配置：默认官方源 deb.debian.org（GitHub Actions 干净 runner 可达）；
+# 生产在腾讯云，部署时用 APT_MIRROR=mirrors.tencentyun.com 走内网镜像加速。
+ARG APT_MIRROR=deb.debian.org
+RUN (sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources 2>/dev/null \
+     || sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list) \
+  && apt-get update \
   && apt-get install -y --no-install-recommends python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
-# 国内构建默认走镜像源；海外可用 --build-arg NPM_REGISTRY=https://registry.npmjs.org 覆盖
-ARG NPM_REGISTRY=https://registry.npmmirror.com
+# npm 源同样可配置：默认官方源；生产可用 NPM_REGISTRY=https://registry.npmmirror.com 加速
+ARG NPM_REGISTRY=https://registry.npmjs.org
 COPY package.json package-lock.json ./
 RUN npm config set registry "$NPM_REGISTRY" && npm ci --omit=dev --no-audit --no-fund
 
@@ -26,15 +23,13 @@ WORKDIR /app
 # better-sqlite3 在 Linux 上若没命中预编译二进制会回退 node-gyp 源码编译，
 # 而 slim 镜像不带 Python 与编译器（CI 实测 gyp ERR! find Python → 构建失败）。
 # 显式装齐构建工具：只影响 builder 层，不进最终 runner 镜像。
-RUN (sed -i 's|deb.debian.org|mirrors.tencentyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-     || sed -i 's|deb.debian.org|mirrors.tencentyun.com|g' /etc/apt/sources.list) \
-  && (apt-get update \
-      || (sed -i 's|mirrors.tencentyun.com|deb.debian.org|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-          || sed -i 's|mirrors.tencentyun.com|deb.debian.org|g' /etc/apt/sources.list; \
-          apt-get update)) \
+ARG APT_MIRROR=deb.debian.org
+RUN (sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources 2>/dev/null \
+     || sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list) \
+  && apt-get update \
   && apt-get install -y --no-install-recommends python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
-ARG NPM_REGISTRY=https://registry.npmmirror.com
+ARG NPM_REGISTRY=https://registry.npmjs.org
 COPY package.json package-lock.json ./
 RUN npm config set registry "$NPM_REGISTRY" && npm ci --no-audit --no-fund
 COPY . .
@@ -72,12 +67,10 @@ ENV NODE_ENV=production PORT=3000 HOSTNAME=0.0.0.0 TZ=Asia/Shanghai
 
 # gosu：entrypoint 里以 root 修完数据卷属主后降权到 app，且不额外 fork 进程（PID 1 仍是 node，SIGTERM 可直达）
 # 与 deps/builder 一致切国内 Debian 源，否则这一层会卡在 deb.debian.org
-RUN (sed -i 's|deb.debian.org|mirrors.tencentyun.com|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-     || sed -i 's|deb.debian.org|mirrors.tencentyun.com|g' /etc/apt/sources.list) \
-  && (apt-get update \
-      || (sed -i 's|mirrors.tencentyun.com|deb.debian.org|g' /etc/apt/sources.list.d/debian.sources 2>/dev/null \
-          || sed -i 's|mirrors.tencentyun.com|deb.debian.org|g' /etc/apt/sources.list; \
-          apt-get update)) \
+ARG APT_MIRROR=deb.debian.org
+RUN (sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sources 2>/dev/null \
+     || sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list) \
+  && apt-get update \
   && apt-get install -y --no-install-recommends gosu \
   && rm -rf /var/lib/apt/lists/* \
   && groupadd -r -g 999 app && useradd -r -u 999 -g app app
