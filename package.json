@@ -14,8 +14,6 @@
     "dev:safe": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-dev.ps1",
     "dev:watch": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/watch-dev.ps1",
     "worker:run": "node scripts/run-source.mjs",
-    "import:comments": "node --experimental-strip-types scripts/cjx8-comments.mjs",
-    "backfill:images": "node --experimental-strip-types scripts/cjx8-image-backfill.mjs",
     "probe:authors": "node scripts/author-coverage.mjs",
     "affiliate:backfill": "node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-backfill.mjs",
     "affiliate:report": "node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-report.mjs",

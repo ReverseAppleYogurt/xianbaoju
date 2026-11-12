@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# 每 1 分钟由 /etc/cron.d/xianbaoju 调用：只跑 cjx8 系源（HTML 列表源 + openapi），
+# 每 1 分钟由 /etc/cron.d/xianbaoju 调用：只跑 cjx8 官方 OpenAPI 源（唯一允许的请求方式），
 # 让分钟级更新的内容尽快入库；其余源仍由 5 分钟的 worker-cron.sh 负责。
-# 与主通道用不同的锁：源集合不重叠（主通道排除 cjx8），共用一把锁会让
+# 与主通道用不同的锁：源集合不重叠（主通道排除 openapi），共用一把锁会让
 # 每分钟的快轮把 5 分钟主轮挤掉。SQLite 并发写由 busy_timeout 兜底。
 set -euo pipefail
 
@@ -20,7 +20,7 @@ if [ -z "$TOKEN" ]; then
   exit 1
 fi
 
-echo "$(date -Is) 触发 cjx8 快采"
+echo "$(date -Is) 触发 cjx8 openapi 快采"
 # 超时必须大于服务端一轮的耗时：55s 先于服务端完成会让 flock 提前释放，
 # 下一分钟照常发起新一轮，尾部源在 tryLock busy 时被静默跳过（不写 source_runs）。
 # token 走 header 文件，避免出现在 ps 的 argv 里被同机其他用户看到。
@@ -30,7 +30,7 @@ printf 'x-worker-token: %s\n' "$TOKEN" > "$HDR"
 curl -fsS --max-time 120 -X POST \
   -H @"$HDR" \
   -H "content-type: application/json" \
-  -d '{"onlyCjx8":true}' \
+  -d '{"onlyOpenapi":true}' \
   "http://127.0.0.1:3000/api/worker/run" || true
 rm -f "$HDR"
 echo

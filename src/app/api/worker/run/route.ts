@@ -26,8 +26,8 @@ export async function POST(req: NextRequest) {
   const body = (await req.json().catch(() => ({}))) as {
     sourceId?: number;
     demo?: boolean;
-    /** 1 分钟快通道：只跑 cjx8 系源，让分钟级更新的内容尽快入库 */
-    onlyCjx8?: boolean;
+    /** 1 分钟快通道：只跑 cjx8 官方 OpenAPI 源（唯一允许的对 cjx8 请求方式） */
+    onlyOpenapi?: boolean;
   };
   if (body.demo) {
     const result = await publishDemoPost();
@@ -37,11 +37,11 @@ export async function POST(req: NextRequest) {
     const result = await runSource(Number(body.sourceId));
     return NextResponse.json({ results: [result] });
   }
-  if (body.onlyCjx8) {
-    const results = await runActiveSources({ urlIncludes: "cjx8.com" });
+  if (body.onlyOpenapi) {
+    const results = await runActiveSources({ urlIncludes: "/openapi/" });
     return NextResponse.json({ results });
   }
-  // 主通道：排除 cjx8 系，避免与 1 分钟快通道重复抓同一批 URL
-  const results = await runActiveSources({ excludeUrlIncludes: "cjx8.com" });
+  // 主通道：排除官方 OpenAPI 源，避免与 1 分钟快通道重复抓同一批 URL
+  const results = await runActiveSources({ excludeUrlIncludes: "/openapi/" });
   return NextResponse.json({ results });
 }

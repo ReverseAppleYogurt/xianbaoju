@@ -141,10 +141,6 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 * * * * * root $APP_DIR/deploy/worker-fast-cron.sh >> /var/log/xianbaoju-worker.log 2>&1
 # 健康拨测：每分钟检查 stalledSources，连续 2 次异常才告警
 * * * * * root $APP_DIR/deploy/health-cron.sh >> /var/log/xianbaoju-health.log 2>&1
-# 图片回填：每天 04:30，与采集错开；需要宿主机有 node（/usr/local/bin/node），未装时脚本会跳过并记日志
-30 4 * * * root $APP_DIR/deploy/image-backfill-cron.sh >> /var/log/xianbaoju-backfill.log 2>&1
-# 详情回填（完整正文 + 标题 + 图片 + 商品链接）：每天 05:10，与图片回填错开，避免同一时段双份爬取触发 WAF
-10 5 * * * root $APP_DIR/deploy/detail-backfill-cron.sh >> /var/log/xianbaoju-backfill.log 2>&1
 # 备份不在这里配：compose 的 backup sidecar 每天跑一次，两套并写同一目录会冲突
 # Docker 清理：每次 up --build 都会留下悬空镜像，40G 盘不清会被吃满
 15 5 * * * root docker image prune -f --filter "until=168h" >/dev/null 2>&1; docker builder prune -f --filter "until=168h" >/dev/null 2>&1
