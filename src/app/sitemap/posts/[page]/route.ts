@@ -19,13 +19,11 @@ function parsePage(raw: string): number | null {
 export async function GET(_req: Request, ctx: { params: Promise<{ page: string }> }) {
   const { page: raw } = await ctx.params;
   const page = parsePage(raw);
-  if (!page)
-    return new Response("Not Found", { status: 404, headers: { "Cache-Control": "no-store" } });
-
-  const { items } = await listPosts({ page: page + 1, pageSize: SITEMAP_PAGE_SIZE });
-  if (items.length === 0) {
+  if (!page) {
     return new Response("Not Found", { status: 404, headers: { "Cache-Control": "no-store" } });
   }
+
+  const { items } = await listPosts({ page: page + 1, pageSize: SITEMAP_PAGE_SIZE });
 
   const xml = buildUrlset(
     SITE_URL,
@@ -36,6 +34,9 @@ export async function GET(_req: Request, ctx: { params: Promise<{ page: string }
       lastmod: isoDay(p.published_at),
     }))
   );
+  // 已被索引声明但内容为空的分片必须返回 200 + 空 urlset：
+  // 返回 404（且非 XML）会让 Search Console 直接报 sitemap 读取失败。
+  // getStats() 与 listPosts() 的 JOIN 口径差可能让末片为空，这里兜住。
   return new Response(xml, {
     headers: {
       "Content-Type": "application/xml; charset=utf-8",

@@ -25,7 +25,7 @@
     "loadtest": "node scripts/loadtest.mjs",
     "scan:console": "node scripts/scan-console.mjs",
     "verify:constraints": "node scripts/check-constraints.mjs",
-    "seo:audit": "node scripts/seo-geo-audit.mjs",
+    "seo:audit": "node --experimental-strip-types scripts/seo-geo-audit.mjs",
     "verify": "node scripts/verify.mjs",
     "verify:full": "node scripts/verify.mjs --full",
     "smoke": "node scripts/smoke.mjs",
@@ -40,7 +40,7 @@
     "test": "node --experimental-strip-types --test tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts tests/paging.test.ts tests/ingest.test.ts tests/queries.test.ts tests/post-images.test.ts tests/jd-union.test.ts tests/affiliate.test.ts tests/security.test.ts tests/security-hardening.test.ts tests/security-config.test.ts tests/proxy-headers.test.ts tests/feed-merge.test.ts tests/openapi-parse.test.ts tests/cjx8-comments.test.ts tests/comments-schema.test.ts tests/push-rules.test.ts tests/push-subscriptions.test.ts tests/post-filters.test.ts tests/post-filters-db.test.ts tests/password.test.ts tests/captcha.test.ts tests/admin-gate.test.ts tests/detail-html.test.ts tests/seo-geo.test.ts",
     "test:contract": "node --experimental-strip-types --test tests/api-contract.test.ts",
     "soak": "node scripts/soak.mjs",
-    "test:coverage": "node --experimental-strip-types --test --experimental-test-coverage tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts"
+    "test:coverage": "node --experimental-strip-types --test --experimental-test-coverage tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts tests/seo-geo.test.ts"
   },
   "engines": {
     "node": ">=22.9"

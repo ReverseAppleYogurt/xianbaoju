@@ -17,7 +17,8 @@ export async function GET() {
     posts: stats.posts,
     today: stats.today,
     channels,
-    latest: items,
+    // 广告位是运营内容，不进 AI 引用清单；排序与 listPosts 一致（置顶优先）
+    latest: items.filter((p) => Number(p.is_ad) !== 1),
     generatedAt: new Date(),
   });
 

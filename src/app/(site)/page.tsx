@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Link from "next/link";
 import Feed from "@/components/feed";
 import Pagination from "@/components/pagination";
@@ -6,6 +7,35 @@ import { toFeedItems } from "@/lib/feed-items";
 import { safeColor } from "@/lib/safe-url";
 
 export const dynamic = "force-dynamic";
+
+/**
+ * 首页 metadata：title 用 absolute 跳过根布局的 "%s - 线报局" 模板，
+ * 否则会输出「线报局 - 实时线报… - 线报局」。
+ * 用 generateMetadata 而非常量 metadata，只为拿到 searchParams 生成自引用 canonical：
+ * /?page=2 不能 canonical 回 /，否则第 2 页起的内容在索引里会被并进首页。
+ */
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string }>;
+}): Promise<Metadata> {
+  const sp = await searchParams;
+  // 与 queries.ts 的 page 封顶保持一致，避免 ?page=999999 生成不存在的 canonical
+  const page = Math.min(Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1), 200);
+  return {
+    title: {
+      absolute:
+        page > 1 ? `线报局 · 最新线报（第 ${page} 页）` : "线报局 - 实时线报 · 好价羊毛一网打尽",
+    },
+    description:
+      "线报局实时聚合全网电商活动、红包、好价与羊毛线报，按频道与热度整理，支持 Bark / ntfy / 钉钉 / 飞书 推送，站内持续更新。",
+    alternates: {
+      canonical: page > 1 ? `/?page=${page}` : "/",
+      // 页面级 alternates 会整体覆盖根布局的 alternates，RSS autodiscovery 必须补回
+      types: { "application/rss+xml": "/rss.xml" },
+    },
+  };
+}
 
 /**
  * 首页：零图、一行一条、SSR 直出。
@@ -33,7 +63,11 @@ export default async function HomePage({
 
   return (
     <>
-      <h1 className="sr-only">线报局 · 全网实时好价与羊毛线报</h1>
+      <h1 className="sr-only">
+        {effectivePage > 1
+          ? `线报局 · 最新线报（第 ${effectivePage} 页）`
+          : "线报局 · 全网实时好价与羊毛线报"}
+      </h1>
 
       <nav className="chan-bar" aria-label="频道">
         {topChannels.map((c) => (

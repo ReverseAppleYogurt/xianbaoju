@@ -14,13 +14,12 @@ import { money, relativeTime, shortStamp } from "@/lib/format";
 import { currentUser } from "@/lib/user-auth";
 import { isStorableImage } from "@/lib/post-images";
 import { safeColor } from "@/lib/safe-url";
+import { SITE_NAME, SITE_URL, isoDay, jsonLdSafe } from "@/lib/seo-geo";
 import { toggleFavoriteAction } from "./actions";
 import CommentForm from "./comment-form";
 import { IconComment, IconExternal, IconFolder } from "@/components/icons";
 
 export const dynamic = "force-dynamic";
-
-const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
 
 /** generateMetadata 与页面在同一请求内共用一次查询，详情页不再查两遍 getPost */
 const getPostOnce = cache((id: number) => getPost(id));
@@ -46,14 +45,19 @@ function parsePostId(raw: string): number | null {
 }
 
 /**
- * JSON.stringify 不转义 `<`，而标题来自抓取的外部站点：
- * 只要标题含 `</script>` 就能闭合标签并执行任意脚本（存储型 XSS）。
+ * 摘要口径（metadata 与 JSON-LD 共用）：先剥展开占位符，再去掉外链明文。
+ * 一条 URL 就能吃掉大半个预算，还常被截成半截 URL；字符类必须排除中文与全角标点，
+ * `\S+` 会一路吃到行尾，把「，券后29.9」整段删掉。
+ * jsonLdSafe 不再本地实现：统一用 @/lib/seo-geo 那份，避免两份 XSS 转义各自漂移。
  */
-function jsonLdSafe(value: unknown): string {
-  return JSON.stringify(value)
-    .replace(/</g, "\\u003c")
-    .replace(/\u2028/g, "\\u2028")
-    .replace(/\u2029/g, "\\u2029");
+function summaryOf(content: string): string {
+  return excerpt(
+    stripExpandPlaceholder(content).replace(
+      /https?:\/\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g,
+      " "
+    ),
+    120
+  );
 }
 
 export async function generateMetadata({
@@ -76,24 +80,31 @@ export async function generateMetadata({
   // 避免把 IP 字面量、内网地址、http/SVG 之类不可抓取的 URL 塞进分享卡片。
   const rawImage = absoluteImage(post.images[0]?.url || post.image);
   const image = isStorableImage(rawImage) ? rawImage : "";
-  // 正文现在保留商品外链明文（用户能直接点），但摘要里一条 URL 就能吃掉大半个预算，
-  // 还常被截成半截 URL —— 生成 meta 前先剥掉，摘要只留可读文案。
-  // 字符类必须排除中文与全角标点：`\S+` 会一路吃到行尾，把「，券后29.9」整段删掉。
-  const summarySource = stripExpandPlaceholder(post.content).replace(
-    /https?:\/\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g,
-    " "
-  );
+  const description = summaryOf(post.content);
+  const day = isoDay(post.published_at);
   return {
     title: post.title,
-    description: excerpt(summarySource, 120),
+    description,
     alternates: { canonical: `/p/${post.id}` },
     openGraph: {
-      title: post.title,
-      description: excerpt(summarySource, 120),
       type: "article",
+      title: post.title,
+      description,
+      url: `/p/${post.id}`,
+      siteName: SITE_NAME,
+      locale: "zh_CN",
+      publishedTime: day,
+      modifiedTime: day,
       ...(image ? { images: [image] } : {}),
     },
-    ...(image ? { twitter: { card: "summary_large_image" as const, images: [image] } } : {}),
+    // 页面级 twitter 是整对象替换根布局那份，card/title/description 必须写全，
+    // 否则分享卡片只剩图片、丢标题与描述
+    twitter: {
+      card: image ? ("summary_large_image" as const) : ("summary" as const),
+      title: post.title,
+      description,
+      ...(image ? { images: [image] } : {}),
+    },
   };
 }
 
@@ -126,10 +137,16 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
     {
       "@context": "https://schema.org",
       "@type": "Article",
+      "@id": postUrl,
       headline: post.title,
-      datePublished: post.published_at.replace(" ", "T"),
+      description: summaryOf(post.content),
+      datePublished: isoDay(post.published_at),
+      dateModified: isoDay(post.published_at),
+      inLanguage: "zh-CN",
       articleSection: post.channel_name,
-      author: { "@type": "Organization", name: "线报局" },
+      author: { "@type": "Organization", "@id": `${SITE_URL}/#organization`, name: SITE_NAME },
+      publisher: { "@type": "Organization", "@id": `${SITE_URL}/#organization` },
+      isPartOf: { "@type": "WebSite", "@id": `${SITE_URL}/#website` },
       ...(post.images.length
         ? { image: post.images.map((i) => absoluteImage(i.url)).filter(Boolean) }
         : imageUrl

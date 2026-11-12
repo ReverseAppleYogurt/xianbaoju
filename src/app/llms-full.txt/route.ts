@@ -3,7 +3,7 @@ import { SITE_URL, buildLlmsFullText } from "@/lib/seo-geo";
 
 export const dynamic = "force-dynamic";
 
-/** 扩展清单给 AI 引擎更长的可引用上下文；上限 200 条，按发布时间倒序 */
+/** 扩展清单给 AI 引擎更长的可引用上下文；上限 200 条，按站点排序（置顶优先） */
 const LLMS_FULL_LATEST = 200;
 
 export async function GET() {
@@ -17,7 +17,7 @@ export async function GET() {
     posts: stats.posts,
     today: stats.today,
     channels,
-    latest: items,
+    latest: items.filter((p) => Number(p.is_ad) !== 1),
     generatedAt: new Date(),
   });
 

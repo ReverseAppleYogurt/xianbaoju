@@ -3,7 +3,7 @@ import { cookies, headers } from "next/headers";
 import "./globals.css";
 import WorkCurtain from "@/components/work-curtain";
 import { OG_IMAGE_URL } from "@/lib/site-config";
-import { SITE_URL, jsonLdSafe, siteJsonLd } from "@/lib/seo-geo";
+import { SITE_URL, jsonLdSafe, normalizeSite, siteJsonLd } from "@/lib/seo-geo";
 // 只接受 https 的自定义分享图；未配置时保持现有 /icon.svg，避免输出无效或外域图片
 const OG_IMAGE = /^https:\/\//.test(OG_IMAGE_URL) ? OG_IMAGE_URL : `${SITE_URL}/icon.svg`;
 
@@ -26,7 +26,7 @@ const verification: NonNullable<Metadata["verification"]> = {
 };
 
 export const metadata: Metadata = {
-  metadataBase: new URL(SITE_URL),
+  metadataBase: new URL(normalizeSite(SITE_URL)),
   title: {
     default: SITE_TITLE,
     template: "%s - 线报局",
@@ -83,17 +83,18 @@ if(!f&&m.indexOf('getBoundingClientRect')!==-1){e.preventDefault();}
   return (
     <html lang="zh-CN">
       <head>
-        {/* 站点级实体图谱：WebSite + SearchAction + Organization，供搜索引擎与生成式引擎识别 */}
-        <script
-          type="application/ld+json"
-          nonce={nonce}
-          dangerouslySetInnerHTML={{ __html: siteLd }}
-        />
         {process.env.NODE_ENV !== "production" ? (
           <script nonce={nonce} dangerouslySetInnerHTML={{ __html: devGuard }} />
         ) : null}
       </head>
       <body className={cls}>
+        {/* 站点级实体图谱放在 body 流中，与详情页 JSON-LD 同一模式：
+            避开 React 19 对 <head> 内联 script 的 hoisting，且 nonce 与响应 CSP 同源。 */}
+        <script
+          type="application/ld+json"
+          nonce={nonce}
+          dangerouslySetInnerHTML={{ __html: siteLd }}
+        />
         {children}
         <WorkCurtain />
       </body>

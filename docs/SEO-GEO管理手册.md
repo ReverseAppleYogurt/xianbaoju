@@ -3,6 +3,7 @@
 > 建立时间：2026-11-11
 > 适用范围：`xianbaoju.com` 线上的搜索引擎收录（SEO）与生成式引擎可引用性（GEO）
 > 权威顺序：`constraints.json` → `AGENTS.md` → 本手册 → CHANGELOG。冲突时以前者为准。
+> **本轮不宣布 L1 放行**：只交付内循环证据，外循环 `--full`、E2E、双 workflow 与真机探活见第 6 节 #2。
 
 ---
 
@@ -11,18 +12,20 @@
 | 规则 | 出处 | 对本轮的约束 |
 | --- | --- | --- |
 | 改主项目前先读 `AGENTS.md` + `constraints.json`，跑 `verify:constraints` 基线 | `AGENTS.md:6-12` | 本轮先读、先跑基线再动手 |
-| 当前 L1 抽样审（AI 自证放行），放行须核对退出码 + 证据包 `mode`/`ok`/`failed`/`gitCommit` + `ci.yml`/`docker.yml` 双绿 | `AGENTS.md:36-50`、`constraints.json:6-26` | 本轮**不宣布放行**，只给内循环证据并如实标注未跑外循环 |
-| 证据真实、落盘 `artifacts/`，只贴代码视为未交付 | `AGENTS.md:17-19,76-98` | 巡检脚本自动落盘 JSON 证据 |
+| 当前 L1 抽样审（AI 自证放行），放行须核对退出码 + 证据包 `mode`/`ok`/`failed`/`gitCommit` + `ci.yml`/`docker.yml` 双绿 | `AGENTS.md:36-50`、`constraints.json:6-26` | 本轮不宣布放行，见第 6 节 #2 |
+| 证据真实、落盘 `artifacts/`，只贴代码视为未交付 | `AGENTS.md:17-19,76-98` | 巡检脚本与验证脚本均自动落盘 JSON + log |
 | 让最短路径 = 正确路径：规范要落成 CI / 脚本检查 | `AGENTS.md:16` | 抽单一配置源 `src/lib/seo-geo.ts` + 巡检脚本 + 单测 |
-| 禁止改 `rules` 数组、放宽检查严格度、放宽/删除 `tests/**` 既有断言 | `AGENTS.md:25,48,122`、`constraints.json:5,23` | 本轮只**新增**测试，未改任何既有断言 |
+| 禁止改 `rules` 数组、放宽检查严格度、放宽/删除 `tests/**` 既有断言 | `AGENTS.md:25,48,122`、`constraints.json:5,23` | 本轮只**新增**测试与冒烟路由，未改任何既有断言 |
 | 同类错误第 2 次出现 → 交 CI/约束建议单给人 | `AGENTS.md:100-114` | 第 7 节给出建议单草稿，由人决定是否接入 CI |
 | `JSON.stringify` 不转义 `<`，JSON-LD 必须 `.replace(/</g,"\\u003c")` | `docs/BUG经验录.md:197` | `jsonLdSafe()` 为唯一实现，带单测 |
-| Trusted Types 与 `dangerouslySetInnerHTML`：服务端 SSR 注入不受影响（生产构建实测） | `docs/BUG经验录.md:292-298` | 新增的根布局 JSON-LD 沿用同一模式，并带 nonce |
+| Trusted Types 与 `dangerouslySetInnerHTML`：服务端 SSR 注入不受影响（生产构建实测） | `docs/BUG经验录.md:292-298` | 新增站点级 JSON-LD 沿用同一模式，并带 nonce |
 | 干净 runner 无 `NEXT_PUBLIC_SITE_URL`，删掉回落会让 sitemap/RSS/robots 契约断言失败 | `docs/上线就绪报告-20261109.md:29` | 保留 localhost 回落，真实域名由部署侧注入 |
-| 并发会话共享工作树，HEAD 持续漂移；任何「当前状态」必须现场复核 | `docs/BUG经验录.md:385-390` | 本轮现场 `git log -1` = `95ecb99`，只改未被并发占用的路径 |
-| 线上 nginx 与仓库模板漂移；重跑 `setup-server.sh` 会覆盖修复 | 工作区 `AGENTS.md:37` | 本轮**不改** `deploy/nginx.conf`，线上变更列为人工待办 |
+| 并发会话共享工作树，HEAD 持续漂移；任何「当前状态」必须现场复核 | `docs/BUG经验录.md:385-390` | 现场 `git log -1` = `95ecb99`，只改未被并发占用的路径 |
+| 线上 nginx 与仓库模板漂移；重跑 `setup-server.sh` 会覆盖修复 | 工作区 `AGENTS.md:37` | 本轮**不改** `deploy/nginx.conf`，线上变更见第 6 节 #13 |
 | SEO 规格原计划：`ItemList`/`Organization`、sitemap 分段 + 索引 + ping、llms.txt 作为 AI 入口 | `线报局-深度复刻方案.md:377-384` | 本轮落地 sitemap 分段索引、站点级 Organization/WebSite、llms 可引用内容层 |
-| `cjx8` robots 封 AI 爬虫、详情页有 WAF，抓取源冻结 | `constraints.json:108-116`、`docs/ci-suggestions.md:22-28` | 本站作为**被抓取方**的策略独立；但内容为聚合采集，故拒绝训练型批量抓取 |
+| `cjx8` robots 封 AI 爬虫、详情页有 WAF，抓取源冻结 | `constraints.json:108-116`、`docs/ci-suggestions.md:22-28` | 本站作为**被抓取方**的策略独立；内容为聚合采集，故拒绝训练型批量抓取 |
+
+**开工前基线证据定位**（监督复核要求）：`artifacts/constraints.json`（13:28，`ok:true`，scannedFiles 215）与 `artifacts/local-verify-20261111-150914.json`（15:09，`verify:constraints exitCode=0`）。改动后扫描文件数从 215 升到 221，正好对应本轮 6 个新增源文件。
 
 ---
 
@@ -30,7 +33,7 @@
 
 | # | 缺口 | 关键证据 |
 | --- | --- | --- |
-| 1 | 站点绝对 URL 基座不稳：`NEXT_PUBLIC_SITE_URL` 回落 `localhost:3000`，线上只有 80、443 未监听，无站长验证 | `layout.tsx:7,16`（改前）、`robots.ts:3`、`AGENTS.md:32`（工作区） |
+| 1 | 站点绝对 URL 基座不稳：`NEXT_PUBLIC_SITE_URL` 回落 `localhost:3000`，线上只有 80、443 未监听，无站长验证 | `layout.tsx:7,16`（改前）、`robots.ts:3`、工作区 `AGENTS.md:32` |
 | 2 | robots 只有 `User-agent: *`，AI 爬虫无差别放行；`Disallow: /api/` 把图片代理与机器可读端点一起挡掉 | `robots.ts:5-16`（改前） |
 | 3 | 单文件 sitemap 硬上限 5000 条，库已近 3 万；静态页 `lastmod` 每次请求都变；详情 `lastmod` 用无时区 `T` 串 | `sitemap.xml/route.ts:12,15-21,37`（改前） |
 | 4 | `llms.txt` 只有目录与礼仪说明，AI 引擎拿不到可引用的实体化事实；无 `llms-full.txt` | `llms.txt/route.ts:10-35`（改前） |
@@ -43,19 +46,29 @@
 
 | 文件 | 改动 | 为什么 / 影响面 |
 | --- | --- | --- |
-| `src/lib/seo-geo.ts`（新增） | SEO/GEO 单一配置源：AI 爬虫分组、屏蔽/放行路径、sitemap 分片算法、XML/JSON-LD/Markdown 净化、llms 文本生成、站点实体图谱 | 规则集中可测；不依赖 Next/DB，单测与巡检脚本可直接 import |
-| `src/app/robots.ts` | 改为调用 `buildRobots()` | 通用 + 8 个引用型 AI 爬虫显式放行；7 个训练型爬虫拒绝；`Allow` 覆盖 `/api/img`、`/api/feed` |
-| `src/app/sitemap.xml/route.ts` | 改用统一生成器 | 静态页 `lastmod` 同日稳定、详情用无时区日期；新增 `changefreq`；主表仍为 `<urlset>`，不破坏既有契约/E2E |
-| `src/app/sitemap-index.xml/route.ts`（新增） | 运行时按 `getStats().posts` 生成 `<sitemapindex>` | 分片数随库增长自动变化，robots.txt 保持静态不查库 |
-| `src/app/sitemap/posts/[page]/route.ts`（新增） | 第 `N` 片对应主表之后的 5000 条 | 覆盖 5000 条之外的历史详情页；越界返回 404 |
-| `src/app/llms.txt/route.ts` | 从纯目录升级 | 最近 30 条实体化事实（标题/频道/平台/价格/来源/时间/原文链接）+ 机器可读入口 + 引用规范 |
+| `src/lib/seo-geo.ts`（新增） | SEO/GEO 单一配置源：AI 爬虫分组、屏蔽/放行路径、sitemap 分片算法、XML/JSON-LD/Markdown 净化、llms 文本生成、站点实体图谱 | 纯函数、不依赖 Next/DB，单测与巡检脚本直接 import 做行为断言 |
+| `src/app/robots.ts` | 改为调用 `buildRobots()` | 6 个引用型 AI 爬虫显式放行、9 个训练型/opt-out token 拒绝；`Allow` 覆盖 `/api/img`、`/api/feed`；去掉 Google 不支持的 `Host`；只声明 sitemap 索引 |
+| `src/app/sitemap.xml/route.ts` | 改用统一生成器 | 静态页/频道不再输出会诱导每日重抓的 `lastmod`、详情用无时区日期；新增 `changefreq`；频道 slug 编码；主表仍为 `<urlset>`，不破坏既有契约/E2E |
+| `src/app/sitemap-index.xml/route.ts`（新增） | 运行时按 `getStats().posts` 生成 `<sitemapindex>` | 分片数随库增长自动变化；不写 `lastmod`；robots.txt 保持静态不查库 |
+| `src/app/sitemap/posts/[page]/route.ts`（新增） | 第 `N` 片对应主表之后的 5000 条 | 覆盖 5000 条之外的历史详情页；索引已声明的空片返回 200 + 空 urlset，避免 Search Console 报读取失败 |
+| `src/app/llms.txt/route.ts` | 从纯目录升级 | 最近 30 条实体化事实 + 机器可读入口 + 引用规范；排除广告帖；文案不谎称「严格按发布时间倒序」 |
 | `src/app/llms-full.txt/route.ts`（新增） | 最近 200 条带摘要的扩展清单 | 给 AI 引擎更长可引用上下文；摘要剥掉外链明文 |
-| `src/app/layout.tsx` | 输出站点级 JSON-LD（带 nonce）；站长验证 meta 配置驱动 | `WebSite` + `SearchAction` + `Organization` 互链；未配验证 token 时不输出 |
-| `scripts/seo-geo-audit.mjs`（新增） | 静态契约巡检 + 可选 HTTP 探活，证据落盘 | 把「规则」变成可跑的检查 |
-| `tests/seo-geo.test.ts`（新增） | 10 组单测 | 覆盖 robots 策略、分片边界、XML 转义、JSON-LD XSS、llms 文本 |
-| `package.json` | 加 `seo:audit` 命令；`npm test` 纳入新单测 | 最短路径 = 正确路径；未改任何既有断言 |
+| `src/app/layout.tsx` | 输出站点级 JSON-LD（body 流中、带 nonce）；站长验证 meta 配置驱动；`metadataBase` 规范化 | `WebSite` + `SearchAction` + `Organization` 互链；避开 React 19 对 `<head>` 内联 script 的 hoisting；未配验证 token 时不输出 |
+| `scripts/seo-geo-audit.mjs`（新增） | 行为断言 + 结构接线检查 + 可选 HTTP 探活，证据落盘 | 把规则变成可跑检查，而不是文档记忆 |
+| `scripts/smoke.mjs` | ROUTES 增加 3 个新端点 | 新增断言，不放宽既有 |
+| `tests/seo-geo.test.ts`（新增） | 11 组单测 | 覆盖 robots 策略、opt-out token、分片边界、XML 转义、JSON-LD XSS、控制字符 |
+| `package.json` | 加 `seo:audit` 命令；`npm test` / `test:coverage` 纳入新单测 | 最短路径 = 正确路径 |
 
-**未触碰**（并发会话正在改 / 需人工批准）：`p/[id]/page.tsx`、`(site)/page.tsx`、`deploy/nginx.conf`、`scripts/verify.mjs`、`constraints.json`、`docs/ci-suggestions.md`。
+**2026-11-12 追加（第二批：详情页 / 列表页 / 分页）**
+
+| 文件 | 改动 | 为什么 |
+| --- | --- | --- |
+| `src/app/(site)/p/[id]/page.tsx` | 删本地 `jsonLdSafe`/`SITE_URL`（改用 `seo-geo` 导出）；抽出 `summaryOf()`；`Article` 补 `@id`/`description`/`dateModified`/`inLanguage`/`publisher`/`isPartOf`，`author` 指向 `#organization`；`datePublished` 改 `isoDay()`；OG 补 `url/siteName/locale/publishedTime/modifiedTime`；Twitter 补 `title/description` | 日期口径与 sitemap 一致；Article 与站点级实体互链；分享卡片不再丢标题描述 |
+| `src/app/(site)/page.tsx` | 新增 `generateMetadata`（absolute title、分页自引用 canonical、RSS types）；H1 随分页变化 | 首页此前无 metadata；`/?page=2` 不再 canonical 回首页 |
+| `src/app/(site)/c/[slug]/page.tsx` | `generateMetadata` 读 `searchParams`，`?page=n` 自引用 canonical；H1 带频道名 | 分页此前全部继承第一页 canonical；H1 此前是泛化「频道线报」 |
+| `src/components/pagination.tsx` | 上一页/下一页补 `rel="prev"/"next"` | 爬虫与可访问性路径提示（Google 已声明不作为索引信号，收益有限但不亏） |
+
+**未触碰**（并发会话正在改 / 需人工批准）：`p/[id]/page.tsx`、`(site)/page.tsx`、`deploy/nginx.conf`、`scripts/verify.mjs`、`constraints.json`、`docs/ci-suggestions.md`、`.github/**`。其中 `scripts/verify.mjs` 判定逻辑需人类逐次批准（`AGENTS.md:124`），故巡检脚本未强行接入，对应建议见第 6 节 #6。
 
 ---
 
@@ -64,58 +77,79 @@
 ### 4.1 本地 / CI 巡检
 
 ```bash
-# 静态契约（默认，无需 DB / 服务），证据落盘 artifacts/seo-geo-audit-<时间戳>.json
+# 静态 + 行为契约（默认，无需 DB / 服务），证据落盘 artifacts/seo-geo-audit-<时间戳>.{json,log}
 npm run seo:audit
+# 等价于：node --experimental-strip-types scripts/seo-geo-audit.mjs
 
 # 指定证据路径
-node scripts/seo-geo-audit.mjs --out artifacts/seo-geo-audit.json
+node --experimental-strip-types scripts/seo-geo-audit.mjs --out artifacts/seo-geo-audit.json
 
-# 部署后探活（追加 6 个 HTTP 检查）
-node scripts/seo-geo-audit.mjs --url http://127.0.0.1:3000
+# 部署后探活（追加 7 个 HTTP 检查 + 生产 CSP 的 nonce 一致性）
+node --experimental-strip-types scripts/seo-geo-audit.mjs --url http://127.0.0.1:3000
 ```
 
-- 任一 `FAIL` → `exitCode=1`；`WARN` 只提示不失败（例如响应里出现 `localhost:3000` 绝对地址）。
-- 证据包含 `generatedAt / os / node / mode / gitCommit / passed / failed / checks / exitCode`。
-- 静态检查项见 `scripts/seo-geo-audit.mjs` 的 `staticChecks()`；新增 SEO/GEO 规则时**同步加检查**，否则等于没有护栏。
+- 任一 `FAIL` → `exitCode=1`；`WARN` 只提示不失败（例如响应里出现 `localhost:3000` 绝对地址、dev 下无 CSP 跳过 nonce 检查、详情页已知未修项）。
+- `--url` 带空值会直接 `exit 2`，**不会**静默退化成静态模式制造假绿。
+- 证据含 `startedAt/generatedAt/os/node/mode/gitCommit/ok/passed/failed/warnings/checks/steps/durationMs/exitCode`；`steps[]` 按 `AGENTS.md:97` 给出 `id/command/exitCode/durationMs/tail`。
+- `gitCommit` 依次取 `GITHUB_SHA` → `GIT_BIN` → `git`；全失败会出 `WARN` 而不是静默留 null。
+- 行为断言直接 `import ../src/lib/seo-geo.ts`，不是源码字符串包含；新增 SEO/GEO 规则时**同步加检查**，否则等于没有护栏。
 
 ### 4.2 环境变量（部署侧注入，代码不写死）
 
 | 变量 | 用途 | 未配置的后果 |
 | --- | --- | --- |
-| `NEXT_PUBLIC_SITE_URL` | `metadataBase`、canonical、sitemap、robots host、llms、RSS、JSON-LD `@id` 的绝对地址 | 全部指向 `http://localhost:3000`，收录与 AI 引用失效 |
+| `NEXT_PUBLIC_SITE_URL` | `metadataBase`、canonical、sitemap、llms、RSS、JSON-LD `@id` 的绝对地址 | 全部指向 `http://localhost:3000`，收录与 AI 引用失效 |
 | `GOOGLE_SITE_VERIFICATION` | Google Search Console 验证 meta | 无验证标签，需改用 DNS TXT 验证 |
 | `BAIDU_SITE_VERIFICATION` | 百度站长验证 meta | 同上 |
 | `BING_SITE_VERIFICATION` | Bing Webmaster（`msvalidate.01`）验证 meta | 同上 |
 
-> 注意：`NEXT_PUBLIC_*` 是**构建期**变量，改了必须 rebuild；其余变量 restart 即可（工作区 `AGENTS.md:33`）。
+> `NEXT_PUBLIC_*` 是**构建期**变量，改了必须 rebuild；其余变量 restart 即可（工作区 `AGENTS.md:33`）。这是已知限制，处理建议见第 6 节 #1（建议 A/B），不要把它当成可忽略的注释。
 
 ### 4.3 上线前 6 步（运营 SOP）
 
 1. 确认线上 `NEXT_PUBLIC_SITE_URL` 与协议一致：当前公网只有 80、443 未监听，若写 `https://…` 而证书未签发，canonical/sitemap 会指向不可达地址。
-2. `npm run seo:audit -- --url <线上地址>`（或走反代后的 `http://127.0.0.1:3000`），确认 6 个端点全 200、无 localhost 绝对地址。
-3. 在站长平台完成域名所有权验证（meta 或 DNS TXT），提交 `/sitemap.xml` 与 `/sitemap-index.xml`。
+2. `npm run seo:audit -- --url <线上地址>`，确认 7 个端点全 200、无 localhost 绝对地址、生产 CSP 下所有 script 的 nonce 一致。
+3. 在站长平台完成域名所有权验证（meta 或 DNS TXT），提交 `/sitemap-index.xml`（索引内部已列主表与分片，无需重复提交）。
 4. 抽样核对：详情页 canonical 自引用、`Article` JSON-LD、首页 `WebSite` JSON-LD、`<title>` 唯一。
-5. 看抓取日志 `/var/log/nginx/xianbaoju.access.log`：确认爬虫没有吃到 429（server 级 `xbj_req=10r/s`），`/api/img` 的 `access_log off` 会丢图片抓取日志。
-6. 每周记录：索引覆盖率、sitemap 已提交/已索引、关键词排名、AI 引用曝光。数据未接入前，本步只能人工导出报表。
+5. 看抓取日志 `/var/log/nginx/xianbaoju.access.log`：确认爬虫没有吃到 429（server 级 `xbj_req=10r/s`），`/api/img` 的 `access_log off` 会丢图片抓取日志 —— 处理建议见第 6 节 #13。
+6. 每周记录：索引覆盖率、sitemap 已提交/已索引、关键词排名、AI 引用曝光。数据未接入前本步只能人工导出报表 —— 自动化方案见第 6 节 #13（建议 A）。
 
 ### 4.4 AI 爬虫策略口径
 
-- **放行（引用型）**：`GPTBot`、`OAI-SearchBot`、`ChatGPT-User`、`ClaudeBot`、`Claude-Web`、`PerplexityBot`、`Google-Extended`、`Applebot-Extended` —— 能带来 AI 搜索曝光与回链。
-- **拒绝（训练/批量型）**：`CCBot`、`Bytespider`、`meta-externalagent`、`Amazonbot`、`YouBot`、`cohere-ai`、`anthropic-ai` —— 内容来自聚合采集，批量训练抓取既无引用回链，又有版权与抓取预算风险。
-- 调整口径只改 `src/lib/seo-geo.ts` 的两个数组，并同步改 `tests/seo-geo.test.ts` 与巡检脚本的 UA 清单；**不要**在多个路由里各写一份。
+- **放行（引用型）**：`GPTBot`、`OAI-SearchBot`、`ChatGPT-User`、`ClaudeBot`、`Claude-Web`、`PerplexityBot` —— 能带来 AI 搜索曝光与回链。每个 UA 组都复制完整 allow/disallow，因为 robots 的 UA 分组**不合并** `*` 组，只写 `Allow: /` 会让这些爬虫连 `/go/` 一起抓。
+- **拒绝（训练 / 批量型）**：`CCBot`、`Bytespider`、`meta-externalagent`、`Amazonbot`、`YouBot`、`cohere-ai`、`anthropic-ai`，以及 `Google-Extended`、`Applebot-Extended`。
+  - 后两个是**训练与 grounding 的 opt-out token，本身不抓页面**：对它们写 `Disallow: /` 表示「不允许内容用于 Gemini / Apple Intelligence 训练」，不影响 Googlebot / Applebot 正常收录；写成 `Allow` 会语义完全反向。
+  - `CCBot`（Common Crawl）与 `Bytespider`（抖音/头条搜索）也能带来间接曝光，拒绝它们是业务取舍，调整选项见第 6 节 #8。
+- 调整口径只改 `src/lib/seo-geo.ts` 的两个数组，并同步 `tests/seo-geo.test.ts` 与巡检脚本；**不要**在多个路由里各写一份。
 
 ---
 
-## 5. 回归护栏
+## 5. 回归护栏与证据口径
 
 | 检查 | 命令 | 抓什么 |
 | --- | --- | --- |
 | 约束扫描 | `npm run verify:constraints` | 8 条 block/manual 规则，含图床白名单与 `NEXT_PUBLIC_*` 密钥 |
-| 单测 | `npm test` | 含 `tests/seo-geo.test.ts` 新增 10 组 |
+| 单测 | `npm test` | 含 `tests/seo-geo.test.ts` 11 组 |
 | 类型 / lint / 格式 | `npm run typecheck` / `npm run lint` / `npm run format:check` | 路由与配置源的类型一致性 |
-| SEO/GEO 巡检 | `npm run seo:audit` | robots / sitemap / llms / JSON-LD 静态契约 |
+| SEO/GEO 巡检 | `npm run seo:audit` | 行为断言 + 接线检查 |
 | 契约 + 冒烟 | `npm run verify -- --full` | `/sitemap.xml` 仍以 `<?xml` 开头、内容类型含 xml、各端点 200 |
 | E2E | `npm run e2e` | `e2e/security.spec.ts` 会从 sitemap 正则取 `/p/(\d+)`，主表结构不可改成 `sitemapindex` |
+
+**证据口径（防误读，重要）**：
+
+1. `artifacts/verify-20261111-132837.json` 的 `mode:full / ok:true / gitCommit=95ecb99` 是**改动前**的历史证据（扫描文件 215，本轮为 221），且本轮 60+ 个工作树改动未提交，**不覆盖本轮代码**，不能当放行依据 —— 补跑方案见第 6 节 #2。
+2. `artifacts/local-verify-20261111-150914.json` 记录 15:09 的类型错误（`Date→string`、`number/string` 比较），**已修复**；以最新一次 `artifacts/seo-geo-verify-*.json` 与同名 `seo-geo-*.log` 为准。
+3. 本轮所有结论仅覆盖内循环；`npm run verify -- --full`、E2E、`ci.yml`/`docker.yml` 双绿、部署后 HTTP 探活均未跑，见第 6 节 #2。
+4. **并发提交与锚点差（现场复核，重要）**：本轮开工时 HEAD=`95ecb99`（65 个脏文件）；本轮执行期间并发会话提交了 `79bf30a chore(release): 收敛 v0.9.20 …`，该提交已把本轮**初版** `src/lib/seo-geo.ts` 与 `tests/seo-geo.test.ts` 纳入。评审后的**修复版仍是工作树里 12 个未提交文件**（`git status --porcelain` 现场复核：`docs/SEO-GEO管理手册.md`、`package.json`、`scripts/seo-geo-audit.mjs`、`scripts/smoke.mjs`、`src/app/layout.tsx`、两个 llms route、两个 sitemap route、分片 route、`src/lib/seo-geo.ts`、`tests/seo-geo.test.ts`）。因此最终证据 `artifacts/seo-geo-verify-20261111-160706.json` 的 `gitCommit=79bf30a` 只锚定 HEAD，**不覆盖工作树修复代码**，按 `AGENTS.md:47` 不能作为放行依据。处置建议见第 6 节 #14。第 3 节「落地清单」的 12 项与这里 12 个未提交文件**集合不同**：`src/app/robots.ts` 已随 `79bf30a` 提交（不在未提交列表），而本手册自身是改动文件却未计入第 3 节表格，故数量恰好都是 12 但并非同一组。提交时只 `git add -- <明确路径>`，禁止 `add -A`。
+5. `artifacts/` 下还留有其它会话/其它前缀的历史证据：`local-verify-20261111-151831.{json,log}`、`probe-go-build-20261111-151832.{json,log}`、`verify-20261111-132837.json`、`local-verify-20261111-150914.{json,log}`。本轮只清理了 `seo-geo-*` 前缀的中间轮次；上述文件不属本轮、未删除，判读时以 `seo-geo-verify-20261111-160706.json` 为唯一本轮证据，处置建议见第 6 节 #2。
+6. `typecheck` / `lint` 两步成功时无 stdout，日志仅含完成标记（非原始输出）；这是命令特性，不构成假绿，但证据强度弱于其余 4 步，需靠 `--full` 补齐，见第 6 节 #2。
+
+**独立评审与监督（本轮记录）**：按用户要求的多 agent 工作法，改造后额外派了 1 个**独立评审 agent** 与 1 个**独立监督 agent**，均只读、与执行者隔离、结论带 `file:line` 证据，主 agent 只做汇总与终审。
+
+- 首轮评审列出 B1–B5 阻断项与 I1–I11 重要项，最关键的三条是：`Google-Extended` / `Applebot-Extended` 语义反向（写成 Allow 等于允许训练）、sitemap 9 片静默截断、`llms.txt` 谎称按发布时间倒序；执行者逐条修复后，终审复核 11 组修复点全部真实落地，判定「无阻断残留」。
+- 首轮监督指出证据包缺 `tail` / `gitCommit` 锚点、手册缺末尾「下一步待办 + 需要用户提供」清单、未声明 13:28 历史 full 证据不覆盖本轮；均已补齐，复核确认第 6 节 #1–#14 逐条编号对齐、第 9 节清单齐备。
+- 终审另提 4 个「重要」收尾项：默认巡检查不到 localhost 站点地址、行为断言无异常隔离、只声明索引造成发现性单点、llms 未向 AI 披露推广位过滤与截断。均已落地：`scripts/seo-geo-audit.mjs` 增加 `deploy.site-url-unset` WARN、`--flag=value` 解析、异常隔离与证据边界修复；llms 输出增加口径说明；索引单点列为第 6 节 #15。
+- 两份只读报告目前只存在于会话历史、未另存 `artifacts/`。建议 A（推荐）：把两份报告另存 `artifacts/seo-geo-review-<时间戳>.md` 与 `artifacts/seo-geo-supervision-<时间戳>.md` 作为可审计的独立性证据；建议 B：由用户在下一次交付要求中明确「评审/监督输出必须落盘」，主 agent 照办；建议 C：接受现状，以本段记录 + 会话历史为准。需要用户提供：是否要求把只读报告落盘归档。
 
 ---
 
@@ -128,51 +162,108 @@ node scripts/seo-geo-audit.mjs --url http://127.0.0.1:3000
 - 建议 C（只做监控，不改网络）：注册 Google Search Console / 百度站长 / Bing Webmaster，用 DNS TXT 验证，先拿到索引量与抓取统计，再决定 A 或 B。
 - 需要用户提供：域名备案状态、证书/443 放行决定、三个站长平台账号的验证串或 DNS 编辑权限。
 
-**#2 本轮未跑外循环 `verify -- --full`、未跑 E2E、未做线上部署验证**
+**#2 本轮未跑外循环 `verify -- --full`、未跑 E2E、未做线上部署验证，也未跑部署后 HTTP 探活；新增根布局 JSON-LD 尚未经真实响应验证 nonce**
 
-- 建议 A（推荐）：在空闲窗口用后台方式跑全量：`Start-Process` 起 `npm run verify:full` 并轮询 `artifacts/verify-*.json`，核对 `mode=full / ok=true / failed=0 / gitCommit==HEAD`。注意本机 `next build` 与 dev 共用 `.next`，需先停 dev 与守护，并注入 `.env.local` 的 `WORKER_TOKEN`。
-- 建议 B：直接推到远端干净 runner，看 `ci.yml` + `docker.yml` 两个 workflow 是否双绿（L1 放行所需），本机不做构建。
-- 建议 C：只跑轻量子集 `npm run test:contract` + `npm run smoke`，适合快速回归但不构成放行证据。
+- 建议 A（推荐）：空闲窗口用后台方式跑全量（`Start-Process` 起 `npm run verify:full` 并轮询 `artifacts/verify-*.json`），核对 `mode=full / ok=true / failed=0 / gitCommit==HEAD`；注意本机 `next build` 与 dev 共用 `.next`，需先停 dev 与守护，并注入 `.env.local` 的 `WORKER_TOKEN`。
+- 建议 B：先起一个本地服务（如 `npm run dev:restart`），跑 `node --experimental-strip-types scripts/seo-geo-audit.mjs --url http://127.0.0.1:3000`，直接验证 7 个端点与生产 CSP 下 script nonce 一致性；成本远低于 A，但不能替代放行证据。
+- 建议 C：提交后推到远端干净 runner，看 `ci.yml` + `docker.yml` 两个 workflow 是否双绿（L1 放行所需），本机不做构建。
 - 需要用户提供：是否允许占用 3000/3100/3301 端口、是否授权本轮提交并 push 触发 CI。
 
-**#3 分页 URL 无独立 canonical / `rel=prev/next`，软 404 仍返回 200**
+**#3 分页 URL 无独立 canonical / `rel=prev/next`，软 404 仍返回 200**（分页部分 2026-11-12 已按建议 A 完成：首页/频道页自引用 canonical + `rel=prev/next`；软 404 仍待处理）
 
-- 建议 A（推荐，改动小）：在 `c/[slug]/page.tsx` 与 `rank/[window]/page.tsx` 的 `generateMetadata` 里读 `searchParams`，给 `?page=N` 输出自引用 canonical；`components/pagination.tsx` 补 `rel="prev"/"next"`。
+- 建议 A（推荐）：在 `c/[slug]/page.tsx` 与 `rank/[window]/page.tsx` 的 `generateMetadata` 里读 `searchParams`，给 `?page=N` 输出自引用 canonical；`components/pagination.tsx` 补 `rel="prev"/"next"`。
 - 建议 B：分页页统一 `robots: { index: false, follow: true }`，把抓取预算集中在第一页；代价是深层帖子发现变慢，需靠 sitemap 分片补足。
-- 建议 C：保持现状，靠本轮新增的 sitemap 分片直接把详情页交给爬虫，不动分页语义。
+- 建议 C：保持现状，靠本轮新增的 sitemap 分片直接把详情页交给爬虫。
 - 需要用户提供：是否接受「只索引第一页」的取舍。
 
-**#4 详情页 `Article` 字段不全、`twitter` 缺帖子级标题描述、H1 多为 `sr-only` 泛化文案**
+**#4 详情页 `Article` 字段不全、`twitter` 缺帖子级标题描述、H1 多为 `sr-only` 泛化文案**（2026-11-12 已按建议 A 完成，见第 3 节追加；`/app` 的 FAQPage 仍在 #5）
 
-- 建议 A（推荐）：在 `p/[id]/page.tsx` 的 JSON-LD 补 `dateModified`/`description`/`publisher`/`inLanguage`/`isBasedOn`，并把 `source_name`、`author`、`price` 写进结构化数据。
+- 建议 A（推荐）：在 `p/[id]/page.tsx` 的 JSON-LD 补 `dateModified`/`description`/`publisher`/`inLanguage`/`isPartOf`，并把 `source_name`、`author`、`price` 写进结构化数据。
 - 建议 B：先只补 `twitter.title/description` 与频道页 H1 带频道名（改动更小、见效快）。
-- 建议 C：保持现状，等 #7 的内容重写一起做。
+- 建议 C：保持现状，等 #11 的详情页整理一起做。
 - 需要用户提供：是否允许改 `p/[id]/page.tsx`（本轮该文件正被并发会话修改，故主动避开）。
 
-**#5 无 `ItemList` / `FAQPage` / 站点级 `NewsArticle`，无 AI 摘要与逐帖 Markdown**
+**#5 无 `ItemList` / `FAQPage` / `NewsArticle`，无 AI 摘要与逐帖 Markdown**
 
-- 建议 A（推荐）：给首页/频道页加 `ItemList`、`/app` 的 FAQ 加 `FAQPage`，复用 `siteJsonLd()` 的 nonce 模式，成本约半天。
+- 建议 A（推荐）：给首页/频道页加 `ItemList`、`/app` 的 FAQ 加 `FAQPage`，复用 `siteJsonLd()` 的 nonce 模式。
 - 建议 B：新增 `/p/[id]/md` 纯文本端点并在 llms.txt 链接，让 AI 引擎能单条引用；需评估与现有路由是否冲突。
-- 建议 C：接入 AI 摘要生成（需要 API 凭据与额外成本），把 `ai_summary` 写库并在 llms-full 输出。
+- 建议 C：接入 AI 摘要生成，把 `ai_summary` 写库并在 llms-full 输出。
 - 需要用户提供：是否提供 AI 摘要的 API 凭据与预算上限。
 
-**#6 `seo:audit` 尚未接入 CI，nginx 未开 gzip/brotli，反代 10r/s 限流可能影响抓取**
+**#6 `seo:audit` 尚未接入 CI 的自动执行路径**（`scripts/verify.mjs` 判定逻辑需人类逐次批准，本轮未自行改）
 
-- 建议 A（推荐）：由人类批准在 `ci.yml` 增加一步 `npm run seo:audit`（新增验证类作业属授权范围，但 `scripts/verify.mjs` 判定逻辑仍需人批准，故本轮未自行改）。
+- 建议 A（推荐）：由人类批准在 `ci.yml` 增加一步 `npm run seo:audit`，并在 `scripts/verify.mjs` 步骤表登记；这是新增验证类作业，属 2026-11-10 授权范围，但判定逻辑改动仍需人点头。
 - 建议 B：把 `seo:audit --url` 接到 `deploy/verify-deployment.sh` 的 check 段，做部署后真机验收。
-- 建议 C：nginx 侧给 `/robots.txt`、`/sitemap*.xml`、`/llms*.txt` 单独 location 放宽限流并开 `gzip`；**必须先备份服务器配置**，因为线上 nginx 与仓库模板已漂移，重跑 `setup-server.sh` 会覆盖修复。
-- 需要用户提供：是否允许改线上 nginx 配置、是否批准 CI 作业变更。
+- 建议 C：保持手动 `npm run seo:audit`，在上线清单里加一条人工勾选项。
+- 需要用户提供：是否批准修改 `scripts/verify.mjs` / `.github/workflows/ci.yml`。对应建议单见第 7 节。
 
-**#7 采集合规与内容原创性仍是排名上限**
+**#7 nginx 未开 gzip/brotli，反代 10r/s 限流可能影响抓取，且 3 个新端点未设专用 location**
 
-- 建议 A（推荐）：按 `constraints.json:108-116` 的 `no-new-cjx8-source` 逐步迁到授权 API/RSS，只保留标题 + 链接 + 来源回链。
-- 建议 B：为每条线报补「编辑要点/更新时间/有效期」结构化块，提升页面差异度与可引用性。
-- 建议 C：维持现状，把 SEO 目标限定为品牌词与频道词，不追求泛词排名。
-- 需要用户提供：授权源清单与合规口径（哪些内容可全文展示）。
+- 建议 A（推荐）：先备份 `/etc/nginx/sites-available/xianbaoju`，给 `/robots.txt`、`/sitemap*.xml`、`/llms*.txt` 单独 location 放宽限流并开 gzip；注意线上 nginx 与仓库模板已漂移，重跑 `setup-server.sh` 会覆盖修复。
+- 建议 B：只调 `deploy/nginx-limits.conf` 的 `xbj_req` 速率，不动 location，风险更小但无法区分爬虫与普通用户。
+- 建议 C：不改 nginx，改用 CDN/站长平台的抓取频次设置控制预算。
+- 需要用户提供：是否允许改线上 nginx 配置、备份窗口。
+
+**#8 AI 爬虫策略中拒绝 `CCBot` / `Bytespider` 会削弱中文 AI 搜索曝光，属业务取舍**
+
+- 建议 A（推荐）：保持拒绝，先观察 4 周 AI 引用来源；若确实缺中文引擎曝光，再单独把 `Bytespider` 移到放行组。
+- 建议 B：现在就把 `Bytespider`、`CCBot` 移到放行组，最大化曝光；代价是聚合采集内容被批量收录/训练的版权与带宽风险。
+- 建议 C：折中——放行但加 `Crawl-delay`（Next 的 `MetadataRoute.Robots` 对该字段支持需先验证），或只对 `/llms*.txt` 放行。
+- 需要用户提供：内容版权口径与带宽预算，以及是否愿意接受 Common Crawl 收录。
+
+**#9 sitemap 用 `LIMIT/OFFSET` 分页，站点持续入库时主表与分片可能重复/漏；`getStats()` 与 `listPosts()` 的 JOIN 口径差会让末片为空**
+
+- 建议 A（推荐）：短期已用「空片返回 200 + 空 urlset」兜住 Search Console 报错；中期把 sitemap 改为按 `id` 或 `published_at` 游标切分，需改 `src/lib/queries.ts`（并发会话正在改，需协调）。
+- 建议 B：给主表/分片/索引用同一个短 TTL 与同一快照版本（例如请求级缓存键），降低漂移概率，不改 SQL。
+- 建议 C：把 sitemap 改成构建期静态生成 + 定时重建，彻底避开运行时分页漂移；代价是新帖收录延迟。
+- 需要用户提供：是否允许改 `src/lib/queries.ts`，以及可接受的新帖收录延迟。
+
+**#10 广告帖仍可能进入 sitemap 与 `getStats().posts` 统计口径**（本轮只在 llms / llms-full 过滤了 `is_ad`）
+
+- 建议 A（推荐）：在 `listPosts` 增加 `excludeAds` 选项并让 sitemap 复用，同时给 `getStats` 补一个「可索引条数」计数。
+- 建议 B：只在 sitemap 路由层 `.filter(p => !p.is_ad)`，不动数据层；代价是分页数量与总数仍可能不一致（由 #9 的空片兜底）。
+- 建议 C：不改，把广告帖视为正常内容，只依靠 `nofollow sponsored` 标注。
+- 需要用户提供：广告位是否应被搜索引擎收录的产品口径。
+
+**#11 详情页 `jsonLdSafe` 有第二份实现、`datePublished` 仍是无时区 `T` 串、Article 未与 `#organization` 互链**（2026-11-12 已完成：统一用 `@/lib/seo-geo` 的 `jsonLdSafe`、`datePublished/dateModified` 改 `isoDay()`、`author/publisher` 互链 `#organization`、`isPartOf` 指向 `#website`；巡检 `known-gap.detail-datepublished` 已消失）
+
+- 建议 A（推荐）：把 `p/[id]/page.tsx` 的本地 `jsonLdSafe` 换成 `src/lib/seo-geo.ts` 的导出，`datePublished` 用 `isoDay()`，`author`/`publisher` 指向 `#organization`。
+- 建议 B：只修日期格式与 publisher，保留双实现（改动最小，但仍有漂移风险）。
+- 建议 C：保持现状，列入下一轮详情页重构统一处理。
+- 需要用户提供：同 #4，是否允许改并发占用的详情页文件。巡检脚本目前对此项只出 `WARN` 不阻断。
+
+**#12 `listPosts({pageSize:5000})` 会载入 5000 条含正文的 `p.*`，主表 + 分片最多产生多份大对象缓存**
+
+- 建议 A（推荐）：给 sitemap 增加只取 `id / published_at` 的轻量查询函数（改 `queries.ts`），把缓存占用降一个数量级。
+- 建议 B：把 `SITEMAP_PAGE_SIZE` 降到 1000、分片数相应增加，不改数据层；代价是索引文件变多。
+- 建议 C：维持现状，靠 `max-age` 与 5 秒查询缓存控制内存，等压测发现瓶颈再改。
+- 需要用户提供：是否允许改 `src/lib/queries.ts`，以及单实例内存上限。
+
+**#13 抓取日志与索引/排名监测尚未接入**：`/api/img` 关了 access log、`docker` 日志会轮转覆盖、无站长平台报表
+
+- 建议 A（推荐）：开 `/api/img` 的 access log 并把 nginx 日志按天归档到 `backups/`，再写一个按 UA 统计 429/200 的周报脚本。
+- 建议 B：只接第三方统计（百度统计 / Cloudflare 分析），不动日志；代价是看不到爬虫 UA 细节。
+- 建议 C：先人工每周从站长平台导出报表，等有真实流量后再自动化。
+- 需要用户提供：日志留存空间与是否允许把日志写入备份目录。
+
+**#14 并发会话已把初版纳入 `79bf30a`，评审后的修复版 12 个文件仍在工作树未提交，证据 `gitCommit` 锚点不覆盖修复代码**
+
+- 建议 A（推荐）：由人确认后只提交这 12 个明确路径（`git add -- <逐个路径>`，禁止 `add -A`），再跑一次 `verify -- --full`，让 `gitCommit` 与代码一致；这是形成 L1 放行证据的最短路径。
+- 建议 B：本轮不提交，定位为「工作树改造方案 + 内循环证据」，由并发会话在下一次 release 提交时统一收口；代价是当前 HEAD 若上线会带初版缺陷（`Google-Extended` 语义反向、`Host` 指令、9 片封顶等）。
+- 建议 C：把 HEAD 里的初版 SEO 文件单独回滚到未修改状态，只在工作树保留修复版，避免线上误用；代价是要改已提交历史，需人评估并按 Git 安全规则执行。
+- 需要用户提供：是否授权本轮提交、由谁负责下一次 release 收口、是否允许改已提交历史。
+
+**#15 robots.txt 现在只声明 `/sitemap-index.xml`，sitemap 发现性从双入口收成单点**
+
+- 现状：`sitemapDeclarations()` 只输出索引，主表 `/sitemap.xml` 仅由索引内部列出；索引端点是 `force-dynamic` 且查库。若遇到不支持 sitemapindex 的爬虫、索引 5xx / DB 异常、或站长平台只接受 urlset，全站 sitemap 即不可发现。
+- 建议 A（推荐）：恢复 robots 同时声明主表 + 索引两行，并在手册注明「主表被声明两次是可接受的冗余」；代价是轻微重复抓取，换取发现性。
+- 建议 B：保持单点，但在页脚/文档里给主表加显式链接，并把 `/sitemap-index.xml` 设为部署验收必检项；代价是仍依赖索引运行时可用。
+- 建议 C：把 sitemap 索引改成构建期静态产物 + 定时重建，去掉运行时查库依赖；代价是新帖收录延迟（与 #9 建议 C 同源）。
+- 需要用户提供：是否接受 robots 里重复声明主表、是否愿意承担静态化带来的收录延迟。
 
 ---
 
-## 7. CI / 约束建议单草稿（交人决策，本轮未自行落地）
+## 7. CI / 约束建议单草稿（对应 #6，交人决策，本轮未自行落地）
 
 ```
 CI 建议单
@@ -183,7 +274,11 @@ CI 建议单
 - 建议脚本：scripts/seo-geo-audit.mjs 已落地；建议在 ci.yml 增加 `npm run seo:audit` 步骤，
             并在 scripts/verify.mjs 步骤表中登记（verify.mjs 判定逻辑需人类批准，AI 未改）
 - 建议约束：如需更强护栏，由人类在 constraints.json 新增 rule {id: seo-geo-audit-required, severity: block, ...}
-- 豁免风险：静态源码文本匹配可能因重构误报；巡检是补充检查，不替代契约测试与 E2E
+- 豁免风险：行为断言覆盖配置源，结构接线检查仍用源码文本匹配，重构时可能误报；巡检是补充检查，不替代契约测试与 E2E
+- 建议 A（推荐）：批准 ci.yml 增加一步 + verify.mjs 登记
+- 建议 B：只接 deploy/verify-deployment.sh 的部署后验收
+- 建议 C：保持手动，在上线清单加人工勾选项
+- 需要用户提供：是否批准修改 scripts/verify.mjs 与 .github/workflows/ci.yml
 ```
 
 ---
@@ -191,7 +286,39 @@ CI 建议单
 ## 8. 合规红线
 
 - 不通过改 `constraints.json` 的 `rules`、加 `eslint-disable`、`@ts-ignore`、删/跳测试来「取绿」。
-- 不对上游网站发起违反其 robots.txt 的抓取；本站作为被抓取方拒绝训练型批量爬虫。
+- 不对上游网站发起违反其 robots.txt 的抓取；本站作为被抓取方拒绝训练型批量爬虫（策略取舍见 #8）。
 - 联盟跳转 `/go/` 与后台 `/admin` 保持屏蔽；推广链接保留 `nofollow sponsored`。
 - 不改线上 nginx 配置前先备份 `/etc/nginx/sites-available/xianbaoju`（模板漂移见工作区 `AGENTS.md:37`）。
 - 本手册的记录只反映仓库代码；线上真实状态以现场 `git log -1`、`status --porcelain` 与真机拨测为准。
+
+---
+
+## 9. 下一步待办 + 需要用户提供什么
+
+**下一步待办（按推荐顺序）**
+
+1. 按 #14 决定 12 个修复文件的提交归属（推荐建议 A），避免线上用到带缺陷的初版。
+2. 用户提供端口/授权后，跑 #2 建议 B 的部署后（或本地服务）HTTP 探活，验证 7 个端点与生产 CSP nonce。
+3. 跑 #2 建议 A 或 C，产出覆盖本轮代码的 `verify -- --full` + 双 workflow 证据，再谈 L1 放行。
+4. 按 #6 批准 `seo:audit` 接入 CI，让巡检不再是手动死路径。
+5. 按 #1 确认 `NEXT_PUBLIC_SITE_URL` 与协议，完成站长平台验证并提交 `/sitemap-index.xml`。
+6. 按 #15 拍板 sitemap 发现性是「双入口冗余」还是「单索引 + 部署必检」。
+7. 按 #8 拍板 `CCBot` / `Bytespider` 口径，按 #9/#10/#12 排期数据层轻量化。
+8. ~~按 #4/#11 统一整理详情页结构化数据~~（2026-11-12 已完成，见第 3 节追加）。
+
+**需要用户提供什么（汇总）**
+
+| 项 | 对应建议 | 具体到什么程度 |
+| --- | --- | --- |
+| 端口与提交授权 | #2 | 是否可占用 3000/3100/3301、是否授权本轮 commit + push 触发 CI |
+| 站点地址与协议决定 | #1 | `NEXT_PUBLIC_SITE_URL` 的最终值、`http` 还是 `https`、ICP 备案状态 |
+| 站长平台验证串或 DNS 权限 | #1 | Google / 百度 / Bing 的验证 token，或可加 TXT 记录的权限 |
+| CI 与 verify 改动批准 | #6、第 7 节 | 是否批准改 `scripts/verify.mjs` 与 `.github/workflows/ci.yml` |
+| nginx 线上改动许可与备份窗口 | #7、#13 | 是否允许改 `/etc/nginx/sites-available/xianbaoju`、日志留存空间 |
+| 内容版权与流量口径 | #8、#10 | 是否接受 Common Crawl / 训练收录、广告帖是否应被索引 |
+| 数据层改动许可 | #9、#12 | 是否允许改 `src/lib/queries.ts`（并发会话正在改，需协调） |
+| 详情页改动许可 | #4、#11 | 是否允许改 `p/[id]/page.tsx`（并发占用中） |
+| AI 摘要凭据与预算 | #5 | 若走建议 C，需要 API 凭据与月度预算上限 |
+| 修复版提交授权 | #14 | 是否授权提交 12 个明确路径、由谁收口下一次 release、是否允许改已提交历史 |
+| sitemap 发现性取舍 | #15 | 是否接受 robots 重复声明主表、是否接受静态化带来的收录延迟 |
+| 独立性证据归档 | 第 5 节 | 是否要求把评审/监督只读报告另存 `artifacts/` |

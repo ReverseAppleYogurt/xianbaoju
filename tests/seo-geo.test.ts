@@ -52,15 +52,17 @@ const ctx = {
   generatedAt: new Date("2026-11-11T00:00:00.000Z"),
 };
 
-test("站点地址规范化：去尾斜杠、拒绝非 http(s)", () => {
+test("站点地址规范化与 sitemap 声明", () => {
   assert.equal(normalizeSite(`${SITE}/`), SITE);
   assert.equal(normalizeSite("ftp://example.com"), SITE_FALLBACK);
-  assert.deepEqual(sitemapDeclarations(SITE), [`${SITE}/sitemap.xml`, `${SITE}/sitemap-index.xml`]);
+  // 只声明索引，避免主表在 robots 与索引里被重复声明
+  assert.deepEqual(sitemapDeclarations(SITE), [`${SITE}/sitemap-index.xml`]);
 });
 
 test("robots：通用与 AI 搜索爬虫放行，训练型爬虫拒绝", () => {
   const cfg = buildRobots(SITE);
-  assert.equal(cfg.host, SITE);
+  // Host 指令 Google 不支持、Yandex 要求纯域名，且未配站点地址时会写 localhost
+  assert.equal("host" in cfg, false);
   assert.deepEqual(cfg.sitemap, sitemapDeclarations(SITE));
 
   const generic = cfg.rules.find((r) => r.userAgent === "*");
@@ -69,6 +71,7 @@ test("robots：通用与 AI 搜索爬虫放行，训练型爬虫拒绝", () => {
   assert.ok(generic?.allow?.includes("/go/") === false);
   for (const p of ALLOWED_API_PATHS) assert.ok(generic?.allow?.includes(p), `Allow 缺失 ${p}`);
 
+  // UA 分组不合并 `*`，每个放行组都必须自带完整 disallow，否则会连 /go/ 一起抓
   for (const ua of AI_SEARCH_CRAWLERS) {
     const rule = cfg.rules.find((r) => r.userAgent === ua);
     assert.ok(rule, `缺少 ${ua} 规则`);
@@ -82,24 +85,35 @@ test("robots：通用与 AI 搜索爬虫放行，训练型爬虫拒绝", () => {
   }
 });
 
-test("sitemap 分片：边界、偏移与规范上限", () => {
+test("robots：Google-Extended / Applebot-Extended 是训练 opt-out，必须在拒绝组", () => {
+  for (const token of ["Google-Extended", "Applebot-Extended"]) {
+    assert.ok(AI_TRAINING_CRAWLERS.includes(token as (typeof AI_TRAINING_CRAWLERS)[number]));
+    assert.ok(!AI_SEARCH_CRAWLERS.includes(token as (typeof AI_SEARCH_CRAWLERS)[number]));
+    const rule = buildRobots(SITE).rules.find((r) => r.userAgent === token);
+    assert.deepEqual(rule?.disallow, ["/"]);
+  }
+});
+
+test("sitemap 分片：边界、偏移与上限", () => {
   assert.equal(sitemapExtraPages(0), 0);
   assert.equal(sitemapExtraPages(SITEMAP_PAGE_SIZE), 0);
   assert.equal(sitemapExtraPages(SITEMAP_PAGE_SIZE + 1), 1);
   assert.equal(sitemapExtraPages(29329), 5);
+  // 单文件 50000 URL 与 sitemapindex 50000 个 sitemap 是两个不同上限，不再把 9 片当全站上限
   assert.equal(sitemapExtraPages(1e9), SITEMAP_MAX_EXTRA_PAGES);
+  assert.ok(SITEMAP_MAX_EXTRA_PAGES > 9);
   assert.equal(sitemapPostPageOffset(1), SITEMAP_PAGE_SIZE);
   assert.equal(sitemapPostPageOffset(2), SITEMAP_PAGE_SIZE * 2);
 });
 
-test("sitemap index：只声明存在的分片", () => {
-  const xml = buildSitemapIndex(SITE, 29329, "2026-11-11");
+test("sitemap index：只声明存在的分片，且不写会诱导重抓的 lastmod", () => {
+  const xml = buildSitemapIndex(SITE, 29329);
   assert.ok(xml.startsWith("<?xml"));
   assert.ok(xml.includes("<sitemapindex"));
   assert.ok(xml.includes(`${SITE}/sitemap.xml`));
   assert.ok(xml.includes(`${SITE}/sitemap/posts/5`));
   assert.ok(!xml.includes("/sitemap/posts/6"));
-  assert.ok(xml.includes("<lastmod>2026-11-11</lastmod>"));
+  assert.ok(!xml.includes("<lastmod>"));
 });
 
 test("urlset：XML 转义、控制字符过滤、日期无时区歧义", () => {
@@ -116,6 +130,7 @@ test("urlset：XML 转义、控制字符过滤、日期无时区歧义", () => {
   assert.ok(!xml.includes("10:00:00"));
   assert.ok(!/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(xml));
   assert.equal(xmlEscape("<&\">'\u0001"), "&lt;&amp;&quot;&gt;&apos;");
+  assert.ok(buildUrlset(SITE, []).includes("<urlset"));
 });
 
 test("JSON-LD：转义 XSS 与 U+2028/2029", () => {
@@ -126,18 +141,19 @@ test("JSON-LD：转义 XSS 与 U+2028/2029", () => {
   assert.ok(out.includes("\\u2029"));
 });
 
-test("站点实体图谱：WebSite + SearchAction + Organization 互链", () => {
+test("站点实体图谱：WebSite + SearchAction + Organization 互链，不输出无效 SVG logo", () => {
   const graph = JSON.parse(jsonLdSafe(siteJsonLd(SITE)));
   assert.equal(graph[0]["@type"], "WebSite");
   assert.equal(graph[0].potentialAction["@type"], "SearchAction");
   assert.ok(graph[0].potentialAction.target.urlTemplate.includes("q={search_term_string}"));
   assert.equal(graph[1]["@type"], "Organization");
   assert.equal(graph[0].publisher["@id"], graph[1]["@id"]);
+  assert.equal("logo" in graph[1], false);
 });
 
 test("llms.txt：可引用事实、引用规范、扩展清单链接、空频道过滤", () => {
   const text = buildLlmsText(SITE, ctx);
-  assert.ok(text.includes("## 最新线报"));
+  assert.ok(text.includes("## 最近线报"));
   assert.ok(text.includes("## 引用规范"));
   assert.ok(text.includes(`${SITE}/p/42`));
   assert.ok(text.includes("￥29.9"));
@@ -145,6 +161,11 @@ test("llms.txt：可引用事实、引用规范、扩展清单链接、空频道
   assert.ok(text.includes("2026-11-11"));
   assert.ok(text.includes(`${SITE}/llms-full.txt`));
   assert.ok(!text.includes("空频道"));
+  assert.ok(text.includes("含推广位"));
+  assert.ok(text.includes("非推广线报"));
+  assert.ok(text.includes("不代表全部已发布内容"));
+  // 排序与 listPosts 一致（置顶优先），不得再声称严格按发布时间倒序
+  assert.ok(!text.includes("按发布时间倒序"));
   assert.ok(!text.includes("抽纸[24包] 29.9\n元"));
   assert.ok(text.includes("抽纸24包 29.9 元"));
 });
@@ -157,11 +178,13 @@ test("llms-full.txt：带摘要且剥掉外链明文", () => {
   assert.ok(text.includes("好价 速来"));
 });
 
-test("llms 单行与文本净化", () => {
+test("llms 单行与文本净化：控制字符、双向覆写符、零宽字符", () => {
   const line = llmsPostLine(SITE, ctx.latest[0]);
   assert.ok(line.startsWith(`- [抽纸24包 29.9 元](${SITE}/p/42)`));
   assert.ok(line.includes("￥29.9"));
   assert.equal(mdSafe("A[B]\nC|D"), "AB C/D");
+  assert.equal(mdSafe("好\u202e价\u0001\u200b"), "好价");
+  assert.equal(plainSummary("A\u202eB"), "AB");
   assert.equal(plainSummary("好价 https://example.com/a?x=1 速来"), "好价 速来");
   assert.equal(isoDay("2026-11-11 09:00:00"), "2026-11-11");
   assert.equal(isoDay(new Date("2026-11-11T00:00:00.000Z")), "2026-11-11");

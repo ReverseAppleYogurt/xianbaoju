@@ -11,34 +11,32 @@ export async function GET() {
     listPosts({ page: 1, pageSize: SITEMAP_PAGE_SIZE }),
   ]);
 
-  // 同一天内保持稳定：此前用请求时间的完整 ISO 串，每次抓取 lastmod 都变，
-  // 会让搜索引擎误判整站频繁更新。
-  const today = isoDay(new Date());
-  // 空频道不进 sitemap：post_count 为 0 的频道没有已发布内容，会拉低质量分
+  // 静态页与频道页不写 lastmod：此前用请求时间/当天日期会让搜索引擎误判整站每天更新，
+  // 且索引里也不再给分片打当天日期（见 buildSitemapIndex）。
+  // 空频道不进 sitemap：post_count 为 0 的频道没有已发布内容，会拉低质量分。
   const visibleChannels = channels.filter((c) => Number(c.post_count || 0) > 0);
 
   const staticPages: SitemapEntry[] = [
-    { path: "/", priority: "1.0", changefreq: "hourly", lastmod: today },
-    { path: "/rank/1h", priority: "0.8", changefreq: "hourly", lastmod: today },
-    { path: "/rank/3h", priority: "0.8", changefreq: "hourly", lastmod: today },
-    { path: "/rank/6h", priority: "0.8", changefreq: "hourly", lastmod: today },
-    { path: "/huodong", priority: "0.8", changefreq: "daily", lastmod: today },
-    { path: "/nav", priority: "0.6", changefreq: "weekly", lastmod: today },
-    { path: "/push", priority: "0.6", changefreq: "monthly", lastmod: today },
-    { path: "/app", priority: "0.5", changefreq: "monthly", lastmod: today },
-    { path: "/friend", priority: "0.3", changefreq: "monthly", lastmod: today },
-    { path: "/about", priority: "0.4", changefreq: "monthly", lastmod: today },
-    { path: "/about/privacy", priority: "0.3", changefreq: "monthly", lastmod: today },
-    { path: "/about/terms", priority: "0.3", changefreq: "monthly", lastmod: today },
+    { path: "/", priority: "1.0", changefreq: "hourly" },
+    { path: "/rank/1h", priority: "0.8", changefreq: "hourly" },
+    { path: "/rank/3h", priority: "0.8", changefreq: "hourly" },
+    { path: "/rank/6h", priority: "0.8", changefreq: "hourly" },
+    { path: "/huodong", priority: "0.8", changefreq: "daily" },
+    { path: "/nav", priority: "0.6", changefreq: "weekly" },
+    { path: "/push", priority: "0.6", changefreq: "monthly" },
+    { path: "/app", priority: "0.5", changefreq: "monthly" },
+    { path: "/friend", priority: "0.3", changefreq: "monthly" },
+    { path: "/about", priority: "0.4", changefreq: "monthly" },
+    { path: "/about/privacy", priority: "0.3", changefreq: "monthly" },
+    { path: "/about/terms", priority: "0.3", changefreq: "monthly" },
   ];
 
   const entries: SitemapEntry[] = [
     ...staticPages,
     ...visibleChannels.map((c) => ({
-      path: `/c/${c.slug}`,
+      path: `/c/${encodeURIComponent(c.slug)}`,
       priority: "0.7",
       changefreq: "hourly",
-      lastmod: today,
     })),
     ...items.map((p) => ({
       path: `/p/${p.id}`,

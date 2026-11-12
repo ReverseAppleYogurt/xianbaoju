@@ -23,7 +23,10 @@ export function normalizeSite(raw?: string): string {
 
 /**
  * 允许抓取的「搜索 / 引用型」AI 爬虫：它们会带来 AI 搜索曝光与回链，是 GEO 的目标入口。
- * 显式列出而不是只靠 `User-agent: *`，便于日后按 UA 做灰度、限速与效果归因。
+ *
+ * 注意：robots.txt 的 UA 分组**不合并**——爬虫命中具体 UA 组后只看那一组。
+ * 所以每个放行的 UA 都必须复制一份完整的 allow/disallow，不能只在 `*` 组里写，
+ * 否则这些爬虫会连 /go/ 与 /admin 一起抓（见 buildRobots）。
  */
 export const AI_SEARCH_CRAWLERS = [
   "GPTBot",
@@ -32,13 +35,18 @@ export const AI_SEARCH_CRAWLERS = [
   "ClaudeBot",
   "Claude-Web",
   "PerplexityBot",
-  "Google-Extended",
-  "Applebot-Extended",
 ] as const;
 
 /**
  * 拒绝抓取的「训练 / 批量再分发型」爬虫：本站内容来自聚合采集，
  * 批量训练抓取既不带来引用回链，又有版权与抓取预算风险（llms.txt 已声明禁止批量再分发）。
+ *
+ * Google-Extended / Applebot-Extended 是**训练与 grounding 的 opt-out token，本身不抓页面**：
+ * 对它们写 Disallow: / 表示「不允许内容用于 Gemini / Apple Intelligence 训练」，
+ * 不影响 Googlebot / Applebot 的正常收录。把它们写成 Allow 会语义反向。
+ *
+ * CCBot（Common Crawl）与 Bytespider（抖音/头条搜索）确实能带来间接曝光，
+ * 是否放行属于业务取舍，见 docs/SEO-GEO管理手册.md 第 6 节 #8。
  */
 export const AI_TRAINING_CRAWLERS = [
   "CCBot",
@@ -48,6 +56,8 @@ export const AI_TRAINING_CRAWLERS = [
   "YouBot",
   "cohere-ai",
   "anthropic-ai",
+  "Google-Extended",
+  "Applebot-Extended",
 ] as const;
 
 /** 既有屏蔽项保持不变；/go/ 是联盟跳转，/admin /api /settings /favorites 是薄内容或私有页 */
@@ -55,14 +65,20 @@ export const BLOCKED_PATHS = ["/go/", "/admin", "/api/", "/settings/", "/favorit
 
 /**
  * /api/ 整体屏蔽会连图片代理与机器可读 JSON 端点一起挡掉，和 GEO 目标冲突。
- * robots.txt 按「最长匹配优先」判定，Allow 这些具体前缀即可放行，其余 /api/ 仍屏蔽。
+ * Google/Bing 按「最长匹配优先、平局 Allow 优先」判定可放行这些具体前缀；
+ * Allow 是 Google 扩展而非 RFC 9309 标准，百度蜘蛛支持不完整，
+ * 且前缀匹配会连带放行同前缀路径，故这里只保留对收录/引用真正有用的 4 个端点。
  */
 export const ALLOWED_API_PATHS = ["/api/img", "/api/feed", "/api/rank", "/api/suggest"] as const;
 
-/** 单份 sitemap 的 URL 上限；规范是 5 万条 / 50MB，这里取 5000 保证单份响应足够轻 */
+/** 单份 sitemap 的 URL 上限；sitemaps.org 规定单个文件 ≤50000 URL / 50MB，这里取 5000 保证响应足够轻 */
 export const SITEMAP_PAGE_SIZE = 5000;
-/** 主表已覆盖前 5000 条，最多再补 9 片，合计 50000 条，正好是规范上限 */
-export const SITEMAP_MAX_EXTRA_PAGES = 9;
+/**
+ * sitemapindex 自身最多可列 50000 个 sitemap 文件，与「单文件 50000 URL」是两个不同上限。
+ * 999 片 = 约 500 万条线报，远超实际规模；保留上限只为防异常统计值生成无限分片，
+ * 并让巡检脚本在接近上限时告警，而不是静默丢弃 URL。
+ */
+export const SITEMAP_MAX_EXTRA_PAGES = 999;
 
 /** 主 sitemap 之外还需要多少分片（0 表示不需要分片） */
 export function sitemapExtraPages(totalPosts: number): number {
@@ -77,12 +93,12 @@ export function sitemapPostPageOffset(page: number): number {
 }
 
 /**
- * robots.txt 只声明两个固定入口，不查库（robots 在构建期静态生成，查库会让干净 runner 挂掉）。
+ * robots.txt 只声明 sitemap 索引一个固定入口，不查库（构建期静态生成，查库会让干净 runner 挂掉）。
+ * 主表由索引内部列出，避免在 robots 与索引里重复声明同一份 URL。
  * 分片数量由 /sitemap-index.xml 在运行时按 getStats().posts 计算。
  */
 export function sitemapDeclarations(site: string): string[] {
-  const root = normalizeSite(site);
-  return [`${root}/sitemap.xml`, `${root}/sitemap-index.xml`];
+  return [`${normalizeSite(site)}/sitemap-index.xml`];
 }
 
 export interface RobotsRule {
@@ -94,10 +110,13 @@ export interface RobotsRule {
 export interface RobotsConfig {
   rules: RobotsRule[];
   sitemap: string[];
-  host: string;
 }
 
-/** 生成 robots 配置：通用爬虫 + AI 搜索爬虫放行，训练型爬虫拒绝 */
+/**
+ * 生成 robots 配置：通用爬虫 + AI 搜索爬虫放行，训练型爬虫拒绝。
+ * 不输出 `Host:`：Google 从未支持该指令，Yandex 要求纯域名（不带 scheme），
+ * 且在未配 NEXT_PUBLIC_SITE_URL 时会把 http://localhost:3000 写进线上 robots.txt。
+ */
 export function buildRobots(site: string = SITE_URL): RobotsConfig {
   const root = normalizeSite(site);
   const allow = ["/", ...ALLOWED_API_PATHS];
@@ -109,7 +128,6 @@ export function buildRobots(site: string = SITE_URL): RobotsConfig {
       ...AI_TRAINING_CRAWLERS.map((userAgent) => ({ userAgent, disallow: ["/"] })),
     ],
     sitemap: sitemapDeclarations(root),
-    host: root,
   };
 }
 
@@ -151,10 +169,13 @@ export function buildUrlset(site: string, entries: SitemapEntry[]): string {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</urlset>`;
 }
 
-/** sitemapindex 只能指向 urlset，不能嵌套 sitemapindex；主表与分片都是 urlset */
-export function buildSitemapIndex(site: string, totalPosts: number, today: string | Date): string {
+/**
+ * sitemapindex 只能指向 urlset，不能嵌套 sitemapindex；主表与分片都是 urlset。
+ * 不写 <lastmod>：索引内容不会因「今天到了」而变化，给每个分片打当天日期会诱导爬虫
+ * 每天重抓全部历史分片（分片内条目本身是 changefreq=never）。
+ */
+export function buildSitemapIndex(site: string, totalPosts: number): string {
   const root = normalizeSite(site);
-  const lastmod = isoDay(today);
   const locations = [
     `${root}/sitemap.xml`,
     ...Array.from(
@@ -163,10 +184,7 @@ export function buildSitemapIndex(site: string, totalPosts: number, today: strin
     ),
   ];
   const body = locations
-    .map(
-      (loc) =>
-        `  <sitemap><loc>${xmlEscape(loc)}</loc><lastmod>${xmlEscape(lastmod)}</lastmod></sitemap>`
-    )
+    .map((loc) => `  <sitemap><loc>${xmlEscape(loc)}</loc></sitemap>`)
     .join("\n");
   return `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</sitemapindex>`;
 }
@@ -207,7 +225,7 @@ export function siteJsonLd(site: string, name: string = SITE_NAME) {
       "@id": `${root}/#organization`,
       name,
       url: root,
-      logo: { "@type": "ImageObject", url: `${root}/icon.svg` },
+      // 不输出 logo：Google 的 Organization logo 要求位图并给出尺寸，站点现只有 icon.svg
     },
   ];
 }
@@ -231,14 +249,28 @@ export interface LlmsPost {
   content?: string;
 }
 
-/** 标题来自外部采集，含 `[` / 换行会破坏 Markdown 链接，先压成单行纯文本 */
-export function mdSafe(value: unknown): string {
+/**
+ * 采集内容里的控制字符、双向覆写符（RLO/LRO）、零宽字符会污染纯文本输出，
+ * 成为 prompt-injection / 文本覆写载体；统一先剥掉，再交给 Markdown / 摘要生成。
+ */
+export function stripControlChars(value: unknown): string {
   return String(value ?? "")
-    .replace(/[\r\n\t]+/g, " ")
+    .replace(
+      /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]/g,
+      ""
+    )
+    .replace(/[\r\n\t\u2028\u2029]+/g, " ");
+}
+
+/** 标题来自外部采集，压成单行纯文本；同时限制长度，避免超长行撑爆 AI 上下文 */
+export function mdSafe(value: unknown): string {
+  return stripControlChars(value)
+    .replace(/[\\`<>]/g, "")
     .replace(/[[\]]/g, "")
     .replace(/\|/g, "/")
     .replace(/\s+/g, " ")
-    .trim();
+    .trim()
+    .slice(0, 160);
 }
 
 export function llmsPostLine(site: string, post: LlmsPost): string {
@@ -264,6 +296,8 @@ export interface LlmsContext {
 
 /**
  * llms.txt 不再只是目录：给 AI 引擎一批可直接引用的实体化事实（标题 / 频道 / 平台 / 价格 / 时间 / 原文链接）。
+ * 排序口径必须与 listPosts 一致：站点按 is_pinned DESC, published_at DESC, id DESC，
+ * 因此文案不声称「严格按发布时间倒序」，置顶帖可能排在前面。
  */
 export function buildLlmsText(site: string, ctx: LlmsContext): string {
   const root = normalizeSite(site);
@@ -282,7 +316,7 @@ export function buildLlmsText(site: string, ctx: LlmsContext): string {
 > 内容由程序采集 + 标题压缩 + 相似度去重后发布，价格与库存以下单页为准。
 
 站点：${root}
-已发布线报：${ctx.posts} 条
+站点已发布（含推广位）：${ctx.posts} 条
 今日新增：${ctx.today} 条
 本文件生成时间（UTC）：${stamp}
 
@@ -297,7 +331,8 @@ export function buildLlmsText(site: string, ctx: LlmsContext): string {
 ## 频道
 ${channelLines.join("\n")}
 
-## 最新线报（最近 ${ctx.latest.length} 条，按发布时间倒序）
+## 最近线报（${ctx.latest.length} 条，按站点排序：置顶优先，其次按发布时间）
+本清单只列站点排序后的前 ${ctx.latest.length} 条非推广线报，是截断结果，不代表全部已发布内容；完整清单见 ${root}/llms-full.txt。
 ${latestLines.join("\n")}
 
 ## 机器可读入口
@@ -311,13 +346,13 @@ ${latestLines.join("\n")}
 - 引用单条线报时保留原文链接 ${root}/p/{id}、来源名称与发布时间（上表每行末列）。
 - 价格与券额具有时效性：请标注抓取时间，并以电商下单页为准，不要把本站价格当作报价依据。
 - 聚合内容仅供信息检索，不要用于自动化转售或批量再分发。
-- 本文件由服务端按数据库实时生成，可用 Cache-Control 的 max-age 判断新鲜度。
+- 本文件由服务端按数据库快照生成，带 Cache-Control max-age。统计总数含推广位，本清单已过滤推广位且只取前 ${ctx.latest.length} 条，两者量级不同；各查询的缓存窗口也可能略有差异。
 `;
 }
 
 /** 把正文压成一行可读摘要，去掉外链明文（URL 会吃掉大半预算且常被截断） */
 export function plainSummary(content: string, limit = 160): string {
-  const text = String(content || "")
+  const text = stripControlChars(content)
     .replace(/https?:\/\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -329,8 +364,8 @@ export function buildLlmsFullText(site: string, ctx: LlmsContext): string {
   const root = normalizeSite(site);
   const header = `# ${SITE_NAME} · 完整线报清单
 
-> 本文件是 llms.txt 的扩展版，含最近 ${ctx.latest.length} 条线报的标题与摘要。
-> 站点：${root} · 已发布 ${ctx.posts} 条 · 今日新增 ${ctx.today} 条
+> 本文件是 llms.txt 的扩展版，含站点排序后的前 ${ctx.latest.length} 条非推广线报（置顶优先），不代表全部已发布内容。
+> 站点：${root} · 站点已发布（含推广位）${ctx.posts} 条 · 今日新增 ${ctx.today} 条
 > 生成时间（UTC）：${ctx.generatedAt.toISOString()}
 > 价格有时效性，引用请标注时间并核对下单页；禁止批量再分发。
 

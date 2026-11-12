@@ -2,13 +2,13 @@
 /**
  * SEO / GEO 巡检（只读，不修改站点数据）。
  *
- * 两种模式：
- *   node scripts/seo-geo-audit.mjs                       静态契约检查（默认，不需 DB / 服务）
- *   node scripts/seo-geo-audit.mjs --url http://host:port 追加 HTTP 探活（部署后验收用）
- *   node scripts/seo-geo-audit.mjs --out <file>          指定证据落盘路径
+ * 必须用 Node 的 strip-types 运行（因为直接 import 配置源做行为断言，而不是只做源码文本匹配）：
+ *   node --experimental-strip-types scripts/seo-geo-audit.mjs
+ *   node --experimental-strip-types scripts/seo-geo-audit.mjs --url http://host:port
+ *   node --experimental-strip-types scripts/seo-geo-audit.mjs --out artifacts/xxx.json
  *
- * 证据统一落盘 artifacts/seo-geo-audit-<时间戳>.json；任一 failed 检查即 exitCode=1。
- * 设计原则见 AGENTS.md 铁律 1「让最短路径 = 正确路径」：SEO/GEO 规则不能只靠文档记忆。
+ * 证据落盘 artifacts/seo-geo-audit-YYYYMMDD-HHmmss.{json,log}；任一 failed 检查即 exitCode=1。
+ * 设计原则见 AGENTS.md 铁律 1「让最短路径 = 正确路径」。
  */
 import { execFileSync } from "node:child_process";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
@@ -16,16 +16,52 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import {
+  AI_SEARCH_CRAWLERS,
+  AI_TRAINING_CRAWLERS,
+  ALLOWED_API_PATHS,
+  BLOCKED_PATHS,
+  SITEMAP_MAX_EXTRA_PAGES,
+  SITEMAP_PAGE_SIZE,
+  buildLlmsText,
+  buildRobots,
+  buildSitemapIndex,
+  buildUrlset,
+  jsonLdSafe,
+  mdSafe,
+  plainSummary,
+  siteJsonLd,
+  sitemapDeclarations,
+  sitemapExtraPages,
+} from "../src/lib/seo-geo.ts";
+
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const argv = process.argv.slice(2);
+const startedAt = new Date();
+const startedMs = performance.now();
 
 function argOf(flag) {
+  // 同时支持 `--flag value` 与 `--flag=value`，后者若不解析会被当成没传，静默退化为 self 模式
+  const eq = argv.find((a) => a.startsWith(`${flag}=`));
+  if (eq) return eq.slice(flag.length + 1) || null;
   const i = argv.indexOf(flag);
   return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith("--") ? argv[i + 1] : null;
+}
+function hasFlag(flag) {
+  return argv.includes(flag) || argv.some((a) => a.startsWith(`${flag}=`));
 }
 
 const BASE_URL = argOf("--url");
 const OUT = argOf("--out");
+// 不许静默降级：带 --url 却没给有效值，必须报错退出，否则证据看似 exitCode=0 实则跳过全部探活
+if (hasFlag("--url") && (!BASE_URL || !/^https?:\/\//i.test(BASE_URL))) {
+  console.error("--url 需要有效的 http(s) 地址");
+  process.exit(2);
+}
+if (hasFlag("--out") && !OUT) {
+  console.error("--out 需要文件路径");
+  process.exit(2);
+}
 const MODE = BASE_URL ? "self+http" : "self";
 
 const checks = [];
@@ -46,141 +82,245 @@ async function source(rel) {
 }
 
 function gitHead() {
-  try {
-    return execFileSync("git", ["rev-parse", "HEAD"], {
-      cwd: ROOT,
-      stdio: ["ignore", "pipe", "ignore"],
-    })
-      .toString()
-      .trim();
-  } catch {
-    return null;
+  if (process.env.GITHUB_SHA) return process.env.GITHUB_SHA;
+  for (const bin of [process.env.GIT_BIN, "git"].filter(Boolean)) {
+    try {
+      return execFileSync(bin, ["rev-parse", "HEAD"], {
+        cwd: ROOT,
+        stdio: ["ignore", "pipe", "ignore"],
+      })
+        .toString()
+        .trim();
+    } catch {
+      // 换下一个候选
+    }
   }
+  return null;
 }
 
-/* ---------------- 静态契约 ---------------- */
-async function staticChecks() {
-  const seo = await source("src/lib/seo-geo.ts");
-  const robots = await source("src/app/robots.ts");
-  const sitemap = await source("src/app/sitemap.xml/route.ts");
-  const indexRoute = await source("src/app/sitemap-index.xml/route.ts");
-  const pageRoute = await source("src/app/sitemap/posts/[page]/route.ts");
-  const llms = await source("src/app/llms.txt/route.ts");
-  const llmsFull = await source("src/app/llms-full.txt/route.ts");
-  const layout = await source("src/app/layout.tsx");
+/* ---------------- 行为断言（直接调用配置源） ---------------- */
+function behaviorChecks() {
+  const SITE = "https://xianbaoju.example";
+  const cfg = buildRobots(SITE);
 
+  check("robots.no-host", !("host" in cfg), "不输出 Google 不支持、Yandex 格式不符的 Host 指令");
   check(
-    "source.single-config",
-    seo.includes("export function buildRobots"),
-    "seo-geo.ts 提供 buildRobots"
+    "robots.sitemap-index-only",
+    cfg.sitemap.length === 1 && cfg.sitemap[0].endsWith("/sitemap-index.xml"),
+    `只声明索引：${cfg.sitemap.join(", ")}`
   );
-  check("robots.single-source", robots.includes("buildRobots"), "robots.ts 从单一配置源生成");
-
-  const aiAllowUas = [
-    "GPTBot",
-    "OAI-SearchBot",
-    "ClaudeBot",
-    "PerplexityBot",
-    "Google-Extended",
-    "Applebot-Extended",
-  ];
-  const missingAllow = aiAllowUas.filter((ua) => !seo.includes(`"${ua}"`));
-  check(
-    "robots.ai-search-allow",
-    missingAllow.length === 0 && seo.includes("AI_SEARCH_CRAWLERS"),
-    missingAllow.length
-      ? `缺少 AI 搜索 UA：${missingAllow.join(", ")}`
-      : `${aiAllowUas.length} 个引用型 AI 爬虫显式放行`
-  );
-
-  const aiBlockUas = ["CCBot", "Bytespider", "meta-externalagent"];
-  const missingBlock = aiBlockUas.filter((ua) => !seo.includes(`"${ua}"`));
-  check(
-    "robots.ai-training-block",
-    missingBlock.length === 0 && seo.includes('disallow: ["/"]'),
-    missingBlock.length ? `缺少训练型 UA：${missingBlock.join(", ")}` : "训练型/批量抓取 UA 被拒绝"
-  );
-
+  const generic = cfg.rules.find((r) => r.userAgent === "*");
   check(
     "robots.affiliate-protected",
-    seo.includes('"/go/"') && seo.includes('"/admin"'),
-    "/go/ 联盟跳转与 /admin 后台保持屏蔽"
+    Boolean(generic) && BLOCKED_PATHS.every((p) => generic?.disallow?.includes(p)),
+    "/go/ 联盟跳转、/admin、/api/、设置与收藏保持屏蔽"
   );
   check(
     "robots.machine-readable-open",
-    seo.includes('"/api/img"') && seo.includes('"/api/feed"'),
+    ALLOWED_API_PATHS.every((p) => generic?.allow?.includes(p)),
     "图片代理与机器可读 JSON 端点被 Allow 覆盖"
   );
   check(
-    "robots.sitemap-index-declared",
-    seo.includes("/sitemap-index.xml") && indexRoute.includes("buildSitemapIndex"),
-    "robots.txt 声明 sitemap 索引且索引端点存在"
+    "robots.ai-search-complete-rules",
+    AI_SEARCH_CRAWLERS.every((ua) => {
+      const rule = cfg.rules.find((r) => r.userAgent === ua);
+      return (
+        Boolean(rule) &&
+        rule?.allow?.includes("/") &&
+        BLOCKED_PATHS.every((p) => rule?.disallow?.includes(p))
+      );
+    }),
+    `${AI_SEARCH_CRAWLERS.length} 个引用型 AI 爬虫各自带完整 allow/disallow（UA 组不与 * 合并）`
+  );
+  const optOutTokens = ["Google-Extended", "Applebot-Extended"];
+  check(
+    "robots.training-opt-out-blocked",
+    optOutTokens.every((ua) => {
+      const rule = cfg.rules.find((r) => r.userAgent === ua);
+      return (
+        Boolean(rule) && rule?.disallow?.length === 1 && rule?.disallow?.[0] === "/" && !rule?.allow
+      );
+    }),
+    "Google-Extended / Applebot-Extended 训练 opt-out token 被拒绝（不影响正常收录）"
+  );
+  check(
+    "robots.training-block",
+    AI_TRAINING_CRAWLERS.length >= 5 &&
+      cfg.rules.length === 1 + AI_SEARCH_CRAWLERS.length + AI_TRAINING_CRAWLERS.length,
+    `${AI_TRAINING_CRAWLERS.length} 个训练/批量抓取 UA 被拒绝`
+  );
+  check(
+    "robots.declarations-stable",
+    sitemapDeclarations(SITE)[0] === `${SITE}/sitemap-index.xml`,
+    "robots 声明与索引端点一致"
   );
 
   check(
-    "sitemap.sharded",
-    seo.includes("SITEMAP_MAX_EXTRA_PAGES") && pageRoute.includes("listPosts"),
-    "主表 5000 条之外的历史详情页有分片承载"
+    "sitemap.shard-boundaries",
+    sitemapExtraPages(0) === 0 &&
+      sitemapExtraPages(SITEMAP_PAGE_SIZE) === 0 &&
+      sitemapExtraPages(SITEMAP_PAGE_SIZE + 1) === 1 &&
+      sitemapExtraPages(29329) === 5 &&
+      SITEMAP_MAX_EXTRA_PAGES > 9,
+    "分片边界正确，且不再把单文件 50000 URL 上限误当成全站上限"
+  );
+  const indexXml = buildSitemapIndex(SITE, 29329);
+  check(
+    "sitemap.index-shape",
+    indexXml.startsWith("<?xml") &&
+      indexXml.includes("<sitemapindex") &&
+      indexXml.includes(`${SITE}/sitemap.xml`) &&
+      indexXml.includes(`${SITE}/sitemap/posts/5`) &&
+      !indexXml.includes("/sitemap/posts/6") &&
+      !indexXml.includes("<lastmod>"),
+    "索引只列存在的分片、只指向 urlset，且不写诱导重抓的 lastmod"
   );
   check(
-    "sitemap.lastmod-stable",
-    sitemap.includes("isoDay") && !sitemap.includes('replace(" ", "T")'),
-    "lastmod 用无时区日期，静态页不再每次请求都变"
-  );
-  check(
-    "sitemap.xml-safe",
-    seo.includes("xmlEscape") && seo.includes("\\u0000-\\u0008"),
-    "XML 转义过滤非法控制字符"
+    "sitemap.urlset-escaping",
+    buildUrlset(SITE, [{ path: "/p/1?a=1&b=2", lastmod: "2026-11-11 10:00:00" }]).includes(
+      "&amp;"
+    ) && !/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/.test(buildUrlset(SITE, [])),
+    "XML 转义与非法控制字符过滤"
   );
 
-  check("layout.site-jsonld", layout.includes("siteJsonLd("), "根布局输出站点级结构化数据");
+  const graph = JSON.parse(jsonLdSafe(siteJsonLd(SITE)));
   check(
-    "layout.jsonld-entity",
-    seo.includes('"WebSite"') && seo.includes('"SearchAction"') && seo.includes('"Organization"'),
-    "WebSite + SearchAction + Organization 实体图谱"
+    "jsonld.site-entity",
+    graph?.[0]?.["@type"] === "WebSite" &&
+      graph?.[0]?.potentialAction?.["@type"] === "SearchAction" &&
+      graph?.[1]?.["@type"] === "Organization" &&
+      graph?.[0]?.publisher?.["@id"] === graph?.[1]?.["@id"] &&
+      Boolean(graph?.[1]) &&
+      !("logo" in graph[1]),
+    "WebSite/SearchAction/Organization 互链，不输出无效 SVG logo"
   );
   check(
-    "layout.nonce",
-    layout.includes("x-nonce") && layout.includes("nonce={nonce}") && seo.includes("jsonLdSafe"),
-    "JSON-LD 带 nonce 且按 BUG经验录:197 转义 <"
-  );
-  check(
-    "layout.verification",
-    layout.includes("GOOGLE_SITE_VERIFICATION") && layout.includes("BAIDU_SITE_VERIFICATION"),
-    "站长验证 meta 为配置驱动、未配置不输出"
+    "jsonld.xss-safe",
+    !jsonLdSafe({ t: "</script>" }).includes("</script>"),
+    "JSON-LD 按 BUG经验录.md:197 转义 <"
   );
 
+  const llms = buildLlmsText(SITE, {
+    posts: 100,
+    today: 5,
+    channels: [{ name: "京东", slug: "jd", post_count: 20 }],
+    latest: [
+      {
+        id: 7,
+        title: "A[B]\u202eC\u0001",
+        published_at: "2026-11-11 09:00:00",
+        price: 9.9,
+        content: "好价 https://example.com/a 速来",
+      },
+    ],
+    generatedAt: startedAt,
+  });
   check(
     "llms.entities",
-    llms.includes("buildLlmsText") && seo.includes("## 最新线报") && seo.includes("## 引用规范"),
-    "llms.txt 含可引用的实体化事实与引用规范"
+    llms.includes("## 最近线报") &&
+      llms.includes(`${SITE}/p/7`) &&
+      llms.includes("￥9.9") &&
+      llms.includes("## 引用规范") &&
+      llms.includes("/llms-full.txt"),
+    "llms.txt 含可引用实体事实、引用规范与扩展清单链接"
   );
   check(
-    "llms.full",
-    llmsFull.includes("buildLlmsFullText") && seo.includes("llms-full.txt"),
-    "llms-full.txt 扩展清单存在且被 llms.txt 链接"
+    "llms.scope-disclosure",
+    llms.includes("含推广位") &&
+      llms.includes("非推广线报") &&
+      llms.includes("不代表全部已发布内容"),
+    "向 AI 如实说明推广位过滤、统计口径与列表截断"
+  );
+  check(
+    "llms.no-false-ordering",
+    !llms.includes("按发布时间倒序"),
+    "不再声称严格按发布时间倒序（实际置顶优先）"
+  );
+  check(
+    "llms.control-chars",
+    mdSafe("好\u202e价\u0001\u200b") === "好价" && plainSummary("A\u202eB") === "AB",
+    "双向覆写符 / 控制字符 / 零宽字符被剥离"
   );
   check(
     "llms.md-safe",
-    seo.includes("function mdSafe") && seo.includes("function plainSummary"),
-    "采集标题与正文在写入 Markdown 前被净化"
+    !llms.includes("A[B]") && !llms.includes("\u202e"),
+    "采集标题写入 Markdown 前被净化"
+  );
+}
+
+/* ---------------- 结构断言（源码接线，无法行为化的部分） ---------------- */
+async function wiringChecks() {
+  const [layout, smoke, pkg, detailPage, constraints] = await Promise.all([
+    source("src/app/layout.tsx"),
+    source("scripts/smoke.mjs"),
+    source("package.json"),
+    source("src/app/(site)/p/[id]/page.tsx"),
+    source("constraints.json"),
+  ]);
+
+  check(
+    "layout.nonce",
+    /x-nonce/.test(layout) && /nonce=\{nonce\}/.test(layout) && layout.includes("siteJsonLd("),
+    "根布局 JSON-LD 读取 proxy 的 x-nonce 并带 nonce 属性"
+  );
+  check(
+    "layout.verification",
+    ["GOOGLE_SITE_VERIFICATION", "BAIDU_SITE_VERIFICATION", "BING_SITE_VERIFICATION"].every((k) =>
+      layout.includes(k)
+    ),
+    "三个站长平台验证均为配置驱动"
+  );
+  check(
+    "routes.smoke-wired",
+    ["/sitemap-index.xml", "/sitemap/posts/1", "/llms-full.txt"].every((p) => smoke.includes(p)),
+    "新增端点已进入冒烟清单"
+  );
+  check(
+    "scripts.wired",
+    pkg.includes("seo:audit") &&
+      pkg.includes("--experimental-strip-types") &&
+      pkg.includes("tests/seo-geo.test.ts"),
+    "巡检命令与新增单测已接入 package.json"
+  );
+  const hardCodedImage = /https?:\/\/[a-z0-9.-]+\/[^\s"')]*\.(?:jpg|jpeg|png|webp|gif)/i.test(
+    layout
+  );
+  check("constraints.no-hardcoded-image-host", !hardCodedImage, "新增布局未写死外部图床 URL");
+
+  let ruleCount = -1;
+  let stage = "";
+  try {
+    const parsed = JSON.parse(constraints);
+    ruleCount = Array.isArray(parsed.rules) ? parsed.rules.length : -1;
+    stage = parsed.trustLadder?.stage || "";
+  } catch {
+    // 解析失败由下面的 check 报错
+  }
+  check(
+    "constraints.rules-untouched",
+    ruleCount === 8 && stage === "L1",
+    `rules 数组仍为 8 条、stage=${stage}（AI 未放宽）`
   );
 
-  const hardCodedImage = /https?:\/\/[a-z0-9.-]+\/[^\s"')]*\.(?:jpg|jpeg|png|webp|gif)/i.test(
-    seo + layout
-  );
-  check("constraints.no-hardcoded-image-host", !hardCodedImage, "新增代码未写死外部图床 URL");
+  // 已知未修项只告警、不阻断：详情页 Article 仍用无时区 T 串，且 jsonLdSafe 有第二份实现
+  if (/published_at\.replace\(" ", "T"\)/.test(detailPage)) {
+    warn(
+      "known-gap.detail-datepublished",
+      "详情页 Article 的 datePublished 仍是无时区 T 串（本轮避开并发修改的文件），见手册 #11"
+    );
+  }
 }
 
 /* ---------------- HTTP 探活 ---------------- */
 async function fetchText(pathname) {
   const res = await fetch(new URL(pathname, BASE_URL), {
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(15000),
     headers: { "user-agent": "xianbaoju-seo-audit/1.0" },
   });
   return {
     status: res.status,
     contentType: res.headers.get("content-type") || "",
+    csp: res.headers.get("content-security-policy") || "",
     body: await res.text(),
   };
 }
@@ -198,8 +338,8 @@ async function httpChecks() {
     ],
     [
       "/sitemap.xml",
-      (r) => r.status === 200 && r.body.startsWith("<?xml") && r.body.includes("/p/"),
-      "主 sitemap 为合法 XML 且含详情页",
+      (r) => r.status === 200 && r.body.startsWith("<?xml") && r.body.includes("<urlset"),
+      "主 sitemap 为合法 urlset（空库时允许无 /p/ 条目）",
     ],
     [
       "/sitemap-index.xml",
@@ -207,8 +347,13 @@ async function httpChecks() {
       "sitemap 索引可访问",
     ],
     [
+      "/sitemap/posts/1",
+      (r) => r.status === 200 && r.body.startsWith("<?xml"),
+      "分片可访问且返回 XML",
+    ],
+    [
       "/llms.txt",
-      (r) => r.status === 200 && r.body.includes("# 线报局") && r.body.includes("## 最新线报"),
+      (r) => r.status === 200 && r.body.includes("# 线报局") && r.body.includes("## 最近线报"),
       "llms.txt 含可引用线报",
     ],
     [
@@ -233,40 +378,104 @@ async function httpChecks() {
           "响应含 localhost / 回环绝对地址：上线前必须配 NEXT_PUBLIC_SITE_URL"
         );
       }
+      if (pathname === "/" && r.status === 200) {
+        const nonce = /'nonce-([a-zA-Z0-9+/=]+)'/.exec(r.csp)?.[1];
+        if (nonce) {
+          const scripts = [...r.body.matchAll(/<script\b[^>]*>/g)].map((m) => m[0]);
+          const missing = scripts.filter((s) => !s.includes(`nonce="${nonce}"`));
+          check(
+            "http.nonce",
+            missing.length === 0,
+            `${scripts.length} 个 script，nonce 不一致 ${missing.length} 个`
+          );
+        } else {
+          warn("http.nonce", "响应未下发 CSP（dev 常见），跳过 nonce 一致性检查；生产环境必须复核");
+        }
+      }
     } catch (err) {
       check(`http.${pathname}`, false, `请求失败：${String(err?.message || err)}`);
     }
   }
 }
 
-await staticChecks();
-if (BASE_URL) await httpChecks();
+// 断言一旦抛异常也要落盘证据：护栏自己崩掉却连 FAIL 都没有，等于无声失效
+try {
+  behaviorChecks();
+} catch (err) {
+  check("behavior.no-throw", false, `行为断言抛出异常：${String(err?.message || err)}`);
+}
+try {
+  await wiringChecks();
+} catch (err) {
+  check("wiring.no-throw", false, `接线检查抛出异常：${String(err?.message || err)}`);
+}
+if (BASE_URL) {
+  try {
+    await httpChecks();
+  } catch (err) {
+    check("http.no-throw", false, `HTTP 探活抛出异常：${String(err?.message || err)}`);
+  }
+}
 
 const passed = checks.filter((c) => c.ok).length;
 const failed = checks.filter((c) => !c.ok).length;
 const exitCode = failed ? 1 : 0;
-const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 12);
+const generatedAt = new Date();
+const durationMs = Math.round(performance.now() - startedMs);
+const iso = generatedAt.toISOString();
+// AGENTS.md:96 的命名口径：YYYYMMDD-HHmmss
+const stamp = `${iso.slice(0, 10).replace(/-/g, "")}-${iso.slice(11, 19).replace(/:/g, "")}`;
 const outPath = OUT || path.join(ROOT, "artifacts", `seo-geo-audit-${stamp}.json`);
+// --out 指向非 .json 文件时，不能让 log 覆盖掉 JSON 证据
+const logPath = outPath.endsWith(".json") ? outPath.replace(/\.json$/, ".log") : `${outPath}.log`;
+const gitCommit = gitHead();
+if (!gitCommit)
+  warn("evidence.gitCommit", "本机 git 不在 PATH 且无 GITHUB_SHA/GIT_BIN，证据缺少 commit 锚点");
+// 默认 self 模式也要能发现「未配站点地址」这个线上致命问题（见手册 #1）
+if (MODE === "self" && !process.env.NEXT_PUBLIC_SITE_URL) {
+  warn(
+    "deploy.site-url-unset",
+    "本机未配 NEXT_PUBLIC_SITE_URL；若线上同样缺失，robots 的 Sitemap:、canonical、sitemap、llms、JSON-LD @id 都会写成 localhost，见手册 #1"
+  );
+}
+
+const lines = [];
+for (const c of checks) lines.push(`${c.ok ? "PASS" : "FAIL"}  ${c.id}  ${c.detail}`);
+for (const w of warnings) lines.push(`WARN  ${w.id}  ${w.detail}`);
+lines.push(
+  `\n${MODE} | passed=${passed} failed=${failed} warnings=${warnings.length} | evidence=${outPath}`
+);
+const stdout = `${lines.join("\n")}\n`;
+
 const evidence = {
-  generatedAt: new Date().toISOString(),
+  startedAt: startedAt.toISOString(),
+  generatedAt: generatedAt.toISOString(),
   os: `${process.platform}-${process.arch}`,
   node: process.version,
   mode: MODE,
   baseUrl: BASE_URL || null,
-  gitCommit: gitHead(),
+  gitCommit,
+  ok: failed === 0,
   passed,
   failed,
   warnings,
   checks,
+  // AGENTS.md:97 要求的「每步」字段：本脚本是单步检查，checks 为明细
+  steps: [
+    {
+      id: "seo-geo-audit",
+      command: process.argv.join(" "),
+      exitCode,
+      durationMs,
+      tail: stdout.slice(-1200),
+    },
+  ],
+  durationMs,
   exitCode,
 };
 
 await mkdir(path.dirname(outPath), { recursive: true });
 await writeFile(outPath, `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
-
-for (const c of checks) console.log(`${c.ok ? "PASS" : "FAIL"}  ${c.id}  ${c.detail}`);
-for (const w of warnings) console.log(`WARN  ${w.id}  ${w.detail}`);
-console.log(
-  `\n${MODE} | passed=${passed} failed=${failed} warnings=${warnings.length} | evidence=${outPath}`
-);
+await writeFile(logPath, stdout, "utf8");
+process.stdout.write(stdout);
 process.exitCode = exitCode;

@@ -39,6 +39,7 @@ export default function Pagination({
       <a
         className={`btn${prevDisabled ? " disabled" : ""}`}
         href={href(prevDisabled ? safePage : safePage - 1)}
+        rel={prevDisabled ? undefined : "prev"}
         aria-disabled={prevDisabled ? "true" : undefined}
         tabIndex={prevDisabled ? -1 : undefined}
       >
@@ -70,6 +71,7 @@ export default function Pagination({
       <a
         className={`btn${nextDisabled ? " disabled" : ""}`}
         href={href(nextDisabled ? safePage : safePage + 1)}
+        rel={nextDisabled ? undefined : "next"}
         aria-disabled={nextDisabled ? "true" : undefined}
         tabIndex={nextDisabled ? -1 : undefined}
       >
