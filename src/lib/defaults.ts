@@ -151,7 +151,7 @@ const CJX8_ITEM_CONFIG = {
   // 只有前 12 条抓详情会让第 13 条起继续入库 tooltip 快照（缺图缺链接）。
   // 稳态每轮新帖只有个位数，成本可控；首轮大批量会被 worker 300s 截断，
   // 但截断的条目本轮不入库、下一轮会重新采到，属延迟而非丢失。
-  detailLimit: 30,
+  detailLimit: 40,
   detailDelayMs: 500,
 };
 
@@ -164,13 +164,14 @@ const REAL_SOURCES = [
     interval: 10,
     // 该源是全站最高效的源：实测 70 轮里 58 轮 added 正好等于 limit（98% 命中率），
     // 而首页一页有 101 条 —— limit 12 等于每 10 分钟固定丢弃 80+ 条新内容。
-    // pages 2 是为了覆盖翻页后更新的作者，detailLimit 只在「前 24 条」抓详情（有图的才有图）。
+    // pages 2 是为了覆盖翻页后更新的作者，detailLimit 只在「前 40 条」抓详情（有图的才有图）。
+    // 该源实测 98% 命中率、一轮 100+ 条，detailLimit 低于 40 会让大部分帖子只留 tooltip 快照。
     config: JSON.stringify({
       ...IXBK_LIST_CONFIG,
       limit: 30,
       pages: 2,
       pageDelayMs: 400,
-      detailLimit: 24,
+      detailLimit: 40,
       detailDelayMs: 150,
     }),
     url: "https://news.ixbk.net/",
@@ -190,7 +191,7 @@ const REAL_SOURCES = [
       pages: 5,
       pageDelayMs: 500,
       maxPerAuthor: 3,
-      detailLimit: 20,
+      detailLimit: 40,
       detailDelayMs: 250,
       minTitleLength: 8,
     }),

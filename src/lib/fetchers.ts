@@ -531,8 +531,11 @@ async function htmlItems(
     // 一个配错的 detailDelayMs 会静默关掉详情页限速（与 :307-310 的 pageDelay 同一坑）。
     const rawDetailDelay = Number(cfg.detailDelayMs ?? 250);
     const delay = Number.isFinite(rawDetailDelay) && rawDetailDelay >= 0 ? rawDetailDelay : 250;
-    // 详情页是逐条请求（有 delay），默认只抓前 10 条；需要覆盖更多作者时按源配置放宽
-    const detailLimit = Math.min(Number(cfg.detailLimit ?? 10) || 10, 40);
+    // 详情页是逐条请求（有 delay），默认只抓前 10 条；需要覆盖更多作者时按源配置放宽。
+    // 上限放到 60：列表一轮可达 100+ 条，卡在 40 会让第 41 条起继续入库 tooltip 快照，
+    // 表现为「有正文没图、链接是『网页链接』四个字」。成本侧由各源 detailLimit 与
+    // detailDelayMs 控制，worker 300s 截断的条目下一轮会重新采到（延迟而非丢失）。
+    const detailLimit = Math.min(Number(cfg.detailLimit ?? 10) || 10, 60);
 
     for (const item of out.slice(0, detailLimit)) {
       if (!item.url) continue;
