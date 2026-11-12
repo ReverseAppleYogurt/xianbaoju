@@ -120,7 +120,6 @@ const IXBK_LIST_CONFIG = {
   detailSelector: ".article-content",
 };
 
-
 const REAL_SOURCES = [
   {
     name: "线报酷 · 最新线报",
