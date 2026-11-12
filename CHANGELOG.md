@@ -27,7 +27,7 @@
 
 实测：本地库 18160 条 cjx8 帖里，标题以「…」结尾 6924 条、正文含占位/截断 14092 条、无图 13234 条、99.8% 的「直达」按钮指向聚合站来源页。`/post/2173191` 解析结果：标题完整、正文 346 字且含 `coupon.m.jd.com` 明文、图 1 张解包为 `wx3.sinaimg.cn` 原图、无 `/link/` 噪音。单帖 `--id 45321 --apply` 后正文 102→303 字、补图 2 张，重跑 `candidates=0`（幂等）。
 
-质量门（内循环）：constraints PASS、typecheck 0、lint 0、format:check 通过、`npm test` **238/238**。未跑 `npm run verify -- --full`（本机到 GitHub 不通，CI 未执行）；线上需人工执行 `deploy/` 流程后才会生效。
+质量门（内循环）：constraints PASS、typecheck 0、lint 0、format:check 通过、`npm test` **238/238**（并发会话后续补到 261/261）。远端干净 runner 的 `npm run verify -- --full` 为 **11/11**（`artifacts/verify-20261112-095806.json`，`mode=full`、`gitCommit=84c1b74`），CI / Docker / E2E 三个 workflow 全绿。线上 `43.143.21.3` 已部署同版源码（关键文件 MD5 与本地一致），抽样 6 条新帖标题完整、正文含可点外链、5/6 带图；存量帖 `/p/651` 于 2026-11-12 单独回填（标题 31→33 字、正文 102→346 字，写前在线备份 `zhxb-pre-fix-651.db`）。
 
 ## v0.9.22（2026-11-11）
 
