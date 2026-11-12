@@ -50,3 +50,24 @@ test("未知路径返回 404 页面", async ({ page }) => {
   const res = await page.goto("/this-page-does-not-exist");
   expect(res?.status()).toBe(404);
 });
+
+/**
+ * 2026-11-11 线上故障回归：首页能打开，点任意站内链接却整页落到 error boundary
+ * （「线报局暂时不可用 / 服务端出现异常」）。根因是软导航时 Turbopack 动态加载 chunk
+ * 被 CSP Trusted Types 拦掉。这里必须走**客户端路由点击**——page.goto 是硬导航，
+ * 走不到那条代码路径，测不出问题。
+ */
+test("站内软导航：点频道链接不会落到错误页", async ({ page, errors }) => {
+  await page.goto("/");
+  const chan = page.locator(".chan-bar a").first();
+  const href = await chan.getAttribute("href");
+  expect(href).toMatch(/^\/c\/[\w-]+$/);
+
+  await chan.click();
+  await page.waitForURL(`**${href}`, { timeout: 15_000 });
+
+  await expect(page.locator(".list > li").first()).toBeVisible();
+  await expect(page.locator("text=线报局暂时不可用")).toHaveCount(0);
+  await expect(page.locator("text=页面渲染失败")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});

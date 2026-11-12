@@ -69,6 +69,14 @@ const STEPS = [
     command: "node scripts/check-constraints.mjs --out artifacts/constraints.json",
     timeoutMs: 120_000,
   },
+  {
+    // 2026-11-11 线上故障复盘：E2E 关掉 Trusted Types、生产模板却留空，加上 nginx 页面
+    // 路由继承 10r/s，CI 全绿但线上点一下链接就崩。这条把「生产必须怎么配」变成硬门禁。
+    id: "prod-config",
+    label: "生产配置一致性（CSP TT / 页面路由限流）",
+    command: "node scripts/check-prod-config.mjs",
+    timeoutMs: 60_000,
+  },
   { id: "format", label: "代码风格", command: "npm run format:check", timeoutMs: 120_000 },
   { id: "lint", label: "ESLint", command: "npm run lint", timeoutMs: 300_000 },
   { id: "typecheck", label: "类型检查", command: "npm run typecheck", timeoutMs: 300_000 },
