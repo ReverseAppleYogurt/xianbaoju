@@ -68,7 +68,7 @@
 | `src/app/(site)/c/[slug]/page.tsx` | `generateMetadata` 读 `searchParams`，`?page=n` 自引用 canonical；H1 带频道名 | 分页此前全部继承第一页 canonical；H1 此前是泛化「频道线报」 |
 | `src/components/pagination.tsx` | 上一页/下一页补 `rel="prev"/"next"` | 爬虫与可访问性路径提示（Google 已声明不作为索引信号，收益有限但不亏） |
 
-**未触碰**（并发会话正在改 / 需人工批准）：`p/[id]/page.tsx`、`(site)/page.tsx`、`deploy/nginx.conf`、`scripts/verify.mjs`、`constraints.json`、`docs/ci-suggestions.md`、`.github/**`。其中 `scripts/verify.mjs` 判定逻辑需人类逐次批准（`AGENTS.md:124`），故巡检脚本未强行接入，对应建议见第 6 节 #6。
+**未触碰**（需人工批准 / 不在本轮范围）：`deploy/nginx.conf`、`scripts/verify.mjs`、`constraints.json`、`docs/ci-suggestions.md`、`.github/**`。`p/[id]/page.tsx` 与 `(site)/page.tsx` 已于 2026-11-12 第二批处理（见上表），不再属于未触碰。其中 `scripts/verify.mjs` 判定逻辑需人类逐次批准（`AGENTS.md:124`），故巡检脚本未强行接入，对应建议见第 6 节 #6。
 
 ---
 
