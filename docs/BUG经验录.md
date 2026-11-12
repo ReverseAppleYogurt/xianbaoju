@@ -316,40 +316,40 @@
 
 ---
 
-## 十一、边界缓解与 bug 扫描（2026-11-10）
+## 十二、边界缓解与 bug 扫描（2026-11-10）
 
-### 11.1 后台会话：短 TTL + 签发时间 + 绝对寿命
+### 12.1 后台会话：短 TTL + 签发时间 + 绝对寿命
 
 - **现象**：`zh_admin` 原本 7 天有效，且 payload 只有到期时间；cookie 泄露或同源 XSS 拿到会话后有 7 天窗口。
 - **修复**：payload 改 `"<exp>.<iat>"`，`isAdmin` 同时校验签名、到期时间、`iat` 不晚于当前（+60s 时钟偏移）、`ADMIN_SESSION_MAX_HOURS`（默认 24h）绝对寿命；TTL 默认 12h，且与绝对寿命 `Math.min` 取小。
 - **坑**：`ADMIN_SESSION_TTL_HOURS` 若配小数，`exp` 会带小数点，token 被 split 成 4 段 → 「登录成功但立刻掉线」。TTL 必须 `Math.round`。
 - **规则**：会话安全三件套缺一不可——签名、过期、绝对寿命；只加 TTL 不加 `iat` 仍可被无限续期。
 
-### 11.2 推送规则：只查 `enabled=1` 会把「全部暂停」误判成「从未配置」
+### 12.2 推送规则：只查 `enabled=1` 会把「全部暂停」误判成「从未配置」
 
 - **现象**：`shouldNotify([])` 返回 true 是给「升级前从未配置规则」的老订阅者兜底；但分发查询只取 `enabled=1`，用户把规则全部暂停后查询结果为空，被当成「从未配置」→ 继续收全站，与 UI 承诺相反。
 - **修复**：分发专用 `getAllPushRules()` 返回含 disabled 的全量规则；`matchesPushRule` 第一行就判 `enabled`，所以「有规则但全暂停」= 不推。旧的 `getEnabledPushRules` 保留但注明「仅展示/统计，勿用于分发」。
 - **规则**：「空集合」在不同语义下含义相反（没配置 vs 全关），查询必须保留 `enabled` 字段，让判定层区分。
 
-### 11.3 VAPID 公钥两套 env 口径必须双向对齐
+### 12.3 VAPID 公钥两套 env 口径必须双向对齐
 
 - **现象**：README/设置页只让配 `NEXT_PUBLIC_VAPID_PUBLIC_KEY`，服务端 `sendWebpush` 只读 `VAPID_PUBLIC_KEY` → 后台显示就绪、每条推送都抛「未配置 VAPID 密钥」。反过来只配服务端变量时，前端订阅按钮又永远点不动。
 - **修复**：服务端与前端都读 `VAPID_PUBLIC_KEY || NEXT_PUBLIC_VAPID_PUBLIC_KEY`。
 - **规则**：同一个密钥存在「构建期内联」与「运行时读取」两种入口时，必须双向回退，否则只修一半等于没修。
 
-### 11.4 非 HTML 上下文也要转义
+### 12.4 非 HTML 上下文也要转义
 
 - **现象**：钉钉/企微/飞书 markdown 直接拼帖子标题/正文，可注入 `[钓鱼](https://evil)` 或图片；HTML 邮件模板直接拼验证码。
 - **修复**：新增 `mdSafe()` 转义 markdown 结构字符（含 `<`），邮件 HTML 用 `escapeHtml`。
 - **规则**：XSS 只是「HTML 上下文注入」的子集；markdown/邮件/CSV/日志各有各的注入语法，按输出上下文分别转义。
 
-### 11.6 推送通道 SSRF：测试接口与入库必须同一口径
+### 12.5 推送通道 SSRF：测试接口与入库必须同一口径
 
 - **现象**：`/api/push/test` 对 `server/webhook/url/endpoint/host` 逐个校验，后台新增通道只 `JSON.parse` 后入库；入库后每次采集都会真的 POST 出去，等于「测试入口安全、持久化入口裸奔」。
 - **修复**：抽 `assertPushChannelConfig()`，测试接口与后台 action 共用。
 - **规则**：凡是「让服务器主动请求外部地址」的能力，入口（测试）与持久化（入库）必须共用同一校验函数；只校验测试入口等于没校验。
 
-### 11.5 部署自检脚本要能自解释
+### 12.6 部署自检脚本要能自解释
 
 - **现象**：`status === 200` 的硬断言在 http→https 301/308 或 `CSP_REPORT_ONLY=1` 时全部失败，看起来像「安全头全丢」，实际站点正常。
 - **修复**：3xx 单独以退出码 2 提示「跟随后重试」；CSP 同时读强制与 Report-Only 两个头；把 `x-csp-disabled` 纳入检查。
@@ -380,60 +380,60 @@
 
 ---
 
-## 十二、安全收口与并发交付（2026-11-11）
+## 十三、安全收口与并发交付（2026-11-11）
 
-### 12.1 并发会话共享工作树：任何「当前状态」都必须现场复核
+### 13.1 并发会话共享工作树：任何「当前状态」都必须现场复核
 
 - **现象**：同一工作区有多会话并发改/提交，本轮 HEAD 连续变化 `3ebea1a → dcd134d → 2a87e1f → 0292ddb → a388523`；提交前 `porcelain` 从 0 涨到 41；`constraints.json` 被另一会话提交升级 L1；`format:check` 被并发新增的 `e2e/filters.spec.ts` 挡住。
 - **根因**：工作树没有文件锁，多个 agent/人会话共用同一 git 工作区，状态天然漂移。
 - **修复**：每轮开工/交付现场跑 `git log -1` + `git status --porcelain`；提交只 `git add -- <本轮明确路径>`，禁止 `add -A`；证据包记录 `gitCommit` 与冻结窗口；并发新增文件只做纯格式化，不纳入暂存区。
 - **规则**：没有现场复核的「当前状态」一律不可信；交付必须写清哪些改动属于本轮、哪些属于并发会话。
 
-### 12.2 `guard-verify.ps1` 不能同步跑：约 12 分钟工具超时会杀掉 build
+### 13.2 `guard-verify.ps1` 不能同步跑：约 12 分钟工具超时会杀掉 build
 
 - **现象**：同步执行 guard 在 `[6/9] 生产构建` 处被中断，`verify_exit=-1`；但 `manifest.json` 仍把 15 分钟窗口内**旧的** `verify-*.json` 当本次结果，出现 `verdict.ok=true` 与 `verifyExit=-1` 矛盾。
 - **根因**：IDE 工具对单次命令有时长上限；guard 取证按文件修改时间取「最新」，不校验时间戳是否属于本次运行。
 - **修复**：`Start-Process powershell -ArgumentList ... -RedirectStandardOutput` 后台启动，轮询最新 `guard-<stamp>/recovery.json`；判定前打开原始 `verify-*.json` 核对 `gitCommit`/`steps`，再看 manifest 的 `verifyExit`/`prohibitions`。
 - **规则**：长构建一律后台 + 轮询；manifest 只是索引，不能只看 `verdict.ok`。
 
-### 12.3 `.mjs` 里写 TS 类型注解：`npm test` 绿但 prettier 直接 SyntaxError
+### 13.3 `.mjs` 里写 TS 类型注解：`npm test` 绿但 prettier 直接 SyntaxError
 
 - **现象**：`scripts/verify.mjs` 写了 `function scrub(text: string)`，`npm test` 仍 195/195 绿，`prettier --check` 报 `SyntaxError: Unexpected token, expected "," (50:20)`，`format:check` exit 2。
 - **根因**：`.mjs` 由 Node 直接解析、无 TS 转换；单测不覆盖该文件，所以「测试绿」是假信号。
 - **规则**：改 `.mjs` 只看 test 等于自证；`npm run format:check` 是这类语法的唯一闸门。
 
-### 12.4 `NODE_ENV` 单点降级：漏配一个变量就把公开口令/固定令牌带上公网
+### 13.4 `NODE_ENV` 单点降级：漏配一个变量就把公开口令/固定令牌带上公网
 
 - **现象**：`auth.ts` 非 production 返回 `zihai2026`、`worker-auth.ts` 返回 `dev-local-only`、`csp.ts` 非 production 关闭 CSP；standalone/PM2 漏设 `NODE_ENV` 时整套防护静默失效，`security-status` 还返回 404 让人看不出来。
 - **根因**：把「是否生产」当成唯一安全开关，dev 便捷值与生产默认值共用同一分支。
 - **修复**：唯一豁免点 `insecureDevAllowed()`（`NODE_ENV=development` **且** `ALLOW_INSECURE_DEV=1`）；其余按生产口径；非生产也报 critical 但不阻断；CSP 只在真正的 `next dev` 关闭；登录验证码打印、预览隧道、采集脚本同步该口径。
 - **规则**：安全默认值只允许「显式双条件」豁免，不能用「非生产」当放行。
 
-### 12.5 E2E 凭据在 webServer 与测试进程之间不共享
+### 13.5 E2E 凭据在 webServer 与测试进程之间不共享
 
 - **现象**：`playwright.config.ts` 的 `webServer.env` 只作用于 server 子进程，`e2e/admin.spec.ts` 读测试进程自己的 `process.env`；两端各自回退 `zihai2026` 才「碰巧对齐」。只改一端必红；本地 `reuseExistingServer: true` 还会复用旧凭据的常驻服务。
 - **修复**：config 顶层 `Object.assign(process.env, creds)` + `webServer.env` 双注入同一组 `randomBytes`；`e2e-server.mjs` 与 `admin.spec.ts` 缺失即 fail-fast；`reuseExistingServer=false`。
 - **规则**：跨进程凭据必须有单一生成点并双注入，不能靠两端相同的 fallback 字面量。
 
-### 12.6 URL 白名单只比 hostname 会被 userinfo/端口/编码绕过
+### 13.6 URL 白名单只比 hostname 会被 userinfo/端口/编码绕过
 
 - **现象**：`isAllowedUrl` 只看 `url.hostname`，`https://evil@jd.com/x`、`https://jd.com:8080/x`、反斜杠与 `%2f` 变体都能通过；`/go` 再把 DB 原串直接交给 `Location`。
 - **修复**：结构闸门（协议 / userinfo / 与协议匹配的端口 / IP 字面量 / 控制字符 / 反斜杠 / hostname 结构）并返回归一化 `url.href` 再 302；逐跳端口收紧做成 **opt-in**，只给跟随不可信 302 的采集/短链/失效检测开启。
 - **规则**：白名单必须校验结构并输出归一化值；通用收紧要按调用点 opt-in，避免图片 CDN/联盟网关/自定义端口源被误杀。
 
-### 12.7 CSP 探针把 Report-Only 报成「已强制」
+### 13.7 CSP 探针把 Report-Only 报成「已强制」
 
 - **现象**：`securityFlags.csp` 只调 `cspEnabled`，`CSP_REPORT_ONLY=1` 时页面完全不阻断，探针仍 `csp:true`。
 - **修复**：`csp = cspEnabled && CSP_REPORT_ONLY !== "1"`；灰度只记 **warn**，因为 critical 会被 `SECURITY_STRICT=1` 直接拒绝启动。
 - **规则**：探针必须区分「已生成」与「已强制」；灰度开关的告警级别不能把灰度本身打死。
 
-### 12.8 部署脚本不在 verify 的 10 步里
+### 13.8 部署脚本不在 verify 的 10 步里
 
 - **现象**：`deploy/setup-server.sh`、`preview-tunnel.ps1`、`docker-compose.yml` 改动后 `npm run verify -- --full` 仍 10/10，但不代表部署行为正确；`certbot` 失败若直接 `exit 1` 会跳过 cron 安装，形成「纯 HTTP 在跑却没有采集/拨测」的半部署。
 - **修复**：shell 用 `bash -n`、PowerShell 用 `[Parser]::ParseFile` 做语法闸门；证书/nginx 校验失败先装 cron 再中止；真机验收落到 `deploy/verify-deployment.sh`（`check` 必检、`todo` 待落地）。
 - **规则**：部署脚本改动必须在交付里标注「不在外循环覆盖范围」，并用真机脚本验收。
 
-### 12.9 `constraints.json` 的 rules 只允许人改
+### 13.9 `constraints.json` 的 rules 只允许人改
 
 - **现象**：用户说「全批准」，但 `AGENTS.md` 第 0 节仍写「rules 数组只允许人类修改」；#12 先例也是人批准外循环资产、rules 仍由人维护。
 - **规则**：「全批准」不等于授权 AI 改 `rules`/`trustLadder`；AI 只给可粘贴文本 + `scan` 扩展建议，阶段升级由人提交（本次人自己提交 `0292ddb` 升 L1）。
