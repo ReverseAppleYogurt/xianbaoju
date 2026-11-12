@@ -1908,16 +1908,38 @@ body.work-theme .work-curtain .fake-tile i {
   right: 18px;
   bottom: 18px;
   z-index: 2001;
-  font-size: 11px;
-  color: #dadce0;
-  background: transparent;
-  border: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  font-size: 13px;
+  line-height: 1.2;
+  color: #3c4043;
+  background: #f1f3f4;
+  border: 1px solid #dadce0;
+  border-radius: 20px;
   cursor: pointer;
   letter-spacing: 0;
 }
 
 .work-exit:hover {
-  color: #9aa0a6;
+  color: #202124;
+  background: #e8eaed;
+}
+
+.work-exit:focus-visible {
+  outline: 2px solid #1a73e8;
+  outline-offset: 2px;
+}
+
+.work-exit kbd {
+  font: inherit;
+  font-size: 11px;
+  color: #5f6368;
+  background: #fff;
+  border: 1px solid #dadce0;
+  border-radius: 4px;
+  padding: 1px 5px;
 }
 
 /* ============================================================
