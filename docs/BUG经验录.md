@@ -550,3 +550,10 @@
 - 建议 CI：把「证据包文件齐备性」从只查 `ok` 扩到查**文件大小与关键字段**（`gitCommit` / `mode` / `failed`），防止 0 字节证据被当绿灯。
 - 触发原因：15.1 / 15.2 属「假成功」类问题第 2 次出现（前例见 9.6「三类看似成功的假信号」、12.7「CSP 探针把 Report-Only 报成已强制」）。按 `AGENTS.md` 第 5 条，新增 block 规则由人类落地；本条只给可粘贴文本，AI 不改 `constraints.json` 的 `rules` 数组。
 
+### 15.7 并发会话把同一文件的未提交改动一起 commit：先查 HEAD 再决定怎么暂存
+
+- **现象**：我在 `docs/BUG经验录.md` 末尾追加「工具链静默失败」章节，并发会话随后提交 `8ba6ff2`，把它的「十四 SEO/GEO」与我的「十四 工具链」一起带走，同一文件出现两个「十四」；我随后把自己那章改成「十五」，HEAD 与工作树因此产生 8 行差异。
+- **二次踩坑**：为了「只暂存自己的 hunk」，用 `git hash-object -w --stdin` + `git update-index --cacheinfo` 构造 index 内容时**没有先确认 HEAD 是否已含自己的改动**，结果把同一章节又追加了一份（`diff --cached` 显示 +41 行重复），只能用 `git restore --staged -- <file>` 撤销。
+- **修复**：① 每次动手前 `git log -3 --oneline` + `git status -sb` 现场复核；② 用 `git show HEAD:<file>` 与工作树逐行比对，确认哪些行还没进 HEAD；③ 确需分离同文件 hunk 才用 `--cacheinfo`，且之后立刻 `git diff --cached --stat` 核对增量行数是否等于预期；④ 若已被并发提交，只提交后续修正（本轮 `378daa3` 是纯 8 行编号修正），不要回滚别人的提交。
+- **规则**：**并发工作树里「我的改动」随时可能已经不是「未提交」**；精确暂存前必须先比对 HEAD，否则会把自己的内容重复写进 index。
+
