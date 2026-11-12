@@ -102,3 +102,17 @@ test("标题：入库保留完整标题，去重仍按 30 字短标题", async (
   assert.ok([...ruleTitle(raw)].length <= 31);
   assert.ok([...shortenTitle(raw)].length <= 31);
 });
+
+test("详情正文：达到上限时按空白回退，不留下半截 URL", () => {
+  const html = `<div>${"活动说明 ".repeat(12)} 网页链接 https://coupon.m.jd.com/x?linkKey=ABC</div>`;
+  const text = detailHtmlToText(html, "https://example.com/p/1", { maxChars: 90 });
+  assert.ok(text.length > 0, "不能把正文清空");
+  assert.ok(!text.includes("https://"), `URL 被切断会变成死链：${JSON.stringify(text)}`);
+});
+
+test("代理图：内层地址未编码时也不被 & 截断", () => {
+  const raw =
+    "https://img01.sogoucdn.com/v2/thumb/?url=https://wx3.sinaimg.cn/mw2000/a.jpg?a=1&b=2";
+  const out = resolveProxiedImage(raw, "https://cjx8.com/post/1");
+  assert.ok(out?.endsWith("a=1&b=2"), `内层 query 不该丢：${out}`);
+});

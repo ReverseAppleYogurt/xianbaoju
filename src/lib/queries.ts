@@ -558,13 +558,18 @@ export async function createPost(input: {
   linkUrl?: string;
 }): Promise<number> {
   const now = stampMinutesAgo(0);
+  // 后台表单的 maxLength 只是前端约束：Server Action 也必须收口到与入库一致的 120 字，
+  // 否则手工构造请求能写出任意长标题，详情页 h1 与 meta 都会被撑爆。
+  const title = Array.from(String(input.title ?? "").trim())
+    .slice(0, 120)
+    .join("");
   const id = await insert(
     `INSERT INTO posts (channel_id, title, content, source_name, source_url, platform, price, coupon,
       status, is_pinned, is_ad, hot, pv, published_at, fingerprint, created_at)
      VALUES (?, ?, ?, '线报局', '', ?, ?, ?, ?, ?, 0, 0, 0, ?, ?, ?)`,
     [
       input.channelId,
-      input.title,
+      title,
       input.content,
       input.platform,
       input.price ?? null,

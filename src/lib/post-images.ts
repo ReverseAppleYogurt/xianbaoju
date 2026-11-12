@@ -32,9 +32,9 @@ const PROXY_PATH_RE = /\/douban-proxy$/i;
  * 代理图 → 内层原图。
  *
  * 返回 `undefined` 表示「不是代理图，调用方按原样处理」；
- * 返回 `null` 表示「是代理图但内层不是 https，必须整张丢弃」——
- * 搜狗/豆瓣缩略图会过期、且不支持 https 的图床存进来就是长期破图，
- * 这种情况按「无图」处理，比存一个不可用地址更诚实。
+ * 返回 `null` 表示「是代理图但内层不可用，必须整张丢弃」——
+ * 例如代理域名却缺 `url=` 参数（只有会过期的缩略图外壳），或内层不是 http(s)。
+ * 内层是 http 时不丢图：退回外层 https 代理地址，它至少能正常显示。
  */
 export function resolveProxiedImage(raw: string, baseUrl: string): string | null | undefined {
   const value = String(raw ?? "").trim();
@@ -47,7 +47,13 @@ export function resolveProxiedImage(raw: string, baseUrl: string): string | null
   }
   const isProxy = PROXY_HOST_RE.test(url.hostname) || PROXY_PATH_RE.test(url.pathname);
   if (!isProxy) return undefined;
-  const inner = url.searchParams.get("url");
+  let inner = url.searchParams.get("url");
+  // 上游偶尔把内层地址**不编码**拼进 url=（?url=https://x/a.jpg?a=1&b=2）：
+  // URLSearchParams 只能取到 &b=2 之前的半截，落库就是残链。按原始串还原完整内层地址。
+  const rawTail = /[?&]url=([^\s"']+)/i.exec(value)?.[1] ?? "";
+  if (rawTail && /^https?:\/\//i.test(rawTail) && rawTail.length > (inner?.length ?? 0)) {
+    inner = rawTail;
+  }
   // 已经是代理域名却取不到内层地址（参数缺失/被裁掉）：按无图处理，
   // 别把会过期的缩略图当成原图入库
   if (!inner) return null;

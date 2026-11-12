@@ -60,10 +60,16 @@ export function cleanDetailText(input: string, maxChars = 1500): string {
     kept.push(line);
   }
 
-  return stripExpandPlaceholder(kept.join("\n"))
+  const joined = stripExpandPlaceholder(kept.join("\n"))
     .replace(/\n{3,}/g, "\n\n")
-    .trim()
-    .slice(0, maxChars);
+    .trim();
+  if (joined.length <= maxChars) return joined;
+  const cut = joined.slice(0, maxChars);
+  // 按最近的换行/空白回退：正文里保留了 URL 明文，硬切会把最后一条 URL 拦腰截断，
+  // renderContent 随后把这个残缺前缀 linkify 成死链（用户点进去 404）。
+  // 宁可整条丢掉，也不留半截；回退点太靠前（丢掉大半正文）时仍按原切点。
+  const lastBreak = Math.max(cut.lastIndexOf("\n"), cut.lastIndexOf(" "));
+  return (lastBreak > maxChars / 2 ? cut.slice(0, lastBreak) : cut).trimEnd();
 }
 
 /** 判断正文是否已经被旧版抓取器污染（含模板噪声） */
