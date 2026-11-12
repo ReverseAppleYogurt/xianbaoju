@@ -6,13 +6,17 @@ const themeCookie = async (page: import("@playwright/test").Page) =>
 test.describe("上班模式：客户端 JS 不可用时", () => {
   test.use({ javaScriptEnabled: false });
 
-  test("SSR 伪装可见，退出入口不需要 hydration 也能脱困", async ({ page, context }) => {
+  test("SSR 正常站点外观 + 返回条，退出入口不需要 hydration 也能脱困", async ({
+    page,
+    context,
+  }) => {
     await context.addCookies([
       { name: "theme", value: "work-theme", domain: "127.0.0.1", path: "/" },
     ]);
     await page.goto("/");
     await expect(page.locator("body")).toHaveClass(/work-theme/);
     await expect(page.locator(".work-curtain")).toBeVisible();
+    await expect(page.locator("main")).toBeVisible();
 
     const exit = page.locator(".work-exit");
     await expect(exit).toBeVisible();
@@ -25,7 +29,7 @@ test.describe("上班模式：客户端 JS 不可用时", () => {
   });
 });
 
-test("上班模式：body class 被 React 覆盖后伪装仍可见、仍可退出", async ({ page }) => {
+test("上班模式：body class 被 React 覆盖后正常站点内容仍可见、仍可退出", async ({ page }) => {
   await page.goto("/");
   await page.waitForLoadState("networkidle");
   await page.waitForTimeout(400);
@@ -113,16 +117,37 @@ test("主题三态：暗黑 → 上班 → 默认，刷新后仍是默认", asyn
   await expect(page.locator(".work-curtain")).toBeHidden();
 });
 
-test("上班模式：SSR 带伪装 cookie 首访时标签页标题也被伪装", async ({ page, context }) => {
+test("上班模式：SSR 带 cookie 首访仍是正常站点外观（不是空白新标签页）", async ({
+  page,
+  context,
+}) => {
   await context.addCookies([
     { name: "theme", value: "work-theme", domain: "127.0.0.1", path: "/" },
   ]);
   await page.goto("/");
   await page.waitForLoadState("networkidle");
-  // React 19 的 metadata 提交晚于挂载 effect，只改一次 document.title 会被改回站点名
-  await expect(page).toHaveTitle("新标签页");
+  await expect(page).toHaveTitle(/线报局/);
+  await expect(page.locator("main")).toBeVisible();
+  // 返回条是右下角的小条，不能再铺满视口盖住信息流 / 导航
+  const box = await page.locator(".work-curtain").boundingBox();
+  expect(box).not.toBeNull();
+  expect(box!.width).toBeLessThan(320);
+  expect(box!.height).toBeLessThan(120);
+  // 站点主内容必须仍然可见：这是「上班主题应该是正常站点」的核心回归
+  await expect(page.locator("main")).toBeVisible();
   await page.locator(".work-exit").click();
   await expect(page).toHaveTitle(/线报局/);
+});
+
+test("上班模式：返回条回跳当前站内页面（后台不再被踢回首页）", async ({ page, context }) => {
+  await context.addCookies([
+    { name: "theme", value: "work-theme", domain: "127.0.0.1", path: "/" },
+  ]);
+  await page.goto("/about");
+  await expect(page.locator("body")).toHaveClass(/work-theme/);
+  const href = await page.locator(".work-exit").getAttribute("href");
+  expect(href).toContain("/api/theme?next=");
+  expect(decodeURIComponent(href!.split("next=")[1])).toBe("/about");
 });
 
 test("暗黑主题：body class 被 React 覆盖后配色不丢", async ({ page }) => {

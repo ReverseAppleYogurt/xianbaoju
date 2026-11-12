@@ -1,44 +1,34 @@
 /**
- * 「上班模式」伪装层：**Server Component**。
+ * 「上班模式」返回条：**Server Component**。
  *
- * 退出入口是真实链接，指向服务端 `/api/theme`：客户端 JS 正常时 ThemeSwitcher
+ * 2026-11-13 用户用两张截图澄清产品定义：上班主题应该保持站点正常外观
+ * （信息流 / 导航 / 侧栏都在），而不是早先那个铺满视口的空白「新标签页」伪装层。
+ * 所以这里只留一个右下角的低调返回入口，绝不遮挡内容；标签页标题 / 图标的
+ * 无害化仍由 ThemeSwitcher 负责。
+ *
+ * 返回入口是真实链接，指向服务端 `/api/theme`：客户端 JS 正常时 ThemeSwitcher
  * 会 preventDefault 做即时切换；JS 没 hydrate / chunk 被缓存挡掉 / cookie 写失败时，
- * 浏览器直接跟链接走，由服务端改主题 cookie 再 303 回站内。
+ * 浏览器跟链接走，由服务端改主题 cookie 再 303 回站内。
  * 这里刻意不用 `<form>`：实测该部署的 CSP 组合下 GET 表单提交被 Chrome 判定违反
- * `form-action`（`net::ERR_ABORTED` + console error，日志见 artifacts），改用链接后稳定通过；
+ * `form-action`（`net::ERR_ABORTED` + console error），改用链接后稳定通过；
  * 「为什么同源表单会被拦」未深究，不下全称结论，只记录这一条实测。
  *
- * 遮罩一旦显示就盖住顶栏（含主题菜单），它是用户唯一能看到的界面，
- * 所以退出入口必须自身可见、可聚焦、可被辅助技术读到：装饰性元素单独
- * `aria-hidden`，容器不再整体隐藏，控件保留明确的 aria-label。
- * `role="button"` 是为了让既有 E2E / 辅助技术仍按「按钮」语义找到它。
+ * `next` 来自 proxy 注入的 `x-pathname`（而非客户端可伪造的头），退出后回到原页面；
+ * 后台页不再被踢回首页。这里再做一次站内相对路径白名单，双保险。
  */
-export default function WorkCurtain() {
+export default function WorkCurtain({ next = "/" }: { next?: string }) {
+  const safe = /^\/(?!\/)[^\\\r\n\u0000-\u001f]*$/.test(next) ? next : "/";
   return (
     <div className="work-curtain">
-      <div className="fake-logo" aria-hidden="true">
-        线报局
-      </div>
-      <div className="fake-search" aria-hidden="true">
-        搜索或输入网址
-      </div>
-      <div className="fake-tiles" aria-hidden="true">
-        {["文档", "邮箱", "日历", "云盘", "会议", "表格"].map((name) => (
-          <div className="fake-tile" key={name}>
-            <i>{name.slice(0, 1)}</i>
-            {name}
-          </div>
-        ))}
-      </div>
       <a
         role="button"
-        href="/api/theme?next=%2F"
+        href={`/api/theme?next=${encodeURIComponent(safe)}`}
         className="work-exit"
         data-exit-work-mode
         aria-label="退出上班模式"
         title="退出上班模式（点击即可；Esc / ⌘⇧H / Ctrl+Shift+H）"
       >
-        退出上班模式
+        返回
         <kbd>Esc</kbd>
       </a>
     </div>

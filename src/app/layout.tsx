@@ -65,8 +65,11 @@ export const viewport: Viewport = {
 
 export default async function RootLayout({ children }: { children: React.ReactNode }) {
   const jar = await cookies();
-  // 生产 CSP 用 nonce 放行内联 JSON-LD；与 proxy.ts 注入的 x-nonce 保持一致
-  const nonce = (await headers()).get("x-nonce") ?? undefined;
+  // 生产 CSP 用 nonce 放行内联 JSON-LD；与 proxy.ts 注入的 x-nonce 保持一致。
+  // x-pathname 同样由 proxy 覆盖写入，供上班模式返回条回跳当前站内页面（不信任客户端头）。
+  const hdr = await headers();
+  const nonce = hdr.get("x-nonce") ?? undefined;
+  const exitNext = hdr.get("x-pathname") ?? "/";
   const siteLd = jsonLdSafe(siteJsonLd(SITE_URL));
   const theme = jar.get("theme")?.value;
   const cls =
@@ -108,7 +111,7 @@ if(!f&&m.indexOf('getBoundingClientRect')!==-1){e.preventDefault();}
           dangerouslySetInnerHTML={{ __html: siteLd }}
         />
         {children}
-        <WorkCurtain />
+        <WorkCurtain next={exitNext} />
       </body>
     </html>
   );

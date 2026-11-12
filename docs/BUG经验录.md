@@ -755,3 +755,16 @@
 - **第三层根因（顺带实测出来的伪装缺口）**：`_issue_probe2_stdout.txt:12` 显示 SSR 带 `work-theme` cookie 首访时 `title` 仍是「线报局 - 实时线报…」，而客户端点菜单进入时是「新标签页」（`:46`）。原因是 React 19 托管 `<title>`，SSR 首访比客户端切换多一次 `setTheme(currentTheme())` 提交，metadata 在 title effect 之后把标题改回，标签页因此泄露站点名。**修复**：标题 effect 在伪装期间用 `MutationObserver` 持续校准（只在被改回时才写，避免自触发死循环），退出时 disconnect 并还原；新增 E2E「SSR 带 cookie 首访 → `toHaveTitle("新标签页")` → 退出后还原」。
 - **规则**：① dev overlay 的「1 Issue」先看 `dev.err.log` 原文，别凭截图猜；② 修掉表层报错要再跑一次浏览器探针，被它遮住的 hydration / 后续提交问题才会露出来；③ 「客户端点击切换能用」不等于「刷新态能用」，SSR 首访的标题 / favicon / 遮罩都要单独实测；④ React 19 托管 `<title>` 时，一次性赋值要配持续校准；⑤ 给 React 不托管的 DOM 属性做引导脚本，必须同时给该元素 `suppressHydrationWarning`。
 - **证据**：`_issue_probe.mjs` → `_issue_probe2.mjs` → `_issue_probe3_stdout.txt`（consoleErrors / pageErrors / requestFailures 全空、`hasIssueBadge=false`、`workState.title=新标签页`、`afterExit/afterReload/afterEscape` 全 `light-theme`）；`_issue_precommit.txt`（14/14 护栏、7+5 E2E、262 单测、`format/lint/typecheck/constraints` 全 0）。
+### 17.10 产品定义纠偏：上班模式 = 正常站点外观，不是空白新标签页（2026-11-13）
+
+- **现象**：用户拿两张截图明确纠偏——「上班主题应该是 [正常站点首页：导航 / 侧栏 / 信息流都在] 而不是 [空白新标签页：logo + 搜索框 + 6 个磁贴]」。此前三轮把「上班主题就是正常主题」当成 bug，做了全屏遮罩与标签页伪装，方向反了：**用户要的恰恰是看起来就是正常站点**，真正的 bug 只有「切不回来」。
+- **教训（不针对代码，针对需求）**：用户描述「A 就是 B」时，先判断它是「抱怨 A 没生效」还是「陈述期望就是 B」。本例把期望读成了缺陷，导致连续三轮沿着错误方向加固（遮罩可见性、SSR 标题伪装、状态机），虽然每一轮的技术质量都合格，但产品价值是负的。**建议**：涉及「看起来应该是什么样」的需求，先要一张期望态截图 / 一句话确认，再动手；本轮已按截图纠偏。
+- **本轮实现**：
+  1. `src/components/work-curtain.tsx` 删掉 `fake-logo` / `fake-search` / `fake-tiles`，只留一个右下角低调返回条；`globals.css` 的 `:is(html[data-theme="work-theme"], …) .work-curtain` 从 `inset:0 + 白底 + flex 居中` 改成 `position:fixed; right/bottom` 的小条，**绝不遮挡内容**。
+  2. `src/components/theme-switcher.tsx` 移除 `WORK_TITLE` / `BLANK_ICON` / 标题校准 effect 与 `MutationObserver`：站点是正常外观，标签页也应保持站点标题。上一轮 17.9 刚做的 SSR 标题伪装随之退役（这是产品定义变更，不是回退缺陷）。
+  3. 状态机（`html[data-theme]` / `body class` / cookie）、Esc / Ctrl+Shift+H、事件委托、空格键等价 click、`/api/theme` 服务端 303 兜底 **全部保留**——「切不回来」不得复发。
+  4. **S3 落地**：`src/proxy.ts` 用 `requestHeaders.set("x-pathname", pathname)` 覆盖注入（不信任客户端同名头），`layout.tsx` 读 `x-pathname` 传给 `<WorkCurtain next={...} />`，组件再做一次站内相对路径白名单 + `encodeURIComponent`。后台页退出不再被踢回首页。
+  5. **S5 落地**：`scripts/check-theme-guard.mjs` 从「字符串存在」升级为 23 项结构 / 值断言（新增「CSS 不再有全屏遮罩」「组件不再渲染假新标签页元素」「标题不再伪装」「`html:not([data-theme])` 回退恰好一次」「E2E 必须断言 main 可见 + 返回条不铺满视口」「`expect(themeApiCalls).toBe(0)` 精确值」等），并支持 `--root=<dir>`；新增 `scripts/check-theme-guard.negative.mjs`，在 `os.tmpdir()` 影子仓库里做 10 种破坏（恢复假新标签页元素 / 重新接受 `to` 参数 / 恢复全屏遮罩 / 去掉端口隔离 / 改回透传客户端 `x-pathname` 等），逐个断言护栏 FAIL 且命中预期检查项，最后恢复基线全绿。`verify.mjs` 新增 `theme-guard-negative` 步骤，CI 会强制跑。
+  6. **S6 落地**：`e2e-theme` 步骤显式注入 `E2E_PORT: "3201"`，与 `e2e-security` 的 3200 彻底解耦，不再依赖「串行刚好没抢到」。
+  7. **E2E 同步**：`e2e/theme.spec.ts` 与 `e2e/theme-robustness.spec.ts` 把「伪装可见 / 标题新标签页」断言改成「`main` 可见 + 标题仍为线报局 + 返回条 boundingBox 小于 320×120」，新增「`/about` 下返回条 `next` 回跳当前页面」。覆盖强度不降反升。
+- **可复用规则**：① 全屏遮罩类功能必须有「不遮挡内容」的结构断言，否则改着改着就回到盖住顶栏、用户切不回来；② 纯文本存在性巡检必须配负向用例，否则「注释里出现关键字」也算通过（本轮护栏第一次跑就因自己的注释误报 FAIL，正好证明它有效）；③ 加 `--root` 参数让护栏可被影子仓库测试，比在真实仓库里改来改去安全得多。

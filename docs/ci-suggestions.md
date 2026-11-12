@@ -415,3 +415,17 @@
 - **本轮额外落地（不在原建议单）**：`next.config.ts` 加 `allowedDevOrigins`（Next 16 dev HMR 跨源阻断），仅 dev 生效；证据 `dev.err.log:35` 与 `_issue_probe*.json`。
 - **仍未覆盖（逐条配建议）**：S3 后台退出链接 `next` 固定回首页（建议：layout 透传当前站内路径并白名单校验）；S5 巡检脚本其余项仍是文本存在性检查（建议：补负向用例 / 结构断言）；S6 `e2e-theme` 复用 3200（建议：注入 `E2E_PORT=3201` 或加端口占用闸门）；S7 nginx 模板漂移、备份恢复演练、egress TODO（建议：维护窗口合并配置 + 每月 `scripts/backup-drill.mjs` 落 `artifacts/`）。这四条均为建议级，不阻断放行。
 - **规则数组**：`constraints.json` 的 `rules` 仍按 `AGENTS.md:13` 由人类维护，本轮未改；护栏继续由 `scripts/check-theme-guard.mjs` 强制。
+
+---
+
+## 建议单补记（2026-11-13：外观纠偏 + 三项建议 + 生产授权项闭环）
+
+- **用户批复**：「确认，授权」= 上一轮交付里「把未覆盖项 1/2/3 一次性做完」+「nginx 模板合并 / egress 规则 / 一键回滚开关」的维护窗口授权，并用两张截图纠正上班模式外观。
+- **S3 已落地**：`src/proxy.ts` 覆盖注入 `x-pathname` → `layout.tsx` → `<WorkCurtain next>` → 站内白名单 + 编码；E2E 新增 `/about` 回跳断言。
+- **S5 已落地**：`check-theme-guard.mjs` 23 项结构 / 值断言（支持 `--root`），新增 `check-theme-guard.negative.mjs`（10 个破坏用例），`verify.mjs` 新增 `theme-guard-negative` 步骤。正向 23/23、负向 10/10，证据 `artifacts/theme-day5-guard*.txt`。
+- **S6 已落地**：`e2e-theme` 注入 `E2E_PORT: "3201"`，与 `e2e-security` 的 3200 解耦。
+- **nginx 模板漂移已收口**：线上 `/etc/nginx/sites-available/xianbaoju` 与仓库模板逐行比对（`_nginx_live.txt`），两个专用 location（`^~ /_next/static/`、`^~ /api/img` 无尾斜杠）模板里都已有；唯一实质差异是线上 `listen 80 default_server;`，已合并进 `deploy/nginx.conf` 并写明原因（备案拦截 / 直连 IP 时 Host 不在 server_name，少了会落到 nginx 默认站点）。剩余差异仅为域名占位符与注释措辞，属 setup-server.sh 替换产物，不合并。
+- **egress 规则已落地（带防误伤设计）**：`deploy/egress-guard.sh`（`apply|rollback|check`，幂等、按规则编号回滚、`-m comment xbj-egress` 标记只删自己的规则）。关键约束来自现场探测：`mirrors.tencentyun.com → 169.254.0.3` 与云元数据 `169.254.169.254` 同属 `169.254.0.0/16`，且 docker 网桥 `172.18.0.0/16` 落在 `172.16.0.0/12` 内——所以 metadata 只封 `/32`，RFC1918 三段 DROP 之前先 `RETURN` 放行 docker 子网。`deploy/verify-deployment.sh` 的两条 egress TODO 升级为真实 check（还会验证内网 apt 镜像源仍可解析）。
+- **一键回滚开关已落地**：`_day2_deploy.ps1 -Phase rollback` 默认仍只打印计划并校验回滚点；新增显式 `-Execute` 才执行 `stop web backup → 删 WAL/SHM → 解 before.tar.gz → 恢复 zhxb.db → chmod +x → integrity_check → rebuild`，之后照常用 `-Phase verify` 验收。默认 dry-run 防止误触生产库。
+- **规则数组**：`constraints.json` 的 `rules` 仍按 `AGENTS.md:13` 由人类维护，本轮未改；护栏继续由脚本 + E2E 强制。
+- **外部循环资产留痕（`AGENTS.md:129`）**：本轮改了 `scripts/verify.mjs`（新增 `theme-guard-negative` 步骤、`e2e-theme` 端口），理由与影响面：full 从 13 步变 14 步（约 +1s 负向用例 + 主题 E2E 仍在 420s 预算内）；不改 `mode` / `ok` 判定、不放宽 `tests/**` 既有断言、不改 `playwright.config.ts`。人类批复原文见本文件上方「确认，授权」记录。

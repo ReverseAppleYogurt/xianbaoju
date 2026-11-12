@@ -1,20 +1,13 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { usePathname } from "next/navigation";
 import { IconPalette } from "./icons";
 import { THEMES, THEME_CHANGE_EVENT, applyTheme, currentTheme, type ThemeKey } from "@/lib/theme";
-
-const WORK_TITLE = "新标签页";
-const BLANK_ICON = "data:,";
 
 export default function ThemeSwitcher() {
   const [open, setOpen] = useState(false);
   const [theme, setTheme] = useState<ThemeKey>("light-theme");
   const wrap = useRef<HTMLDivElement>(null);
-  const originalTitle = useRef<string | null>(null);
-  const originalIcon = useRef<string | null>(null);
-  const pathname = usePathname();
 
   useEffect(() => {
     // 主题真值由 applyTheme 统一维护（html[data-theme] / cookie / body class），
@@ -31,36 +24,10 @@ export default function ThemeSwitcher() {
   }, []);
 
   /**
-   * 上班模式伪装放在「提交后」的 effect 里：
-   * React 19 会托管 <title>，在渲染期改 document.title 会被下一次提交覆盖回去。
-   * SSR 带 work-theme cookie 首访还会多一次 setTheme 提交，effect 写完仍可能被
-   * metadata 改回站点名，所以额外用 MutationObserver 在伪装期间持续校准标题。
-   * pathname 进依赖，客户端导航由 metadata 换掉 title/favicon 后能重新校准。
+   * 2026-11-13 产品定义澄清：上班模式保持站点正常外观，标签页标题 / 图标也不再
+   * 换成空白页那套。旧实现在这里持续校准标签信息，与「看起来就是正常站点」
+   * 冲突，已移除；状态机与脱困路径保持不变。
    */
-  useEffect(() => {
-    if (typeof document === "undefined") return;
-    const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
-
-    if (theme === "work-theme") {
-      // 每次进入伪装都重新快照：只记首屏标题会让退出后还原成上一页的旧标题。
-      if (document.title !== WORK_TITLE) originalTitle.current = document.title;
-      if (icon && icon.href !== BLANK_ICON) originalIcon.current = icon.href;
-      document.title = WORK_TITLE;
-      if (icon) icon.href = BLANK_ICON;
-
-      const titleEl = document.querySelector("title");
-      const observer = new MutationObserver(() => {
-        // 只在被改回时纠正，避免自己触发的 mutation 造成死循环
-        if (document.title !== WORK_TITLE) document.title = WORK_TITLE;
-      });
-      if (titleEl) {
-        observer.observe(titleEl, { childList: true, characterData: true, subtree: true });
-      }
-      return () => observer.disconnect();
-    }
-    if (originalTitle.current) document.title = originalTitle.current;
-    if (icon && originalIcon.current) icon.href = originalIcon.current;
-  }, [theme, pathname]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

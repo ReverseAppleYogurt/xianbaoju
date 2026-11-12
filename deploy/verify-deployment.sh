@@ -54,8 +54,9 @@ if [ -n "$DOMAIN" ]; then
   todo "SSE keeps X-Accel-Buffering: no" "curl -sS -D - -o /dev/null --max-time 8 'https://$DOMAIN/api/feed/stream' | grep -qi 'x-accel-buffering: no'"
 fi
 
-todo "egress blocks 169.254.169.254" "iptables -S OUTPUT 2>/dev/null | grep -q '169.254.169.254'"
-todo "egress blocks RFC1918" "iptables -S OUTPUT 2>/dev/null | grep -Eq '10\.0\.0\.0|172\.16\.0\.0|192\.168\.0\.0'"
+# 2026-11-13 用户授权后落地：deploy/egress-guard.sh 的 check 会同时验证
+# metadata /32、RFC1918 三段与「内网 apt 镜像源仍可解析」，避免为封禁把构建源一起掐掉。
+bash "$APP_DIR/deploy/egress-guard.sh" check || fail=1
 todo "deploy/.env.production secrets rotated" "cd '$APP_DIR' && ! grep -qE '^(ADMIN_PASSWORD|ADMIN_SECRET|WORKER_TOKEN)=please-change-me' deploy/.env.production 2>/dev/null"
 
 echo "---"

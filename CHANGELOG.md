@@ -1,5 +1,18 @@
 # 变更记录
 
+## v0.9.28（2026-11-13）
+
+用户用两张截图纠正产品定义并批复上一轮全部建议与生产授权项：
+
+1. **上班模式外观纠偏**：点「上 班」后保持正常站点外观（导航 / 侧栏 / 信息流都在），不再是铺满视口的空白「新标签页」伪装层。`work-curtain.tsx` 只留右下角低调返回条；`globals.css` 去掉 `inset:0` / 白底 / 居中；`theme-switcher.tsx` 移除标题与 favicon 的「新标签页」伪装。状态机、Esc / Ctrl+Shift+H、事件委托、空格键与 `/api/theme` 服务端兜底全部保留，确保「切不回来」不复发。
+2. **S3**：`proxy.ts` 覆盖注入 `x-pathname` → `layout.tsx` → `<WorkCurtain next>`，返回条回跳当前站内页面（后台不再被踢回首页），组件内再做白名单 + 编码。
+3. **S5**：`check-theme-guard.mjs` 升级为 23 项结构 / 值断言（支持 `--root`），新增 `check-theme-guard.negative.mjs` 的 10 个破坏用例，`verify.mjs` 新增 `theme-guard-negative` 步骤。正向 23/23、负向 10/10。
+4. **S6**：`e2e-theme` 独占 `E2E_PORT=3201`，与 `e2e-security` 的 3200 解耦。
+5. **E2E 同步**：改为断言 `main` 可见 + 标题仍为站点标题 + 返回条 boundingBox 小于 320×120，新增 `/about` 回跳断言。
+6. **生产授权项**：`deploy/nginx.conf` 合并线上 `default_server`；新增 `deploy/egress-guard.sh`（metadata `/32` + RFC1918 三段，保留 docker 子网与内网 apt 镜像源，`apply|rollback|check`），`verify-deployment.sh` 两条 egress TODO 升为真实检查；`_day2_deploy.ps1` 的 rollback 阶段新增显式 `-Execute`（默认仍 dry-run）。`constraints.json` 的 rules 数组未改。
+
+经验见 `docs/BUG经验录.md` 17.10 与 `docs/ci-suggestions.md` 的 2026-11-13 补记。
+
 ## v0.9.27（2026-11-13）
 
 截图回归：上班模式伪装已正常，但 `localhost:3000` 左下角 dev overlay 挂「1 Issue」，顺带查出三处：

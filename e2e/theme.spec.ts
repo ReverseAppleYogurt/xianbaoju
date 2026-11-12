@@ -19,14 +19,16 @@ test("主题：暗黑模式切换并持久化", async ({ page }) => {
   await expect(page.locator("body")).toHaveClass(/light-theme/);
 });
 
-test("上班模式：快捷键伪装成新标签页", async ({ page }) => {
+test("上班模式：快捷键进入后仍是正常站点外观，且能切回", async ({ page }) => {
   await page.goto("/");
   await page.waitForLoadState("networkidle");
   await page.waitForTimeout(600);
 
   await page.keyboard.press("Control+Shift+H");
   await expect(page.locator("body")).toHaveClass(/work-theme/);
-  await expect(page).toHaveTitle("新标签页");
+  // 2026-11-13 产品定义：不再伪装成空白新标签页，标题保持站点标题
+  await expect(page).toHaveTitle(/线报局/);
+  await expect(page.locator("main")).toBeVisible();
 
   await page.keyboard.press("Control+Shift+H");
   await expect(page).toHaveTitle(/线报局/);
@@ -50,7 +52,8 @@ test("上班模式：SSR 带伪装 cookie 时可用退出按钮切回", async ({
   await page.goto("/");
   await expect(page.locator("body")).toHaveClass(/work-theme/);
 
-  // 伪装层盖住顶栏，退出按钮必须是看得见、点得着、可访问名可读的唯一出口
+  // 站点内容保持可见，返回条必须看得见、点得着、可访问名可读
+  await expect(page.locator("main")).toBeVisible();
   const exitButton = page.getByRole("button", { name: "退出上班模式" });
   await expect(exitButton).toBeVisible();
   await exitButton.click();

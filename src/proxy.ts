@@ -83,6 +83,9 @@ export function proxy(req: NextRequest) {
   // Next 会从请求头的 CSP 里取 nonce 并注入自己的脚本；响应头再下发同一份策略
   const requestHeaders = new Headers(req.headers);
   requestHeaders.set("x-nonce", nonce);
+  // 覆盖写入而非透传客户端头：上班模式返回条靠它回跳当前站内页面，
+  // 若信任客户端传入的 x-pathname 会被构造成站外地址。
+  requestHeaders.set("x-pathname", pathname);
   if (enabled) {
     // 请求头固定用 enforce 名称：Next 只从这段 CSP 里提取 nonce 注入框架脚本。
     // Report-Only 只影响响应头（是否阻断），不能改请求头名，否则框架脚本会缺 nonce。
