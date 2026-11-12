@@ -1,6 +1,6 @@
 {
   "name": "xianbaoju",
-  "version": "0.9.20",
+  "version": "0.9.24",
   "private": true,
   "scripts": {
     "dev": "next dev -p 3000",

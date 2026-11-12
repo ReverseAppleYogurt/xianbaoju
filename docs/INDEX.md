@@ -36,7 +36,7 @@ npm run db:stats                          # 数据现状（条数/带图/空频�
 | 真实目录 | `C:\Users\Administrator\CodeBuddy\xianbaoju` |
 | 旧路径 | `...\CodeBuddy\20261020143254`、`...\CodeBuddy\线报局` 均为指向真实目录的 **junction**，三路径同一份仓库 |
 | 临时脚本区 | `C:\Users\Administrator\CodeBuddy\20261012125003`（本机排查脚本/截图/报告，**不是**项目） |
-| 版本 | 以 `package.json` 的 `version` 与 `CHANGELOG.md` 顶部为准。2026-11-12 现场：`version` = `0.9.20`，`CHANGELOG` 最新 = `v0.9.24`（version 字段滞后，见第 7 节 #5） |
+| 版本 | `package.json` 的 `version` = `0.9.24`，与 `CHANGELOG.md` 顶部 `v0.9.24` 一致（2026-11-12 对齐；发版时两处同时改） |
 | 技术栈 | Next 16.4.2（App Router）+ React 19 + TS 5.7 + Tailwind 4 + better-sqlite3（WAL）+ node:test + Playwright |
 | 运行形态 | 单进程 + 单库 SQLite；多实例前必须先做 `docs/PG迁移.md` |
 
@@ -224,16 +224,13 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health
 
 | # | 事项 | 建议 |
 |---|---|---|
-| 1 | **无 HTTPS（只开 80）**，后台口令明文传输 | 推荐：域名可解析后开 443 + Let's Encrypt，nginx 加 `listen 443 ssl` 与 http→https 跳转，再把会话 cookie 恢复强制 Secure；约 30 分钟。备选：先走预览隧道，公网仍 http |
-| 2 | **ICP 备案未办**（`docs/人工待办.md` P0#2） | 选项 A（推荐）：用运营主体在腾讯云提交备案；选项 B：备案前不做公网推广、不接联盟。AI 不能代办 |
-| 3 | **联盟转链未真联调**（三家只跑过 dry-run，库内拼多多商品链接为 0） | 推荐：先 `npm run affiliate:check` 看真实 `code`/`desc`，通过后 `affiliate:backfill --limit 5` dry-run；需人类给 PID / AppKey（字段见 `docs/人工待办.md` 第 11 条） |
-| 4 | **cjx8 上游合规风险**（robots 封 AI 爬虫、详情页有 WAF） | 推荐：按 `ci-suggestions #2` 退场计划，新源只走授权 API/RSS，存量逐步降为「只留标题+链接」 |
-| 5 | **`package.json` version 0.9.20 落后于 CHANGELOG v0.9.24** | 低风险。建议下次改动时对齐，或让发布脚本从 CHANGELOG 生成 version |
-| 6 | **本机无 docker**，镜像与 compose 只能在 CI 验证 | 保持 `docker.yml` 必绿作为放行条件；需本地调试时装 Docker Desktop 再跑 `scripts/check-docker.mjs` |
-| 7 | **备份同机且未做恢复演练** | 已有 `scripts/backup-drill.mjs`，建议每月在服务器跑一次并把输出存 `artifacts/`；异地备份接对象存储 |
-| 8 | **单实例内存态限流**，多实例前必须 PG + Redis | 有 `docs/PG迁移.md`；日增超 1 万或需水平扩容时再启动，勿提前重构 |
-| 9 | **`docs/BUG经验录.md` 仍有子节物理位置错落**（主编号已修：十一 LF / 十二 边界缓解 / 十三 安全收口；但 `### 10.3` 落在第十一章内、`### 9.5–9.8` 落在第十二章内） | 建议下次编辑把这 5 个子节移到对应章末（纯文本移动、不改内容），改完跑 `prettier --check docs`。主编号已唯一，不影响按章引用（`CHANGELOG` 引用的「第十一节」仍指 Linux LF） |
-| 10 | **本机 C 盘曾 0 字节可用**，导致 `write_to_file` 写空、外部命令静默失败（2026-11-12 实测） | 接手先 `Get-PSDrive C` 看剩余空间，低于 2GB 立即清理（`%TEMP%`、`.next`、旧 `artifacts/`、CrashDumps）；写完必须复核文件非空 |
+| 1 | **无 HTTPS（只开 80）**，后台口令明文传输；**ICP 备案进行中**（2026-11-12 用户确认） | 备案通过后立即上 443 + Let's Encrypt：nginx 加 `listen 443 ssl` 与 http→https 跳转，会话 cookie 恢复强制 Secure，约 30 分钟。备案期间**不做公网推广、不接联盟投放** |
+| 2 | **联盟转链未真联调**（三家只跑过 dry-run，库内拼多多商品链接为 0） | 先 `npm run affiliate:check` 看真实 `code`/`desc`，通过后 `affiliate:backfill --limit 5` dry-run；需人类给 PID / AppKey（`docs/人工待办.md` 第 11 条） |
+| 3 | **cjx8 上游合规风险**（robots 封 AI 爬虫、详情页有 WAF） | 按 `ci-suggestions #2` 退场计划，新源只走授权 API/RSS，存量逐步降为「只留标题+链接」 |
+| 4 | **本机无 docker**，镜像与 compose 只能在 CI 验证 | 保持 `docker.yml` 必绿作为放行条件；需本地调试时装 Docker Desktop 再跑 `scripts/check-docker.mjs` |
+| 5 | **备份同机且未做恢复演练** | 已有 `scripts/backup-drill.mjs`，建议每月在服务器跑一次并把输出存 `artifacts/`；异地备份接对象存储 |
+| 6 | **单实例内存态限流**，多实例前必须 PG + Redis | 有 `docs/PG迁移.md`；日增超 1 万或需水平扩容时再启动，勿提前重构 |
+| 7 | **本机磁盘曾 0 字节可用**，导致 `write_to_file` 写空、外部命令静默失败（2026-11-12 实测） | 接手先 `Get-PSDrive C` 看剩余空间，低于 2GB 立即清理（`%TEMP%`、`.next`、旧 `artifacts/`、CrashDumps）；写完必须复核文件非空 |
 
 > 需要人类账号 / 资质 / 法务的动作汇总在 `docs/人工待办.md`。AI 不要代做实名、绑卡、验证码、生成推广链接、提现。
 
