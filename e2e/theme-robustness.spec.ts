@@ -1,0 +1,114 @@
+import { test, expect } from "./fixtures";
+
+const themeCookie = async (page: import("@playwright/test").Page) =>
+  (await page.context().cookies()).find((c) => c.name === "theme")?.value;
+
+test.describe("上班模式：客户端 JS 不可用时", () => {
+  test.use({ javaScriptEnabled: false });
+
+  test("SSR 伪装可见，退出入口不需要 hydration 也能脱困", async ({ page, context }) => {
+    await context.addCookies([
+      { name: "theme", value: "work-theme", domain: "127.0.0.1", path: "/" },
+    ]);
+    await page.goto("/");
+    await expect(page.locator("body")).toHaveClass(/work-theme/);
+    await expect(page.locator(".work-curtain")).toBeVisible();
+
+    const exit = page.locator(".work-exit");
+    await expect(exit).toBeVisible();
+    await exit.click();
+
+    await expect(page.locator("body")).toHaveClass(/light-theme/);
+    expect(await themeCookie(page)).toBe("light-theme");
+    await page.reload();
+    await expect(page.locator(".work-curtain")).toBeHidden();
+  });
+});
+
+test("上班模式：body class 被 React 覆盖后伪装仍可见、仍可退出", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await page.waitForTimeout(400);
+
+  await page.keyboard.press("Control+Shift+H");
+  await expect(page.locator(".work-curtain")).toBeVisible();
+
+  // React 19 托管 <body className>，后续提交可能把类名改回 SSR 值；
+  // 此时伪装不能凭空消失，脱困判定也不能跟着失效。
+  await page.evaluate(() => {
+    document.body.className = "light-theme";
+  });
+
+  await expect(page.locator(".work-curtain")).toBeVisible();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "work-theme");
+
+  await page.keyboard.press("Escape");
+  await expect(page.locator("body")).toHaveClass(/light-theme/);
+  expect(await themeCookie(page)).toBe("light-theme");
+  await expect(page.locator(".work-curtain")).toBeHidden();
+});
+
+test("主题三态：html data-theme / body class / cookie 始终一致", async ({ page }) => {
+  let themeApiCalls = 0;
+  page.on("request", (r) => {
+    if (r.url().includes("/api/theme")) themeApiCalls += 1;
+  });
+
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await page.getByRole("button", { name: "切换主题" }).click();
+  await page.getByRole("button", { name: /上\s*班/ }).click();
+
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "work-theme");
+  await expect(page.locator("body")).toHaveClass(/work-theme/);
+  expect(await themeCookie(page)).toBe("work-theme");
+  await expect(page.locator(".work-curtain")).toBeVisible();
+
+  await page.locator(".work-exit").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light-theme");
+  await expect(page.locator("body")).toHaveClass(/light-theme/);
+  expect(await themeCookie(page)).toBe("light-theme");
+  // JS 正常时必须是「即时切换」：不能悄悄退化成 303 服务端兜底还全绿
+  expect(themeApiCalls).toBe(0);
+});
+
+test("上班模式：cookie 写入静默失败时退出链接仍走服务端兜底", async ({ page, context }) => {
+  await page.addInitScript(() => {
+    Object.defineProperty(Document.prototype, "cookie", {
+      configurable: true,
+      get: () => "",
+      set: () => {},
+    });
+  });
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await page.waitForTimeout(400);
+
+  await page.keyboard.press("Control+Shift+H");
+  await expect(page.locator(".work-curtain")).toBeVisible();
+
+  await page.locator(".work-exit").click();
+  await expect(page.locator("body")).toHaveClass(/light-theme/);
+  await expect(page.locator(".work-curtain")).toBeHidden();
+  expect((await context.cookies()).find((c) => c.name === "theme")?.value).toBe("light-theme");
+});
+
+test("主题三态：暗黑 → 上班 → 默认，刷新后仍是默认", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await page.getByRole("button", { name: "切换主题" }).click();
+  await page.getByRole("button", { name: /暗\s*黑/ }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "dark-theme");
+  await expect(page.locator("body")).toHaveClass(/dark-theme/);
+
+  await page.keyboard.press("Control+Shift+H");
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "work-theme");
+  await expect(page.locator(".work-curtain")).toBeVisible();
+
+  await page.locator(".work-exit").click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light-theme");
+  await expect(page.locator(".work-curtain")).toBeHidden();
+  await page.reload();
+  await expect(page.locator("body")).toHaveClass(/light-theme/);
+  await expect(page.locator(".work-curtain")).toBeHidden();
+});

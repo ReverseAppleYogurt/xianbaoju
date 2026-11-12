@@ -17,7 +17,8 @@ export default function ThemeSwitcher() {
   const pathname = usePathname();
 
   useEffect(() => {
-    // 主题类名由服务端写在 <body> 上，挂载后读取一次
+    // 主题真值由 applyTheme 统一维护（html[data-theme] / cookie / body class），
+    // 挂载后读一次，让菜单与 SSR 状态对齐
     // eslint-disable-next-line react-hooks/set-state-in-effect
     setTheme(currentTheme());
   }, []);
@@ -71,10 +72,11 @@ export default function ThemeSwitcher() {
     };
     const onClick = (e: MouseEvent) => {
       const target = e.target as Element | null;
-      // 上班模式的「退出」按钮在 Server Component 里，这里用事件委托接管，
-      // 避免为一个 display:none 的遮罩单独建立 client 边界
+      // 上班模式的「退出」按钮其实是 Server Component 的服务端链接：cookie 真的
+      // 写进去了才拦掉导航做即时切换；没 hydrate / chunk 失败 / JS 被禁 / cookie 被
+      // 隐私策略静默拒绝时，都让浏览器跟链接走 /api/theme 兜底，绝不把用户锁在伪装里。
       if (target?.closest?.("[data-exit-work-mode]")) {
-        applyTheme("light-theme");
+        if (applyTheme("light-theme")) e.preventDefault();
         return;
       }
       if (wrap.current && !wrap.current.contains(e.target as Node)) setOpen(false);

@@ -88,6 +88,15 @@ if(!f&&m.indexOf('getBoundingClientRect')!==-1){e.preventDefault();}
         ) : null}
       </head>
       <body className={cls}>
+        {/* 主题真值放在 html[data-theme]，由这段带 nonce 的引导脚本写入：
+            React 不渲染该属性，后续提交不会把它改回 SSR 值；JS 被禁用时
+            CSS 仍可退回 body.work-theme。放 body 流里避开 React 19 的 head script hoisting。 */}
+        <script
+          nonce={nonce}
+          dangerouslySetInnerHTML={{
+            __html: `document.documentElement.dataset.theme=${JSON.stringify(cls)};`,
+          }}
+        />
         {/* 站点级实体图谱放在 body 流中，与详情页 JSON-LD 同一模式：
             避开 React 19 对 <head> 内联 script 的 hoisting，且 nonce 与响应 CSP 同源。 */}
         <script

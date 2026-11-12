@@ -1,12 +1,17 @@
 /**
  * 「上班模式」伪装层：**Server Component**。
  *
- * 遮罩 99% 的时间是 `display:none`，退出按钮带 `data-exit-work-mode`，
- * 由全站已加载的 ThemeSwitcher 用事件委托接管，这里零客户端 JS。
+ * 退出入口是真实链接，指向服务端 `/api/theme`：客户端 JS 正常时 ThemeSwitcher
+ * 会 preventDefault 做即时切换；JS 没 hydrate / chunk 被缓存挡掉 / cookie 写失败时，
+ * 浏览器直接跟链接走，由服务端改主题 cookie 再 303 回站内。
+ * 这里刻意不用 `<form>`：实测该部署的 CSP 组合下 GET 表单提交被 Chrome 判定违反
+ * `form-action`（`net::ERR_ABORTED` + console error，日志见 artifacts），改用链接后稳定通过；
+ * 「为什么同源表单会被拦」未深究，不下全称结论，只记录这一条实测。
  *
- * 但遮罩一旦显示就会盖住顶栏（含主题菜单），它是用户唯一能看到的界面，
+ * 遮罩一旦显示就盖住顶栏（含主题菜单），它是用户唯一能看到的界面，
  * 所以退出入口必须自身可见、可聚焦、可被辅助技术读到：装饰性元素单独
- * `aria-hidden`，容器不再整体隐藏，按钮保留语义与明确的 aria-label。
+ * `aria-hidden`，容器不再整体隐藏，控件保留明确的 aria-label。
+ * `role="button"` 是为了让既有 E2E / 辅助技术仍按「按钮」语义找到它。
  */
 export default function WorkCurtain() {
   return (
@@ -25,8 +30,9 @@ export default function WorkCurtain() {
           </div>
         ))}
       </div>
-      <button
-        type="button"
+      <a
+        role="button"
+        href="/api/theme?next=%2F"
         className="work-exit"
         data-exit-work-mode
         aria-label="退出上班模式"
@@ -34,7 +40,7 @@ export default function WorkCurtain() {
       >
         退出上班模式
         <kbd>Esc</kbd>
-      </button>
+      </a>
     </div>
   );
 }

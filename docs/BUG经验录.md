@@ -632,3 +632,110 @@
 - **结论**：可采字段基本采完。真正的增量是「回源链接 + 楼主标记（本轮已上前端，零迁移）+ 生产环境跑评论导入」，不是抓更多字段。
 - **对比结论**：cjx8 图片覆盖 82%、成功率 100%、标题 27 字；线报酷 48%、56%（口径问题）、21 字但 1 小时可爆发 644 条。跨源重复标题 0，双通道并行未造成双写。
 
+
+---
+
+## 十七、主题 / 上班模式：状态分叉与「脱困路径不能只靠客户端 JS」（2026-11-12）
+
+> 本章结论都有改前 / 改后**同一命令**对比：工作区 `_theme_before.txt`（3 红）→ `_theme_final.txt`（新增 5 + 既有 5 全绿）；
+> 中间态 `_theme_after.txt`、`_theme_debug.txt` 保留两轮试错。证据已复制一份到主项目 `artifacts/theme-workmode-*.txt`。
+
+### 17.1 现象与为什么「上一轮修过」还会复发
+
+用户原话：点了「主题 → 上 班」之后**切不回来**，而且**上班主题看起来就是正常主题**。`7a46876` 已经修过一次
+「退出入口可达 / 键盘可脱困」，本机 standalone `5/5`、直连源站 IP 的 live 验证 `passed:true` 都曾通过，
+但用户仍复现 —— 说明**只补客户端退出路径不等于修好**：那一版的所有验证都建立在「JS 正常 hydrate」这一隐含前提上。
+
+改前用 `e2e/theme-robustness.spec.ts` 三条用例精确复现（`_theme_before.txt:19-25` 全红）：
+
+| 场景 | 改前实测（`_theme_before.txt`） | 对应用户描述 |
+|---|---|---|
+| `javaScriptEnabled: false` + SSR `theme=work-theme` | 点退出后 `body` 仍是 `work-theme`（`:30-35`），23 次轮询不变 | 切不回来 |
+| JS 正常，但把 `body.className` 改回 SSR 值 | `.work-curtain` 收到 `hidden`（`:69-80`） | 上班主题就是正常主题 |
+| 点菜单「上 班」后检查 `html[data-theme]` | 收到 `""`（`:108-119`） | 无单一真值，状态随时分叉 |
+
+### 17.2 两个根因
+
+1. **三份状态 + React 托管的 body class 被当唯一真值**：`applyTheme` 写 `body.classList` 与 cookie，
+   `currentTheme()` 只读 `body.classList`，CSS 只有 `body.work-theme .work-curtain` 一条。
+   `<body className={cls}>` 由 React 渲染，任何一次提交把它改回 SSR 值，就会让 DOM、cookie、React state 分叉：
+   遮罩凭空消失、Esc 的 `currentTheme()==="work-theme"` 恒 false、快捷键 toggle 反向再进一次伪装。
+   历史 `_workmode_repro.txt:25,31-34` 还实测到遮罩 `z-index:2000` 盖住顶栏主题按钮（hit-test 顶层是 `work-curtain`），
+   即「再点一次主题菜单切回」这条路本来就不通。
+2. **所有脱困路径 100% 依赖客户端 hydration**：退出按钮在 Server Component 里是纯 `<button>`、零 `onClick`，
+   靠 `ThemeSwitcher` 的 `document` 事件委托接管；Esc / Ctrl+Shift+H / 菜单 / 退出按钮四条路径都要先 hydrate。
+   JS 被禁、chunk 404、CSP 拦截或旧 HTML + 新 CSS 缓存错配时，用户被留在「看起来是正常主题、但 cookie 还是 work」的状态里，
+   刷新又回到伪装。这属于典型的「功能只保证进得去、没保证出得来」。
+
+### 17.3 修复（四处收敛）
+
+- **单一真值**：`src/app/layout.tsx` 在 body 流放一段带 `nonce` 的引导脚本写 `html[data-theme]`；
+  React **不渲染**该属性，因此后续提交不会把它改回 SSR 值（放 body 流同时避开 React 19 的 head script hoisting）。
+  `src/lib/theme.ts` 的 `applyTheme` 同步 html / body / cookie 并**回读校验 cookie**，返回「是否真的持久化」；
+  `currentTheme()` 改为 `html[data-theme] → cookie → body class`（html 每标签页独立，cookie 跨标签共享只作次级真值）。
+- **CSS 不再是多来源 OR**：`src/app/globals.css` 改成
+  `:is(html[data-theme="work-theme"], html:not([data-theme]) body.work-theme) .work-curtain`。
+  新 HTML 只看 html 单一真值；只有旧缓存 HTML / JS 禁用导致 `data-theme` 缺失时才回退 body class。
+  直接用 `:is(body.work-theme, html[...])` 会在退出后只要一方残留 work 就让遮罩**复活**（独立评审阻断级 2）。
+- **服务端脱困兜底**：退出控件改成 `<a role="button" href="/api/theme?next=%2F">`，新增
+  `src/app/api/theme/route.ts`（303 + `Set-Cookie: theme=light-theme`）。JS 正常且 cookie 写成功时
+  事件委托 `preventDefault()` 做无刷新即时切换；JS 失效或 cookie 静默写失败时**不拦截导航**，浏览器跟链接走服务端兜底。
+  `role="button"` 让既有 `getByRole("button", {name:"退出上班模式"})` 断言不用改（不放松既有断言）。
+- **端点收口**：只写 `light-theme`（不接受 `to`，否则跨站 `<img>` / 预取 / 扫描器 GET 一次就能把受害者静默设成 work 模式，
+  正是本 bug 复发路径）；`Location` 用相对路径而非 `new URL(next, request.url)`（Host 头可伪造，会放大成开放重定向）；
+  `Cache-Control: no-store` + `export const dynamic = "force-dynamic"`。
+
+### 17.4 两轮试错（保留，别只记最终版）
+
+1. **第一轮用 `<form method="get" action="/api/theme">`，E2E 仍 1 红**（`_theme_after.txt:19-23`）。
+   诊断日志 `artifacts/theme-workmode-csp-form-debug.txt`（源 `_theme_debug.txt:32-33`）：
+   `REQFAIL /api/theme?... net::ERR_ABORTED` + `CONSOLE error Sending form data to ... violates ... "form-action 'self"'. The request has been blocked.`
+   更坑的是**服务端其实已经把 cookie 写成 `light-theme`**（`_theme_debug.txt:37`），但导航被浏览器取消、页面 DOM 没换，
+   用户看到的就是「点了没反应」。改用普通链接后通过。
+   **不下全称结论**：`src/lib/csp.ts:52` 的 `form-action 'self'` 按规范允许同源表单，
+   该部署 CSP 组合下 Chrome 为什么拦 GET 表单未深究，只记录这条实测，避免把「同源表单一定被拦」写成规律。
+2. **独立评审抓到 3 个阻断级，已按最小集修掉**：① `to` 允许 `work-theme` 的跨站种植；
+   ② `request.url` 拼绝对 `Location` 的 Host 伪造；③ `document.cookie` 写入**静默失败不抛异常**，
+   而 `preventDefault()` 把唯一的服务端兜底挡掉、注释还与实现矛盾。相应补 3 条断言：
+   「JS 正常时 `/api/theme` 请求数必须为 0」（防「悄悄退化成兜底也全绿」的假绿）、
+   「cookie 写入静默失败仍能脱困」、「暗黑 → 上班 → 默认刷新后仍是默认」。
+
+### 17.5 可复用规则
+
+1. **能进去的功能必须有不依赖 JS 的退出路径**；兜底用真实链接，别用表单（会撞 `form-action`）。
+   任何「伪装 / 全屏覆盖 / 沉浸模式」都要先问「JS 全挂时怎么出来」。
+2. React 托管的 DOM 属性（`className`）不能当唯一真值；用 React 不渲染的 `html[data-*]` + 非托管引导脚本，
+   并让 CSS、JS 判定、SSR 读同一处。
+3. `document.cookie` 写入必须**回读校验**（隐私策略下静默失败不抛）；失败时不要拦截服务端兜底。
+4. 多个 CSS 来源 OR 会让「退出后复活」；用 `html:not([data-theme])` 把旧 HTML 回退限定为「新属性缺失」这一种情况。
+5. 服务端重定向用**相对 Location**；GET 改状态要把参数收窄到唯一用途，并加 `no-store` / `force-dynamic`。
+6. 回归用例必须覆盖「JS 禁用」「状态被框架覆盖」「持久化静默失败」，并且**断言正常路径没有偷偷走兜底**，否则会假绿。
+7. 「本机 5/5 绿 + live 验证通过」不等于修好：先列出测试隐含前提（hydrate 成功、缓存未错配），再逐条打掉。
+
+### 17.6 证据清单（全部 exit code + 日志落盘）
+
+| 证据 | 文件 |
+|---|---|
+| 改前 3 红（同命令） | `artifacts/theme-workmode-before.txt` |
+| 中间态：表单 1 红 + CSP 拦截原文 | `artifacts/theme-workmode-after-form-csp.txt`、`artifacts/theme-workmode-csp-form-debug.txt` |
+| 改后 5 + 5 全绿 | `artifacts/theme-workmode-final.txt`（`EXIT_robustness=0` / `EXIT_theme=0`） |
+| 质量门（262 单测 / typecheck / lint / format / constraints） | `artifacts/theme-workmode-quality.txt` |
+| 生产构建（dev 停、stub 占 3000） | `artifacts/theme-workmode-build.txt`（`EXIT_build=0`） |
+| 现场 git 状态（改前 / 提交前） | `20261012125003/_ctx_git.txt`、`_ctx_git2.txt` |
+
+### 17.7 未覆盖项（每条紧跟建议）
+
+1. **主题 E2E 不在 `npm run verify -- --full` 的 11 步里**（只跑 `e2e/security.spec.ts`）。
+   **建议**：见 `docs/ci-suggestions.md` 的无编号建议单「主题上班模式状态分叉复发」，由人类批准改 `scripts/verify.mjs` 的 STEPS
+   （该判定逻辑属 `AGENTS.md:125` 需逐次批准），或先落只读巡检脚本。
+2. **`/admin/*` 不挂 Masthead → 没有 ThemeSwitcher**，Esc / Ctrl+Shift+H 在后台页无效，只能靠链接 303 兜底；
+   退出控件 title 仍写快捷键可用，文案不准。**建议**：把 `ThemeSwitcher` 提到根 layout 或在后台 layout 单独挂载，并改 title 文案。
+3. **暗黑主题仍只认 `body.dark-theme`**，React 覆盖 className 时配色同样会丢，本轮只修了 work 遮罩。
+   **建议**：把 `.dark-theme` 变量块也切到 `html[data-theme="dark-theme"]`，与 work 共用同一真值。
+4. **`/api/theme` 未登记 `docs/openapi.json`**（当前契约测试不强制路由登记，CI 不会红）。
+   **建议**：补一条 303 重定向契约，或明确写成「重定向端点，不进 OpenAPI」的豁免说明。
+5. **线上 / 预览环境未必跑的是新构建**：生产目录无 `.git`、靠增量上传，`next.config.ts:48-55` 的静态资源是 immutable 长缓存；
+   且 2026-11-12 实测域名 `xianbaoju.com` 被备案拦截页接管（`_workmode_live_probe.txt:1`），直连 IP 才是站点。
+   **建议**：部署窗口内 `up -d --build` 重新构建 + 浏览器强刷（Ctrl+F5）/ 清 CDN 缓存，用
+   `curl -I` 核对 HTML 里带 `work-curtain` 与 `/api/theme`，再按 `deploy/verify-deployment.sh` 验收；
+   ICP 备案放行前不要让普通用户走域名入口。

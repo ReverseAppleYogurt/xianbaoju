@@ -1,5 +1,16 @@
 # 变更记录
 
+## v0.9.25（2026-11-12）
+
+主题「上班模式」脱困与伪装真值收口（用户第 2 次复现：点了「上 班」切不回来、且视觉与正常主题一样）：
+
+1. **单一真值**：`src/app/layout.tsx` 在 body 流加带 `nonce` 的引导脚本写 `html[data-theme]`（React 不渲染该属性，后续提交不会覆盖）；`src/lib/theme.ts` 的 `applyTheme` 同步 html / body / cookie 并回读校验 cookie，`currentTheme()` 按 html → cookie → body 取值。`src/app/globals.css` 的 work 遮罩改为 `:is(html[data-theme="work-theme"], html:not([data-theme]) body.work-theme)`，避免多来源 OR 让退出后遮罩复活。
+2. **不依赖 hydration 的脱困**：退出控件改为 `<a role="button" href="/api/theme?next=%2F">`；新增 `src/app/api/theme/route.ts`（303 + `Set-Cookie: theme=light-theme`、只写默认主题、相对 `Location`、`Cache-Control: no-store`、`force-dynamic`）。JS 正常且 cookie 写成功时事件委托 `preventDefault()` 做即时切换；JS 失效 / chunk 失败 / cookie 静默写失败时浏览器跟链接走服务端兜底。
+3. **回归与证据**：新增 `e2e/theme-robustness.spec.ts`（5 例：JS 禁用、body class 被覆盖、三态一致且未偷偷走兜底、cookie 写失败、暗黑→上班→默认刷新持久化），既有 `e2e/theme.spec.ts` 5 例未改。改前同命令 3 红 → 改后 5+5 全绿，证据在 `artifacts/theme-workmode-*.txt`。
+4. **独立评审 / 监督**：评审抓到 3 个阻断级（跨站 GET 可静默种 work cookie、Host 伪造开放重定向、cookie 写失败时 `preventDefault` 挡掉唯一兜底），按最小集修复并补断言；监督核验提交范围与 `no-dev-build-conflict`。经验见 `docs/BUG经验录.md` 第十七章、`docs/ci-suggestions.md` 的 2026-11-12 主题建议单。
+
+质量门（内循环）：`verify:constraints` PASS、`format:check` 0、`lint` 0、`typecheck` 0、`npm test` **262/262**、`npm run build` 0、E2E **5+5**。涉及构建 / 冒烟 / 契约 / E2E 的放行结论以外循环 `npm run verify -- --full` 与干净 runner CI 证据为准。
+
 ## v0.9.24（2026-11-11）
 
 围绕上游列表截断快照与详情页变现入口的一轮收口：

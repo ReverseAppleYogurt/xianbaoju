@@ -342,3 +342,47 @@
   1. 生产部署统一设 `CSP_TRUSTED_TYPES=off`（保留 `default-src/script-src nonce/object-src/base-uri/form-action` 等其余指令）；或
   2. 保留 TT 并为 Next 注入 policy（需在 layout 创建 `trustedTypes.createPolicy` 并覆盖 chunk loader，属侵入式改造，风险高）。
 - **建议新增检查**：一条「生产构建 + 浏览器首访 → 登录 → 站内导航不得落 error boundary」的 E2E；现有断言只覆盖首屏 SSR，抓不到客户端导航。
+
+---
+
+## CI 建议单（2026-11-12：主题上班模式「状态分叉 + 无 JS 脱困」复发，AI 提；交人落地）
+
+- **复发问题**：用户第 2 次反馈「点了主题的上班模式切不回来、且上班主题就是正常主题」。
+  第 1 次由 `7a46876 fix(theme): make work mode exit reachable, keyboard-safe and reversible` 修过，
+  当时本机 standalone E2E 5/5、直连源站 IP 的 live 验证 `passed:true`、干净 runner CI 11/11 全绿；
+  但所有用例都隐含「客户端 JS 正常 hydrate」，没有一条覆盖 JS 禁用 / chunk 失效 / React 覆盖 body class / 缓存错配。
+  本轮用 `e2e/theme-robustness.spec.ts` 三条用例把两个症状稳定复现（改前 3 红，见 `artifacts/theme-workmode-before.txt`）。
+- **已复发次数 / 涉及文件**：2 次；`src/lib/theme.ts`、`src/components/theme-switcher.tsx`、
+  `src/components/work-curtain.tsx`、`src/app/layout.tsx`、`src/app/globals.css`、`src/app/api/theme/route.ts`（新增）、
+  `e2e/theme-robustness.spec.ts`（新增）、`scripts/verify.mjs:106-115`（`--full` 只跑 `e2e/security.spec.ts`）。
+- **根因层级**：流程（E2E 覆盖矩阵把「hydrate 成功」当默认前提 + 状态真值未收敛），不是类型 / 数据 / 环境缺陷。
+  详见 `docs/BUG经验录.md` 十七章 17.2 / 17.5。
+- **本轮已落地（AI 可做部分）**：单一真值 `html[data-theme]` + 非托管引导脚本、cookie 回读校验、
+  `:is(html[data-theme="work-theme"], html:not([data-theme]) body.work-theme)` CSS、
+  `<a role="button" href="/api/theme">` 服务端 303 兜底（只写 `light-theme` / 相对 `Location` / `no-store` / `force-dynamic`）、
+  5 条新增 E2E（含 JS 禁用、cookie 静默失败、防假绿的 `/api/theme` 请求数断言）。
+  **未改**：`constraints.json` 的 `rules`、`tests/**` 既有断言、`scripts/verify.mjs`、`playwright.config.ts`、`.github/**`。
+  改后本机 5+5 全绿、262/262 单测、`format/lint/typecheck/constraints/build` 全 0（`artifacts/theme-workmode-*.txt`）。
+- **建议脚本（推荐，交人先落这条）**：新增只读 `scripts/check-theme-guard.mjs`，接在 `verify` 的 `constraints` 步骤之后，
+  做四件事：① `src/components/work-curtain.tsx` 的退出控件必须是带 `href` 的真实链接 / 表单，且存在对应 Route Handler；
+  ② `src/app/globals.css` 的 work 遮罩选择器必须含 `html[data-theme="work-theme"]`，且 `html:not([data-theme])` 回退只出现一次；
+  ③ `e2e/` 里存在 `javaScriptEnabled: false` 的主题用例；④ `src/app/api/theme/route.ts` 不含 `to` 参数、用相对 `Location` 且有 `no-store`。
+  脚本只产出检查结论，不改放行判定。
+- **建议 B（需人逐次批准）**：把 `e2e/theme-robustness.spec.ts` 加进 `scripts/verify.mjs` 的 `--full` 步骤
+  （当前第 11 步只跑 `e2e/security.spec.ts`），或把 `e2e-security` 改成同时跑两个文件。
+  按 `AGENTS.md:125`「`scripts/verify.mjs` 判定逻辑仍需人类逐次点头」，AI 未擅自改。
+- **建议约束（交人粘贴到 `constraints.json`，AI 不改 `rules` 数组）**：
+  `{ "id": "theme-exit-needs-server-fallback", "severity": "warn", "enforcement": "manual",
+  "title": "全屏伪装/沉浸模式必须有不依赖 hydration 的退出路径",
+  "pattern": "work-curtain|work-theme",
+  "instead": "退出控件用带 href 的真实链接指向服务端 Route Handler；客户端只做 preventDefault 增强；CSS 真值放 html[data-theme]；E2E 必须含 javaScriptEnabled:false 用例",
+  "files": ["src/components/**/*.tsx", "src/app/**/*.css"], "allowFiles": [] }`。
+  注意现有 `scan.include` 不含 `.css` / `.tsx` 的 docs 路径规则，若真要扫 CSS 需人同步扩展 `scan.extensions`。
+- **建议 C（最小）**：不改脚本，把「跑主题 E2E 前先确认构建产物已 rebuild、浏览器强刷清掉 immutable 静态缓存」
+  写进 `docs/上线清单.md` 的发版 checklist，并在 `deploy/verify-deployment.sh` 加一条只读检查：首页 HTML 是否含
+  `work-curtain` 与 `/api/theme`（防止源码上传了但产物还是旧版）。
+- **豁免风险**：低。只读巡检不改 CSP / 不放宽断言 / 不改 `rules`；唯一误伤是把别处的 `work-` 前缀组件误判，
+  可用精确文件名白名单限定。改 `verify.mjs` 会让 `--full` 步骤数与耗时上升（约 +20s），需人权衡。
+- **需要用户提供**：① 是否批准新增 `scripts/check-theme-guard.mjs`（推荐，风险最低）；
+  ② 是否批准改 `scripts/verify.mjs` 把主题 E2E 纳入 `--full`；③ 是否批准上面这条 `warn` 规则落地。
+  另：部署侧重新 build + 清静态缓存、ICP 备案放行前域名入口不可用，见 `docs/BUG经验录.md` 17.7 第 5 条。
