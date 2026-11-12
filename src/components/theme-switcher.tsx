@@ -33,6 +33,8 @@ export default function ThemeSwitcher() {
   /**
    * 上班模式伪装放在「提交后」的 effect 里：
    * React 19 会托管 <title>，在渲染期改 document.title 会被下一次提交覆盖回去。
+   * SSR 带 work-theme cookie 首访还会多一次 setTheme 提交，effect 写完仍可能被
+   * metadata 改回站点名，所以额外用 MutationObserver 在伪装期间持续校准标题。
    * pathname 进依赖，客户端导航由 metadata 换掉 title/favicon 后能重新校准。
    */
   useEffect(() => {
@@ -45,10 +47,19 @@ export default function ThemeSwitcher() {
       if (icon && icon.href !== BLANK_ICON) originalIcon.current = icon.href;
       document.title = WORK_TITLE;
       if (icon) icon.href = BLANK_ICON;
-    } else {
-      if (originalTitle.current) document.title = originalTitle.current;
-      if (icon && originalIcon.current) icon.href = originalIcon.current;
+
+      const titleEl = document.querySelector("title");
+      const observer = new MutationObserver(() => {
+        // 只在被改回时纠正，避免自己触发的 mutation 造成死循环
+        if (document.title !== WORK_TITLE) document.title = WORK_TITLE;
+      });
+      if (titleEl) {
+        observer.observe(titleEl, { childList: true, characterData: true, subtree: true });
+      }
+      return () => observer.disconnect();
     }
+    if (originalTitle.current) document.title = originalTitle.current;
+    if (icon && originalIcon.current) icon.href = originalIcon.current;
   }, [theme, pathname]);
 
   useEffect(() => {

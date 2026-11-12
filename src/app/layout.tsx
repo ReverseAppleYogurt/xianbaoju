@@ -81,7 +81,7 @@ if(!f&&m.indexOf('getBoundingClientRect')!==-1){e.preventDefault();}
 }catch(_){}},true);}catch(_){}})();`;
 
   return (
-    <html lang="zh-CN">
+    <html lang="zh-CN" suppressHydrationWarning>
       <head>
         {process.env.NODE_ENV !== "production" ? (
           <script nonce={nonce} dangerouslySetInnerHTML={{ __html: devGuard }} />
@@ -89,13 +89,15 @@ if(!f&&m.indexOf('getBoundingClientRect')!==-1){e.preventDefault();}
       </head>
       <body className={cls}>
         {/* 主题真值同时写 html 的 class 与 data-theme，由这段带 nonce 的引导脚本完成：
-            React 不渲染这两个属性，后续提交不会改回 SSR 值；html class 让既有
+            React 不渲染这两个属性（<html> 加 suppressHydrationWarning 消掉 dev 的
+            "Extra attributes" mismatch 警告），后续提交不会改回 SSR 值；html class 让既有
             .dark-theme / .light-theme 变量块自动获得同一真值，JS 被禁用时 CSS 仍可
-            退回 body.work-theme。放 body 流里避开 React 19 的 head script hoisting。 */}
+            退回 body.work-theme。放 body 流里避开 React 19 的 head script hoisting。
+            classList 增量更新，不抹掉框架/扩展往 <html> 上加的其它类。 */}
         <script
           nonce={nonce}
           dangerouslySetInnerHTML={{
-            __html: `var t=${JSON.stringify(cls)};document.documentElement.className=t;document.documentElement.dataset.theme=t;`,
+            __html: `var t=${JSON.stringify(cls)};var h=document.documentElement;h.classList.remove("light-theme","dark-theme","work-theme");h.classList.add(t);h.dataset.theme=t;`,
           }}
         />
         {/* 站点级实体图谱放在 body 流中，与详情页 JSON-LD 同一模式：

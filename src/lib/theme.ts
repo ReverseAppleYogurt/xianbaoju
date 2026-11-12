@@ -49,8 +49,11 @@ export function applyTheme(theme: ThemeKey): boolean {
   body.classList.add(theme);
   // html 的 class 与 data-theme 都由 React 不托管的引导脚本初始化：现有
   // .dark-theme / .light-theme 变量块无需改选择器，也能拿到同一份非托管真值。
-  document.documentElement.className = theme;
-  document.documentElement.dataset.theme = theme;
+  // 用 classList 增量更新，避免抹掉框架/扩展往 <html> 上加的其它类。
+  const html = document.documentElement;
+  html.classList.remove(...ALL);
+  html.classList.add(theme);
+  html.dataset.theme = theme;
 
   let persisted = false;
   try {

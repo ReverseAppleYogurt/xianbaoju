@@ -1,5 +1,15 @@
 # 变更记录
 
+## v0.9.27（2026-11-13）
+
+截图回归：上班模式伪装已正常，但 `localhost:3000` 左下角 dev overlay 挂「1 Issue」，顺带查出三处：
+
+1. **Next 16 dev 把 HMR 判成跨源**：`dev.err.log:35` 原文 `Blocked cross-origin request to /_next/hmr from "127.0.0.1"`，浏览器握手失败刷 console error。`next.config.ts` 加 `allowedDevOrigins: ["localhost","127.0.0.1"]`（仅 dev 生效，不动生产 CSP / 构建）。
+2. **hydration mismatch**：HMR 修好后 hydration 正常完成，暴露引导脚本给 `<html>` 加 `class`/`data-theme` 引发的 React 19 dev 警告。`<html>` 加 `suppressHydrationWarning`，并把 `html.className = theme` 改为 `classList` 增量更新（落地评审 S1，不抹掉其它写入方）；巡检脚本断言同步升级。
+3. **SSR 首访标签页标题泄露站点名**：带 `work-theme` cookie 直接刷新时，React 19 metadata 提交晚于挂载 effect，`document.title` 被改回站点名。标题 effect 加 `MutationObserver` 在伪装期间持续校准，新增 E2E「SSR 带 cookie 首访 → 新标签页 → 退出还原」。
+
+实测：consoleErrors / pageErrors / requestFailures 全空、`hasIssueBadge=false`；首访 `curtain=flex` + `title=新标签页`，点击退出 / Esc / 刷新均回到 `light-theme`。质量门 14/14 护栏、7+5 E2E、262 单测、format/lint/typecheck/constraints 全绿。经验见 `docs/BUG经验录.md` 17.9。
+
 ## v0.9.26（2026-11-13）
 
 用户批复「都是肯定批复，按建议干」后，把 v0.9.25 的未覆盖项与 CI 建议单一次性收口：

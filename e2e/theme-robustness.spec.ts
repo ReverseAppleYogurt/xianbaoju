@@ -113,6 +113,18 @@ test("主题三态：暗黑 → 上班 → 默认，刷新后仍是默认", asyn
   await expect(page.locator(".work-curtain")).toBeHidden();
 });
 
+test("上班模式：SSR 带伪装 cookie 首访时标签页标题也被伪装", async ({ page, context }) => {
+  await context.addCookies([
+    { name: "theme", value: "work-theme", domain: "127.0.0.1", path: "/" },
+  ]);
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  // React 19 的 metadata 提交晚于挂载 effect，只改一次 document.title 会被改回站点名
+  await expect(page).toHaveTitle("新标签页");
+  await page.locator(".work-exit").click();
+  await expect(page).toHaveTitle(/线报局/);
+});
+
 test("暗黑主题：body class 被 React 覆盖后配色不丢", async ({ page }) => {
   await page.goto("/");
   await page.waitForLoadState("networkidle");

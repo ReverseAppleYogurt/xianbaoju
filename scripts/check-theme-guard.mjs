@@ -55,10 +55,11 @@ check(
 );
 check(
   "html class 与 data-theme 双写（暗黑也不依赖 body class）",
-  /documentElement\.className\s*=\s*t/.test(layout) &&
+  /classList\.add\(t\)/.test(layout) &&
     /dataset\.theme\s*=\s*t/.test(layout) &&
-    /documentElement\.className\s*=\s*theme/.test(lib),
-  "引导脚本或 applyTheme 没有同步 html.className"
+    /html\.classList\.add\(theme\)/.test(lib) &&
+    /suppressHydrationWarning/.test(layout),
+  "引导脚本 / applyTheme 没有用 classList 增量同步 html 真值，或缺 suppressHydrationWarning"
 );
 check("applyTheme 回读校验 cookie", /readThemeCookie\(\)\s*===\s*theme/.test(lib));
 check(

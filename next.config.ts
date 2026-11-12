@@ -34,6 +34,11 @@ const nextConfig: NextConfig = {
   // 关闭开发态悬浮指示器：它的定位逻辑在 IDE 内嵌 WebView 里会抛
   // "Cannot read properties of null (reading 'getBoundingClientRect')"
   devIndicators: false,
+  // Next 16 默认按 Origin 拦 dev 资源：用 localhost 打开、HMR 却连 127.0.0.1 时
+  // 会被判成跨源（dev.err.log "Blocked cross-origin request to /_next/hmr"），
+  // 浏览器控制台刷 WebSocket 握手失败并让 dev overlay 挂出「1 Issue」。
+  // 这里把本机常用的两个回环主机名都放行，仅 dev 生效，不影响生产 CSP / 构建。
+  allowedDevOrigins: ["localhost", "127.0.0.1"],
   images: {
     // optimizer 是由服务器代取图片 URL 的：hostname 一旦写成通配（"**"），
     // 本站就变成任意 URL 的 SSRF 代理，所以这里只能是白名单。

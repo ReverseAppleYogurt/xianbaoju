@@ -405,3 +405,13 @@
 
 - **同批落地的其它批复项**：暗黑主题真值接到 `html.className`（`src/app/layout.tsx` / `src/lib/theme.ts`，CSS 变量块无需改选择器）、`/admin/*` 挂 `ThemeSwitcher`、退出控件空格键等价 click、`/api/theme` 登记 `docs/openapi.json` + 2 条契约断言、`e2e/theme-robustness.spec.ts` 补暗黑配色回归；见 `docs/BUG经验录.md` 17.8 与 `CHANGELOG.md` v0.9.26。
 - **部署**：用户批复后按 `deploy-final` 流程（tar 备份 + SQLite online backup + `git archive HEAD` 覆盖 + `up -d --build` + `deploy/verify-deployment.sh`）上线，证据在 `artifacts/deploy-*.log`。
+
+---
+
+## 主题建议单补记（2026-11-13：截图回归后的建议级状态）
+
+- **S1 已落地**：`html.className` 全量赋值改成 `classList` 增量更新（`src/lib/theme.ts`、`src/app/layout.tsx` 引导脚本），并给 `<html>` 加 `suppressHydrationWarning` 消除 React 19 dev 的 mismatch 警告；`scripts/check-theme-guard.mjs` 对应检查升级为「classList + suppressHydrationWarning」结构断言。触发点是用户截图里的 dev overlay「1 Issue」，详见 `docs/BUG经验录.md` 17.9。
+- **S2（标题口径）部分落地**：SSR 带 `work-theme` cookie 首访的标签页标题伪装已用 `MutationObserver` 修好并补 E2E；`themeColor` 按 `prefers-color-scheme` 输出与 `html.light-theme` 的 `color-scheme: light` 在「系统深色 + 站点浅色」下仍有浏览器 UI 与画布色不一致，属观感级，未改。
+- **本轮额外落地（不在原建议单）**：`next.config.ts` 加 `allowedDevOrigins`（Next 16 dev HMR 跨源阻断），仅 dev 生效；证据 `dev.err.log:35` 与 `_issue_probe*.json`。
+- **仍未覆盖（逐条配建议）**：S3 后台退出链接 `next` 固定回首页（建议：layout 透传当前站内路径并白名单校验）；S5 巡检脚本其余项仍是文本存在性检查（建议：补负向用例 / 结构断言）；S6 `e2e-theme` 复用 3200（建议：注入 `E2E_PORT=3201` 或加端口占用闸门）；S7 nginx 模板漂移、备份恢复演练、egress TODO（建议：维护窗口合并配置 + 每月 `scripts/backup-drill.mjs` 落 `artifacts/`）。这四条均为建议级，不阻断放行。
+- **规则数组**：`constraints.json` 的 `rules` 仍按 `AGENTS.md:13` 由人类维护，本轮未改；护栏继续由 `scripts/check-theme-guard.mjs` 强制。
