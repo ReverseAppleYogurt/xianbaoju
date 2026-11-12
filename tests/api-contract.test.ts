@@ -333,3 +333,20 @@ test("图片代理拒绝无签名与危险协议，且不会返回 200", async (
     assert.ok(res.status >= 400, `${pathname} 应被拒绝，实际 ${res.status}`);
   }
 });
+
+/* ---------------- 主题 / 上班模式（2026-11-13 批复后补契约） ---------------- */
+
+test("GET /api/theme 303 回站内且只写回默认主题", async () => {
+  assert.ok(spec.paths["/api/theme"], "OpenAPI 必须登记 /api/theme");
+  const res = await get("/api/theme?next=%2F");
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), "/");
+  assert.match(res.headers.get("set-cookie") ?? "", /theme=light-theme/);
+  assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+});
+
+test("GET /api/theme 拒绝协议相对 next，不回显外部地址", async () => {
+  const res = await get("/api/theme?next=%2F%2Fevil.example");
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), "/");
+});

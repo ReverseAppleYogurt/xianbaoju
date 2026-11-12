@@ -1,5 +1,17 @@
 # 变更记录
 
+## v0.9.26（2026-11-13）
+
+用户批复「都是肯定批复，按建议干」后，把 v0.9.25 的未覆盖项与 CI 建议单一次性收口：
+
+1. **暗黑主题真值统一**：引导脚本与 `applyTheme` 同步 `html.className` + `html[data-theme]`（React 不渲染这两个属性），既有 `.dark-theme` 变量块无需改选择器即可抵抗 body class 被覆盖；新增 E2E 断言覆盖后 `--paper` 仍为 `#1c1a17`。
+2. **后台页 / 键盘可达**：`src/app/admin/(protected)/layout.tsx` 挂 `ThemeSwitcher`；退出控件补空格键等价 click；title 改为「点击即可；Esc / ⌘⇧H / Ctrl+Shift+H」。
+3. **护栏机器化**：新增 `scripts/check-theme-guard.mjs`（14 项只读检查）并接入 `scripts/verify.mjs` 的 `theme-guard` 步骤；`--full` 新增 `e2e-theme` 步骤跑主题两个 spec，full 从 11 步到 13 步。`constraints.json` 的 `rules` 数组按铁律未改。
+4. **契约登记**：`docs/openapi.json` 增 `/api/theme`，`tests/api-contract.test.ts` 增 2 条断言（303 / 相对 Location / Set-Cookie / no-store / 协议相对 `next` 回退）。
+5. **部署**：按批复执行线上发布（备份 + rebuild + 部署验收），见 `artifacts/deploy-*.log`。
+
+质量门以 `npm run verify -- --full`（13 步）与干净 runner CI / Docker 双绿为准；证据锚点见交付包。
+
 ## v0.9.25（2026-11-12）
 
 主题「上班模式」脱困与伪装真值收口（用户第 2 次复现：点了「上 班」切不回来、且视觉与正常主题一样）：

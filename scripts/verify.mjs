@@ -70,6 +70,15 @@ const STEPS = [
     timeoutMs: 120_000,
   },
   {
+    // 2026-11-13 用户批复：主题 / 上班模式「状态分叉 + 无 JS 脱困」复发两次，
+    // 把「退出入口必须有服务端兜底、CSS 必须单一真值、E2E 必须覆盖 JS 禁用」
+    // 变成每次 verify 都会跑的只读检查，而不只写在经验录里。
+    id: "theme-guard",
+    label: "主题 / 上班模式护栏（只读巡检）",
+    command: "node scripts/check-theme-guard.mjs",
+    timeoutMs: 60_000,
+  },
+  {
     // 2026-11-11 线上故障复盘：E2E 关掉 Trusted Types、生产模板却留空，加上 nginx 页面
     // 路由继承 10r/s，CI 全绿但线上点一下链接就崩。这条把「生产必须怎么配」变成硬门禁。
     id: "prod-config",
@@ -111,6 +120,18 @@ const STEPS = [
     fullOnly: true,
     dependsOn: "build",
     // 与 contract step 共享同一次运行的随机凭据，避免跨步签名口径不一致
+    env: { WORKER_TOKEN: CI_TOKEN, ADMIN_SECRET: CI_SECRET },
+  },
+  {
+    // 2026-11-13 用户批复：把主题 / 上班模式 E2E 纳入 --full，堵住
+    // 「CI 全绿但用户点了上班模式出不来」的覆盖缺口。与 e2e-security 串行，
+    // 同用 3200 端口的独立 webServer，不会并发抢端口。
+    id: "e2e-theme",
+    label: "主题 / 上班模式回归（JS 禁用 / 状态覆盖 / 脱困兜底）",
+    command: "npm run e2e -- e2e/theme-robustness.spec.ts e2e/theme.spec.ts",
+    timeoutMs: 420_000,
+    fullOnly: true,
+    dependsOn: "build",
     env: { WORKER_TOKEN: CI_TOKEN, ADMIN_SECRET: CI_SECRET },
   },
 ];

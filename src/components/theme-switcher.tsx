@@ -53,6 +53,14 @@ export default function ThemeSwitcher() {
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      // 退出控件是 <a role="button">：链接语义下空格键不会触发 click，
+      // 补一条键盘等价路径，避免 ARIA 按钮角色名不副实。
+      const focused = document.activeElement as HTMLElement | null;
+      if (focused?.hasAttribute?.("data-exit-work-mode") && (e.key === " " || e.code === "Space")) {
+        e.preventDefault();
+        focused.click();
+        return;
+      }
       // 中文输入法激活时 e.key 会变成 "Process"，用物理键码兜底；
       // 否则这个唯一的快捷键在真实 Windows 环境下等于不存在。
       const isWorkHotkey =

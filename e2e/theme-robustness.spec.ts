@@ -112,3 +112,20 @@ test("主题三态：暗黑 → 上班 → 默认，刷新后仍是默认", asyn
   await expect(page.locator("body")).toHaveClass(/light-theme/);
   await expect(page.locator(".work-curtain")).toBeHidden();
 });
+
+test("暗黑主题：body class 被 React 覆盖后配色不丢", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForLoadState("networkidle");
+  await page.getByRole("button", { name: "切换主题" }).click();
+  await page.getByRole("button", { name: /暗\s*黑/ }).click();
+  await expect(page.locator("html")).toHaveClass(/dark-theme/);
+
+  // html.className 由非托管引导脚本维护，React 只可能改回 body.className
+  await page.evaluate(() => {
+    document.body.className = "light-theme";
+  });
+  const paper = await page.evaluate(() =>
+    getComputedStyle(document.documentElement).getPropertyValue("--paper").trim()
+  );
+  expect(paper).toBe("#1c1a17");
+});

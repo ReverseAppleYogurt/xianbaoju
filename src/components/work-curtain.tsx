@@ -36,7 +36,7 @@ export default function WorkCurtain() {
         className="work-exit"
         data-exit-work-mode
         aria-label="退出上班模式"
-        title="退出上班模式（Esc / ⌘⇧H / Ctrl+Shift+H）"
+        title="退出上班模式（点击即可；Esc / ⌘⇧H / Ctrl+Shift+H）"
       >
         退出上班模式
         <kbd>Esc</kbd>

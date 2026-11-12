@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { redirect } from "next/navigation";
+import ThemeSwitcher from "@/components/theme-switcher";
 import { isAdmin } from "@/lib/auth";
 import { logoutAction } from "../actions";
 
@@ -39,6 +40,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           <Link href="/" className="nav-link" target="_blank">
             前台 ↗
           </Link>
+          {/* 后台不挂 Masthead，之前 Esc / Ctrl+Shift+H 在这里恒失效；入口补上，
+              上班模式的退出文案才与实际能力一致。 */}
+          <ThemeSwitcher />
           <form action={logoutAction}>
             <button className="mini-btn" type="submit">
               退出

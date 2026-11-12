@@ -386,3 +386,22 @@
 - **需要用户提供**：① 是否批准新增 `scripts/check-theme-guard.mjs`（推荐，风险最低）；
   ② 是否批准改 `scripts/verify.mjs` 把主题 E2E 纳入 `--full`；③ 是否批准上面这条 `warn` 规则落地。
   另：部署侧重新 build + 清静态缓存、ICP 备案放行前域名入口不可用，见 `docs/BUG经验录.md` 17.7 第 5 条。
+
+---
+
+## 主题建议单批复落地（2026-11-13，用户「都是肯定批复，按建议干」）
+
+- **状态：已落地（人类批复，AI 执行）**。原「主题上班模式状态分叉复发」建议单里的 A / B / C 三条：
+  - **A（巡检脚本）**：新增 `scripts/check-theme-guard.mjs`（只读，14 项检查：退出链接 / 端点白名单 / 相对 Location / no-store / CSS 单一真值 / html class 与 data-theme 双写 / cookie 回读 / E2E 覆盖 / 防假绿 / admin 挂载 / 空格键 / `--full` 纳入 / OpenAPI 登记），已接入 `scripts/verify.mjs` 的 `theme-guard` 步骤（快循环与 `--full` 都跑）。
+  - **B（主题 E2E 纳入 `--full`）**：`scripts/verify.mjs` 新增 `e2e-theme` 步骤（`fullOnly` + `dependsOn: build`），跑 `e2e/theme-robustness.spec.ts e2e/theme.spec.ts`；`--full` 从 11 步变 13 步。
+  - **C（规则）**：`constraints.json` 的 `rules` 数组**未改**。按 `AGENTS.md:13` 与第 6 节，rules 数组只允许人类修改、AI 不得自行放宽或新增；且 A 已把护栏变成每次 verify 必跑的硬检查（比 `warn` 规则更强），新增 `warn` 规则属重复。若仍要落规则，粘贴稿保留在本建议单原文，交人自行粘贴。
+- **请求修改外循环资产（`AGENTS.md:129` 单列，2026-11-13 人类批复）**
+
+  | 资产 | 理由 | 影响面 |
+  |---|---|---|
+  | `scripts/verify.mjs` STEPS 新增 `theme-guard` | 把复发两次的主题护栏变成机器强制 | 快循环 + `--full` 各多 1 步（约 0.1s）；只读检查，不改判定逻辑 |
+  | `scripts/verify.mjs` STEPS 新增 `e2e-theme` | 堵住「CI 全绿但用户点上班模式出不来」的覆盖缺口 | `--full` 多 1 步（约 +25s，独立 3200 端口串行）；不改 `tests/**` 既有断言、不放宽严格度、不改 `playwright.config.ts` |
+  | `scripts/check-theme-guard.mjs`（新增判定脚本） | 只读巡检，不产出放行结论 | 属 2026-11-10 授权范围「新增判定脚本」；任一条 FAIL 即非零退出 |
+
+- **同批落地的其它批复项**：暗黑主题真值接到 `html.className`（`src/app/layout.tsx` / `src/lib/theme.ts`，CSS 变量块无需改选择器）、`/admin/*` 挂 `ThemeSwitcher`、退出控件空格键等价 click、`/api/theme` 登记 `docs/openapi.json` + 2 条契约断言、`e2e/theme-robustness.spec.ts` 补暗黑配色回归；见 `docs/BUG经验录.md` 17.8 与 `CHANGELOG.md` v0.9.26。
+- **部署**：用户批复后按 `deploy-final` 流程（tar 备份 + SQLite online backup + `git archive HEAD` 覆盖 + `up -d --build` + `deploy/verify-deployment.sh`）上线，证据在 `artifacts/deploy-*.log`。

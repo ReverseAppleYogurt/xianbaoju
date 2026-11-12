@@ -739,3 +739,11 @@
    **建议**：部署窗口内 `up -d --build` 重新构建 + 浏览器强刷（Ctrl+F5）/ 清 CDN 缓存，用
    `curl -I` 核对 HTML 里带 `work-curtain` 与 `/api/theme`，再按 `deploy/verify-deployment.sh` 验收；
    ICP 备案放行前不要让普通用户走域名入口。
+### 17.8 批复后的收口（2026-11-13）
+
+- **暗黑主题不再依赖 React 托管的 body class**：`src/app/layout.tsx` 的引导脚本同时写 `html.className` 与 `html.dataset.theme`；`applyTheme` 同步两者。React 不渲染 html 的 className / data-theme，所以既有 `.dark-theme` / `.light-theme` / `.dark-theme body` 变量块**一行 CSS 都不用改**就拿到同一份非托管真值；`body.dark-theme` 那条并列选择器在 body class 被覆盖时失效，但 `.dark-theme body` 仍命中。新增 E2E「body class 被覆盖后 `--paper` 仍是 `#1c1a17`」。
+- **后台页补齐快捷键入口**：`src/app/admin/(protected)/layout.tsx` 挂 `ThemeSwitcher`；此前后台不挂 Masthead，Esc / Ctrl+Shift+H 恒失效，退出控件 title 却宣称快捷键可用（现已改为「点击即可；Esc / ⌘⇧H / Ctrl+Shift+H」）。
+- **键盘等价路径**：退出控件是 `<a role="button">`，空格键不会触发 click；`ThemeSwitcher` 的全局 keydown 在焦点命中 `[data-exit-work-mode]` 且按 Space 时 `preventDefault + click()`，走同一条事件委托。JS 完全禁用时空格仍不可用，但 Enter / 点击 / 链接 303 兜底都在，不构成本轮阻断。
+- **契约登记**：`docs/openapi.json` 增 `/api/theme`（303 + Set-Cookie + Cache-Control），`tests/api-contract.test.ts` 新增 2 条断言（含协议相对 `next` 必须回退 `/`），防止实现与文档漂移。
+- **护栏机器化**：`scripts/check-theme-guard.mjs` + `scripts/verify.mjs` 的 `theme-guard` / `e2e-theme` 两步，详见 `docs/ci-suggestions.md` 的 2026-11-13 批复记录。
+- **规则**：`constraints.json` 的 `rules` 数组按铁律仍由人类维护，本轮未改；护栏已由巡检脚本强制，不再新增 `warn` 规则。
