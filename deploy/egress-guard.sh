@@ -64,7 +64,9 @@ case "$MODE" in
     else
       echo "FAIL  RFC1918 egress not blocked"; fail=1
     fi
-    if iptables -S DOCKER-USER | grep -q -- "-d $SUBNET -j RETURN"; then
+    # iptables -S 会把 -m comment 规范化到 -j 之前，所以两段分开判断，不做连写匹配
+    if iptables -S DOCKER-USER | grep -q -- "-d $SUBNET" &&
+       iptables -S DOCKER-USER | grep -q -- "-j RETURN"; then
       echo "PASS  docker subnet preserved ($SUBNET)"
     else
       echo "FAIL  docker subnet not preserved"; fail=1
