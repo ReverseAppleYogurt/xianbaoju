@@ -1,0 +1,248 @@
+# 交接手册（项目总索引）
+
+> **这份文件是「换人 / 换 AI 接手」的唯一入口。** 新会话、新同事先读这一页，再按需跳转。
+> 原则：这里只放**索引与硬事实**（路径、地址、命令、判据），教程与长篇分析留在各自文档里，避免两处漂移。
+> 最后核对：**2026-11-12**。数字类信息一律用「现场命令」核对，不要照抄本文快照。
+
+---
+
+## 0. 五分钟上手
+
+```powershell
+# 本机 node / git 都不在 PATH，必须用绝对路径
+$node = 'C:\Users\Administrator\.workbuddy\binaries\node\versions\22.22.2-6\node.exe'
+$git  = 'C:\Users\Administrator\.workbuddy\binaries\PortableGit\versions\1.3.0\cmd\git.exe'
+$proj = 'C:\Users\Administrator\CodeBuddy\xianbaoju'
+
+& $git -C $proj log -3 --oneline          # 现在在哪
+& $git -C $proj status -sb                # 有没有未提交改动（并发会话会持续改）
+$env:PATH = "$(Split-Path $node);$env:PATH"
+cd $proj; npm run verify:constraints      # 基线必须是绿的
+npm run db:stats                          # 数据现状（条数/带图/空频道/各源最近运行）
+```
+
+阅读顺序（缺一步不要动手）：
+
+1. 本文件 → 2. `AGENTS.md`（规则）→ 3. `constraints.json`（机器可读 block 规则）→ 4. `docs/BUG经验录.md` 速查 6 条。
+   改代码前再读 `docs/工程规范.md`；找活干看 `docs/人工待办.md`。
+
+---
+
+## 1. 项目索引
+
+| 项 | 值 |
+|---|---|
+| 产品名 | 线报局（工程名 `xianbaoju`） |
+| 真实目录 | `C:\Users\Administrator\CodeBuddy\xianbaoju` |
+| 旧路径 | `...\CodeBuddy\20261020143254`、`...\CodeBuddy\线报局` 均为指向真实目录的 **junction**，三路径同一份仓库 |
+| 临时脚本区 | `C:\Users\Administrator\CodeBuddy\20261012125003`（本机排查脚本/截图/报告，**不是**项目） |
+| 版本 | 以 `package.json` 的 `version` 与 `CHANGELOG.md` 顶部为准。2026-11-12 现场：`version` = `0.9.20`，`CHANGELOG` 最新 = `v0.9.24`（version 字段滞后，见第 7 节 #5） |
+| 技术栈 | Next 16.4.2（App Router）+ React 19 + TS 5.7 + Tailwind 4 + better-sqlite3（WAL）+ node:test + Playwright |
+| 运行形态 | 单进程 + 单库 SQLite；多实例前必须先做 `docs/PG迁移.md` |
+
+目录地图：
+
+```
+src/app/            路由与页面（(site) 前台 / admin 后台 / api 路由）；只放路由，逻辑下沉 src/lib
+src/lib/            纯逻辑与数据访问（queries.ts 是数据访问唯一入口）
+src/proxy.ts        Next 16 中间件（CSP/nonce、/admin 闸门）；不要再建 middleware.ts，两者共存直接 build 失败
+scripts/            验证、采集、回填、备份、dev 守护（见第 3 节）
+tests/              node:test 单测（数量以 npm test 现场输出为准，v0.9.24 记录 245 例）
+deploy/             服务器初始化、nginx、cron、部署后验收
+docs/               规范、经验、待办、压测报告（见第 6 节）
+data/zhxb.db        SQLite 主库（gitignore）
+artifacts/          验证证据（gitignore；CI 以 artifact 形式保留 14 天）
+```
+
+> 并发提醒：本机常有多会话同时改这份工作树。**任何「当前状态」都现场复核**；提交只用明确路径 `git add -- <paths>`，禁止 `git add -A`。
+
+---
+
+## 2. 规则索引（先看规则再动手）
+
+| 文件 | 作用 | 谁可改 |
+|---|---|---|
+| `AGENTS.md` | 七条铁律、内外循环契约、交付包格式、开工 5 问 | AI 可改（2026-11-10 已批准） |
+| `constraints.json` | 机器可读约束。`trustLadder.stage` = **L1 抽样审（AI 自证放行）**；`block` 规则由 `scripts/check-constraints.mjs` 扫描 | **`rules` 数组只允许人类改**；`trustLadder` 段 AI 可改但须写明依据 |
+| `docs/工程规范.md` | 目录约定、SQL / Server Action / 输入校验约定、测试分层、本地命令表 | AI |
+| `docs/ci-suggestions.md` | 同类错误第 2 次出现时的「CI / 约束建议单」（已 20+ 条），只追加 | AI 追加；规则落地由人类 |
+| `docs/人工待办.md` | 依赖账号/资质/法务的事项（域名、ICP、联盟、VAPID、监控） | AI 更新文档；动作由人类执行 |
+
+当前 block 规则（`constraints.json`，勿绕）：
+
+| id | 一句话 |
+|---|---|
+| `no-wasm-bm25` | FTS4 没有 `bm25()`，排序用 `matchinfo(t,'pcnalx')` 自算 |
+| `no-new-sqljs-import` | 禁止新增 `sql.js` 引用，统一 `src/lib/db.ts`（better-sqlite3 + WAL） |
+| `no-hardcoded-image-host` | 图床域名必须进 `src/lib/image-hosts.ts` 白名单（防 SSRF、防整页 400 破图） |
+| `no-public-secret` | 密钥不得进 `NEXT_PUBLIC_*`（会被内联进客户端 bundle） |
+| `no-new-cjx8-source`（warn） | cjx8 抓取源冻结，不再新增 |
+
+manual 级（靠人守）：`no-dev-build-conflict`（dev 运行时禁 `next build`）、`no-module-level-mutable-cache`、`no-powershell-inline-dollar`。
+
+放行判定（L1，AI 签字，四件套缺一不可）：
+
+1. 全部步骤退出码为 0；
+2. 证据包 `mode` 不得为 `only`、`ok=true`、`failed=0`；
+3. `gitCommit` 锚点 == 提交后的 HEAD；
+4. `.github/workflows/ci.yml` 与 `docker.yml` **两个都绿**。
+
+> 只凭单个 job log、`--only` 局部结果或失败证据宣布放行 = 违规。证据落 `artifacts/`，命令原样写进交付包。
+
+---
+
+## 3. 环境与工具索引
+
+绝对路径（都不在 PATH）：
+
+- node：`C:\Users\Administrator\.workbuddy\binaries\node\versions\22.22.2-6\node.exe`（v22.22.2）
+- git：`C:\Users\Administrator\.workbuddy\binaries\PortableGit\versions\1.3.0\cmd\git.exe`（2.55）
+- 数据：`data/zhxb.db`（含 `-wal` / `-shm`）
+
+npm scripts（按用途分组，完整表见 `package.json`）：
+
+| 用途 | 命令 |
+|---|---|
+| 开工自检 | `verify:constraints`、`db:stats`（`--json` 给机器读） |
+| 质量门 | `format:check` / `lint` / `typecheck` / `test` / `test:contract` |
+| 构建与全量证据 | `build` → `verify` → `verify -- --full`（含 build + smoke + 契约） |
+| 起服务 | `dev:safe`（推荐，WMI 常驻）、`dev:restart`、`dev:watch`（守护）、`dev`（裸起） |
+| 冒烟/浏览器 | `smoke`、`scan:console`、`e2e`、`e2e:all`、`e2e:visual`、`e2e:update` |
+| 压测 | `loadtest`、`soak -- --duration=180 --spawn` |
+| 数据运维 | `db:backup`、`db:prune`、`db:reset`（危险） |
+| 采集 | `worker:run`（可带源 id）、`probe:authors`、`import:comments`、`backfill:images` |
+| 联盟转链 | `affiliate:check`（先跑它看真实错误码）、`affiliate:backfill`、`affiliate:report` |
+| SEO/巡检 | `seo:audit`、`links:relabel` |
+
+关键脚本：
+
+- `scripts/verify.mjs`：外循环入口，逐步 spawn 并落盘 `artifacts/verify-<ts>.{json,log}`；任一步非 0 即整体失败。
+- `scripts/check-constraints.mjs`：扫 block 规则（只读 `trustLadder`，不判定阶段）。
+- `scripts/check-docker.mjs`：校验 Dockerfile / compose 一致性，`--out` 落盘；本机无 docker，交给 CI。
+- `scripts/{dev-restart,start-dev,watch-dev,autostart-dev}.ps1`：dev 生命周期。**后台起服务必须用 `Invoke-CimMethod Win32_Process Create`**（`Start-Process` 起的子进程会随工具调用结束被回收）。
+- `scripts/{backup,restore,backup-drill}.mjs`：在线备份 / 恢复 / 恢复演练。
+- `scripts/rotate-secrets.mjs`、`check-prod-config.mjs`、`check-security-headers.mjs`、`check-build-context.mjs`：上线前后自检。
+- `scripts/cjx8-{comments,detail-backfill,image-backfill}.mjs`：存量回填（默认 dry-run，`--apply` 才写库）。
+- `deploy/verify-deployment.sh`：**部署后真机验收**（PASS/FAIL 必检 + TODO 待落地），在服务器上跑。
+
+CI（`.github/workflows/`）：`ci.yml`（verify --full + 证据上传）、`docker.yml`（干净 runner 构建 + 运行期验证）、`e2e.yml`、`soak.yml`、`codeql.yml`。**放行只看前两个**。
+
+Windows 侧红线：含中文的 `.ps1` 必须 UTF-8 **带 BOM**（否则 PowerShell 5 按 GBK 解析直接语法崩）；复杂命令一律落 `.ps1` 用 `-File` 执行，行内 `powershell -Command` 的 `$` 会被外层 shell 吃掉。
+
+---
+
+## 4. Git 仓库与推送
+
+| 项 | 值 |
+|---|---|
+| 远端 | `https://github.com/ReverseAppleYogurt/xianbaoju.git`（**私有**） |
+| 分支 | `master`（唯一长期分支，另有 dependabot 分支） |
+| 凭据 | `C:\Users\Administrator\.git-credentials`（store 文件，含 classic PAT）。**禁止打印、禁止落盘、禁止提交**；仅在用户明确一次性授权时可读 |
+| 完整手册 | 工作区 `C:\Users\Administrator\CodeBuddy\20261012125003\GIT_PUSH_PLAYBOOK.md` |
+
+固定推送姿势（`-c` 只对本次命令生效，不写任何 config）：
+
+```powershell
+$env:GIT_TERMINAL_PROMPT = '0'; $env:GCM_INTERACTIVE = 'Never'
+$opts = @('-c','http.version=HTTP/1.1','-c','credential.helper=','-c','credential.helper=store')
+& $git -C $proj @opts push -u origin master
+& $git -C $proj @opts push origin <tag>
+```
+
+- 网络时通时断（`Recv failure` / `Connection reset` / `Failed to connect` 是常态）：**循环重试 3–5 次、间隔 3–4 秒**，这是必需而非保险。
+- 仓库未配 `user.*`，提交需 `-c user.name=show968 -c user.email=show968@qq.com`（不写 config）。
+- tag 用时间命名（如 `2026-11-11T09-07-47`），附注 tag 需 `-a -F`，tag 与分支分别 push。
+- 禁止：`--force` / 强推 master / `--amend` 他人提交 / rebase 已推送历史 / `--no-verify` / `git add -A`。
+- 验收：`status -sb` 首行 `## master...origin/master` 无 `ahead`；本地 HEAD 与 `ls-remote refs/heads/master` 一致；tag **对象** SHA 与 `ls-remote` 一致（tag 对象 SHA ≠ 提交 SHA 属正常）。
+
+---
+
+## 5. 服务器与部署
+
+细节与历史故障见工作区 `AGENTS.md`、`deploy/*`、`docs/上线清单.md`；此处只列接手必需项。
+
+| 项 | 值 |
+|---|---|
+| 地址 | `43.143.21.3`（腾讯云轻量 Lighthouse，Ubuntu 22.04，hostname `VM-0-15-ubuntu`） |
+| 登录 | `ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3` — **root 直登被拒**，`ubuntu` 免密 `sudo`；已关闭口令登录，只剩 publickey |
+| 私钥 | `C:\Users\Administrator\.ssh\1.pem`（RSA2048，`SHA256:CsaZFqlQTHe9r/U1NbVHRg2XE4HC9guJg7cNiOHO/Js`，已 icacls 收紧）。**勿打印内容** |
+| 代码/编排 | `/srv/xianbaoju`（`docker compose --env-file .env.local`） |
+| 容器 | `ciying-web` 只监听 `127.0.0.1:3000`，前置 nginx 反代；`TRUST_PROXY=nginx`（compose 注入） |
+| nginx | `/etc/nginx/sites-available/xianbaoju` → sites-enabled；改前先 `cp` 带时间戳备份 |
+| 数据 | `/srv/xianbaoju/data/zhxb.db`；备份 `/srv/xianbaoju/backups/`（700:999） |
+| cron | `/etc/cron.d/xianbaoju`（worker / fast worker / 图片回填 04:30 / 详情回填 05:10 / health） |
+| 密钥 | 全在 `/srv/xianbaoju/.env.local`（`ADMIN_PASSWORD` / `ADMIN_SECRET` / `USER_SECRET` / `WORKER_TOKEN` / `IMG_PROXY_SECRET` / `ADMIN_SESSION_EPOCH` …）。**只记位置，不记值** |
+
+部署流程（服务器上没有交互式编辑器，按顺序执行）：
+
+```bash
+# 1) 本机传文件
+scp -i C:\Users\Administrator\.ssh\1.pem <file> ubuntu@43.143.21.3:/tmp/xbj-deploy/
+# 2) 服务器：先备份同名文件（源文件属主 root，ubuntu 直接写会被拒）
+sudo mkdir -p /srv/xianbaoju/.deploy-backup/$(date +%Y%m%d-%H%M%S)
+sudo install -D -m 644 /tmp/xbj-deploy/<file> /srv/xianbaoju/<path>
+# 3) 后台构建（同步跑会被工具超时杀掉，约 90s～8min）
+cd /srv/xianbaoju && sudo nohup docker compose --env-file .env.local up -d --build > /tmp/xbj-build.log 2>&1 &
+# 4) 验收
+bash deploy/verify-deployment.sh
+curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health
+```
+
+- **回滚** = 把 `.deploy-backup/<ts>/` 里的文件 `cp` 回去再 rebuild（镜像 tag 固定 `latest`，没有旧镜像可退）。
+- 只有改 `NEXT_PUBLIC_*` 才必须 rebuild，其余变量 `docker compose up -d` 重启即可。
+- **nginx 已与仓库模板漂移**：线上多了 `location ^~ /_next/static/` 与 `location ^~ /api/img`（后者原来带尾斜杠，导致 `/api/img?u=…` 301↔308 死循环、**全站图片打不开**，已修）。重跑 `deploy/setup-server.sh` 会用模板覆盖掉这两块 → 部署前先备份并合并。
+- 2026-11-11 已轮换 `ADMIN_PASSWORD`（32 位随机）、补 `IMG_PROXY_SECRET`、`ADMIN_SESSION_EPOCH=2` 吊销旧会话。
+- 网络现状：**公网只开 80，443 未监听** → HSTS 无效、口令明文传输。上 HTTPS 是待办（见第 7 节 #1）。
+- 域名 `xianbaoju.com` A 记录已指向该 IP；ICP 备案待办。
+- `ciying-backup` 容器显示 unhealthy 属既有问题（镜像 HEALTHCHECK 探 3000），备份功能正常。
+
+---
+
+## 6. 经验库索引（踩过的坑先查这里）
+
+| 文档 | 内容 |
+|---|---|
+| `docs/BUG经验录.md` | **主力**。按根因分类，每条含现象→根因→修复→可复用规则；被证伪的假设标「❌ 已证伪」并留数据。章节：速查 6 条 / 一 假实现与调用方遗漏 / 二 测量方法错误 / 三 框架机制 / 四 性能反直觉 / 五 外部依赖与平台陷阱 / 六 数据正确性 / 七 工程流程与协作 / 八 改动后验证顺序 / 九 联盟转链 / 十 CSP 与 Trusted Types / 十一 Linux 配置必须 LF / 十一（编号重复，实为十二）边界缓解与 bug 扫描 / 十二 安全收口与并发交付 |
+| `docs/会话交接.md` | 早期会话流水（v0.9.13 及以前），含 23 条踩坑清单与取数策略。**已不是入口**，只作历史参考 |
+| `docs/ci-suggestions.md` | 20+ 条「同类错误复发 → 约束建议单」，含待人类决策项（如 #19 CSP/Trusted Types） |
+| `docs/上线清单.md`、`上线就绪报告-20261109.md` | 上线验收表与外部依赖 |
+| `docs/loadtest-*.md`、`soak-*.md` | 压测与稳定性实测数据 |
+| 工作区 `GIT_PUSH_PLAYBOOK.md` | GitHub 推送 / 建仓 / 排障完整流程 |
+
+必须背下来的 6 条（摘自 BUG经验录速查）：
+
+1. 改了函数签名必须 grep 全部调用点（可选参数不会让 tsc 报错，是最危险的变更）。
+2. 测量前先确认工具行为（`Invoke-WebRequest` 会自动解压并剥离 `Content-Encoding`）。
+3. `noModule` 脚本现代浏览器不下载，别算进首屏 JS。
+4. 先 `EXPLAIN QUERY PLAN` 再调 SQL（一次索引列序修正带来 12.8× 收益）。
+5. Windows 上 `Start-Process` 起常驻服务一定挂，用 `Win32_Process.Create`。
+6. 并行 agent 必须文件独占（并发写同一文件会产生互相覆盖的中间态）。
+
+---
+
+## 7. 未完成事项与风险（每条都附建议）
+
+| # | 事项 | 建议 |
+|---|---|---|
+| 1 | **无 HTTPS（只开 80）**，后台口令明文传输 | 推荐：域名可解析后开 443 + Let's Encrypt，nginx 加 `listen 443 ssl` 与 http→https 跳转，再把会话 cookie 恢复强制 Secure；约 30 分钟。备选：先走预览隧道，公网仍 http |
+| 2 | **ICP 备案未办**（`docs/人工待办.md` P0#2） | 选项 A（推荐）：用运营主体在腾讯云提交备案；选项 B：备案前不做公网推广、不接联盟。AI 不能代办 |
+| 3 | **联盟转链未真联调**（三家只跑过 dry-run，库内拼多多商品链接为 0） | 推荐：先 `npm run affiliate:check` 看真实 `code`/`desc`，通过后 `affiliate:backfill --limit 5` dry-run；需人类给 PID / AppKey（字段见 `docs/人工待办.md` 第 11 条） |
+| 4 | **cjx8 上游合规风险**（robots 封 AI 爬虫、详情页有 WAF） | 推荐：按 `ci-suggestions #2` 退场计划，新源只走授权 API/RSS，存量逐步降为「只留标题+链接」 |
+| 5 | **`package.json` version 0.9.20 落后于 CHANGELOG v0.9.24** | 低风险。建议下次改动时对齐，或让发布脚本从 CHANGELOG 生成 version |
+| 6 | **本机无 docker**，镜像与 compose 只能在 CI 验证 | 保持 `docker.yml` 必绿作为放行条件；需本地调试时装 Docker Desktop 再跑 `scripts/check-docker.mjs` |
+| 7 | **备份同机且未做恢复演练** | 已有 `scripts/backup-drill.mjs`，建议每月在服务器跑一次并把输出存 `artifacts/`；异地备份接对象存储 |
+| 8 | **单实例内存态限流**，多实例前必须 PG + Redis | 有 `docs/PG迁移.md`；日增超 1 万或需水平扩容时再启动，勿提前重构 |
+| 9 | **`docs/BUG经验录.md` 有两个「十一」** | 建议下次编辑把后一个改「十二」、末尾改「十三」，保持引用可定位 |
+| 10 | **本机 C 盘曾 0 字节可用**，导致 `write_to_file` 写空、外部命令静默失败（2026-11-12 实测） | 接手先 `Get-PSDrive C` 看剩余空间，低于 2GB 立即清理（`%TEMP%`、`.next`、旧 `artifacts/`、CrashDumps）；写完必须复核文件非空 |
+
+> 需要人类账号 / 资质 / 法务的动作汇总在 `docs/人工待办.md`。AI 不要代做实名、绑卡、验证码、生成推广链接、提现。
+
+---
+
+## 8. 维护规则（让这份文件不腐）
+
+1. **何时更新**：服务器、域名、端口、目录、密钥位置、CI workflow、放行标准、主要脚本入口发生变化 → 同一次提交内更新本文件。
+2. **怎么更新**：改值的同时改顶部「最后核对」日期；数字类信息写成「现场命令」而不是硬编码快照。
+3. **不写什么**：不写密钥值 / PAT；不写会立刻过期的条数；不复制长篇分析（指路即可）。
+4. **一致性检查**：改完跑 `npm run verify:constraints` 与 `npm run format:check`；文中链接指向的文件必须真实存在。
+5. **接手自检**：第 0 节四条命令都能跑通才算「环境可用」；任一条失败按 `docs/BUG经验录.md` 对应章节排查，不要临场造轮子。
