@@ -13,7 +13,7 @@ import { imgProxyUrl } from "@/lib/img-proxy";
 import { money, relativeTime, shortStamp } from "@/lib/format";
 import { currentUser } from "@/lib/user-auth";
 import { isStorableImage } from "@/lib/post-images";
-import { safeColor } from "@/lib/safe-url";
+import { safeColor, safeExternalHref } from "@/lib/safe-url";
 import { SITE_NAME, SITE_URL, isoDay, jsonLdSafe } from "@/lib/seo-geo";
 import { toggleFavoriteAction } from "./actions";
 import CommentForm from "./comment-form";
@@ -117,6 +117,8 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
 
   // 生产 CSP 用 nonce 放行内联 JSON-LD；开发环境没有 CSP，取不到也不影响
   const nonce = (await headers()).get("x-nonce") ?? undefined;
+  // 上游帖子的原文链接：只放行 https 且通过外链白名单的域名
+  const originalHref = safeExternalHref(post.source_url);
 
   const [comments, related] = await Promise.all([
     getComments(post.id),
@@ -214,6 +216,16 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
             <span className="dim">{post.clicks} 次转链</span>
             {post.author ? <span className="dim">作者：{post.author}</span> : null}
             {post.source_name ? <span className="dim">来源：{post.source_name}</span> : null}
+            {originalHref ? (
+              <a
+                className="dim"
+                href={originalHref}
+                target="_blank"
+                rel="nofollow noopener noreferrer"
+              >
+                原文 ↗
+              </a>
+            ) : null}
           </div>
         </header>
 
@@ -311,6 +323,9 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
                       <span>·</span>
                       <time dateTime={c.created_at}>{relativeTime(c.created_at)}</time>
                       {upstream ? <span className="tag tag-orange">原帖</span> : null}
+                      {upstream && post.author && c.author === post.author ? (
+                        <span className="tag tag-blue">楼主</span>
+                      ) : null}
                     </div>
                     {c.quote ? <blockquote className="comment-quote">{c.quote}</blockquote> : null}
                     <div className="comment-body">{c.content}</div>
