@@ -170,8 +170,9 @@ $opts = @('-c','http.version=HTTP/1.1','-c','credential.helper=','-c','credentia
 | 容器 | `ciying-web` 只监听 `127.0.0.1:3000`，前置 nginx 反代；`TRUST_PROXY=nginx`（compose 注入） |
 | nginx | `/etc/nginx/sites-available/xianbaoju` → sites-enabled；改前先 `cp` 带时间戳备份 |
 | 数据 | `/srv/xianbaoju/data/zhxb.db`；备份 `/srv/xianbaoju/backups/`（700:999） |
-| cron | `/etc/cron.d/xianbaoju`（worker / fast worker / 图片回填 04:30 / 详情回填 05:10 / health） |
-| 密钥 | 全在 `/srv/xianbaoju/.env.local`（`ADMIN_PASSWORD` / `ADMIN_SECRET` / `USER_SECRET` / `WORKER_TOKEN` / `IMG_PROXY_SECRET` / `ADMIN_SESSION_EPOCH` …）。**只记位置，不记值** |
+| cron | `/etc/cron.d/xianbaoju`：`*/5` 主采（非 cjx8）、`*` cjx8 快采、`30 4` 图片回填、`05:10` 详情回填、`*` health、`15 5` docker prune。**两把独立 flock**：`worker-main.lock` / `worker-cjx8.lock`（共用一把会让快轮挤掉主轮，见 BUG经验录 16.1） |
+| 密钥 | 全在 `/srv/xianbaoju/.env.local`（`ADMIN_PASSWORD` / `ADMIN_SECRET` / `USER_SECRET` / `WORKER_TOKEN` / `IMG_PROXY_SECRET` / `ADMIN_SESSION_EPOCH` …）。**只记位置，不记值**；权限必须 600 |
+| 构建镜像源 | `.env.local` 含 `APT_MIRROR=mirrors.tencentyun.com`、`NPM_REGISTRY=https://registry.npmmirror.com`；不配则容器构建走官方源会卡 6+ 分钟（16.5） |
 
 部署流程（服务器上没有交互式编辑器，按顺序执行）：
 
@@ -190,11 +191,12 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health
 
 - **回滚** = 把 `.deploy-backup/<ts>/` 里的文件 `cp` 回去再 rebuild（镜像 tag 固定 `latest`，没有旧镜像可退）。
 - 只有改 `NEXT_PUBLIC_*` 才必须 rebuild，其余变量 `docker compose up -d` 重启即可。
-- **nginx 已与仓库模板漂移**：线上多了 `location ^~ /_next/static/` 与 `location ^~ /api/img`（后者原来带尾斜杠，导致 `/api/img?u=…` 301↔308 死循环、**全站图片打不开**，已修）。重跑 `deploy/setup-server.sh` 会用模板覆盖掉这两块 → 部署前先备份并合并。
+- **nginx 模板已合并两个专用 location**（`/_next/static/`、`/api/img`，2026-11-12 起在仓库里，见 16.7）；历史坑：`/api/img/` 带尾斜杠会造成 301↔308 死循环、全站图片打不开，改 location 时保持无尾斜杠。
 - 2026-11-11 已轮换 `ADMIN_PASSWORD`（32 位随机）、补 `IMG_PROXY_SECRET`、`ADMIN_SESSION_EPOCH=2` 吊销旧会话。
 - 网络现状：**公网只开 80，443 未监听** → HSTS 无效、口令明文传输。上 HTTPS 是待办（见第 7 节 #1）。
 - 域名 `xianbaoju.com` A 记录已指向该 IP；ICP 备案待办。
-- `ciying-backup` 容器显示 unhealthy 属既有问题（镜像 HEALTHCHECK 探 3000），备份功能正常。
+- `ciying-backup` 曾因镜像 HEALTHCHECK 探 3000 恒 unhealthy；已改为「30h 内有无新备份文件」判据（16.8），现为 healthy。
+- **生产目录没有 `.git`**，是初始 tar + 增量上传；曾出现 `shortenTitle` 源码漂移（16.4）。找维护窗口改成 `git clone + checkout <tag>`。
 
 ---
 
@@ -202,7 +204,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health
 
 | 文档 | 内容 |
 |---|---|
-| `docs/BUG经验录.md` | **主力**。按根因分类，每条含现象→根因→修复→可复用规则；被证伪的假设标「❌ 已证伪」并留数据。章节：速查 6 条 / 一 假实现与调用方遗漏 / 二 测量方法错误 / 三 框架机制 / 四 性能反直觉 / 五 外部依赖与平台陷阱 / 六 数据正确性 / 七 工程流程与协作 / 八 改动后验证顺序 / 九 联盟转链 / 十 CSP 与 Trusted Types / 十一 Linux 配置必须 LF / 十二 边界缓解与 bug 扫描 / 十三 安全收口与并发交付 / 十四 SEO / GEO 多 agent 交付与外循环环境（14.1–14.10）/ 十五 工具链静默失败与文档工程（15.1–15.7，含待落地约束建议单） |
+| `docs/BUG经验录.md` | **主力**。按根因分类，每条含现象→根因→修复→可复用规则；被证伪的假设标「❌ 已证伪」并留数据。章节：速查 6 条 / 一 假实现与调用方遗漏 / 二 测量方法错误 / 三 框架机制 / 四 性能反直觉 / 五 外部依赖与平台陷阱 / 六 数据正确性 / 七 工程流程与协作 / 八 改动后验证顺序 / 九 联盟转链 / 十 CSP 与 Trusted Types / 十一 Linux 配置必须 LF / 十二 边界缓解与 bug 扫描 / 十三 安全收口与并发交付 / 十四 SEO / GEO 多 agent 交付与外循环环境（14.1–14.10）/ 十五 工具链静默失败与文档工程（15.1–15.7，含待落地约束建议单）/ **十六 生产双通道采集与部署加固（16.1–16.10：分锁、超时与锁同层、单源隔离、源码漂移、镜像源、HTTP 下 CSP 升级、静态限流、静默失效、私钥路径、cjx8 字段实测）** |
 | `docs/会话交接.md` | 早期会话流水（v0.9.13 及以前），含 23 条踩坑清单与取数策略。**已不是入口**，只作历史参考 |
 | `docs/ci-suggestions.md` | 20+ 条「同类错误复发 → 约束建议单」，含待人类决策项（如 #19 CSP/Trusted Types） |
 | `docs/上线清单.md`、`上线就绪报告-20261109.md` | 上线验收表与外部依赖 |
@@ -226,11 +228,13 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health
 |---|---|---|
 | 1 | **无 HTTPS（只开 80）**，后台口令明文传输；**ICP 备案进行中**（2026-11-12 用户确认） | 备案通过后立即上 443 + Let's Encrypt：nginx 加 `listen 443 ssl` 与 http→https 跳转，会话 cookie 恢复强制 Secure，约 30 分钟。备案期间**不做公网推广、不接联盟投放** |
 | 2 | **联盟转链未真联调**（三家只跑过 dry-run，库内拼多多商品链接为 0） | 先 `npm run affiliate:check` 看真实 `code`/`desc`，通过后 `affiliate:backfill --limit 5` dry-run；需人类给 PID / AppKey（`docs/人工待办.md` 第 11 条） |
-| 3 | **cjx8 上游合规风险**（robots 封 AI 爬虫、详情页有 WAF） | 按 `ci-suggestions #2` 退场计划，新源只走授权 API/RSS，存量逐步降为「只留标题+链接」 |
+| 3 | ~~cjx8 上游合规风险~~ **用户 2026-11-11 确认已与所有者达成协议，完全合规** | 不再把授权当阻断项；仍保留限速（7 源 / 1 分钟）、来源标注与后台一键撤下 |
 | 4 | **本机无 docker**，镜像与 compose 只能在 CI 验证 | 保持 `docker.yml` 必绿作为放行条件；需本地调试时装 Docker Desktop 再跑 `scripts/check-docker.mjs` |
 | 5 | **备份同机且未做恢复演练** | 已有 `scripts/backup-drill.mjs`，建议每月在服务器跑一次并把输出存 `artifacts/`；异地备份接对象存储 |
 | 6 | **单实例内存态限流**，多实例前必须 PG + Redis | 有 `docs/PG迁移.md`；日增超 1 万或需水平扩容时再启动，勿提前重构 |
 | 7 | **本机磁盘曾 0 字节可用**，导致 `write_to_file` 写空、外部命令静默失败（2026-11-12 实测） | 接手先 `Get-PSDrive C` 看剩余空间，低于 2GB 立即清理（`%TEMP%`、`.next`、旧 `artifacts/`、CrashDumps）；写完必须复核文件非空 |
+| 8 | **生产目录无 `.git`、靠增量上传**，源码会漂移（16.4）；上游评论脚本已具备但**服务器 `comments=0`、未在生产跑** | 维护窗口改 `git clone + checkout <tag>`；评论按 `scripts/cjx8-comments.mjs`（默认 `pending`，先审后发）挂低频 cron，验收看后台「上游」筛选 |
+| 9 | **ci.yml / docker.yml 干净 runner 结果未由人确认** | 到 Actions 页核对；本机 full 证据 `artifacts/verify-20261112-175433.json`（11/11、`gitCommit=84c1b74`）只代表本机自证 |
 
 > 需要人类账号 / 资质 / 法务的动作汇总在 `docs/人工待办.md`。AI 不要代做实名、绑卡、验证码、生成推广链接、提现。
 

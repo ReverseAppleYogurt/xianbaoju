@@ -557,3 +557,78 @@
 - **修复**：① 每次动手前 `git log -3 --oneline` + `git status -sb` 现场复核；② 用 `git show HEAD:<file>` 与工作树逐行比对，确认哪些行还没进 HEAD；③ 确需分离同文件 hunk 才用 `--cacheinfo`，且之后立刻 `git diff --cached --stat` 核对增量行数是否等于预期；④ 若已被并发提交，只提交后续修正（本轮 `378daa3` 是纯 8 行编号修正），不要回滚别人的提交。
 - **规则**：**并发工作树里「我的改动」随时可能已经不是「未提交」**；精确暂存前必须先比对 HEAD，否则会把自己的内容重复写进 index。
 
+---
+
+## 十六、生产双通道采集与部署加固（2026-11-12）
+
+> 场景：腾讯云轻量 `43.143.21.3` 已上线，cjx8 系源改 1 分钟快采，其余源保持 5 分钟主采；3 个只读 agent 并行扫描后由主 agent 落地。
+
+### 16.1 共用一把 flock 会让高频通道挤掉低频通道
+
+- **现象**：快通道每分钟、主通道每 5 分钟，共用锁时日志出现「上一轮采集仍在进行，跳过本轮」，非 cjx8 源长期跑不到。
+- **根因**：同一秒触发，每分钟任务先到先占锁；`flock -n` 不等待，5 分钟任务必失败。
+- **修复**：拆成 `worker-main.lock` / `worker-cjx8.lock`。前提是两通道**源集合严格不重叠**（`runActiveSources` 按 `urlIncludes` / `excludeUrlIncludes` 过滤）。
+- **验证**：09:05 同分钟 cjx8 7 个源 + 非 cjx8 9 个源并行，`posts` 1545 → 1627。
+- **规则**：周期不同的任务不要共用一把非阻塞锁；若源集合有交集，先修过滤再拆锁。
+
+### 16.2 客户端 `--max-time` 小于 cron 间隔 → 锁形同虚设
+
+- **现象**：快通道 `--max-time 55` 到点 curl 退出，服务端 handler 仍在跑；下一分钟又发起，尾部源在 `tryLock` busy 时被跳过，且该分支**不写 `source_runs`、不更新 `last_run_at`**，健康阈值（`interval_min×2 = 120 分钟`）要 2 小时才发现。
+- **根因**：超时是「客户端放弃」，不是「服务端停止」；handler 未接入 `req.signal`。`maxDuration=300` 是 Vercel 声明，自托管 `next start` 不生效。
+- **修复**：`--max-time 120`（大于一轮耗时），让锁覆盖服务端真实生命周期。
+- **规则**：锁的释放点必须与任务实际结束点在同一层；不记账的失败比报错更危险。
+
+### 16.3 单源异常拖垮整批
+
+- **现象**：`ingestItems` 抛错在 try 之外 → `recordSourceRun` 不执行，异常顺着 `runActiveSources` 的串行循环把后续所有源一起带走。
+- **修复**：入库异常内部兜底（仍写一条 error 的 `source_runs`）+ 循环内 per-source `try/catch`，catch 返回结构化 error 结果并继续。
+- **规则**：批处理循环必须逐项隔离；任何失败路径都要更新 `last_run_at`，否则监控会把它当「正常但暂无更新」。
+
+### 16.4 增量上传导致生产源码漂移
+
+- **现象**：构建报 `Export shortenTitle doesn't exist in target module`；服务器 `ingest.ts` 引用新函数而 `ai.ts` 是旧版。
+- **根因**：`/srv/xianbaoju` 是初始 tar 包解压 + 之后零星 scp 单文件，没有 `.git`，无法证明「服务器 == 某个 commit」。
+- **修复**：补传 `ai.ts` 临时通过；**正解是 `git clone` + `git checkout --detach <tag>`**（`.env.local` / `data/` / `backups/` 都在 `.gitignore` 里，不会被覆盖，但要先备份）。
+- **规则**：生产目录禁止长期靠单文件增量上传；部署后 `git -C /srv/xianbaoju describe --tags --exact-match` 必须能输出 tag。
+
+### 16.5 镜像源参数化后，生产必须显式配置
+
+- **现象**：Dockerfile 改成 `ARG APT_MIRROR=deb.debian.org` / `NPM_REGISTRY=registry.npmjs.org`（为 GitHub Actions 干净 runner），服务器没传 → 构建卡在 `deb.debian.org` 下载 395 秒。
+- **修复**：`.env.local` 补 `APT_MIRROR=mirrors.tencentyun.com`、`NPM_REGISTRY=https://registry.npmmirror.com`（compose 已透传这两个 build arg），重建秒级完成。
+- **规则**：ARG 默认值面向 CI 时，部署清单必须列出生产覆盖项；「CI 能过」不等于「内网构建快」。
+
+### 16.6 HTTP 部署 + `upgrade-insecure-requests` = 整站无样式
+
+- **现象**：`http://IP/` 返回完整 HTML，但 CSS/JS 全部加载失败，页面裸奔。
+- **根因**：CSP 无条件下发 `upgrade-insecure-requests`，浏览器把同源子资源升级到 443，而 443 未放行；`cat -A` 查 CSS 文件本身是 200/38KB。
+- **修复**：`buildCsp` 新增 `secure` 选项，`proxy.ts` 按 `X-Forwarded-Proto` 首段归一化判断，只有 HTTPS 才下发。
+- **规则**：`upgrade-insecure-requests` 只在 HTTPS 请求下发；「页面无样式」先查响应头 CSP，而不是先查静态文件。
+
+### 16.7 静态资源继承 server 级限流
+
+- **现象（判据）**：首屏并行拉 20+ 个 `/_next/static` chunk 会撞 `10r/s` 的 server 级闸门 → 429，且带 `max-age` 的资源浏览器不重试。
+- **修复**：`nginx-limits.conf` 增加 `xbj_static`（100r/s）/ `xbj_img`（20r/s）zone，`nginx.conf` 增加对应 `location ^~`，`/api/img` 关 access_log（签名 URL 不落盘）。
+- **验证**：20 并发 CSS 请求全部 200。
+
+### 16.8 凭据、监控与磁盘的三处静默失效
+
+- `WORKER_TOKEN` 写在 `curl -H "x-worker-token: $TOKEN"` 会进 `ps` argv，同机任意 uid 可读 → 三处 cron 脚本改 `-H @临时文件`（600，用完 `rm`）。
+- `health-cron.sh` 缺 token 时走 `/api/health` 匿名分支，永远拿不到 `stalledSources`，监控恒 ok → 缺 token `exit 1`，并校验响应含 `counts`（带 token 分支独有字段）。
+- `.env.local` 只在「首次生成」分支 `chmod 600`，沿用分支常是 644 → 移到 if/else 之后无条件执行。
+- `ciying-backup` 进程永不退出，连续失败时 `docker ps` 仍 Up → 加 healthcheck（30h 内有无新备份文件）。
+- 每次 `up --build` 留悬空镜像 → cron 加每周 `docker image prune` + `builder prune`；`useradd -r -u 999` 固定 UID 与 compose `user: "999:999"` 对齐。
+- **规则**：「没有报警」不等于「正常」；每个常驻任务都要有能被外部观测的成功信号。
+
+### 16.9 私钥路径会漂移
+
+- **现象**：`C:\Users\Administrator\Downloads\1.pem` 被移走，所有部署脚本报 `ENOENT`，整轮部署停摆。
+- **修复**：统一放 `C:\Users\Administrator\.ssh\1.pem`（`INDEX.md` §5 已登记），`ssh_key.mjs` / `ssh_key_put.mjs` 默认路径改到此处，并支持 `SSH_KEY` 环境变量覆盖。
+- **规则**：脚本默认路径指向稳定目录，绝不指向浏览器下载目录。
+
+### 16.10 cjx8 详情页字段实测（决定「还能采什么」）
+
+- **有**：`h1#title`、`#info`（作者 / 时间 / 平台）、正文、图（≤9）、正文内商品链接、`#comment .comment-item`（作者 / 时间 / 内容 / 引用 / 作者标记）。实测 `/post/2166175` 13,417 字节、3 图、9 评论。
+- **没有**：浏览量、点赞、收藏、标签、JSON-LD；页面本身不提供，抓取侧无法补。
+- **结论**：可采字段基本采完。真正的增量是「回源链接 + 楼主标记（本轮已上前端，零迁移）+ 生产环境跑评论导入」，不是抓更多字段。
+- **对比结论**：cjx8 图片覆盖 82%、成功率 100%、标题 27 字；线报酷 48%、56%（口径问题）、21 字但 1 小时可爆发 644 条。跨源重复标题 0，双通道并行未造成双写。
+
