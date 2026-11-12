@@ -174,3 +174,29 @@ export function shiftMinute(minute: string, delta: number): string {
     d.getUTCMinutes()
   )}`;
 }
+
+/**
+ * 构造 `/openapi/post` 请求 URL（文档：`token` + `minute` 必填，`category_id` 可选，
+ * 多个用英文逗号分隔，省略或为空表示不限分类）。
+ *
+ * - `URLSearchParams.set` 负责编码，配置值里混入 `&` / `=` 也不会变成额外参数；
+ * - `category_id` 只保留纯数字项，避免把非法配置原样发给上游；
+ * - 返回值含 token，调用方不要把整条 URL 写进日志（错误消息统一走 `scrub()`）。
+ */
+export function openapiUrl(
+  api: string | URL,
+  token: string,
+  minute: string,
+  categoryIds = ""
+): string {
+  const url = new URL(String(api));
+  url.searchParams.set("minute", minute);
+  url.searchParams.set("token", token);
+  const cats = categoryIds
+    .split(",")
+    .map((s) => s.trim())
+    .filter((s) => /^\d+$/.test(s))
+    .join(",");
+  if (cats) url.searchParams.set("category_id", cats);
+  return url.toString();
+}

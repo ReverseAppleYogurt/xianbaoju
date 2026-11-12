@@ -513,7 +513,9 @@ const REAL_SOURCES = [
     url: "",
   },
   {
-    // 官方授权 OpenAPI：按分钟拉取，游标持久化在 channels_meta，令牌只从服务端环境变量读取
+    // 官方授权 OpenAPI：按分钟拉取，游标持久化在 channels_meta，令牌只从服务端环境变量读取。
+    // 可选 categoryIds（文档 category_id，逗号分隔，如 "17,11,20,7,19,22"）只拉指定博主；
+    // 留空 = 不限分类（当前配置，全量入库）。
     name: "超级线报 · 官方接口",
     type: "openapi",
     slug: "xianbaoku",

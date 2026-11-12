@@ -6,6 +6,7 @@ import {
   htmlToText,
   itemToRaw,
   normStamp,
+  openapiUrl,
   planMinutes,
   shiftMinute,
 } from "../src/lib/openapi-parse.ts";
@@ -106,4 +107,26 @@ test("openapi 回补窗口：无游标或已追平只拉上一分钟", () => {
   assert.deepEqual(planMinutes("", "202611092100", 20), ["202611092100"]);
   assert.deepEqual(planMinutes("202611092100", "202611092100", 20), ["202611092100"]);
   assert.deepEqual(planMinutes("202611092059", "202611092100", 20), ["202611092100"]);
+});
+
+test("openapi 请求 URL：默认不带 category_id，配置后只保留数字项且不会被注入额外参数", () => {
+  const api = "https://cjx8.com/openapi/post";
+  const plain = new URL(openapiUrl(api, "T1", "202611121600"));
+  assert.equal(plain.pathname, "/openapi/post");
+  assert.equal(plain.searchParams.get("minute"), "202611121600");
+  assert.equal(plain.searchParams.get("token"), "T1");
+  assert.equal(plain.searchParams.get("category_id"), null);
+
+  const only = new URL(openapiUrl(api, "T1", "202611121600", "17,11,20,7,19,22"));
+  assert.equal(only.searchParams.get("category_id"), "17,11,20,7,19,22");
+
+  const dirty = new URL(openapiUrl(api, "T1", "202611121600", " 17 , abc, 7 "));
+  assert.equal(dirty.searchParams.get("category_id"), "17,7");
+
+  const blank = new URL(openapiUrl(api, "T1", "202611121600", "   "));
+  assert.equal(blank.searchParams.get("category_id"), null);
+
+  const injected = new URL(openapiUrl(api, "T1", "202611121600", "1&token=evil"));
+  assert.equal(injected.searchParams.get("category_id"), null);
+  assert.deepEqual(injected.searchParams.getAll("token"), ["T1"]);
 });

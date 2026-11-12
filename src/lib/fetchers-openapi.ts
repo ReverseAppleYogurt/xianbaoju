@@ -5,6 +5,7 @@ import { assertPublicUrlDeep } from "./ssrf.ts";
 import {
   cnMinute,
   itemToRaw,
+  openapiUrl,
   planMinutes,
   shiftMinute,
   type OpenapiPost,
@@ -22,6 +23,8 @@ const TICK_BUDGET_MS = 20_000;
 type Config = {
   limit?: number;
   catchupMax?: number;
+  /** 可选：只拉指定分类（文档的 category_id，多个用英文逗号分隔）；留空 = 不限分类 */
+  categoryIds?: string;
 };
 
 function parseConfig(raw: string): Config {
@@ -79,6 +82,7 @@ export async function openapiItems(
   const cfg = parseConfig(source.config);
   const limit = Math.min(Math.max(Number(cfg.limit ?? 50) || 50, 1), 50);
   const catchupMax = Math.min(Math.max(Number(cfg.catchupMax ?? 20) || 20, 1), 60);
+  const categoryIds = String(cfg.categoryIds ?? "");
 
   const target = shiftMinute(cnMinute(), -1);
   const cursor = dryRun ? "" : await readCursor(source.id);
@@ -104,7 +108,8 @@ export async function openapiItems(
         token,
         minute,
         fetchImpl,
-        Math.max(2_000, Math.min(REQUEST_TIMEOUT_MS, remain))
+        Math.max(2_000, Math.min(REQUEST_TIMEOUT_MS, remain)),
+        categoryIds
       );
     } catch (err) {
       const message = scrub(err instanceof Error ? err.message : String(err));
@@ -153,15 +158,12 @@ async function fetchMinute(
   token: string,
   minute: string,
   fetchImpl: typeof fetch,
-  timeoutMs: number
+  timeoutMs: number,
+  categoryIds: string
 ): Promise<unknown[]> {
-  const url = new URL(api.toString());
-  url.searchParams.set("minute", minute);
-  url.searchParams.set("token", token);
-
   let res: Response;
   try {
-    res = await fetchImpl(url.toString(), {
+    res = await fetchImpl(openapiUrl(api, token, minute, categoryIds), {
       headers: { "User-Agent": UA, Accept: "application/json" },
       redirect: "manual",
       signal: AbortSignal.timeout(timeoutMs),
