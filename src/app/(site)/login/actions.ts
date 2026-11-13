@@ -65,7 +65,13 @@ async function captchaRejected(formData: FormData): Promise<boolean> {
   const jar = await cookies();
   const id = jar.get(CAPTCHA_COOKIE)?.value ?? "";
   const input = normalizeCaptchaInput(formData.get("captcha"));
-  const valid = Boolean(id) && input.length === CAPTCHA_LENGTH && (await consumeCaptcha(id, input));
+  // 无票据（未出图 / cookie 已过期）时没有可消耗的行：早退，避免两次 0 行 UPDATE
+  // 仍触发 persist + 全站读缓存失效（独立终审新问题 2）。
+  if (!id) return true;
+  // 不能再让 && 短路：无条件消费一次（其失败分支本身就会把票据置 used=1），
+  // 输入长度只决定本次是否放行，不影响「提交一次必消耗一张图」。
+  const consumed = await consumeCaptcha(id, input);
+  const valid = input.length === CAPTCHA_LENGTH && consumed;
   if (id) jar.delete(CAPTCHA_COOKIE);
   return !valid;
 }
@@ -236,12 +242,8 @@ export async function registerAction(formData: FormData) {
     redirect(withNext(backTo("register", email, "&sent=1&error=code"), next));
   }
 
-  const existing = await findUserByEmail(email);
-  if (existing?.password_hash) {
-    redirect(withNext(backTo("register", email, "&sent=1&error=exists"), next));
-  }
-
-  // 邮箱验证码先消费：没通过邮箱验证就不该落密码（否则等同于无条件注册）
+  // 邮箱验证码先消费：没通过邮箱验证就不该落密码（否则等同于无条件注册）；
+  // 也不能在读库/判重之前提前返回，否则「该邮箱有没有账号」可被无码枚举。
   if (!(await consumeLoginCode(email, code))) {
     if (!rateLimit(`login-verify:email:${email}`, 10, 10 * 60_000).ok) {
       redirect(withNext("/login?mode=register&error=rate", next));
@@ -249,27 +251,35 @@ export async function registerAction(formData: FormData) {
     redirect(withNext(backTo("register", email, "&sent=1&error=invalid"), next));
   }
 
+  const existing = await findUserByEmail(email);
+  // 已设过密码 / 并发抢占失败统一走同一个提示，不暴露账号当前是哪种状态。
+  if (existing?.password_hash) {
+    redirect(withNext(backTo("register", email, "&sent=1&error=exists"), next));
+  }
+
   const hash = await hashPassword(password);
   const nickname = email.split("@")[0].slice(0, 16);
 
   let userId = existing?.id ?? 0;
   if (existing) {
-    const okSet = await setUserPassword(existing.id, hash);
-    if (!okSet) redirect(withNext("/login?mode=register&error=create", next));
-  } else {
-    await createUserWithPassword(email, nickname, hash);
-    const created = await findUserByEmail(email);
-    if (!created) redirect(withNext("/login?mode=register&error=create", next));
-    userId = created.id;
-    // 并发注册同一邮箱时 INSERT OR IGNORE 会静默跳过，这里补写密码，
-    // 避免出现「注册成功但密码是空的」——那种账号密码登录永远进不来。
-    if (!created.password_hash) {
-      const okSet = await setUserPassword(created.id, hash);
-      if (!okSet) redirect(withNext("/login?mode=register&error=create", next));
+    // CAS 只允许给「无密码」账号补写；返回 false 说明并发者已写入密码，绝不签会话。
+    if (!(await setUserPassword(existing.id, hash))) {
+      redirect(withNext(backTo("register", email, "&sent=1&error=exists"), next));
     }
+  } else {
+    // 只有本次 INSERT 真的落行才允许签会话：OR IGNORE 命中说明并发者先注册了。
+    if (!(await createUserWithPassword(email, nickname, hash))) {
+      redirect(withNext(backTo("register", email, "&sent=1&error=exists"), next));
+    }
+    const created = await findUserByEmail(email);
+    // 回查还要确认 hash 就是本次写入的那份，否则同样不签会话。
+    if (!created || created.password_hash !== hash) {
+      redirect(withNext(backTo("register", email, "&sent=1&error=exists"), next));
+    }
+    userId = created.id;
   }
 
-  if (!userId) redirect(withNext("/login?mode=register&error=create", next));
+  if (!userId) redirect(withNext(backTo("register", email, "&sent=1&error=exists"), next));
   await setUserCookie(userId);
   redirect(safeNext(next));
 }

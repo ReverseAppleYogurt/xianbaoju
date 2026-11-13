@@ -55,6 +55,69 @@ async function gotoWithCaptcha(page: Page, url: string) {
   await page.fill("#captcha", code);
 }
 
+const CAPTCHA_COOKIE = "zh_cap";
+const SESSION_COOKIE = "zh_user";
+
+/** 读当前浏览器持有的图形验证码票据 id（httpOnly；答案仍只在 e2e.db 的 captchas 表）。 */
+async function readCaptchaTicket(page: Page): Promise<string> {
+  const jar = await page.context().cookies();
+  const id = jar.find((c) => c.name === CAPTCHA_COOKIE)?.value ?? "";
+  expect(id, "出图后浏览器应拿到 zh_cap 票据").not.toBe("");
+  return id;
+}
+
+/** 按票据 id 查 captchas.used；行被下一次出图的清理删掉时返回 undefined。 */
+function readCaptchaUsed(id: string): number | undefined {
+  const dbPath = path.join(process.cwd(), "data", "e2e.db");
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const row = db.prepare("SELECT used FROM captchas WHERE id = ?").get(id) as
+      { used?: number } | undefined;
+    return row?.used;
+  } finally {
+    db.close();
+  }
+}
+
+/** 注册一个带密码的账号（与既有注册链路同口径），供负向用例复用。 */
+async function registerWithPassword(page: Page, email: string, password: string) {
+  await page.goto("/login?mode=register");
+  await page.fill("#email", email);
+  await page.getByRole("button", { name: "获取验证码" }).click();
+  await page.waitForURL(/sent=1|error=smtp|error=send/);
+
+  let mailCode = "";
+  for (let i = 0; i < 20 && !mailCode; i++) {
+    mailCode = readLoginCode(email) ?? "";
+    if (!mailCode) await page.waitForTimeout(250);
+  }
+  expect(mailCode).toMatch(/^\d{6}$/);
+
+  await gotoWithCaptcha(page, `/login?mode=register&sent=1&email=${encodeURIComponent(email)}`);
+  await page.fill("#code", mailCode);
+  await page.fill("#reg-password", password);
+  await page.fill("#reg-confirm", password);
+  await page.getByRole("button", { name: "注册并登录" }).click();
+  await page.waitForURL((url) => !url.pathname.startsWith("/login"));
+  // 服务端把昵称截到 16 字符（actions.ts 的 nickname = email 前缀 .slice(0, 16)）
+  await expect(page.locator(".masthead")).toContainText(email.split("@")[0].slice(0, 16));
+  // 退出：清 cookie，保证后面三段负向断言都从「未登录」开始
+  await page.context().clearCookies();
+}
+
+/** 图形验证码被拒后不得签发会话：不能只断言 URL。 */
+async function expectCaptchaRejected(page: Page) {
+  await expect(page).toHaveURL(/\/login\?.*error=captcha/);
+  await expect(page.locator(".notice.warn")).toContainText("图形验证码");
+  // 顶栏仍是「登录」而不是昵称；服务端若忽略 captcha 会签发会话并跳到 /favorites
+  await expect(page.locator(".masthead")).toContainText("登录");
+  const jar = await page.context().cookies();
+  expect(
+    jar.some((c) => c.name === SESSION_COOKIE),
+    "不得签发 zh_user 会话"
+  ).toBe(false);
+}
+
 test("用户：邮箱验证码登录 → 收藏 → 收藏页可见", async ({ page, errors }) => {
   const email = `e2e${Date.now()}@example.com`;
 
@@ -141,6 +204,78 @@ test("用户：邮箱+密码注册 → 退出 → 密码登录（含图形验证
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await page.waitForURL((url) => !url.pathname.startsWith("/login"));
   await expect(page.locator(".masthead")).toContainText(email.split("@")[0]);
+
+  expect(errors).toEqual([]);
+});
+
+test("用户：图形验证码负向断言（错误码 / 空码 / 重放已消费票据）", async ({ page, errors }) => {
+  const email = `cn${Date.now()}@example.com`;
+  const password = "Passw0rd-E2E-9";
+  const loginUrl = `/login?mode=password&email=${encodeURIComponent(email)}`;
+  // 用「已注册 + 密码正确」的账号：服务端一旦完全忽略 captcha 字段，
+  // 下面每一段都会直接签发会话，URL / 顶栏 / zh_user 断言同时变红。
+  await registerWithPassword(page, email, password);
+
+  // (a) 提交错误图形码（4 位、与该票据答案不同）
+  await gotoWithCaptcha(page, loginUrl);
+  const wrongTicket = await readCaptchaTicket(page);
+  const rightCodeA = await page.locator("#captcha").inputValue();
+  const wrongCode = (rightCodeA[0] === "A" ? "B" : "A") + rightCodeA.slice(1);
+  expect(wrongCode).not.toBe(rightCodeA);
+  await page.fill("#captcha", wrongCode);
+  await page.fill("#email", email);
+  await page.fill("#password", password);
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expectCaptchaRejected(page);
+  expect(readCaptchaUsed(wrongTicket), "答错后该票据不得仍为 used=0").toBe(1);
+
+  // (b) 提交空图形码：服务端必须同样消耗票据（captchaRejected 不再短路）
+  await gotoWithCaptcha(page, loginUrl);
+  const emptyTicket = await readCaptchaTicket(page);
+  // #captcha 带 required，浏览器原生校验会拦住空值提交；这里要测服务端校验，先摘掉它
+  await page.locator("#captcha").evaluate((el) => el.removeAttribute("required"));
+  await page.fill("#captcha", "");
+  await page.fill("#email", email);
+  await page.fill("#password", password);
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expectCaptchaRejected(page);
+  expect(readCaptchaUsed(emptyTicket), "空码提交后票据也必须置 used").toBe(1);
+  const jarAfterEmpty = await page.context().cookies();
+  expect(
+    jarAfterEmpty.find((c) => c.name === CAPTCHA_COOKIE)?.value,
+    "空图形码提交后票据应解绑"
+  ).not.toBe(emptyTicket);
+
+  // (c) 重放同一张已消费票据
+  await gotoWithCaptcha(page, loginUrl);
+  const replayTicket = await readCaptchaTicket(page);
+  const replayCode = await page.locator("#captcha").inputValue();
+  await page.fill("#captcha", (replayCode[0] === "A" ? "B" : "A") + replayCode.slice(1));
+  await page.fill("#email", email);
+  await page.fill("#password", password);
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expectCaptchaRejected(page);
+  expect(readCaptchaUsed(replayTicket), "已消费票据不得仍为 used=0").toBe(1);
+
+  // 重新出一张新图，再把「已消费票据」的 id 塞回 httpOnly cookie，用它的正确答案重放
+  await gotoWithCaptcha(page, loginUrl);
+  const jarNow = await page.context().cookies();
+  await page.context().addCookies([
+    {
+      name: CAPTCHA_COOKIE,
+      value: replayTicket,
+      domain: new URL(page.url()).hostname,
+      path: "/",
+      httpOnly: jarNow.find((c) => c.name === CAPTCHA_COOKIE)?.httpOnly ?? true,
+      secure: false,
+      sameSite: "Lax",
+    },
+  ]);
+  await page.fill("#captcha", replayCode);
+  await page.fill("#email", email);
+  await page.fill("#password", password);
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await expectCaptchaRejected(page);
 
   expect(errors).toEqual([]);
 });

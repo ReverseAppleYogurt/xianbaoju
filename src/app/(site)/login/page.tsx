@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto";
 import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { currentUser } from "@/lib/user-auth";
@@ -16,7 +17,7 @@ const ERRORS: Record<string, string> = {
   rate: "操作太频繁，请稍后再试",
   smtp: "站点未配置邮件服务，暂时无法发送验证码，请联系管理员",
   send: "验证码邮件发送失败，请稍后重试或联系管理员",
-  captcha: "图形验证码不正确，已换一张，请重新输入",
+  captcha: "图形验证码不正确或已失效，请按新图重新输入",
   credential: "邮箱或密码不正确",
   nopwd: "该邮箱还没有设置密码：请到「注册」设置密码，或改用邮箱验证码登录",
   password: "请填写密码",
@@ -54,6 +55,13 @@ export default async function LoginPage({
   const sp = await searchParams;
   const email = sp.email ?? "";
   const next = safeNext(sp.next);
+  // 提交失败（任何 error）后 actions.ts 的 captchaRejected 都会删掉 zh_cap cookie，
+  // 旧图对应的票据已作废。给 CaptchaField 一个每次回跳都不同的 refreshKey，强制重挂载换图；
+  // 否则软导航复用组件实例，用户改正密码后仍必然 error=captcha。
+  // 纯用 searchParams 拼 key 不够：连续两次 error=captcha 且 email 不变时 URL 完全相同，
+  // key 不变就仍会锁死；故仅在「有 error 的回跳」追加服务端 nonce。
+  // 首屏（无 error）固定空串：SSR 输出里没有任何随机值，hydration 不会 mismatch。
+  const captchaRefreshKey = sp.error ? `${sp.error}:${randomUUID()}` : "";
   const sent = Boolean(sp.sent);
   // 旧链接 /login?sent=1&email=... 没有 mode，按验证码模式处理，保持向后兼容
   const mode: Mode =
@@ -127,7 +135,7 @@ export default async function LoginPage({
                 required
               />
             </div>
-            <CaptchaField />
+            <CaptchaField refreshKey={captchaRefreshKey} />
             <button className="btn btn-primary" type="submit" style={{ width: "100%" }}>
               登录
             </button>
@@ -261,7 +269,7 @@ export default async function LoginPage({
                 required
               />
             </div>
-            <CaptchaField />
+            <CaptchaField refreshKey={captchaRefreshKey} />
             <button className="btn btn-primary" type="submit" style={{ width: "100%" }}>
               注册并登录
             </button>

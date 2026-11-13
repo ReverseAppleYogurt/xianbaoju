@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { NextResponse } from "next/server";
+import { NextResponse, type NextRequest } from "next/server";
 import { CAPTCHA_COOKIE, CAPTCHA_TTL_MS, buildCaptchaSvg, randomCaptchaCode } from "@/lib/captcha";
 import { insertCaptcha } from "@/lib/queries";
 import { checkCaptchaLimit } from "@/lib/login-limits";
@@ -17,7 +17,14 @@ export const runtime = "nodejs";
  *
  * 响应必须 no-store：验证码图片被缓存住，用户看到的永远是上一张，等于永远失败。
  */
-export async function GET() {
+export async function GET(req: NextRequest) {
+  // 与 src/proxy.ts 同口径：按本次请求的实际协议决定是否下发 Secure。
+  // 纯 HTTP 生产部署带 Secure 会让浏览器直接丢弃票据 cookie，登录/发码 100% 失败。
+  const forwardedProto = (req.headers.get("x-forwarded-proto") ?? "")
+    .split(",")[0]
+    .trim()
+    .toLowerCase();
+  const isHttps = forwardedProto === "https" || req.nextUrl.protocol === "https:";
   const ip = await clientIp();
   if (!checkCaptchaLimit(ip)) {
     return new NextResponse("too many requests", {
@@ -40,8 +47,8 @@ export async function GET() {
   res.cookies.set(CAPTCHA_COOKIE, id, {
     httpOnly: true,
     sameSite: "lax",
-    // 未上 HTTPS 的本地/内网部署不能带 Secure，否则浏览器直接不存 cookie，永远校验失败
-    secure: process.env.NODE_ENV === "production",
+    // 只有本次请求确实走 https 才带 Secure；纯 HTTP 部署必须能存下票据 cookie
+    secure: isHttps,
     path: "/",
     maxAge: Math.floor(CAPTCHA_TTL_MS / 1000),
   });

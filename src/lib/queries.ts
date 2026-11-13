@@ -1127,27 +1127,31 @@ export async function createUser(email: string, nickname: string) {
 
 /**
  * 注册：建号时就带上密码哈希。
- * OR IGNORE 与 createUser 同理（并发注册同一邮箱只落一行），调用方必须回查确认
- * password_hash 真的是自己写进去的那份，否则会出现「注册成功但密码是别人的」。
+ * OR IGNORE 与 createUser 同理（并发注册同一邮箱只落一行），但返回值必须是
+ * 「本次是否真的插入」：changes===1 才代表这行是本请求写的，调用方只能在
+ * 这种情况下签会话，否则会登进并发者刚建好的账号。
  */
 export async function createUserWithPassword(
   email: string,
   nickname: string,
   passwordHash: string
-) {
-  return insert(
+): Promise<boolean> {
+  const changes = await runWithChanges(
     `INSERT OR IGNORE INTO users (email, nickname, role, password_hash, created_at)
      VALUES (?, ?, 'user', ?, ?)`,
     [email, nickname, passwordHash, stampMinutesAgo(0)]
   );
+  return changes === 1;
 }
 
 /** 给「仅验证码登录创建过」的账号补设密码（注册流程里的升级路径） */
 export async function setUserPassword(userId: number, passwordHash: string): Promise<boolean> {
-  const changes = await runWithChanges(`UPDATE users SET password_hash = ? WHERE id = ?`, [
-    passwordHash,
-    userId,
-  ]);
+  // CAS：只对「仍无密码」的账号生效；并发下别人已写入密码时 changes=0，
+  // 调用方必须据此拒绝签会话，不能拿自己的 hash 去登进别人的账号。
+  const changes = await runWithChanges(
+    `UPDATE users SET password_hash = ? WHERE id = ? AND password_hash = ''`,
+    [passwordHash, userId]
+  );
   return changes === 1;
 }
 

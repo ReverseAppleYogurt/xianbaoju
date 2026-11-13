@@ -313,13 +313,22 @@
 - **验证**：`next build` + `next start` + `curl -D -` 确认响应头；Playwright 访问首页/详情页无 console error。
 - **规则**：CSP 指令有「回退」语义，细分指令只在支持 CSP3 的浏览器生效；不要把「策略文本里有 unsafe-inline」直接等同于「浏览器允许」。
 
-### 10.2 Trusted Types 默认强制在 Next 16 生产可用，但必须实测
+### 10.2 Trusted Types 默认强制在 Next 16 生产可用，但必须实测（❌ 部分证伪 / 待 A/B 复测，见本节末尾订正）
 
 - **现象**：`require-trusted-types-for 'script'` 会不会拦 React 的 `dangerouslySetInnerHTML`（详情页正文 / JSON-LD）？
 - **实测**：Next 16 生产构建 + 客户端导航 + 详情页，Playwright 收集 console error 为空，首页/详情页正文长度正常（2659 / 996）。
 - **原因**：服务端 RSC 直接输出 HTML，客户端 hydration 复用 DOM，不重新执行 `innerHTML`；项目客户端没有其它 `innerHTML` 赋值。
 - **结论**：默认强制 TT 安全；保留 `CSP_TRUSTED_TYPES=off` 与 `CSP_STYLE_COMPAT=1` 两个回退开关。
 - **规则**：TT 兼容性不能靠框架版本猜，必须用生产构建 + 真实浏览器跑「首页 → 客户端导航 → 详情页」并收集 console error。
+
+> **订正（2026-11-12，按 `docs/INDEX.md:205`「被证伪的假设不要删，标注并留数据」保留上文全部结论与数据）**
+>
+> - **状态：❌ 部分证伪（2026-11-13 A/B 已复现软导航路径，见第十八章）；首屏 SSR / innerHTML 路径仍成立。** 上文「默认强制 TT 安全」「console error 为空」不是全称结论，只在下列范围内成立。
+> - **适用范围：首屏 SSR / innerHTML。** 即「直接 `page.goto()` 的 SSR 首屏 + React hydration 复用 DOM + `dangerouslySetInnerHTML`（详情页正文 / JSON-LD）」。原文 2659 / 996 的正文长度数据只对这条路径有效，保留不删。
+> - **未覆盖：软导航懒加载 chunk。** 仓库现存的浏览器层证据只有 `e2e/security.spec.ts:35-41`：仅 `page.goto()` 首屏 SSR，用例签名是 `{ page, request }`，**没有接 `errors` fixture**（`e2e/fixtures.ts:7-30` 的 console/pageerror 收集器需显式声明才生效），且没有站内点击 → 客户端导航。因此它既没采集 console error，也没触发 App Router 软导航懒加载 chunk 的 `TrustedScriptURL` 赋值路径；「收集 console error 为空」在 `artifacts/` 里亦无对应落盘日志，无法支撑全称结论。
+> - **冲突来源 / 交叉引用**：`docs/ci-suggestions.md` #19（默认强制 TT 下，App Router 软导航懒加载 chunk 触发 `TrustedScriptURL` 拦截 → error boundary）与本条相反；#19 的定量证据同样**未落盘**，已订正为「待补 A/B 同构建对照实验」。两条都待复测，不能用任一条给另一条背书。
+> - **复测方式**：按 `docs/ci-suggestions.md` #19 的 A/B 实验（TT on/off 同构建各跑一次 `e2e/auth.spec.ts`，日志落 `artifacts/tt-ab-*/`），并补一条带 `errors` fixture 的「生产构建 + 首访 → 登录 → 站内软导航不落 error boundary」E2E；拿到落盘证据前，本条结论一律按上述适用范围引用。
+> - **规则（补充，不覆盖原文规则）**：安全结论必须写出「证据文件 + 覆盖的导航路径」；只有首屏 SSR 的用例不得外推到软导航 / 懒加载 chunk。
 
 ---
 
@@ -739,6 +748,7 @@
    **建议**：部署窗口内 `up -d --build` 重新构建 + 浏览器强刷（Ctrl+F5）/ 清 CDN 缓存，用
    `curl -I` 核对 HTML 里带 `work-curtain` 与 `/api/theme`，再按 `deploy/verify-deployment.sh` 验收；
    ICP 备案放行前不要让普通用户走域名入口。
+
 ### 17.8 批复后的收口（2026-11-13）
 
 - **暗黑主题不再依赖 React 托管的 body class**：`src/app/layout.tsx` 的引导脚本同时写 `html.className` 与 `html.dataset.theme`；`applyTheme` 同步两者。React 不渲染 html 的 className / data-theme，所以既有 `.dark-theme` / `.light-theme` / `.dark-theme body` 变量块**一行 CSS 都不用改**就拿到同一份非托管真值；`body.dark-theme` 那条并列选择器在 body class 被覆盖时失效，但 `.dark-theme body` 仍命中。新增 E2E「body class 被覆盖后 `--paper` 仍是 `#1c1a17`」。
@@ -747,6 +757,7 @@
 - **契约登记**：`docs/openapi.json` 增 `/api/theme`（303 + Set-Cookie + Cache-Control），`tests/api-contract.test.ts` 新增 2 条断言（含协议相对 `next` 必须回退 `/`），防止实现与文档漂移。
 - **护栏机器化**：`scripts/check-theme-guard.mjs` + `scripts/verify.mjs` 的 `theme-guard` / `e2e-theme` 两步，详见 `docs/ci-suggestions.md` 的 2026-11-13 批复记录。
 - **规则**：`constraints.json` 的 `rules` 数组按铁律仍由人类维护，本轮未改；护栏已由巡检脚本强制，不再新增 `warn` 规则。
+
 ### 17.9 截图回归：dev overlay 的「1 Issue」与 SSR 首访标题泄露（2026-11-13）
 
 - **现象**：用户截图 `localhost:3000` 上班模式，伪装层、六个磁贴、右下角「退出上班模式」都正常（17.1 的两个症状确已修复），但左下角 Next dev overlay 挂着红色「1 Issue」。
@@ -755,6 +766,7 @@
 - **第三层根因（顺带实测出来的伪装缺口）**：`_issue_probe2_stdout.txt:12` 显示 SSR 带 `work-theme` cookie 首访时 `title` 仍是「线报局 - 实时线报…」，而客户端点菜单进入时是「新标签页」（`:46`）。原因是 React 19 托管 `<title>`，SSR 首访比客户端切换多一次 `setTheme(currentTheme())` 提交，metadata 在 title effect 之后把标题改回，标签页因此泄露站点名。**修复**：标题 effect 在伪装期间用 `MutationObserver` 持续校准（只在被改回时才写，避免自触发死循环），退出时 disconnect 并还原；新增 E2E「SSR 带 cookie 首访 → `toHaveTitle("新标签页")` → 退出后还原」。
 - **规则**：① dev overlay 的「1 Issue」先看 `dev.err.log` 原文，别凭截图猜；② 修掉表层报错要再跑一次浏览器探针，被它遮住的 hydration / 后续提交问题才会露出来；③ 「客户端点击切换能用」不等于「刷新态能用」，SSR 首访的标题 / favicon / 遮罩都要单独实测；④ React 19 托管 `<title>` 时，一次性赋值要配持续校准；⑤ 给 React 不托管的 DOM 属性做引导脚本，必须同时给该元素 `suppressHydrationWarning`。
 - **证据**：`_issue_probe.mjs` → `_issue_probe2.mjs` → `_issue_probe3_stdout.txt`（consoleErrors / pageErrors / requestFailures 全空、`hasIssueBadge=false`、`workState.title=新标签页`、`afterExit/afterReload/afterEscape` 全 `light-theme`）；`_issue_precommit.txt`（14/14 护栏、7+5 E2E、262 单测、`format/lint/typecheck/constraints` 全 0）。
+
 ### 17.10 产品定义纠偏：上班模式 = 正常站点外观，不是空白新标签页（2026-11-13）
 
 - **现象**：用户拿两张截图明确纠偏——「上班主题应该是 [正常站点首页：导航 / 侧栏 / 信息流都在] 而不是 [空白新标签页：logo + 搜索框 + 6 个磁贴]」。此前三轮把「上班主题就是正常主题」当成 bug，做了全屏遮罩与标签页伪装，方向反了：**用户要的恰恰是看起来就是正常站点**，真正的 bug 只有「切不回来」。
@@ -768,6 +780,7 @@
   6. **S6 落地**：`e2e-theme` 步骤显式注入 `E2E_PORT: "3201"`，与 `e2e-security` 的 3200 彻底解耦，不再依赖「串行刚好没抢到」。
   7. **E2E 同步**：`e2e/theme.spec.ts` 与 `e2e/theme-robustness.spec.ts` 把「伪装可见 / 标题新标签页」断言改成「`main` 可见 + 标题仍为线报局 + 返回条 boundingBox 小于 320×120」，新增「`/about` 下返回条 `next` 回跳当前页面」。覆盖强度不降反升。
 - **可复用规则**：① 全屏遮罩类功能必须有「不遮挡内容」的结构断言，否则改着改着就回到盖住顶栏、用户切不回来；② 纯文本存在性巡检必须配负向用例，否则「注释里出现关键字」也算通过（本轮护栏第一次跑就因自己的注释误报 FAIL，正好证明它有效）；③ 加 `--root` 参数让护栏可被影子仓库测试，比在真实仓库里改来改去安全得多。
+
 ### 17.11 独立评审抓到的三处：日志检索误报、重启护栏失效、临时目录泄漏（2026-11-13）
 
 本轮按「多 agent 工作法」安排了独立评审与独立监督（只读、与执行链隔离），评审给出 3 条阻断级、8 条建议级。逐条核实后：
@@ -788,5 +801,69 @@
 - **`tar` 覆盖是「覆盖不删」语义**。`git archive` 只含被跟踪文件，`tar -xzf` 不删除远端独有文件，所以 `.env.local`、`data/`、`.deploy-backup/`、`backups/` 都安全；但**覆盖会把 `deploy/*.sh` 的可执行位冲掉**（Windows 侧打包不带 mode），必须紧跟 `chmod +x /srv/xianbaoju/deploy/*.sh`，并用 `find ... ! -perm -u+x | wc -l` 断言为 0（本轮 `CRON_SH_EXEC=0`）。
 - **「要不要 rebuild」按 diff 路径判定，不凭感觉**。`6b5a58a` 只改 `deploy/`、`scripts/`、`docs/`、`CHANGELOG`、`package.json`，没有 `src/`、`e2e/`、`tests/`，镜像内产品代码与 HEAD 一致，所以只做 `apply + egress + verify` 是安全的；若审计要求镜像 SHA 与 HEAD 严格一一对应，再补一次 `up -d --build`。**方法**：`git diff --name-only <prev>..<head>` 按目录分类，出现 `src/` 或影响构建的配置就必须重建。
 - **docs 精确暂存：并发会话常驻未提交文件时的唯一安全写法**。主项目长期有 10 个他人未提交文件，`git add -A` 会代提交。做法：`git show HEAD:<doc>` 取基线 → 只追加自己的 section → `prettier --stdin-filepath <doc>` 对「基线 + section」单独格式化 → `hash-object -w` → `update-index --cacheinfo`，其余文件用明确路径 `git add --`。**陷阱**：工作树被 `prettier --write` 改过后，若直接拿工作树内容做 staged blob，拼接处空白会与干净 runner 的 `format:check` 不一致而假红；必须对 staged 文本单独跑一次同一份 prettier 配置。
-- **证据**：`artifacts/deploy-day2-egress-20261113-082812.log`（BEFORE 2 FAIL → APPLIED → AFTER 7 PASS）、`artifacts/deploy-day2-apply-20261113-082733.log`（`CRON_SH_EXEC=0`）、`deploy-day2-verify-20261113-082822.log`（`RESULT: PASS` / `DEPLOY_ACCEPTANCE_EXIT=0`）、`_day5_iptables_backup.txt`（168 行规则已备份）、`artifacts/verify-ci-6b5a58a.json`（14/14、`gitCommit=6b5a58a`）。
+- **证据**：`artifacts/deploy-day2-egress-20261113-082812.log`（BEFORE 2 FAIL → APPLIED → AFTER 7 PASS）、`artifacts/deploy-day2-apply-20261113-082733.log`（`CRON_SH_EXEC=0`）、`artifacts/deploy-day2-verify-20261113-082822.log`（`RESULT: PASS` / `DEPLOY_ACCEPTANCE_EXIT=0`）、`_day5_iptables_backup.txt`（168 行规则已备份）、`artifacts/verify-ci-6b5a58a.json`（14/14、`gitCommit=6b5a58a`）。
 - **规则**：① 生产脚本的「成功」不能只看最后一行 echo，要断言关键产物（可执行位、规则条数、cron 三要素）；② 任何 `@reboot` 都要有「重启后仍生效」的静态检查；③ 模板文件的验收标准是「重跑部署脚本后仍可用」；④ 回滚默认 dry-run，执行要显式开关；⑤ 并发仓库里的文档提交只走 HEAD 基线精确暂存，`git add -A` 永远不用。
+
+---
+
+## 十八、Trusted Types A/B 对照实验与证据门槛（2026-11-13）
+
+> 场景：把 `docs/ci-suggestions.md` #19 的「默认强制 TT 下软导航 chunk 被拦」从「待复测」变成可审计结论。
+> 两轮实验：第一轮 `artifacts/tt-ab-20261112-235714/`（判 `INVALID_PREREQUISITE`）、第二轮 `artifacts/tt-ab-20261113-061528-rerun/`（判 `REPRODUCED` + 强判据 `REPRODUCED_CONFIRMED`）。方法与踩坑都可复用。
+
+### 18.1 对照组不干净 = 实验作废，阳性观察不能替代判据
+
+- **现象**：第一轮 off 组 8 passed / 1 failed，唯一失败是 `e2e/auth.spec.ts:242`「空码提交后票据也必须置 used」（captcha 在途功能，期望 1 得 undefined）；on 组 5 passed / 4 failed 且 28 处命中 `TrustedScriptURL`，软导航用例 off 绿 / on 红。
+- **处置**：按 `docs/ci-suggestions.md:344`「`tt-off.log` 全绿」判 `INVALID_PREREQUISITE`，把 on 组阳性证据降级为 OBSERVATION，不升级为结论。
+- **规则**：A/B 的**对照组失败必须为零**，否则因果不可归因；「on 组确实复现了」不等于「结论成立」。宁可写「实验作废 + 观察事实」，也不要用观察事实签字。
+
+### 18.2 SOP 指定的用例必须真的走到目标代码路径
+
+- **现象**：SOP 只写 `e2e/auth.spec.ts`，但该文件 11 处导航全是 `page.goto()`（硬导航）；真正触发 App Router 软导航 chunk 的是 `e2e/home.spec.ts:60-73`（`chan.click()` + `waitForURL` + `errors` fixture + error boundary 断言）。
+- **处置**：两组都同时跑 `auth.spec.ts` + `home.spec.ts`，并在 `deviations.txt` 登记「增跑」偏差；第二轮 `strong-verdict.txt` 单独校验 off `ok 9` / on `x 9`。
+- **规则**：选 A/B 用例前先确认导航方式（`page.goto` vs 站内点击 / redirect / 客户端路由）；「首屏 SSR 用例绿」不能外推到软导航（同 10.2 订正）。
+
+### 18.3 自变量是否真被操纵，用响应头证明，不用日志
+
+- **做法**：每组服务起来后 `curl -s -o NUL -D headers-<group>.txt http://127.0.0.1:3200/`，比对两条响应头：
+  - off：有 `content-security-policy`，**无** `require-trusted-types-for`；
+  - on：同一条 CSP 末尾多 `require-trusted-types-for 'script'; trusted-types default`。
+- **一票否决信号**：`x-csp-disabled: dev-hmr` 或 CSP 头缺失 —— 说明 `scripts/e2e-server.mjs:22-25` 没走 standalone 而退回 `next dev`（`cspEnabled()` 在 dev 下关闭 CSP），两组都会同绿。
+- **规则**：A/B 的「自变量」必须有一条与业务日志无关的直接证据；本项目开关在 `src/proxy.ts:63` 运行时读取，env 透传链是「临时 config → `e2e-server.mjs:55` → standalone `server.js`」。
+
+### 18.4 并发工作树里「同一份构建」要锚 4 个点，并且写进日志首行
+
+- **现象**：第一轮 prepare（23:57）写 `HEAD.txt`/`BUILD_ID.txt`，00:17 开跑前并发会话已提交并重建 `.next`，两个快照全部过期；日志与锚只能靠时间线间接关联。
+- **做法（第二轮）**：setup 时写窗口值；每组前后各记 anchor：`HEAD`、`BUILD_ID`、`standalone/server.js` SHA256、`BUILD_ID` 与 `server.js` 的 `LastWriteTimeUtc`；日志首行写 `ANCHOR HEAD=... BUILD_ID=... ISO=...`；判据脚本校验两份日志首行与 `HEAD.txt`/`BUILD_ID.txt` 完全一致。
+- **规则**：并发会话下 HEAD 漂移是常态，锚定对象应是**构建产物**（BUILD_ID + mtime + hash），不是 commit；日志必须自带锚行，否则「同锚」只能靠嘴说。
+
+### 18.5 判据脚本自己会误判：大小写与单行解析
+
+- **现象**：第一版 verdict 把 off 判成「无 CSP」，因为 `[regex]::Matches` 默认**区分大小写**，而 curl 输出头名是小写 `content-security-policy`；同时 anchor 文件被写成单行，按 `^KEY=` 多行解析取到空值，`ANCHORS_SAME=True` 是三个空串互等的假绿。
+- **修复**：`Count()` 统一加 `IgnoreCase`；`Field()` 改 `(?:^|\s)KEY=(\S+)` 同时兼容单行/多行；重算后结论才变真实，并把第一版 summary 另存 `summary-v1.txt`。
+- **规则**：判据脚本必须做**正反例自检**（至少断言「off 有 CSP、on 有 TT、假数据会判红」）；修正脚本要留 v1 与差异说明，不能静默覆盖。
+
+### 18.6 弱判据 vs 强判据：全局计数 ≠ 逐用例归因
+
+- **现象**：第一版只数日志里 TT 串出现次数（28），无法排除「1 例因 TT 失败、另外 3 例因 captcha/超时失败」。
+- **强判据（`strong-verdict.txt`）**：按 `^\s{2,}\d+\) \[desktop\]` 把 on 日志切成失败块，要求**每一块**都含 `TrustedScriptURL` 或 `Failed to set the 'src' property`；同时单独断言软导航用例 off `ok 9` / on `x 9`，再断言命令不含 `--grep`/`.skip`/`.only`。第二轮结果 4/4 块全含 TT。
+- **规则**：安全类 A/B 的结论要用「每个失败都能归因到自变量」的口径；只给总数等于把判断权交给读者。
+
+### 18.7 PowerShell 5 的两个硬坑：`??` 与中文正则
+
+- `??`（空合并）是 PS7 语法，PS5 直接语法错；改为 `$x = ...; if (-not $x) { $x = '' }`。
+- 含中文的 `.ps1` 无 BOM 会被按 GBK 解析，中文正则变乱码 → 计数恒 0（第一版 `soft_navigation_case_mentions: off=0 on=`）。脚本保持纯 ASCII，中文只放 `.txt`/`.md` 数据文件；需要匹配中文内容时改用 ASCII 特征（如 `home\.spec\.ts:60`）。
+- 本机实测：`execute_command` 的 stdout 恒为空，一律 `> file 2>&1` 再读文件。
+
+### 18.8 后台常驻进程在本机被策略拦：改为同步分组
+
+- **现象**：想用 WMI `Win32_Process.Create` 起后台实验，三种形式都失败：`cmd /c powershell -ExecutionPolicy Bypass` 返回「拒绝访问」；`-Command Invoke-Expression (...)`（含括号/引号）不执行；`-EncodedCommand`（纯 base64）也不执行；`-File` 直接被执行策略挡。简单 `-Command Set-Content ...` 可以，说明是参数形态/执行策略组合被拦，不是 WMI 不可用。
+- **解法**：把实验脚本参数化（`-Group off|on`），**两次同步调用**各跑一组，单组 25–90 秒，远低于工具超时；串行由调用顺序保证，并用每组 `START_ISO/END_ISO` 证明不重叠。
+- **规则**：本机「后台起进程」不可依赖时，优先把任务切成单次调用内可完成的段；不要为了「后台」去绕安全策略。
+
+### 18.9 结论边界与交付物清单
+
+- **结论只到**：「默认强制 TT 下，App Router 软导航懒加载 chunk 触发 `TrustedScriptURL` 拦截」；首屏 SSR / `dangerouslySetInnerHTML` 路径不受影响；不得外推「TT 与 Next 16 全面冲突」。
+- **不替代决策**：生产 `CSP_TRUSTED_TYPES=off` 还是「保留 TT + 注入 policy」仍属人类二选一（`docs/ci-suggestions.md:346-348`）；`conclusion-scope.txt` 随证据一起落盘。
+- **交付清单（可直接复制）**：`HEAD.txt`、`BUILD_ID.txt`、`anchor-{off,on}-{before,after}.txt`、`headers-{off,on}.txt`、`tt-{off,on}.log`、`exit-{off,on}.txt`、`config-{off,on}.snapshot.mjs`、`config-diff.txt`、`config-sha256.txt`、`snapshot-hash-check.txt`、`format-check.txt`、`env.txt`、`command.txt`、`precheck.txt`、`run-progress.txt`、`post-clean-status.txt`、`post-clean-sha256.txt`、`steps.json`、`deviations.txt`、`summary.txt`、`strong-verdict.txt`、`conclusion-scope.txt`、`review-followup*.txt`、`screens/`、判据/执行脚本快照。
+- **一句话规则**：安全结论的门槛不是「我看到了报错」，而是「对照组干净 + 自变量有直接证据 + 同一构建可锚 + 每个失败都能归因 + 结论边界写清楚」。

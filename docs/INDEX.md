@@ -234,7 +234,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health
 | 6 | **单实例内存态限流**，多实例前必须 PG + Redis | 有 `docs/PG迁移.md`；日增超 1 万或需水平扩容时再启动，勿提前重构 |
 | 7 | **本机磁盘曾 0 字节可用**，导致 `write_to_file` 写空、外部命令静默失败（2026-11-12 实测） | 接手先 `Get-PSDrive C` 看剩余空间，低于 2GB 立即清理（`%TEMP%`、`.next`、旧 `artifacts/`、CrashDumps）；写完必须复核文件非空 |
 | 8 | **生产目录无 `.git`、靠增量上传**，源码会漂移（16.4）；上游评论脚本已具备但**服务器 `comments=0`、未在生产跑** | 维护窗口改 `git clone + checkout <tag>`；评论按 `scripts/cjx8-comments.mjs`（默认 `pending`，先审后发）挂低频 cron，验收看后台「上游」筛选 |
-| 9 | **ci.yml / docker.yml 干净 runner 结果未由人确认** | 到 Actions 页核对；本机 full 证据 `artifacts/verify-20261112-175433.json`（11/11、`gitCommit=84c1b74`）只代表本机自证 |
+| 9 | **ci.yml / docker.yml 干净 runner 结果已核对（2026-11-13）** | `758088e` 上 CI / Docker / E2E 三个 `push` 运行全 `success`，干净 runner 证据 `artifacts/verify-ci-758088e.json`（`mode=full` / 14/14 / `failed=0` / `gitCommit=758088e`）；dependabot `pull_request` 分支的红色运行不计入放行判据。每次放行仍按第 2 节四件套现场复核 |
 
 > 需要人类账号 / 资质 / 法务的动作汇总在 `docs/人工待办.md`。AI 不要代做实名、绑卡、验证码、生成推广链接、提现。
 
