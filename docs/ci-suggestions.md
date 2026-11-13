@@ -503,3 +503,24 @@
   8. **`/api/captcha` 未登记 `docs/openapi.json`**：建议补 200 SVG / 429 两条契约，或明确写成「不进 OpenAPI」的豁免说明。
   9. **归一化截断**（`src/lib/captcha.ts:32` `.slice(0, 4)`）：建议改为超长直接判无效，让答案长度成为独立信号。
 - **需要用户提供**：① 是否批准新增 `scripts/check-docs-structure.mjs`（推荐，风险最低）；② 发码链路走建议 A 还是 B；③ 是否批准把 `e2e/auth.spec.ts` 纳入 `verify --full`；④ `eslint-disable` 是否豁免。
+
+---
+
+## #23 CI 建议单：应急预案落地与三类流程复发（2026-11-14，AI 提；交人落地）
+
+- **复发问题**：① 远程脚本 `docker compose exec -T` 消费 `echo <b64> | base64 -d | bash -s` 的脚本 stdin，吞掉后续命令（2026-11-13 部署 apply 中断 + verify step 截断，同类第 2 次；此前只有工作区 `DELIVERY-20261113.md` 记录，仓库无条目）；② 「新增破坏性脚本默认必须 dry-run」只有 `docs/BUG经验录.md` 17.12 经验、无独立建议单；③ 文档章节 / 交叉引用漂移已由 **#22** 记录，本单不重复提。
+- **根因层级**：流程（远程命令 stdin 管理 + 新脚本安全默认值 + 护栏无 CI 入口），非类型 / 数据 / 环境。
+- **本轮已落地（AI 可做部分）**：
+  - `deploy/self-heal.sh`：独立探测（nginx 80 的 200 + CSP、app health、container healthy）、独立失败计数、flock、30 分钟最多 2 次冷却、避开采集 worker flock、**默认 ACTIVE 可自动重启**、`--dry-run` 只报告且不写冷却状态；只处理进程 / 健康崩溃，配置漂移与内容篡改不在自动范围。
+  - `deploy/integrity-baseline.sh`：`init` 仅在可信部署后生成基线（`/var/lib/xianbaoju/`，root 600，位于 APP_DIR 之外），`check` 默认只读；**基线缺失即 FAIL**，覆盖 `src/`、`scripts/`、`deploy/`、`public/`、`next.config.ts`、`docker-compose.yml`、`Dockerfile`、`package*.json` + nginx 运行配置 + SQLite `integrity_check`；「基线外新增文件」只报告不删除。
+  - `scripts/check-emergency.mjs`：只读巡检 + `--self-test` 负向用例（破坏必须被抓到）；**未接入 `scripts/verify.mjs` STEPS**。
+  - `scripts/prune-activities.mjs`：默认 dry-run、`--apply` 才写；按 `end_at` **全时刻** + 保留期物理删除过期活动、导出 JSON、在线备份；**不写 `is_active`**（避免清空 `/huodong` 的「已结束 / 存档」区，见 `src/lib/queries.ts:288-305`）。
+  - `docs/INCIDENT-RESPONSE.md`：崩溃 / 篡改 / 密钥 / 数据四类 SOP，写明自动边界、回滚点、备案期限制与需人动作。
+- **独立评审修正（保留作审计基线）**：① 默认 dry-run 不算「自动恢复」→ self-heal 改为默认 ACTIVE；② 不能复用 `health-cron.sh` 的混合 STATE → 自建计数；③ 基线放 `artifacts/` 会随 `.gitignore` 丢失 → 放 `/var/lib` 且缺失即 FAIL；④ 活动软下架 `is_active=0` 会清空存档区 → 改为只按 `end_at` 删除超期行；⑤ `restart web` 不能修配置漂移 → SOP 分三类，后两类列人动作。
+- **建议脚本（推荐，交人）**：新增 `.github/workflows/emergency.yml`，或经批准把 `check-emergency.mjs` 接在 `scripts/verify.mjs` 的 `constraints` 之后，让护栏在干净 runner 每次跑。当前只有本机证据，自建巡检属内循环自证，不能替代外循环（`docs/BUG经验录.md` 14.10）。
+- **建议约束（交人粘贴，AI 不改 `rules` 数组）**：`{ "id": "remote-script-stdin-safe", "severity": "warn", "title": "docker compose exec -T 必须重定向 stdin", "instead": "所有 exec -T 加 < /dev/null；或把远程脚本拆成独立调用，避免 bash -s 从 stdin 读后续命令" }`。注意现有 `scan.include` 不含 `deploy`、`scan.extensions` 不含 `.sh`，须人同步扩展或走上面的脚本。
+- **请求修改外循环资产（`AGENTS.md:129` 单列，需人逐次批准；本轮 AI 均未改）**：`scripts/verify.mjs` STEPS 新增 `check-emergency`；`.github/**` 新增 workflow；`scripts/check-security-headers.mjs` 的 TT 硬断言单向对齐生产 off 口径；`scripts/smoke.mjs` ROUTES 增加 `/huodong`；`docker-compose.yml` 启用保守内存上限。
+- **豁免风险**：低。只读巡检 + 默认不写库；唯一误伤是完整性基线把「正常部署新增文件」判为 ADDED，故 `init` 必须紧跟可信部署；self-heal 的冷却与采集锁检查用于避免重启风暴与掐断采集。
+- **备案期红线（用户 2026-11-14 确认 ICP 仍在进行中）**：`docs/INDEX.md:229` 备案期间不做公网推广、不接联盟投放。本轮**不新增**三家电商抓取源、不生成推广链接、不启用联盟转链；「自动同步官方活动」只给方案交人拍板：A（推荐）后台手工录入活动元数据 + 到期自动下架；B 授权 API / RSS 只读适配器（需授权文件与凭证）；C 直接抓官方活动页（不推荐，WAF / 版权 / 备案冲突）。三家联盟 API 属**转链变现**，不等价于活动元数据，备案期不启用。
+- **本轮已知缺口（如实披露，不宣称完成）**：① 后台 activities CRUD 不存在（唯一写入 `src/lib/seed.ts`），方案 A 以此为前置依赖；② `scripts/prune-activities.mjs` 是**物理删除**，超保留期的「已结束 / 存档」行会被移除，保留期需产品拍板，dry-run 不写库但会写导出 JSON；③ `deploy/setup-server.sh` 的 cron 模板不含 self-heal / integrity 两行，重跑 setup 会覆盖手工追加的 cron；④ `check-emergency` 只有本机证据、未接 CI；⑤ 本机未跑 `verify -- --full`（dev 3000 冲突），以干净 runner 为准；⑥ 三家官方活动同步、后台录入、CDN/WAF/HTTPS 均未落地。完整披露见 `docs/INCIDENT-RESPONSE.md` 第 9 节。
+- **需要用户提供**：① 是否批准 `check-emergency` 接入 verify / CI；② 是否批准**生产启用** self-heal cron（默认 ACTIVE，会真的重启容器）与 integrity cron、以及 `init` 基线，需维护窗口；③ 是否批准把 `/huodong` 纳入 smoke、把两行 cron 纳入 `setup-server.sh` 模板；④ 三家官方活动同步的授权 API 与备案期口径、活动保留期天数。
