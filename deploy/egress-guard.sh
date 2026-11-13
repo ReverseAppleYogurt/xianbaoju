@@ -14,69 +14,103 @@ set -u
 MODE="${1:-check}"
 MARK="xbj-egress"
 
+# @reboot cron 的 PATH 只有 /usr/bin:/bin，而 ip / docker / iptables 在 /usr/sbin：
+# 脚本自己解析绝对路径，避免依赖调用方环境（独立评审 B2）。
+IP_BIN="$(command -v ip || echo /usr/sbin/ip)"
+DOCKER_BIN="$(command -v docker || echo /usr/bin/docker)"
+IPTABLES_BIN="$(command -v iptables || echo /usr/sbin/iptables)"
+
+resolve_net() {
+  BRIDGE="$("$IP_BIN" -o link show 2>/dev/null | awk -F': ' '/br-[0-9a-f]+/{print $2; exit}' | cut -d@ -f1)"
+  SUBNET="$("$DOCKER_BIN" network inspect xianbaoju_default --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)"
+}
 BRIDGE=""
-for _i in $(seq 1 30); do
-  BRIDGE="$(ip -o link show 2>/dev/null | awk -F': ' '/br-[0-9a-f]+/{print $2; exit}' | cut -d@ -f1)"
-  [ -n "$BRIDGE" ] && break
-  sleep 2
-done
-SUBNET="$(docker network inspect xianbaoju_default --format '{{range .IPAM.Config}}{{.Subnet}}{{end}}' 2>/dev/null || true)"
-[ -z "$SUBNET" ] && SUBNET="172.18.0.0/16"
+SUBNET=""
+if [ "$MODE" = "apply" ]; then
+  # @reboot 时 docker.service 可能晚起，最多等 3 分钟；两个值必须同时拿到，缺一即失败。
+  for _i in $(seq 1 90); do
+    resolve_net
+    [ -n "$BRIDGE" ] && [ -n "$SUBNET" ] && break
+    sleep 2
+  done
+else
+  # check / rollback 要快：解析一次，拿不到就由 check 的断言如实报 FAIL。
+  resolve_net
+fi
 
 del_all() {
   # 按规则编号倒序删除，避开 iptables -S 对 -m comment / -j 的规范化差异。
   local nums
-  nums="$(iptables -L DOCKER-USER -n --line-numbers 2>/dev/null | awk '/\/\* '"$MARK"' \*\//{print $1}' | sort -rn)"
+  nums="$("$IPTABLES_BIN" -L DOCKER-USER -n --line-numbers 2>/dev/null | awk '/\/\* '"$MARK"' \*\//{print $1}' | sort -rn)"
   for n in $nums; do
-    iptables -D DOCKER-USER "$n" 2>/dev/null || true
+    "$IPTABLES_BIN" -D DOCKER-USER "$n" 2>/dev/null || true
   done
+}
+
+add_rule() {
+  local spec="$1"
+  "$IPTABLES_BIN" -A DOCKER-USER $spec -m comment --comment "$MARK" || {
+    echo "FAIL  iptables -A failed for: $spec" >&2
+    return 1
+  }
 }
 
 case "$MODE" in
   apply)
-    if [ -z "$BRIDGE" ]; then echo "FAIL  docker bridge not found"; exit 1; fi
+    set -e
+    if [ -z "$BRIDGE" ] || [ -z "$SUBNET" ]; then
+      echo "FAIL  docker bridge/subnet not ready (bridge='$BRIDGE' subnet='$SUBNET')"
+      exit 1
+    fi
     del_all
     # 顺序即优先级：容器网桥内部通信先放行，再逐段 DROP。
-    iptables -A DOCKER-USER -i "$BRIDGE" -d "$SUBNET" -j RETURN -m comment --comment "$MARK"
-    iptables -A DOCKER-USER -i "$BRIDGE" -d 169.254.169.254/32 -j DROP -m comment --comment "$MARK"
-    iptables -A DOCKER-USER -i "$BRIDGE" -d 10.0.0.0/8 -j DROP -m comment --comment "$MARK"
-    iptables -A DOCKER-USER -i "$BRIDGE" -d 172.16.0.0/12 -j DROP -m comment --comment "$MARK"
-    iptables -A DOCKER-USER -i "$BRIDGE" -d 192.168.0.0/16 -j DROP -m comment --comment "$MARK"
+    add_rule "-i $BRIDGE -d $SUBNET -j RETURN"
+    add_rule "-i $BRIDGE -d 169.254.169.254/32 -j DROP"
+    add_rule "-i $BRIDGE -d 10.0.0.0/8 -j DROP"
+    add_rule "-i $BRIDGE -d 172.16.0.0/12 -j DROP"
+    add_rule "-i $BRIDGE -d 192.168.0.0/16 -j DROP"
     echo "APPLIED bridge=$BRIDGE subnet=$SUBNET"
-    iptables -S DOCKER-USER | grep "$MARK"
+    "$IPTABLES_BIN" -S DOCKER-USER | grep "$MARK"
     ;;
   rollback)
     del_all
     echo "ROLLED_BACK"
-    iptables -S DOCKER-USER | grep "$MARK" || echo "NO_XBJ_RULES_LEFT"
+    "$IPTABLES_BIN" -S DOCKER-USER | grep "$MARK" || echo "NO_XBJ_RULES_LEFT"
     ;;
   check)
     fail=0
-    if iptables -S DOCKER-USER | grep -q '169\.254\.169\.254/32'; then
+    rules="$("$IPTABLES_BIN" -S DOCKER-USER)"
+    if echo "$rules" | grep -F -- "169.254.169.254/32" | grep -q -- "-j DROP"; then
       echo "PASS  metadata 169.254.169.254/32 blocked"
     else
       echo "FAIL  metadata egress not blocked"; fail=1
     fi
-    if iptables -S DOCKER-USER | grep -q '10\.0\.0\.0/8' &&
-       iptables -S DOCKER-USER | grep -q '172\.16\.0\.0/12' &&
-       iptables -S DOCKER-USER | grep -q '192\.168\.0\.0/16'; then
-      echo "PASS  RFC1918 egress blocked"
-    else
-      echo "FAIL  RFC1918 egress not blocked"; fail=1
-    fi
-    # iptables -S 会把 -m comment 规范化到 -j 之前，所以两段分开判断，不做连写匹配
-    if iptables -S DOCKER-USER | grep -q -- "-d $SUBNET" &&
-       iptables -S DOCKER-USER | grep -q -- "-j RETURN"; then
+    for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16; do
+      if echo "$rules" | grep -F -- "-d $net" | grep -q -- "-j DROP"; then
+        echo "PASS  RFC1918 $net blocked"
+      else
+        echo "FAIL  RFC1918 $net not blocked"; fail=1
+      fi
+    done
+    # 同一条规则里同时含子网与 RETURN，避免「两条不同规则各自命中」的假绿。
+    if echo "$rules" | grep -F -- "-d $SUBNET" | grep -q -- "-j RETURN"; then
       echo "PASS  docker subnet preserved ($SUBNET)"
     else
       echo "FAIL  docker subnet not preserved"; fail=1
     fi
-    # 内网 apt 镜像源必须仍可解析，且不能被 /32 规则误伤。
+    # 只阻断 /32，内网 apt 镜像源必须仍在且不等于元数据地址。
     mirror="$(getent hosts mirrors.tencentyun.com | awk '{print $1}' | head -1)"
     if [ -n "$mirror" ] && [ "$mirror" != "169.254.169.254" ]; then
       echo "PASS  internal apt mirror preserved ($mirror)"
     else
       echo "FAIL  internal apt mirror broken"; fail=1
+    fi
+    # 重启持久化：cron.d 必须显式声明 PATH/SHELL，否则 /usr/sbin 的 ip/docker/iptables 找不到。
+    cron=/etc/cron.d/xianbaoju-egress
+    if [ -f "$cron" ] && grep -q '^PATH=' "$cron" && grep -q '^SHELL=' "$cron" && grep -q '@reboot' "$cron"; then
+      echo "PASS  reboot persistence configured"
+    else
+      echo "FAIL  reboot persistence missing or incomplete"; fail=1
     fi
     exit "$fail"
     ;;

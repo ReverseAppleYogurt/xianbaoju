@@ -768,3 +768,12 @@
   6. **S6 落地**：`e2e-theme` 步骤显式注入 `E2E_PORT: "3201"`，与 `e2e-security` 的 3200 彻底解耦，不再依赖「串行刚好没抢到」。
   7. **E2E 同步**：`e2e/theme.spec.ts` 与 `e2e/theme-robustness.spec.ts` 把「伪装可见 / 标题新标签页」断言改成「`main` 可见 + 标题仍为线报局 + 返回条 boundingBox 小于 320×120」，新增「`/about` 下返回条 `next` 回跳当前页面」。覆盖强度不降反升。
 - **可复用规则**：① 全屏遮罩类功能必须有「不遮挡内容」的结构断言，否则改着改着就回到盖住顶栏、用户切不回来；② 纯文本存在性巡检必须配负向用例，否则「注释里出现关键字」也算通过（本轮护栏第一次跑就因自己的注释误报 FAIL，正好证明它有效）；③ 加 `--root` 参数让护栏可被影子仓库测试，比在真实仓库里改来改去安全得多。
+### 17.11 独立评审抓到的三处：日志检索误报、重启护栏失效、临时目录泄漏（2026-11-13）
+
+本轮按「多 agent 工作法」安排了独立评审与独立监督（只读、与执行链隔离），评审给出 3 条阻断级、8 条建议级。逐条核实后：
+
+- **B1「部署日志不存在」= 检索误报，不是证据缺失**。评审用只读搜索工具在 `artifacts/` 下找 `deploy-day2-*.log` 得到 0 命中，因为 `artifacts/` 在 `.gitignore` 里，搜索工具默认跳过被忽略路径。改用 `cmd /c dir /b` 直接列出 19 份日志，`deploy-day2-egress-20261113-065805.log:1-21` 完整记录了 apply 前的 3 条 FAIL → `APPLIED bridge=br-586832ecdf33 subnet=172.18.0.0/16` → 5 条规则 → 4 条 PASS → `CRON_INSTALLED` → `PUBLIC_DNS_OK` → health 200。**规则**：验证「产物是否存在」不能用尊重 `.gitignore` 的搜索工具，要用 `dir` / `ls` 直接看文件系统；评审结论也要复核，不能照单全收。
+- **B2「`@reboot` egress 护栏重启后静默失效」= 真缺陷，已修**。cron.d 文件不继承 `/etc/crontab` 的 PATH，默认只有 `/usr/bin:/bin`，而 `ip` / `docker` / `iptables` 在 `/usr/sbin`；原 cron 只有一行 `@reboot root ...`。修复：① cron 显式写 `SHELL=/bin/bash` + `PATH=/usr/local/sbin:...`；② `egress-guard.sh` 自己用 `command -v || 绝对路径`解析三个二进制，不依赖调用方环境；③ apply 分支加 `set -e` 并把每条 `iptables -A` 包成 `add_rule` 校验返回码，杜绝「失败仍打印 APPLIED」；④ 网桥 / 子网解析失败直接 FAIL，不再静默回退硬编码 `172.18.0.0/16`（回退会误 DROP 容器间通信）；⑤ apply 模式等 docker 最多 180s，check 模式只解析一次避免验收被拖慢；⑥ `check` 的断言改为「同一条规则里同时含 `-d <段>` 与 `-j DROP/RETURN`」，并新增 `PASS reboot persistence configured` 检查 cron 的 PATH/SHELL/@reboot 三项齐全。
+- **B3「负向用例清理代码是死代码」= 真缺陷，已修**。`check-theme-guard.negative.mjs` 原先在 `try` 里调用 `process.exit()`，`finally { fs.rmSync(tmp) }` 永远不会执行（`process.exit` 不展开 JS 栈），而该步骤在**快循环**里每次 `npm run verify` 都跑，会持续在 `%TEMP%` 留下 12 份源码副本。修复：新增 `exitNow()`，先 `cleanup()` 再 `process.exit()`，`finally` 只兜底未捕获异常。证据 `_day5_tmpcount.txt`：`BEFORE=2`（修复前泄漏的历史副本）→ 连跑两次后仍为 2、`LEAK=0`，两次都是 10/10。
+- **规则**：① `process.exit()` 与 `finally` 不能组合使用，退出前必须显式清理；② 任何 `@reboot` / systemd 启动脚本都要自带 PATH 或绝对路径，且必须有一条「重启后仍生效」的静态检查；③ 防火墙类脚本的「成功」不能只靠最后一行 echo，要逐条校验命令返回码；④ 独立评审同样会误报，主代理终审必须用不依赖 `.gitignore` 的方式复核产物存在性。
+- **建议级（本轮未改，逐条配选项）**：护栏仍有部分字符串断言（`WORK_TITLE` 标识符、`to` 参数只挡 `get("to")`）；`workCss` 只截取到 `Responsive` 之前；`route.ts` 的 `safeNext` 与 `src/lib/safe-url.ts` 是两份实现；`proxy.ts` 只注入 pathname 不含 query；`playwright.config.ts` 的 `webServer.env` 未显式带 `E2E_PORT`；回滚 `-Execute` 分支未补 `chown 999:999` 与自动验收；docs 精确暂存对并发写入有竞态。这些都不阻断放行，处理方案见交付包。

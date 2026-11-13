@@ -1,5 +1,15 @@
 # 变更记录
 
+## v0.9.29（2026-11-13）
+
+独立评审（只读）复核本轮交付后，修掉两条阻断级，并记录一条评审误报：
+
+1. **`@reboot` 出站护栏重启后可能静默失效**：cron.d 不继承 `/etc/crontab` 的 PATH，而 `ip` / `docker` / `iptables` 在 `/usr/sbin`。`deploy/egress-guard.sh` 改为自带绝对路径解析、apply 分支 `set -e` 且逐条校验 `iptables -A` 返回码、网桥/子网解析失败直接 FAIL（不再静默回退硬编码网段）、check 改为「同一条规则同时含目标段与 DROP/RETURN」并新增重启持久化检查；部署脚本的 cron 显式补 `SHELL` / `PATH`。
+2. **负向用例泄漏影子仓库副本**：`check-theme-guard.negative.mjs` 在 `try` 里 `process.exit()` 导致 `finally` 永不清埋，而该步骤在快循环里每次 verify 都跑。改成 `exitNow()` 先清理再退出，实测连跑两次 `LEAK=0`（`_day5_tmpcount.txt`）。
+3. **评审的「部署日志不存在」是检索误报**：`artifacts/` 被 gitignore，只读搜索工具默认跳过；`cmd /c dir` 列出 19 份日志，egress / verify 两份完整。终审不能照单全收评审结论。
+
+其余实现（正常站点外观、S3/S5/S6、nginx 合并、一键回滚）与 v0.9.28 一致。经验见 `docs/BUG经验录.md` 17.11。
+
 ## v0.9.28（2026-11-13）
 
 用户用两张截图纠正产品定义并批复上一轮全部建议与生产授权项：
