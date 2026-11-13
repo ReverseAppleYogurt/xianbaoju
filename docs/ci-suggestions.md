@@ -495,7 +495,7 @@
      - 建议 A（需产品确认）：给两个「获取验证码」表单加 `CaptchaField` 并在 `sendCodeAction` 调 `captchaRejected`，同步改 `e2e/auth.spec.ts` 正向用例；影响面：所有发码用户多一步输入、3 个 E2E 用例需改、需重跑 full + 线上 rebuild。
      - 建议 B（最小、零行为变化）：维持限流为唯一防护，把注释改成「若发码链路接入图形码」，消除注释与实现偏差。
   2. **`e2e/auth.spec.ts` 未纳入 `verify --full`**（`scripts/verify.mjs` 的 full 只跑 `e2e-security` / `e2e-theme`）：`push master` 的 `e2e.yml` 跑全量仍能抓到。建议由人批准把它加进 full 步骤（属判定逻辑改动，需逐次批准），或保持双 workflow 覆盖并在放行清单写明。
-  3. **E2E 判据与物理行耦合**：`src/lib/queries.ts:1165` 每次出图 `DELETE ... used=1`，而 `e2e/auth.spec.ts:230,242,258` 断言 `readCaptchaUsed(id).toBe(1)`；重定向后重挂载出图会删掉该行，判据依赖时序。建议：改为「行不存在亦视为已消费」，并补一条行为断言（重放该票据必被拒），不再依赖 DB 行存在。
+  3. **E2E 判据与物理行耦合（已在干净 runner 实证并修复）**：`src/lib/queries.ts:1165` 每次出图 `DELETE ... used=1`，而 `e2e/auth.spec.ts:230,242,258` 原断言 `readCaptchaUsed(id).toBe(1)`；`push master` 的 `e2e.yml`（run `43395650098`）两次重试均在 `:258` 报 `Received: undefined`，与 `docs/BUG经验录.md` 18.1 第一轮 A/B off 组失败同源，属同类错误第 2 次。**已修**：新增 `captchaTicketStillUsable(id)`，判据改为「只有行还在且 `used=0` 才算没被消费」，行被清理同样视为已消费；保留 (c) 段票据重放的行为断言补强，不放宽任何既有断言。仍需人批准把 `e2e/auth.spec.ts` 纳入 `verify --full`（见第 2 项），否则该用例只在 `e2e.yml` 覆盖。
   4. **新增 1 处 `eslint-disable-next-line @next/next/no-img-element`**（`src/components/captcha-field.tsx:59`），仓库已有 6 处同类存量。按 `AGENTS.md:26` 字面属「用 eslint-disable 压掉检查」：建议人确认豁免，或统一改用 `next/image unoptimized` / CSS background 并补 E2E 回归。
   5. **定时清理漏 `captchas` 表**（`src/lib/queries.ts:723-733` `pruneOldRecords` 只删 `login_codes`）：低流量时含明文答案的过期票据会长期留库。建议在该函数补同一条 DELETE，或挂低频 cron。
   6. **`isHttps` 两份实现**（`src/app/api/captcha/route.ts:23-27` 与 `src/proxy.ts:56-60`）：建议抽到 `src/lib/security-config.ts` 单点，避免 cookie Secure 与 CSP `upgrade-insecure-requests` 口径漂移。

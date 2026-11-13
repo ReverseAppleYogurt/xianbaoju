@@ -79,6 +79,14 @@ function readCaptchaUsed(id: string): number | undefined {
   }
 }
 
+/** 票据是否仍可用：只有「行还在且 used=0」才算没被消费。
+ * 行被下一次出图的清理删掉（insertCaptcha 的 DELETE ... used=1）同样说明已消费；
+ * 干净 runner 实测：提交失败后组件重挂载会重新出图，旧行可能已被删除，
+ * 所以判据不能依赖物理行存在，只判「这张票据还能不能再被使用」。 */
+function captchaTicketStillUsable(id: string): boolean {
+  return readCaptchaUsed(id) === 0;
+}
+
 /** 注册一个带密码的账号（与既有注册链路同口径），供负向用例复用。 */
 async function registerWithPassword(page: Page, email: string, password: string) {
   await page.goto("/login?mode=register");
@@ -227,7 +235,7 @@ test("用户：图形验证码负向断言（错误码 / 空码 / 重放已消�
   await page.fill("#password", password);
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expectCaptchaRejected(page);
-  expect(readCaptchaUsed(wrongTicket), "答错后该票据不得仍为 used=0").toBe(1);
+  expect(captchaTicketStillUsable(wrongTicket), "答错后该票据不得仍可用").toBe(false);
 
   // (b) 提交空图形码：服务端必须同样消耗票据（captchaRejected 不再短路）
   await gotoWithCaptcha(page, loginUrl);
@@ -239,7 +247,7 @@ test("用户：图形验证码负向断言（错误码 / 空码 / 重放已消�
   await page.fill("#password", password);
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expectCaptchaRejected(page);
-  expect(readCaptchaUsed(emptyTicket), "空码提交后票据也必须置 used").toBe(1);
+  expect(captchaTicketStillUsable(emptyTicket), "空码提交后票据不得仍可用").toBe(false);
   const jarAfterEmpty = await page.context().cookies();
   expect(
     jarAfterEmpty.find((c) => c.name === CAPTCHA_COOKIE)?.value,
@@ -255,7 +263,7 @@ test("用户：图形验证码负向断言（错误码 / 空码 / 重放已消�
   await page.fill("#password", password);
   await page.getByRole("button", { name: "登录", exact: true }).click();
   await expectCaptchaRejected(page);
-  expect(readCaptchaUsed(replayTicket), "已消费票据不得仍为 used=0").toBe(1);
+  expect(captchaTicketStillUsable(replayTicket), "已消费票据不得仍可用").toBe(false);
 
   // 重新出一张新图，再把「已消费票据」的 id 塞回 httpOnly cookie，用它的正确答案重放
   await gotoWithCaptcha(page, loginUrl);
