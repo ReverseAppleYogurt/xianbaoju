@@ -1,5 +1,15 @@
 # 变更记录
 
+## v0.9.30（2026-11-13）
+
+补齐「上班模式外观纠偏 + 生产授权项」的工程经验（`docs/BUG经验录.md` 17.12），无代码变更：
+
+1. **nginx 模板漂移**：合并模板不会立刻生效，真正的风险是重跑 `setup-server.sh` 时 `sed` 覆盖线上 `default_server`；模板的验收标准是「重跑部署脚本后仍可用」。
+2. **出站闸门四原则**：精确到 `/32`（保住 `169.254.0.3` 内网镜像源）、`RETURN` 先于 `DROP`（保住 docker 网桥）、只挂 `DOCKER-USER`（不影响宿主机反代）、幂等 + 可回滚 + `@reboot` 显式 `PATH`/`SHELL`。
+3. **一键回滚默认 dry-run**：必须显式 `-Execute`；`tar` 覆盖是「覆盖不删」，但会冲掉 `deploy/*.sh` 可执行位，必须 `chmod +x` 并断言为 0。
+4. **「要不要 rebuild」按 `git diff` 路径判定**：只有 `deploy/`/`scripts/`/`docs/` 变化时只 apply + 验收；出现 `src/` 或构建配置才重建。
+5. **并发仓库的文档提交**：`git show HEAD:<doc>` 取基线 + `update-index --cacheinfo` 精确暂存，staged blob 必须单独过一遍 prettier，否则干净 runner 的 `format:check` 会因拼接空白假红。
+
 ## v0.9.29（2026-11-13）
 
 独立评审（只读）复核本轮交付后，修掉两条阻断级，并记录一条评审误报：
