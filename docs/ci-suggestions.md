@@ -519,8 +519,20 @@
 - **独立评审修正（保留作审计基线）**：① 默认 dry-run 不算「自动恢复」→ self-heal 改为默认 ACTIVE；② 不能复用 `health-cron.sh` 的混合 STATE → 自建计数；③ 基线放 `artifacts/` 会随 `.gitignore` 丢失 → 放 `/var/lib` 且缺失即 FAIL；④ 活动软下架 `is_active=0` 会清空存档区 → 改为只按 `end_at` 删除超期行；⑤ `restart web` 不能修配置漂移 → SOP 分三类，后两类列人动作。
 - **建议脚本（推荐，交人）**：新增 `.github/workflows/emergency.yml`，或经批准把 `check-emergency.mjs` 接在 `scripts/verify.mjs` 的 `constraints` 之后，让护栏在干净 runner 每次跑。当前只有本机证据，自建巡检属内循环自证，不能替代外循环（`docs/BUG经验录.md` 14.10）。
 - **建议约束（交人粘贴，AI 不改 `rules` 数组）**：`{ "id": "remote-script-stdin-safe", "severity": "warn", "title": "docker compose exec -T 必须重定向 stdin", "instead": "所有 exec -T 加 < /dev/null；或把远程脚本拆成独立调用，避免 bash -s 从 stdin 读后续命令" }`。注意现有 `scan.include` 不含 `deploy`、`scan.extensions` 不含 `.sh`，须人同步扩展或走上面的脚本。
-- **外循环资产变更（2026-11-14 用户「都按推荐干」批准后落地）**：新增 `.github/workflows/emergency.yml`（`push master` + `workflow_dispatch`，跑 `check-emergency.mjs` 与 `--self-test`）；`deploy/setup-server.sh` 模板纳入 self-heal / integrity 两行并初始化 0600 日志；线上 cron 已带 `ALLOW_REBOOT=1`（L3 启用）。仍未改：`scripts/verify.mjs` STEPS、`check-security-headers.mjs` 的 TT 单向对齐、`scripts/smoke.mjs` ROUTES 增加 `/huodong`、`docker-compose.yml` 内存上限——这四项仍需逐次批准。
+- **外循环资产变更（2026-11-14 用户「都按推荐干」批准后落地）**：新增 `.github/workflows/emergency.yml`（`push master` + `workflow_dispatch`，跑 `check-emergency.mjs` 与 `--self-test`）；`deploy/setup-server.sh` 模板纳入 self-heal / integrity 两行并初始化 0600 日志；线上 cron 已带 `ALLOW_REBOOT=1`（L3 启用）。后续 2026-11-14 用户「一次批 2A3A4A5A」又批准并落地：`check-security-headers.mjs` 的 TT 断言对齐生产 off、`scripts/smoke.mjs` ROUTES 增加 `/huodong`、`docker-compose.yml` 保守资源上限；`scripts/verify.mjs` STEPS 按 2A 有意保持不改（独立 `Emergency` workflow 覆盖）。
 - **豁免风险**：低。只读巡检 + 默认不写库；唯一误伤是完整性基线把「正常部署新增文件」判为 ADDED，故 `init` 必须紧跟可信部署；self-heal 的冷却与采集锁检查用于避免重启风暴与掐断采集。
 - **备案期红线（用户 2026-11-14 确认 ICP 仍在进行中）**：`docs/INDEX.md:229` 备案期间不做公网推广、不接联盟投放。本轮**不新增**三家电商抓取源、不生成推广链接、不启用联盟转链；「自动同步官方活动」只给方案交人拍板：A（推荐）后台手工录入活动元数据 + 到期自动下架；B 授权 API / RSS 只读适配器（需授权文件与凭证）；C 直接抓官方活动页（不推荐，WAF / 版权 / 备案冲突）。三家联盟 API 属**转链变现**，不等价于活动元数据，备案期不启用。
 - **本轮已知缺口（如实披露，不宣称完成）**：① 后台 activities CRUD 不存在（唯一写入 `src/lib/seed.ts`），方案 A 以此为前置依赖；② `scripts/prune-activities.mjs` 是**物理删除**，超保留期的「已结束 / 存档」行会被移除，保留期需产品拍板，dry-run 不写库但会写导出 JSON；③ `deploy/setup-server.sh` 的 cron 模板不含 self-heal / integrity 两行，重跑 setup 会覆盖手工追加的 cron；④ `check-emergency` 只有本机证据、未接 CI；⑤ 本机未跑 `verify -- --full`（dev 3000 冲突），以干净 runner 为准；⑥ 三家官方活动同步、后台录入、CDN/WAF/HTTPS 均未落地。完整披露见 `docs/INCIDENT-RESPONSE.md` 第 9 节。
 - **需要用户提供**：① 是否批准 `check-emergency` 接入 verify / CI；② 是否批准**生产启用** self-heal cron（默认 ACTIVE，会真的重启容器）与 integrity cron、以及 `init` 基线，需维护窗口；③ 是否批准把 `/huodong` 纳入 smoke、把两行 cron 纳入 `setup-server.sh` 模板；④ 三家官方活动同步的授权 API 与备案期口径、活动保留期天数。
+
+---
+
+## #24 CI 建议单：判据 / 护栏脚本自检同类复发（2026-11-14，AI 提；交人落地）
+
+- **复发问题**：判据脚本自己误判已出现 2 次：① `docs/BUG经验录.md` 18.5 的 A/B verdict 把 off 判成「无 CSP」（PS5 正则大小写 + anchor 单行解析，`ANCHORS_SAME=True` 是三个空串互等的假绿）；② 19.5 的 `scripts/check-emergency.mjs` 把 `&&` 写在 `check()` 外、负向用例 `replace` 只改第一处、影子目录漏复制被断言文件，造成「破坏 4 个只抓到 3 个」与「全部负向都被抓到」的假绿。按 `AGENTS.md` 第 5 节「同类错误第 2 次 → 出建议单」提交。
+- **根因层级**：流程（判据脚本无正反例自检、断言与自测影子目录不同步），非类型 / 数据 / 环境。
+- **本轮已落地（AI 可做部分）**：`check-emergency.mjs` 的 `&&` 用括号整体包进 `check()`、`replace` 改 `replaceAll`、`FILES` 同步纳入新增被断言文件（`deploy/setup-server.sh`、`.github/workflows/emergency.yml`、`scripts/push-git-bundle.mjs`、`docs/OPENAPI-CJX8.md`）；新增 `.github/workflows/emergency.yml`，每次 push 跑正向断言 + `--self-test`；经验录第十九章 19.5 留痕。当前护栏 49/49、负向 6/6（`_task7_verify.txt`）。
+- **建议脚本（推荐，交人）**：新增只读 `scripts/check-guards.mjs`：① 枚举 `scripts/check-*.mjs` 的负向自测入口并逐个执行 `--self-test`，要求非零用例数 ≥1 且全部被捕获；② 静态检查禁止 `&&` 出现在 `check()` 调用之外；③ 输出 JSON 到 `artifacts/`。接进 `Emergency` workflow，不改 `scripts/verify.mjs` 判定逻辑。
+- **建议约束（交人粘贴，AI 不改 `rules` 数组）**：`{ "id": "guard-negative-must-fail", "severity": "warn", "title": "护栏负向用例必须能把自己判红", "instead": "新增断言时同步更新影子目录 FILES，并跑 --self-test 验证破坏能被抓到" }`。现有 `scan.include` 不含 `scripts/check-*.mjs`，须人扩展或走上面的脚本。
+- **豁免风险**：低。只读、不改产品代码、不放宽 `tests/**` 既有断言；唯一误伤是没有 `--self-test` 入口的巡检脚本，应登记豁免而不是静默跳过。
+- **需要用户提供**：① 是否批准新增 `scripts/check-guards.mjs`（推荐）；② 是否批准接进 `Emergency` workflow；③ 是否把 #22 的 `check-docs-structure.mjs` 同批落地。

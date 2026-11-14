@@ -867,3 +867,59 @@
 - **不替代决策**：生产 `CSP_TRUSTED_TYPES=off` 还是「保留 TT + 注入 policy」仍属人类二选一（`docs/ci-suggestions.md:346-348`）；`conclusion-scope.txt` 随证据一起落盘。
 - **交付清单（可直接复制）**：`HEAD.txt`、`BUILD_ID.txt`、`anchor-{off,on}-{before,after}.txt`、`headers-{off,on}.txt`、`tt-{off,on}.log`、`exit-{off,on}.txt`、`config-{off,on}.snapshot.mjs`、`config-diff.txt`、`config-sha256.txt`、`snapshot-hash-check.txt`、`format-check.txt`、`env.txt`、`command.txt`、`precheck.txt`、`run-progress.txt`、`post-clean-status.txt`、`post-clean-sha256.txt`、`steps.json`、`deviations.txt`、`summary.txt`、`strong-verdict.txt`、`conclusion-scope.txt`、`review-followup*.txt`、`screens/`、判据/执行脚本快照。
 - **一句话规则**：安全结论的门槛不是「我看到了报错」，而是「对照组干净 + 自变量有直接证据 + 同一构建可锚 + 每个失败都能归因 + 结论边界写清楚」。
+
+---
+
+## 十九、2026-11-14 多轮交付复盘：远程脚本 stdin、游标回退、compose 冲突与分级自愈
+
+> 同一天里多轮「本机内循环全绿、换环境才暴露」的坑汇总。每条按「现象 → 根因 → 修复 → 可复用规则」写，证据在 `20261012125003/` 与 `artifacts/`（后者已 gitignore，不入库）。
+> **总规则**：本机绿只证明内循环；生效链路上还有干净 runner、线上锚点、cron 是否真的挂上、开关是否打开四道门。
+
+### 19.1 远程脚本被 `docker compose exec -T` 吞掉后续命令（同类第 2 次）
+
+- **现象**：部署脚本在 `DB_BACKUP_OK` 后静默中断，源码没覆盖、锚点没写、cron 没改，退出码仍是 0；验收脚本的某一步输出为空。最初误判为 heredoc 与 base64 组合问题。
+- **根因**：远程用 `echo <base64> | base64 -d | bash -s` 时，bash **从 stdin 读脚本**；命令里的 `docker compose exec -T` 继承同一 stdin 并消费掉剩余字节 → 后续命令根本没执行。这是 15.x「工具链静默失败」的同型复发。
+- **修复**：所有 `exec -T` 加 `< /dev/null`；备份 / 解包 / 锚点拆成独立 ssh 调用；每步打印 `STEPn_DONE` 标记，异常后先跑只读诊断再续做，绝不盲目重放。
+- **规则**：远程脚本里只要有 `exec -T`，必须重定向 stdin；「输出在某一步后消失」先查 stdin 竞争，不要先怪 heredoc。证据 `_deploy_diag_20261113-232358.txt`、`_deploy_apply2_20261113-232554.txt`，建议单 `docs/ci-suggestions.md` #23。
+
+### 19.2 cjx8「乱请求」：本机 dev 双份请求 + 遗留全局游标回退
+
+- **现象**：上游反馈程序乱请求；但线上日志每分钟恰好 1 次、`error` 全空、游标只落后 1 分钟（`_task3_probe_20261114-090801.txt`、`_task3_probe2_20261114-090833.txt`）。
+- **根因**：本机 `.env.local` 配了 `CJX8_OPENAPI_TOKEN` 却**没设 `DISABLE_SCHEDULER`**，dev 常驻 3000 → 与生产形成双份请求；本机 DB 又缺 `openapi_cursor:16`，`readCursor` 回退到早期全局键 `openapi_cursor=202611092212`（11-09），`catchupMax=20` 每轮补 11-09 的历史分钟，持续 403，失败键涨到 5539 个、`dev.err.log` 1111 条错误。
+- **修复**：`src/lib/fetchers-openapi.ts` 只认本源游标键；落后 >180 分钟只拉当前分钟并打 `openapi_cursor_jump`；成功/跳过后 **DELETE** 失败键（原来写 `"0"` 会无限膨胀）；本机 `.env.local` 加 `DISABLE_SCHEDULER=1` 并重启 dev。请求口径固化在 `docs/OPENAPI-CJX8.md`。
+- **规则**：「兼容旧键」的回退逻辑必须带最大回溯窗口；采集游标绝不能回退到无归属的全局键；本地 dev 默认关调度器；排查「外部说异常」先分清生产 / 开发机两条链路，别拿线上正常数据否定对方。证据 `_task3_localdb.txt`、`_task3_local_stop.txt`、`_task3_after.txt`。
+
+### 19.3 compose v5：`pids_limit` 与 `deploy.resources.limits` 互斥
+
+- **现象**：本机 format/lint/typecheck/test/quick verify 全绿，push 后 `Docker` workflow 第 6 步 `compose 版本与配置校验` 红。
+- **根因**：`services.web: can't set distinct values on 'pids_limit' and 'deploy.resources.limits.pids'`。启用内存上限时保留了顶层 `pids_limit`，compose 把两种写法视为同一字段。
+- **修复**：删顶层 `pids_limit`，把 `pids: 256 / 128` 写进 `deploy.resources.limits`；线上 `docker compose config --quiet` + `docker inspect` 双验（`_task6_sync.txt`）。
+- **规则**：本机无 docker 时，编排语法只有干净 runner 能验；改 `docker-compose.yml` 后必须等 `docker.yml` 绿再签字。证据 `_task6_docker_diag.txt`、`_task6_docker_run.log`、`_task_ci_wait.txt`。
+
+### 19.4 「health 200 但页面卡死」与分级自愈的开关边界
+
+- **现象**：原自愈只探 `/api/health` 与容器 health；进程假死、首页超时、整机卡死都测不到。用户要求「卡死自动重启网站，更严重自动重启服务器」。
+- **修复**：`deploy/self-heal.sh` 升为 L1 `restart web` → L2 `up -d` + CSP 缺失时 `systemctl restart nginx` → L3 `sync && systemctl reboot`；探测加首页 `<6s`；各级独立 `count|window` 冷却、时钟回拨重置窗口、避开采集 flock、锁 fd 不继承；L3 默认关，`ALLOW_REBOOT=1` + 连续失败 ≥3 + 6 小时冷却 + `reboot-pending` 标记 + `REBOOT_RECOVERED`。
+- **规则**：分级恢复必须写清「哪级默认开、哪级需人显式开」；重启整机一律 opt-in；CSP 头丢失是篡改/配置漂移信号，重启修不了，**只告警不动作**（避免耗尽冷却）。证据 `deploy/self-heal.sh`、`docs/INCIDENT-RESPONSE.md` 第 1/6 节、`_task4_verify_20261114-095220.txt`。
+
+### 19.5 护栏自己会假绿：`&&` 作用域、单处替换、影子目录缺文件
+
+- **现象**：`scripts/check-emergency.mjs` 某条断言把 `&&` 写在 `check()` 外面（表达式只剩字面量）；负向用例用 `replace` 只改第一处关键词，破坏不生效；自测影子目录没复制新增被断言文件，导致「所有负向用例都被抓到」的假绿。
+- **修复**：`(a || b) && c` 整体包进 `check()`；`replace` 改 `replaceAll`；新增断言时把对应文件同步加入 `FILES`。
+- **规则**：判据脚本必须正反例自检（同 18.5）；**每加一条断言，先问「把它破坏掉会不会红」**。证据 `_task2_verify.txt`、`_task7_verify.txt`。
+
+### 19.6 tag 工具把网络错误当「远端已存在」
+
+- **现象**：`ls-remote` 因 GitHub 443 阻断返回错误文本，脚本把非空输出当作「远端已有同名 tag」→ 自动加后缀，生成 `2026-11-14T23-08-35-2`；推送又连续失败，一度误以为 tag 丢失。
+- **修复**：判重只在退出码 0 且输出含 `refs/tags/<tag>` 时成立；已创建的 tag 用单独的「只推不建」脚本重试，直到 `ls-remote` 对象 SHA 匹配。
+- **规则**：所有「远端状态」判据必须把**网络失败**与**不存在**分开；`push` 的 exit code 不能等同于远端状态，只认 API / `ls-remote`。证据 `_task_tag.txt`、`_task7_tagpush.txt`。
+
+### 19.7 文档漂移治理：新增章节要同时改索引
+
+- **现象**：`docs/INDEX.md` §6 章节范围停在十八章、顶部「最后核对」停在 11-12；`docs/上线清单.md` 仍写契约 23 / 冒烟 23（实际 25 / 27）；`docs/ci-suggestions.md` #23 仍列「待批准」但已落地。
+- **修复**：新增章节同一次提交改 §6 与顶部日期；过期数字改成「现场命令」；建议单补「已批准落地」状态行；文档与代码同提交。
+- **规则**：按 `docs/INDEX.md` §8 维护；新增 section 前先定位所属章末（#22）；数字类不硬编码快照。
+
+### 19.8 一句话
+
+> 自动恢复要写清层级与默认开关；兼容旧数据要写清回溯上限；判据脚本要先能把自己判红；「本机绿」之后还有干净 runner、线上锚点、cron、开关四道门。
