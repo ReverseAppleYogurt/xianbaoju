@@ -75,7 +75,6 @@ services:
       # entrypoint 要在 root 下 chown bind mount 的 ./data（宿主常见 700/999），
       # 没有 DAC_OVERRIDE 时 root 也读不了非自己属主的 700 目录，容器会启动即退出。
       - DAC_OVERRIDE
-    pids_limit: 256
     tmpfs:
       - /tmp
 
@@ -87,11 +86,13 @@ services:
 
     # —— 资源限制（2026-11-14 按 3.7G 机器实测：web 约 240M / backup 约 55M）——
     # 留足头寸避免 OOM；镜像构建在 buildx 中进行，不受运行容器内存上限影响。
+    # pids 必须写在 deploy.resources.limits 内：compose 不允许与顶层 pids_limit 并存。
     deploy:
       resources:
         limits:
           cpus: "2.0"
           memory: 1536m
+          pids: 256
         reservations:
           memory: 512m
 
@@ -164,11 +165,11 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
-    pids_limit: 128
     deploy:
       resources:
         limits:
           memory: 512m
+          pids: 128
         reservations:
           memory: 128m
     logging:
