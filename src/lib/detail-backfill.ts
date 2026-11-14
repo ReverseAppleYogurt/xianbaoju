@@ -30,6 +30,33 @@ export type BackfillResult = {
 
 const IXBK_DETAIL_HOST = "news.ixbk.net";
 const TITLE_FALLBACK_MAX = 20;
+/**
+ * 批量补全游标（`published_at|id`）。
+ *
+ * 没有游标时，`WHERE content = title OR length(content) <= 20` 每次都会挑到同一批最新帖：
+ * 「正文真的只有一两句」的帖补完仍然 ≤20 字，于是永远排在队首，后面更老的帖一条都轮不到
+ * （2026-11-15 线上实测第二批起 scanned=50 / updated=0，原地打转）。
+ * 游标按 (published_at, id) 递减滚动；扫到底（不足 limit 条）后清空，下一轮从头开始。
+ */
+const CURSOR_KEY = "detail_backfill_cursor";
+
+async function readCursor(): Promise<{ at: string; id: number } | null> {
+  const rows = await all<{ v: string }>("SELECT v FROM channels_meta WHERE k = ?", [CURSOR_KEY]);
+  const raw = rows[0]?.v ?? "";
+  const m = /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\|(\d+)$/.exec(raw);
+  return m ? { at: m[1], id: Number(m[2]) } : null;
+}
+
+async function writeCursor(at: string, id: number): Promise<void> {
+  await run("INSERT OR REPLACE INTO channels_meta (k, v) VALUES (?, ?)", [
+    CURSOR_KEY,
+    `${at}|${id}`,
+  ]);
+}
+
+async function clearCursor(): Promise<void> {
+  await run("DELETE FROM channels_meta WHERE k = ?", [CURSOR_KEY]);
+}
 
 export async function backfillIxbkDetails(
   opts: {
@@ -65,26 +92,47 @@ export async function backfillIxbkDetails(
       .map((n) => Math.floor(Number(n)))
       .filter((n) => n > 0)
       .slice(0, 50);
-    const columns = "SELECT id, source_url, content, title FROM posts";
+    const columns = "SELECT id, source_url, content, title, published_at FROM posts";
     const scope = `status = 'published' AND source_url LIKE ?`;
     const host = `https://${IXBK_DETAIL_HOST}/%`;
 
-    let rows: { id: number; source_url: string; content: string; title: string }[];
+    type Row = {
+      id: number;
+      source_url: string;
+      content: string;
+      title: string;
+      published_at: string;
+    };
+    let rows: Row[];
     if (postId) {
-      rows = await all(`${columns} WHERE id = ? AND ${scope}`, [postId, host]);
+      rows = await all<Row>(`${columns} WHERE id = ? AND ${scope}`, [postId, host]);
     } else if (postIds.length) {
-      rows = await all(
+      rows = await all<Row>(
         `${columns} WHERE ${scope} AND id IN (${postIds.map(() => "?").join(",")})`,
         [host, ...postIds]
       );
     } else {
-      rows = await all(
-        `${columns} WHERE ${scope}
-              AND (content = title OR length(trim(content)) <= ?)
-            ORDER BY published_at DESC
-            LIMIT ?`,
-        [host, TITLE_FALLBACK_MAX, limit]
-      );
+      const cursor = await readCursor();
+      rows = cursor
+        ? await all<Row>(
+            `${columns} WHERE ${scope}
+               AND (content = title OR length(trim(content)) <= ?)
+               AND (published_at < ? OR (published_at = ? AND id < ?))
+             ORDER BY published_at DESC, id DESC
+             LIMIT ?`,
+            [host, TITLE_FALLBACK_MAX, cursor.at, cursor.at, cursor.id, limit]
+          )
+        : await all<Row>(
+            `${columns} WHERE ${scope}
+               AND (content = title OR length(trim(content)) <= ?)
+             ORDER BY published_at DESC, id DESC
+             LIMIT ?`,
+            [host, TITLE_FALLBACK_MAX, limit]
+          );
+      // 走到底（本批不足 limit）就清空游标，下一轮重新从最新开始
+      const last = rows[rows.length - 1];
+      if (last && rows.length >= limit) await writeCursor(last.published_at, last.id);
+      else await clearCursor();
     }
 
     for (const row of rows) {
