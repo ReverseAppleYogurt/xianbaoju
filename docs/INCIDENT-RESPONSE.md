@@ -30,7 +30,7 @@
 |---|---|---|---|---|
 | L1 | `docker compose restart web` | 连续 2 次探测失败 | 30 分钟最多 2 次 | 启用 |
 | L2 | `docker compose up -d`（重读 env、重建容器）；CSP 缺失时 `systemctl restart nginx` | L1 已试且仍失败 | 60 分钟最多 1 次 | 启用 |
-| L3 | `sync && systemctl reboot`（重启整台服务器） | 连续失败 ≥3 次且 L1/L2 已试 | 6 小时最多 1 次 | **关闭**，需 `ALLOW_REBOOT=1` |
+| L3 | `sync && systemctl reboot`（重启整台服务器） | 连续失败 ≥3 次且 L1/L2 已试 | 6 小时最多 1 次 | **已启用**（`ALLOW_REBOOT=1`，2026-11-14） |
 
 安全护栏：
 - 独立计数 `/var/lib/xianbaoju/self-heal.fails` + `flock` 独占；各级冷却独立存 `self-heal.l1/l2/l3`；
@@ -94,7 +94,7 @@ sudo test -x /srv/xianbaoju/deploy/self-heal.sh && echo EXEC_OK
 */10 * * * * root /srv/xianbaoju/deploy/integrity-baseline.sh check >> /var/log/xianbaoju-integrity.log 2>&1
 ```
 
-> `self-heal.sh` 默认会真的执行 L1/L2；**L3（重启服务器）默认关闭**，只能通过 `ALLOW_REBOOT=1` 开启，且需连续失败 ≥3 次、6 小时冷却。若只想先告警，把 cron 命令改成 `... self-heal.sh --dry-run`。`init` 必须在可信部署后由人执行，否则 `check` 会 FAIL。
+> `self-heal.sh` 默认执行 L1/L2；**L3 已于 2026-11-14 启用**（`setup-server.sh` 模板与线上 cron 均带 `ALLOW_REBOOT=1`，连续失败 ≥3 次 + 6 小时冷却）。若只想观察，把 cron 改成 `... --dry-run`。`init` 必须在可信部署后由人执行，否则 `check` 会 FAIL。
 
 ## 7. 证据与复核
 

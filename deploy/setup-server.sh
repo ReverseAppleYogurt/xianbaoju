@@ -129,8 +129,8 @@ fi
 
 echo "==> 7/7 安装免费 cron（采集 + 健康拨测 + 图片回填 + 详情回填）"
 # 拨测日志会带采集源名/停滞明细，先建 0600 文件，避免同机任意用户可读
-touch /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-backfill.log
-chmod 600 /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-backfill.log
+touch /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-backfill.log /var/log/xianbaoju-self-heal.log /var/log/xianbaoju-integrity.log
+chmod 600 /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-backfill.log /var/log/xianbaoju-self-heal.log /var/log/xianbaoju-integrity.log
 chmod +x "$APP_DIR"/deploy/*.sh
 cat > /etc/cron.d/xianbaoju <<EOF
 SHELL=/bin/bash
@@ -144,6 +144,10 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # 备份不在这里配：compose 的 backup sidecar 每天跑一次，两套并写同一目录会冲突
 # Docker 清理：每次 up --build 都会留下悬空镜像，40G 盘不清会被吃满
 15 5 * * * root docker image prune -f --filter "until=168h" >/dev/null 2>&1; docker builder prune -f --filter "until=168h" >/dev/null 2>&1
+# 自愈：L1 restart web / L2 up -d+nginx / L3 reboot（ALLOW_REBOOT=1，6 小时冷却）
+* * * * * root ALLOW_REBOOT=1 $APP_DIR/deploy/self-heal.sh >> /var/log/xianbaoju-self-heal.log 2>&1
+# 完整性：每 10 分钟只读比对源码/nginx/DB，差异只报告不删除
+*/10 * * * * root $APP_DIR/deploy/integrity-baseline.sh check >> /var/log/xianbaoju-integrity.log 2>&1
 EOF
 chmod 644 /etc/cron.d/xianbaoju
 # 日志轮转：worker 每 5 分钟、health 每分钟追加，不轮转会无限增长
