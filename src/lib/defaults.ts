@@ -118,6 +118,8 @@ const IXBK_LIST_CONFIG = {
   excludeCategories: "线报酷-公告",
   detail: true,
   detailSelector: ".article-content",
+  // 详情页顺带解析评论区（#comment .comment-list），与正文同一次请求，不额外增加请求数
+  comments: true,
 };
 
 const REAL_SOURCES = [
@@ -136,7 +138,8 @@ const REAL_SOURCES = [
       limit: 30,
       pages: 2,
       pageDelayMs: 400,
-      detailLimit: 40,
+      // 详情目标已按「缺正文优先」排序，上限拉到 60 才能覆盖一页 30 条 × 2 页的全部新增
+      detailLimit: 60,
       detailDelayMs: 150,
     }),
     url: "https://news.ixbk.net/",
@@ -156,8 +159,10 @@ const REAL_SOURCES = [
       pages: 5,
       pageDelayMs: 500,
       maxPerAuthor: 3,
-      detailLimit: 40,
-      detailDelayMs: 250,
+      // 该栏目每轮新增常在 60-100 条，40 条上限会让后半段只留 tooltip 快照；
+      // 「缺正文优先」排序 + 80 条上限 + 200ms 间隔，单轮约 16s，仍在 worker 预算内
+      detailLimit: 80,
+      detailDelayMs: 200,
       minTitleLength: 8,
     }),
     url: "https://news.ixbk.net/category-weibo/",

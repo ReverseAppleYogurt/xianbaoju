@@ -10,6 +10,7 @@ import { searchWeibo, searchWeiboAuthor, weiboHotSearch, weiboHotTimeline } from
 import { assertPublicUrlDeep } from "./ssrf";
 import { openapiItems } from "./fetchers-openapi";
 import { readTextLimited } from "./read-text";
+import { parseIxbkComments, type IxbkComment } from "./ixbk-comments";
 
 export type RawItem = {
   title: string;
@@ -27,6 +28,8 @@ export type RawItem = {
   images?: string[];
   /** 来源站给出的原始发布时间（YYYY-MM-DD HH:mm:ss），没有就用抓取时间 */
   publishedAt?: string;
+  /** 详情页里的上游评论（仅配置了 comments 的源），入库时写入 comments 表 */
+  comments?: IxbkComment[];
 };
 
 const UA =
@@ -525,8 +528,21 @@ async function htmlItems(
   // 二次抓取：进详情页取正文，顺便补平台与价格（仅限配置了 detail 的源）
   if (cfg.detail && out.length) {
     const detailSelector = cfg.detailSelector || ".article-content";
-    // 主选择器取不到时依次兜底，取最长的一段（部分来源站的正文容器不统一）
-    const fallbacks = [detailSelector, ".article-content", ".content", "article", "main"];
+    /**
+     * 兜底选择器只允许「明确的正文容器」。
+     *
+     * 绝不能再放 `article` / `main`：这两者把标题、作者行、楼层号与整个评论区一起包进来，
+     * 正文会变成「商品描述 + 白菜楼主2026-11-14 21:10:37广东 + 42 条评论」，
+     * 而且长度轻松超过 1500 字触发截断（2026-11-15 实测 64 条新增里大批命中）。
+     * 列表顺序仍保留 detailSelector 优先，兜底只在主容器取不到时按配置追加。
+     */
+    const fallbacks = [
+      detailSelector,
+      String(cfg.detailFallback || ""),
+      ".article-content",
+      ".entry-content",
+      ".post-content",
+    ].filter(Boolean);
     // Number("abc") → NaN，Math.max(0, NaN) === NaN，setTimeout(NaN) 等价 0ms：
     // 一个配错的 detailDelayMs 会静默关掉详情页限速（与 :307-310 的 pageDelay 同一坑）。
     const rawDetailDelay = Number(cfg.detailDelayMs ?? 250);
@@ -535,15 +551,34 @@ async function htmlItems(
     // 上限放到 60：列表一轮可达 100+ 条，卡在 40 会让第 41 条起继续入库 tooltip 快照，
     // 表现为「有正文没图、链接是『网页链接』四个字」。成本侧由各源 detailLimit 与
     // detailDelayMs 控制，worker 300s 截断的条目下一轮会重新采到（延迟而非丢失）。
-    const detailLimit = Math.min(Number(cfg.detailLimit ?? 10) || 10, 60);
+    const detailLimit = Math.min(Number(cfg.detailLimit ?? 10) || 10, 80);
+    /**
+     * 详情目标按「最缺正文的优先」排，而不是直接截断列表前 N 条。
+     *
+     * 列表 tooltip 为空或只有几个字的条目，正是「正文只存在于详情页」的那批；
+     * 按列表顺序截 40 条时，排在后面的一入库就永久停在「正文=标题」，
+     * 详情页只剩一行重复标题（2026-11-15 用户反馈的「乔丹卫衣 30.83元」即此类）。
+     * Array.prototype.sort 在 V8 是稳定排序，同组内仍保持列表顺序。
+     */
+    const needBody = (it: RawItem) => (it.description ?? "").trim().length < 40;
+    const detailTargets =
+      cfg.detailPriority === false
+        ? out.slice(0, detailLimit)
+        : [...out].sort((a, b) => Number(needBody(b)) - Number(needBody(a))).slice(0, detailLimit);
 
-    for (const item of out.slice(0, detailLimit)) {
+    for (const item of detailTargets) {
       if (!item.url) continue;
       try {
         // 带同源 Cookie：cjx8 这类站详情页无 Cookie 会 302 到 /waf 校验页，
         // 拿到的是「200 但正文为空」，帖子会静默变成无图无链接
         const page = await fetchDetailPage(item.url, source.url);
         const $d = cheerio.load(page);
+
+        // 上游评论与正文同一次请求：不额外增加对来源站的请求数
+        if (cfg.comments) {
+          const comments = parseIxbkComments(page);
+          if (comments.length) item.comments = comments;
+        }
 
         // 正文必须保留 <a href> 的明文地址：锚文本常常只有「网页链接」四个字，
         // 用 .text() 取会把商品/领券链接丢光，pickShopLink 只能退回来源页
@@ -634,8 +669,16 @@ async function htmlItems(
             item.image = gallery[0];
           }
         }
-      } catch {
-        /* 单条详情失败不影响整批 */
+      } catch (err) {
+        // 单条详情失败不影响整批，但必须留痕：静默 catch 会让「正文缺失 + 无评论」
+        // 这类症状永远没有日志可查（只能靠用户肉眼发现）
+        console.warn(
+          JSON.stringify({
+            event: "detail_failed",
+            url: item.url,
+            reason: err instanceof Error ? err.message : String(err),
+          })
+        );
       }
       if (delay) await new Promise((r) => setTimeout(r, delay));
     }

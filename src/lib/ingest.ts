@@ -27,6 +27,8 @@ import { stripTrackingParams } from "./jd-union.ts";
 import { tryLock } from "./lock";
 import { pickChannelSlug } from "./routing";
 import { imageHash, isStorableImage } from "./post-images";
+import { saveUpstreamComments } from "./upstream-comments";
+import { IXBK_COMMENT_SOURCE } from "./ixbk-comments";
 
 /**
  * 入库标题上限。
@@ -269,6 +271,24 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
         console.warn(
           JSON.stringify({
             event: "gallery_write_failed",
+            postId: id,
+            reason: err instanceof Error ? err.message : String(err),
+          })
+        );
+      }
+    }
+
+    /**
+     * 上游评论：详情页同一次请求已经抓好，这里只做去重落库。
+     * 失败只降级（帖子已入库），不能因为评论写失败把整轮采集打断。
+     */
+    if (item.comments?.length) {
+      try {
+        await saveUpstreamComments(id, IXBK_COMMENT_SOURCE, item.comments);
+      } catch (err) {
+        console.warn(
+          JSON.stringify({
+            event: "upstream_comments_failed",
             postId: id,
             reason: err instanceof Error ? err.message : String(err),
           })

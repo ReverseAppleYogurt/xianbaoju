@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { runActiveSources, runSource } from "@/lib/ingest";
+import { backfillIxbkDetails } from "@/lib/detail-backfill";
 import { publishDemoPost } from "@/lib/demo";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
@@ -28,6 +29,14 @@ export async function POST(req: NextRequest) {
     demo?: boolean;
     /** 1 分钟快通道：只跑 cjx8 官方 OpenAPI 源（唯一允许的对 cjx8 请求方式） */
     onlyOpenapi?: boolean;
+    /** 存量帖正文/上游评论补全：传非 0 即启用，数值为本轮最多处理条数（上限 50） */
+    backfillDetail?: number;
+    /** 定向补某一帖（用户报某条内容缺失时用），优先于 backfillDetail */
+    backfillPostId?: number;
+    /** 定向补一批帖（修复污染正文等已知范围数据），最多 50 条 */
+    backfillPostIds?: number[];
+    /** 允许用更短的干净正文覆盖（仅修复污染数据时使用） */
+    backfillForce?: boolean;
   };
   if (body.demo) {
     const result = await publishDemoPost();
@@ -40,6 +49,15 @@ export async function POST(req: NextRequest) {
   if (body.onlyOpenapi) {
     const results = await runActiveSources({ urlIncludes: "/openapi/" });
     return NextResponse.json({ results });
+  }
+  if (body.backfillDetail || body.backfillPostId || body.backfillPostIds?.length) {
+    const backfill = await backfillIxbkDetails({
+      limit: Number(body.backfillDetail) || 1,
+      postId: Number(body.backfillPostId) || 0,
+      postIds: Array.isArray(body.backfillPostIds) ? body.backfillPostIds : undefined,
+      force: body.backfillForce === true,
+    });
+    return NextResponse.json({ backfill });
   }
   // 主通道：排除官方 OpenAPI 源，避免与 1 分钟快通道重复抓同一批 URL
   const results = await runActiveSources({ excludeUrlIncludes: "/openapi/" });
