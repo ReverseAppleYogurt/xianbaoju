@@ -116,6 +116,40 @@ test("HTML：转义与富文本渲染都不可注入脚本", () => {
   assert.ok(rendered.includes('rel="nofollow noopener noreferrer"'));
 });
 
+test("HTML：紧贴中文的多条短链不串成一条错链，并按步骤分段", () => {
+  // 淘宝转发文案的典型形态：整行无换行、短链前后紧贴中文与 ①② 序号。
+  // 旧 URL_RE 用 [^\s<>"']+，会把「卫衣https://…①拍1件…https://…」整串塞进 href，
+  // 用户点开是淘宝「页面不存在」。
+  const out = renderContent(
+    "乔丹卫衣①拍1件，卫衣https://m.tb.cn/h.jQc8iSU②拍1件，凑后可退https://m.tb.cn/h.j9sOzjv"
+  );
+  const hrefs = [...out.matchAll(/href="([^"]+)"/g)].map((m) => m[1]);
+  assert.deepEqual(hrefs, ["https://m.tb.cn/h.jQc8iSU", "https://m.tb.cn/h.j9sOzjv"]);
+  // 序号不能留在 href 里，并且要另起一段（①② 是步骤符）
+  assert.ok(out.includes("<p>②拍1件，凑后可退"));
+});
+
+test("HTML：URL 紧跟全角标点/中文时 href 只含链接本身", () => {
+  const out = renderContent("下单:https://m.tb.cn/h.jWaZKWz【页面价136-到手74】买它");
+  assert.ok(out.includes('href="https://m.tb.cn/h.jWaZKWz"'));
+  assert.ok(out.includes("下单:<br />"), "链接前要断行");
+  assert.ok(out.includes("【页面价136-到手74】"));
+});
+
+test("HTML：超长联盟链接改平台短标签，短链仍显示原地址", () => {
+  const longUrl = `https://s.click.taobao.com/t?union_lens=${"a".repeat(200)}`;
+  const out = renderContent(`领券${longUrl}结束，短链https://m.tb.cn/h.jQc8iSU`);
+  // href 与 title 都是完整地址
+  assert.ok(out.includes(`href="${longUrl}"`));
+  assert.ok(out.includes(`title="${longUrl}"`));
+  // 长链正文用平台短标签，不再铺满整段
+  assert.ok(out.includes(">前往淘宝 · 打开链接</a>"));
+  assert.ok(!out.includes(`>${longUrl}</a>`));
+  // 短链保持明文，便于复制
+  assert.ok(out.includes(">https://m.tb.cn/h.jQc8iSU</a>"));
+  assert.ok(!out.includes('title="https://m.tb.cn/h.jQc8iSU"'));
+});
+
 test("HTML：stripTags / plainText 处理 RSS 富文本", () => {
   assert.equal(stripTags("<p>你好<br/>世界</p>"), "你好\n世界");
   const text = plainText("<b>京东</b> 抽纸 29.9 元 " + "长".repeat(400), 20);

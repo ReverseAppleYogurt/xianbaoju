@@ -31,26 +31,115 @@ export function escapeXml(input: string): string {
   return escapeHtml(dropLoneSurrogates(String(input ?? ""))).replace(XML_ILLEGAL_RE, "");
 }
 
-const URL_RE = /(https?:\/\/[^\s<>"']+)/g;
+/**
+ * URL 内允许出现的字符：只认 RFC 3986 的 ASCII 保留/非保留字符。
+ *
+ * 不能用 `[^\s<>"']+`：淘宝/京东转发文案里短链紧贴正文，
+ * 形如 `卫衣https://m.tb.cn/h.jQc8iSU②拍1件，凑后可退https://m.tb.cn/h.j9sOzjv`，
+ * 否定字符类会把中间的中文、①② 序号乃至**第二条短链**一起吞进 href，
+ * 用户点开的是一个拼错的地址（淘宝返回「页面不存在」）。中文、全角标点、
+ * 序号/箭头符号都不在字符集内，匹配到它们就自然终止。
+ */
+const URL_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/g;
 
-/** 纯文本 -> 安全 HTML（保留换行、自动识别链接） */
+/** 紧贴 URL 的 ASCII 尾标点（全角标点不在 URL 字符集内，无需处理） */
+const URL_TRAILING_RE = /[.,;:!?'"]+$/;
+
+/**
+ * 步骤符：教程类文案用 ①②③ / ➠➡ 串起多个动作，前端按步断行才读得下去。
+ * 这些码点不会出现在 URL 字符集里，先断行再 linkify 不会误伤链接。
+ */
+const STEP_MARK_RE = /[①②③④⑤⑥⑦⑧⑨⑩⑪⑫⑬⑭⑮⑯⑰⑱⑲⑳❶❷❸❹❺❻❼❽❾❿➀➁➂➃➄➅➆➇➈➉➠➡➢➣➤➥➦➧➨➩➪➫➬➭➮➯➱➲➳➔→]/g;
+
+/**
+ * 展示前的分段：把「一整行、链接与中文粘连」的采集正文拆成可读的多行。
+ *
+ * 只在渲染前做，不改 `posts.content`：正文还喂着 FTS 检索与 `pickShopLink`
+ * 的短链解析，入库时插空格/换行会改变这两处的匹配边界。
+ * 规则：每条 URL 独占一行；步骤符另起一段；压缩多余空行与行尾空白。
+ */
+export function segmentContent(text: string): string {
+  if (!text) return "";
+  return text
+    .replace(/\r\n?/g, "\n")
+    .replace(URL_RE, (url) => `\n${url}\n`)
+    .replace(STEP_MARK_RE, (mark) => `\n\n${mark}`)
+    .replace(/[ \t]+\n/g, "\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .replace(/^\n+/, "")
+    .replace(/\n+$/, "");
+}
+
+/** 纯文本 -> 安全 HTML（保留换行、自动识别链接、长文案自动分段） */
 export function renderContent(text: string): string {
   if (!text) return "";
-  const blocks = text.replace(/\r\n/g, "\n").split(/\n{2,}/);
-  return blocks
-    .map((block) => {
-      const html = escapeHtml(block)
-        .replace(URL_RE, (url) => {
-          const safe = url.replace(/[.,，。)]$/, "");
-          // 京东上游短链不 linkify；非白名单 URL 也不生成 <a>。
-          // safe 来自 escapeHtml 之后的文本，< " ' 均已是实体，返回纯文本不会引入 XSS。
-          if (isJdShortLink(safe) || !isAllowedUrl(safe, [])) return safe;
-          return `<a href="${safe}" target="_blank" rel="nofollow noopener noreferrer">${safe}</a>`;
-        })
-        .replace(/\n/g, "<br />");
-      return `<p>${html}</p>`;
-    })
+  return segmentContent(text)
+    .split(/\n{2,}/)
+    .map((block) => `<p>${renderInline(block)}</p>`)
     .join("");
+}
+
+/**
+ * 块内渲染：按 URL 切片，URL 之外一律转义，`<a>` 只包住链接本身。
+ *
+ * 先切片再转义（而非原先的「整体转义后用正则替换」）：转义会把 `&` 变成
+ * `&amp;`、`'` 变成 `&#39;`，这些实体字符再被 URL 字符类吃掉就会污染 href。
+ */
+function renderInline(block: string): string {
+  let out = "";
+  let last = 0;
+  for (const match of block.matchAll(URL_RE)) {
+    const start = match.index ?? 0;
+    const raw = match[0].replace(URL_TRAILING_RE, "");
+    out += escapeHtml(block.slice(last, start));
+    out += linkOrText(raw);
+    out += escapeHtml(match[0].slice(raw.length));
+    last = start + match[0].length;
+  }
+  return (out + escapeHtml(block.slice(last))).replace(/\n/g, "<br />");
+}
+
+/**
+ * 正文内超过这个长度的链接改用平台短标签。
+ * 联盟长链（`s.click.taobao.com/t?union_lens=…`）常有上千字符，明文会把一段正文
+ * 铺成十几行；短链（`m.tb.cn/h.xxxxxxxx`，20 字符上下）仍显示原地址，方便复制/核对。
+ */
+const LONG_URL_CHARS = 80;
+
+/** 平台短标签：命中域名后缀即用平台名，未命中回落 hostname */
+const HOST_LABELS: ReadonlyArray<readonly [string, string]> = [
+  ["taobao.com", "淘宝"],
+  ["tb.cn", "淘宝"],
+  ["tmall.com", "天猫"],
+  ["tmall.hk", "天猫"],
+  ["jd.com", "京东"],
+  ["3.cn", "京东"],
+  ["pinduoduo.com", "拼多多"],
+  ["yangkeduo.com", "拼多多"],
+];
+
+function linkLabel(url: string): string {
+  let host = "";
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return "打开链接";
+  }
+  const hit = HOST_LABELS.find(([h]) => host === h || host.endsWith(`.${h}`));
+  return hit ? `前往${hit[1]} · 打开链接` : `${host} · 打开链接`;
+}
+
+/** 只给白名单域名生成 <a>；京东上游短链照旧不 linkify（点开是 404/风控页） */
+function linkOrText(url: string): string {
+  const href = escapeHtml(url);
+  if (isJdShortLink(url) || !isAllowedUrl(url, [])) return href;
+  if (url.length <= LONG_URL_CHARS) {
+    return `<a href="${href}" target="_blank" rel="nofollow noopener noreferrer">${href}</a>`;
+  }
+  // 长链：显示平台短标签，完整地址放 title，href 仍指向原地址
+  return `<a href="${href}" title="${href}" target="_blank" rel="nofollow noopener noreferrer">${escapeHtml(
+    linkLabel(url)
+  )}</a>`;
 }
 
 /** 去掉 HTML 标签（RSS 摘要里常带 <p> <img>） */
