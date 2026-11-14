@@ -5,6 +5,7 @@ import { assertPublicUrlDeep } from "./ssrf.ts";
 import {
   cnMinute,
   itemToRaw,
+  minutesBetween,
   openapiUrl,
   planMinutes,
   shiftMinute,
@@ -14,6 +15,12 @@ import {
 const CURSOR_PREFIX = "openapi_cursor";
 const FAIL_PREFIX = "openapi_fail";
 const MAX_FAILS = 5;
+/**
+ * 游标落后超过该分钟数时，直接只拉目标分钟，不再逐分钟补历史。
+ * 2026-11-14 根因：回退到遗留全局游标 202611092212 后，每轮补 20 个 11-09 的分钟，
+ * 上游持续 403，开发机反复请求同一批历史分钟（cjx8 反馈的「乱请求」）。
+ */
+const MAX_LOOKBACK_MIN = 180;
 const UA =
   "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36";
 const REQUEST_TIMEOUT_MS = 12_000;
@@ -49,21 +56,26 @@ async function writeMeta(key: string, value: string) {
   await run("INSERT OR REPLACE INTO channels_meta (k, v) VALUES (?, ?)", [key, value]);
 }
 
+/** 成功 / 跳过之后删除失败计数，避免 channels_meta 被 openapi_fail:* 无限撑大 */
+async function clearMeta(key: string) {
+  await run("DELETE FROM channels_meta WHERE k = ?", [key]);
+}
+
 function cursorKey(sourceId: number): string {
   return sourceId > 0 ? `${CURSOR_PREFIX}:${sourceId}` : CURSOR_PREFIX;
 }
 
 async function readCursor(sourceId: number): Promise<string> {
-  const key = cursorKey(sourceId);
-  const own = await readMeta(key);
-  if (own) return own;
-  // 兼容早期写在全局键上的游标
-  return sourceId > 0 ? readMeta(CURSOR_PREFIX) : "";
+  // 只认本源键。早期全局键 openapi_cursor 是遗留值，可能指向数天前；
+  // 回退过去会让每轮反复补同一批历史分钟（cjx8「乱请求」的根因之一）。
+  // 没有本源游标时返回空串，planMinutes 只拉当前分钟。
+  return readMeta(cursorKey(sourceId));
 }
 
 /**
  * 按分钟拉取官方授权接口：
  * - 从游标之后补「连续前缀」（最多 catchupMax 分钟/轮），绝不跳过最老未采的分钟；
+ * - 游标落后超过 MAX_LOOKBACK_MIN 分钟：只拉 target 并告警，不再无限补历史；
  * - 中途瞬时失败：保留游标、返回本轮已抓到的条目，下一轮重拉；同一分钟连续失败 5 次才跳过；
  * - 上游 400 只跳过该分钟；若整轮 400 且零数据，视为参数/授权故障并报错，不静默推进；
  * - 单轮 20s 预算；未配置令牌时零请求；preview（source.id=0）不读写游标。
@@ -86,7 +98,22 @@ export async function openapiItems(
 
   const target = shiftMinute(cnMinute(), -1);
   const cursor = dryRun ? "" : await readCursor(source.id);
-  const minutes = dryRun ? [target] : planMinutes(cursor, target, catchupMax);
+  let minutes = dryRun ? [target] : planMinutes(cursor, target, catchupMax);
+  if (!dryRun) {
+    const lookback = minutesBetween(cursor, target);
+    if (lookback > MAX_LOOKBACK_MIN) {
+      console.warn(
+        JSON.stringify({
+          event: "openapi_cursor_jump",
+          sourceId: source.id,
+          cursor,
+          target,
+          lookback,
+        })
+      );
+      minutes = [target];
+    }
+  }
 
   // 入口只做一次 DNS 复查（此时 URL 不带 token）；避免每补一分钟重复解析
   await assertPublicUrlDeep(api.toString());
@@ -126,7 +153,7 @@ export async function openapiItems(
       if (fails >= MAX_FAILS) {
         // 连续失败达到阈值：跳过该分钟，避免源永久卡死；游标推进后下一轮继续
         console.warn(JSON.stringify({ event: "openapi_minute_skipped", minute, fails }));
-        await writeMeta(failKey, "0");
+        await clearMeta(failKey);
         advanced = minute;
         continue;
       }
@@ -142,7 +169,7 @@ export async function openapiItems(
     }
     successes += 1;
     advanced = minute;
-    if (!dryRun) await writeMeta(`${FAIL_PREFIX}:${source.id}:${minute}`, "0");
+    if (!dryRun) await clearMeta(`${FAIL_PREFIX}:${source.id}:${minute}`);
   }
 
   // 整轮全是 400 且一条都没拿到：参数/授权故障，不能静默把游标推到 target

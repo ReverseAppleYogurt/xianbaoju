@@ -159,6 +159,23 @@ export function planMinutes(cursor: string, target: string, catchupMax: number):
   return out.length ? out : [target];
 }
 
+/** YmdHi（Asia/Shanghai 语义）→ 伪 UTC 毫秒，仅用于计算分钟差 */
+export function minuteMs(minute: string): number {
+  return Date.UTC(
+    +minute.slice(0, 4),
+    +minute.slice(4, 6) - 1,
+    +minute.slice(6, 8),
+    +minute.slice(8, 10),
+    +minute.slice(10, 12)
+  );
+}
+
+/** 两个 YmdHi 之间相差多少分钟；任一非法返回 0（调用方按「不跳变」处理） */
+export function minutesBetween(from: string, to: string): number {
+  if (!/^\d{12}$/.test(from) || !/^\d{12}$/.test(to)) return 0;
+  return Math.max(0, Math.round((minuteMs(to) - minuteMs(from)) / 60_000));
+}
+
 /** 对 YmdHi 做分钟加减（12 位数字字符串字典序即时间序） */
 export function shiftMinute(minute: string, delta: number): string {
   const pseudoUtc = Date.UTC(

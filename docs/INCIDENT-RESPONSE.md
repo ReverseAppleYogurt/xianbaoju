@@ -22,20 +22,31 @@
 2. `http://127.0.0.1:3000/api/health` 返回 `"ok":true`；
 3. `docker inspect ciying-web` 健康态为 `healthy`。
 
-任一不满足即计一次失败，连续 2 次才动作。安全护栏：
-- 独立计数 `/var/lib/xianbaoju/self-heal.fails` + `flock` 独占；
-- 冷却 `count|window_start`：30 分钟窗口最多 2 次重启，耗尽后只告警等人；
-- 采集 worker 持锁时**跳过重启**（避免掐断在途采集造成 `stalledSources` 自激）；
-- `--dry-run` 只打印计划，不写冷却状态；
-- 默认 ACTIVE，`restart web` 后等 20 秒复验并记录 `RESTART_OK` / `RESTART_PENDING`。
+任一不满足即计一次失败（首页还要求响应 < 6 秒，覆盖「health 200 但页面卡死」），连续 2 次才动作。
+
+**分级动作（2026-11-14 升级）**
+
+| 级别 | 动作 | 触发条件 | 冷却 | 默认 |
+|---|---|---|---|---|
+| L1 | `docker compose restart web` | 连续 2 次探测失败 | 30 分钟最多 2 次 | 启用 |
+| L2 | `docker compose up -d`（重读 env、重建容器）；CSP 缺失时 `systemctl restart nginx` | L1 已试且仍失败 | 60 分钟最多 1 次 | 启用 |
+| L3 | `sync && systemctl reboot`（重启整台服务器） | 连续失败 ≥3 次且 L1/L2 已试 | 6 小时最多 1 次 | **关闭**，需 `ALLOW_REBOOT=1` |
+
+安全护栏：
+- 独立计数 `/var/lib/xianbaoju/self-heal.fails` + `flock` 独占；各级冷却独立存 `self-heal.l1/l2/l3`；
+- 时钟回拨会重置窗口，不会永久静默停摆；
+- 采集 worker 持锁时**跳过动作**（避免掐断在途采集造成 `stalledSources` 自激），动作前二次检查；
+- `--dry-run` 只打印计划，不写冷却 / reboot 状态；
+- L3 前置：`sync` + `logger` + 写 `self-heal.reboot-pending`；重启后首轮探测恢复则记录 `REBOOT_RECOVERED`。
 
 ```bash
-sudo /srv/xianbaoju/deploy/self-heal.sh --dry-run   # 审查
-sudo /srv/xianbaoju/deploy/self-heal.sh             # 实际自愈（默认）
+sudo /srv/xianbaoju/deploy/self-heal.sh --dry-run          # 审查（只打印）
+sudo /srv/xianbaoju/deploy/self-heal.sh                    # L1/L2 生效
+sudo ALLOW_REBOOT=1 /srv/xianbaoju/deploy/self-heal.sh     # 允许 L3 重启服务器
 sudo tail -30 /var/log/xianbaoju-self-heal.log
 ```
 
-**日志**：`/var/log/xianbaoju-self-heal.log`（0600）。`restart: unless-stopped` 已覆盖容器主进程退出；本脚本补的是「unhealthy / 前台 502 但容器还活着」。
+**日志**：`/var/log/xianbaoju-self-heal.log`（0600）。`restart: unless-stopped` 已覆盖容器主进程退出；本脚本补的是「unhealthy / 前台 502 但容器还活着 / 页面卡死」；整机卡死（SSH 也不通）只能靠 L3。
 
 ## 2. 场景 B：被攻击 / 劫持，自行发现与恢复准备
 
@@ -76,11 +87,14 @@ sudo tail -40 /var/log/xianbaoju-integrity.log
 sudo chmod +x /srv/xianbaoju/deploy/self-heal.sh /srv/xianbaoju/deploy/integrity-baseline.sh
 sudo test -x /srv/xianbaoju/deploy/self-heal.sh && echo EXEC_OK
 # cron 片段（必须 LF，改前先备份 /etc/cron.d/xianbaoju）
+# L1/L2 自愈（默认；会真的重启容器）
 * * * * * root /srv/xianbaoju/deploy/self-heal.sh >> /var/log/xianbaoju-self-heal.log 2>&1
+# 如需「整机卡死也自动重启服务器」，显式加 ALLOW_REBOOT=1（6 小时最多 1 次）：
+# * * * * * root ALLOW_REBOOT=1 /srv/xianbaoju/deploy/self-heal.sh >> /var/log/xianbaoju-self-heal.log 2>&1
 */10 * * * * root /srv/xianbaoju/deploy/integrity-baseline.sh check >> /var/log/xianbaoju-integrity.log 2>&1
 ```
 
-> `self-heal.sh` 默认 ACTIVE 会真的重启容器；若只想先告警，把 cron 命令改成 `... self-heal.sh --dry-run`。`init` 必须在可信部署后由人执行，否则 `check` 会 FAIL。
+> `self-heal.sh` 默认会真的执行 L1/L2；**L3（重启服务器）默认关闭**，只能通过 `ALLOW_REBOOT=1` 开启，且需连续失败 ≥3 次、6 小时冷却。若只想先告警，把 cron 命令改成 `... self-heal.sh --dry-run`。`init` 必须在可信部署后由人执行，否则 `check` 会 FAIL。
 
 ## 7. 证据与复核
 

@@ -56,6 +56,11 @@ if (process.argv.includes("--self-test")) {
       (t) => t.replace('[ "$now" -lt "$start" ] || ', ""),
     ],
     [
+      "self-heal enables reboot by default",
+      "deploy/self-heal.sh",
+      (t) => t.replace('ALLOW_REBOOT="${ALLOW_REBOOT:-0}"', 'ALLOW_REBOOT="${ALLOW_REBOOT:-1}"'),
+    ],
+    [
       "integrity baseline missing becomes a pass",
       "deploy/integrity-baseline.sh",
       (t) => t.replace('echo "FAIL no integrity baseline', 'echo "PASS no integrity baseline'),
@@ -131,10 +136,18 @@ check(
     heal.includes("NO restart")
 );
 check(
-  "self-heal has cooldown count|window",
-  heal.includes("MAX_RESTARTS=2") &&
-    heal.includes("WINDOW_SEC=1800") &&
-    heal.includes("self-heal.cooldown")
+  "self-heal has per-level cooldown",
+  [
+    "L1_WINDOW=1800",
+    "L1_MAX=2",
+    "L2_WINDOW=3600",
+    "L2_MAX=1",
+    "L3_WINDOW=21600",
+    "L3_MAX=1",
+    "self-heal.l1",
+    "self-heal.l2",
+    "self-heal.l3",
+  ].every((s) => heal.includes(s))
 );
 check("self-heal handles clock rollback", heal.includes('"$now" -lt "$start"'));
 check(
@@ -145,12 +158,25 @@ check("self-heal re-checks worker before restart", (heal.match(/worker_busy/g) ?
 check("self-heal does not leak lock fds to restart child", heal.includes("8>&- 9>&-"));
 check(
   "self-heal dry-run writes no cooldown state",
-  heal.indexOf('DRY_RUN" -eq 1') < heal.indexOf('> "$COOL_FILE"')
+  heal.indexOf('DRY_RUN" -eq 1') < heal.indexOf('record_cool "$L1_FILE"')
 );
 check(
-  "self-heal restarts only web",
-  heal.includes("restart web") && !heal.includes("up -d --build")
+  "self-heal is tiered L1/L2/L3",
+  heal.includes("L1 ACTION: docker compose restart web") &&
+    heal.includes("L2 ACTION: docker compose up -d") &&
+    heal.includes("L3 ACTION: reboot host")
 );
+check("L3 reboot is opt-in by default", heal.includes('ALLOW_REBOOT="${ALLOW_REBOOT:-0}"'));
+check(
+  "L3 needs 3 fails and a pending marker",
+  heal.includes('[ "$fails" -ge 3 ]') && heal.includes("self-heal.reboot-pending")
+);
+check(
+  "L3 syncs and logs before reboot",
+  heal.includes("sync") && heal.includes("logger -t xianbaoju-self-heal")
+);
+check("probe checks page latency", heal.includes("time_total") && heal.includes("t < 6"));
+check("L2 restarts nginx when CSP missing", heal.includes("systemctl restart nginx"));
 
 check("integrity-baseline.sh exists", baseline.length > 500);
 check(
