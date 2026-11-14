@@ -33,7 +33,9 @@ const FILES = [
   "deploy/integrity-baseline.sh",
   "deploy/setup-server.sh",
   "scripts/prune-activities.mjs",
+  "scripts/push-git-bundle.mjs",
   "docs/INCIDENT-RESPONSE.md",
+  "docs/OPENAPI-CJX8.md",
   ".github/workflows/emergency.yml",
 ];
 
@@ -108,6 +110,8 @@ const prune = read("scripts/prune-activities.mjs");
 const sop = read("docs/INCIDENT-RESPONSE.md");
 const setup = read("deploy/setup-server.sh");
 const wf = read(".github/workflows/emergency.yml");
+const bundlePush = read("scripts/push-git-bundle.mjs");
+const openapiDoc = read("docs/OPENAPI-CJX8.md");
 
 check("self-heal.sh exists", heal.length > 500);
 check(
@@ -277,6 +281,16 @@ check(
 check(
   "emergency workflow runs the guard",
   wf.includes("check-emergency.mjs") && wf.includes("--self-test")
+);
+check(
+  "bundle push defaults to dry-run",
+  bundlePush.includes('process.argv.includes("--upload")') && bundlePush.includes("dryRun")
+);
+check(
+  "openapi doc records endpoint/frequency/cursor",
+  openapiDoc.includes("openapi/post") &&
+    openapiDoc.includes("每分钟") &&
+    openapiDoc.includes("openapi_cursor")
 );
 
 const failed = checks.filter((c) => !c.ok);

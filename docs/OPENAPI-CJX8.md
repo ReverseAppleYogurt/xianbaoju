@@ -1,0 +1,84 @@
+# cjx8 官方接口：实际请求规范（以代码为准）
+
+> 用途：仓库里没有上游正式文档时，这份文件是「我们实际怎么请求」的唯一口径；
+> 等 cjx8 提供正式文档后，按第 7 节逐项对账，差异写回本文件。
+> 代码入口：`src/lib/fetchers-openapi.ts`、`src/lib/openapi-parse.ts`、`deploy/worker-fast-cron.sh`。
+> 最后核对：2026-11-14（修复游标回退与超窗补采之后）。
+
+## 1. 端点与鉴权
+
+| 项 | 值 |
+|---|---|
+| 端点 | `https://cjx8.com/openapi/post` |
+| 方法 | `GET`（带 query） |
+| 鉴权 | `token=<CJX8_OPENAPI_TOKEN>`，只从服务端 `.env.local` 读取；缺省时**零请求** |
+| 请求头 | `User-Agent: Mozilla/5.0 … Chrome/126`、`Accept: application/json`、`redirect: manual` |
+
+## 2. 参数
+
+| 参数 | 必填 | 说明 |
+|---|---|---|
+| `token` | 是 | 上游令牌；错误信息里会 `scrub()` 成 `token=***` 再落库 |
+| `minute` | 是 | `YYYYMMDDHHmm`（Asia/Shanghai，固定 +8，不依赖容器 TZ）；只取「当前分钟 - 1」 |
+| `category_id` | 否 | 逗号分隔纯数字；留空 = 不限分类（当前配置留空，全量入库） |
+
+`limit` 不在 query 里，是本地对返回数组的截断（最多 50）。
+
+## 3. 频率与通道
+
+- 快通道：`deploy/worker-fast-cron.sh` **每分钟** 1 次 `POST /api/worker/run {"onlyOpenapi":true}`，只跑 `url` 含 `/openapi/` 的源。
+- 主通道：`deploy/worker-cron.sh` 每 5 分钟，**排除** `/openapi/` 源，避免同一批 URL 重复抓。
+- 单实例 + 两把独立 flock（`worker-main.lock` / `worker-cjx8.lock`）。
+- 生产 `DISABLE_SCHEDULER=1`，容器内调度器不跑；开发机也必须设 `DISABLE_SCHEDULER=1`，否则会与生产双份请求。
+
+## 4. 游标与补采
+
+- 游标键：`channels_meta.openapi_cursor:<sourceId>`（本源专用）。
+- **不再回退**到早期全局键 `openapi_cursor`（2026-11-14 修复：全局键可能指向数天前，导致每轮补 20 个历史分钟）。
+- 补采：从游标之后取「连续前缀」，每轮最多 `catchupMax=20` 分钟。
+- 游标落后 > `MAX_LOOKBACK_MIN=180` 分钟：只拉目标分钟，并打印 `openapi_cursor_jump` 告警，不再无限补历史。
+- 单轮预算 `TICK_BUDGET_MS=20s`；单请求超时 `12s`。
+
+## 5. 失败处理
+
+| 情况 | 行为 |
+|---|---|
+| 瞬时失败（超时 / 5xx / 非 JSON） | 保留游标，记录 `openapi_partial_fail`，本轮返回已抓条目，下一轮重拉 |
+| 同一分钟连续失败 5 次 | 跳过该分钟并推进游标，打印 `openapi_minute_skipped` |
+| 400 | 视为永久跳过该分钟（minute 超出 7 天窗口或格式非法） |
+| 整轮 400 且零数据 | 抛错，不静默推进游标 |
+| 401 | 抛「检查 `CJX8_OPENAPI_TOKEN`」 |
+| 成功 / 跳过后 | **删除** `openapi_fail:<sourceId>:<minute>` 键（不再写 `0`，避免 `channels_meta` 膨胀） |
+
+## 6. 返回结构（实测）
+
+顶层是数组，或 `{ data: [...] }`；每条至少含：
+
+| 字段 | 用途 |
+|---|---|
+| `id` | 拼 `/post/<id>` 站内链接 |
+| `title` | 标题（截 200 字） |
+| `content` | HTML 正文；抽图（≤9）后转纯文本（≤4000 字），保留 `<a href>` 明文 |
+| `category` / `category_id` | 分类名 / 数字分类 |
+| `platform` | 平台（淘宝/京东/拼多多…） |
+| `user` | 作者 |
+| `created_at` | 发布时间；无法解析时回落到抓取时间 |
+
+实测样例：`artifacts/cjx8-openapi-*.json`；字段分析：`artifacts/cjx8-openapi-analysis.json`。
+
+## 7. 与 cjx8 正式文档对账清单（待文档到位）
+
+逐项确认并在本表打勾：
+
+- [ ] 端点与 HTTP 方法是否一致
+- [ ] `token` 是 query 还是 header；是否允许长期令牌
+- [ ] `minute` 格式/时区/允许回溯窗口（当前按 7 天）
+- [ ] `category_id` 语义（单值/多值/是否允许空）
+- [ ] 频率上限（是否允许每分钟 1 次；是否按 token 或 IP 限）
+- [ ] 是否要求特定 `User-Agent` / `Referer` / 来源标识
+- [ ] 返回结构（数组 vs `data` 包装）与错误码（400/401/429 的 body）
+- [ ] 429 时的退避要求（当前无全局退避，仅分钟级重试）
+
+## 8. 变更记录
+
+- 2026-11-14：修复「回退全局游标 → 每轮补 20 个 11-09 历史分钟 → 持续 403」；增加 `MAX_LOOKBACK_MIN` 跳变保护；成功/跳过后删除失败键。证据：`_task3_localdb.txt`、`_task3_probe2_*.txt`。
