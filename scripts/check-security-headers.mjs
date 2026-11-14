@@ -43,7 +43,9 @@ const checks = [
   ["status", res.status === 200],
   ["csp-enabled", h.get("x-csp-disabled") === null],
   ["csp-nonce", /script-src[^;]*'nonce-[^']+'/.test(csp) && /'strict-dynamic'/.test(csp)],
-  ["trusted-types", /require-trusted-types-for 'script'/.test(csp)],
+  // 生产固定 CSP_TRUSTED_TYPES=off（见 check-prod-config.mjs），这里要求「不得下发 TT 指令」。
+  // Trusted Types 与 Next 16 chunk 加载器不兼容，开启会导致软导航整页崩（BUG经验录 18）。
+  ["trusted-types-off", !/require-trusted-types-for/i.test(csp)],
   ["style-src-elem", /style-src-elem 'self'/.test(csp)],
   ["hsts", /max-age=\d+/.test(h.get("strict-transport-security") ?? "")],
   ["nosniff", h.get("x-content-type-options") === "nosniff"],

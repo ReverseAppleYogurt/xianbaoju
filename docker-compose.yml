@@ -85,16 +85,15 @@ services:
         max-size: "10m"
         max-file: "3"
 
-    # —— 资源限制：按机器规格调整后再取消注释 ——
-    # 进程内读缓存 + SQLite 页缓存会随数据量增长，建议给容器留
-    # 「库文件大小 × 2~3」的内存头寸，否则数据量上来后容易 OOM。
-    # deploy:
-    #   resources:
-    #     limits:
-    #       cpus: "2.0"
-    #       memory: 1g
-    #     reservations:
-    #       memory: 384m
+    # —— 资源限制（2026-11-14 按 3.7G 机器实测：web 约 240M / backup 约 55M）——
+    # 留足头寸避免 OOM；镜像构建在 buildx 中进行，不受运行容器内存上限影响。
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1536m
+        reservations:
+          memory: 512m
 
   # 每日备份 sidecar：同一个镜像，不用宿主 cron，也不用装额外依赖
   backup:
@@ -166,6 +165,12 @@ services:
     cap_drop:
       - ALL
     pids_limit: 128
+    deploy:
+      resources:
+        limits:
+          memory: 512m
+        reservations:
+          memory: 128m
     logging:
       driver: json-file
       options:

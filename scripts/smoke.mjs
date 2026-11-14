@@ -31,6 +31,7 @@ const ROUTES = [
   ["/nav", 200],
   ["/push", 200],
   ["/about", 200],
+  ["/huodong", 200],
   ["/about/privacy", 200],
   ["/about/terms", 200],
   ["/sitemap.xml", 200],
