@@ -11,7 +11,7 @@ import { register } from "node:module";
 register("./support/loader.mjs", import.meta.url);
 
 // 必须动态 import：静态 import 会被提升到 register() 之前，扩展名解析钩子还没生效
-const { detailHtmlToText } = await import("../src/lib/detail-html.ts");
+const { detailHtmlToText, detailSelectorFor } = await import("../src/lib/detail-html.ts");
 const { extractStorableImages, resolveProxiedImage } = await import("../src/lib/post-images.ts");
 const { rewriteTitle, ruleTitle, shortenTitle } = await import("../src/lib/ai.ts");
 
@@ -115,4 +115,27 @@ test("代理图：内层地址未编码时也不被 & 截断", () => {
     "https://img01.sogoucdn.com/v2/thumb/?url=https://wx3.sinaimg.cn/mw2000/a.jpg?a=1&b=2";
   const out = resolveProxiedImage(raw, "https://cjx8.com/post/1");
   assert.ok(out?.endsWith("a=1&b=2"), `内层 query 不该丢：${out}`);
+});
+
+test("详情容器：外链原站时按 host 换选择器，未命中退回源配置", () => {
+  // 线报酷「值得买」栏目条目直接外链 smzdm，用 .article-content 永远取不到正文
+  assert.equal(detailSelectorFor("https://www.smzdm.com/p/1/", ".article-content"), ".txt-detail");
+  assert.equal(
+    detailSelectorFor("https://post.smzdm.com/p/x/", ".article-content"),
+    ".article-content"
+  );
+  // 线报酷自己的详情页不受影响
+  assert.equal(
+    detailSelectorFor("https://news.ixbk.net/weibo/1.html", ".article-content"),
+    ".article-content"
+  );
+  // 非法/空地址不能抛错
+  assert.equal(detailSelectorFor("", ".article-content"), ".article-content");
+  assert.equal(detailSelectorFor(undefined, ".fallback"), ".fallback");
+  assert.equal(detailSelectorFor("not-a-url", ".fallback"), ".fallback");
+  // 精确匹配 host：仿冒域名不得命中
+  assert.equal(
+    detailSelectorFor("https://smzdm.com.evil.test/p/1/", ".article-content"),
+    ".article-content"
+  );
 });

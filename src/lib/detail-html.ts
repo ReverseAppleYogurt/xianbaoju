@@ -112,3 +112,28 @@ export function preferFullerTitle(candidate: string, current: string): string {
   const strippedPrev = prev.replace(/…$/, "");
   return Array.from(next).length >= Array.from(strippedPrev).length ? next : prev;
 }
+
+/**
+ * 目标站 → 正文容器。
+ *
+ * 详情容器要按「条目实际跳到哪个站」决定，而不是按「从哪个源抓的」：
+ * 线报酷的若干栏目（值得买等）条目直接外链到原站 `www.smzdm.com/p/…`，
+ * 拿线报酷的 `.article-content` 去套永远取不到（实测 214/214 条正文=标题）。
+ * 只做 host 精确匹配，未命中就退回源配置，不做模糊/子串匹配以免误伤。
+ */
+const HOST_DETAIL_SELECTOR: Record<string, string> = {
+  "www.smzdm.com": ".txt-detail",
+  "m.smzdm.com": ".txt-detail",
+  "post.smzdm.com": ".article-content",
+};
+
+export function detailSelectorFor(url: string | undefined | null, fallback: string): string {
+  const raw = String(url ?? "").trim();
+  if (!raw) return fallback;
+  try {
+    const host = new URL(raw).hostname.toLowerCase();
+    return HOST_DETAIL_SELECTOR[host] ?? fallback;
+  } catch {
+    return fallback;
+  }
+}

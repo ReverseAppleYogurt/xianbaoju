@@ -293,6 +293,9 @@ const REAL_SOURCES = [
       pages: 2,
       pageDelayMs: 400,
       detailDelayMs: 300,
+      // 该栏目条目直接外链原站 www.smzdm.com/p/…，正文容器由 detailSelectorFor 按 host 决定
+      // （.txt-detail）。拉满两页 24 条全抓：只抓 10 条会让其余帖永久停在「正文=标题」。
+      detailLimit: 24,
       minTitleLength: 8,
       requireDeal: true,
     }),

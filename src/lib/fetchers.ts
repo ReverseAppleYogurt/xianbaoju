@@ -3,7 +3,7 @@ import { XMLParser } from "fast-xml-parser";
 import type { Source } from "./types";
 import { detectPlatform, extractPrice } from "./ai";
 import { DEFAULT_DEAL_PATTERN } from "./deal-signal";
-import { detailHtmlToText, preferFullerTitle } from "./detail-html";
+import { detailHtmlToText, detailSelectorFor, preferFullerTitle } from "./detail-html";
 import { extractStorableImages, isStorableImage, resolveProxiedImage } from "./post-images";
 import { buildPageUrls } from "./paging";
 import { searchWeibo, searchWeiboAuthor, weiboHotSearch, weiboHotTimeline } from "./weibo";
@@ -589,8 +589,9 @@ async function htmlItems(
         };
 
         // 先用配置的选择器；取不到足够正文才逐个兜底，且取「第一个够用的」，
-        // 不能取最长——article/main 会把整页导航和评论区一起带进来
-        let picked = collect(detailSelector);
+        // 不能取最长——article/main 会把整页导航和评论区一起带进来。
+        // 条目外链到原站（值得买 → smzdm.com）时按 host 换容器，否则永远是空正文
+        let picked = collect(detailSelectorFor(item.url, detailSelector));
         if (picked.text.length < 40) {
           for (const sel of fallbacks.slice(1)) {
             const candidate = collect(sel);
