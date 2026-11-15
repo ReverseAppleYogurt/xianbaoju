@@ -29,6 +29,22 @@ export type ParsedComment = {
 const MAX_CONTENT = 500;
 const CN_OFFSET_MS = 8 * 3600_000;
 
+/** 评论来源标识：写入 comments.source，详情页据此打「原帖」标签与免责说明 */
+export const CJX8_COMMENT_SOURCE = "cjx8";
+
+/**
+ * 只认帖子页地址。
+ *
+ * 抓评论要按 `source_url` 回访帖子页，而 `source_url` 来自上游数据，
+ * 必须在这里卡死形态：主机名精确匹配 cjx8.com，路径 `/post/<纯数字>`，
+ * 避免「cjx8.com.evil.com」这类后缀仿冒或把任意 URL 变成请求入口。
+ */
+const CJX8_POST_RE = /^https?:\/\/(?:www\.)?cjx8\.com\/post\/\d+(?:[/?#]|$)/i;
+
+export function isCjx8PostUrl(url: unknown): boolean {
+  return CJX8_POST_RE.test(String(url ?? "").trim());
+}
+
 /**
  * 去标签/折叠空白/限长，并做最小 PII 处理：
  * 评论区常出现「加微信」「看链接」，展示为纯文本虽不可点击，但仍不该原样上屏。

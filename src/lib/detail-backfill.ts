@@ -3,6 +3,7 @@ import { all, flushNow, run } from "./db";
 import { fetchText } from "./fetchers";
 import { detailHtmlToText } from "./detail-html";
 import { IXBK_COMMENT_SOURCE, parseIxbkComments } from "./ixbk-comments";
+import { syncCjx8Comments } from "./cjx8-comment-sync";
 import { saveUpstreamComments } from "./upstream-comments";
 import { tryLock } from "./lock";
 
@@ -156,6 +157,85 @@ export async function backfillIxbkDetails(
         console.warn(
           JSON.stringify({
             event: "detail_backfill_failed",
+            postId: row.id,
+            url: row.source_url,
+            reason: err instanceof Error ? err.message : String(err),
+          })
+        );
+      }
+      if (delay) await new Promise((r) => setTimeout(r, delay));
+    }
+  } finally {
+    release();
+    await flushNow();
+  }
+
+  return result;
+}
+
+/**
+ * cjx8 存量帖的评论补采。
+ *
+ * OpenAPI 只给标题/正文/图片，评论只存在于帖子页 `/post/<id>`，入库时若没抓到
+ * （接口没有该字段、或当时 WAF 拦截），帖子就永久显示「评论（0）」。
+ * 这里按 id 倒序挑「还没有 cjx8 评论」的帖子回访，天然幂等，不需要游标。
+ *
+ * 边界：
+ * - 只认 `cjx8.com/post/<digits>`，正文与图片不动（OpenAPI 的正文质量优于详情页抓取）；
+ * - 每轮条数上限 50、默认 20，条间隔 500ms：cjx8 有 WAF，扫太快会被整站拦；
+ * - 与 ixbk 补全共用 tryLock 语义但用独立锁名，两条补全可以并行。
+ */
+export async function backfillCjx8Comments(
+  opts: { limit?: number; delayMs?: number; postIds?: number[] } = {}
+): Promise<BackfillResult> {
+  const limit = Math.min(Math.max(Math.floor(Number(opts.limit ?? 20) || 20), 1), 50);
+  const delay = Math.max(0, Number(opts.delayMs ?? 500) || 0);
+  const release = tryLock("cjx8-comments-backfill");
+  if (!release) {
+    return {
+      ok: false,
+      reason: "已有补全任务在执行",
+      scanned: 0,
+      updated: 0,
+      comments: 0,
+      failed: 0,
+    };
+  }
+
+  const result: BackfillResult = { ok: true, scanned: 0, updated: 0, comments: 0, failed: 0 };
+  try {
+    const postIds = (opts.postIds ?? [])
+      .map((n) => Math.floor(Number(n)))
+      .filter((n) => n > 0)
+      .slice(0, 50);
+    type Row = { id: number; source_url: string; published_at: string };
+    const rows = postIds.length
+      ? await all<Row>(
+          `SELECT id, source_url, published_at FROM posts
+            WHERE id IN (${postIds.map(() => "?").join(",")})
+              AND source_url LIKE '%cjx8.com/post/%'`,
+          postIds
+        )
+      : await all<Row>(
+          `SELECT p.id, p.source_url, p.published_at FROM posts p
+            WHERE p.status = 'published' AND p.source_url LIKE '%cjx8.com/post/%'
+              AND NOT EXISTS (
+                SELECT 1 FROM comments c WHERE c.post_id = p.id AND c.source = 'cjx8'
+              )
+            ORDER BY p.id DESC
+            LIMIT ?`,
+          [limit]
+        );
+
+    for (const row of rows) {
+      result.scanned += 1;
+      try {
+        result.comments += await syncCjx8Comments(row.id, row.source_url, row.published_at);
+      } catch (err) {
+        result.failed += 1;
+        console.warn(
+          JSON.stringify({
+            event: "cjx8_comments_backfill_failed",
             postId: row.id,
             url: row.source_url,
             reason: err instanceof Error ? err.message : String(err),

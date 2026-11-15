@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { runActiveSources, runSource } from "@/lib/ingest";
-import { backfillIxbkDetails } from "@/lib/detail-backfill";
+import { backfillCjx8Comments, backfillIxbkDetails } from "@/lib/detail-backfill";
 import { publishDemoPost } from "@/lib/demo";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
@@ -37,6 +37,8 @@ export async function POST(req: NextRequest) {
     backfillPostIds?: number[];
     /** 允许用更短的干净正文覆盖（仅修复污染数据时使用） */
     backfillForce?: boolean;
+    /** cjx8 存量帖评论补采：数值为本轮最多处理条数（上限 50） */
+    backfillComments?: number;
   };
   if (body.demo) {
     const result = await publishDemoPost();
@@ -49,6 +51,13 @@ export async function POST(req: NextRequest) {
   if (body.onlyOpenapi) {
     const results = await runActiveSources({ urlIncludes: "/openapi/" });
     return NextResponse.json({ results });
+  }
+  if (body.backfillComments) {
+    const backfill = await backfillCjx8Comments({
+      limit: Number(body.backfillComments) || 1,
+      postIds: Array.isArray(body.backfillPostIds) ? body.backfillPostIds : undefined,
+    });
+    return NextResponse.json({ backfill });
   }
   if (body.backfillDetail || body.backfillPostId || body.backfillPostIds?.length) {
     const backfill = await backfillIxbkDetails({

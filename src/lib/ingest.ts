@@ -29,6 +29,8 @@ import { pickChannelSlug } from "./routing";
 import { imageHash, isStorableImage } from "./post-images";
 import { saveUpstreamComments } from "./upstream-comments";
 import { IXBK_COMMENT_SOURCE } from "./ixbk-comments";
+import { isCjx8PostUrl } from "./cjx8-comments";
+import { syncCjx8Comments } from "./cjx8-comment-sync";
 
 /**
  * 入库标题上限。
@@ -290,6 +292,24 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
           JSON.stringify({
             event: "upstream_comments_failed",
             postId: id,
+            reason: err instanceof Error ? err.message : String(err),
+          })
+        );
+      }
+    } else if (isCjx8PostUrl(item.url)) {
+      /**
+       * cjx8 官方 OpenAPI 不返回评论，只有帖子页 HTML 里有；入库后单独回访一次。
+       * 每帖 1 次请求（8 秒上限），openapi 通道每分钟新增 1-5 条，开销可控；
+       * 失败只降级——评论写不进去不能影响帖子本身已经入库的结果。
+       */
+      try {
+        await syncCjx8Comments(id, String(item.url), publishedAt);
+      } catch (err) {
+        console.warn(
+          JSON.stringify({
+            event: "cjx8_comments_failed",
+            postId: id,
+            url: item.url,
             reason: err instanceof Error ? err.message : String(err),
           })
         );
