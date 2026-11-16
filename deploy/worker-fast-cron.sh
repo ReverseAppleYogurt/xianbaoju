@@ -29,6 +29,8 @@ echo "$(date -Is) 触发 cjx8 openapi 快采"
 # 下一分钟照常发起新一轮，尾部源在 tryLock busy 时被静默跳过（不写 source_runs）。
 # token 走 header 文件，避免出现在 ps 的 argv 里被同机其他用户看到。
 HDR=$(mktemp)
+# 任何退出路径都清 token 临时文件（2026-11-16 二轮评审）
+trap 'rm -f "$HDR"' EXIT
 chmod 600 "$HDR"
 printf 'x-worker-token: %s\n' "$TOKEN" > "$HDR"
 # 不再 || true 吞失败（2026-11-16 扫描 H6）

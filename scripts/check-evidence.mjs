@@ -104,16 +104,29 @@ function main() {
   else ok(`证据包非空：${size} 字节`);
 
   let evidence = null;
+  let parsed = false;
   if (size > 0) {
     try {
       evidence = JSON.parse(readFileSync(target, "utf8"));
+      parsed = true;
       ok("证据包可 JSON.parse（非半截文件）");
     } catch (err) {
       bad(`证据包不是合法 JSON：${err.message}`);
     }
   }
 
-  if (evidence) {
+  // 独立评审 B1（2026-11-16 二轮）：顶层若为 0/false/null/[] 等 falsy 或非对象 JSON，
+  // 旧写法 `if (evidence)` 会跳过全部校验直接 exit 0 —— 必须按「非空普通对象」判定，
+  // 且 steps 必须是恰好 14 个的数组（多一步少一步都不放行）。
+  const isPlainObject =
+    evidence !== null && typeof evidence === "object" && !Array.isArray(evidence);
+  if (!parsed) {
+    bad("证据包未成功解析为 JSON");
+  } else if (!isPlainObject) {
+    bad(`证据包顶层不是 JSON 对象（实际 ${Array.isArray(evidence) ? "数组" : typeof evidence}）`);
+  }
+
+  if (isPlainObject) {
     if (evidence.mode === "full") ok("mode=full");
     else bad(`mode=${JSON.stringify(evidence.mode)}，放行要求 full（only/quick 不可作为放行证据）`);
 
@@ -126,8 +139,12 @@ function main() {
     if (summary.skipped === 0) ok("summary.skipped=0");
     else bad(`summary.skipped=${JSON.stringify(summary.skipped)}，存在被依赖跳过步骤，不可放行`);
 
-    const byId = new Map((evidence.steps ?? []).map((s) => [s.id, s]));
-    let stepsOk = true;
+    const steps = Array.isArray(evidence.steps) ? evidence.steps : [];
+    if (steps.length !== REQUIRED_STEPS.length) {
+      bad(`步骤数不符：实际 ${steps.length}，要求恰好 ${REQUIRED_STEPS.length}（多/少都不放行）`);
+    }
+    const byId = new Map(steps.map((s) => [s.id, s]));
+    let stepsOk = steps.length === REQUIRED_STEPS.length;
     for (const id of REQUIRED_STEPS) {
       const s = byId.get(id);
       if (!s) {
@@ -138,7 +155,7 @@ function main() {
         stepsOk = false;
       }
     }
-    if (stepsOk) ok(`${REQUIRED_STEPS.length} 个 full 步骤全部 status=pass / exitCode=0`);
+    if (stepsOk) ok(`${REQUIRED_STEPS.length} 个 full 步骤齐全且全部 status=pass / exitCode=0`);
 
     const commit = evidence.environment?.gitCommit;
     const expected = expectArg ? expectArg.slice("--expect-commit=".length) : headCommit();

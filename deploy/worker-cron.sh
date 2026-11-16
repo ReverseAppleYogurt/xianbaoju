@@ -33,6 +33,8 @@ echo "$(date -Is) 触发采集"
 # token 走 header 文件：写在 -H "x-worker-token: $TOKEN" 里会出现在 ps 的 argv，
 # 同机任何用户都能读 /proc/<pid>/cmdline。
 HDR=$(mktemp)
+# 任何退出路径（curl 失败/信号/chmod 异常）都清 token 临时文件，不泄漏凭据
+trap 'rm -f "$HDR"' EXIT
 chmod 600 "$HDR"
 printf 'x-worker-token: %s\n' "$TOKEN" > "$HDR"
 # 不再 || true 吞失败：curl 非 0（网络/401/超时）必须让 cron 退出非 0 并留日志，

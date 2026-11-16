@@ -206,15 +206,18 @@ export async function flushNow(): Promise<void> {
 export async function closeStore(): Promise<void> {
   // 批次状态按异步上下文自动回收；这里显式重置 ALS 实例，避免跨库复用残留上下文
   globalBatch.__zhxbWriteBatch = undefined;
+  // 2026-11-16 二轮评审：索引状态与读缓存即使「无 pending store」也要清零——
+  // 例如 store 创建失败后 pending 已被清空但 isFtsReady/读缓存仍有残留。
+  // 必须在 early return 之前做，否则这几项在异常路径下永远清不掉。
+  setFtsReady(false);
+  invalidateReadCache();
   const pending = globalStore.__zhxb;
   if (!pending) return;
   globalStore.__zhxb = undefined;
   // 索引状态挂在 globalThis 上，关库后必须清零：否则下次建新库时 isFtsReady()
   // 仍是 true，查询侧会去打一个不存在的 posts_fts，LIKE 回退也永远不会触发。
-  setFtsReady(false);
-  // 2026-11-16 扫描 L1：读缓存（globalThis.__zhxbCache，TTL 5–30s）此前未在关库时清，
-  // 换库/重建后到 TTL 到期前会读到旧库结果。写路径已清，这里补齐关库路径。
-  invalidateReadCache();
+  // 读缓存（globalThis.__zhxbCache，TTL 5–30s）此前未在关库时清，换库/重建后
+  // 到 TTL 到期前会读到旧库结果（2026-11-16 扫描 L1）。两者均已在上方无条件清除。
   try {
     const store = await pending;
     if (store.timer) clearTimeout(store.timer);

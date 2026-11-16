@@ -49,31 +49,70 @@ function withPublicDns<T>(fn: () => Promise<T>): Promise<T> {
   });
 }
 
-function stubFetch(handler: (url: string) => Response): typeof fetch {
-  return (async (input: string | URL | Request) => {
+type FetchCall = { url: string; init?: RequestInit };
+function stubFetch(
+  handler: (url: string, init?: RequestInit) => Response,
+  calls?: FetchCall[]
+): typeof fetch {
+  return (async (input: string | URL | Request, init?: RequestInit) => {
     const url =
       typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-    return handler(url);
+    calls?.push({ url, init });
+    return handler(url, init);
   }) as typeof fetch;
 }
 
-test("cjx8 评论同步：302 到内网地址必须被拒（不发出第二跳）", async () => {
+test("cjx8 评论同步：302 到内网地址必须被拒（不发出第二跳，且用 manual 模式）", async () => {
   await withPublicDns(async () => {
-    const seen: string[] = [];
-    const fetchImpl = stubFetch((url) => {
-      seen.push(url);
-      // 第一跳就 302 到云元数据地址；manual 模式下必须在这里拦住，绝不能 follow
-      return new Response(null, {
-        status: 302,
-        headers: { location: "http://169.254.169.254/latest/meta-data/" },
-      });
-    });
+    const calls: FetchCall[] = [];
+    const fetchImpl = stubFetch(
+      () =>
+        // 第一跳就 302 到云元数据地址；manual 模式下必须在这里拦住，绝不能 follow
+        new Response(null, {
+          status: 302,
+          headers: { location: "http://169.254.169.254/latest/meta-data/" },
+        }),
+      calls
+    );
     await assert.rejects(
       () => fetchCjx8Comments("https://cjx8.com/post/2187903", undefined, fetchImpl),
       /内网|元数据|拒绝/
     );
-    assert.equal(seen.length, 1, "内网重定向不得发出第二次请求");
+    assert.equal(calls.length, 1, "内网重定向不得发出第二次请求");
+    assert.equal(calls[0].init?.redirect, "manual", "必须显式关闭底层自动跟随");
   });
+});
+
+test("cjx8 评论同步：重定向目标 DNS 解析到内网必须被拒（DNS rebinding）", async () => {
+  // 目标 host 是 cjx8.com 形态（过 isCjx8Host），但 DNS 解析到 127.0.0.1 —— 字符串层
+  // 看不出来，必须靠 assertPublicUrlDeep 的解析复查拦下，且不得发出对该地址的二跳请求。
+  const savedAllow = process.env.ALLOW_PRIVATE_SOURCES;
+  delete process.env.ALLOW_PRIVATE_SOURCES;
+  // 入口 www.cjx8.com 解析到公网（正常通过），重定向目标 cjx8.com 解析到内网（必须拦）。
+  const lookup = mock.method(dnsPromises, "lookup", ((host: string) =>
+    Promise.resolve([
+      { address: host === "cjx8.com" ? "127.0.0.1" : "93.184.216.34", family: 4 },
+    ])) as unknown as typeof dnsPromises.lookup);
+  try {
+    const calls: FetchCall[] = [];
+    const fetchImpl = stubFetch(
+      () =>
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://cjx8.com/post/9999999" },
+        }),
+      calls
+    );
+    await assert.rejects(
+      () => fetchCjx8Comments("https://www.cjx8.com/post/2187903", undefined, fetchImpl),
+      /内网|私有|地址|SSRF|拒绝/
+    );
+    assert.equal(calls.length, 1, "DNS 解析到内网的同域重定向不得发出第二跳");
+  } finally {
+    lookup.mock.restore();
+    if (savedAllow === undefined) delete process.env.ALLOW_PRIVATE_SOURCES;
+    else process.env.ALLOW_PRIVATE_SOURCES = savedAllow;
+  }
 });
 
 test("cjx8 评论同步：302 到非 cjx8 域名必须被拒", async () => {
