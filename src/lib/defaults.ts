@@ -293,9 +293,12 @@ const REAL_SOURCES = [
       pages: 2,
       pageDelayMs: 400,
       detailDelayMs: 300,
-      // 该栏目条目直接外链原站 www.smzdm.com/p/…，正文容器由 detailSelectorFor 按 host 决定
-      // （.txt-detail）。拉满两页 24 条全抓：只抓 10 条会让其余帖永久停在「正文=标题」。
-      detailLimit: 24,
+      // 该栏目条目 100% 直接外链 www.smzdm.com/p/…，生产机出口 IP 被 smzdm 403：
+      // 本机 curl 200 + detailSelectorFor 能取到 .txt-detail，服务器 curl 403，
+      // worker 每轮 24 次详情请求全部 detail_failed，正文形态与不抓完全一样（= 列表标题）。
+      // 关掉详情抓取，只保留标题+原文链接（内容形态不变，省请求与错误日志）。
+      // 日后出口 IP 解封后改回 detail: true + detailLimit: 24 即可，解析代码仍在。
+      detail: false,
       minTitleLength: 8,
       requireDeal: true,
     }),
