@@ -5,7 +5,7 @@
 #     - .env.local
 
 services:
-  web:
+  web: &web-base
     # build args 由 `docker compose --env-file .env.local up -d --build` 从 .env.local 插值；
     # NEXT_PUBLIC_* 只在构建期生效，改完必须重新 build（不能只 restart）。
     build:
@@ -24,16 +24,14 @@ services:
         APT_MIRROR: ${APT_MIRROR:-deb.debian.org}
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
     image: ciying-xianbao:latest
-    # 蓝绿部署：scheduled-deploy.sh 用 WEB_CONTAINER/WEB_PORT 启备用容器，
-    # nginx upstream 无损 reload 后才停旧容器。默认值保持单机行为不变。
-    container_name: ${WEB_CONTAINER:-ciying-web}
+    container_name: ciying-web
     restart: unless-stopped
     # 用 tini 当 PID 1：entrypoint 里 exec gosu app node 之后，SIGTERM 能正确转发到 node，
     # 让 SQLite/WAL 在退出前正常关闭连接，收不到 SIGTERM 可能留下未 checkpoint 的 WAL。
     init: true
     # 只监听本机：外部流量一律走 Nginx 反代，别把 3000 直接暴露到公网
     ports:
-      - "127.0.0.1:${WEB_PORT:-3000}:3000"
+      - "127.0.0.1:3000:3000"
     # .env.local 可选：缺失时只用下面 environment 里的值启动，不阻断 up
     env_file:
       - path: .env.local
@@ -97,6 +95,15 @@ services:
           pids: 256
         reservations:
           memory: 512m
+
+  # 蓝绿备用：与 web 同构，只在切流时由 scheduled-deploy.sh 启停。
+  # 必须是独立服务——复用 web 服务改 container_name 会让 compose 先 Recreate 掉
+  # 正在服务的旧容器（实测造成 ~5.9s 502），那就不是蓝绿了。
+  web-g:
+    <<: *web-base
+    container_name: ciying-web-g
+    ports:
+      - "127.0.0.1:3001:3000"
 
   # 每日备份 sidecar：同一个镜像，不用宿主 cron，也不用装额外依赖
   backup:

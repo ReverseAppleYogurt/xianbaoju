@@ -66,8 +66,10 @@ if [ -s "$ACTIVE_FILE" ]; then
 fi
 ACTIVE_NAME="${ACTIVE_NAME:-ciying-web}"
 ACTIVE_PORT="${ACTIVE_PORT:-3000}"
-export WEB_CONTAINER="$ACTIVE_NAME"
-export WEB_PORT="$ACTIVE_PORT"
+case "$ACTIVE_NAME" in
+  ciying-web-g) ACTIVE_SERVICE="web-g" ;;
+  *) ACTIVE_SERVICE="web" ;;
+esac
 
 csp_ok() {
   local csp
@@ -154,12 +156,12 @@ fi
 # ---- L1: restart web ----
 if cool_ok "$L1_FILE" "$L1_WINDOW" "$L1_MAX"; then
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "DRY_RUN L1: would restart web (no state written)"
-    echo "DRY_RUN L1: cd $APP_DIR && docker compose --env-file .env.local restart web"
+    log "DRY_RUN L1: would restart $ACTIVE_SERVICE (no state written)"
+    echo "DRY_RUN L1: cd $APP_DIR && docker compose --env-file .env.local restart $ACTIVE_SERVICE"
     exit 0
   fi
-  log "L1 ACTION: docker compose restart web"
-  if (cd "$APP_DIR" && docker compose --env-file .env.local restart web) 8>&- 9>&- >> "$LOG" 2>&1; then
+  log "L1 ACTION: docker compose restart $ACTIVE_SERVICE"
+  if (cd "$APP_DIR" && docker compose --env-file .env.local restart "$ACTIVE_SERVICE") 8>&- 9>&- >> "$LOG" 2>&1; then
     record_cool "$L1_FILE"
     sleep "$WAIT_L1"
     if probe_ok; then
@@ -175,12 +177,12 @@ fi
 # ---- L2: up -d (re-read env / rebuild container) + nginx restart ----
 if cool_ok "$L2_FILE" "$L2_WINDOW" "$L2_MAX"; then
   if [ "$DRY_RUN" -eq 1 ]; then
-    log "DRY_RUN L2: would run docker compose up -d and restart nginx if needed"
-    echo "DRY_RUN L2: cd $APP_DIR && docker compose --env-file .env.local up -d"
+    log "DRY_RUN L2: would run docker compose up -d $ACTIVE_SERVICE backup and restart nginx if needed"
+    echo "DRY_RUN L2: cd $APP_DIR && docker compose --env-file .env.local up -d $ACTIVE_SERVICE backup"
     exit 0
   fi
-  log "L2 ACTION: docker compose up -d"
-  if (cd "$APP_DIR" && docker compose --env-file .env.local up -d) 8>&- 9>&- >> "$LOG" 2>&1; then
+  log "L2 ACTION: docker compose up -d $ACTIVE_SERVICE backup"
+  if (cd "$APP_DIR" && docker compose --env-file .env.local up -d "$ACTIVE_SERVICE" backup) 8>&- 9>&- >> "$LOG" 2>&1; then
     record_cool "$L2_FILE"
     if ! csp_ok; then
       log "L2 ACTION: systemctl restart nginx"

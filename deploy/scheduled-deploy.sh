@@ -89,14 +89,16 @@ ACTIVE_PORT="${active_line##*|}"
 if [ "$ACTIVE_PORT" = "3000" ]; then
   STANDBY_NAME="ciying-web-g"
   STANDBY_PORT="3001"
+  STANDBY_SERVICE="web-g"
 else
   STANDBY_NAME="ciying-web"
   STANDBY_PORT="3000"
+  STANDBY_SERVICE="web"
 fi
 
 SHA=$(basename "$PKG" .tar.gz | sed 's/^xianbaoju-//')
 start=$(date +%s)
-log "DEPLOY_START sha=$SHA pkg=$PKG active=$ACTIVE_NAME:$ACTIVE_PORT standby=$STANDBY_NAME:$STANDBY_PORT"
+log "DEPLOY_START sha=$SHA pkg=$PKG active=$ACTIVE_NAME:$ACTIVE_PORT standby=$STANDBY_NAME:$STANDBY_PORT service=$STANDBY_SERVICE"
 log "EVIDENCE $(tr '\n' ' ' < "$MANIFEST")"
 
 rolled_back=0
@@ -137,13 +139,14 @@ docker images --no-trunc --format '{{.ID}}' ciying-xianbao:latest | head -1 > "$
 
 tar -xzf "$PKG" -C "$APP_DIR" || fail "unpack package"
 chmod +x "$APP_DIR"/deploy/*.sh
-(cd "$APP_DIR" && docker compose --env-file .env.local build web backup) >>"$LOG" 2>&1 ||
+(cd "$APP_DIR" && docker compose --env-file .env.local build web web-g backup) >>"$LOG" 2>&1 ||
   fail "docker compose build"
 
-# start standby on the idle port; old container keeps serving the live upstream
-(cd "$APP_DIR" && WEB_CONTAINER="$STANDBY_NAME" WEB_PORT="$STANDBY_PORT" \
-  docker compose --env-file .env.local up -d --no-deps --wait web) >>"$LOG" 2>&1 ||
-  fail "start standby container"
+# start the STANDBY SERVICE on the idle port; the old container keeps serving traffic.
+# Two separate compose services are essential: reusing one service with a changed
+# container_name makes compose Recreate (i.e. stop) the live container first.
+(cd "$APP_DIR" && docker compose --env-file .env.local up -d --no-deps --wait "$STANDBY_SERVICE") >>"$LOG" 2>&1 ||
+  fail "start standby service $STANDBY_SERVICE"
 sb=""
 for _ in $(seq 1 12); do
   sb=$(curl -s -m 5 "http://127.0.0.1:$STANDBY_PORT/api/health" 2>/dev/null || true)
