@@ -24,7 +24,10 @@ check "nginx config valid" 'nginx -t'
 check "cron installed" '[ -f /etc/cron.d/xianbaoju ]'
 check "worker cron log 0600" '[ "$(stat -c %a /var/log/xianbaoju-worker.log 2>/dev/null)" = 600 ]'
 check "health cron log 0600" '[ "$(stat -c %a /var/log/xianbaoju-health.log 2>/dev/null)" = 600 ]'
-check "no tracked non-example .env files" "cd '$APP_DIR' && ! git ls-files | grep -E '(^|/)\.env' | grep -v '\.example$' | grep -q ."
+# 2026-11-16 扫描 M3：生产目录没有 .git（tar + 增量上传），git ls-files 失败输出空，
+# 原来的 ! ... | grep -q . 恒为 PASS，等于这道门禁从不生效。改用 find 扫实际文件，
+# 不依赖 git 元数据；同时排除 node_modules 与备份/证据目录里的模板。
+check "no non-example .env files in app tree" "! find '$APP_DIR' -path '$APP_DIR/node_modules' -prune -o -path '$APP_DIR/.git' -prune -o -path '$APP_DIR/.deploy-backup' -prune -o -path '$APP_DIR/artifacts' -prune -o -type f -name '.env*' ! -name '*.example' -print | grep -q ."
 
 # 2026-11-11 线上故障回归：首页能开，但点任意站内链接整页崩到 error boundary。
 # 两个直接可观测指标，任何一条不满足都说明「站点看起来活着、实际不可用」：

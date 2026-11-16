@@ -92,12 +92,14 @@ npm run soak -- --duration=180 --spawn  # 稳定性压测（内存/SSE 泄漏）
 npm run loadtest     # 压测，报告写 docs/
 ```
 
-- CI：`.github/workflows/ci.yml`，push/PR 跑 format → lint → typecheck → test → build → smoke → test:contract
+- CI：`.github/workflows/ci.yml`，push/PR 跑 `npm run verify -- --full`（约束/护栏/生产配置/风格/lint/类型/单测/构建/冒烟/契约/安全 E2E 共 14 步）+ `check-evidence.mjs` 放行证据门禁（mode/锚点/步骤集合机器校验）
+- Docker：`.github/workflows/docker.yml`，干净 runner 上 compose 构建 + 运行期验证（**放行必绿之一**）
 - E2E：独立工作流 `.github/workflows/e2e.yml`，构建后跑 Playwright 桌面 + 移动端（不含视觉基线）；稳定性压测 `soak.yml` 每周一跑 30 分钟
-- 安全扫描：CodeQL（每周一 + PR）、Dependabot（npm 周更 / Actions 月更）
+- 安全扫描：CodeQL 目前**仅手动触发**（私有仓库 GHAS 许可未开通，开通后恢复 push/PR/schedule）；Dependabot（npm 周更 / Actions 月更）
+- 放行只看 `ci.yml` + `docker.yml` 双绿（另看 emergency 门禁），判据见 `AGENTS.md` 第 2 节
 - 规范与流程：`docs/工程规范.md`；扫描记录：`docs/质量检查.md`；**已踩过的坑与证伪结论：`docs/BUG经验录.md`**
 - 版本记录：`CHANGELOG.md`；Node 版本：`.nvmrc` + `engines`
-- 依赖审计：CI 未跑 audit，需要时手动 `npm audit --omit=dev`
+- 依赖审计：CI 已跑 `npm audit --omit=dev` 与全量审计（`if: always()`），也可手动复跑
 
 ### 上线前检查
 

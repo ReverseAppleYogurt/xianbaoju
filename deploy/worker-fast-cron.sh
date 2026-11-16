@@ -9,7 +9,11 @@ APP_DIR="${APP_DIR:-/srv/xianbaoju}"
 ENV_FILE="$APP_DIR/.env.local"
 
 LOCK=/var/lock/xianbaoju-worker-cjx8.lock
-exec 9>"$LOCK" 2>/dev/null || true
+# 锁创建失败是配置故障，显式失败；flock busy 才是正常跳过（2026-11-16 扫描 H6）
+if ! exec 9>"$LOCK"; then
+  echo "$(date -Is) 无法创建 cjx8 采集锁文件 $LOCK，本轮中止" >&2
+  exit 1
+fi
 if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
   exit 0
 fi
@@ -27,10 +31,15 @@ echo "$(date -Is) 触发 cjx8 openapi 快采"
 HDR=$(mktemp)
 chmod 600 "$HDR"
 printf 'x-worker-token: %s\n' "$TOKEN" > "$HDR"
-curl -fsS --max-time 120 -X POST \
+# 不再 || true 吞失败（2026-11-16 扫描 H6）
+if ! curl -fsS --max-time 120 -X POST \
   -H @"$HDR" \
   -H "content-type: application/json" \
   -d '{"onlyOpenapi":true}' \
-  "http://127.0.0.1:3000/api/worker/run" || true
+  "http://127.0.0.1:3000/api/worker/run"; then
+  rm -f "$HDR"
+  echo "$(date -Is) cjx8 快采请求失败（见上方 curl 错误）" >&2
+  exit 1
+fi
 rm -f "$HDR"
 echo

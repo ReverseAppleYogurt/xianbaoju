@@ -67,6 +67,32 @@ if (gen === null) {
 expectOff("deploy/.env.production", false);
 expectOff(".env.local", false);
 
+// 1b) 构建镜像源（2026-11-16 扫描 B2）：setup-server.sh 从 .env.production 生成 .env.local，
+// 模板缺这两个键时 compose build.args 会回落官方源，国内构建卡 6+ 分钟（BUG经验录 16.5）。
+// 生成器与模板必须同时带键，避免「新机器一键部署必踩坑」。
+const MIRROR_KEYS = ["APT_MIRROR", "NPM_REGISTRY"];
+for (const rel of ["deploy/.env.production", "deploy/generate-secrets.mjs"]) {
+  const text = read(rel);
+  if (text === null) continue; // 模板不存在由 expectOff / 别的门禁报错
+  for (const key of MIRROR_KEYS) {
+    // .env.production 里键在行首；generate-secrets.mjs 里键是数组字符串元素 `"KEY=..."`，
+    // 行首是引号，所以两种形态都要认。
+    const present = new RegExp(`(^|["'\`])${key}=`, "m").test(text);
+    if (present) passes.push(`${rel}: 含 ${key}`);
+    else issues.push(`${rel} 缺少 ${key}：compose build.args 会回落官方源，国内构建卡 6+ 分钟。`);
+  }
+}
+// .env.local 已在生产：缺键时只是告警（现状已由人工配过，不能让门禁逼改线上），
+// 但模板必须齐，保证新机器不出问题。
+const localEnv = read(".env.local");
+if (localEnv !== null) {
+  for (const key of MIRROR_KEYS) {
+    if (!new RegExp(`^${key}=`, "m").test(localEnv)) {
+      console.log(`  ! .env.local 未设置 ${key}（线上现状，构建时回落官方源；非阻断）`);
+    }
+  }
+}
+
 // 2) nginx 模板：页面路由必须用独立宽桶，不能继承 10r/s
 const limits = read("deploy/nginx-limits.conf");
 if (limits === null) {

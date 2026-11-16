@@ -5,6 +5,10 @@ on:
     branches: [master]
   pull_request:
 
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   playwright:
     runs-on: ubuntu-latest
@@ -33,12 +37,21 @@ jobs:
       - name: 运行 E2E（桌面 + 移动，不含视觉基线）
         run: npx playwright test --project=desktop --project=mobile
 
+      # 成功路径也要有可核对的 commit 锚点（2026-11-16 扫描 M7）
+      - name: 落 E2E 锚点
+        if: always()
+        run: |
+          mkdir -p artifacts
+          printf 'github_sha=%s\nhead=%s\n' "$GITHUB_SHA" "$(git rev-parse HEAD)" > artifacts/e2e-commit.txt
+
       - name: 上传报告
-        if: failure()
+        if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: playwright-report
           path: |
             playwright-report
             test-results
-          retention-days: 7
+            artifacts/e2e-commit.txt
+          retention-days: 14
+          if-no-files-found: ignore

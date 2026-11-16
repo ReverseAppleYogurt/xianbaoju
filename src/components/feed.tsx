@@ -482,7 +482,9 @@ export default function Feed({
 
       {items.length === 0 && (
         <div className="empty">
-          没有找到相关线报，换个关键词试试，或者
+          {keyword && keyword !== "empty"
+            ? "没有找到相关线报，换个关键词试试，或者"
+            : "这里暂时还没有线报，"}
           <Link href="/" style={{ color: "var(--color-primary)" }}>
             回到全部线报
           </Link>

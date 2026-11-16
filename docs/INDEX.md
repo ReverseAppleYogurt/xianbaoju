@@ -122,10 +122,10 @@ npm scripts（按用途分组，完整表见 `package.json`）：
 - `scripts/{dev-restart,start-dev,watch-dev,autostart-dev}.ps1`：dev 生命周期。**后台起服务必须用 `Invoke-CimMethod Win32_Process Create`**（`Start-Process` 起的子进程会随工具调用结束被回收）。
 - `scripts/{backup,restore,backup-drill}.mjs`：在线备份 / 恢复 / 恢复演练。
 - `scripts/rotate-secrets.mjs`、`check-prod-config.mjs`、`check-security-headers.mjs`、`check-build-context.mjs`：上线前后自检。
-- `scripts/cjx8-{comments,detail-backfill,image-backfill}.mjs`：存量回填（默认 dry-run，`--apply` 才写库）。
+- 存量回填脚本（`cjx8-detail-backfill` / `cjx8-image-backfill` 等）与两条回填 cron 已于 2026-11-12 下线（cjx8 收敛为官方 OpenAPI 单源）；详情回填仍可通过 `POST /api/worker/run` 的 `backfillDetail` / `backfillPostId(s)` 参数按需触发，图片随新采集入库。
 - `deploy/verify-deployment.sh`：**部署后真机验收**（PASS/FAIL 必检 + TODO 待落地），在服务器上跑。
 
-CI（`.github/workflows/`）：`ci.yml`（verify --full + 证据上传）、`docker.yml`（干净 runner 构建 + 运行期验证）、`e2e.yml`、`soak.yml`、`codeql.yml`。**放行只看前两个**。
+CI（`.github/workflows/`）：`ci.yml`（verify --full + `check-evidence.mjs` 放行证据门禁 + 证据上传）、`docker.yml`（干净 runner 构建 + 运行期验证）、`e2e.yml`、`soak.yml`、`codeql.yml`、`emergency.yml`（应急门禁）。**放行只看前两个**；证据门禁机器校验 mode/failed/步骤集合/gitCommit 锚点，CI/Docker 双绿仍需外部查询（见 `check-evidence.mjs` 头部）。六个 workflow 均已加 `concurrency` 防并发覆盖（2026-11-16 扫描 M5），证据保留期统一 14 天。
 
 Windows 侧红线：含中文的 `.ps1` 必须 UTF-8 **带 BOM**（否则 PowerShell 5 按 GBK 解析直接语法崩）；复杂命令一律落 `.ps1` 用 `-File` 执行，行内 `powershell -Command` 的 `$` 会被外层 shell 吃掉。
 
@@ -170,7 +170,7 @@ $opts = @('-c','http.version=HTTP/1.1','-c','credential.helper=','-c','credentia
 | 容器 | `ciying-web` 只监听 `127.0.0.1:3000`，前置 nginx 反代；`TRUST_PROXY=nginx`（compose 注入） |
 | nginx | `/etc/nginx/sites-available/xianbaoju` → sites-enabled；改前先 `cp` 带时间戳备份 |
 | 数据 | `/srv/xianbaoju/data/zhxb.db`；备份 `/srv/xianbaoju/backups/`（700:999） |
-| cron | `/etc/cron.d/xianbaoju`：`*/5` 主采（非 cjx8）、`*` cjx8 快采、`30 4` 图片回填、`05:10` 详情回填、`*` health、`15 5` docker prune。**两把独立 flock**：`worker-main.lock` / `worker-cjx8.lock`（共用一把会让快轮挤掉主轮，见 BUG经验录 16.1） |
+| cron | `/etc/cron.d/xianbaoju`：`*/5` 主采（非 cjx8）、`*` cjx8 官方 OpenAPI 快采、`*` health、`*` self-heal、`*/10` integrity、`15 5` docker prune。图片/详情回填 cron 已于 2026-11-12 下线（改按需 API 触发）。**两把独立 flock**：`worker-main.lock` / `worker-cjx8.lock`（共用一把会让快轮挤掉主轮，见 BUG经验录 16.1）；失败不再 `|| true` 吞掉（2026-11-16 扫描 H6） |
 | 密钥 | 全在 `/srv/xianbaoju/.env.local`（`ADMIN_PASSWORD` / `ADMIN_SECRET` / `USER_SECRET` / `WORKER_TOKEN` / `IMG_PROXY_SECRET` / `ADMIN_SESSION_EPOCH` …）。**只记位置，不记值**；权限必须 600 |
 | 构建镜像源 | `.env.local` 含 `APT_MIRROR=mirrors.tencentyun.com`、`NPM_REGISTRY=https://registry.npmmirror.com`；不配则容器构建走官方源会卡 6+ 分钟（16.5） |
 

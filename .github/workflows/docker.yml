@@ -8,6 +8,10 @@ on:
   pull_request:
   workflow_dispatch:
 
+concurrency:
+  group: docker-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   docker-verify:
     runs-on: ubuntu-latest
@@ -81,4 +85,5 @@ jobs:
             artifacts/docker-check.json
             artifacts/compose-version.txt
             artifacts/health.json
+          retention-days: 14
           if-no-files-found: error

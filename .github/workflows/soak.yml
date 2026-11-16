@@ -11,6 +11,10 @@ on:
         default: "600"
         required: false
 
+concurrency:
+  group: soak-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   soak:
     runs-on: ubuntu-latest

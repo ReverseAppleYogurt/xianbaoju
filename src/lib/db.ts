@@ -212,6 +212,9 @@ export async function closeStore(): Promise<void> {
   // 索引状态挂在 globalThis 上，关库后必须清零：否则下次建新库时 isFtsReady()
   // 仍是 true，查询侧会去打一个不存在的 posts_fts，LIKE 回退也永远不会触发。
   setFtsReady(false);
+  // 2026-11-16 扫描 L1：读缓存（globalThis.__zhxbCache，TTL 5–30s）此前未在关库时清，
+  // 换库/重建后到 TTL 到期前会读到旧库结果。写路径已清，这里补齐关库路径。
+  invalidateReadCache();
   try {
     const store = await pending;
     if (store.timer) clearTimeout(store.timer);

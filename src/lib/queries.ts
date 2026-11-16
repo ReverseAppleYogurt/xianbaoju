@@ -126,9 +126,12 @@ async function listPostsUncached(opts: {
     // 冷启动（关掉调度器时）库是懒加载的，索引在 createStore 里才建好；
     // 这里先确保 store 就绪，否则第一次搜索会误判「索引不可用」而走 LIKE
     if (match) await getStore();
-    // FTS 分支会直接 return，绕过下面的筛选条件；带筛选时改走 LIKE + 参数化 WHERE，
+    // FTS 分支会直接 return，绕过下面的筛选条件；带筛选时必须改走 LIKE + 参数化 WHERE，
     // 保证「搜索 + 筛选」组合的条件不被静默丢弃（正确性优先于全文索引的排序质量）。
-    if (match && isFtsReady() && !hasPostFilters(filters)) {
+    // 2026-11-16 扫描 H1：slug（频道内搜索）此前不在 hasPostFilters 里，会被 FTS 分支
+    // 静默丢掉——searchByFts 的 SQL 只带 p.status='published'，没有 c.slug 条件。
+    // 生产当前无 slug+q 组合调用点，属潜在缺陷；这里显式挡住以防未来接上频道内搜索。
+    if (match && isFtsReady() && !hasPostFilters(filters) && !opts.slug) {
       try {
         const hit = await searchByFts(match, page, pageSize);
         return {

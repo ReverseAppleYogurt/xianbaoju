@@ -11,7 +11,12 @@ ENV_FILE="$APP_DIR/.env.local"
 # 与 cjx8 快通道用**不同的锁**：两者源集合不重叠（主通道排除 cjx8），
 # 共用一把锁会让每分钟的快轮把 5 分钟主轮挤掉，导致非 cjx8 源永远跑不到。
 LOCK=/var/lock/xianbaoju-worker-main.lock
-exec 9>"$LOCK" 2>/dev/null || true
+# 锁文件打不开（目录不存在/权限错）必须显式失败，不能混同于「上一轮还在跑」——
+# 后者是正常跳过 exit 0，前者是配置故障，静默等于采集长期停摆（2026-11-16 扫描 H6）。
+if ! exec 9>"$LOCK"; then
+  echo "$(date -Is) 无法创建采集锁文件 $LOCK，本轮中止" >&2
+  exit 1
+fi
 if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
   echo "$(date -Is) 上一轮采集仍在进行，跳过本轮"
   exit 0
@@ -30,10 +35,16 @@ echo "$(date -Is) 触发采集"
 HDR=$(mktemp)
 chmod 600 "$HDR"
 printf 'x-worker-token: %s\n' "$TOKEN" > "$HDR"
-curl -fsS --max-time 310 -X POST \
+# 不再 || true 吞失败：curl 非 0（网络/401/超时）必须让 cron 退出非 0 并留日志，
+# 否则采集主线静默停摆而 health 仍 ok（2026-11-16 扫描 H6）。
+if ! curl -fsS --max-time 310 -X POST \
   -H @"$HDR" \
   -H "content-type: application/json" \
   -d '{}' \
-  "http://127.0.0.1:3000/api/worker/run" || true
+  "http://127.0.0.1:3000/api/worker/run"; then
+  rm -f "$HDR"
+  echo "$(date -Is) 采集请求失败（见上方 curl 错误）" >&2
+  exit 1
+fi
 rm -f "$HDR"
 echo

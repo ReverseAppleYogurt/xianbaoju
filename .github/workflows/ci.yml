@@ -5,6 +5,11 @@ on:
     branches: [master]
   pull_request:
 
+# 2026-11-16 扫描 M5：同一 ref 的 push + 手工触发曾经并发跑，artifact 互相覆盖。
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -42,6 +47,12 @@ jobs:
           # 不要在这里设 SEED_DEMO：verify.mjs 的 smoke 步骤自带 SEED_DEMO=1，
           # 全局设置会透传给单测，让 freshDb() 种入演示数据导致 23 例假红。
 
+      # 放行证据门禁（2026-11-16 扫描 B1）：verify --full 刚产出的证据包必须满足
+      # mode=full / ok / failed=0 / skipped=0 / 14 步齐全 / gitCommit==HEAD，
+      # 防止把 --only 或 0 字节证据当「全绿」。CI 内 git rev-parse 可用，锚点自洽。
+      - name: 放行证据门禁（四件套机器校验）
+        run: node scripts/check-evidence.mjs
+
       # 放在外循环之后：先拿到功能验证结果，再做依赖漏洞门禁，
       # 避免上游新 advisory 让核心验证根本没跑就红。
       - name: 依赖漏洞审计（生产依赖）
@@ -61,5 +72,5 @@ jobs:
           path: |
             artifacts/*.json
             !artifacts/*.log
-          retention-days: 7
+          retention-days: 14
           if-no-files-found: error

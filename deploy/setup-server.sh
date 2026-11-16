@@ -127,17 +127,18 @@ else
   certbot_ok=0
 fi
 
-echo "==> 7/7 安装免费 cron（采集 + 健康拨测 + 图片回填 + 详情回填）"
-# 拨测日志会带采集源名/停滞明细，先建 0600 文件，避免同机任意用户可读
-touch /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-backfill.log /var/log/xianbaoju-self-heal.log /var/log/xianbaoju-integrity.log
-chmod 600 /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-backfill.log /var/log/xianbaoju-self-heal.log /var/log/xianbaoju-integrity.log
+echo "==> 7/7 安装免费 cron（采集 + 健康拨测 + 自愈 + 完整性；回填已改为按需 API 触发）"
+# 拨测日志会带采集源名/停滞明细，先建 0600 文件，避免同机任意用户可读。
+# 2026-11-16 扫描 H1：cjx8 HTML 列表源与回填脚本/ cron 已下线，不再创建 backfill 日志。
+touch /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-self-heal.log /var/log/xianbaoju-integrity.log
+chmod 600 /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-self-heal.log /var/log/xianbaoju-integrity.log
 chmod +x "$APP_DIR"/deploy/*.sh
 cat > /etc/cron.d/xianbaoju <<EOF
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 # 采集：每 5 分钟跑非 cjx8 源；token 由脚本从 .env.local 读，不写进 crontab
 */5 * * * * root $APP_DIR/deploy/worker-cron.sh >> /var/log/xianbaoju-worker.log 2>&1
-# cjx8 快通道：每分钟只跑 cjx8 系源；与主通道共用 flock，慢轮不会叠加
+# cjx8 快通道：每分钟只跑 cjx8 官方 OpenAPI 源；与主通道用不同 flock（源集合不重叠，互不挤掉）
 * * * * * root $APP_DIR/deploy/worker-fast-cron.sh >> /var/log/xianbaoju-worker.log 2>&1
 # 健康拨测：每分钟检查 stalledSources，连续 2 次异常才告警
 * * * * * root $APP_DIR/deploy/health-cron.sh >> /var/log/xianbaoju-health.log 2>&1

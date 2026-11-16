@@ -20,7 +20,7 @@
  */
 import { randomBytes } from "node:crypto";
 import { spawnSync, execSync } from "node:child_process";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, writeFileSync, statSync, readFileSync } from "node:fs";
 import { join, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -286,6 +286,22 @@ function main() {
   };
 
   writeFileSync(jsonPath, `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
+
+  // 2026-11-16 扫描 M6：写盘后立即回读校验，防磁盘满时写出 0 字节/半截 JSON 却仍 exit 0。
+  // 已有 artifacts 中确实出现过写空的事故（docs/INDEX.md 记录），CI 的 if-no-files-found
+  // 只判存在、不判非空，所以这里必须自检。
+  try {
+    const written = statSync(jsonPath).size;
+    if (written === 0) throw new Error("证据包写盘为 0 字节");
+    const parsed = JSON.parse(readFileSync(jsonPath, "utf8"));
+    if (parsed.mode !== evidence.mode || !Array.isArray(parsed.steps)) {
+      throw new Error("证据包回读结构不一致");
+    }
+  } catch (err) {
+    console.error(`证据包自检失败：${err.message}。本次结果不可作为放行证据。`);
+    process.exit(1);
+  }
+
   writeFileSync(
     logPath,
     [

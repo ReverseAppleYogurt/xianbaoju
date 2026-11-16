@@ -104,17 +104,23 @@ export default function PostGallery({ images, alt }: { images: PostImage[]; alt:
               drag.current = null;
             }}
           >
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={current.url}
-              alt={`${alt} 大图`}
-              referrerPolicy="no-referrer"
-              draggable={false}
-              style={{
-                transform: `translate(${xy.x}px, ${xy.y}px) scale(${zoom})`,
-                touchAction: "pinch-zoom",
-              }}
-            />
+            {failed[open] ? (
+              <span className="img-failed" aria-hidden="true" />
+            ) : (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={current.url}
+                alt={`${alt} 大图`}
+                referrerPolicy="no-referrer"
+                draggable={false}
+                // 缩略图已失败的大图直接显示失败态；灯箱里加载失败也回退，不再破图
+                onError={() => setFailed((s) => ({ ...s, [open]: true }))}
+                style={{
+                  transform: `translate(${xy.x}px, ${xy.y}px) scale(${zoom})`,
+                  touchAction: "pinch-zoom",
+                }}
+              />
+            )}
           </div>
           <button type="button" className="lightbox-close" onClick={close} aria-label="关闭">
             ×
