@@ -160,7 +160,7 @@ if cool_ok "$L1_FILE" "$L1_WINDOW" "$L1_MAX"; then
     echo "DRY_RUN L1: cd $APP_DIR && docker compose --env-file .env.local restart $ACTIVE_SERVICE"
     exit 0
   fi
-  log "L1 ACTION: docker compose restart $ACTIVE_SERVICE"
+  log "L1 ACTION: docker compose restart web -> $ACTIVE_SERVICE"
   if (cd "$APP_DIR" && docker compose --env-file .env.local restart "$ACTIVE_SERVICE") 8>&- 9>&- >> "$LOG" 2>&1; then
     record_cool "$L1_FILE"
     sleep "$WAIT_L1"
@@ -181,7 +181,7 @@ if cool_ok "$L2_FILE" "$L2_WINDOW" "$L2_MAX"; then
     echo "DRY_RUN L2: cd $APP_DIR && docker compose --env-file .env.local up -d $ACTIVE_SERVICE backup"
     exit 0
   fi
-  log "L2 ACTION: docker compose up -d $ACTIVE_SERVICE backup"
+  log "L2 ACTION: docker compose up -d -> $ACTIVE_SERVICE backup"
   if (cd "$APP_DIR" && docker compose --env-file .env.local up -d "$ACTIVE_SERVICE" backup) 8>&- 9>&- >> "$LOG" 2>&1; then
     record_cool "$L2_FILE"
     if ! csp_ok; then
