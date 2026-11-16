@@ -49,6 +49,15 @@ if ! flock -n 9; then echo "self-heal already running"; exit 0; fi
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >> "$LOG"; }
 
+# Scheduled deploy writes this marker before swapping containers. Without this guard,
+# a probe landing in the ~1-3s gap would trigger L1 `compose restart web` and fight
+# the deploy (or reboot the host after 3 failed probes).
+MAINTENANCE="${MAINTENANCE:-$STATE_DIR/deploy-maintenance}"
+if [ -e "$MAINTENANCE" ]; then
+  log "SKIP scheduled deploy maintenance window active"
+  exit 0
+fi
+
 csp_ok() {
   local csp
   csp=$(curl -sSI -m 8 http://127.0.0.1/ 2>/dev/null | tr -d '\r' | grep -ci '^content-security-policy:' || true)
