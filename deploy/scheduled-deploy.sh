@@ -1,22 +1,21 @@
 #!/usr/bin/env bash
-# Scheduled / manual deploy with build-switch separation.
+# Scheduled / manual BLUE-GREEN deploy with zero user-visible container-restart gap.
 #
-#   scheduled-deploy.sh                 # cron path: take newest verified package from queue
+#   scheduled-deploy.sh                 # cron: newest verified package from queue
 #   scheduled-deploy.sh --check         # list queued packages (read-only)
-#   scheduled-deploy.sh --now <pkg.tar.gz>   # deploy a specific package immediately
+#   scheduled-deploy.sh --now <pkg.tar.gz>
 #
-# Why this exists:
-#   `docker compose up -d --build` rebuilds the image while the old container is being
-#   replaced, so users see 502 for the whole build (~3-5 min). Here the image is built
-#   FIRST (running container untouched, because it holds the old image id), then only
-#   `up -d --no-deps --wait web` recreates the web container -> sub-second window.
+# Flow:
+#   build image (running container unaffected) -> start STANDBY container on other port
+#   -> health-check standby -> atomically switch nginx upstream -> nginx -s reload (no
+#   dropped connections) -> verify front door -> drain old container -> refresh baseline
 #
 # Safety:
 #   - queue package must have a sidecar .manifest with CI/commit evidence
 #   - package must not contain data/, .env*, artifacts/ or .git/
-#   - disk must have >= 3 GB free before building
-#   - writes a maintenance marker so self-heal.sh skips probes during the switch
-#   - on any failure: restore code + previous image tag + compose up, then drop marker
+#   - disk >= 3GB, nginx must already be migrated to `proxy_pass http://xbj_backend`
+#   - maintenance marker makes self-heal.sh skip probes during the switch
+#   - on any failure: switch upstream back, stop standby, restore code + image tag
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/srv/xianbaoju}"
@@ -27,7 +26,12 @@ MAINTENANCE="$STATE_DIR/deploy-maintenance"
 LOCK_FILE="$STATE_DIR/scheduled-deploy.lock"
 OLD_IMAGE="$STATE_DIR/scheduled-deploy.previous-image"
 CODE_BACKUP="$STATE_DIR/scheduled-deploy.code-backup.tar.gz"
+ACTIVE_FILE="$STATE_DIR/bluegreen.active"
 LAST="$STATE_DIR/scheduled-deploy.last"
+UPSTREAM_CONF="${UPSTREAM_CONF:-/etc/nginx/conf.d/xianbaoju-upstream.conf}"
+UPSTREAM_TMP="$STATE_DIR/xianbaoju-upstream.tmp"
+NGINX_SITE="${NGINX_SITE:-/etc/nginx/sites-available/xianbaoju}"
+DRAIN_SEC="${DRAIN_SEC:-30}"
 LOG="${LOG:-/var/log/xianbaoju-scheduled-deploy.log}"
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG"; }
@@ -67,14 +71,47 @@ if tar -tzf "$PKG" | grep -Eq '(^|/)(data|artifacts|\.deploy-backup|\.git)(/|$)|
 fi
 free_gb=$(df -BG / | awk 'NR == 2 { gsub("G", "", $4); print $4 }')
 [ "${free_gb:-0}" -ge 3 ] || { log "FAIL disk free ${free_gb}GB < 3GB"; exit 2; }
+grep -q 'proxy_pass http://xbj_backend;' "$NGINX_SITE" ||
+  { log "FAIL nginx site not migrated to xbj_backend upstream"; exit 2; }
+
+read_active() {
+  if [ -s "$ACTIVE_FILE" ]; then cat "$ACTIVE_FILE"; else printf 'ciying-web|3000'; fi
+}
+write_upstream() {
+  local port="$1"
+  printf '# managed by deploy/scheduled-deploy.sh; do not edit by hand\nupstream xbj_backend {\n    server 127.0.0.1:%s;\n}\n' "$port" > "$UPSTREAM_TMP"
+  install -m 644 "$UPSTREAM_TMP" "$UPSTREAM_CONF"
+}
+
+active_line=$(read_active)
+ACTIVE_NAME="${active_line%%|*}"
+ACTIVE_PORT="${active_line##*|}"
+if [ "$ACTIVE_PORT" = "3000" ]; then
+  STANDBY_NAME="ciying-web-g"
+  STANDBY_PORT="3001"
+else
+  STANDBY_NAME="ciying-web"
+  STANDBY_PORT="3000"
+fi
 
 SHA=$(basename "$PKG" .tar.gz | sed 's/^xianbaoju-//')
 start=$(date +%s)
-log "DEPLOY_START sha=$SHA pkg=$PKG"
+log "DEPLOY_START sha=$SHA pkg=$PKG active=$ACTIVE_NAME:$ACTIVE_PORT standby=$STANDBY_NAME:$STANDBY_PORT"
 log "EVIDENCE $(tr '\n' ' ' < "$MANIFEST")"
 
+rolled_back=0
 rollback() {
+  [ "$rolled_back" -eq 1 ] && return 0
+  rolled_back=1
   log "ROLLBACK begin"
+  # restore traffic to the old backend first
+  if [ -n "${ACTIVE_PORT:-}" ]; then
+    write_upstream "$ACTIVE_PORT" || true
+    nginx -t >/dev/null 2>&1 && nginx -s reload || true
+  fi
+  # stop the standby container if it was started
+  docker stop "$STANDBY_NAME" >/dev/null 2>&1 || true
+  docker rm "$STANDBY_NAME" >/dev/null 2>&1 || true
   if [ -s "$CODE_BACKUP" ]; then
     tar -xzf "$CODE_BACKUP" -C "$APP_DIR" || true
     chmod +x "$APP_DIR"/deploy/*.sh 2>/dev/null || true
@@ -83,16 +120,14 @@ rollback() {
     old=$(cat "$OLD_IMAGE")
     docker tag "$old" ciying-xianbao:latest 2>/dev/null || true
   fi
-  (cd "$APP_DIR" && docker compose --env-file .env.local up -d --no-deps web) 2>>"$LOG" || true
   rm -f "$MAINTENANCE"
   log "ROLLBACK done"
 }
 fail() { log "FAIL $1"; rollback; exit 2; }
 
-# self-heal must not restart web while we swap containers
+# self-heal must not restart web while we swap backends
 date -u +%FT%TZ > "$MAINTENANCE"
 
-# backup current code and the image id the running container was built from
 tar -czf "$CODE_BACKUP" \
   --exclude=./data --exclude=./node_modules --exclude=./.next \
   --exclude=./.deploy-backup --exclude=./backups \
@@ -100,35 +135,46 @@ tar -czf "$CODE_BACKUP" \
 docker images --no-trunc --format '{{.ID}}' ciying-xianbao:latest | head -1 > "$OLD_IMAGE"
 [ -s "$OLD_IMAGE" ] || fail "record previous image id"
 
-# apply new source, then build WITHOUT touching the running container
 tar -xzf "$PKG" -C "$APP_DIR" || fail "unpack package"
 chmod +x "$APP_DIR"/deploy/*.sh
 (cd "$APP_DIR" && docker compose --env-file .env.local build web backup) >>"$LOG" 2>&1 ||
   fail "docker compose build"
 
-# switch: image already built -> only container recreation, ~1-3s
-(cd "$APP_DIR" && docker compose --env-file .env.local up -d --no-deps --wait web) >>"$LOG" 2>&1 ||
-  fail "docker compose up web"
-# backup sidecar uses the same image; recreating it does not affect traffic
-(cd "$APP_DIR" && docker compose --env-file .env.local up -d --no-deps backup) >>"$LOG" 2>&1 ||
-  log "WARN backup sidecar recreate failed (traffic unaffected)"
+# start standby on the idle port; old container keeps serving the live upstream
+(cd "$APP_DIR" && WEB_CONTAINER="$STANDBY_NAME" WEB_PORT="$STANDBY_PORT" \
+  docker compose --env-file .env.local up -d --no-deps --wait web) >>"$LOG" 2>&1 ||
+  fail "start standby container"
+sb=""
+for _ in $(seq 1 12); do
+  sb=$(curl -s -m 5 "http://127.0.0.1:$STANDBY_PORT/api/health" 2>/dev/null || true)
+  printf '%s' "$sb" | grep -q '"ok":true' && break
+  sleep 2
+done
+printf '%s' "$sb" | grep -q '"ok":true' || fail "standby health=$sb"
 
-# accept: nginx front door + direct health + CSP header
+# atomic upstream switch + graceful reload (existing connections keep old workers)
+write_upstream "$STANDBY_PORT" || fail "write nginx upstream"
+nginx -t >/dev/null 2>&1 || fail "nginx config test"
+nginx -s reload || fail "nginx reload"
+printf '%s|%s\n' "$STANDBY_NAME" "$STANDBY_PORT" > "$ACTIVE_FILE"
+
 code=""
 for _ in $(seq 1 12); do
-  code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1/api/health 2>/dev/null || true)
+  code=$(curl -s -o /dev/null -m 5 -w '%{http_code}' http://127.0.0.1/ 2>/dev/null || true)
   [ "$code" = "200" ] && break
   sleep 2
 done
 [ "$code" = "200" ] || fail "front door health=$code"
-health=$(curl -s -m 5 http://127.0.0.1:3000/api/health 2>/dev/null || true)
+health=$(curl -s -m 5 "http://127.0.0.1:$STANDBY_PORT/api/health" 2>/dev/null || true)
 printf '%s' "$health" | grep -q '"ok":true' || fail "app health=$health"
 home=$(curl -s -o /dev/null -m 8 -w '%{http_code}' http://127.0.0.1/ 2>/dev/null || true)
 [ "$home" = "200" ] || fail "home=$home"
 curl -sSI -m 5 http://127.0.0.1/ 2>/dev/null | grep -qi '^content-security-policy:' ||
   fail "CSP header missing"
 
-# success: drop marker, archive this and all older queued packages
+# success: refresh integrity baseline (code tree just changed), drain old container
+bash "$APP_DIR/deploy/integrity-baseline.sh" init >>"$LOG" 2>&1 ||
+  log "WARN integrity baseline refresh failed (run manually)"
 rm -f "$MAINTENANCE"
 mv "$PKG" "$DONE_DIR/"
 mv "$MANIFEST" "$DONE_DIR/"
@@ -137,5 +183,11 @@ for old in "$QUEUE_DIR"/xianbaoju-*.tar.gz; do
   mv "$old" "$DONE_DIR/" 2>/dev/null || true
   mv "${old%.tar.gz}.manifest" "$DONE_DIR/" 2>/dev/null || true
 done
-printf '%s sha=%s ok=1 window=%ss\n' "$(date -u +%FT%TZ)" "$SHA" "$(( $(date +%s) - start ))" >> "$LAST"
-log "DEPLOY_OK sha=$SHA window=$(( $(date +%s) - start ))s"
+printf '%s sha=%s ok=1 window=%ss active=%s\n' \
+  "$(date -u +%FT%TZ)" "$SHA" "$(( $(date +%s) - start ))" "$STANDBY_NAME" >> "$LAST"
+log "DEPLOY_OK sha=$SHA window=$(( $(date +%s) - start ))s active=$STANDBY_NAME:$STANDBY_PORT"
+
+# let existing SSE connections finish before draining the old container
+sleep "$DRAIN_SEC"
+docker stop "$ACTIVE_NAME" >/dev/null 2>&1 && docker rm "$ACTIVE_NAME" >/dev/null 2>&1 &&
+  log "DRAINED old=$ACTIVE_NAME" || log "WARN drain old=$ACTIVE_NAME failed (manual cleanup)"

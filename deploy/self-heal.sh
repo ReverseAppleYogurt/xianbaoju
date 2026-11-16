@@ -58,6 +58,17 @@ if [ -e "$MAINTENANCE" ]; then
   exit 0
 fi
 
+# Blue-green: health probes and compose recovery must follow the ACTIVE container,
+# not always ciying-web (which may be the drained standby after a switch).
+ACTIVE_FILE="${ACTIVE_FILE:-$STATE_DIR/bluegreen.active}"
+if [ -s "$ACTIVE_FILE" ]; then
+  IFS='|' read -r ACTIVE_NAME ACTIVE_PORT < "$ACTIVE_FILE" || true
+fi
+ACTIVE_NAME="${ACTIVE_NAME:-ciying-web}"
+ACTIVE_PORT="${ACTIVE_PORT:-3000}"
+export WEB_CONTAINER="$ACTIVE_NAME"
+export WEB_PORT="$ACTIVE_PORT"
+
 csp_ok() {
   local csp
   csp=$(curl -sSI -m 8 http://127.0.0.1/ 2>/dev/null | tr -d '\r' | grep -ci '^content-security-policy:' || true)
@@ -70,9 +81,9 @@ probe_ok() {
   [ "$code" = "200" ] || return 1
   took=$(curl -s -o /dev/null -m 8 -w '%{time_total}' http://127.0.0.1/ 2>/dev/null || echo 99)
   awk -v t="$took" 'BEGIN { exit !(t < 6) }' || return 1
-  body=$(curl -s -m 8 http://127.0.0.1:3000/api/health 2>/dev/null || true)
+  body=$(curl -s -m 8 "http://127.0.0.1:$ACTIVE_PORT/api/health" 2>/dev/null || true)
   printf '%s' "$body" | grep -q '"ok":true' || return 1
-  health=$(docker inspect ciying-web --format '{{.State.Health.Status}}' 2>/dev/null || true)
+  health=$(docker inspect "$ACTIVE_NAME" --format '{{.State.Health.Status}}' 2>/dev/null || true)
   [ "$health" = "healthy" ] || return 1
   return 0
 }

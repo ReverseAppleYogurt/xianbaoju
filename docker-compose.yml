@@ -24,14 +24,16 @@ services:
         APT_MIRROR: ${APT_MIRROR:-deb.debian.org}
         NPM_REGISTRY: ${NPM_REGISTRY:-https://registry.npmjs.org}
     image: ciying-xianbao:latest
-    container_name: ciying-web
+    # 蓝绿部署：scheduled-deploy.sh 用 WEB_CONTAINER/WEB_PORT 启备用容器，
+    # nginx upstream 无损 reload 后才停旧容器。默认值保持单机行为不变。
+    container_name: ${WEB_CONTAINER:-ciying-web}
     restart: unless-stopped
     # 用 tini 当 PID 1：entrypoint 里 exec gosu app node 之后，SIGTERM 能正确转发到 node，
     # 让 SQLite/WAL 在退出前正常关闭连接，收不到 SIGTERM 可能留下未 checkpoint 的 WAL。
     init: true
     # 只监听本机：外部流量一律走 Nginx 反代，别把 3000 直接暴露到公网
     ports:
-      - "127.0.0.1:3000:3000"
+      - "127.0.0.1:${WEB_PORT:-3000}:3000"
     # .env.local 可选：缺失时只用下面 environment 里的值启动，不阻断 up
     env_file:
       - path: .env.local
