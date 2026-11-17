@@ -39,11 +39,15 @@ chmod 600 "$HDR"
 printf 'x-worker-token: %s\n' "$TOKEN" > "$HDR"
 # 不再 || true 吞失败：curl 非 0（网络/401/超时）必须让 cron 退出非 0 并留日志，
 # 否则采集主线静默停摆而 health 仍 ok（2026-11-16 扫描 H6）。
+# 走 nginx 前门（80）而不是直连某个后端端口：蓝绿切流后 active 会在 3000/3001 之间切换，
+# 旧容器会被 stop+rm；直连 127.0.0.1:3000 会在第一次切到 green 后永久打不到活端口，
+# 采集静默停摆而 self-heal 探测 active 端口仍健康不会修（2026-11-17 扫描 C1）。
+# nginx 的 location /api/worker/ 已为采集调大 read_timeout 310s 并单独限流。
 if ! curl -fsS --max-time 310 -X POST \
   -H @"$HDR" \
   -H "content-type: application/json" \
   -d '{}' \
-  "http://127.0.0.1:3000/api/worker/run"; then
+  "http://127.0.0.1/api/worker/run"; then
   rm -f "$HDR"
   echo "$(date -Is) 采集请求失败（见上方 curl 错误）" >&2
   exit 1

@@ -39,10 +39,11 @@ try {
   result.bytes = fs.statSync(restorePath).size;
   result.ok = result.integrity === "ok";
   console.log(JSON.stringify(result));
-  process.exit(result.ok ? 0 : 1);
+  // 不用 process.exit()：在 try/catch 里调用会跳过 finally，temp 目录残留全量 DB 副本（2026-11-17 扫描 H2）
+  process.exitCode = result.ok ? 0 : 1;
 } catch (err) {
   console.error(JSON.stringify({ ...result, error: String(err) }));
-  process.exit(1);
+  process.exitCode = 1;
 } finally {
   fs.rmSync(tmpDir, { recursive: true, force: true });
 }

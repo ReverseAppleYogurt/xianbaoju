@@ -22,7 +22,7 @@ import {
 import { stripTags } from "./html";
 import { convertAffiliateLinks } from "./affiliate.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
-import { linkLabel, pickShopLink } from "./shop-link.ts";
+import { isNonJdUpstreamAffiliateLink, linkLabel, pickShopLink } from "./shop-link.ts";
 import { stripTrackingParams } from "./jd-union.ts";
 import { tryLock } from "./lock";
 import { pickChannelSlug } from "./routing";
@@ -87,9 +87,12 @@ export function externalSourceId(sourceName: string): number {
  */
 function safeLink(item: RawItem, sourceUrl: string): string | null {
   const sourceHost = safeHost(sourceUrl);
-  // 京东上游短链不落直达链接：未转链时点击会产生上游推广归因，正文短链也不能当 target_url。
-  // 判定收窄到 7 位以上 token，避免误伤存量 /abc、/a1 这类普通链接。
+  // 上游联盟自己的推广短链不落直达链接：未转链时点击会把佣金送给上游（我方 0 收益）。
+  // 京东仍用窄判定 isJdShortLink（7 位以上 token，保护存量 u.jd.com/abc 普通链接）；
+  // 淘宝客 s.click.taobao.com/uland/tb.cn 与多多进宝 p.pinduoduo.com 用独立判定补齐，
+  // 避免 /go 侧虽拦但库里仍在新增（2026-11-17 扫描 H2）。
   if (item.url && isJdShortLink(item.url)) return null;
+  if (item.url && isNonJdUpstreamAffiliateLink(item.url)) return null;
   if (item.url && isAllowedUrl(item.url, sourceHost ? [sourceHost] : [])) return item.url;
   return null;
 }

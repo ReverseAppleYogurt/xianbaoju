@@ -44,8 +44,9 @@ esac
 HDR=$(mktemp)
 chmod 600 "$HDR"
 printf 'x-worker-token: %s\n' "$TOKEN" > "$HDR"
+# 走 nginx 前门（80）：蓝绿切到 green(3001) 后旧 3000 容器被销毁，直连会恒报"站点不可达"（2026-11-17 扫描 C1）
 body="$(curl -fsS --max-time 15 -H @"$HDR" \
-  "http://127.0.0.1:3000/api/health" 2>/dev/null || true)"
+  "http://127.0.0.1/api/health" 2>/dev/null || true)"
 rm -f "$HDR"
 
 problem=""

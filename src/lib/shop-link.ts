@@ -75,13 +75,20 @@ export function shopPlatformOf(targetUrl: string): string {
   return hit?.name ?? "";
 }
 
-/** 上游归因链：京东走 jd-union-pure，淘宝客/多多进宝在这里补 */
-export function isUpstreamAffiliateLink(rawUrl: string): boolean {
-  if (isUpstreamAffiliateUrl(rawUrl)) return true;
+/** 非京东的上游归因链（淘宝客 s.click.taobao.com/uland/tb.cn、多多进宝 p.pinduoduo.com）。
+ *  单独导出供入库侧使用：京东短链在 ingest 里走更窄的 isJdShortLink（7 位以上 token），
+ *  不能在这里把 u.jd.com/abc 这类存量普通链接误伤。 */
+export function isNonJdUpstreamAffiliateLink(rawUrl: string): boolean {
   const host = safeHost(rawUrl);
   if (!host) return false;
   if (UPSTREAM_AFFILIATE_HOSTS.includes(host)) return true;
   return UPSTREAM_SHORT_DOMAINS.some((domain) => hostMatches(host, domain));
+}
+
+/** 上游归因链：京东走 jd-union-pure，淘宝客/多多进宝在这里补 */
+export function isUpstreamAffiliateLink(rawUrl: string): boolean {
+  if (isUpstreamAffiliateUrl(rawUrl)) return true;
+  return isNonJdUpstreamAffiliateLink(rawUrl);
 }
 
 /**

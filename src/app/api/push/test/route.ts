@@ -28,7 +28,7 @@ export async function POST(req: NextRequest) {
 
   const cfg = (body.config ?? {}) as Record<string, unknown>;
   try {
-    assertPushChannelConfig(cfg);
+    await assertPushChannelConfig(cfg);
   } catch (err) {
     return NextResponse.json({ error: (err as Error).message }, { status: 400 });
   }

@@ -350,7 +350,7 @@ export async function addPushChannelAction(formData: FormData) {
   if (!parsed || typeof parsed !== "object") return;
   try {
     // 与 /api/push/test 同一口径：入库后再校验就晚了（采集时会真发请求）
-    assertPushChannelConfig(parsed as Record<string, unknown>);
+    await assertPushChannelConfig(parsed as Record<string, unknown>);
   } catch {
     return;
   }

@@ -8,7 +8,7 @@ import {
   logPush,
 } from "./queries";
 import { shouldNotify, type PushRule, type PushTarget } from "./push-rules";
-import { assertPublicUrl } from "./ssrf";
+import { assertPublicUrlDeep } from "./ssrf";
 import type { FeedPost, PushChannel } from "./types";
 
 export type PushPayload = {
@@ -29,11 +29,45 @@ function mdSafe(text: string): string {
  * 推送通道配置的出站地址校验。
  * 后台新增通道与 /api/push/test 必须共用同一口径，否则「测试接口安全、入库后每次采集真发请求」。
  */
-export function assertPushChannelConfig(config: Record<string, unknown>): void {
+export async function assertPushChannelConfig(config: Record<string, unknown>): Promise<void> {
   for (const key of ["server", "webhook", "url", "endpoint", "host"]) {
     const value = config[key];
-    if (typeof value === "string" && value.trim()) assertPublicUrl(value.trim());
+    // DNS 解析复查：字符串层看不出「公网域名 A 记录指向 127.0.0.1/169.254.169.254」，
+    // 与采集/短链/图片代理同一口径（2026-11-17 扫描：推送通道是唯一停在字符串层的出站口）
+    if (typeof value === "string" && value.trim()) await assertPublicUrlDeep(value.trim());
   }
+}
+
+/** 302/303/307/308：fetch 用 redirect:"manual" 时需要逐跳复查（同 fetchers.ts） */
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+
+/**
+ * 推送出站 fetch：关掉底层自动跳转并逐跳做 DNS 复查。
+ * 只用 assertPushChannelConfig 在入库时校验配置串是不够的——采集时 dispatchPost 会
+ * 重放已落库配置，且源站一个 302 就能把请求导向 169.254.169.254（元数据凭据泄露）。
+ */
+async function guardedFetch(url: string, init: RequestInit): Promise<Response> {
+  await assertPublicUrlDeep(url);
+  let current = url;
+  for (let hop = 0; hop <= 3; hop++) {
+    const res = await fetch(current, { ...init, redirect: "manual" });
+    if (REDIRECT_STATUSES.has(res.status)) {
+      const location = res.headers.get("location") ?? "";
+      if (!location) throw new Error(`HTTP ${res.status} 重定向缺少 Location`);
+      let next: string;
+      try {
+        next = new URL(location, current).toString();
+      } catch {
+        throw new Error(`重定向地址不合法：${location}`);
+      }
+      if (hop === 3) throw new Error("重定向超过 3 跳，已中止");
+      await assertPublicUrlDeep(next, undefined, { rejectNonDefaultPort: true });
+      current = next;
+      continue;
+    }
+    return res;
+  }
+  throw new Error("重定向超过 3 跳，已中止");
 }
 
 /**
@@ -98,7 +132,7 @@ async function sendBark(cfg: Config, p: PushPayload) {
   const url = `${server}/${encodeURIComponent(key)}/${encodeURIComponent(p.title)}/${encodeURIComponent(
     p.body
   )}?url=${encodeURIComponent(absolute(p.url))}&group=zihaixb`;
-  const res = await fetch(url, { method: "GET", signal: AbortSignal.timeout(10_000) });
+  const res = await guardedFetch(url, { method: "GET", signal: AbortSignal.timeout(10_000) });
   if (!res.ok) throw new Error(`Bark HTTP ${res.status}`);
 }
 
@@ -106,7 +140,7 @@ async function sendNtfy(cfg: Config, p: PushPayload) {
   const topic = cfg.topic?.trim();
   if (!topic) throw new Error("缺少 ntfy topic");
   const server = (cfg.server || "https://ntfy.sh").replace(/\/$/, "");
-  const res = await fetch(`${server}/${encodeURIComponent(topic)}`, {
+  const res = await guardedFetch(`${server}/${encodeURIComponent(topic)}`, {
     method: "POST",
     headers: {
       Title: encodeURIComponent(p.title),
@@ -120,7 +154,7 @@ async function sendNtfy(cfg: Config, p: PushPayload) {
 }
 
 async function postJson(url: string, body: unknown) {
-  const res = await fetch(url, {
+  const res = await guardedFetch(url, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),

@@ -122,6 +122,7 @@ export async function openapiItems(
   let advanced = "";
   let successes = 0;
   let permanentSkipped = 0;
+  let transientFailed = false;
   const deadline = Date.now() + TICK_BUDGET_MS;
 
   for (const minute of minutes) {
@@ -160,6 +161,7 @@ export async function openapiItems(
       console.warn(
         JSON.stringify({ event: "openapi_partial_fail", minute, fails, error: message })
       );
+      transientFailed = true;
       break;
     }
 
@@ -175,6 +177,12 @@ export async function openapiItems(
   // 整轮全是 400 且一条都没拿到：参数/授权故障，不能静默把游标推到 target
   if (permanentSkipped > 0 && successes === 0 && out.length === 0) {
     throw new Error("openapi 整轮 400：检查 minute 参数或授权状态");
+  }
+  // 瞬时失败（401/超时/非 JSON）导致整轮零数据：必须抛错让 ingest 写入 source_runs.error，
+  // 否则只写 channels_meta 的 openapi_fail:*、source_runs 记 ok，health 也看不到停滞（2026-11-17 扫描 H1）。
+  // 部分成功（successes>0 或已拿到条目）仍照旧返回，不破坏「保留游标下轮重拉」的容错语义。
+  if (transientFailed && successes === 0 && out.length === 0) {
+    throw new Error("openapi 整轮失败：令牌/网络/上游返回异常，详见 openapi_partial_fail 日志");
   }
   if (!dryRun && advanced) await writeMeta(cursorKey(source.id), advanced);
   return out;

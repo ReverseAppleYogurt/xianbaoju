@@ -79,6 +79,12 @@ case "$MODE" in
     ;;
   check)
     fail=0
+    # 子网解析失败时 SUBNET='' 会让下面的 "-d $SUBNET" 退化成 "-d " 匹配任意 RETURN 规则而假绿
+    # （2026-11-17 扫描 M1）：docker 未就绪必须如实 FAIL，不能当通过。
+    if [ -z "$BRIDGE" ] || [ -z "$SUBNET" ]; then
+      echo "FAIL  docker bridge/subnet not resolvable (bridge='$BRIDGE' subnet='$SUBNET')"
+      exit 1
+    fi
     rules="$("$IPTABLES_BIN" -S DOCKER-USER)"
     if echo "$rules" | grep -F -- "169.254.169.254/32" | grep -q -- "-j DROP"; then
       echo "PASS  metadata 169.254.169.254/32 blocked"

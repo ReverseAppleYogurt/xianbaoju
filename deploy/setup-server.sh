@@ -151,6 +151,15 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 */10 * * * * root $APP_DIR/deploy/integrity-baseline.sh check >> /var/log/xianbaoju-integrity.log 2>&1
 EOF
 chmod 644 /etc/cron.d/xianbaoju
+# 出站闸门的 @reboot 持久化：egress-guard.sh check 把 cron.d 的 PATH/SHELL/@reboot
+# 三项列为必检。历史上靠手工安装，重装新机必然缺这项导致部署验收 FAIL（2026-11-17 扫描 H3）。
+# cron 不继承 /etc/crontab 的 PATH，必须显式写全 /usr/sbin（ip/docker/iptables 在此）。
+cat > /etc/cron.d/xianbaoju-egress <<EOF
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+@reboot root sleep 60 && bash $APP_DIR/deploy/egress-guard.sh apply >/var/log/xianbaoju-egress.log 2>&1
+EOF
+chmod 644 /etc/cron.d/xianbaoju-egress
 # 日志轮转：worker 每 5 分钟、health 每分钟追加，不轮转会无限增长
 install -m 644 "$APP_DIR/deploy/logrotate-xianbaoju" /etc/logrotate.d/xianbaoju
 systemctl restart cron 2>/dev/null || systemctl restart crond 2>/dev/null || true

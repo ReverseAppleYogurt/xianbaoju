@@ -138,7 +138,9 @@ async function listPostsUncached(opts: {
           items: hit.items,
           total: hit.total,
           page,
-          pages: Math.max(1, Math.ceil(hit.total / pageSize)),
+          // pages 必须与封顶后的 page 同一口径：否则 total>10000 时分页器按未夹取的
+          // pages 渲染出 201+ 页，点击后又被 page 夹回 200，深页永远不可达（2026-11-17 扫描 H1）。
+          pages: Math.min(200, Math.max(1, Math.ceil(hit.total / pageSize))),
         };
       } catch (err) {
         console.error("[search] 全文检索失败，回退 LIKE：", err);
@@ -173,7 +175,8 @@ async function listPostsUncached(opts: {
     params
   );
   const total = Number(totalRow?.c ?? 0);
-  const pages = Math.max(1, Math.ceil(total / pageSize));
+  // 与封顶后的 page（上限 200）同口径，避免分页器渲染不可达的 201+ 页（2026-11-17 扫描 H1）
+  const pages = Math.min(200, Math.max(1, Math.ceil(total / pageSize)));
 
   const items = await all<FeedPost>(
     `${FEED_SELECT} ${whereSql}

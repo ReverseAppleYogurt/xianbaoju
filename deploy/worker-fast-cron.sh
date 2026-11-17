@@ -34,11 +34,12 @@ trap 'rm -f "$HDR"' EXIT
 chmod 600 "$HDR"
 printf 'x-worker-token: %s\n' "$TOKEN" > "$HDR"
 # 不再 || true 吞失败（2026-11-16 扫描 H6）
+# 走 nginx 前门（80）：蓝绿切到 green(3001) 后旧 3000 容器被销毁，直连会永久停摆（2026-11-17 扫描 C1）
 if ! curl -fsS --max-time 120 -X POST \
   -H @"$HDR" \
   -H "content-type: application/json" \
   -d '{"onlyOpenapi":true}' \
-  "http://127.0.0.1:3000/api/worker/run"; then
+  "http://127.0.0.1/api/worker/run"; then
   rm -f "$HDR"
   echo "$(date -Is) cjx8 快采请求失败（见上方 curl 错误）" >&2
   exit 1
