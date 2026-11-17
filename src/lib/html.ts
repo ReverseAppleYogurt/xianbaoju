@@ -70,12 +70,18 @@ export function segmentContent(text: string): string {
     .replace(/\n+$/, "");
 }
 
-/** 纯文本 -> 安全 HTML（保留换行、自动识别链接、长文案自动分段） */
-export function renderContent(text: string): string {
+/**
+ * 纯文本 -> 安全 HTML（保留换行、自动识别链接、长文案自动分段）。
+ * postId 可选：详情页传入后写进 /jump 的 p 参数，未来联盟转链用它做 post_<id> 归因位，
+ * 正文无需改动；活动页等无帖子上下文的调用方不传，既有断言（无 p）保持不变。
+ */
+export function renderContent(text: string, postId?: number | null): string {
   if (!text) return "";
+  const ctx =
+    Number.isInteger(postId) && (postId as number) > 0 ? { postId: postId as number } : {};
   return segmentContent(text)
     .split(/\n{2,}/)
-    .map((block) => `<p>${renderInline(block)}</p>`)
+    .map((block) => `<p>${renderInline(block, ctx)}</p>`)
     .join("");
 }
 
@@ -85,14 +91,14 @@ export function renderContent(text: string): string {
  * 先切片再转义（而非原先的「整体转义后用正则替换」）：转义会把 `&` 变成
  * `&amp;`、`'` 变成 `&#39;`，这些实体字符再被 URL 字符类吃掉就会污染 href。
  */
-function renderInline(block: string): string {
+function renderInline(block: string, ctx: { postId?: number } = {}): string {
   let out = "";
   let last = 0;
   for (const match of block.matchAll(URL_RE)) {
     const start = match.index ?? 0;
     const raw = match[0].replace(URL_TRAILING_RE, "");
     out += escapeHtml(block.slice(last, start));
-    out += linkOrText(raw);
+    out += linkOrText(raw, ctx.postId);
     out += escapeHtml(match[0].slice(raw.length));
     last = start + match[0].length;
   }
@@ -129,10 +135,28 @@ function linkLabel(url: string): string {
   return hit ? `前往${hit[1]} · 打开链接` : `${host} · 打开链接`;
 }
 
-/** 只给白名单域名生成 <a>；京东上游短链照旧不 linkify（点开是 404/风控页） */
-function linkOrText(url: string): string {
+/**
+ * 链接渲染：正文里的推广短链也做成可点击的 <a>，但 href 走站内 /jump 中转，
+ * 而不是直连 u.jd.com 原始短链。原因：
+ * - 直连上游短链会把佣金送给上游；走 /jump 后，未来联盟凭据配好只需在中转层
+ *   换成自家推广链，正文一个字不用改（2026-11-18 需求）。
+ * - 非白名单域名仍不生成 <a>（保持 SEO 安全与既有断言）。
+ * 注意 href 是 /jump?u=...，锚文本仍是原始 URL 字符串——两条既有断言都成立：
+ *   !href="https://u.jd.com/xxx" 与 out.includes("https://u.jd.com/xxx")。
+ */
+function linkOrText(url: string, postId?: number): string {
+  if (!isAllowedUrl(url, [])) return escapeHtml(url);
+
+  // 京东短链走站内中转，锚文本显示原始地址；带 postId 供未来联盟转链做 post_<id> 归因
+  if (isJdShortLink(url)) {
+    const attribution = postId ? `&p=${postId}` : "";
+    const jumpHref = `/jump?u=${encodeURIComponent(url)}${attribution}`;
+    return `<a href="${escapeHtml(jumpHref)}" target="_blank" rel="nofollow noopener noreferrer">${escapeHtml(
+      url
+    )}</a>`;
+  }
+
   const href = escapeHtml(url);
-  if (isJdShortLink(url) || !isAllowedUrl(url, [])) return href;
   if (url.length <= LONG_URL_CHARS) {
     return `<a href="${href}" target="_blank" rel="nofollow noopener noreferrer">${href}</a>`;
   }

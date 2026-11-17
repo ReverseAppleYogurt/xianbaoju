@@ -555,12 +555,29 @@ test("重复 utm_medium 参数不能绕过上游归因判定", () => {
   );
 });
 
-/* 评审补充：客户端链路不 linkify 上游短链与非白名单 URL */
-test("renderContent：7 位京东短链与非白名单 URL 不生成 <a>", () => {
+/* 评审补充：非白名单 URL 不生成 <a>；京东短链走 /jump 中转（不直连上游送佣金） */
+test("renderContent：京东短链走 /jump、非白名单 URL 不生成 <a>", () => {
   const out = renderContent("好价 https://u.jd.com/e6TwUtB 速冲 https://evil.example.com/x");
   assert.ok(!out.includes('href="https://u.jd.com/e6TwUtB"'));
   assert.ok(!out.includes('href="https://evil.example.com/x"'));
   assert.ok(out.includes("https://u.jd.com/e6TwUtB"));
+});
+
+/* 2026-11-18 需求：京东短链文字可点击，但 href 走站内 /jump 中转（未来接联盟不改正文） */
+test("renderContent：京东短链走 /jump 中转，锚文本与原断言不变", () => {
+  const out = renderContent("好价 https://u.jd.com/e6TwUtB 速冲");
+  assert.ok(out.includes('href="/jump?u=https%3A%2F%2Fu.jd.com%2Fe6TwUtB"'));
+  assert.ok(out.includes("https://u.jd.com/e6TwUtB"), "锚文本仍显示原始地址，可被复制/核对");
+  assert.ok(!out.includes('href="https://u.jd.com/e6TwUtB"'), "不能直连上游短链送佣金");
+});
+
+test("renderContent：传 postId 时 /jump 带 p 归因位（未来联盟 post_<id>）", () => {
+  const out = renderContent("好价 https://u.jd.com/e6TwUtB 速冲", 12345);
+  // href 里的 & 会被 escapeHtml 转成 &amp;（浏览器解析回 &），这是正确 HTML 转义
+  assert.ok(
+    out.includes('href="/jump?u=https%3A%2F%2Fu.jd.com%2Fe6TwUtB&amp;p=12345"'),
+    "详情页传 postId 后写入 p，供未来 subUnionId=post_<id> 归因"
+  );
 });
 
 /* 评审补充：纯数字尾巴歧义大，整条拒绝而非截断 */

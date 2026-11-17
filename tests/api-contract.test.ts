@@ -204,6 +204,30 @@ test("/go/{id} 未知 id 跳回首页", async () => {
   assert.equal(new URL(res.headers.get("location")!).pathname, "/");
 });
 
+test("/jump 正文短链中转：白名单 URL 302 到原地址、带 noindex", async () => {
+  const res = await get("/jump?u=" + encodeURIComponent("https://u.jd.com/abc12345"));
+  assert.equal(res.status, 302);
+  assert.equal(res.headers.get("location"), "https://u.jd.com/abc12345");
+  assert.match(res.headers.get("x-robots-tag") ?? "", /noindex/);
+});
+
+test("/jump 非白名单域名 403、空 u 跳首页", async () => {
+  const bad = await get("/jump?u=" + encodeURIComponent("https://evil.example.com/x"));
+  assert.equal(bad.status, 403);
+  const empty = await get("/jump");
+  assert.equal(empty.status, 302);
+  assert.equal(new URL(empty.headers.get("location")!).pathname, "/");
+});
+
+test("/jump 带合法 p 归因位透传到 X-Jump-Post，非法 p 被忽略", async () => {
+  const ok = await get("/jump?u=" + encodeURIComponent("https://u.jd.com/abc12345") + "&p=12345");
+  assert.equal(ok.status, 302);
+  assert.equal(ok.headers.get("x-jump-post"), "12345");
+  const bad = await get("/jump?u=" + encodeURIComponent("https://u.jd.com/abc12345") + "&p=abc");
+  assert.equal(bad.status, 302);
+  assert.equal(bad.headers.get("x-jump-post"), null);
+});
+
 test("RSS / sitemap 内容类型正确", async () => {
   const rss = await get("/rss.xml");
   assert.equal(rss.status, 200);

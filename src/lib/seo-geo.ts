@@ -61,7 +61,14 @@ export const AI_TRAINING_CRAWLERS = [
 ] as const;
 
 /** 既有屏蔽项保持不变；/go/ 是联盟跳转，/admin /api /settings /favorites 是薄内容或私有页 */
-export const BLOCKED_PATHS = ["/go/", "/admin", "/api/", "/settings/", "/favorites"] as const;
+export const BLOCKED_PATHS = [
+  "/go/",
+  "/jump",
+  "/admin",
+  "/api/",
+  "/settings/",
+  "/favorites",
+] as const;
 
 /**
  * /api/ 整体屏蔽会连图片代理与机器可读 JSON 端点一起挡掉，和 GEO 目标冲突。

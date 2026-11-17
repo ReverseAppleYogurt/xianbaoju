@@ -231,7 +231,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
 
         <div
           className="post-body"
-          dangerouslySetInnerHTML={{ __html: renderContent(bodyContent) }}
+          dangerouslySetInnerHTML={{ __html: renderContent(bodyContent, post.id) }}
         />
 
         <PostGallery
