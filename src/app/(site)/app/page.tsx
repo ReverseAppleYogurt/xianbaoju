@@ -1,4 +1,6 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
+import { faqPageJsonLd, jsonLdSafe } from "@/lib/seo-geo";
 
 export const metadata: Metadata = {
   title: "安装线报局",
@@ -48,9 +50,17 @@ const FAQ = [
   },
 ];
 
-export default function InstallAppPage() {
+export default async function InstallAppPage() {
+  // FAQPage 结构化数据：真实 Q&A 直接来自本页数据源，带 CSP 同一 nonce、唯一 jsonLdSafe
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
+  const faqLd = jsonLdSafe(faqPageJsonLd(FAQ));
   return (
     <>
+      <script
+        type="application/ld+json"
+        nonce={nonce}
+        dangerouslySetInnerHTML={{ __html: faqLd }}
+      />
       <h1 className="sr-only">安装线报局</h1>
 
       <div className="section-title" style={{ marginTop: 0 }}>

@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import Link from "next/link";
 import Feed from "@/components/feed";
 import Pagination from "@/components/pagination";
 import { getActiveAds, getChannels, listPosts, PAGE_SIZE } from "@/lib/queries";
 import { toFeedItems } from "@/lib/feed-items";
 import { safeColor } from "@/lib/safe-url";
+import { SITE_NAME, SITE_URL, itemListJsonLd, jsonLdSafe } from "@/lib/seo-geo";
 
 export const dynamic = "force-dynamic";
 
@@ -60,9 +62,23 @@ export default async function HomePage({
   // 推广位查询异常不能拖垮首页：降级为空数组，信息流照常 SSR 直出
   const ads = await getActiveAds().catch(() => []);
   const topChannels = channels.filter((c) => c.post_count > 0).slice(0, 16);
+  // 列表页 ItemList：放 body 流、带与 CSP 同一 nonce，走唯一 jsonLdSafe 入口
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
+  const itemList = jsonLdSafe(
+    itemListJsonLd(
+      SITE_URL,
+      effectivePage > 1 ? `线报局最新线报第${effectivePage}页` : `${SITE_NAME}最新线报`,
+      items.map((p) => ({ id: p.id, title: p.title }))
+    )
+  );
 
   return (
     <>
+      <script
+        type="application/ld+json"
+        nonce={nonce}
+        dangerouslySetInnerHTML={{ __html: itemList }}
+      />
       <h1 className="sr-only">
         {effectivePage > 1
           ? `线报局 · 最新线报（第 ${effectivePage} 页）`

@@ -38,13 +38,16 @@ export async function GET() {
       priority: "0.7",
       changefreq: "hourly",
     })),
-    ...items.map((p) => ({
-      path: `/p/${p.id}`,
-      priority: "0.6",
-      changefreq: "never",
-      // 只用日期，不带时区后缀：本地时间串直接拼 T 会被当成 UTC，造成 8 小时偏差
-      lastmod: isoDay(p.published_at),
-    })),
+    // 推广位不进 sitemap：搜索结果里给广告让位既伤用户体验也拉低质量分（SEO 审计 M1）
+    ...items
+      .filter((p) => !p.is_ad)
+      .map((p) => ({
+        path: `/p/${p.id}`,
+        priority: "0.6",
+        changefreq: "never",
+        // 只用日期，不带时区后缀：本地时间串直接拼 T 会被当成 UTC，造成 8 小时偏差
+        lastmod: isoDay(p.published_at),
+      })),
   ];
 
   return new Response(buildUrlset(SITE_URL, entries), {

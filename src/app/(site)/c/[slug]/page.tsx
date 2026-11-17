@@ -18,6 +18,8 @@ import { hasPostFilters, parsePostFilters, postFilterQuery } from "@/lib/post-fi
 import { toFeedItems } from "@/lib/feed-items";
 import { safeColor } from "@/lib/safe-url";
 import { currentUser } from "@/lib/user-auth";
+import { headers } from "next/headers";
+import { SITE_URL, itemListJsonLd, jsonLdSafe } from "@/lib/seo-geo";
 import { toggleChannelSubscribeAction } from "../../settings/notify/actions";
 
 export const dynamic = "force-dynamic";
@@ -97,9 +99,23 @@ export default async function ChannelPage({
         position: ads[0].position,
       }
     : undefined;
+  // 频道页 ItemList：与首页同口径，body 流 + 同 nonce + 唯一 jsonLdSafe
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
+  const itemList = jsonLdSafe(
+    itemListJsonLd(
+      SITE_URL,
+      `${channel.name}频道线报`,
+      items.map((p) => ({ id: p.id, title: p.title }))
+    )
+  );
 
   return (
     <>
+      <script
+        type="application/ld+json"
+        nonce={nonce}
+        dangerouslySetInnerHTML={{ __html: itemList }}
+      />
       <h1 className="sr-only">
         {channel.name}频道 · 最新线报{effectivePage > 1 ? `（第 ${effectivePage} 页）` : ""}
       </h1>

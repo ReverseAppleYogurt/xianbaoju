@@ -14,7 +14,10 @@ import {
   buildRobots,
   buildSitemapIndex,
   buildUrlset,
+  describePost,
+  faqPageJsonLd,
   isoDay,
+  itemListJsonLd,
   jsonLdSafe,
   llmsPostLine,
   mdSafe,
@@ -188,4 +191,74 @@ test("llms 单行与文本净化：控制字符、双向覆写符、零宽字符
   assert.equal(plainSummary("好价 https://example.com/a?x=1 速来"), "好价 速来");
   assert.equal(isoDay("2026-11-11 09:00:00"), "2026-11-11");
   assert.equal(isoDay(new Date("2026-11-11T00:00:00.000Z")), "2026-11-11");
+});
+
+/* 2026-11-18 SEO：结构化摘要/列表与 FAQ 结构化数据（全部新增断言，不放宽旧断言） */
+test("describePost：频道+平台+券后价+来源进入摘要，URL 不外泄", () => {
+  const desc = describePost({
+    title: "好奇屁屁面膜尿不湿 61.7元",
+    content: "领 纸 拉 凑 https://u.jd.com/abc12345",
+    channelName: "京东好价",
+    platform: "京东",
+    price: 61.7,
+    coupon: "满100减10",
+    sourceName: "超级线报",
+    publishedAt: "2026-11-18 09:00:00",
+  });
+  assert.ok(desc.includes("【京东好价】"), "带频道");
+  assert.ok(desc.includes("券后￥61.7"), "带券后价");
+  assert.ok(desc.includes("京东"), "带平台");
+  assert.ok(desc.includes("来源：超级线报"), "带来源");
+  assert.ok(!desc.includes("https://"), "外链明文不外泄");
+});
+
+test("describePost：字段缺失时安全回退、长度封顶", () => {
+  const desc = describePost({ title: "好价", content: "限时", publishedAt: "2026-11-18 08:00:00" });
+  assert.ok(desc.includes("好价"));
+  assert.ok(desc.length <= 120, "摘要不超过预算");
+});
+
+test("itemListJsonLd：站内 /p/{id} 绝对地址，标题转义，position 连续", () => {
+  const ld = itemListJsonLd(SITE, "最新线报", [
+    { id: 1, title: "标题<script>" },
+    { id: 2, title: "第二条" },
+  ]);
+  assert.equal(ld["@type"], "ItemList");
+  assert.equal(ld.itemListElement[0].url, `${SITE}/p/1`);
+  assert.equal(ld.itemListElement[0].position, 1);
+  assert.equal(ld.itemListElement[1].position, 2);
+  assert.ok(!ld.itemListElement[0].name.includes("<script>"), "标题经 mdSafe 转义");
+  // 再过 jsonLdSafe 后不得有闭合标签
+  assert.ok(!jsonLdSafe(ld).includes("<script>"));
+});
+
+test("faqPageJsonLd：Problem/Answer 逐条对应且转义", () => {
+  const ld = faqPageJsonLd([{ q: "为什么没有 APK？", a: "因为是 PWA </script>" }]);
+  assert.equal(ld["@type"], "FAQPage");
+  assert.equal(ld.mainEntity[0]["@type"], "Question");
+  assert.equal(ld.mainEntity[0].acceptedAnswer["@type"], "Answer");
+  assert.ok(!jsonLdSafe(ld).includes("</script>"), "转义后可安全内联");
+});
+
+test("describePost：事实串超预算/无事实/极小 limit 时严格封顶", () => {
+  // 事实串本身比 limit 还长：只截事实，不得被省略号+head 撑破预算
+  const longFacts = describePost({
+    title: "好价",
+    content: "内容",
+    sourceName: "超长来源".repeat(100),
+  });
+  assert.ok(longFacts.length <= 120, `超长事实串超预算：${longFacts.length}`);
+
+  // 无事实、超长标题：砍正文后加省略号仍须封顶
+  const longTitle = describePost({ title: "标".repeat(500), content: "内容" }, 50);
+  assert.ok(longTitle.length <= 50, `超长标题超预算：${longTitle.length}`);
+
+  // 极小 limit：省略号也要纳入预算，结果不得超过 limit
+  for (const tiny of [1, 2, 5]) {
+    const s = describePost(
+      { title: "标题", content: "内容", channelName: "频道", sourceName: "来源" },
+      tiny
+    );
+    assert.ok(s.length <= tiny, `limit=${tiny} 超预算：${s.length}`);
+  }
 });

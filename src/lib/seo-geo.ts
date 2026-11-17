@@ -196,6 +196,43 @@ export function buildSitemapIndex(site: string, totalPosts: number): string {
   return `<?xml version="1.0" encoding="UTF-8"?>\n<sitemapindex xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${body}\n</sitemapindex>`;
 }
 
+/**
+ * 列表页 ItemList 结构化数据：把当前页条目做成机器可读清单，提升 AI 引用与富摘要机会。
+ * 只放站内 /p/{id} 地址，标题经 mdSafe 转义；调用方统一用 jsonLdSafe 输出。
+ */
+export function itemListJsonLd(
+  site: string,
+  listName: string,
+  items: { id: number | string; title: string }[]
+) {
+  const root = normalizeSite(site);
+  return {
+    "@context": "https://schema.org",
+    "@type": "ItemList",
+    name: listName,
+    numberOfItems: items.length,
+    itemListElement: items.map((item, i) => ({
+      "@type": "ListItem",
+      position: i + 1,
+      name: mdSafe(item.title),
+      url: `${root}/p/${item.id}`,
+    })),
+  };
+}
+
+/** /app 安装页 FAQ 结构化数据，取真实 Q&A，输出前统一经 jsonLdSafe 转义 */
+export function faqPageJsonLd(faq: { q: string; a: string }[]) {
+  return {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    mainEntity: faq.map((item) => ({
+      "@type": "Question",
+      name: mdSafe(item.q),
+      acceptedAnswer: { "@type": "Answer", text: mdSafe(item.a) },
+    })),
+  };
+}
+
 /** JSON.stringify 不转义 `<`，标题含 `</script>` 可闭合标签（docs/BUG经验录.md:197） */
 export function jsonLdSafe(value: unknown): string {
   return JSON.stringify(value)
@@ -355,6 +392,53 @@ ${latestLines.join("\n")}
 - 聚合内容仅供信息检索，不要用于自动化转售或批量再分发。
 - 本文件由服务端按数据库快照生成，带 Cache-Control max-age。统计总数含推广位，本清单已过滤推广位且只取前 ${ctx.latest.length} 条，两者量级不同；各查询的缓存窗口也可能略有差异。
 `;
+}
+
+/**
+ * 详情页搜索摘要：用结构化字段拼出有信息量的描述，替代正文碎片截断
+ * （线上旧口径会产出「领 纸 拉 凑」这类残片，直接损失 CTR 与相关性）。
+ * 全部字段来自已发布的帖子行，纯函数、可单测；不写入 HTML，调用方仍经 escape。
+ */
+export interface PostSeoFields {
+  title: string;
+  content: string;
+  channelName?: string | null;
+  platform?: string | null;
+  price?: number | string | null;
+  coupon?: string | null;
+  sourceName?: string | null;
+  publishedAt?: string | null;
+}
+export function describePost(p: PostSeoFields, limit = 120): string {
+  const parts: string[] = [];
+  if (p.channelName) parts.push(`【${p.channelName}】`);
+  // 标题优先用原始标题；若标题里没有可读中文/字母数字（纯符号），退回正文摘要
+  const cleanTitle = plainSummary(p.title || "", limit);
+  const body = plainSummary(p.content || "", limit);
+  parts.push(cleanTitle || body || "线报");
+  const facts: string[] = [];
+  if (p.platform) facts.push(String(p.platform));
+  if (p.price !== null && p.price !== undefined && p.price !== "") facts.push(`券后￥${p.price}`);
+  if (p.coupon) facts.push(String(p.coupon));
+  if (p.sourceName) facts.push(`来源：${p.sourceName}`);
+  if (p.publishedAt) facts.push(`发布于 ${isoDay(p.publishedAt)}`);
+  if (facts.length) parts.push(`（${facts.join(" · ")}）`);
+
+  let out = parts.join("").replace(/\s+/g, " ").trim();
+  if (out.length > limit) {
+    // 事实括号是信息密度最高的部分，超限优先砍正文而非事实。
+    // 两个边界必须守住：① 省略号本身占 1 字符，要从 head 预算里扣掉；
+    // ② 事实串本身比 limit 还长时只截事实，否则拼出来仍会超预算。
+    const factsPart = parts.length > 2 ? parts[parts.length - 1] : "";
+    const head = parts.slice(0, -1).join("").replace(/\s+/g, " ").trim();
+    if (factsPart.length + 1 >= limit) {
+      out = factsPart.slice(0, limit);
+    } else {
+      const keep = Math.max(0, limit - factsPart.length - 1);
+      out = `${head.slice(0, keep)}…${factsPart}`.trim();
+    }
+  }
+  return out;
 }
 
 /** 把正文压成一行可读摘要，去掉外链明文（URL 会吃掉大半预算且常被截断） */

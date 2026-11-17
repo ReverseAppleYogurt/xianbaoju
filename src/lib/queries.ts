@@ -203,7 +203,11 @@ export async function listNewer(since: number, slug?: string, limit = PAGE_SIZE)
 }
 
 export async function getPost(id: number): Promise<PostDetail | undefined> {
-  const post = await one<PostDetail>(`${FEED_SELECT} WHERE p.id = ?`, [id]);
+  // 只暴露已发布帖：草稿/未审核内容此前可通过 /p/{id} 以 200 被抓并输出 canonical，
+  // 造成搜索引擎收录未审核内容（SEO 审计 M1）。详情与 metadata 共用同一查询，一处收口。
+  const post = await one<PostDetail>(`${FEED_SELECT} WHERE p.id = ? AND p.status = 'published'`, [
+    id,
+  ]);
   if (!post) return undefined;
   // 已转链的推广链接必须排在最前：详情页只用 links[0] 渲染按钮（src/app/(site)/p/[id]/page.tsx:75），
   // 之前按 id ASC 排序会让晚写入的转链行永远排第二 → 三平台转链在页面上完全不可见。

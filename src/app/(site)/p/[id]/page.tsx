@@ -7,14 +7,14 @@ import CopyButton from "@/components/copy-button";
 import PostGallery from "@/components/post-gallery";
 import ShareButton from "@/components/share-button";
 import { getComments, getPost, getRelated, isFavorited } from "@/lib/queries";
-import { excerpt, renderContent } from "@/lib/html";
+import { renderContent } from "@/lib/html";
 import { expandTarget, monetizedLinks, stripExpandPlaceholder } from "@/lib/post-cta";
 import { imgProxyUrl } from "@/lib/img-proxy";
 import { money, relativeTime, shortStamp } from "@/lib/format";
 import { currentUser } from "@/lib/user-auth";
 import { isStorableImage } from "@/lib/post-images";
 import { safeColor, safeExternalHref } from "@/lib/safe-url";
-import { SITE_NAME, SITE_URL, isoDay, jsonLdSafe } from "@/lib/seo-geo";
+import { SITE_NAME, SITE_URL, describePost, isoDay, jsonLdSafe } from "@/lib/seo-geo";
 import { toggleFavoriteAction } from "./actions";
 import CommentForm from "./comment-form";
 import { IconComment, IconExternal, IconFolder } from "@/components/icons";
@@ -44,22 +44,6 @@ function parsePostId(raw: string): number | null {
   return Number.isInteger(n) && n > 0 ? n : null;
 }
 
-/**
- * 摘要口径（metadata 与 JSON-LD 共用）：先剥展开占位符，再去掉外链明文。
- * 一条 URL 就能吃掉大半个预算，还常被截成半截 URL；字符类必须排除中文与全角标点，
- * `\S+` 会一路吃到行尾，把「，券后29.9」整段删掉。
- * jsonLdSafe 不再本地实现：统一用 @/lib/seo-geo 那份，避免两份 XSS 转义各自漂移。
- */
-function summaryOf(content: string): string {
-  return excerpt(
-    stripExpandPlaceholder(content).replace(
-      /https?:\/\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g,
-      " "
-    ),
-    120
-  );
-}
-
 export async function generateMetadata({
   params,
 }: {
@@ -80,12 +64,27 @@ export async function generateMetadata({
   // 避免把 IP 字面量、内网地址、http/SVG 之类不可抓取的 URL 塞进分享卡片。
   const rawImage = absoluteImage(post.images[0]?.url || post.image);
   const image = isStorableImage(rawImage) ? rawImage : "";
-  const description = summaryOf(post.content);
+  // 结构化摘要：频道+平台+券后价+来源，替代正文碎片（提升搜索摘要相关性与 CTR）
+  const description = describePost({
+    title: post.title,
+    content: post.content,
+    channelName: post.channel_name,
+    platform: post.platform,
+    price: post.price,
+    coupon: post.coupon,
+    sourceName: post.source_name,
+    publishedAt: post.published_at,
+  });
   const day = isoDay(post.published_at);
   return {
     title: post.title,
     description,
-    alternates: { canonical: `/p/${post.id}` },
+    // Next 16 的 alternates 是整对象替换：补回根布局的 RSS autodiscovery，
+    // 否则详情页丢 /rss.xml 发现链接（docs/BUG经验录.md:484 同类坑）
+    alternates: {
+      canonical: `/p/${post.id}`,
+      types: { "application/rss+xml": "/rss.xml" },
+    },
     openGraph: {
       type: "article",
       title: post.title,
@@ -134,6 +133,16 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
   const postUrl = `${SITE_URL}/p/${post.id}`;
   const leadImage = post.images[0]?.url || post.image;
   const imageUrl = absoluteImage(leadImage);
+  const jsonLdDescription = describePost({
+    title: post.title,
+    content: post.content,
+    channelName: post.channel_name,
+    platform: post.platform,
+    price: post.price,
+    coupon: post.coupon,
+    sourceName: post.source_name,
+    publishedAt: post.published_at,
+  });
 
   const jsonLd = [
     {
@@ -141,11 +150,23 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
       "@type": "Article",
       "@id": postUrl,
       headline: post.title,
-      description: summaryOf(post.content),
+      description: jsonLdDescription,
       datePublished: isoDay(post.published_at),
       dateModified: isoDay(post.published_at),
       inLanguage: "zh-CN",
       articleSection: post.channel_name,
+      ...(post.channel_name ? { about: { "@type": "Thing", name: post.channel_name } } : {}),
+      ...(post.platform ? { brand: { "@type": "Brand", name: post.platform } } : {}),
+      ...(post.price !== null && post.price !== undefined
+        ? {
+            offers: {
+              "@type": "Offer",
+              price: post.price,
+              priceCurrency: "CNY",
+              availability: "https://schema.org/InStock",
+            },
+          }
+        : {}),
       author: { "@type": "Organization", "@id": `${SITE_URL}/#organization`, name: SITE_NAME },
       publisher: { "@type": "Organization", "@id": `${SITE_URL}/#organization` },
       isPartOf: { "@type": "WebSite", "@id": `${SITE_URL}/#website` },

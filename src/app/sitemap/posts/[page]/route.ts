@@ -27,12 +27,15 @@ export async function GET(_req: Request, ctx: { params: Promise<{ page: string }
 
   const xml = buildUrlset(
     SITE_URL,
-    items.map((p) => ({
-      path: `/p/${p.id}`,
-      priority: "0.6",
-      changefreq: "never",
-      lastmod: isoDay(p.published_at),
-    }))
+    // 与主表同口径：推广位不进 sitemap（SEO 审计 M1）
+    items
+      .filter((p) => !p.is_ad)
+      .map((p) => ({
+        path: `/p/${p.id}`,
+        priority: "0.6",
+        changefreq: "never",
+        lastmod: isoDay(p.published_at),
+      }))
   );
   // 已被索引声明但内容为空的分片必须返回 200 + 空 urlset：
   // 返回 404（且非 XML）会让 Search Console 直接报 sitemap 读取失败。
