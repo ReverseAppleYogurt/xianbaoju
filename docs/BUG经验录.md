@@ -923,3 +923,55 @@
 ### 19.8 一句话
 
 > 自动恢复要写清层级与默认开关；兼容旧数据要写清回溯上限；判据脚本要先能把自己判红；「本机绿」之后还有干净 runner、线上锚点、cron、开关四道门。
+
+---
+
+## 二十、2026-11-16/17 多 agent 扫描→修复→评审→部署与「建议先核实」（v0.9.30）
+
+> 一轮完整的「多 agent 并行扫描 + 独立评审/监督 + 修复 + 干净 runner 放行 + 上线」，外加一次「按建议走却先核实、避免无收益改动」的反面教训。每条「现象 → 根因 → 修复 → 规则」，证据在 `20261012125003/SCAN-REPORT-20261116.md` 与本目录 `_*.txt`。
+
+### 20.1 放行门禁脚本的 falsy JSON 假绿（评审抓到的阻断级）
+
+- **现象**：新写的 `scripts/check-evidence.mjs` 里 `let evidence=null; evidence=JSON.parse(...); if(evidence){...校验...}`，若证据文件是合法 JSON 但 falsy（`null`/`0`/`false`/`""`/`[]`），整块校验被跳过、`issues` 为空 → `process.exit(0)` 假放行。独立评审在部署前抓到。
+- **根因**：用「真值」判断一个「只要解析成功就该校验」的对象，把 JSON 合法性与对象类型混为一谈。
+- **修复**：改用 `parsed` 布尔单独记录解析成功，并显式判「非空普通对象」（`evidence!==null && typeof==='object' && !Array.isArray`）；再要求 `steps` 数组长度恰好等于必需步骤数，防伪造塞步/删步。
+- **规则**：判据脚本读 JSON 一律「解析标志 + 类型校验」双判，禁止 `if(parsedObj)`；**每加一条门禁先写负向用例证明它能判红**（`null/0/false/[]/""` 5 例全拒，`_gate_neg.txt`）。同类主题见 18.5 / 19.5。
+
+### 20.2 SSRF 修复必须逐跳复查，测试桩要区分入口与目标
+
+- **现象**：cjx8 评论回采原用 `redirect:"follow"`，302 可跳内网/跨域。改 `manual` 逐跳 + `assertPublicUrlDeep` 后，第一版 DNS-rebinding 测试把入口 `cjx8.com` 也 mock 成 `127.0.0.1`，结果在入口就被拒（fetch 桩 0 次调用），测试"通过"却没覆盖到二跳拦截。
+- **根因**：mock 把「入口 host」与「跳转目标 host」解析成同一 IP，无法构造「入口合法、目标恶意」的场景。
+- **修复**：入口用 `www.cjx8.com`→公网 IP，跳转目标 `cjx8.com`→`127.0.0.1`；并断言 fetch 桩收到的 `init.redirect==='manual'`（证明底层不自动跟随）。
+- **规则**：SSRF 逐跳测试必须能区分入口与目标 DNS；只 assert.rejects 不够，要断言「第二跳请求数=1 且被拒」，否则可能测了假路径。证据 `tests/cjx8-comment-sync.test.ts`、`_recheck.txt`。
+
+### 20.3 蓝绿切流下 health 端口与「active 后端」分离，别用旧端口判活
+
+- **现象**：部署后并发会话启用蓝绿，`ciying-web` 换成 `ciying-web-g:127.0.0.1:3001->3000`；复用旧脚本探 `127.0.0.1:3000/api/health` 得到空/000，一度以为线上挂了。
+- **根因**：health 探测脚本硬编码 3000，而 nginx 已 `proxy_pass http://xbj_backend` 指向 active 后端（由 `/var/lib/xianbaoju/bluegreen.active` 记录 `ciying-web-g|3001`）。
+- **修复**：诊断先读 `bluegreen.active` 取当前 active 端口再探；公网 `xianbaoju.com/api/health` 恒可用作不依赖端口的判活口径。
+- **规则**：蓝绿/切流架构里，任何"探端口"脚本必须从 active 指针动态取端口，或改探公网入口；锚点/健康要分开记录「应用代码 SHA」与「编排版本」。证据 `_diag2.txt`、`_diag4.txt`。
+
+### 20.4 切流验收的单次探测会竞态抖动 → 误回滚
+
+- **现象**：`scheduled-deploy.log` 11:46:46Z 一次蓝绿部署 `FAIL CSP header missing` 后回滚；但事后实测 CSP 在 nginx(80)/web-g(3001) 的 GET/HEAD 全部正常携带。
+- **根因**：验收脚本 `deploy/scheduled-deploy.sh:190-191` 用单次 `curl -sSI | grep` 判 CSP，切流瞬间 nginx reload 的竞态窗口拿到一个无 CSP 的响应即判失败；而相邻的 front-door 检查有 12 次重试。
+- **修复（建议，未落地）**：把 CSP 检查改成与其他验收项一致的 12×2s 重试，或重试 3 次。该文件属并发会话活跃文件，本轮按「不替并发会话改活跃文件」约定未擅改。
+- **规则**：所有"切流后验收"探针统一带重试窗口；单次探测失败先复测确认，不要立即回滚/下结论。证据 `_cspdiag.txt`、`_diag4.txt`。
+
+### 20.5 「按建议走」之前先现场核实，过时记忆会制造无收益改动
+
+- **现象**：上一轮交付列了三条建议（补镜像源双键、修 backup healthcheck、扩展锚点字段），用户说"按建议走"，但逐条实测后：镜像源已配（COUNT=1/1）、backup 已 healthy 且判据是 `find -mmin -1560` 与端口无关（旧记忆"探 3000"是误判）、蓝绿有 `scheduled-deploy.last` 独立追踪 SHA（锚点非问题）——三条全无需执行。
+- **根因**：建议基于历史记忆/假设而非当下实测；并发会话在此期间已把编排升级为蓝绿，旧结论失效。
+- **修复**：本轮不改任何代码/配置，只落盘核实证据并撤回错误建议。
+- **规则**：执行旧建议前必须现场复核现状（git HEAD、线上 hash、容器 health、配置键 COUNT）；**"确认无需做"本身就是有效交付**，blinding 执行过时建议是净风险。证据 `_diag3.txt`、`_diag4.txt`、报告第 9 节。
+
+### 20.6 远程 bash 脚本里的括号与 `&&` 会被两层解析吃掉
+
+- **现象**：诊断脚本里 `echo === xxx (count only) ===` 触发 `bash: syntax error near unexpected token '('`；另一处 PowerShell 包装层把 here-string 里的 `&&`/`||`、`$h:/tmp` 的 `$h:` 当成 PS 语法报 `标记"&&"不是有效语句分隔符`。
+- **根因**：远程命令走 `echo <base64> | base64 -d | bash -s`，bash 解析一次；IDE 的 `ScriptBlock::Create` 包装又按 PowerShell 语法预解析一次，未加引号的 `()` 和 `$var:` 在两层都踩语法。
+- **修复**：echo 文案去掉括号；`&&`/`||` 改成 `if ... then ... else ... fi`；`"$h:/tmp"` 改成 `("{0}:/tmp" -f $h)` 格式串；整个远程脚本统一 base64 传输。
+- **规则**：远程脚本保持纯 ASCII、无未引号括号、无内联 `&&`/`||`/`$var:`；复杂命令一律落 `.ps1 -File`。证据 `_diag3.ps1`（三次修正）、`_deploy_run.ps1`。
+
+### 20.7 一句话
+
+> 门禁脚本要先证明自己能判红；SSRF 测试要区分入口与目标；蓝绿架构按 active 指针探活；切流验收统一带重试；执行旧建议前先现场核实——确认无需做也是交付；远程 bash 防两层解析。
