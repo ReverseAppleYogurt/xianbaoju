@@ -118,9 +118,18 @@ rollback() {
     tar -xzf "$CODE_BACKUP" -C "$APP_DIR" || true
     chmod +x "$APP_DIR"/deploy/*.sh 2>/dev/null || true
   fi
-  if [ -s "$OLD_IMAGE" ]; then
+  # Restore the pointer the next deploy / self-heal will use. An image ID alone is
+  # NOT enough: compose build names three services onto one tag and the previous
+  # image can be pruned away (observed in the after-switch rollback drill), so a
+  # dedicated backup tag is taken before build and preferred here.
+  printf '%s|%s\n' "$ACTIVE_NAME" "$ACTIVE_PORT" > "$ACTIVE_FILE" || true
+  if docker image inspect ciying-xianbao:rollback >/dev/null 2>&1; then
+    docker tag ciying-xianbao:rollback ciying-xianbao:latest || true
+  elif [ -s "$OLD_IMAGE" ]; then
     old=$(cat "$OLD_IMAGE")
-    docker tag "$old" ciying-xianbao:latest 2>/dev/null || true
+    if docker image inspect "$old" >/dev/null 2>&1; then
+      docker tag "$old" ciying-xianbao:latest || true
+    fi
   fi
   rm -f "$MAINTENANCE"
   log "ROLLBACK done"
@@ -139,6 +148,10 @@ docker images --no-trunc --format '{{.ID}}' ciying-xianbao:latest | head -1 > "$
 
 tar -xzf "$PKG" -C "$APP_DIR" || fail "unpack package"
 chmod +x "$APP_DIR"/deploy/*.sh
+# Keep a stable tag pointing at the pre-build image. Three services share one
+# `latest` tag, so each build overwrites it and the old image ID may be pruned.
+docker tag ciying-xianbao:latest ciying-xianbao:rollback 2>/dev/null ||
+  log "WARN no previous latest to tag as rollback"
 (cd "$APP_DIR" && docker compose --env-file .env.local build web web-g backup) >>"$LOG" 2>&1 ||
   fail "docker compose build"
 
@@ -159,7 +172,9 @@ printf '%s' "$sb" | grep -q '"ok":true' || fail "standby health=$sb"
 write_upstream "$STANDBY_PORT" || fail "write nginx upstream"
 nginx -t >/dev/null 2>&1 || fail "nginx config test"
 nginx -s reload || fail "nginx reload"
-printf '%s|%s\n' "$STANDBY_NAME" "$STANDBY_PORT" > "$ACTIVE_FILE"
+# ACTIVE_FILE is only committed after ALL acceptance checks pass; rollback() writes
+# the old value back otherwise (writing it here made the after-switch rollback drill
+# leave a stale "active=standby" pointer even though traffic was rolled back).
 
 code=""
 for _ in $(seq 1 12); do
@@ -174,6 +189,9 @@ home=$(curl -s -o /dev/null -m 8 -w '%{http_code}' http://127.0.0.1/ 2>/dev/null
 [ "$home" = "200" ] || fail "home=$home"
 curl -sSI -m 5 http://127.0.0.1/ 2>/dev/null | grep -qi '^content-security-policy:' ||
   fail "CSP header missing"
+
+# all acceptance checks passed: now commit the new active backend
+printf '%s|%s\n' "$STANDBY_NAME" "$STANDBY_PORT" > "$ACTIVE_FILE"
 
 # success: refresh integrity baseline (code tree just changed), drain old container
 bash "$APP_DIR/deploy/integrity-baseline.sh" init >>"$LOG" 2>&1 ||
