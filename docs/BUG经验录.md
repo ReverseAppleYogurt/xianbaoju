@@ -975,3 +975,104 @@
 ### 20.7 一句话
 
 > 门禁脚本要先证明自己能判红；SSRF 测试要区分入口与目标；蓝绿架构按 active 指针探活；切流验收统一带重试；执行旧建议前先现场核实——确认无需做也是交付；远程 bash 防两层解析。
+
+## 二十一、2026-11-15 线上整库补齐、脏数据清理与 cjx8 评论回采
+
+> 一轮连续的「线上内容比本地少很多 → 整库替换 → 清理脏数据 → 补齐 cjx8 评论」。每条「现象 → 根因 → 修复 → 规则」，证据在 `20261012125003/artifacts/db-restore-20261115.md`、`dirty-clean-20261115.md`、`cjx8-comments-20261115.md`。
+
+### 21.1 「内容/频道少」先查库和源集合，别先怀疑前端
+
+- **现象**：用户反馈线上比本地少很多内容和频道。
+- **根因**：线上库是旧初始化产物；`seed.ts` 只在全新库写初始频道/源，`ensureDefaults()` 只补少量额外频道并 UPDATE 已有源——旧库不会自动获得新增的 30 个源、14 个频道。
+- **修复**：选 A 整库替换（本地库 → 线上，旧库先备份），频道 11→25、源 10→40、帖 33,093→71,477；cjx8 HTML 分类源按 2026-11-12 合规决策保持停用，只留官方 OpenAPI 源。
+- **规则**：报「内容缺失」先跑 `db:stats` 看频道/源/各源最近运行，再怀疑前端；给旧库补源不能指望 `ensureDefaults` 自动完成，要么整库替换，要么显式迁移。
+
+### 21.2 FTS 触发器 `cjk_tokens` 让 raw sqlite 写入直接失败
+
+- **现象**：A 方案试图把线上独有的 37 条老帖用 python sqlite3 并回本地库，报 `no such function: cjk_tokens`。
+- **根因**：`posts` 上有 FTS 触发器调用应用层注册的自定义函数 `cjk_tokens()`；python sqlite3 没注册它。若 drop 触发器绕过，这 37 条会脱离 FTS 索引、永远搜不到。
+- **修复**：放弃这 37 条迁移（其余整库替换照常完成），落盘记录未覆盖项。建议（给人工决策）：若要补这 37 条，走应用自己的 ingest API 入库，而不是 raw sqlite。
+- **规则**：任何绕过应用层的直接 DB 写入，先查触发器依赖的自定义函数；宁可少迁也不要破坏 FTS 一致性。
+
+### 21.3 脏数据识别：空壳、低质源与超话闲聊
+
+- **现象**：线上出现「佳沛 新西兰金奇异果 5粒装 单果约88-103g 18.9元」这类空壳/过期内容。
+- **根因**：慢慢买等源大量抓到「正文≈标题、无图、无 `post_images`」的空壳帖；微博超话闲聊帖没有价格/券/折扣/红包等价格信号。
+- **修复**：三类启发式规则——`shell_noimg`（`length(trim(content))<=length(trim(title))+6 AND image='' AND 无 post_images`）、`manmanbuy`（`source_name LIKE '%慢慢买%'`）、`chaohua_chat`（超话且标题无价格信号）；删帖先删子表 `link_clicks/favorites/read_marks/push_logs/post_links/comments/post_images` 再删 `posts`；共删 8,611 条，停用慢慢买/微博超话源，VACUUM 196MB→153MB。
+- **规则**：清理前先备份并统计各规则命中数；删帖必须先删子表再删主表。剩余建议：微博超话存量 243 条（源已停用）、历史上无图帖约 32,999 条尚未处理，建议做成定时清理任务或按需跑一次，不要长期留库。
+
+### 21.4 cjx8 OpenAPI 不含评论，评论必须回访帖子页
+
+- **现象**：用户截图对比 cjx8 原帖有评论，本站对应详情页没有评论。
+- **根因**：`cjx8.com/openapi/post` 只返回帖子正文，不含评论；评论只存在于 `/post/<id>` HTML 的 `.comment-item`。
+- **修复**：新增 `src/lib/cjx8-comment-sync.ts`（浏览器 UA、8s timeout、512KB 截断、WAF 页返回空、`assertPublicUrl()` 公网校验、`saveUpstreamComments(...,"cjx8",...)`）；`ingest.ts` 加 cjx8 分支实时回采；`detail-backfill.ts` 加 `backfillCjx8Comments()` 存量回填；`src/app/api/worker/run/route.ts` 加 `backfillComments` 通道。三轮回填新增评论 47/11/6 条。
+- **规则**：上游 API 若不含评论，必须回访详情页并注明来源 `comments.source='cjx8'`；回填默认 20/轮、上限 50、独立锁 `cjx8-comments-backfill`，不改正文。剩余建议：历史 cjx8 帖约 1 万条评论未补完，用 cron 定时 `POST /api/worker/run {"backfillComments":30}` 分批推进。
+
+### 21.5 URL 守卫要防后缀仿冒（SSRF）
+
+- **现象**：`cjx8.com.evil.com` 这类域名若用 `includes('cjx8.com')` / `endsWith` 判断会被误当成 cjx8 放行走私请求。
+- **根因**：naive 字符串包含判断忽略了域名边界与路径锚点。
+- **修复**：把纯函数 `isCjx8PostUrl()` 放进不依赖 DB 的 `cjx8-comments.ts`，正则 `^https?:\/\/(?:www\.)?cjx8\.com\/post\/\d+(?:[/?#]|$)` 精确限定 host 与路径，再经 `assertPublicUrl()`；测试 `tests/cjx8-comment-sync.test.ts` 覆盖 `cjx8.com.evil.com`、`javascript:`、`/post/abc` 全拒。
+- **规则**：URL 白名单一律「锚定正则 + 公网校验」，禁止 `includes`/`endsWith`；纯函数放不拉 DB 链的模块，便于测试（`node --experimental-strip-types` 不做扩展名补全，测试里 import 到 `./db` 会解析失败）。
+
+### 21.6 部署验收：锚点与当前 HEAD 分开记
+
+- **现象**：部署 commit `31fcf66`，CI/Docker/E2E/Emergency 全 success，线上目标帖评论渲染成功；但远端有并发提交 `676d9ab` 未包含在本轮部署。
+- **根因**：并发会话持续改 HEAD，部署锚点只能是部署时刻的 HEAD，之后的提交不在包内。
+- **修复**：现场复核 `git log -1` + `git ls-remote`，证据落盘 `artifacts/`，记录「部署包 SHA」与「当前 HEAD」两个值。
+- **规则**：部署验收必须同时记录部署包 SHA 和验收时 HEAD，不混为一谈；证据/注释里写清未纳入的提交，便于回滚定位。
+
+### 21.7 一句话
+
+> 内容少先查库与源；FTS 触发器禁止 raw 写入；清脏数据先备份先删子表；OpenAPI 无评论就回访 HTML；URL 白名单用锚定正则；部署锚点与 HEAD 分开记。
+
+## 二十二、蓝绿无损部署、零中断验证与回滚证据（2026-11-15~17）
+
+> 用户要「线上更新尽量不停机，或早上 5 点定时」。最后一轮从 `up -d --build` 秒级停机做到蓝绿零 502，并在两次「故意失败」演练里抓到 4 个真实缺陷。证据：`20261012125003/artifacts/drill-bluegreen-final-20261117-001635.log`、`cspfail2-drill-20261117-194540.log`、`rollback-drill-20261117-001826.log`、`fix-bluegreen-install-20261117-001040.log`。
+
+### 22.1 构建与切流必须分离，且要量化真实中断窗口
+
+- **现象**：`docker compose up -d --build` 把 3–5 分钟镜像构建算进停机窗口，用户全程 502。
+- **根因**：up 与 build 在同一条命令里，旧容器被替换前新镜像还不存在。
+- **修复**：先 `docker compose build`（运行容器持有旧镜像 ID，不受 tag 变化影响），再 `up -d --no-deps --wait web` 只重建容器，窗口从分钟压到秒级；再加每日 05:00 队列部署（空队列直接跳过），`self-heal.sh` 在切换窗口用维护标记跳过探测。
+- **验证**：第一次演练总窗口 123 秒但只有约 8 秒是用户可见；nginx access log 在切换分钟只有 4 个请求且全 200。
+- **规则**：不要相信「exit 0 = 无停机」，要用探针（5Hz curl）或 access log 的 5xx 计数说话。隔离 build 与 up 后，5Hz 探针 170 样本全 200、`5xx=0` 才算零中断。
+
+### 22.2 蓝绿不能用「一个服务改 container_name」，必须是两个独立服务
+
+- **现象**：第一版让单个 `web` 服务通过 `WEB_CONTAINER/WEB_PORT` 环境变量启备用容器，5Hz 探针抓到 29 个 502、5.9 秒中断；日志显示 `Container ciying-web Recreate/Recreated`——正在服务的旧容器被 compose 先停掉了。
+- **根因**：compose 看到服务容器名变化，会先 Recreate 原容器再创建新名字容器，根本不是双活。
+- **修复**：compose 显式定义 `web`（3000）与 `web-g`（3001）两个独立服务（YAML anchor `&web-base` 复用配置），`scheduled-deploy.sh` 按 `bluegreen.active` 选 standby 服务名启停；`self-heal.sh` 从同一状态文件映射活动服务，L1/L2 只操作活动服务。
+- **规则**：蓝绿验证要看 compose 日志里 standby 是 `Creating/Created` 而不是 `Recreate`；出现 Recreate 就等于没有双活，必须立刻停手改架构。
+
+### 22.3 迁移残留容器的 compose service 标签会让第一次演练假红
+
+- **现象**：切到独立服务后第一次演练仍出现 31 个 502，日志又见 `ciying-web-g Recreate`。
+- **根因**：旧版参数化部署创建的 `ciying-web-g` 容器带的是 `com.docker.compose.service=web` 标签，新 compose 启动 `web` 服务时把它当旧容器 Recreate 了。
+- **修复**：清理残留容器（`docker inspect` 看 `com.docker.compose.service` 标签），从干净状态重跑；复测 `Creating/Created`、5xx=0、non200=0。
+- **规则**：蓝绿切换前必须核对活动/备用容器的 compose service 标签与当前编排一致；迁移旧方案后第一次失败先看标签再怀疑代码。
+
+### 22.4 切流后验收失败的回滚：active 指针与镜像 tag 是两个坑
+
+- **现象**：用「CSP 头缺失」的包触发切流后验收失败（build 成功、standby 健康、upstream 已切），流量与 CSP 看起来恢复了，但 `bluegreen.active` 留在错误的 `ciying-web|3000`，`ciying-xianbao:latest` 还指向失败版本。
+- **根因**：① `ACTIVE_FILE` 在切流成功后立刻写入，回滚只切回 nginx upstream，没写回旧值；② 回滚按镜像 ID 回退 tag，但 compose 三个服务共用 `latest`，build 后旧镜像已被清理，`docker tag <old-id>` 静默失败。
+- **修复**：`ACTIVE_FILE` 只在全部验收通过后提交、`rollback()` 写回旧值；build 前 `docker tag ciying-xianbao:latest ciying-xianbao:rollback` 固定保存旧镜像，回滚优先从该 tag 恢复。
+- **验证**：第二轮复测 `FAIL CSP header missing → ROLLBACK begin/done`，`active=ciying-web-g|3001`、upstream 3001、`TAG_RESTORED=YES`、代码无 `X-Drill-CSP`、front 200 且 CSP 头存在。
+- **规则**：回滚必须覆盖「切流后失败」而不只是「build 失败」；状态指针与镜像 tag 都要在演练后核对，不能只看流量 200。
+
+### 22.5 护栏要做成脚本断言，别靠人记住
+
+- **现象**：改 `self-heal.sh` 的 L1/L2 日志字面量后，Emergency 静态护栏从 49/49 掉到 48/49。
+- **根因**：`scripts/check-emergency.mjs` 期望日志里出现 `L1 ACTION: docker compose restart web` 等字面量，变量化后匹配不到——功能没坏但 CI 红灯。
+- **修复**：日志保留原字面量再附实际服务名（如 `L1 ACTION: docker compose restart web -> $ACTIVE_SERVICE`），本地 `node scripts/check-emergency.mjs` 49/49。
+- **规则**：改被门禁脚本静态匹配的字符串后，先本地跑对应 check 再提交；CI 失败若来自静态断言，优先改日志文本而不是放宽检查。
+
+### 22.6 故意失败包的正确姿势（能复现、能清理）
+
+- **现象**：造失败包时，第一次把 `docker-compose.yml` 改成非法 YAML，验证的是护栏（build 失败），没走到切流后回滚；第二次用语法错误的 manifest 又只测到「无证据拒绝」。
+- **修复**：要覆盖「切流后失败」必须让 build 与 standby health 都通过——把 `src/proxy.ts` 的 CSP 响应头名改成 `X-Drill-CSP`（只改一个字符串，不破坏渲染），切流后 CSP 验收才失败；每个测试包带 `purpose=...-drill-only` 的 manifest，演练结束从队列删除，避免 05:00 cron 误重试。
+- **规则**：演练前先确认失败发生的阶段（护栏/build/切流后验收），不同阶段要造不同的包；测试包 manifest 必须写清用途，成功后归档到 `done/`、失败也要清理出队列。
+
+### 22.7 一句话
+
+> 先 build 后切流并用探针量化；蓝绿必须两个独立服务，Recreate 即失败；切流后回滚要恢复 active 指针与固定 rollback tag；静态门禁失败先跑本地 check；演练包按失败阶段构造、用完清队列。
