@@ -536,3 +536,17 @@
 - **建议约束（交人粘贴，AI 不改 `rules` 数组）**：`{ "id": "guard-negative-must-fail", "severity": "warn", "title": "护栏负向用例必须能把自己判红", "instead": "新增断言时同步更新影子目录 FILES，并跑 --self-test 验证破坏能被抓到" }`。现有 `scan.include` 不含 `scripts/check-*.mjs`，须人扩展或走上面的脚本。
 - **豁免风险**：低。只读、不改产品代码、不放宽 `tests/**` 既有断言；唯一误伤是没有 `--self-test` 入口的巡检脚本，应登记豁免而不是静默跳过。
 - **需要用户提供**：① 是否批准新增 `scripts/check-guards.mjs`（推荐）；② 是否批准接进 `Emergency` workflow；③ 是否把 #22 的 `check-docs-structure.mjs` 同批落地。
+
+---
+
+## #25 CI 建议单：dev 依赖 picomatch ReDoS 漏洞导致全量 audit 长期红（2026-11-18，AI 提；交人决定）
+
+- **复发问题**：`ci.yml` step「依赖漏洞审计（全量，含 dev）」=`npm audit --audit-level=moderate` 连续两个提交（1c686d3、1bc5d01）失败，14 个 high 全部来自同一条 dev 传递链：`picomatch`（ReDoS，GHSA-fc5q-39xc-vjpf，影响 ≤4.0.7）→ `tinyglobby`/`fast-glob`/`micromatch`/`fdir` → `typescript-eslint`/`eslint-import-resolver-typescript`/`eslint-config-next`。生产 `npm audit --omit=dev` 恒为 0，运行时不受影响。
+- **根因层级**：供应链 / 上游依赖。`npm view picomatch version` 实测 registry 最新仅 4.0.7（修复版 4.0.8 尚未发布），`npm audit fix --force` 唯一方案是把 `eslint-config-next` 降到 14.2.35（破坏性大版本回退）。本地试加 `overrides: picomatch@^4.0.8` 报 `No matching version`，已回退，工作树未留痕。
+- **为何不自行修**：按 `constraints.json` boundaries，禁止放宽审计严格度 / 改 `audit-level` / 删步骤 / 拿局部证据放行；写不存在的版本会让 `npm ci` 直接失败（把一个红换成另一个红）。这条无法在不破坏依赖树、不放宽检查的前提下转绿，属需人类裁决的风险接受。
+- **建议做法（交人，按推荐排序）**：
+  1. 【推荐】接受 dev-only 风险：为全量 audit 增加「仅 dev 依赖、且上游无修复版」的受控白名单审计（记录 advisory id + 失效日期 + 人工批准），到期自动转红提醒；生产 `--omit=dev` 门禁保持 strict 不变。
+  2. 等 `picomatch@>4.0.7` 发布后，用 `package.json` `overrides` 覆写并重跑全量 verify + CI（同 minimatch 先例）。
+  3. 走 `eslint-config-next@14.2.35` 破坏性回退方案（需重新验证整条依赖树与 288 测试 + E2E，代价最大）。
+- **豁免风险**：低~中。生产运行时 0 漏洞；dev 工具链处理的是本地受信任配置，ReDoS 需恶意 glob 输入才触发。但白名单若长期不清理会累积技术债，必须带失效日期。
+- **需要用户提供**：选择上述 1/2/3 哪条；若选 1，需批准在 CI 红状态下先部署本次 cjx8 修复（并在 `AGENTS.md` 第 6 节 + `constraints.json.authorization` 双处留痕书面授权），还是等修复版发布后再部署。
