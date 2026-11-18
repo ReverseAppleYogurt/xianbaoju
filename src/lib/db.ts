@@ -101,9 +101,11 @@ async function createStore(): Promise<Store> {
 
   db.run(SCHEMA_SQL);
 
-  // 「是不是全新库」必须在 ensureDefaults 之前判断：ensureDefaults 会写入内置频道与采集源，
-  // 之后再查 channels 永远不为空（旧代码就是在这里查 channels，导致 SEED_DEMO 无从判断）。
-  const freshDatabase = countRows(db, "channels") === 0 && countRows(db, "posts") === 0;
+  // 能否种演示数据只看 posts：契约/E2E 的服务端会复制主库做临时库，
+  // 主库有 11 个内置频道但 posts=0，旧判断 `channels===0 && posts===0` 恒为 false，
+  // 导致 SEED_DEMO=1 永远不生效、契约与 E2E 拿不到任何已发布帖子（2026-11-19 实测）。
+  // 生产不设 SEED_DEMO，所以这条放宽只影响显式要求演示数据的联调/E2E 场景。
+  const shouldSeed = countRows(db, "posts") === 0;
 
   // 结构迁移在建表之后、任何默认值/数据写入之前：ensureColumn 只能补列，
   // 改列/改名只能靠这里的版本化迁移，且必须保证后续代码看到的是最终结构。
@@ -120,12 +122,12 @@ async function createStore(): Promise<Store> {
 
   // 演示数据默认**不**写入：只有显式 SEED_DEMO=1（本地联调 / e2e / smoke）才种。
   // 否则新部署第一个请求就会把 seed-* 假内容写进库，且清理标记早已置位、永远清不掉（历史 P0）。
-  if (freshDatabase && process.env.SEED_DEMO === "1") {
+  if (shouldSeed && process.env.SEED_DEMO === "1") {
     seedDatabase(db);
   }
 
-  // 清理必须排在 seed 之后：purgeDemoOnce 会把 demo_purged 置位且只跑一次，
-  // 顺序反了（先清后种）新写入的 seed-* 就再没有清理机会。
+  // 清理必须排在 seed 之后：ensureDefaults 已先调用 purgeDemoOnce 置位，
+  // 这里对新建的 seed-* 不会再清；生产库则借此兜底清理遗留演示数据。
   purgeDemoOnce(db);
 
   flush(store);
