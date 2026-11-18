@@ -1,0 +1,345 @@
+import { createHmac } from "node:crypto";
+import { all, one, run, runNoCache } from "./db";
+
+export type StatSourceType = "direct" | "search" | "external" | "utm";
+export type StatEventKind = "pageview" | "click";
+export type StatTargetType = "site" | "post" | "channel" | "link";
+
+export type StatRecord = {
+  kind: StatEventKind;
+  targetType: StatTargetType;
+  targetId: number;
+  path: string;
+  channelSlug: string;
+  visitorKey: string;
+  sourceType: StatSourceType;
+  source: string;
+};
+
+const pad = (n: number) => String(n).padStart(2, "0");
+const clip = (value: unknown, max: number) => String(value ?? "").slice(0, max);
+
+// 只保留 referer 的 hostname，绝不落完整 URL（query 里常带 token / code）
+const SEARCH_HOSTS = new Set(
+  [
+    "www.baidu.com",
+    "baidu.com",
+    "google.com",
+    "bing.com",
+    "sogou.com",
+    "so.com",
+    "360.cn",
+    "sm.cn",
+    "duckduckgo.com",
+    "yahoo.com",
+  ].map((host) => host.replace(/^www\./, ""))
+);
+
+function hostOf(raw: string): { hostname: string; bare: string } | null {
+  try {
+    const hostname = new URL(raw).hostname.toLowerCase();
+    return { hostname, bare: hostname.replace(/^www\./, "") };
+  } catch {
+    return null;
+  }
+}
+
+/** 站点 host：SITE_URL 优先，兼容本项目在用的 NEXT_PUBLIC_SITE_URL */
+function siteHost(): string {
+  for (const raw of [process.env.SITE_URL, process.env.NEXT_PUBLIC_SITE_URL]) {
+    const parsed = hostOf((raw ?? "").trim());
+    if (parsed) return parsed.bare;
+  }
+  return "";
+}
+
+export function classifyTraffic(
+  referer: string | null,
+  url: URL
+): { sourceType: StatSourceType; source: string } {
+  // 1) utm_source 最优先
+  const utm = url.searchParams.get("utm_source")?.trim();
+  if (utm) return { sourceType: "utm", source: clip(utm, 120) };
+
+  // 2) 无 referer → direct
+  const ref = (referer ?? "").trim();
+  if (!ref) return { sourceType: "direct", source: "" };
+  const parsed = hostOf(ref);
+  if (!parsed || !parsed.hostname) return { sourceType: "direct", source: "" };
+
+  // 3) 同域（SITE_URL 或当前请求 host）→ direct
+  const requestHost = hostOf(url.href)?.bare ?? "";
+  const ownHost = siteHost();
+  if (parsed.bare === requestHost || (ownHost && parsed.bare === ownHost)) {
+    return { sourceType: "direct", source: "" };
+  }
+
+  // 4) 搜索引擎 → search，其余 → external；两者都只存 hostname
+  const source = clip(parsed.hostname, 120);
+  if (SEARCH_HOSTS.has(parsed.bare)) return { sourceType: "search", source };
+  return { sourceType: "external", source };
+}
+
+// 这只是「去标识化派生盐」，不是安全密钥：目的是让库里不出现 IP / UA 原文，
+// 而不是抵御能读到代码的人。需要跨进程一致的 UV 时请显式配置 STAT_VISITOR_SALT。
+const VISITOR_SALT_FALLBACK = "xianbaoju-visitor-key-v1";
+
+export function makeVisitorKey(input: { ip: string; ua: string; day: string }): string {
+  const salt =
+    process.env.STAT_VISITOR_SALT?.trim() ||
+    process.env.ADMIN_SECRET?.trim() ||
+    VISITOR_SALT_FALLBACK;
+  return createHmac("sha256", salt)
+    .update(`${input.ip}|${input.ua}|${input.day}`)
+    .digest("hex")
+    .slice(0, 32);
+}
+
+/**
+ * 站点时区（默认 UTC+8）墙钟时间，与 scripts/prune.mjs:29-37 同款口径：
+ * 用 UTC getters 读位移后的时间戳，不依赖容器 TZ。
+ */
+export function todayStamp(d: Date = new Date()): string {
+  const m = /^([+-]?)(\d{1,2})(?::?(\d{2}))?$/.exec((process.env.TZ_OFFSET ?? "").trim());
+  const offsetMin = m ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3] ?? 0)) : 8 * 60;
+  const t = new Date(d.getTime() + offsetMin * 60_000);
+  const date = `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;
+  const time = `${pad(t.getUTCHours())}:${pad(t.getUTCMinutes())}:${pad(t.getUTCSeconds())}`;
+  return `${date} ${time}`;
+}
+
+/** 今天的 YYYY-MM-DD，与 created_at 前缀同格式，可直接 substr 比较 */
+function todayDate(): string {
+  return todayStamp().slice(0, 10);
+}
+
+const KINDS = new Set<string>(["pageview", "click"]);
+const TARGET_TYPES = new Set<string>(["site", "post", "channel", "link"]);
+const SOURCE_TYPES = new Set<string>(["direct", "search", "external", "utm"]);
+
+/** 高频写：runNoCache 只落盘不清读缓存；任何失败都只 warn，统计不能拖垮主站。 */
+export async function recordStat(event: StatRecord): Promise<void> {
+  try {
+    await runNoCache(
+      `INSERT INTO stat_events
+         (kind, target_type, target_id, path, channel_slug, visitor_key, source_type, source, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        KINDS.has(event.kind) ? event.kind : "pageview",
+        TARGET_TYPES.has(event.targetType) ? event.targetType : "site",
+        Number.isFinite(event.targetId) ? Math.trunc(event.targetId) : 0,
+        clip(event.path, 512),
+        clip(event.channelSlug, 120),
+        clip(event.visitorKey, 64),
+        SOURCE_TYPES.has(event.sourceType) ? event.sourceType : "direct",
+        clip(event.source, 120),
+        todayStamp(),
+      ]
+    );
+  } catch (err) {
+    console.warn("[stat] recordStat 失败", err instanceof Error ? err.message : String(err));
+  }
+}
+
+async function statOverviewInner(): Promise<{
+  todayPv: number;
+  todayUv: number;
+  online: number;
+  sources: Array<{ source_type: string; source: string; pv: number }>;
+  channels: Array<{ channel_slug: string; clicks: number; pv: number }>;
+}> {
+  const day = todayDate();
+  const cutoff = todayStamp(new Date(Date.now() - 5 * 60_000));
+
+  const totals = await one<{ pv: number; uv: number }>(
+    `SELECT COUNT(*) AS pv, COUNT(DISTINCT visitor_key) AS uv
+       FROM stat_events WHERE kind = 'pageview' AND substr(created_at, 1, 10) = ?`,
+    [day]
+  );
+  const onlineRow = await one<{ uv: number }>(
+    `SELECT COUNT(DISTINCT visitor_key) AS uv
+       FROM stat_events WHERE kind = 'pageview' AND created_at >= ?`,
+    [cutoff]
+  );
+  const sources = await all<{ source_type: string; source: string; pv: number }>(
+    `SELECT source_type, source, COUNT(*) AS pv
+       FROM stat_events
+      WHERE kind = 'pageview' AND substr(created_at, 1, 10) = ?
+      GROUP BY source_type, source
+      ORDER BY pv DESC
+      LIMIT 10`,
+    [day]
+  );
+  const channels = await all<{ channel_slug: string; clicks: number; pv: number }>(
+    `SELECT channel_slug,
+            COUNT(CASE WHEN kind = 'click' THEN 1 END) AS clicks,
+            COUNT(CASE WHEN kind = 'pageview' THEN 1 END) AS pv
+       FROM stat_events
+      WHERE substr(created_at, 1, 10) = ? AND channel_slug <> ''
+      GROUP BY channel_slug
+      ORDER BY clicks DESC, pv DESC
+      LIMIT 10`,
+    [day]
+  );
+
+  return {
+    todayPv: Number(totals?.pv ?? 0),
+    todayUv: Number(totals?.uv ?? 0),
+    online: Number(onlineRow?.uv ?? 0),
+    sources: sources.map((row) => ({
+      source_type: String(row.source_type ?? ""),
+      source: String(row.source ?? ""),
+      pv: Number(row.pv ?? 0),
+    })),
+    channels: channels.map((row) => ({
+      channel_slug: String(row.channel_slug ?? ""),
+      clicks: Number(row.clicks ?? 0),
+      pv: Number(row.pv ?? 0),
+    })),
+  };
+}
+
+/**
+ * 统计是辅助功能：查询失败时返回零值并告警，绝不让后台页面整体 500。
+ * 写入侧 recordStat 同样吞异常，两侧口径一致。
+ */
+export async function statOverview(): Promise<Awaited<ReturnType<typeof statOverviewInner>>> {
+  try {
+    return await statOverviewInner();
+  } catch (err) {
+    console.warn("[stat] statOverview 失败", err instanceof Error ? err.message : String(err));
+    return { todayPv: 0, todayUv: 0, online: 0, sources: [], channels: [] };
+  }
+}
+
+async function statSeriesInner(
+  scope: "site" | "channel" | "post",
+  scopeId: number,
+  days: number
+): Promise<Array<{ stat_date: string; pv: number; uv: number; clicks: number }>> {
+  const n = Math.max(1, Math.min(366, Math.trunc(Number(days) || 1)));
+  const end = todayDate();
+  const wanted: string[] = [];
+  for (let i = n - 1; i >= 0; i--) {
+    const d = new Date(`${end}T00:00:00.000Z`);
+    d.setUTCDate(d.getUTCDate() - i);
+    wanted.push(d.toISOString().slice(0, 10));
+  }
+  const first = wanted[0];
+  const last = wanted[wanted.length - 1];
+
+  // channel 在日表里是 'channel:<slug>' + scope_id=0（scope_id 是 INTEGER，放不下 slug）。
+  // 兼容三种调用：'channel:<slug>' 直传 / channel+数字 id（查 channels 换 slug）/
+  // channel+0（聚合全部频道）。
+  let where = "scope = ? AND scope_id = ?";
+  let wScope: string = scope;
+  let wId = Math.trunc(Number(scopeId) || 0);
+  if (scope === "channel" || scope.startsWith("channel:")) {
+    if (scope.startsWith("channel:")) {
+      wScope = scope;
+      wId = 0;
+    } else if (wId > 0) {
+      const ch = await one<{ slug: string }>("SELECT slug FROM channels WHERE id = ?", [wId]);
+      wScope = ch?.slug ? `channel:${ch.slug}` : `channel:#${wId}`;
+      wId = 0;
+    } else {
+      where = "scope LIKE 'channel:%'";
+      wScope = "channel:";
+      wId = 0;
+    }
+  }
+
+  const params: unknown[] = [first, last];
+  if (where === "scope = ? AND scope_id = ?") params.push(wScope, wId);
+  const rows = await all<{ stat_date: string; pv: number; uv: number; clicks: number }>(
+    `SELECT stat_date, SUM(pv) AS pv, SUM(uv) AS uv, SUM(clicks) AS clicks
+       FROM stat_daily
+      WHERE stat_date >= ? AND stat_date <= ? AND ${where}
+      GROUP BY stat_date
+      ORDER BY stat_date ASC`,
+    params
+  );
+  const byDate = new Map(rows.map((row) => [row.stat_date, row]));
+  return wanted.map((date) => {
+    const row = byDate.get(date);
+    return {
+      stat_date: date,
+      pv: Number(row?.pv ?? 0),
+      uv: Number(row?.uv ?? 0),
+      clicks: Number(row?.clicks ?? 0),
+    };
+  });
+}
+
+/** 与 statOverview 同款兜底：查询异常时返回补零序列，不让后台 500 */
+export async function statSeries(
+  scope: "site" | "channel" | "post",
+  scopeId: number,
+  days: number
+): Promise<Awaited<ReturnType<typeof statSeriesInner>>> {
+  try {
+    return await statSeriesInner(scope, scopeId, days);
+  } catch (err) {
+    console.warn("[stat] statSeries 失败", err instanceof Error ? err.message : String(err));
+    const n = Math.max(1, Math.min(366, Math.trunc(Number(days) || 1)));
+    const end = todayDate();
+    return Array.from({ length: n }, (_, i) => {
+      const d = new Date(`${end}T00:00:00.000Z`);
+      d.setUTCDate(d.getUTCDate() - (n - 1 - i));
+      return { stat_date: d.toISOString().slice(0, 10), pv: 0, uv: 0, clicks: 0 };
+    });
+  }
+}
+
+export async function rollupStatDay(
+  dateStr: string
+): Promise<{ date: string; events: number; days: number }> {
+  const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : todayDate();
+  const ev = await one<{ c: number }>(
+    "SELECT COUNT(*) AS c FROM stat_events WHERE substr(created_at, 1, 10) = ?",
+    [date]
+  );
+  const events = Number(ev?.c ?? 0);
+
+  // 幂等：先清当天旧聚合再重算；无事件时不留 NULL 行
+  await run("DELETE FROM stat_daily WHERE stat_date = ?", [date]);
+  if (events > 0) {
+    await run(
+      `INSERT INTO stat_daily (stat_date, scope, scope_id, pv, uv, clicks)
+       SELECT ?, 'site', 0,
+              COUNT(CASE WHEN kind = 'pageview' THEN 1 END),
+              COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
+              COUNT(CASE WHEN kind = 'click' THEN 1 END)
+         FROM stat_events WHERE substr(created_at, 1, 10) = ?`,
+      [date, date]
+    );
+    await run(
+      `INSERT INTO stat_daily (stat_date, scope, scope_id, pv, uv, clicks)
+       SELECT ?, 'channel:' || channel_slug, 0,
+              COUNT(CASE WHEN kind = 'pageview' THEN 1 END),
+              COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
+              COUNT(CASE WHEN kind = 'click' THEN 1 END)
+         FROM stat_events
+        WHERE substr(created_at, 1, 10) = ? AND channel_slug <> ''
+        GROUP BY channel_slug`,
+      [date, date]
+    );
+    await run(
+      `INSERT INTO stat_daily (stat_date, scope, scope_id, pv, uv, clicks)
+       SELECT ?, 'post', target_id,
+              COUNT(CASE WHEN kind = 'pageview' THEN 1 END),
+              COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
+              COUNT(CASE WHEN kind = 'click' THEN 1 END)
+         FROM stat_events
+        WHERE substr(created_at, 1, 10) = ? AND target_type = 'post' AND target_id > 0
+        GROUP BY target_id`,
+      [date, date]
+    );
+  }
+
+  const done = await one<{ c: number }>(
+    "SELECT COUNT(*) AS c FROM stat_daily WHERE stat_date = ?",
+    [date]
+  );
+  return { date, events, days: Number(done?.c ?? 0) };
+}

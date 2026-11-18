@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { getChannels, getStats, listAdminPosts } from "@/lib/queries";
+import { statOverview } from "@/lib/stat";
 import { schedulerState } from "@/lib/scheduler";
 import { securityWarnings } from "@/lib/auth";
 import { shortStamp } from "@/lib/format";
@@ -18,11 +19,12 @@ export const dynamic = "force-dynamic";
 export default async function AdminHome() {
   const scheduler = schedulerState();
   const warns = securityWarnings();
-  const [stats, channels, drafts, recent] = await Promise.all([
+  const [stats, channels, drafts, recent, stat] = await Promise.all([
     getStats(),
     getChannels(),
     listAdminPosts("draft", 30),
     listAdminPosts(undefined, 12),
+    statOverview(),
   ]);
 
   return (
@@ -43,6 +45,18 @@ export default async function AdminHome() {
         <div className="stat">
           <b>{stats.clicks}</b>
           <span>累计转链点击</span>
+        </div>
+        <div className="stat">
+          <b>{stat.todayPv}</b>
+          <span>今日 PV</span>
+        </div>
+        <div className="stat">
+          <b>{stat.todayUv}</b>
+          <span>今日 UV</span>
+        </div>
+        <div className="stat">
+          <b>{stat.online}</b>
+          <span>当前在线（仅后台可见）</span>
         </div>
       </div>
 

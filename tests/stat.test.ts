@@ -1,0 +1,248 @@
+/**
+ * 统计层回归：流量分类 / 去标识化 / 时区 / SQLite 往返。
+ * 隔离方式与 queries.test.ts 一致：独立临时库 + closeStore() 后删库，不联网。
+ */
+import test, { after, before } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { register } from "node:module";
+
+register("./support/loader.mjs", import.meta.url);
+
+type DbModule = typeof import("../src/lib/db.ts");
+type StatModule = typeof import("../src/lib/stat.ts");
+type StatRecord = import("../src/lib/stat.ts").StatRecord;
+
+const TMP_DIR = path.join(os.tmpdir(), `zhxb-stat-${process.pid}-${Date.now()}`);
+const DB_FILE = path.join(TMP_DIR, "test.db");
+
+let db: DbModule;
+let stat: StatModule;
+const savedEnv: Record<string, string | undefined> = {};
+
+before(async () => {
+  for (const key of ["DB_PATH", "SEED_DEMO", "STAT_VISITOR_SALT", "SITE_URL", "TZ_OFFSET"]) {
+    savedEnv[key] = process.env[key];
+  }
+  process.env.DB_PATH = DB_FILE;
+  delete process.env.SEED_DEMO;
+  delete process.env.TZ_OFFSET; // 默认 UTC+8，正是 todayStamp 要测的口径
+  delete process.env.SITE_URL;
+  process.env.STAT_VISITOR_SALT = "test-visitor-salt";
+  fs.mkdirSync(TMP_DIR, { recursive: true });
+  db = await import("../src/lib/db.ts");
+  stat = await import("../src/lib/stat.ts");
+});
+
+after(async () => {
+  if (db) await db.closeStore();
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
+  fs.rmSync(TMP_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+async function freshDb(): Promise<void> {
+  await db.closeStore();
+  for (const file of [DB_FILE, `${DB_FILE}-wal`, `${DB_FILE}-shm`]) {
+    fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 50 });
+  }
+}
+
+test("classifyTraffic：utm_source 优先，值截断 120 字符", () => {
+  const withUtm = new URL("https://example.com/p?utm_source=newsletter&a=1");
+  assert.deepEqual(stat.classifyTraffic("https://www.baidu.com/s?wd=x", withUtm), {
+    sourceType: "utm",
+    source: "newsletter",
+  });
+  const long = "x".repeat(200);
+  const longUrl = new URL(`https://example.com/p?utm_source=${long}`);
+  assert.equal(stat.classifyTraffic(null, longUrl).source.length, 120);
+});
+
+test("classifyTraffic：referer 只取 hostname，query 里的 token 不落库", () => {
+  const url = new URL("https://example.com/p");
+  const result = stat.classifyTraffic("https://www.baidu.com/s?wd=abc&token=SECRET_TOKEN_123", url);
+  assert.deepEqual(result, { sourceType: "search", source: "www.baidu.com" });
+  assert.ok(!JSON.stringify(result).includes("SECRET_TOKEN_123"));
+  assert.ok(!JSON.stringify(result).includes("?wd="));
+});
+
+test("classifyTraffic：无 referer / 同域判 direct，外域判 external", () => {
+  const url = new URL("https://example.com/p");
+  assert.deepEqual(stat.classifyTraffic(null, url), { sourceType: "direct", source: "" });
+  assert.deepEqual(stat.classifyTraffic("https://example.com/other?token=abc", url), {
+    sourceType: "direct",
+    source: "",
+  });
+  process.env.SITE_URL = "https://mysite.example";
+  try {
+    assert.deepEqual(stat.classifyTraffic("https://mysite.example/a", url), {
+      sourceType: "direct",
+      source: "",
+    });
+  } finally {
+    delete process.env.SITE_URL;
+  }
+  assert.deepEqual(stat.classifyTraffic("https://weibo.com/status/1", url), {
+    sourceType: "external",
+    source: "weibo.com",
+  });
+});
+
+test("makeVisitorKey：稳定、定长、不含原始 ip/ua，按天变化", () => {
+  const input = { ip: "203.0.113.42", ua: "Mozilla/5.0 TestAgent", day: "2026-01-03" };
+  const a = stat.makeVisitorKey(input);
+  assert.equal(a, stat.makeVisitorKey(input));
+  assert.match(a, /^[0-9a-f]{32}$/);
+  assert.ok(!a.includes("203.0.113.42"));
+  assert.ok(!a.includes("Mozilla"));
+  assert.notEqual(a, stat.makeVisitorKey({ ...input, day: "2026-01-04" }));
+});
+
+test("todayStamp：UTC+8 墙钟时间，不受进程 TZ 影响", () => {
+  assert.equal(stat.todayStamp(new Date("2026-01-02T16:30:45.000Z")), "2026-01-03 00:30:45");
+  assert.equal(stat.todayStamp(new Date("2026-06-01T04:05:06.000Z")), "2026-06-01 12:05:06");
+});
+
+test("新库建表：stat_* 表与索引齐全", async () => {
+  await freshDb();
+  const tables = await db.all<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name LIKE 'stat_%'"
+  );
+  const names = new Set(tables.map((row) => row.name));
+  assert.ok(names.has("stat_events"));
+  assert.ok(names.has("stat_daily"));
+  const indexes = await db.all<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_stat_%'"
+  );
+  const idx = new Set(indexes.map((row) => row.name));
+  for (const name of [
+    "idx_stat_events_created",
+    "idx_stat_events_target",
+    "idx_stat_events_visitor",
+    "idx_stat_events_channel",
+    "idx_stat_daily_scope",
+  ]) {
+    assert.ok(idx.has(name), `缺少索引 ${name}`);
+  }
+});
+
+test("SQLite 往返：recordStat → statOverview → rollupStatDay → statSeries", async () => {
+  await freshDb();
+  const today = stat.todayStamp().slice(0, 10);
+  const pv = (over: Partial<StatRecord>): StatRecord => ({
+    kind: "pageview",
+    targetType: "site",
+    targetId: 0,
+    path: "/p/1",
+    channelSlug: "deals",
+    visitorKey: "v1",
+    sourceType: "search",
+    source: "baidu.com",
+    ...over,
+  });
+  await stat.recordStat(pv({}));
+  await stat.recordStat(pv({}));
+  await stat.recordStat(
+    pv({ path: "/", channelSlug: "", visitorKey: "v2", sourceType: "direct", source: "" })
+  );
+  await stat.recordStat(pv({ kind: "click", targetType: "link", targetId: 7, path: "/go/7" }));
+  await stat.recordStat(
+    pv({
+      targetType: "post",
+      targetId: 42,
+      path: "/p/42",
+      visitorKey: "v3",
+      sourceType: "utm",
+      source: "news",
+    })
+  );
+
+  const overview = await stat.statOverview();
+  assert.equal(overview.todayPv, 4);
+  assert.equal(overview.todayUv, 3);
+  assert.ok(overview.online >= 1);
+  assert.ok(
+    overview.sources.some(
+      (row) => row.source_type === "search" && row.source === "baidu.com" && row.pv === 2
+    )
+  );
+  assert.ok(
+    overview.channels.some(
+      (row) => row.channel_slug === "deals" && row.pv === 3 && row.clicks === 1
+    )
+  );
+  assert.ok(!overview.channels.some((row) => row.channel_slug === ""));
+
+  const rolled = await stat.rollupStatDay(today);
+  assert.deepEqual(rolled, { date: today, events: 5, days: 3 });
+
+  const site = await stat.statSeries("site", 0, 3);
+  assert.equal(site.length, 3);
+  assert.deepEqual(site[2], { stat_date: today, pv: 4, uv: 3, clicks: 1 });
+  const channel = await stat.statSeries("channel", 0, 3);
+  assert.deepEqual(channel[2], { stat_date: today, pv: 3, uv: 2, clicks: 1 });
+  const post = await stat.statSeries("post", 42, 3);
+  assert.deepEqual(post[2], { stat_date: today, pv: 1, uv: 1, clicks: 0 });
+  const missing = await stat.statSeries("post", 43, 3);
+  assert.ok(missing.every((row) => row.pv === 0 && row.uv === 0 && row.clicks === 0));
+
+  // 幂等重算：结果完全一致
+  assert.deepEqual(await stat.rollupStatDay(today), rolled);
+  assert.deepEqual(await stat.statSeries("site", 0, 3), site);
+});
+
+test("空表：三个查询接口返回 0 / 空数组，不报错", async () => {
+  await freshDb();
+  const overview = await stat.statOverview();
+  assert.equal(overview.todayPv, 0);
+  assert.equal(overview.todayUv, 0);
+  assert.equal(overview.online, 0);
+  assert.deepEqual(overview.sources, []);
+  assert.deepEqual(overview.channels, []);
+  const series = await stat.statSeries("site", 0, 7);
+  assert.equal(series.length, 7);
+  assert.ok(series.every((row) => row.pv === 0 && row.uv === 0 && row.clicks === 0));
+  const today = stat.todayStamp().slice(0, 10);
+  assert.deepEqual(await stat.rollupStatDay(today), { date: today, events: 0, days: 0 });
+});
+
+test("recordStat：字符串字段截断；写失败只 warn 不抛", async () => {
+  await freshDb();
+  await stat.recordStat({
+    kind: "pageview",
+    targetType: "site",
+    targetId: 0,
+    path: `/${"x".repeat(900)}`,
+    channelSlug: "c".repeat(300),
+    visitorKey: "k".repeat(100),
+    sourceType: "external",
+    source: "s".repeat(300),
+  });
+  const row = await db.one<{
+    path: string;
+    channel_slug: string;
+    visitor_key: string;
+    source: string;
+  }>("SELECT path, channel_slug, visitor_key, source FROM stat_events LIMIT 1");
+  assert.equal(row?.path.length, 512);
+  assert.equal(row?.channel_slug.length, 120);
+  assert.equal(row?.visitor_key.length, 64);
+  assert.equal(row?.source.length, 120);
+
+  await db.run("DROP TABLE stat_events");
+  await stat.recordStat({
+    kind: "pageview",
+    targetType: "site",
+    targetId: 0,
+    path: "/",
+    channelSlug: "",
+    visitorKey: "k",
+    sourceType: "direct",
+    source: "",
+  }); // 不应 reject
+});

@@ -261,6 +261,36 @@ CREATE INDEX IF NOT EXISTS idx_login_codes_email ON login_codes(email);
 CREATE INDEX IF NOT EXISTS idx_captchas_expires ON captchas(expires_at);
 -- 反馈列表实为 ORDER BY created_at DESC，与索引列序一致可避免 filesort
 CREATE INDEX IF NOT EXISTS idx_feedback_time ON feedback(created_at DESC);
+
+-- 统计事件明细（永久留存）：只存去标识化字段，绝不存 IP / UA / 完整 referer（防 query token 泄露）
+CREATE TABLE IF NOT EXISTS stat_events (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  kind TEXT NOT NULL,
+  target_type TEXT NOT NULL,
+  target_id INTEGER NOT NULL DEFAULT 0,
+  path TEXT NOT NULL DEFAULT '',
+  channel_slug TEXT NOT NULL DEFAULT '',
+  visitor_key TEXT NOT NULL DEFAULT '',
+  source_type TEXT NOT NULL DEFAULT 'direct',
+  source TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_stat_events_created ON stat_events (created_at);
+CREATE INDEX IF NOT EXISTS idx_stat_events_target ON stat_events (kind, target_type, target_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_stat_events_visitor ON stat_events (visitor_key, created_at);
+CREATE INDEX IF NOT EXISTS idx_stat_events_channel ON stat_events (channel_slug, created_at);
+
+-- 统计日聚合：周/月/季/年趋势由日表 SQL 滚动求和，不建额外表
+CREATE TABLE IF NOT EXISTS stat_daily (
+  stat_date TEXT NOT NULL,
+  scope TEXT NOT NULL,
+  scope_id INTEGER NOT NULL DEFAULT 0,
+  pv INTEGER NOT NULL DEFAULT 0,
+  uv INTEGER NOT NULL DEFAULT 0,
+  clicks INTEGER NOT NULL DEFAULT 0,
+  PRIMARY KEY (stat_date, scope, scope_id)
+);
+CREATE INDEX IF NOT EXISTS idx_stat_daily_scope ON stat_daily (scope, scope_id, stat_date);
 `;
 
 /**

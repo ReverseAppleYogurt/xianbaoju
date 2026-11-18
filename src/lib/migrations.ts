@@ -142,6 +142,38 @@ export const MIGRATIONS: Migration[] = [
       `ALTER TABLE activities ADD COLUMN code TEXT NOT NULL DEFAULT ''`,
     ],
   },
+  {
+    version: 7,
+    name: "stat_events_and_daily",
+    // 新库由 schema.ts 建表、老库靠本迁移补齐；两边都是 IF NOT EXISTS，
+    // 只建新表不改任何既有列，避免 v3/v5 的 duplicate column 坑。
+    sql: [
+      `CREATE TABLE IF NOT EXISTS stat_events (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         kind TEXT NOT NULL,
+         target_type TEXT NOT NULL,
+         target_id INTEGER NOT NULL DEFAULT 0,
+         path TEXT NOT NULL DEFAULT '',
+         channel_slug TEXT NOT NULL DEFAULT '',
+         visitor_key TEXT NOT NULL DEFAULT '',
+         source_type TEXT NOT NULL DEFAULT 'direct',
+         source TEXT NOT NULL DEFAULT '',
+         created_at TEXT NOT NULL)`,
+      `CREATE INDEX IF NOT EXISTS idx_stat_events_created ON stat_events (created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_stat_events_target ON stat_events (kind, target_type, target_id, created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_stat_events_visitor ON stat_events (visitor_key, created_at)`,
+      `CREATE INDEX IF NOT EXISTS idx_stat_events_channel ON stat_events (channel_slug, created_at)`,
+      `CREATE TABLE IF NOT EXISTS stat_daily (
+         stat_date TEXT NOT NULL,
+         scope TEXT NOT NULL,
+         scope_id INTEGER NOT NULL DEFAULT 0,
+         pv INTEGER NOT NULL DEFAULT 0,
+         uv INTEGER NOT NULL DEFAULT 0,
+         clicks INTEGER NOT NULL DEFAULT 0,
+         PRIMARY KEY (stat_date, scope, scope_id))`,
+      `CREATE INDEX IF NOT EXISTS idx_stat_daily_scope ON stat_daily (scope, scope_id, stat_date)`,
+    ],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

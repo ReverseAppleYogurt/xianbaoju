@@ -1,5 +1,6 @@
 import { all, getStore, insert, one, run, runNoCache, runWithChanges } from "./db";
 import { cached } from "./cache";
+import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./stat";
 import { buildMatchQuery, FTS_WEIGHTS, isFtsReady } from "./fts";
 import { stamp, stampMinutesAgo } from "./format";
 import { isStorableImage } from "./post-images";
@@ -400,10 +401,29 @@ export async function getLink(id: number) {
     target_url: string;
     clicks: number;
     provider: string;
-  }>(`SELECT id, post_id, target_url, clicks, provider FROM post_links WHERE id = ?`, [id]);
+    channel_slug: string;
+  }>(
+    `SELECT l.id, l.post_id, l.target_url, l.clicks, l.provider, COALESCE(c.slug, '') AS channel_slug
+       FROM post_links l
+       LEFT JOIN posts p ON p.id = l.post_id
+       LEFT JOIN channels c ON c.id = p.channel_id
+      WHERE l.id = ?`,
+    [id]
+  );
 }
 
-export async function trackClick(linkId: number, postId: number) {
+export async function trackClick(
+  linkId: number,
+  postId: number,
+  meta?: {
+    channelSlug?: string;
+    path?: string;
+    referer?: string | null;
+    url?: URL;
+    ip?: string;
+    ua?: string;
+  }
+) {
   const now = stampMinutesAgo(0);
   // 点击是全站最高频的写操作。这里不清读缓存：否则任何人点一次转链，
   // 列表/频道/排行缓存就全部失效并各自回源，高峰时等于没有缓存。
@@ -414,6 +434,23 @@ export async function trackClick(linkId: number, postId: number) {
   ]);
   await runNoCache(`UPDATE post_links SET clicks = clicks + 1 WHERE id = ?`, [linkId]);
   await runNoCache(`UPDATE posts SET pv = pv + 1 WHERE id = ?`, [postId]);
+
+  // 追加统计事件：原有 3 处写入与热榜口径不变；这里失败不影响跳转与计数。
+  try {
+    await recordStat({
+      kind: "click",
+      targetType: "post",
+      targetId: postId,
+      path: meta?.path ?? "",
+      channelSlug: meta?.channelSlug ?? "",
+      visitorKey: meta?.ip
+        ? makeVisitorKey({ ip: meta.ip, ua: meta.ua ?? "", day: todayStamp().slice(0, 10) })
+        : "",
+      ...classifyTraffic(meta?.referer ?? null, meta?.url ?? new URL("http://localhost/")),
+    });
+  } catch (err) {
+    console.warn("trackClick: recordStat failed", err);
+  }
 }
 
 export async function addComment(postId: number, author: string, content: string) {

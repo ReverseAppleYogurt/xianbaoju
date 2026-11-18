@@ -3,6 +3,8 @@ import { adminGateBlocks, isAdminPath } from "./lib/admin-gate";
 import { isOversizedRequest } from "./lib/body-guard";
 import { clientIpFromHeaders } from "./lib/client-ip";
 import { buildCsp, cspDisabledReason, cspEnabled } from "./lib/csp";
+import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./lib/stat";
+import { shouldCollectPv } from "./lib/stat-collect";
 
 /**
  * Next 16 的 proxy（原 middleware）：
@@ -42,6 +44,34 @@ function hardNotFound(req: NextRequest, requestHeaders: Headers): NextResponse {
   url.pathname = "/_not-found";
   url.search = "";
   return NextResponse.rewrite(url, { status: 404, request: { headers: requestHeaders } });
+}
+
+/** fire-and-forget：同步与异步异常全部吞掉，绝不影响主站响应 */
+function collectPageview(req: NextRequest, pathname: string): void {
+  try {
+    const postMatch = /^\/p\/([^/]+)\/?$/.exec(pathname);
+    const channelMatch = /^\/c\/([^/]+)\/?$/.exec(pathname);
+    const targetType = postMatch ? "post" : channelMatch ? "channel" : "site";
+    const targetId = postMatch ? Number(postMatch[1]) : 0;
+    const { sourceType, source } = classifyTraffic(req.headers.get("referer"), req.nextUrl);
+    void recordStat({
+      kind: "pageview",
+      targetType,
+      targetId: Number.isFinite(targetId) ? targetId : 0,
+      // pathname 本身不含 query，token 不会落库
+      path: pathname,
+      channelSlug: channelMatch?.[1] ?? "",
+      visitorKey: makeVisitorKey({
+        ip: clientIpFromHeaders(req.headers),
+        ua: req.headers.get("user-agent") ?? "",
+        day: todayStamp().slice(0, 10),
+      }),
+      sourceType,
+      source,
+    }).catch(() => {});
+  } catch {
+    /* 统计失败绝不影响主站响应 */
+  }
 }
 
 export function proxy(req: NextRequest) {
@@ -114,10 +144,14 @@ export function proxy(req: NextRequest) {
   const res = NextResponse.next({ request: { headers: requestHeaders } });
   // 即便被白名单放行，后台页面也不该进搜索引擎与网页快照
   if (adminPath) res.headers.set("X-Robots-Tag", "noindex, nofollow");
+  if (shouldCollectPv(pathname, req.method)) collectPageview(req, pathname);
   return applyCspHeaders(res, policy);
 }
 
-/** 只跳过静态产物，所有 HTML/接口路由统一带 CSP 与 nonce */
+/**
+ * Next 16 的 proxy 固定跑在 Node.js runtime，不能声明 runtime（build 会硬失败）。
+ * 只跳过静态产物，所有 HTML/接口路由统一带 CSP 与 nonce。
+ */
 export const config = {
   matcher: ["/((?!_next/static|_next/image|favicon.ico|icon.svg).*)"],
 };

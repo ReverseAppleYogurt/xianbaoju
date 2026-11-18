@@ -4,6 +4,7 @@ import { allowedExternalUrl } from "@/lib/allowlist";
 import { isUpstreamAffiliateLink } from "@/lib/shop-link";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
+import { clientIpFromHeaders } from "@/lib/client-ip";
 import { assertPublicUrl } from "@/lib/ssrf";
 
 export const dynamic = "force-dynamic";
@@ -81,7 +82,14 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
   }
 
   try {
-    await trackClick(link.id, link.post_id);
+    await trackClick(link.id, link.post_id, {
+      path: `/go/${id}`,
+      referer: req.headers.get("referer"),
+      url: req.nextUrl,
+      ip: clientIpFromHeaders(req.headers),
+      ua: req.headers.get("user-agent") ?? "",
+      channelSlug: link.channel_slug ?? "",
+    });
   } catch {
     /* 统计失败不影响跳转 */
   }
