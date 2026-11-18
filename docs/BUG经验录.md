@@ -1029,7 +1029,9 @@
 - **根因**：21.4 加的「openapi 入库后实时回访详情页补评论」仍在线上生效：`ingest.ts` 每条 openapi 新帖入库都调 `syncCjx8Comments` 抓 `/post/<id>`；每分钟 1–5 条新帖 = 每分钟几十次详情页请求。评论不在 openapi 返回里，但这不是继续抓详情页的理由——官方已明确要求只走 openapi。
 - **修复**：`ingest.ts` 的 cjx8 评论回访加 `process.env.CJX8_COMMENT_SYNC === "1"` 严格开关，默认关闭并打 `cjx8_comment_sync_skipped` 审计日志；`.env.example` 加说明；线上 `.env.local` 实测未设该变量；`backfillCjx8Comments` 保留为人工受控出口（无 cron 自动触发）。UA 比对是定位关键：Chrome/122.0 在仓库中只有 `cjx8-comment-sync.ts` 一处，Chrome/126 是 openapi/通用抓取。
 - **规则**：上游已提供官方 API 时，「API 没给的字段（如评论）」不能成为继续抓详情页/HTML 的理由；合规边界由上游要求而非技术可行性决定。补缺字段要做成默认关闭的显式开关 + 审计日志 + 人工受控回填，绝不配 cron 自动回访。删除/关闭调用时不要删模块本身（测试依赖 `fetchCjx8Comments`）。
-- **验证**：`npm test` / typecheck / lint 全绿；线上部署后 docker 日志应只见 `cjx8_comment_sync_skipped`、不再有对 `/post/<id>` 的出站；上游 access log 该 IP 的详情页请求归零、只剩 `/openapi/post`。
+- **验证**：`npm test` / typecheck / lint 全绿。**2026-11-18 已部署上线（SHA `4cbd3fa`，蓝绿 `window=65s` 零停机）**，线上实测：①两容器 `CJX8_DETAIL_FETCH_DISABLED=1`；②`backfillComments:5` 返回 `scanned=5/comments=0/updated=0`（修复前每帖必抓详情页）；③真实新帖入库只打 `cjx8_comment_sync_skipped`（如 postId 103114），容器日志 `/post/` 出现 0 次；④tcpdump 100s 到 cjx8.com 仅 6 个 SYN（2 次 openapi 周期 + 握手），无详情页突发。证据落盘 `artifacts/deploy-verify-4cbd3fa.txt`。
+  - **部署授权**：因 CI 的 step#10 全量 audit 被 picomatch dev-only ReDoS 卡红（上游无修复版），本次部署走人类书面授权例外，双处留痕于 `constraints.json` 的 `trustLadder.authorization.exceptions[0]` 与 `AGENTS.md` 第 6 节；上游修复版发布后须升级使 `ci.yml` 回绿，例外到期 2026-12-18。
+  - **实施要点**：既有只断 `ingest.ts` 的方案不足以覆盖人工 `backfillComments`，真正收口点是最底层唯一 HTTP 出口 `fetchCjx8Comments()`；再把熔断默认值写进 `docker-compose.yml`（`${CJX8_DETAIL_FETCH_DISABLED:-1}`）才能做到 `.env.local` 丢失也不复活。
 
 ### 21.8 一句话
 
