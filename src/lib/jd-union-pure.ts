@@ -46,7 +46,10 @@ export function isJdShortLink(raw: string): boolean {
   return false;
 }
 
-/** linkcheck 用：跳过 u.jd.com / 3.cn / 未转链（仍带上游归因参数）的链接 */
+/**
+ * linkcheck 用：跳过 u.jd.com / 3.cn / cjx8 详情页 / 未转链（仍带上游归因参数）的链接。
+ * cjx8 已投诉详情页 /post/<id> 请求，人工「检测失效链接」也不应再探活它。
+ */
 export function shouldProbe(targetUrl: string): boolean {
   if (!targetUrl) return false;
   let url: URL;
@@ -60,6 +63,7 @@ export function shouldProbe(targetUrl: string): boolean {
   const host = url.hostname.toLowerCase();
   if (host === "u.jd.com" || host.endsWith(".u.jd.com")) return false;
   if (host === "3.cn" || host.endsWith(".3.cn")) return false;
+  if (host === "cjx8.com" || host.endsWith(".cjx8.com")) return false;
   if (isUpstreamAffiliateUrl(targetUrl)) return false;
   return true;
 }

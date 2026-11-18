@@ -89,6 +89,25 @@ async function onlyPublishedAt(): Promise<string> {
   return String(row?.published_at ?? "");
 }
 
+/**
+ * 临时清空 cjx8 详情页回访相关的两个 env，结束后原样恢复。
+ * 防止本机误设 CJX8_COMMENT_SYNC=1 时用例真发请求，也防止 delete 泄漏到后续用例。
+ */
+async function withoutCjx8FetchEnv<T>(fn: () => Promise<T>): Promise<T> {
+  const savedSync = process.env.CJX8_COMMENT_SYNC;
+  const savedDisabled = process.env.CJX8_DETAIL_FETCH_DISABLED;
+  delete process.env.CJX8_COMMENT_SYNC;
+  delete process.env.CJX8_DETAIL_FETCH_DISABLED;
+  try {
+    return await fn();
+  } finally {
+    if (savedSync === undefined) delete process.env.CJX8_COMMENT_SYNC;
+    else process.env.CJX8_COMMENT_SYNC = savedSync;
+    if (savedDisabled === undefined) delete process.env.CJX8_DETAIL_FETCH_DISABLED;
+    else process.env.CJX8_DETAIL_FETCH_DISABLED = savedDisabled;
+  }
+}
+
 test("入库：同一 URL 重复 ingest 只落一条（指纹去重）", async () => {
   await freshDb();
   const items: RawItem[] = [
@@ -324,14 +343,16 @@ test("按钮文案：以落地页域名为准，聚合站标原文、电商站�
 
 test("入库：正文里的商品页优先落库，按钮不再指向上游聚合站", async () => {
   await freshDb();
-  const batch = await ingestBatch([
-    {
-      title: "京东 婴儿湿巾80抽 到手9.9元",
-      url: "https://www.cjx8.com/post/999",
-      platform: "京东",
-      description: "下单链接 https://item.jd.com/100012043978.html?utm_source=x&spm=y 速抢",
-    },
-  ]);
+  const batch = await withoutCjx8FetchEnv(() =>
+    ingestBatch([
+      {
+        title: "京东 婴儿湿巾80抽 到手9.9元",
+        url: "https://www.cjx8.com/post/999",
+        platform: "京东",
+        description: "下单链接 https://item.jd.com/100012043978.html?utm_source=x&spm=y 速抢",
+      },
+    ])
+  );
   assert.equal(batch.added, 1);
   const row = await db.one<{ raw_url: string; target_url: string; label: string }>(
     "SELECT raw_url, target_url, label FROM post_links WHERE post_id = ?",
@@ -346,8 +367,6 @@ test("入库：正文里的商品页优先落库，按钮不再指向上游聚�
 
 test("入库：cjx8 详情页评论回访默认关闭，不违反官方「只走 openapi」要求", async () => {
   await freshDb();
-  delete process.env.CJX8_COMMENT_SYNC; // 默认态，fail-closed
-  delete process.env.CJX8_DETAIL_FETCH_DISABLED;
   // 硬闸：mock 全局 fetch，断言入库流程对 /post/<id> 的请求数为 0（不只是查库里有没有评论）
   const savedFetch = globalThis.fetch;
   const requested: string[] = [];
@@ -359,14 +378,16 @@ test("入库：cjx8 详情页评论回访默认关闭，不违反官方「只走
   }) as typeof fetch;
   let batch;
   try {
-    batch = await ingestBatch([
-      {
-        title: "京东 抽纸整箱 到手29.9元",
-        url: "https://cjx8.com/post/1234567",
-        platform: "京东",
-        description: "好价 https://item.jd.com/100012043978.html",
-      },
-    ]);
+    batch = await withoutCjx8FetchEnv(() =>
+      ingestBatch([
+        {
+          title: "京东 抽纸整箱 到手29.9元",
+          url: "https://cjx8.com/post/1234567",
+          platform: "京东",
+          description: "好价 https://item.jd.com/100012043978.html",
+        },
+      ])
+    );
   } finally {
     globalThis.fetch = savedFetch;
   }

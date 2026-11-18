@@ -46,6 +46,10 @@ services:
       # 反代部署必须显式声明可信代理，否则所有请求共用 local 限流桶；
       # 不依赖 env_file 隐式传递（required:false 时可能整份缺失）。
       TRUST_PROXY: ${TRUST_PROXY:-nginx}
+      # cjx8 详情页 /post/<id> 请求全局熔断，默认 1（fail-closed）：cjx8 已投诉乱请求，
+      # 即使 .env.local 丢失/重建也不允许人工 backfillComments 复活请求。
+      # 需要恢复时显式设 0 覆盖；熔断优先级高于 CJX8_COMMENT_SYNC。
+      CJX8_DETAIL_FETCH_DISABLED: ${CJX8_DETAIL_FETCH_DISABLED:-1}
     volumes:
       - ./data:/app/data
       - ./backups:/backups

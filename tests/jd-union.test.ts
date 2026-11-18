@@ -384,6 +384,9 @@ test("shouldProbe：跳过 u.jd.com / 3.cn / 未转链链接，普通 https 放�
   }
   assert.equal(shouldProbe(FINAL_URL), true);
   assert.equal(shouldProbe("https://union.click.jd.com/abc"), true);
+  // cjx8 已投诉详情页请求：人工「检测失效链接」也不得再探活它
+  assert.equal(shouldProbe("https://cjx8.com/post/2187903"), false);
+  assert.equal(shouldProbe("https://www.cjx8.com/post/2187903"), false);
 });
 
 /* 16 恶意输入：100KB 正文 / javascript: / userinfo / Unicode 混淆 / 超长切片 */
