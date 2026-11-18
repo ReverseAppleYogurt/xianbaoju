@@ -1032,6 +1032,14 @@
 - **验证**：`npm test` / typecheck / lint 全绿。**2026-11-18 已部署上线（SHA `4cbd3fa`，蓝绿 `window=65s` 零停机）**，线上实测：①两容器 `CJX8_DETAIL_FETCH_DISABLED=1`；②`backfillComments:5` 返回 `scanned=5/comments=0/updated=0`（修复前每帖必抓详情页）；③真实新帖入库只打 `cjx8_comment_sync_skipped`（如 postId 103114），容器日志 `/post/` 出现 0 次；④tcpdump 100s 到 cjx8.com 仅 6 个 SYN（2 次 openapi 周期 + 握手），无详情页突发。证据落盘 `artifacts/deploy-verify-4cbd3fa.txt`。
   - **部署授权**：因 CI 的 step#10 全量 audit 被 picomatch dev-only ReDoS 卡红（上游无修复版），本次部署走人类书面授权例外，双处留痕于 `constraints.json` 的 `trustLadder.authorization.exceptions[0]` 与 `AGENTS.md` 第 6 节；上游修复版发布后须升级使 `ci.yml` 回绿，例外到期 2026-12-18。
   - **实施要点**：既有只断 `ingest.ts` 的方案不足以覆盖人工 `backfillComments`，真正收口点是最底层唯一 HTTP 出口 `fetchCjx8Comments()`；再把熔断默认值写进 `docker-compose.yml`（`${CJX8_DETAIL_FETCH_DISABLED:-1}`）才能做到 `.env.local` 丢失也不复活。
+- **可迁移教训**：
+  1. **UA 版本号是定位代码出处的指纹**。投诉日志里 `Chrome/122.0` vs 抓取主通道的 `Chrome/126` 一次比对就锁定了模块；排查「谁在发请求」先 grep UA/超时常量，比读调用图快。
+  2. **收口点选最底层唯一出口，不要逐调用点打补丁**。首轮方案只断 `ingest.ts` 一处，独立评审判定「不足以归零」——因为 `backfillComments` 走同一条底层 fetch。改 `fetchCjx8Comments()` 一处，两条路径同时失效，未来新增第三处调用也自动被覆盖。
+  3. **默认值要落在部署编排层**。仅靠「`.env.local` 里不设」是条件性关闭：文件丢失/重建就复活。把默认值写进 `docker-compose.yml`（`${VAR:-1}`，web 与 web-g 经 anchor 共享）才是 fail-closed。
+  4. **投诉类合规问题，判据是上游要求而非技术可行性**。「评论不在 openapi 里」是技术事实，不是继续抓 HTML 的理由；上游说只走 API，就必须停，并把取舍（评论不再新增）显式写进文档与交付说明。
+  5. **独立评审 + 监督能抓到自证抓不到的缺口**。本轮 2 名评审各自独立指出「backfill 未收口」「compose 未 fail-closed」「测试 env 未恢复」，修完后监督又核出「证据未落盘 artifacts」。自评只跑测试会全部漏过。
+  6. **授权例外必须双处留痕且带到期日**。`constraints.json` 的 `authorization.exceptions` + `AGENTS.md` 第 6 节同时记录原因/范围/条件/到期（2026-12-18），事后可审计、可自动失效。
+  7. **验收要拿「修复前必发生、修复后必不发生」的行为做断言**。`backfillComments:5 => scanned=5, comments=0` 是最硬的证据：同一操作修复前必然触发 5 次详情页请求，修复后为 0，比「日志里没看到 /post/」更强。
 
 ### 21.8 一句话
 
