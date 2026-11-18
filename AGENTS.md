@@ -124,6 +124,8 @@ CI 建议单
 
 **批准状态（2026-11-10，人类）：** 为落实 L0→L1 与「AI 可自升 / 自证放行」授权，已批准 AI 修改 `constraints.json` 的 `trustLadder` 段、本文件，以及新增 `.github/workflows/docker.yml` 与 `scripts/check-docker.mjs`，并批准使用远端 CI（GitHub Actions）。阶段由人类直接评定，三道 `promoteTo.gates` 保留为审计基线、不再作为升阶前置阻断。**未获批准、仍需人类逐次点头的是：** `constraints.json` 的 `rules` 数组、检查严格度、`tests/**` 既有断言，以及 `scripts/verify.mjs` / `scripts/check-constraints.mjs` 的判定逻辑。授权范围与底线以 `constraints.json` 的 `trustLadder.authorization` 为准。
 
+**授权例外（2026-11-18，人类，书面原话：「完全授权，加速落地」）：** 批准在 `ci.yml` **仅因 step#10「依赖漏洞审计（全量含 dev）」的 picomatch ReDoS（GHSA-fc5q-39xc-vjpf，影响 ≤4.0.7）** 红的状态下，部署并放行 cjx8 详情页违规请求止血修复（部署 SHA `81aad7e`）。依据：该漏洞只在 dev 依赖链，生产 `npm audit --omit=dev` 为 0，上游修复版 >4.0.7 未发布，且该红自 `1c686d3` 起既有、非本次引入。条件：①证据落盘 `artifacts/`（含 gitCommit、本地各项退出码、远端 workflow 锚点）；②部署后 `ciying-web`/`ciying-web-g` 的 `CJX8_DETAIL_FETCH_DISABLED` 均为 1；③出站 `/post/` 计数为 0；④上游修复版发布后须及时升级使 `ci.yml` 回绿，例外随即失效（到期 2026-12-18）。机器可读版同步记录于 `constraints.json` 的 `trustLadder.authorization.exceptions`。
+
 已知不一致（不擅自改，留给人类/后续提交）：`scripts/verify.mjs` 头部注释仍写「唯一有权宣布『放行』的地方」，其证据包顶层 `stage` 字段仍是占位串；`check-constraints.mjs` 只打印阶段不判定。这两处与本次放行权移交并存，放行时以 `constraints.json` 与本节为准，且必须按第 2 节清单核对。
 
 其余情况下修改本节资产：先在交付包里单列「请求修改外循环资产 + 理由 + 影响面」。

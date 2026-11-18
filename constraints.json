@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "updatedAt": "2026-11-10",
+  "updatedAt": "2026-11-18",
   "owner": "human",
   "note": "本文件的 rules 数组只允许人类修改。AI 只能读取并遵守；发现规则不合理时输出建议，不得自行放宽或删除。trustLadder 阶段评定与本次授权例外见下方 authorization。",
   "trustLadder": {
@@ -23,6 +23,23 @@
         "rules 数组（全部 block 规则）一字不改；扫描严格度与 tests/** 既有断言不放宽。新增 block 规则只能由人类落地。",
         "出现『CI 绿但线上或回归出错』仍按 regressTo 立即降级，并输出一条 CI 建议单（AGENTS.md 第 5 节）；AI 不自行修改 rules 数组。",
         "trustLadder.stage 是声明式字段，scripts/check-constraints.mjs 只读取打印、不判定阶段；AI 每次调整阶段必须在交付包里写明人类授权或评定依据。"
+      ],
+      "exceptions": [
+        {
+          "date": "2026-11-18",
+          "by": "human",
+          "subject": "cjx8 详情页 /post/<id> 违规请求止血修复（部署 SHA 81aad7e）的放行与部署",
+          "reason": "ci.yml step#10「依赖漏洞审计（全量，含 dev）」因 picomatch ReDoS（GHSA-fc5q-39xc-vjpf，影响 <=4.0.7）失败；该漏洞仅存在于 dev 依赖链（typescript-eslint/tinyglobby/fast-glob/micromatch），生产 npm audit --omit=dev 为 0；上游修复版 >4.0.7 尚未发布（npm view picomatch version => 4.0.7），降低 audit-level/删步骤属放宽检查被禁止。该红自 1c686d3 起既有，非本次改动引入。",
+          "granted": "允许在 ci.yml 仅因上述 picomatch dev-only audit 步骤红的状态下，部署并放行本次 cjx8 修复；boundaries 第 1 条『ci.yml 与 docker.yml 双绿』在此单一情形下豁免。",
+          "conditions": [
+            "证据落盘 artifacts/，含 gitCommit=部署 SHA、本地 prettier/check-docker/check-constraints/typecheck/test 退出码，以及远端 Docker/E2E/Emergency 状态与 CI 失败步骤锚点。",
+            "部署后实证：ciying-web 与 ciying-web-g 两容器的 CJX8_DETAIL_FETCH_DISABLED 均为 1。",
+            "部署后实证：容器出站对 cjx8.com 的 /post/ 计数为 0，仅 /openapi/post 正常。",
+            "上游 picomatch 修复版发布后，须及时升级使 ci.yml 恢复全绿，本条例外随即失效。"
+          ],
+          "expires": "2026-12-18",
+          "source": "用户 2026-11-18 会话原话：完全授权，加速落地。"
+        }
       ]
     },
     "rationale": [
