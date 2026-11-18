@@ -547,6 +547,7 @@
 - **建议做法（交人，按推荐排序）**：
   1. 【推荐】接受 dev-only 风险：为全量 audit 增加「仅 dev 依赖、且上游无修复版」的受控白名单审计（记录 advisory id + 失效日期 + 人工批准），到期自动转红提醒；生产 `--omit=dev` 门禁保持 strict 不变。
   2. 等 `picomatch@>4.0.7` 发布后，用 `package.json` `overrides` 覆写并重跑全量 verify + CI（同 minimatch 先例）。
-  3. 走 `eslint-config-next@14.2.35` 破坏性回退方案（需重新验证整条依赖树与 288 测试 + E2E，代价最大）。
+  3. 走 `eslint-config-next@14.2.35` 破坏性回退方案（需重新验证整条依赖树与 289 测试 + E2E，代价最大）。
 - **豁免风险**：低~中。生产运行时 0 漏洞；dev 工具链处理的是本地受信任配置，ReDoS 需恶意 glob 输入才触发。但白名单若长期不清理会累积技术债，必须带失效日期。
 - **需要用户提供**：选择上述 1/2/3 哪条；若选 1，需批准在 CI 红状态下先部署本次 cjx8 修复（并在 `AGENTS.md` 第 6 节 + `constraints.json.authorization` 双处留痕书面授权），还是等修复版发布后再部署。
+- **附注（2026-11-18 更新）**：cjx8 熔断已改为部署级 fail-closed——`docker-compose.yml` 的 `CJX8_DETAIL_FETCH_DISABLED` 默认 `${CJX8_DETAIL_FETCH_DISABLED:-1}`，`web`/`web-g` 经 YAML anchor 继承。因此选 1 部署后**无需再手工改 `.env.local`**即可让 `/post/<id>` 出站归零（仍可选做 `docker exec ... printenv` 实证）。
