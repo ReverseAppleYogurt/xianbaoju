@@ -153,3 +153,22 @@ test("cjx8 评论同步：合法同域跳转后能解析评论", async () => {
     assert.equal(list[0].author, "张三");
   });
 });
+
+test("cjx8 评论同步：全局熔断开启时不发任何请求（含人工 backfill 路径）", async () => {
+  // cjx8 投诉详情页请求后，唯一 HTTP 出口加 CJX8_DETAIL_FETCH_DISABLED 熔断；
+  // 开启后实时回采与人工 backfillComments 一起失效，零请求返回空数组。
+  await withPublicDns(async () => {
+    const saved = process.env.CJX8_DETAIL_FETCH_DISABLED;
+    process.env.CJX8_DETAIL_FETCH_DISABLED = "1";
+    try {
+      const calls: FetchCall[] = [];
+      const fetchImpl = stubFetch(() => new Response("", { status: 200 }), calls);
+      const list = await fetchCjx8Comments("https://cjx8.com/post/2187903", undefined, fetchImpl);
+      assert.deepEqual(list, []);
+      assert.equal(calls.length, 0, "熔断开启后不得发出任何 /post/ 请求");
+    } finally {
+      if (saved === undefined) delete process.env.CJX8_DETAIL_FETCH_DISABLED;
+      else process.env.CJX8_DETAIL_FETCH_DISABLED = saved;
+    }
+  });
+});

@@ -347,19 +347,39 @@ test("入库：正文里的商品页优先落库，按钮不再指向上游聚�
 test("入库：cjx8 详情页评论回访默认关闭，不违反官方「只走 openapi」要求", async () => {
   await freshDb();
   delete process.env.CJX8_COMMENT_SYNC; // 默认态，fail-closed
-  const batch = await ingestBatch([
-    {
-      title: "京东 抽纸整箱 到手29.9元",
-      url: "https://cjx8.com/post/1234567",
-      platform: "京东",
-      description: "好价 https://item.jd.com/100012043978.html",
-    },
-  ]);
+  delete process.env.CJX8_DETAIL_FETCH_DISABLED;
+  // 硬闸：mock 全局 fetch，断言入库流程对 /post/<id> 的请求数为 0（不只是查库里有没有评论）
+  const savedFetch = globalThis.fetch;
+  const requested: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    requested.push(
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url
+    );
+    return new Response("", { status: 200 });
+  }) as typeof fetch;
+  let batch;
+  try {
+    batch = await ingestBatch([
+      {
+        title: "京东 抽纸整箱 到手29.9元",
+        url: "https://cjx8.com/post/1234567",
+        platform: "京东",
+        description: "好价 https://item.jd.com/100012043978.html",
+      },
+    ]);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
   assert.equal(batch.added, 1);
-  // 默认不回访 /post/<id>，因此不会写入任何 cjx8 上游评论
+  // 默认既不回访 /post/<id>，也不写入任何 cjx8 上游评论
+  assert.equal(
+    requested.filter((u) => /cjx8\.com\/post\//.test(u)).length,
+    0,
+    "CJX8_COMMENT_SYNC 未显式设为 1 时不得对 cjx8 详情页发起任何请求"
+  );
   assert.equal(
     await countRows("SELECT COUNT(*) AS c FROM comments WHERE source = 'cjx8'"),
     0,
-    "CJX8_COMMENT_SYNC 未显式设为 1 时不得抓详情页补评论"
+    "未回访详情页自然不应有 cjx8 上游评论"
   );
 });

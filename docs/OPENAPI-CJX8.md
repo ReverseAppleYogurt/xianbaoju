@@ -31,6 +31,16 @@
 - 单实例 + 两把独立 flock（`worker-main.lock` / `worker-cjx8.lock`）。
 - 生产 `DISABLE_SCHEDULER=1`，容器内调度器不跑；开发机也必须设 `DISABLE_SCHEDULER=1`，否则会与生产双份请求。
 
+### 3.1 评论回访已停用（2026-11-18，勿再加回）
+
+openapi 返回**不含评论**，本站在 `ingest.ts` 曾于每条新帖入库后回访 `/post/<id>` 抓 `.comment-item` 补评论——这被 cjx8 判为「接口已给全还乱请求」并投诉。现已停用：
+
+- `ingest.ts` 的实时回访由 `CJX8_COMMENT_SYNC === "1"` 门控，**默认关闭**并打 `cjx8_comment_sync_skipped` 审计日志。
+- 唯一 HTTP 出口 `fetchCjx8Comments()` 顶部加全局熔断 `CJX8_DETAIL_FETCH_DISABLED === "1"`，对实时回采与人工 `backfillComments` 一起生效；线上设 `1` 即彻底零 `/post/` 请求。
+- **禁止**再给 `backfillComments` 加 cron（历史 `BUG经验录.md` 21.4 的旧建议已作废）。
+
+代价：cjx8 新帖不再有新评论入库（详情页显示旧评论或 0 条）。这是为满足上游合规要求接受的必然取舍。
+
 ## 4. 游标与补采
 
 - 游标键：`channels_meta.openapi_cursor:<sourceId>`（本源专用）。

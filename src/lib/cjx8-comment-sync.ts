@@ -50,6 +50,13 @@ export async function fetchCjx8Comments(
 ): Promise<ParsedComment[]> {
   const url = String(postUrl ?? "").trim();
   if (!isCjx8PostUrl(url)) return [];
+  /**
+   * 全局熔断：cjx8 已就详情页 /post/<id> 请求投诉。
+   * 在唯一 HTTP 出口处一处短路，实时回采与人工 backfillComments 两条路径一起失效，
+   * 避免将来新增第三处调用再复发。线上设 CJX8_DETAIL_FETCH_DISABLED=1 即可秒级停死（改 env + restart，无需 rebuild）。
+   * 默认不设=保持函数原有能力（测试注入 fetchImpl 的 6 个用例不受影响）。
+   */
+  if (process.env.CJX8_DETAIL_FETCH_DISABLED === "1") return [];
   await assertPublicUrlDeep(url, undefined, { rejectNonDefaultPort: true });
 
   let current = url;
