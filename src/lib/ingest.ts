@@ -301,19 +301,32 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
       }
     } else if (isCjx8PostUrl(item.url)) {
       /**
-       * cjx8 官方 OpenAPI 不返回评论，只有帖子页 HTML 里有；入库后单独回访一次。
-       * 每帖 1 次请求（8 秒上限），openapi 通道每分钟新增 1-5 条，开销可控；
-       * 失败只降级——评论写不进去不能影响帖子本身已经入库的结果。
+       * cjx8 官方 OpenAPI 不返回评论，评论只在帖子页 /post/<id> 的 HTML 里。
+       *
+       * 2026-11-18 起默认关闭此回访：cjx8 官方要求只走 openapi，详情页 /post/<id>
+       * 的回访被判为乱请求并已收到投诉。只有显式 CJX8_COMMENT_SYNC=1 才启用
+       * （严格等于 "1"，fail-closed）；默认跳过，仅打审计日志，方便线上核对运行态。
+       * 确需补评论走 worker/run 的 backfillComments 受控出口（无 cron 自动触发）。
        */
-      try {
-        await syncCjx8Comments(id, String(item.url), publishedAt);
-      } catch (err) {
-        console.warn(
+      if (process.env.CJX8_COMMENT_SYNC === "1") {
+        try {
+          await syncCjx8Comments(id, String(item.url), publishedAt);
+        } catch (err) {
+          console.warn(
+            JSON.stringify({
+              event: "cjx8_comments_failed",
+              postId: id,
+              url: item.url,
+              reason: err instanceof Error ? err.message : String(err),
+            })
+          );
+        }
+      } else {
+        console.info(
           JSON.stringify({
-            event: "cjx8_comments_failed",
+            event: "cjx8_comment_sync_skipped",
             postId: id,
             url: item.url,
-            reason: err instanceof Error ? err.message : String(err),
           })
         );
       }

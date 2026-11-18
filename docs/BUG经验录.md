@@ -1006,7 +1006,8 @@
 - **现象**：用户截图对比 cjx8 原帖有评论，本站对应详情页没有评论。
 - **根因**：`cjx8.com/openapi/post` 只返回帖子正文，不含评论；评论只存在于 `/post/<id>` HTML 的 `.comment-item`。
 - **修复**：新增 `src/lib/cjx8-comment-sync.ts`（浏览器 UA、8s timeout、512KB 截断、WAF 页返回空、`assertPublicUrl()` 公网校验、`saveUpstreamComments(...,"cjx8",...)`）；`ingest.ts` 加 cjx8 分支实时回采；`detail-backfill.ts` 加 `backfillCjx8Comments()` 存量回填；`src/app/api/worker/run/route.ts` 加 `backfillComments` 通道。三轮回填新增评论 47/11/6 条。
-- **规则**：上游 API 若不含评论，必须回访详情页并注明来源 `comments.source='cjx8'`；回填默认 20/轮、上限 50、独立锁 `cjx8-comments-backfill`，不改正文。剩余建议：历史 cjx8 帖约 1 万条评论未补完，用 cron 定时 `POST /api/worker/run {"backfillComments":30}` 分批推进。
+- **规则**：上游 API 若不含评论，可回访详情页并注明来源 `comments.source='cjx8'`；回填默认 20/轮、上限 50、独立锁 `cjx8-comments-backfill`，不改正文。
+- **⚠️ 已被 21.7 反转（2026-11-18）**：「实时回访 + cron 定时 backfillComments」已废弃——cjx8 官方投诉详情页 `/post/<id>` 属违规乱请求。现改为默认关闭实时回访，且不设 backfill cron；评论走人工受控补采。不要按本节的旧建议恢复自动抓取。
 
 ### 21.5 URL 守卫要防后缀仿冒（SSRF）
 
@@ -1022,9 +1023,17 @@
 - **修复**：现场复核 `git log -1` + `git ls-remote`，证据落盘 `artifacts/`，记录「部署包 SHA」与「当前 HEAD」两个值。
 - **规则**：部署验收必须同时记录部署包 SHA 和验收时 HEAD，不混为一谈；证据/注释里写清未纳入的提交，便于回滚定位。
 
-### 21.7 一句话
+### 21.7 cjx8 官方接口已给全，详情页评论回访必须默认关（2026-11-18）
 
-> 内容少先查库与源；FTS 触发器禁止 raw 写入；清脏数据先备份先删子表；OpenAPI 无评论就回访 HTML；URL 白名单用锚定正则；部署锚点与 HEAD 分开记。
+- **现象**：cjx8 服务器投诉被乱请求；access log 见来自本站 43.143.21.3 的海量 `GET /post/<id>`（200、约 2KB），UA 精确为 `Chrome/122.0`，夹在合规的 `GET /openapi/post?minute=...&token=...` 之间。
+- **根因**：21.4 加的「openapi 入库后实时回访详情页补评论」仍在线上生效：`ingest.ts` 每条 openapi 新帖入库都调 `syncCjx8Comments` 抓 `/post/<id>`；每分钟 1–5 条新帖 = 每分钟几十次详情页请求。评论不在 openapi 返回里，但这不是继续抓详情页的理由——官方已明确要求只走 openapi。
+- **修复**：`ingest.ts` 的 cjx8 评论回访加 `process.env.CJX8_COMMENT_SYNC === "1"` 严格开关，默认关闭并打 `cjx8_comment_sync_skipped` 审计日志；`.env.example` 加说明；线上 `.env.local` 实测未设该变量；`backfillCjx8Comments` 保留为人工受控出口（无 cron 自动触发）。UA 比对是定位关键：Chrome/122.0 在仓库中只有 `cjx8-comment-sync.ts` 一处，Chrome/126 是 openapi/通用抓取。
+- **规则**：上游已提供官方 API 时，「API 没给的字段（如评论）」不能成为继续抓详情页/HTML 的理由；合规边界由上游要求而非技术可行性决定。补缺字段要做成默认关闭的显式开关 + 审计日志 + 人工受控回填，绝不配 cron 自动回访。删除/关闭调用时不要删模块本身（测试依赖 `fetchCjx8Comments`）。
+- **验证**：`npm test` / typecheck / lint 全绿；线上部署后 docker 日志应只见 `cjx8_comment_sync_skipped`、不再有对 `/post/<id>` 的出站；上游 access log 该 IP 的详情页请求归零、只剩 `/openapi/post`。
+
+### 21.8 一句话
+
+> 内容少先查库与源；FTS 触发器禁止 raw 写入；清脏数据先备份先删子表；OpenAPI 无评论也不许默认回访 HTML（官方 API 优先，默认关+审计日志）；URL 白名单用锚定正则；部署锚点与 HEAD 分开记。
 
 ## 二十二、蓝绿无损部署、零中断验证与回滚证据（2026-11-15~17）
 
