@@ -273,6 +273,69 @@ test("SQLite 往返：recordStat → statOverview → rollupStatDay → statSeri
   );
 });
 
+test("口径固化：只有 click 没有 pageview 的访客不进 UV（日表/实时一致）", async () => {
+  await freshDb();
+  const today = stat.todayStamp().slice(0, 10);
+  const rec = (over: Partial<StatRecord>): StatRecord => ({
+    kind: "pageview",
+    targetType: "site",
+    targetId: 0,
+    path: "/",
+    channelSlug: "",
+    visitorKey: "v1",
+    sourceType: "direct",
+    source: "",
+    ...over,
+  });
+  // 一个真实浏览者（deals 频道 + post/42）与一个「只在频道点击、从不浏览」的访客
+  await stat.recordStat(
+    rec({
+      channelSlug: "deals",
+      targetType: "post",
+      targetId: 42,
+      path: "/p/42",
+      visitorKey: "viewer",
+    })
+  );
+  await stat.recordStat(
+    rec({
+      kind: "click",
+      channelSlug: "deals",
+      targetType: "post",
+      targetId: 42,
+      path: "/go/1",
+      visitorKey: "clicker",
+    })
+  );
+
+  const overview = await stat.statOverview();
+  assert.equal(overview.todayUv, 1, "只点击的访客不应计入全站 UV");
+  assert.equal(overview.todayPv, 1, "click 只进 clicks，不进 pv");
+  assert.deepEqual(await stat.statSeries("channel", 0, 1), [
+    { stat_date: today, pv: 1, uv: 1, clicks: 1 },
+  ]);
+  assert.deepEqual(await stat.statSeries("post", 42, 1), [
+    { stat_date: today, pv: 1, uv: 1, clicks: 1 },
+  ]);
+
+  await stat.rollupStatDay(today);
+  const rows = await db.all<{
+    scope: string;
+    scope_id: number;
+    pv: number;
+    uv: number;
+    clicks: number;
+  }>("SELECT scope, scope_id, pv, uv, clicks FROM stat_daily WHERE stat_date = ?", [today]);
+  const channelDaily = rows.filter((r) => r.scope.startsWith("channel:"));
+  assert.equal(
+    channelDaily.reduce((s, r) => s + Number(r.uv), 0),
+    1,
+    "日表 channel UV 必须同样排除只点击的访客"
+  );
+  const postDaily = rows.find((r) => r.scope === "post" && r.scope_id === 42);
+  assert.equal(Number(postDaily?.uv ?? -1), 1, "日表 post UV 必须同样排除只点击的访客");
+});
+
 test("空表：三个查询接口返回 0 / 空数组，不报错", async () => {
   await freshDb();
   const overview = await stat.statOverview();
