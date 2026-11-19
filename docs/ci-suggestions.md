@@ -551,3 +551,15 @@
 - **豁免风险**：低~中。生产运行时 0 漏洞；dev 工具链处理的是本地受信任配置，ReDoS 需恶意 glob 输入才触发。但白名单若长期不清理会累积技术债，必须带失效日期。
 - **需要用户提供**：选择上述 1/2/3 哪条；若选 1，需批准在 CI 红状态下先部署本次 cjx8 修复（并在 `AGENTS.md` 第 6 节 + `constraints.json.authorization` 双处留痕书面授权），还是等修复版发布后再部署。
 - **附注（2026-11-18 更新）**：cjx8 熔断已改为部署级 fail-closed——`docker-compose.yml` 的 `CJX8_DETAIL_FETCH_DISABLED` 默认 `${CJX8_DETAIL_FETCH_DISABLED:-1}`，`web`/`web-g` 经 YAML anchor 继承。因此选 1 部署后**无需再手工改 `.env.local`**即可让 `/post/<id>` 出站归零（仍可选做 `docker exec ... printenv` 实证）。
+- **附注（2026-11-19）**：本轮 `f7387f9` / `31ba349` 的 CI 全量审计已自行转绿（未改 `overrides`、未放宽门禁），picomatch 类红暂未复发；#25 仍保留，供上游再发版或复现时按单执行。
+
+## #26 CI 建议单：prettier 路径未加引号 + LASTEXITCODE 残留导致假绿（2026-11-19，AI 提；交人落地）
+
+- **复发问题**：格式检查脚本里带 `(protected)`、`[id]` 的路径未加引号，PowerShell 报「无法将 protected 项识别为 cmdlet」但 `$LASTEXITCODE` 保留上一命令的 0，日志出现解析错误与 `EXIT=0` 并存。同类「工具链假成功」见 `BUG经验录.md` 第十五章 15.1–15.7，属第二次复发。
+- **根因**：PowerShell 只在外部命令真正退出时写 `$LASTEXITCODE`；解析期错误不写。辅助检查脚本用 `& cmd; 记录 $LASTEXITCODE` 的模式，命令根本没启动也会显示上次成功值，而且文件覆盖不完整。
+- **建议做法（按推荐排序）**：
+  1. 【推荐】把 `format:check` 固化进 `package.json` npm script（由 prettier 自己遍历仓库），避免在 `.ps1` 里手写路径清单；这条从根上消掉括号/方括号转义问题。
+  2. 所有辅助 check 脚本在每条命令前 `$global:LASTEXITCODE = 999`，并在日志里记录 `COMMAND_STARTED` 标记；命令没跑出来就显式失败。
+  3. CI 增加负向自检：故意传一个不存在的路径，确认 check 返回非 0，防止「覆盖不完整被当成通过」再次发生。
+- **落地证据**：修复前 `stats-check.log:3-4`（解析报错 + `EXIT=0`）；修复后全路径加引号 + 哨兵 999，真实格式问题被暴露（6 个文件需格式化），格式化后 `EXIT=0` 且 CI `format` step exit=0（artifact `verify-20261118-215917.json`）。
+- **影响面**：仅工作区辅助脚本与 CI 步骤；不改 `constraints.json` 的 `rules`、检查严格度或 `tests/**` 既有断言。

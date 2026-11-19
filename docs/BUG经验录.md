@@ -1095,3 +1095,39 @@
 ### 22.7 一句话
 
 > 先 build 后切流并用探针量化；蓝绿必须两个独立服务，Recreate 即失败；切流后回滚要恢复 active 指针与固定 rollback tag；静态门禁失败先跑本地 check；演练包按失败阶段构造、用完清队列。
+
+## 二十三、统计系统落地与三类「看起来对、实际没生效」（2026-11-19）
+
+> 自建统计系统（事件表 + 日聚合 + proxy 埋点 + 后台看板）上线，提交链 `925a739`→`f7387f9`→`31ba349`。独立评审抓到 1 个构建阻断级、独立监督抓到 1 个假绿证据；部署后又暴露 2 个只在宿主机/浏览器视角才出现的路径问题。证据：`artifacts/stats-31ba349-*`、`artifacts/verify-20261119-055149.json`、CI artifact `verify-20261118-215917.json`。
+
+### 23.1 Next 16 的 proxy 不能声明 runtime（构建硬失败）
+
+- **现象**：按常识在 `src/proxy.ts` 写 `export const config = { runtime: "nodejs", matcher }`；typecheck / 单测 / 约束扫描全绿，`next build` 在静态分析阶段抛 `Route segment config is not allowed in Proxy file`。
+- **根因**：Next 16 的 proxy 固定跑 Node.js runtime，`node_modules/next/dist/build/analysis/get-page-static-info.js:598-608` 在 `isDev=false` 时直接 `throw`，dev 下才只 `errorOnce`。
+- **修复**：删掉 `runtime` 只留 `matcher`，`npm run build` EXIT=0。
+- **教训**：Next 新机制的「显式声明」可能是非法的；typecheck/单测不覆盖构建期静态校验，proxy 改动必须跑一次 build 才放行。评审之所以抓到，是因为去读了框架实现而不是只看业务代码。
+
+### 23.2 SEED_DEMO 用 channels 判空，复制库永远拿不到种子帖
+
+- **现象**：`verify --full` 稳定 12/14：契约 `GET /api/feed` 报「种子数据应至少有一条线报」、E2E security 报 sitemap 无 `/p/<id>`。手工插临时帖仍失败，移走主库让服务端重建也失败。
+- **根因**：`src/lib/db.ts:106` 用 `channels===0 && posts===0` 判 fresh；契约/E2E 复制的主库已有 11 个内置频道但 0 帖，恒为 false，`SEED_DEMO=1` 不生效。`ensureDefaults` 先调 `purgeDemoOnce` 置位，后续 purge 不会再清种出来的帖子——**不是 purge 清掉了数据**，别误判。
+- **修复**：改为只看 `posts===0`（`src/lib/db.ts:106-110`），新增 `tests/seed-demo.test.ts` 模拟「有内置频道 + 0 帖」的两阶段启动。验证从 12/14 恢复为 14/14。
+- **教训**：判断「全新库」不能拿 `ensureDefaults` 自己写入的内置数据当哨兵，要用业务表或一次性标记；排查时「插临时帖仍失败」不等于测试框架坏了。
+
+### 23.3 容器内 DB_PATH 在宿主机 cron 中不可直接用
+
+- **现象**：手工跑聚合成功，但按脚本注释安装 cron 后每天 03:10 会找不到库。
+- **根因**：`.env.local` 的 `DB_PATH=/app/data/zhxb.db` 是容器视角，cron 在宿主机执行，`/app/data` 不存在。
+- **修复**：`deploy/stats-cron.sh:33-38` 把 `/app/data/*` 映射为 `$APP_DIR/data/*`；手工试跑 `{"date":"2026-11-18","events":0}` EXIT=0，线上与仓库 SHA256 一致（`2613788e…`）。
+- **教训**：凡容器脚本挪到宿主机 cron，必须逐项核对路径视角（DB_PATH、日志、锁文件）；纯 shell 修复不用重新蓝绿，但要 scp + 哈希比对保持仓库一致，并在报告里说明「部署锚点落后 HEAD」的原因。
+
+### 23.4 多 agent 复核抓到的两类假证据
+
+- **构建阻断**：独立评审读 Next 源码定位 23.1；执行者自己 typecheck/test 全绿也没发现——评审必须隔离，且要查框架实现而非只查业务代码。
+- **prettier 假绿**：`prettier --check` 参数里 `src/app/admin/(protected)/page.tsx` 未加引号，PowerShell 报「无法将 protected 项识别为 cmdlet」却不写 `$LASTEXITCODE`，日志出现报错与 `EXIT=0` 并存。修复：全部路径加引号；Step 函数执行前先把 `$global:LASTEXITCODE` 设为 999，命令没真正启动就显示 999。
+- **证据**：`artifacts/stats-31ba349-stats-check.log`；CI artifact `verify-20261118-215917.json` 显示 `GIT_COMMIT=31ba349 / PASSED=14 / FAILED=0`。
+- **教训**：`$LASTEXITCODE` 是「上次命令留下的值」，解析期错误不重置它；证据脚本必须先设哨兵值再跑命令。
+
+### 23.5 一句话
+
+> proxy 不声明 runtime；判 fresh 只用业务表；容器路径进宿主机 cron 必须映射；证据脚本先设哨兵退出码再跑；评审隔离且查框架源码。
