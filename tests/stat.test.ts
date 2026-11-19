@@ -131,6 +131,40 @@ test("新库建表：stat_* 表与索引齐全", async () => {
   }
 });
 
+test("statSeries：未聚合的今天实时查事件表，与 aggregate-stats 口径一致", async () => {
+  await freshDb();
+  const today = stat.todayStamp().slice(0, 10);
+  const pv = (over: Partial<StatRecord>): StatRecord => ({
+    kind: "pageview",
+    targetType: "site",
+    targetId: 0,
+    path: "/p/42",
+    channelSlug: "deals",
+    visitorKey: "u1",
+    sourceType: "direct",
+    source: "",
+    ...over,
+  });
+  await stat.recordStat(pv({}));
+  await stat.recordStat(pv({ targetType: "post", targetId: 42 }));
+  await stat.recordStat(pv({ kind: "click", targetType: "post", targetId: 42 }));
+
+  // 刻意不跑 rollupStatDay：stat_daily 为空，今天必须由 stat_events 实时补上
+  const site = await stat.statSeries("site", 0, 1);
+  assert.deepEqual(site[0], { stat_date: today, pv: 2, uv: 1, clicks: 1 });
+  const channel = await stat.statSeries("channel", 0, 1);
+  assert.deepEqual(channel[0], { stat_date: today, pv: 2, uv: 1, clicks: 1 });
+  const post = await stat.statSeries("post", 42, 1);
+  assert.deepEqual(post[0], { stat_date: today, pv: 1, uv: 1, clicks: 1 });
+  const missing = await stat.statSeries("post", 43, 1);
+  assert.deepEqual(missing[0], { stat_date: today, pv: 0, uv: 0, clicks: 0 });
+  // 不存在的频道 id / post id=0 不能被实时查询兜底成「全部频道 / 全站」
+  const noChannel = await stat.statSeries("channel", 999999, 1);
+  assert.deepEqual(noChannel[0], { stat_date: today, pv: 0, uv: 0, clicks: 0 });
+  const noPost = await stat.statSeries("post", 0, 1);
+  assert.deepEqual(noPost[0], { stat_date: today, pv: 0, uv: 0, clicks: 0 });
+});
+
 test("SQLite 往返：recordStat → statOverview → rollupStatDay → statSeries", async () => {
   await freshDb();
   const today = stat.todayStamp().slice(0, 10);

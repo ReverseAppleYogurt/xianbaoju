@@ -260,6 +260,78 @@ async function statSeriesInner(
     params
   );
   const byDate = new Map(rows.map((row) => [row.stat_date, row]));
+
+  // stat_daily 的 cron 只聚合到昨天；趋势图最后一天若直接读日表会停在凌晨快照或 0。
+  // 口径必须与 scripts/aggregate-stats.mjs 一致；stat_events 是高频写表，
+  // 实时查询失败只跳过今天的覆盖，不能让整条历史趋势跟着归零。
+  const nextDay = new Date(`${end}T00:00:00.000Z`);
+  nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+  const dayStart = `${end} 00:00:00`;
+  const dayEnd = `${nextDay.toISOString().slice(0, 10)} 00:00:00`;
+
+  const isChannel = scope === "channel" || scope.startsWith("channel:");
+  const channelAll = isChannel && wScope === "channel:";
+  const channelMissing = isChannel && wScope.startsWith("channel:#");
+  const postMissing = scope === "post" && wId <= 0;
+  const channelSlug =
+    isChannel && !channelAll && !channelMissing ? wScope.slice("channel:".length) : "";
+
+  if (!channelMissing && !postMissing) {
+    try {
+      let live: { pv: number; uv: number; clicks: number } | undefined;
+      if (channelAll) {
+        // 日表口径是逐 slug 算 uv 后求和；这里同样分桶，避免全局去重让曲线末点断裂
+        const bySlug = await all<{ pv: number; uv: number; clicks: number }>(
+          `SELECT SUM(CASE WHEN kind = 'pageview' THEN 1 ELSE 0 END) AS pv,
+                  COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END) AS uv,
+                  SUM(CASE WHEN kind = 'click' THEN 1 ELSE 0 END) AS clicks
+             FROM stat_events
+            WHERE created_at >= ? AND created_at < ?
+              AND channel_slug IS NOT NULL AND channel_slug <> ''
+            GROUP BY channel_slug`,
+          [dayStart, dayEnd]
+        );
+        live = {
+          pv: bySlug.reduce((s, r) => s + Number(r.pv ?? 0), 0),
+          uv: bySlug.reduce((s, r) => s + Number(r.uv ?? 0), 0),
+          clicks: bySlug.reduce((s, r) => s + Number(r.clicks ?? 0), 0),
+        };
+      } else {
+        let extra = "";
+        const params: unknown[] = [dayStart, dayEnd];
+        if (isChannel && channelSlug) {
+          extra = "AND channel_slug = ?";
+          params.push(channelSlug);
+        } else if (scope === "post" && wId > 0) {
+          extra = "AND kind IN ('pageview', 'click') AND target_type = 'post' AND target_id = ?";
+          params.push(wId);
+        }
+        const row = await one<{ pv: number; uv: number; clicks: number }>(
+          `SELECT COALESCE(SUM(CASE WHEN kind = 'pageview' THEN 1 ELSE 0 END), 0) AS pv,
+                  COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END) AS uv,
+                  COALESCE(SUM(CASE WHEN kind = 'click' THEN 1 ELSE 0 END), 0) AS clicks
+             FROM stat_events
+            WHERE created_at >= ? AND created_at < ? ${extra}`,
+          params
+        );
+        if (row) live = row;
+      }
+      if (live) {
+        byDate.set(end, {
+          stat_date: end,
+          pv: Number(live.pv ?? 0),
+          uv: Number(live.uv ?? 0),
+          clicks: Number(live.clicks ?? 0),
+        });
+      }
+    } catch (err) {
+      console.warn(
+        "[stat] statSeries 今日实时查询失败，保留日表值",
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  }
+
   return wanted.map((date) => {
     const row = byDate.get(date);
     return {
