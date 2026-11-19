@@ -33,4 +33,5 @@ tmp-report*.ts
 deploy/tunnel-url.txt
 .DS_Store
 README.md
-CHANGELOG.md
+# CHANGELOG.md 必须留在构建上下文：/about 的「最近更新」build 期读它生成简介；
+# 它是公开变更记录（与 README 不同），不含凭据，Dockerfile runner 也会复制一份。

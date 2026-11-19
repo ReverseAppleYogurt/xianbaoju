@@ -4,39 +4,22 @@ import path from "node:path";
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { parseChangelog, type ChangelogEntry } from "../../../lib/changelog";
+
 export const metadata: Metadata = {
   title: "关于本站",
   description: "线报局是什么、线报来源、免责声明与联系方式。",
   alternates: { canonical: "/about" },
 };
 
-type ChangelogEntry = {
-  title: string;
-  items: string[];
-};
-
-function readChangelog(): ChangelogEntry[] | null {
-  // standalone 部署下 CHANGELOG.md 可能不在镜像里，读失败就显示兜底文案
+function readChangelog(): ChangelogEntry[] {
+  // 本页是静态渲染，build 期读 CHANGELOG.md 自动生成最新简介；读失败就返回空数组，
+  // 页面直接隐藏该区块，不再显示「详见项目 CHANGELOG.md」这类让用户自己去找的文案。
   try {
     const raw = fs.readFileSync(path.join(process.cwd(), "CHANGELOG.md"), "utf8");
-    const sections = raw
-      .split("\n## ")
-      .slice(1)
-      .slice(0, 3)
-      .map((section) => {
-        const lines = section.split("\n");
-        const title = lines[0].trim();
-        const items = lines
-          .slice(1)
-          .filter((line) => line.trimStart().startsWith("- "))
-          .map((line) => line.trimStart().slice(2).trim())
-          .slice(0, 6);
-        return { title, items };
-      })
-      .filter((entry) => entry.title.length > 0 && entry.items.length > 0);
-    return sections.length > 0 ? sections : null;
+    return parseChangelog(raw);
   } catch {
-    return null;
+    return [];
   }
 }
 
@@ -97,27 +80,18 @@ export default function AboutPage() {
           最近更新
         </h2>
         {(() => {
-          const entries = readChangelog();
-          if (!entries) {
-            return <p style={{ color: "var(--color-text-secondary)" }}>详见项目 CHANGELOG.md。</p>;
-          }
+          const [latest] = readChangelog();
+          if (!latest) return null;
           return (
             <div style={{ marginBottom: 4 }}>
-              {entries.map((entry) => (
-                <div key={entry.title} style={{ marginBottom: 14 }}>
-                  <h3 style={{ fontSize: 14, margin: "0 0 6px" }}>{entry.title}</h3>
-                  <ul style={{ paddingLeft: 20, margin: 0 }}>
-                    {entry.items.map((item, index) => (
-                      <li
-                        key={index}
-                        style={{ color: "var(--color-text-secondary)", lineHeight: 1.8 }}
-                      >
-                        {item}
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ))}
+              <h3 style={{ fontSize: 14, margin: "0 0 6px" }}>{latest.title}</h3>
+              <ul style={{ paddingLeft: 20, margin: 0 }}>
+                {latest.items.map((item, index) => (
+                  <li key={index} style={{ color: "var(--color-text-secondary)", lineHeight: 1.8 }}>
+                    {item}
+                  </li>
+                ))}
+              </ul>
             </div>
           );
         })()}

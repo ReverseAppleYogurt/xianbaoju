@@ -84,6 +84,9 @@ COPY --from=builder /app/public ./public
 # standalone 会带上原生模块）；sql.js 仍留在 package.json 里，这行只为兼容旧脚本。
 COPY --from=builder /app/node_modules/sql.js ./node_modules/sql.js
 
+# /about 的「最近更新」build 期读 CHANGELOG.md 自动生成简介；镜像内保留一份便于运行时排查
+COPY --from=builder /app/CHANGELOG.md ./CHANGELOG.md
+
 # 备份脚本：runner 只带运行期需要的那一个，运维/测试脚本与固定 CI 凭据不进镜像
 COPY --from=builder /app/scripts/backup.mjs ./scripts/backup.mjs
 
