@@ -212,6 +212,25 @@ export async function statOverview(): Promise<Awaited<ReturnType<typeof statOver
   }
 }
 
+/**
+ * stat_events 是高频写表，实时查询失败时不能每次请求都刷日志。
+ * 状态挂 globalThis（符合 constraints.json no-module-level-mutable-cache），
+ * 每分钟只打一条并带上累计次数；这不是索引/词典缓存，closeStore 不必清理。
+ */
+function warnLiveQueryFailure(detail: string): void {
+  const now = Date.now();
+  const g = globalThis as typeof globalThis & {
+    __zhxbStatLiveWarn?: { lastAt: number; count: number };
+  };
+  const state = (g.__zhxbStatLiveWarn ??= { lastAt: 0, count: 0 });
+  state.count += 1;
+  if (now - state.lastAt < 60_000) return;
+  const count = state.count;
+  state.lastAt = now;
+  state.count = 0;
+  console.warn(`[stat] statSeries 今日实时查询失败，保留日表值（上一分钟 ${count} 次）`, detail);
+}
+
 async function statSeriesInner(
   scope: "site" | "channel" | "post",
   scopeId: number,
@@ -325,10 +344,7 @@ async function statSeriesInner(
         });
       }
     } catch (err) {
-      console.warn(
-        "[stat] statSeries 今日实时查询失败，保留日表值",
-        err instanceof Error ? err.message : String(err)
-      );
+      warnLiveQueryFailure(err instanceof Error ? err.message : String(err));
     }
   }
 

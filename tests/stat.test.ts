@@ -228,6 +228,49 @@ test("SQLite 往返：recordStat → statOverview → rollupStatDay → statSeri
   // 幂等重算：结果完全一致
   assert.deepEqual(await stat.rollupStatDay(today), rolled);
   assert.deepEqual(await stat.statSeries("site", 0, 3), site);
+
+  // 双路径一致性：先用独立的 SQL 读出日表产物作为期望值，再删掉日表今天的行，
+  // 实时路径的结果必须与这份「独立的日表快照」一致。
+  // 不能拿 rollup 后的 statSeries 当期望——它今天这一格本来就来自实时覆盖，会恒等假绿。
+  type DailyRow = { scope: string; scope_id: number; pv: number; uv: number; clicks: number };
+  const dailyRows = await db.all<DailyRow>(
+    "SELECT scope, scope_id, pv, uv, clicks FROM stat_daily WHERE stat_date = ?",
+    [today]
+  );
+  const pick = (scope: string, scopeId: number) => {
+    const row = dailyRows.find((r) => r.scope === scope && r.scope_id === scopeId);
+    return {
+      stat_date: today,
+      pv: Number(row?.pv ?? 0),
+      uv: Number(row?.uv ?? 0),
+      clicks: Number(row?.clicks ?? 0),
+    };
+  };
+  const expectedSite = pick("site", 0);
+  const expectedPost = pick("post", 42);
+  const channelRows = dailyRows.filter((r) => r.scope.startsWith("channel:"));
+  const expectedChannel = {
+    stat_date: today,
+    pv: channelRows.reduce((s, r) => s + Number(r.pv), 0),
+    uv: channelRows.reduce((s, r) => s + Number(r.uv), 0),
+    clicks: channelRows.reduce((s, r) => s + Number(r.clicks), 0),
+  };
+  assert.deepEqual(expectedSite, site[2], "日表 site 产物应等于先前统计口径");
+  await db.run("DELETE FROM stat_daily WHERE stat_date = ?", [today]);
+  const liveSite = await stat.statSeries("site", 0, 3);
+  const liveChannel = await stat.statSeries("channel", 0, 3);
+  assert.deepEqual(liveSite[2], expectedSite, "site 实时口径应等于独立读取的日表产物");
+  assert.deepEqual(liveChannel[2], expectedChannel, "channel 逐桶求和应等于日表产物");
+
+  // 诱饵：同 target_id 但非 post 的事件。若实时 post 查询漏掉 target_type 过滤，
+  // 这条会被算进 post/42，下面断言即失败（变异敏感，防止假绿）。
+  await stat.recordStat(pv({ targetType: "link", targetId: 42, path: "/go/42", channelSlug: "" }));
+  const livePost = await stat.statSeries("post", 42, 3);
+  assert.deepEqual(
+    livePost[2],
+    expectedPost,
+    "post 实时口径应等于日表产物，且排除同 id 的非 post 事件"
+  );
 });
 
 test("空表：三个查询接口返回 0 / 空数组，不报错", async () => {
