@@ -1,10 +1,11 @@
 import { NextResponse, type NextRequest } from "next/server";
+import { ADMIN_COOKIE_NAME, verifyAdminSessionToken } from "./lib/admin-session";
 import { adminGateBlocks, isAdminPath } from "./lib/admin-gate";
 import { isOversizedRequest } from "./lib/body-guard";
 import { clientIpFromHeaders } from "./lib/client-ip";
 import { buildCsp, cspDisabledReason, cspEnabled } from "./lib/csp";
 import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./lib/stat";
-import { shouldCollectPv } from "./lib/stat-collect";
+import { isProbeUserAgent, shouldCollectPv } from "./lib/stat-collect";
 
 /**
  * Next 16 的 proxy（原 middleware）：
@@ -49,6 +50,11 @@ function hardNotFound(req: NextRequest, requestHeaders: Headers): NextResponse {
 /** fire-and-forget：同步与异步异常全部吞掉，绝不影响主站响应 */
 function collectPageview(req: NextRequest, pathname: string): void {
   try {
+    // 管理员本人在前台浏览、自家健康检查探针都不计入统计：
+    // 前者避免「自己看一眼就让 PV+1 / 占掉一个 UV」，后者避免 self-heal 每 6s 打首页灌水。
+    if (verifyAdminSessionToken(req.cookies.get(ADMIN_COOKIE_NAME)?.value)) return;
+    if (isProbeUserAgent(req.headers.get("user-agent"))) return;
+
     const postMatch = /^\/p\/([^/]+)\/?$/.exec(pathname);
     const channelMatch = /^\/c\/([^/]+)\/?$/.exec(pathname);
     const targetType = postMatch ? "post" : channelMatch ? "channel" : "site";

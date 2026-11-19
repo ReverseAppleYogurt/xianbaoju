@@ -2,9 +2,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { cookies, headers } from "next/headers";
+import { ADMIN_COOKIE_NAME, issueSessionToken, verifyAdminSessionToken } from "./admin-session";
 import { insecureDevAllowed, securityConfigIssues } from "./security-config";
 
-const COOKIE = "zh_admin";
+const COOKIE = ADMIN_COOKIE_NAME;
 const DEFAULT_TTL_HOURS = 12;
 
 /** 绝对寿命上限：即使 cookie 被续期，也不能超过此值 */
@@ -21,30 +22,12 @@ function ttlMs(): number {
 }
 
 const g = globalThis as unknown as {
-  __zhxbEphemeralSecret?: string;
   __zhxbAdminPassword?: string;
 };
 
 function readEnv(name: string): string | undefined {
   const v = process.env[name];
   return v && v.trim() ? v.trim() : undefined;
-}
-
-/**
- * 会话签名密钥。生产环境缺失时**不再退化成公开的硬编码常量**（那等于任何人都能伪造后台 cookie），
- * 而是生成一个仅存在于本次进程的随机密钥：后台会话在重启后失效，但不会被伪造。
- */
-function secret(): string {
-  const configured = readEnv("ADMIN_SECRET");
-  if (configured) return configured;
-
-  if (!g.__zhxbEphemeralSecret) {
-    g.__zhxbEphemeralSecret = crypto.randomBytes(32).toString("base64url");
-    console.error(
-      "[安全] 未设置 ADMIN_SECRET，已生成本次进程的临时随机密钥（重启后所有后台会话失效）"
-    );
-  }
-  return g.__zhxbEphemeralSecret;
 }
 
 export function adminPassword(): string {
@@ -90,28 +73,6 @@ export function adminPassword(): string {
   return g.__zhxbAdminPassword;
 }
 
-function sessionEpoch(): string {
-  return process.env.ADMIN_SESSION_EPOCH?.trim() || "1";
-}
-
-function sign(payload: string): string {
-  return crypto
-    .createHmac("sha256", secret())
-    .update(`admin:${payload}:${sessionEpoch()}`)
-    .digest("base64url");
-}
-
-/**
- * 令牌自带过期时间；改 ADMIN_SECRET 或 ADMIN_SESSION_EPOCH 都可立即全量失效。
- * 后者用于「只吊销会话、不换签名密钥」的场景（如怀疑 cookie 泄露）。
- */
-function issueToken(): string {
-  const now = Date.now();
-  // payload 带签发时间：既能算绝对寿命，也能在排查时区分「旧 cookie」与「伪造」
-  const payload = `${now + ttlMs()}.${now}`;
-  return `${payload}.${sign(payload)}`;
-}
-
 function safeEqual(a: string, b: string): boolean {
   const ha = crypto.createHash("sha256").update(a).digest();
   const hb = crypto.createHash("sha256").update(b).digest();
@@ -120,24 +81,7 @@ function safeEqual(a: string, b: string): boolean {
 
 export async function isAdmin(): Promise<boolean> {
   const jar = await cookies();
-  const raw = jar.get(COOKIE)?.value;
-  if (!raw) return false;
-
-  const parts = raw.split(".");
-  if (parts.length !== 3) return false;
-  const [exp, iat, sig] = parts;
-  if (!exp || !iat || !sig) return false;
-
-  const payload = `${exp}.${iat}`;
-  if (!safeEqual(sig, sign(payload))) return false;
-
-  const expMs = Number(exp);
-  const iatMs = Number(iat);
-  if (!Number.isFinite(expMs) || !Number.isFinite(iatMs) || expMs <= Date.now()) return false;
-
-  // 绝对寿命：即使 cookie 被续期，也不能超过 ADMIN_SESSION_MAX_HOURS（默认 24h）
-  if (iatMs > Date.now() + 60_000) return false;
-  return Date.now() - iatMs <= maxSessionMs();
+  return verifyAdminSessionToken(jar.get(COOKIE)?.value);
 }
 
 /**
@@ -165,7 +109,8 @@ export async function signIn(password: string): Promise<boolean> {
     console.warn(JSON.stringify({ event: "admin_cookie_insecure", reason: "plain-http" }));
   }
   const jar = await cookies();
-  jar.set(COOKIE, issueToken(), {
+  // payload 带签发时间：既能算绝对寿命，也能在排查时区分「旧 cookie」与「伪造」
+  jar.set(COOKIE, issueSessionToken(ttlMs()), {
     httpOnly: true,
     sameSite: "lax",
     secure,
