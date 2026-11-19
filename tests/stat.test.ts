@@ -185,6 +185,11 @@ test("SQLite 往返：recordStat → statOverview → rollupStatDay → statSeri
     pv({ path: "/", channelSlug: "", visitorKey: "v2", sourceType: "direct", source: "" })
   );
   await stat.recordStat(pv({ kind: "click", targetType: "link", targetId: 7, path: "/go/7" }));
+  // 诱饵：同 target_id=42 但非 post 的 click。若 posts 查询漏掉 target_type 过滤，
+  // 它会算进 post/42，下面对 posts 的精确断言即失败（与 statSeries 诱饵口径对齐）。
+  await stat.recordStat(
+    pv({ kind: "click", targetType: "link", targetId: 42, path: "/go/42", channelSlug: "" })
+  );
   await stat.recordStat(
     pv({
       targetType: "post",
@@ -211,13 +216,18 @@ test("SQLite 往返：recordStat → statOverview → rollupStatDay → statSeri
     )
   );
   assert.ok(!overview.channels.some((row) => row.channel_slug === ""));
+  assert.deepEqual(
+    overview.posts,
+    [{ target_id: 42, pv: 1, clicks: 0 }],
+    "内容点击维度应精确返回 post/42；诱饵 link/42 不得混入"
+  );
 
   const rolled = await stat.rollupStatDay(today);
-  assert.deepEqual(rolled, { date: today, events: 5, days: 3 });
+  assert.deepEqual(rolled, { date: today, events: 6, days: 3 });
 
   const site = await stat.statSeries("site", 0, 3);
   assert.equal(site.length, 3);
-  assert.deepEqual(site[2], { stat_date: today, pv: 4, uv: 3, clicks: 1 });
+  assert.deepEqual(site[2], { stat_date: today, pv: 4, uv: 3, clicks: 2 });
   const channel = await stat.statSeries("channel", 0, 3);
   assert.deepEqual(channel[2], { stat_date: today, pv: 3, uv: 2, clicks: 1 });
   const post = await stat.statSeries("post", 42, 3);
@@ -344,6 +354,7 @@ test("空表：三个查询接口返回 0 / 空数组，不报错", async () => 
   assert.equal(overview.online, 0);
   assert.deepEqual(overview.sources, []);
   assert.deepEqual(overview.channels, []);
+  assert.deepEqual(overview.posts, []);
   const series = await stat.statSeries("site", 0, 7);
   assert.equal(series.length, 7);
   assert.ok(series.every((row) => row.pv === 0 && row.uv === 0 && row.clicks === 0));

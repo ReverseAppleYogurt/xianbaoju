@@ -147,6 +147,7 @@ async function statOverviewInner(): Promise<{
   online: number;
   sources: Array<{ source_type: string; source: string; pv: number }>;
   channels: Array<{ channel_slug: string; clicks: number; pv: number }>;
+  posts: Array<{ target_id: number; clicks: number; pv: number }>;
 }> {
   const day = todayDate();
   const cutoff = todayStamp(new Date(Date.now() - 5 * 60_000));
@@ -181,6 +182,18 @@ async function statOverviewInner(): Promise<{
       LIMIT 10`,
     [day]
   );
+  const posts = await all<{ target_id: number; clicks: number; pv: number }>(
+    `SELECT target_id,
+            COUNT(CASE WHEN kind = 'click' THEN 1 END) AS clicks,
+            COUNT(CASE WHEN kind = 'pageview' THEN 1 END) AS pv
+       FROM stat_events
+      WHERE substr(created_at, 1, 10) = ?
+        AND target_type = 'post' AND target_id > 0
+      GROUP BY target_id
+      ORDER BY clicks DESC, pv DESC
+      LIMIT 10`,
+    [day]
+  );
 
   return {
     todayPv: Number(totals?.pv ?? 0),
@@ -196,6 +209,11 @@ async function statOverviewInner(): Promise<{
       clicks: Number(row.clicks ?? 0),
       pv: Number(row.pv ?? 0),
     })),
+    posts: posts.map((row) => ({
+      target_id: Number(row.target_id ?? 0),
+      clicks: Number(row.clicks ?? 0),
+      pv: Number(row.pv ?? 0),
+    })),
   };
 }
 
@@ -208,7 +226,7 @@ export async function statOverview(): Promise<Awaited<ReturnType<typeof statOver
     return await statOverviewInner();
   } catch (err) {
     console.warn("[stat] statOverview 失败", err instanceof Error ? err.message : String(err));
-    return { todayPv: 0, todayUv: 0, online: 0, sources: [], channels: [] };
+    return { todayPv: 0, todayUv: 0, online: 0, sources: [], channels: [], posts: [] };
   }
 }
 
