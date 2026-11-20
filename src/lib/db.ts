@@ -332,3 +332,60 @@ export async function transaction<T>(fn: (db: Database) => T): Promise<T> {
   if (!writeBatching()) invalidateReadCache();
   return result;
 }
+
+/**
+ * 全自审：原子写「状态变更 + 审计日志」，二者同生共死，杜绝
+ * 「删了但没日志」或「日志说删了但没删」的不一致窗口。
+ * 放在 db.ts（sql.js 类型仅在 allowFiles 内出现），调用方无需 import sql.js。
+ */
+export async function applyAutoReviewAtomic(input: {
+  postId: number;
+  nextStatus?: "published" | "trash";
+  log: {
+    postTitle: string;
+    postContent: string;
+    postSourceUrl: string;
+    action: string;
+    reasons: string;
+    mode: string;
+    engine: string;
+    signal: string;
+    createdAt: string;
+  };
+}): Promise<number> {
+  const store = await getStore();
+  // 用 compat 的事务 + runChanges：applied 必须由真实 UPDATE 影响行数决定，
+  // 否则并发下人工已处理该帖时 UPDATE 影响 0 行，日志却谎报 applied=1。
+  const applied = store.compat.raw.transaction(() => {
+    let changed = 0;
+    if (input.nextStatus) {
+      // status='draft' 安全阀：判定期间被人工处理过的帖子不再改动
+      changed = store.compat.runChanges(
+        `UPDATE posts SET status = ? WHERE id = ? AND status = 'draft'`,
+        [input.nextStatus, input.postId]
+      );
+    }
+    store.compat.run(
+      `INSERT INTO auto_review_log
+         (post_id, post_title, post_content, post_source_url, action, reasons, mode, engine, signal, applied, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [
+        input.postId,
+        input.log.postTitle,
+        input.log.postContent,
+        input.log.postSourceUrl,
+        input.log.action,
+        input.log.reasons,
+        input.log.mode,
+        input.log.engine,
+        input.log.signal,
+        changed > 0 ? 1 : 0,
+        input.log.createdAt,
+      ]
+    );
+    return changed > 0 ? 1 : 0;
+  })();
+  persist(store);
+  if (!writeBatching()) invalidateReadCache();
+  return applied;
+}

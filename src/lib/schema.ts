@@ -291,6 +291,26 @@ CREATE TABLE IF NOT EXISTS stat_daily (
   PRIMARY KEY (stat_date, scope, scope_id)
 );
 CREATE INDEX IF NOT EXISTS idx_stat_daily_scope ON stat_daily (scope, scope_id, stat_date);
+
+-- 自动审核审计日志：每条自动判定都留痕，含被判帖子快照，供「人只看日志」复核与回滚。
+-- 新库由此建表；老库靠 migrations.ts v8 补（两处都是 IF NOT EXISTS，幂等，与 v2/v4/v7 同款）。
+-- 只建表不改任何既有列，避免 v3/v5 的 duplicate column 坑。
+CREATE TABLE IF NOT EXISTS auto_review_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id INTEGER NOT NULL,
+  post_title TEXT NOT NULL DEFAULT '',
+  post_content TEXT NOT NULL DEFAULT '',
+  post_source_url TEXT NOT NULL DEFAULT '',
+  action TEXT NOT NULL,
+  reasons TEXT NOT NULL DEFAULT '',
+  mode TEXT NOT NULL DEFAULT 'shadow',
+  engine TEXT NOT NULL DEFAULT 'rule',
+  signal TEXT NOT NULL DEFAULT '{}',
+  applied INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_auto_review_log_time ON auto_review_log(created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_auto_review_log_action ON auto_review_log(action, created_at DESC);
 `;
 
 /**

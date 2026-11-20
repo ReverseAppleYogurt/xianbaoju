@@ -5,6 +5,7 @@ import { publishDemoPost } from "@/lib/demo";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { isWorkerAuthorized, unauthorized } from "@/lib/worker-auth";
+import { runAutoReviewOnce } from "@/lib/auto-review-runner";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -39,7 +40,14 @@ export async function POST(req: NextRequest) {
     backfillForce?: boolean;
     /** cjx8 存量帖评论补采：数值为本轮最多处理条数（上限 50） */
     backfillComments?: number;
+    /** 全自审：显式传 true 才跑一轮（受 AUTO_REVIEW_ENABLED / MODE 闸门约束） */
+    autoReview?: boolean;
   };
+  if (body.autoReview) {
+    // 显式触发一轮全自审；runner 内部仍受 AUTO_REVIEW_ENABLED/MODE 闸门约束（默认关闭不动作）
+    const result = await runAutoReviewOnce(true);
+    return NextResponse.json({ autoReview: result });
+  }
   if (body.demo) {
     const result = await publishDemoPost();
     return NextResponse.json({ demo: result });
@@ -70,5 +78,13 @@ export async function POST(req: NextRequest) {
   }
   // 主通道：排除官方 OpenAPI 源，避免与 1 分钟快通道重复抓同一批 URL
   const results = await runActiveSources({ excludeUrlIncludes: "/openapi/" });
-  return NextResponse.json({ results });
+  // 生产 scheduler 被 DISABLE_SCHEDULER=1 关闭，自动审核挂在主采集轮末尾兜底：
+  // runAutoReviewOnce 内部受 AUTO_REVIEW_ENABLED 闸门控制，默认关闭时立即返回、零副作用。
+  let autoReview: Awaited<ReturnType<typeof runAutoReviewOnce>> | undefined;
+  try {
+    autoReview = await runAutoReviewOnce();
+  } catch {
+    /* 自审失败不影响采集结果 */
+  }
+  return NextResponse.json({ results, autoReview });
 }

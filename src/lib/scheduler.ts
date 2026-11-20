@@ -1,6 +1,7 @@
 import { runSource } from "./ingest";
 import { getSources, recordSourceRun } from "./queries";
 import { stamp, parseStamp } from "./format";
+import { runAutoReviewOnce } from "./auto-review-runner";
 
 export type SchedulerState = {
   startedAt: string;
@@ -98,6 +99,14 @@ async function tick() {
   } finally {
     slot.state.lastResults = results;
     slot.state.running = false;
+  }
+
+  // 全自审：默认关闭（AUTO_REVIEW_ENABLED≠1 时函数立即返回，零副作用）；
+  // 与采集共用一轮 tick，失败不影响采集结果。
+  try {
+    await runAutoReviewOnce();
+  } catch (err) {
+    console.error("[auto-review]", err);
   }
 }
 

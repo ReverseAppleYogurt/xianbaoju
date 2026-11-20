@@ -1310,3 +1310,85 @@ export async function getReadIds(userId: number, limit = 600) {
   );
   return rows.map((r) => Number(r.post_id));
 }
+
+/* ---------------- 自动审核审计日志 ---------------- */
+
+export type AutoReviewLogRow = {
+  id: number;
+  post_id: number;
+  post_title: string;
+  post_content: string;
+  post_source_url: string;
+  action: string;
+  reasons: string; // JSON 字符串，页面侧 parse
+  mode: string;
+  engine: string;
+  signal: string; // JSON 字符串，页面侧 parse
+  applied: number; // 0=shadow 只记录未执行；1=enforce 已改状态
+  created_at: string;
+};
+
+export type AutoReviewLogInput = {
+  postId: number;
+  postTitle: string;
+  postContent: string;
+  postSourceUrl: string;
+  action: string;
+  reasons: string[];
+  mode: string;
+  engine: string;
+  signal: object;
+  applied: number;
+};
+
+/**
+ * 原子写入审计日志：存在则返回 post 当前 status，不存在返回 null。
+ * runner 在「判定→执行」前调用它确认目标仍是 draft，避免并发下重复处理。
+ */
+export async function getPostStatusForReview(id: number): Promise<string | null> {
+  const row = await one<{ status: string }>(`SELECT status FROM posts WHERE id = ?`, [id]);
+  return row?.status ?? null;
+}
+
+export async function listAutoReviewLogs(limit = 100): Promise<AutoReviewLogRow[]> {
+  return all<AutoReviewLogRow>(
+    `SELECT id, post_id, post_title, post_content, post_source_url, action, reasons,
+            mode, engine, signal, applied, created_at
+     FROM auto_review_log ORDER BY created_at DESC, id DESC LIMIT ?`,
+    [limit]
+  );
+}
+
+export async function listTrashedPosts(limit = 200): Promise<FeedPost[]> {
+  return all<FeedPost>(
+    `${FEED_SELECT} WHERE p.status = 'trash' ORDER BY p.published_at DESC, p.id DESC LIMIT ?`,
+    [limit]
+  );
+}
+
+/** 带 status='trash' 安全阀，绝不误改管理员手动 draft 或已发布帖 */
+export async function restoreTrashedPost(id: number): Promise<void> {
+  await run(`UPDATE posts SET status = 'published' WHERE id = ? AND status = 'trash'`, [id]);
+}
+
+export async function countTrashedPosts(): Promise<number> {
+  const row = await one<{ n: number }>(`SELECT COUNT(*) AS n FROM posts WHERE status = 'trash'`);
+  return Number(row?.n ?? 0);
+}
+
+/**
+ * 冷却期内已被自动审核过的 post_id（含 shadow / keep）。
+ * runner 用它跳过，避免 keep/shadow 帖每轮重复判定、重复写日志、重复烧 AI 费用，
+ * 以及一批 keep 草稿长期霸占 limit 名额造成「草稿饥饿」。
+ */
+export async function listRecentAutoReviewedIds(
+  sinceMinutes: number,
+  limit = 500
+): Promise<Set<number>> {
+  const since = stampMinutesAgo(sinceMinutes);
+  const rows = await all<{ post_id: number }>(
+    `SELECT DISTINCT post_id FROM auto_review_log WHERE created_at >= ? LIMIT ?`,
+    [since, limit]
+  );
+  return new Set(rows.map((r) => Number(r.post_id)));
+}

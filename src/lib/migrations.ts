@@ -174,6 +174,31 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_stat_daily_scope ON stat_daily (scope, scope_id, stat_date)`,
     ],
   },
+  {
+    version: 8,
+    name: "auto_review_log",
+    // 全自审审计日志：新库由 schema.ts 建、老库靠本迁移补齐；两边都是 IF NOT EXISTS，
+    // 只建新表不改任何既有列，避免 v3/v5 的 duplicate column 坑。
+    // applied 字段区分 shadow（只记录未执行，0）与 enforce（真正改了状态，1），
+    // 防止「人只看日志」时把 shadow 记录误当成已执行的删除/通过。
+    sql: [
+      `CREATE TABLE IF NOT EXISTS auto_review_log (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         post_id INTEGER NOT NULL,
+         post_title TEXT NOT NULL DEFAULT '',
+         post_content TEXT NOT NULL DEFAULT '',
+         post_source_url TEXT NOT NULL DEFAULT '',
+         action TEXT NOT NULL,
+         reasons TEXT NOT NULL DEFAULT '',
+         mode TEXT NOT NULL DEFAULT 'shadow',
+         engine TEXT NOT NULL DEFAULT 'rule',
+         signal TEXT NOT NULL DEFAULT '{}',
+         applied INTEGER NOT NULL DEFAULT 0,
+         created_at TEXT NOT NULL)`,
+      `CREATE INDEX IF NOT EXISTS idx_auto_review_log_time ON auto_review_log(created_at DESC, id DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_auto_review_log_action ON auto_review_log(action, created_at DESC)`,
+    ],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

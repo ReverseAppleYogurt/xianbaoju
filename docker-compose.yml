@@ -50,6 +50,10 @@ services:
       # 即使 .env.local 丢失/重建也不允许人工 backfillComments 复活请求。
       # 需要恢复时显式设 0 覆盖；熔断优先级高于 CJX8_COMMENT_SYNC。
       CJX8_DETAIL_FETCH_DISABLED: ${CJX8_DETAIL_FETCH_DISABLED:-1}
+      # 全自审（高风险）：默认全关 fail-closed；enforce 才真正自动通过/删除（软删可恢复）。
+      AUTO_REVIEW_ENABLED: ${AUTO_REVIEW_ENABLED:-0}
+      AUTO_REVIEW_MODE: ${AUTO_REVIEW_MODE:-shadow}
+      AUTO_REVIEW_LIMIT: ${AUTO_REVIEW_LIMIT:-30}
     volumes:
       - ./data:/app/data
       - ./backups:/backups

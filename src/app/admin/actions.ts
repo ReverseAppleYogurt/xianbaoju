@@ -125,6 +125,59 @@ export async function rejectAction(id: number) {
   refreshAll();
 }
 
+/** 待审核批量操作：勾选多条后一次性通过或删除，逐条复用单条 action 的语义 */
+export async function batchPostAction(formData: FormData) {
+  await requireAdminAction();
+  const op = String(formData.get("op") ?? "");
+  const ids = formData
+    .getAll("ids")
+    .map((v) => Number(v))
+    .filter((n) => Number.isInteger(n) && n > 0);
+  if (!ids.length) return;
+  if (op === "approve") {
+    for (const id of ids) {
+      await setPostStatus(id, "published");
+      await announce(id);
+    }
+  } else if (op === "remove") {
+    for (const id of ids) await deletePost(id);
+  } else {
+    return;
+  }
+  refreshAll();
+}
+
+/* ---------------- 自动审核 ---------------- */
+
+/** 手动跑一轮全自审：默认走配置里的 mode（shadow 预演 / enforce 执行） */
+export async function runAutoReviewAction() {
+  await requireAdminAction();
+  const { runAutoReviewOnce } = await import("@/lib/auto-review-runner");
+  await runAutoReviewOnce(true);
+  revalidatePath("/admin");
+  revalidatePath("/admin/auto-review");
+}
+
+/** 恢复一条被自动删除（status=trash）的帖子；带 status 安全阀，绝不误改手动 draft */
+export async function restoreTrashedAction(id: number) {
+  await requireAdminAction();
+  const { restoreTrashedPost, getPostStatusForReview } = await import("@/lib/queries");
+  if ((await getPostStatusForReview(id)) !== "trash") return;
+  await restoreTrashedPost(id);
+  refreshAll();
+  revalidatePath("/admin/auto-review");
+}
+
+/** 彻底删除回收站帖子：释放 fingerprint，避免同指纹重新采集被永久去重跳过 */
+export async function purgeTrashedAction(id: number) {
+  await requireAdminAction();
+  const { getPostStatusForReview } = await import("@/lib/queries");
+  if ((await getPostStatusForReview(id)) !== "trash") return;
+  await deletePost(id);
+  refreshAll();
+  revalidatePath("/admin/auto-review");
+}
+
 export async function pinAction(id: number, pinned: boolean) {
   await requireAdminAction();
   await togglePin(id, pinned);

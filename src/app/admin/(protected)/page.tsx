@@ -4,14 +4,18 @@ import { statOverview } from "@/lib/stat";
 import { schedulerState } from "@/lib/scheduler";
 import { securityWarnings } from "@/lib/auth";
 import { shortStamp } from "@/lib/format";
+import { autoReviewConfig } from "@/lib/auto-review-runner";
+import { plainText } from "@/lib/html";
 import {
   approveAction,
+  batchPostAction,
   createPostAction,
   pinAction,
   publishDemoAction,
   purgeDemoAction,
   rejectAction,
   removeAction,
+  runAutoReviewAction,
 } from "../actions";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +23,7 @@ export const dynamic = "force-dynamic";
 export default async function AdminHome() {
   const scheduler = schedulerState();
   const warns = securityWarnings();
+  const reviewCfg = autoReviewConfig();
   const [stats, channels, drafts, recent, stat] = await Promise.all([
     getStats(),
     getChannels(),
@@ -106,50 +111,102 @@ export default async function AdminHome() {
         </form>
       </div>
 
-      <div className="section-title">待审核（{drafts.length}）</div>
+      <div className="section-title">
+        待审核（{drafts.length}）
+        <span style={{ marginLeft: 12, fontWeight: 400 }}>
+          <form action={runAutoReviewAction} style={{ display: "inline" }}>
+            <button className="mini-btn" type="submit">
+              全自审跑一轮（{reviewCfg.mode === "enforce" ? "执行" : "预演"}）
+            </button>
+          </form>{" "}
+          <Link className="mini-btn" href="/admin/auto-review">
+            查看日志/回收站
+          </Link>
+          {reviewCfg.mode === "enforce" && (
+            <span className="dim" style={{ fontSize: 12, marginLeft: 8 }}>
+              执行模式：将自动通过/软删，最多 {reviewCfg.limit} 条
+            </span>
+          )}
+        </span>
+      </div>
       {drafts.length === 0 ? (
         <div className="empty" style={{ padding: "24px 10px" }}>
           没有待审核的线报。采集入库的草稿会出现在这里。
         </div>
       ) : (
-        <table className="table">
-          <thead>
-            <tr>
-              <th style={{ width: 60 }}>ID</th>
-              <th>标题</th>
-              <th style={{ width: 90 }}>平台</th>
-              <th style={{ width: 140 }}>时间</th>
-              <th style={{ width: 160 }}>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            {drafts.map((p) => (
-              <tr key={p.id}>
-                <td className="mono">{p.id}</td>
-                <td>
-                  <span className="prefix" style={{ color: p.channel_color }}>
-                    {p.channel_prefix}
-                  </span>
-                  {p.title}
-                </td>
-                <td>{p.platform || "—"}</td>
-                <td className="dim">{shortStamp(p.published_at)}</td>
-                <td className="actions">
-                  <form action={approveAction.bind(null, p.id)}>
-                    <button className="mini-btn" type="submit">
-                      通过
-                    </button>
-                  </form>{" "}
-                  <form action={removeAction.bind(null, p.id)}>
-                    <button className="mini-btn danger" type="submit">
-                      删除
-                    </button>
-                  </form>
-                </td>
+        <>
+          <form
+            id="batch-posts"
+            action={batchPostAction}
+            className="actions"
+            style={{ marginBottom: 10 }}
+          >
+            <button className="mini-btn" name="op" value="approve" type="submit">
+              批量通过
+            </button>
+            <button className="mini-btn danger" name="op" value="remove" type="submit">
+              批量删除
+            </button>
+            <span className="dim" style={{ fontSize: 12 }}>
+              勾选下方条目后操作；未勾选则不生效
+            </span>
+          </form>
+          <table className="table">
+            <thead>
+              <tr>
+                <th style={{ width: 34 }} />
+                <th style={{ width: 60 }}>ID</th>
+                <th>标题 / 正文</th>
+                <th style={{ width: 90 }}>平台</th>
+                <th style={{ width: 140 }}>时间</th>
+                <th style={{ width: 160 }}>操作</th>
               </tr>
-            ))}
-          </tbody>
-        </table>
+            </thead>
+            <tbody>
+              {drafts.map((p) => (
+                <tr key={p.id}>
+                  <td>
+                    <input type="checkbox" name="ids" value={p.id} form="batch-posts" />
+                  </td>
+                  <td className="mono">{p.id}</td>
+                  <td style={{ maxWidth: 520 }}>
+                    <div>
+                      <span className="prefix" style={{ color: p.channel_color }}>
+                        {p.channel_prefix}
+                      </span>
+                      {p.title}
+                    </div>
+                    <details style={{ marginTop: 4 }}>
+                      <summary className="dim" style={{ cursor: "pointer", fontSize: 12 }}>
+                        正文：{plainText(p.content, 80) || "（空）"}
+                      </summary>
+                      <div
+                        className="dim"
+                        style={{ whiteSpace: "pre-wrap", fontSize: 12, padding: "6px 0" }}
+                      >
+                        {p.content || "（空）"}
+                      </div>
+                    </details>
+                  </td>
+                  <td>{p.platform || "—"}</td>
+                  <td className="dim">{shortStamp(p.published_at)}</td>
+                  <td className="actions">
+                    <form action={approveAction.bind(null, p.id)}>
+                      <button className="mini-btn" type="submit">
+                        通过
+                      </button>
+                    </form>{" "}
+                    <form action={removeAction.bind(null, p.id)}>
+                      <button className="mini-btn danger" type="submit">
+                        删除
+                      </button>
+                    </form>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </>
       )}
 
       <div className="section-title">手动发布一条线报</div>
