@@ -44,11 +44,14 @@ test("搜索：命中关键词显示结果列表", async ({ page, errors }) => {
   // 频道票戳(b.prefix)——二者不在 FTS 索引列(仅 title/platform/content)，
   // 若混进取词会导致搜不到而稳定假阴性。
   await page.goto("/");
-  const title = await page.locator(".list > li a .item-title").first().evaluate((el) => {
-    const clone = el.cloneNode(true) as HTMLElement;
-    clone.querySelectorAll("i.pinned-flag, b.prefix").forEach((n) => n.remove());
-    return (clone.textContent ?? "").trim();
-  });
+  const title = await page
+    .locator(".list > li a .item-title")
+    .first()
+    .evaluate((el) => {
+      const clone = el.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll("i.pinned-flag, b.prefix").forEach((n) => n.remove());
+      return (clone.textContent ?? "").trim();
+    });
   const match = title.match(/[\u4e00-\u9fa5a-zA-Z0-9]{2,}/);
   expect(match, `首条标题应有可搜索词：${title}`).not.toBeNull();
   await page.goto(`/search?q=${encodeURIComponent(match![0].slice(0, 4))}`);
