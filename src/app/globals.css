@@ -627,14 +627,14 @@ ol {
    Feed list —— 线报卡：折扣/价格是视觉主角
    ============================================================ */
 
+/* 统计条固定在列表末尾：上方最后一条自带分隔线，这里只补呼吸间距 */
 .list-toolbar {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 0 2px 9px;
+  padding: 10px 2px 0;
   font-size: 12px;
   color: var(--color-text-tertiary);
-  border-bottom: 1px solid var(--line-strong);
 }
 
 .list-toolbar .grow {
@@ -2151,12 +2151,43 @@ summary:focus-visible,
 /* ============================================================
    简洁首页：频道横栏 + 单行列表（对齐线报站的一屏信息密度）
    ============================================================ */
+/* 外层只负责右侧渐隐：横向滚动条本身可见，渐隐在触屏/滚轮场景下作为补充提示 */
+.chan-scroll {
+  position: relative;
+}
+.chan-scroll::after {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 1px;
+  width: 28px;
+  pointer-events: none;
+  background: linear-gradient(to right, transparent, var(--paper));
+}
 .chan-bar {
   display: flex;
-  flex-wrap: wrap;
-  gap: 2px 4px;
-  padding: 4px 0 8px;
+  gap: 2px;
+  overflow-x: auto;
+  white-space: nowrap;
+  /* 右侧留 28px：滚到最末时最后一个频道落在渐隐之外，不会被压暗 */
+  padding: 4px 28px 4px 0;
   border-bottom: 1px solid var(--line-strong);
+  scrollbar-width: thin;
+  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+.chan-bar::-webkit-scrollbar {
+  height: 6px;
+}
+.chan-bar::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 2px;
+}
+.chan-bar::-webkit-scrollbar-thumb:hover {
+  background: var(--scrollbar-thumb-hover);
+}
+.chan-bar::-webkit-scrollbar-track {
+  background: transparent;
 }
 .chan {
   flex: 0 0 auto;

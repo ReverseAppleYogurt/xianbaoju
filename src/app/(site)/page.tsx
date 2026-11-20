@@ -85,14 +85,16 @@ export default async function HomePage({
           : "线报局 · 全网实时好价与羊毛线报"}
       </h1>
 
-      <nav className="chan-bar" aria-label="频道">
-        {topChannels.map((c) => (
-          <Link key={c.slug} className="chan" href={`/c/${c.slug}`}>
-            <b style={{ color: safeColor(c.color) }}>{c.prefix}</b>
-            {c.name}
-          </Link>
-        ))}
-      </nav>
+      <div className="chan-scroll">
+        <nav className="chan-bar" aria-label="频道">
+          {topChannels.map((c) => (
+            <Link key={c.slug} className="chan" href={`/c/${c.slug}`}>
+              <b style={{ color: safeColor(c.color) }}>{c.prefix}</b>
+              {c.name}
+            </Link>
+          ))}
+        </nav>
+      </div>
 
       <Feed
         items={toFeedItems(items)}

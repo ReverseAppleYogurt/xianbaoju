@@ -386,11 +386,6 @@ export default function Feed({
 
   return (
     <>
-      <div className="list-toolbar">
-        <span>共 {total} 条</span>
-        <span className="grow" />
-      </div>
-
       <ul
         className="list"
         onMouseMove={onMouseMove}
@@ -491,6 +486,12 @@ export default function Feed({
           。
         </div>
       )}
+
+      {/* 统计条放在列表末尾：顶部让位给频道横栏与首条线报，信息密度不变 */}
+      <div className="list-toolbar">
+        <span>共 {total} 条</span>
+        <span className="grow" />
+      </div>
 
       {pill > 0 && (
         <button
