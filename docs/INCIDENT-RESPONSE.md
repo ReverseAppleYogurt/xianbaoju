@@ -100,7 +100,7 @@ sudo test -x /srv/xianbaoju/deploy/self-heal.sh && echo EXEC_OK
 
 - 护栏：`node scripts/check-emergency.mjs`、`node scripts/check-emergency.mjs --self-test`（负向用例必须被抓到）。
 - 部署后：`bash deploy/verify-deployment.sh`、`curl -s http://127.0.0.1:3000/api/health`、公网首页 200。
-- 本轮证据落 `artifacts/`；`check-emergency.mjs` **尚未接入 `scripts/verify.mjs` / CI**（改判定逻辑需人逐次批准），见 `docs/ci-suggestions.md` #23。
+- 本轮证据落 `artifacts/`；`check-emergency.mjs` 由 `.github/workflows/emergency.yml` 作为独立门禁运行，但**未接入 `scripts/verify.mjs` 放行判定**（改判定逻辑需人逐次批准），见 `docs/ci-suggestions.md` #23。
 
 ## 8. 未覆盖 / 需人提供
 
