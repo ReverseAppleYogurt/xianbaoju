@@ -1190,3 +1190,88 @@
 
 > 能滚动不等于看得出能滚动：横向容器必须有静止可见的提示（箭头 / 渐隐 / 常显滚动条）；无头浏览器证明不了原生滚动条，要用 DOM 断言；渐隐要给同宽末端留白并放行点击；共享组件搬位置只改顺序不改类名；并发下只认最新 SHA 与 `DEPLOY_OK`，队列已有包就复用；PS5 远程脚本保持 ASCII；Next 16 的 CSS 在 `/_next/static/chunks/`。
 
+## 二十五、PV/UV 统计污染收口：会话豁免、UA 前缀与页面白名单（2026-11-20）
+
+> 用户质疑「今日 PV 970 / 累计 1067 不正常，是不是爬虫」。逐 visitor_key 拆开后发现**两类污染同时存在**：自家探针占 98.8%，外部扫描器又在往 `stat_events` 里灌数百条 404 路径。提交链 `56d6db0`（会话豁免 + 探针 UA）→ `f5320ac`（页面白名单 + UA 扩展）→ `68e14d2`（覆盖加固）→ `cf86489`（被并发会话连带推送）。证据：`artifacts/statscope-summary-f5320ac.json`、`artifacts/statscope2-summary-cf86489.json`、`artifacts/statscope-cleanup-f5320ac.log`。
+
+### 25.1 先拆 visitor_key，别急着怪爬虫
+
+- **现象**：当日 1067 PV，其中 `82a95f4e…` 540 次（direct）、`fd4312f3…` 514 次（external `43.143.21.3`），合计 1054 = 98.8%。
+- **根因**：前者是 `deploy/self-heal.sh` 每 6–7 秒一次 `curl` 打首页；后者是服务器本机诊断/验收脚本以公网 IP 作 Referer 回访。
+- **规则**：PV 异常先按 `visitor_key / source / path / ua` 分组，再按「单一 key 占比 > 30%」判定是否机器流量；直接说「是爬虫」没有证据价值。
+
+### 25.2 管理员豁免必须在采集点之前，验签要下沉成纯模块
+
+- **做法**：`src/lib/admin-session.ts` 只放 HMAC 验签（不 import `next/headers`），`auth.ts` 的 `isAdmin()` 与 `proxy.ts` 的 `collectPageview()` 共用同一套口径；采集点第一行就 `return`。
+- **关键**：签名格式必须与原实现逐字一致（`admin:${payload}:${epoch}` → base64url），否则线上管理员**全部掉登录**。用「黄金向量」测试固定公式与固定 secret/epoch，只让时效用相对当前时间。
+- **证据**：线上 12 次请求精确只记 6 条（3 次浏览器无 cookie + 3 次伪造 cookie 计入；3 次真管理员 cookie + 3 次 default curl 均跳过），`EXEMPTION_PASS`。
+- **规则**：任何「采集豁免」都排在安全闸门之后、`recordStat` 之前；豁免函数必须与鉴权函数同源，禁止复制一份签名逻辑。
+
+### 25.3 自家脚本 UA 要去仓库里找，不要猜
+
+在 `src/`、`scripts/`、`deploy/` 全量 grep 后得到的真实清单：
+
+| 来源 | UA |
+|---|---|
+| `deploy/self-heal.sh`、`verify-deployment.sh`、`scheduled-deploy.sh` | `curl/x.y.z` |
+| `scripts/smoke.mjs` | `xianbaoju-smoke/1.0` |
+| `scripts/loadtest.mjs` | `zhxb-loadtest/1.0` |
+| `scripts/seo-geo-audit.mjs` | `xianbaoju-seo-audit/1.0` |
+| `scripts/soak.mjs`、`check-security-headers.mjs` | Node 原生 fetch → `undici` / `node` |
+| 验收脚本 | `Python-urllib/3.11` |
+
+- **正则**：`^(curl|wget|python-requests|python-urllib|go-http-client|undici|node-fetch|node|xianbaoju-*|zhxb-*)(/|$)`，`i` 标志。
+- **必须有用例证明不误伤**：`nodejs-client/1.0`、`my-xianbaoju/1.0`、`Mozilla/5.0 (compatible; MyBot curl/7.88.1)`、`Googlebot/2.1` 全部为 false。
+- **残余**：`scripts/scan-console.mjs` 用真实 Chrome UA（CDP 模拟），UA 过滤挡不住；它只在本机 dev 用、线上不跑，属可接受缺口。
+
+### 25.4 路径黑名单挡不住扫描器 → 改真实页面路由白名单
+
+- **现象**：`stat_events` 里出现 `/.env`、`/.git/config`、`/wp-admin/*.php`、`/phpinfo.php`、`/nmaplowercheck*`、`/druid/index.html`、`/SDK/webLanguage`、`/HNAP1` 等数百条，全部按 pageview 记账。
+- **根因**：原 `shouldCollectPv` 是「排除 /api、/admin、/go、/_next、静态后缀」的黑名单，任何未知路径都放行；扫描器恰好只打未知路径。
+- **修复**：改为白名单 `isKnownPageRoute()`，只认 `src/app/(site)` 下真实存在的页面；`STATIC_ASSET_RE` 也不含 `php|jsp|asp`，不能指望它兜底。
+- **动态段必须按真实取值校验**：`/p/<id>` 用 `^[1-9]\d{0,9}$`；`/c/<slug>` 用 `^[a-z0-9][a-z0-9-]{0,63}$`（与写入侧 `isSafeSlug` 对齐）；`/rank/` 只认 `1h|3h|6h`；`/about/` 只认 `terms|privacy|group`。否则 `/c/.env`、`/about/wp-login.php` 会被当成合法页面继续计 PV。
+- **规则**：统计口径用白名单，不用黑名单；动态段按真实取值校验，不能只判断「有没有斜杠」。
+
+### 25.5 白名单必须双向校验，否则漏记与僵尸条目都发现不了
+
+- **第一版漏洞**：只扫 `src/app/(site)` 的一级目录 → `/settings/notify`（唯一真实页，两段路径）被漏记，而 `/settings`（404）却被登记。评审抓出，修复后 `settings/notify` 正常计数。
+- **第二版漏洞**：覆盖测试只验「磁盘 → 白名单」，不验「白名单 → 磁盘」，删掉页面目录却留着名字仍全绿。
+- **最终**：递归扫 `src/app` 全树（跳过 `admin`，因为它本就不计 PV），方向一（磁盘→白名单）拦漏登记，方向二（白名单→磁盘）拦 404 僵尸，方向三（`about` 子页、`rank` 窗口）拦「删目录留名字」。
+- **规则**：任何「枚举 + 分支」的判定都要有双向测试；新增页面漏登记必须让 CI 变红，而不是靠人记得。
+
+### 25.6 同一正则出现三份 → 迟早漂移
+
+- **现象**：`/^[1-9]\d{0,9}$/` 同时存在于 `src/proxy.ts`、`src/app/jump/route.ts`、`src/lib/stat-collect.ts`。
+- **修复**：只在 `stat-collect.ts` 导出，`proxy` 与 `jump` 复用；测试在**全 `src` 目录**扫描该字面量，命中数必须为 1。
+- **规则**：会被多处使用的校验规则一律单点导出；用「全目录字面量扫描」而不是「列两个文件」来防副本。
+
+### 25.7 删除线上测试数据：先备份、按 id 精确删、验 integrity
+
+- **做法**：`sqlite3` 在线备份到 `/srv/xianbaoju/.deploy-backup/zhxb-before-testpv-cleanup-<ts>.db`（278MB）→ 先 `SELECT` 打印待删行核对 path/时间 → `DELETE ... WHERE id = ? AND path IN (...)` → 复查 `total`（8410→8400）、`remain=0`、`pragma integrity_check=ok`。
+- **注意**：`stat_events` **没有 ua 列**，无法事后按 UA 清理，只能按 `id + path + created_at` 定位；当天的数据还没聚合进 `stat_daily`，删除即生效。
+- **规则**：清理线上数据必须「先备份 → 先打印 → 只删确认过的 id → 校验行数与 integrity」，不要用 `DELETE ... WHERE path LIKE '/about%'` 这类模糊条件。
+
+### 25.8 本机 dev 占着 `.next`，`verify --full` 会静默卡住
+
+- **现象**：`verify --full` 日志只有一行 `=== VERIFY BEGIN ===`，无任何步骤输出；同时存在 `next dev`（占 3000）与 `autostart-dev.ps1 -Loop` 守护。
+- **根因**：`npm run build` 与 `next dev` 共用 `.next`，build 拿不到锁就挂起；守护每 20 秒探 `/api/health`，连续 2 次失败就重启 dev，进一步加剧冲突。
+- **处置**：本地跑 `quick verify`（9 步，不含 build/smoke/contract/E2E），full 证据以干净 runner CI 为准（`ci.yml:44` 就是 `npm run verify -- --full`）。
+- **规则**：跑 full 前先 `Get-CimInstance Win32_Process` 确认没有 `next dev`；有则在真机上用「停 dev + stub 占端口」再跑，或直接用 CI 证据，不要反复重试。
+
+### 25.9 并发会话会把你的未推送提交一起带上远端
+
+- **现象**：我的 `68e14d2` 因 non-fast-forward push 失败；随后并发会话在共享工作树提交了 `cf86489`，远端 master 变成 `cf86489`，其 `parents[0]` 正是 `68e14d2`——我的改动被一起推送了。
+- **验证方式**：GitHub API 查 `commits/master` 的 `parents`，或 `git log -2`；不要只看 push 退出码。
+- **规则**：并发仓库里 push 失败先查远端 HEAD 与父链；被连带推送时只需确认「我的 SHA 在祖先链上 + CI 覆盖该 HEAD」，不要重复 rebase 或重推。
+
+### 25.10 静态页 build 期读文件：镜像与 `.dockerignore` 是隐形闸门
+
+- **现象**：`/about` 的「最近更新」一直显示「详见项目 CHANGELOG.md。」。
+- **两个叠加根因**：① 解析器只认 `- ` 列表，而 `CHANGELOG.md` 用 `1. ` 编号列表；② `.dockerignore` 排除了 `CHANGELOG.md`，build 期读不到、`COPY --from=builder` 源缺失。
+- **修复**：解析器兼容编号列表并去 markdown 标记；`.dockerignore` 放开；Dockerfile runner 复制一份；测试同时断言「文件未被排除」与「COPY 行存在」。
+- **规则**：页面在 build 期读仓库文件时，必须确认该文件**进了构建上下文**；`.dockerignore` 与 `COPY` 是两处都要检查的闸门。
+
+### 25.11 一句话
+
+> PV 异常先按 visitor_key 拆账（自家探针可能占九成）；采集豁免放在 `recordStat` 之前且与鉴权同源；UA 清单去仓库里 grep，不要猜；路径用真实页面白名单 + 动态段取值校验，黑名单挡不住扫描器；白名单要双向覆盖，正则要单点导出；删线上数据先备份再按 id 精确删；本机 dev 占 `.next` 时 full 交给干净 runner；并发仓库只认远端父链与 CI 锚点；build 期读的文件必须真的进镜像。
+
