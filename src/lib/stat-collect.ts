@@ -97,3 +97,16 @@ export function isProbeUserAgent(ua: string | null | undefined): boolean {
   if (!ua) return false;
   return PROBE_UA_RE.test(ua.trim());
 }
+
+/**
+ * 外部爬虫 UA 过滤：搜索引擎/社交抓取/SEO 工具抓的是真实页面路由，
+ * 白名单（isKnownPageRoute）挡不住它们，2026-11-20 线上画像中此类请求
+ * 混在 PV 里。与 PROBE_UA_RE 分开，避免改变「自家探针」既有语义与测试。
+ * 只按 UA 子串判断，匹配的都是公开爬虫标识；伪造 UA 仍可写入，属统计降噪非安全边界。
+ */
+const CRAWLER_UA_RE =
+  /(?:Googlebot|Baiduspider|Bingbot|YandexBot|DuckDuckBot|Sogou|360Spider|YisouSpider|Slurp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|Bytespider|bingpreview|Google-InspectionTool|Google-Read-Aloud|chrome-lighthouse|GTmetrix|UptimeRobot|Datadog|NewRelicPinger|StatusCake|Pingdom)/i;
+export function isCrawlerUserAgent(ua: string | null | undefined): boolean {
+  if (!ua) return false;
+  return CRAWLER_UA_RE.test(ua.trim());
+}

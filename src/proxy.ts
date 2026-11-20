@@ -5,7 +5,12 @@ import { isOversizedRequest } from "./lib/body-guard";
 import { clientIpFromHeaders } from "./lib/client-ip";
 import { buildCsp, cspDisabledReason, cspEnabled } from "./lib/csp";
 import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./lib/stat";
-import { isProbeUserAgent, POST_ID_RE, shouldCollectPv } from "./lib/stat-collect";
+import {
+  isCrawlerUserAgent,
+  isProbeUserAgent,
+  POST_ID_RE,
+  shouldCollectPv,
+} from "./lib/stat-collect";
 
 /**
  * Next 16 的 proxy（原 middleware）：
@@ -53,6 +58,7 @@ function collectPageview(req: NextRequest, pathname: string): void {
     // 前者避免「自己看一眼就让 PV+1 / 占掉一个 UV」，后者避免 self-heal 每 6s 打首页灌水。
     if (verifyAdminSessionToken(req.cookies.get(ADMIN_COOKIE_NAME)?.value)) return;
     if (isProbeUserAgent(req.headers.get("user-agent"))) return;
+    if (isCrawlerUserAgent(req.headers.get("user-agent"))) return;
 
     const postMatch = /^\/p\/([^/]+)\/?$/.exec(pathname);
     const channelMatch = /^\/c\/([^/]+)\/?$/.exec(pathname);

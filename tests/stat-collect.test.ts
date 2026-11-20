@@ -172,6 +172,43 @@ test("isProbeUserAgent：自家脚本与健康检查 UA 不计 PV，真实浏览
   }
 });
 
+test("isCrawlerUserAgent：外部搜索引擎/抓取/监控 UA 不计 PV，真实浏览器与自家探针不受影响", () => {
+  for (const ua of [
+    "Googlebot/2.1 (+http://www.google.com/bot.html)",
+    "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+    "Mozilla/5.0 (compatible; Baiduspider/2.0; +http://www.baidu.com/search/spider.html)",
+    "Bingbot/2.0",
+    "Mozilla/5.0 (compatible; YandexBot/3.0)",
+    "facebookexternalhit/1.1",
+    "Twitterbot/1.0",
+    "Mozilla/5.0 (compatible; AhrefsBot/7.0)",
+    "SemrushBot/7~bl",
+    "DotBot/1.2",
+    "Bytespider",
+    "Google-InspectionTool/1.0",
+    "UptimeRobot/2.0",
+    "Pingdom.com_bot_version_1.4",
+  ]) {
+    assert.equal(collect.isCrawlerUserAgent(ua), true, ua);
+  }
+  for (const ua of [
+    null,
+    undefined,
+    "",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari/605.1",
+    "curl/7.88.1",
+    "xianbaoju-smoke/1.0",
+    "nodejs-client/1.0",
+    "my-xianbaoju/1.0",
+  ]) {
+    assert.equal(collect.isCrawlerUserAgent(ua), false, String(ua));
+  }
+  // 两个判定互不串味：Googlebot 是爬虫但不是自家探针；curl 是探针但不是爬虫
+  assert.equal(collect.isProbeUserAgent("Googlebot/2.1"), false);
+  assert.equal(collect.isCrawlerUserAgent("curl/7.88.1"), false);
+});
+
 test("白名单与 src/app 路由双向一致：新增页面漏登记与 404 僵尸条目都会变红", () => {
   const root = new URL("../src/app/", import.meta.url);
   const routes: string[] = [];
