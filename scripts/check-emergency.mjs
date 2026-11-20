@@ -33,6 +33,8 @@ const FILES = [
   "deploy/integrity-baseline.sh",
   "deploy/setup-server.sh",
   "scripts/prune-activities.mjs",
+  "scripts/auto-prune-activities.mjs",
+  "deploy/activities-prune-cron.sh",
   "scripts/push-git-bundle.mjs",
   "docs/INCIDENT-RESPONSE.md",
   "docs/OPENAPI-CJX8.md",
@@ -75,6 +77,30 @@ if (process.argv.includes("--self-test")) {
       (t) => t.replace('process.argv.includes("--apply")', "true"),
     ],
     [
+      "auto-prune defaults to apply",
+      "scripts/auto-prune-activities.mjs",
+      (t) => t.replace('process.argv.includes("--apply")', "true"),
+    ],
+    [
+      "auto-prune loses published-only filter",
+      "scripts/auto-prune-activities.mjs",
+      (t) => t.replace("is_active = 1 AND end_at IS NOT NULL", "end_at IS NOT NULL"),
+    ],
+    [
+      "auto-prune cron loses flock",
+      "deploy/activities-prune-cron.sh",
+      (t) => t.replace("flock -n 9", "true"),
+    ],
+    [
+      "setup loses activities cron install",
+      "deploy/setup-server.sh",
+      (t) =>
+        t.replace(
+          "20 3 * * * root $APP_DIR/deploy/activities-prune-cron.sh",
+          "20 3 * * * root true"
+        ),
+    ],
+    [
       "SOP loses human-action section",
       "docs/INCIDENT-RESPONSE.md",
       (t) => t.replaceAll("需人动作", "已删除"),
@@ -107,6 +133,8 @@ const check = (name, ok, why) => checks.push({ name, ok: Boolean(ok), why: why |
 const heal = read("deploy/self-heal.sh");
 const baseline = read("deploy/integrity-baseline.sh");
 const prune = read("scripts/prune-activities.mjs");
+const autoPrune = read("scripts/auto-prune-activities.mjs");
+const pruneCron = read("deploy/activities-prune-cron.sh");
 const sop = read("docs/INCIDENT-RESPONSE.md");
 const setup = read("deploy/setup-server.sh");
 const wf = read(".github/workflows/emergency.yml");
@@ -257,6 +285,74 @@ check(
 );
 check("prune-activities warns to stop web on apply", prune.includes("请先停掉 web"));
 check("prune-activities discloses physical delete", prune.includes("Physical DELETE"));
+
+check("auto-prune-activities.mjs exists", autoPrune.length > 1000);
+check(
+  "auto-prune defaults to dry-run",
+  autoPrune.includes('process.argv.includes("--apply")') && autoPrune.includes("dry-run")
+);
+check("auto-prune only targets published rows", autoPrune.includes("is_active = 1 AND end_at"));
+check(
+  "auto-prune never writes is_active",
+  !autoPrune.includes("UPDATE activities") && !autoPrune.includes("is_active = 0")
+);
+check(
+  "auto-prune uses full timestamp cutoff",
+  autoPrune.includes("getUTCHours()") && autoPrune.includes("end_at < ?")
+);
+check(
+  "auto-prune has retention days",
+  autoPrune.includes("--retention-days=") && autoPrune.includes("retentionDays")
+);
+check(
+  "auto-prune has kill switch",
+  autoPrune.includes("ACTIVITIES_PRUNE_ENABLED") && autoPrune.includes('!== "0"')
+);
+check(
+  "auto-prune exports rows before delete",
+  autoPrune.includes("activities-prune-auto-") &&
+    autoPrune.includes("writeFileSync") &&
+    autoPrune.indexOf("writeFileSync") < autoPrune.indexOf("DELETE FROM activities")
+);
+check(
+  "auto-prune backs up before delete",
+  autoPrune.includes(".bak-activities-auto-") &&
+    autoPrune.includes("await reader.backup") &&
+    autoPrune.indexOf("await reader.backup") < autoPrune.indexOf("DELETE FROM activities")
+);
+check(
+  "auto-prune caps old backups and exports",
+  autoPrune.includes("keepBackups") && autoPrune.includes("keepExports")
+);
+check(
+  "prune cron has its own flock",
+  pruneCron.includes("flock -n 9") && pruneCron.includes("xianbaoju-activities-prune.lock")
+);
+check(
+  "prune cron maps container DB path",
+  pruneCron.includes("/app/data/*") && pruneCron.includes("APP_DIR/data/")
+);
+check(
+  "prune cron reads env without rebuild",
+  pruneCron.includes("ACTIVITIES_PRUNE_ENABLED") &&
+    pruneCron.includes("ACTIVITIES_PRUNE_RETENTION_DAYS") &&
+    pruneCron.includes('sub(/\\r$/, "")') &&
+    autoPrune.includes('.trim() !== "0"')
+);
+check(
+  "setup installs activities prune cron",
+  setup.includes("/etc/cron.d/xianbaoju-activities") &&
+    setup.includes("deploy/activities-prune-cron.sh")
+);
+check(
+  "setup hardens activities prune log",
+  setup
+    .split("\n")
+    .some(
+      (line) =>
+        line.includes("/var/log/xianbaoju-activities-prune.log") && line.includes("chmod 600")
+    )
+);
 
 check("INCIDENT-RESPONSE.md exists", sop.length > 800);
 check(

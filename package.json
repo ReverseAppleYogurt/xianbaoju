@@ -10,6 +10,8 @@
     "db:backup": "node scripts/backup.mjs",
     "db:stats": "node scripts/db-stats.mjs",
     "db:prune": "node scripts/prune.mjs",
+    "activities:prune": "node scripts/auto-prune-activities.mjs",
+    "activities:prune:apply": "node scripts/auto-prune-activities.mjs --apply",
     "stats:rollup": "node scripts/aggregate-stats.mjs",
     "dev:restart": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/dev-restart.ps1",
     "dev:safe": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/start-dev.ps1",

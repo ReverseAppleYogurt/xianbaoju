@@ -1275,3 +1275,47 @@
 
 > PV 异常先按 visitor_key 拆账（自家探针可能占九成）；采集豁免放在 `recordStat` 之前且与鉴权同源；UA 清单去仓库里 grep，不要猜；路径用真实页面白名单 + 动态段取值校验，黑名单挡不住扫描器；白名单要双向覆盖，正则要单点导出；删线上数据先备份再按 id 精确删；本机 dev 占 `.next` 时 full 交给干净 runner；并发仓库只认远端父链与 CI 锚点；build 期读的文件必须真的进镜像。
 
+## 二十六、2026-11-20 已发布过期活动自动清理（调度接入）
+
+> 需求「建立过期清理机制，已发布的过期活动自动清理」。落点：新增专用脚本 + cron.d + 护栏 + 文档；不改既有人工全量脚本的安全语义。
+
+### 26.1 「已发布」映射到现有 `is_active`，不造新字段
+
+- **现象**：activities 表没有 `published/status` 字段，只有 `is_active`（`src/lib/schema.ts:90-100`）与迁移追加的 `content/code`。
+- **判据**：用户口径的「已发布」映射为 `is_active=1`；未发布/已撤下的活动不在清理范围。
+- **规则**：新脚本的 where 必须带 `is_active = 1 AND end_at < ?`；用负向用例（去掉该过滤必须判红）锁死，不靠注释承诺。
+
+### 26.2 不能用 `is_active=0` 代替「清理」
+
+- **现象**：`/huodong` 的 `getActivitiesWithState()` 把 `is_active=1` 的行按 `end_at` 分成「进行中 / 已结束存档」两段（`src/lib/queries.ts:299-316`）。
+- **根因**：把过期行置 `is_active=0` 会让存档区整段消失——这是既有 `prune-activities.mjs` 明确禁止的写法。
+- **修复**：自动脚本沿用物理删除，但只删超过保留期的行；刚过期的活动仍留在存档区可见。
+- **规则**：改状态字段前先看所有读取方的分组语义；「下架」与「清理存档」是两个产品动作，不可混用。
+
+### 26.3 人工脚本与自动脚本分家
+
+- **现象**：`prune-activities.mjs` 的设计前提是「人批准 `--apply`、先停 web」，`check-emergency.mjs` 有 9 项断言锁住该语义。
+- **修复**：新增 `auto-prune-activities.mjs` 专供 cron：WAL online backup + `busy_timeout=10000`、无需停 web；原脚本及其断言一字不改。
+- **规则**：同一张表可并行「人工全量」与「自动限量」两条通道，但必须不同脚本、备份/导出用不同文件名前缀、护栏分别覆盖；不要给原脚本加 `--auto` 把人工审批门拆掉。
+
+### 26.4 宿主机 cron 必须读 `.env.local` 并映射容器路径
+
+- **现象**：`.env.local` 给容器写 `DB_PATH=/app/data/zhxb.db`，cron 在宿主机执行会找不到该文件（`stats-cron.sh` 2026-11-19 已踩过）。
+- **修复**：wrapper 用 awk 读 key，把 `/app/data/*` 映射成 `$APP_DIR/data/*`；同样处理 `TZ_OFFSET` / `ACTIVITIES_PRUNE_ENABLED` / `ACTIVITIES_PRUNE_RETENTION_DAYS`。
+- **规则**：新增宿主机 cron 一律复用 `stats-cron.sh` 的「读 env + 路径映射 + flock + cd APP_DIR」四件套；路径映射与 flock 断言进护栏。
+
+### 26.5 自动循环自带容量上限与急停
+
+- **做法**：备份保留 7 天、导出保留 30 天，按 mtime 清理旧文件；`ACTIVITIES_PRUNE_ENABLED=0` 时脚本 exit 0 且不读 DB；dry-run 严格只读（不建 `artifacts/`、不删旧文件）。
+- **踩坑（独立评审抓到）**：`.env.local` 里手写 `ACTIVITIES_PRUNE_ENABLED=0\r`（CRLF）或尾随空格时，awk 原样导出、`!== "0"` 判真，急停静默失效——文案承诺的「无需 rebuild 急停」直接被推翻。修复：wrapper 的 `read_env` 剥 `\r` / 首尾空白 / 行内注释，node 侧再 `.trim()`；11.1 已有同款 CRLF 教训，本次属于「已知坑未吸收」，护栏已补对应断言。
+- **规则**：任何每日 cron 都要回答「产物往哪堆、怎么停」；没有容量上限的备份/导出等于把磁盘当垃圾桶（本机 C 盘曾 0 字节，见 15.1）；急停开关必须按最脏的手工编辑方式测试。
+
+### 26.6 护栏要证明自己能判红
+
+- **做法**：`check-emergency.mjs` 新增 15 项断言 + 4 个负向用例（默认 apply、去掉发布过滤、cron 去 flock、setup 不装 cron），`--self-test` 必须全部被捕获。
+- **规则**：新增安全语义时同步加负向用例；只加正向断言无法证明断言真的在检查（19.5 已有同款教训）。
+
+### 26.7 一句话
+
+> 「已发布」先映射到现有字段而不是造新列；过期不等于可下架，存档区语义先看读取方；人工全量与自动限量分脚本，别拆人工审批门；cron 读 env 要映射容器路径；循环产物要有保留期和急停；护栏要能自证判红。
+

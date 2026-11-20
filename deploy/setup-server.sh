@@ -127,11 +127,11 @@ else
   certbot_ok=0
 fi
 
-echo "==> 7/7 安装免费 cron（采集 + 健康拨测 + 自愈 + 完整性；回填已改为按需 API 触发）"
+echo "==> 7/7 安装免费 cron（采集 + 健康拨测 + 自愈 + 完整性 + 过期活动清理；回填已改为按需 API 触发）"
 # 拨测日志会带采集源名/停滞明细，先建 0600 文件，避免同机任意用户可读。
 # 2026-11-16 扫描 H1：cjx8 HTML 列表源与回填脚本/ cron 已下线，不再创建 backfill 日志。
-touch /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-self-heal.log /var/log/xianbaoju-integrity.log
-chmod 600 /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-self-heal.log /var/log/xianbaoju-integrity.log
+touch /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-self-heal.log /var/log/xianbaoju-integrity.log /var/log/xianbaoju-activities-prune.log
+chmod 600 /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-self-heal.log /var/log/xianbaoju-integrity.log /var/log/xianbaoju-activities-prune.log
 chmod +x "$APP_DIR"/deploy/*.sh
 cat > /etc/cron.d/xianbaoju <<EOF
 SHELL=/bin/bash
@@ -151,6 +151,16 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 */10 * * * * root $APP_DIR/deploy/integrity-baseline.sh check >> /var/log/xianbaoju-integrity.log 2>&1
 EOF
 chmod 644 /etc/cron.d/xianbaoju
+# 过期活动清理独立 cron.d：每日 03:20（UTC+8），只删 is_active=1 且超保留期的行。
+# 不并入主 cron.d，避免 CRON_TZ 影响采集/健康/自愈（与 stats-cron.sh 同范式）；
+# .env.local 的 ACTIVITIES_PRUNE_ENABLED=0 可紧急停清理，无需 rebuild。
+cat > /etc/cron.d/xianbaoju-activities <<EOF_CRON
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+CRON_TZ=Asia/Shanghai
+20 3 * * * root $APP_DIR/deploy/activities-prune-cron.sh >> /var/log/xianbaoju-activities-prune.log 2>&1
+EOF_CRON
+chmod 644 /etc/cron.d/xianbaoju-activities
 # 出站闸门的 @reboot 持久化：egress-guard.sh check 把 cron.d 的 PATH/SHELL/@reboot
 # 三项列为必检。历史上靠手工安装，重装新机必然缺这项导致部署验收 FAIL（2026-11-17 扫描 H3）。
 # cron 不继承 /etc/crontab 的 PATH，必须显式写全 /usr/sbin（ip/docker/iptables 在此）。

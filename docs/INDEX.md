@@ -2,7 +2,7 @@
 
 > **这份文件是「换人 / 换 AI 接手」的唯一入口。** 新会话、新同事先读这一页，再按需跳转。
 > 原则：这里只放**索引与硬事实**（路径、地址、命令、判据），教程与长篇分析留在各自文档里，避免两处漂移。
-> 最后核对：**2026-11-17**。数字类信息一律用「现场命令」核对，不要照抄本文快照。
+> 最后核对：**2026-11-20**。数字类信息一律用「现场命令」核对，不要照抄本文快照。
 
 ---
 
@@ -109,7 +109,7 @@ npm scripts（按用途分组，完整表见 `package.json`）：
 | 起服务 | `dev:safe`（推荐，WMI 常驻）、`dev:restart`、`dev:watch`（守护）、`dev`（裸起） |
 | 冒烟/浏览器 | `smoke`、`scan:console`、`e2e`、`e2e:all`、`e2e:visual`、`e2e:update` |
 | 压测 | `loadtest`、`soak -- --duration=180 --spawn` |
-| 数据运维 | `db:backup`、`db:prune`、`db:reset`（危险） |
+| 数据运维 | `db:backup`、`db:prune`、`activities:prune`（dry-run）/ `activities:prune:apply`（写库）、`db:reset`（危险） |
 | 采集 | `worker:run`（可带源 id）、`probe:authors`、`import:comments`、`backfill:images` |
 | 联盟转链 | `affiliate:check`（先跑它看真实错误码）、`affiliate:backfill`、`affiliate:report` |
 | SEO/巡检 | `seo:audit`、`links:relabel` |
@@ -121,6 +121,7 @@ npm scripts（按用途分组，完整表见 `package.json`）：
 - `scripts/check-docker.mjs`：校验 Dockerfile / compose 一致性，`--out` 落盘；本机无 docker，交给 CI。
 - `scripts/{dev-restart,start-dev,watch-dev,autostart-dev}.ps1`：dev 生命周期。**后台起服务必须用 `Invoke-CimMethod Win32_Process Create`**（`Start-Process` 起的子进程会随工具调用结束被回收）。
 - `scripts/{backup,restore,backup-drill}.mjs`：在线备份 / 恢复 / 恢复演练。
+- `scripts/auto-prune-activities.mjs` + `deploy/activities-prune-cron.sh`：每日 03:20 清「已发布（`is_active=1`）且超保留期（默认 90 天）」的过期活动；默认 dry-run、不写 `is_active`、在线备份 + 导出 + `ACTIVITIES_PRUNE_ENABLED=0` 急停。人工全量清理仍走 `scripts/prune-activities.mjs`（需人批准）。见 BUG经验录 26.1–26.7。
 - `scripts/rotate-secrets.mjs`、`check-prod-config.mjs`、`check-security-headers.mjs`、`check-build-context.mjs`：上线前后自检。
 - 存量回填脚本（`cjx8-detail-backfill` / `cjx8-image-backfill` 等）与两条回填 cron 已于 2026-11-12 下线（cjx8 收敛为官方 OpenAPI 单源）；详情回填仍可通过 `POST /api/worker/run` 的 `backfillDetail` / `backfillPostId(s)` 参数按需触发，图片随新采集入库。
 - `deploy/verify-deployment.sh`：**部署后真机验收**（PASS/FAIL 必检 + TODO 待落地），在服务器上跑。
@@ -170,7 +171,7 @@ $opts = @('-c','http.version=HTTP/1.1','-c','credential.helper=','-c','credentia
 | 容器 | `ciying-web` 只监听 `127.0.0.1:3000`，前置 nginx 反代；`TRUST_PROXY=nginx`（compose 注入） |
 | nginx | `/etc/nginx/sites-available/xianbaoju` → sites-enabled；改前先 `cp` 带时间戳备份 |
 | 数据 | `/srv/xianbaoju/data/zhxb.db`；备份 `/srv/xianbaoju/backups/`（700:999） |
-| cron | `/etc/cron.d/xianbaoju`：`*/5` 主采（非 cjx8）、`*` cjx8 官方 OpenAPI 快采、`*` health、`*` self-heal、`*/10` integrity、`15 5` docker prune。图片/详情回填 cron 已于 2026-11-12 下线（改按需 API 触发）。**两把独立 flock**：`worker-main.lock` / `worker-cjx8.lock`（共用一把会让快轮挤掉主轮，见 BUG经验录 16.1）；失败不再 `|| true` 吞掉（2026-11-16 扫描 H6） |
+| cron | `/etc/cron.d/xianbaoju`：`*/5` 主采（非 cjx8）、`*` cjx8 官方 OpenAPI 快采、`*` health、`*` self-heal、`*/10` integrity、`15 5` docker prune。图片/详情回填 cron 已于 2026-11-12 下线（改按需 API 触发）。**两把独立 flock**：`worker-main.lock` / `worker-cjx8.lock`（共用一把会让快轮挤掉主轮，见 BUG经验录 16.1）；失败不再 `|| true` 吞掉（2026-11-16 扫描 H6）；另有独立 `/etc/cron.d/xianbaoju-activities`：每日 03:20 自动清理已发布过期活动（保留期 90 天，`ACTIVITIES_PRUNE_ENABLED=0` 急停），见 BUG经验录 26.4 |
 | 密钥 | 全在 `/srv/xianbaoju/.env.local`（`ADMIN_PASSWORD` / `ADMIN_SECRET` / `USER_SECRET` / `WORKER_TOKEN` / `IMG_PROXY_SECRET` / `ADMIN_SESSION_EPOCH` …）。**只记位置，不记值**；权限必须 600 |
 | 构建镜像源 | `.env.local` 含 `APT_MIRROR=mirrors.tencentyun.com`、`NPM_REGISTRY=https://registry.npmmirror.com`；不配则容器构建走官方源会卡 6+ 分钟（16.5） |
 
@@ -204,7 +205,7 @@ curl -s -o /dev/null -w '%{http_code}\n' http://127.0.0.1:3000/api/health
 
 | 文档 | 内容 |
 |---|---|
-| `docs/BUG经验录.md` | **主力**。按根因分类，每条含现象→根因→修复→可复用规则；被证伪的假设标「❌ 已证伪」并留数据。章节：速查 6 条 / 一 假实现与调用方遗漏 / 二 测量方法错误 / 三 框架机制 / 四 性能反直觉 / 五 外部依赖与平台陷阱 / 六 数据正确性 / 七 工程流程与协作 / 八 改动后验证顺序 / 九 联盟转链 / 十 CSP 与 Trusted Types / 十一 Linux 配置必须 LF / 十二 边界缓解与 bug 扫描 / 十三 安全收口与并发交付 / 十四 SEO / GEO 多 agent 交付与外循环环境（14.1–14.10）/ 十五 工具链静默失败与文档工程（15.1–15.7，含待落地约束建议单）/ **十六 生产双通道采集与部署加固（16.1–16.10：分锁、超时与锁同层、单源隔离、源码漂移、镜像源、HTTP 下 CSP 升级、静态限流、静默失效、私钥路径、cjx8 字段实测）** / **十七 主题 / 上班模式状态分叉与无 JS 脱困（17.1–17.12，含产品定义纠偏、改前改后同命令证据、批复收口、截图回归、独立评审闭环与生产项落地）** / **十八 Trusted Types A/B 对照实验与证据门槛（18.1–18.9：对照组必须全绿、用例须走软导航、响应头证自变量、四锚点+日志锚行、判据脚本自检、逐失败块归因、PS5 正则坑、后台启动被拦改同步）** / **十九 2026-11-14 多轮交付复盘（19.1–19.8：远程脚本 stdin、cjx8 游标回退、compose pids 冲突、分级自愈开关、护栏假绿、tag 判重、文档漂移治理）** / **二十 2026-11-16/17 多 agent 扫描→修复→评审→部署与建议先核实（20.1–20.7：门禁 falsy 假绿、SSRF 逐跳测试入口与目标分离、蓝绿按 active 指针探活、切流验收单探测竞态、执行旧建议前先现场核实、远程 bash 两层解析）** / **二十一 2026-11-15 线上整库补齐、脏数据清理与 cjx8 评论回采（21.1–21.7：旧库缺源致内容少、FTS 触发器 cjk_tokens 阻 raw 写入、脏数据启发式清理、OpenAPI 无评论须回访详情页、URL 锚定正则防后缀仿冒、worker 分批回填、部署锚点与 HEAD 分离）** / **二十二 蓝绿无损部署、零中断验证与回滚证据（22.1–22.7：build 与切流分离、两个独立服务、service 标签残留、切流后回滚、静态门禁自检、故意失败包构造）** / **二十三 统计系统落地与三类「看起来对、实际没生效」（23.1–23.5：Next16 proxy 禁 runtime、SEED_DEMO 判 fresh 只看 posts、容器 DB_PATH 进宿主机 cron 须映射、两类假证据、哨兵退出码与多 agent 隔离评审）** / **二十四 前端「可见性」验收与单行频道栏（24.1–24.8：隐藏滚动条等于删可发现性、无头浏览器证明不了滚动条可见、渐隐末端留白、共享组件搬统计条、并发 CI 取消与队列复用、PS5 无 BOM 中文、Next16 CSS 在 chunks）** / **二十五 PV/UV 统计污染收口（25.1–25.11：先按 visitor_key 拆账、管理员会话豁免与验签同源、自家脚本 UA 清单、页面路由白名单与动态段取值校验、白名单双向覆盖、正则单点、测试数据清理、本机 dev 占 .next、并发提交连带、build 期文件必须进镜像）** |
+| `docs/BUG经验录.md` | **主力**。按根因分类，每条含现象→根因→修复→可复用规则；被证伪的假设标「❌ 已证伪」并留数据。章节：速查 6 条 / 一 假实现与调用方遗漏 / 二 测量方法错误 / 三 框架机制 / 四 性能反直觉 / 五 外部依赖与平台陷阱 / 六 数据正确性 / 七 工程流程与协作 / 八 改动后验证顺序 / 九 联盟转链 / 十 CSP 与 Trusted Types / 十一 Linux 配置必须 LF / 十二 边界缓解与 bug 扫描 / 十三 安全收口与并发交付 / 十四 SEO / GEO 多 agent 交付与外循环环境（14.1–14.10）/ 十五 工具链静默失败与文档工程（15.1–15.7，含待落地约束建议单）/ **十六 生产双通道采集与部署加固（16.1–16.10：分锁、超时与锁同层、单源隔离、源码漂移、镜像源、HTTP 下 CSP 升级、静态限流、静默失效、私钥路径、cjx8 字段实测）** / **十七 主题 / 上班模式状态分叉与无 JS 脱困（17.1–17.12，含产品定义纠偏、改前改后同命令证据、批复收口、截图回归、独立评审闭环与生产项落地）** / **十八 Trusted Types A/B 对照实验与证据门槛（18.1–18.9：对照组必须全绿、用例须走软导航、响应头证自变量、四锚点+日志锚行、判据脚本自检、逐失败块归因、PS5 正则坑、后台启动被拦改同步）** / **十九 2026-11-14 多轮交付复盘（19.1–19.8：远程脚本 stdin、cjx8 游标回退、compose pids 冲突、分级自愈开关、护栏假绿、tag 判重、文档漂移治理）** / **二十 2026-11-16/17 多 agent 扫描→修复→评审→部署与建议先核实（20.1–20.7：门禁 falsy 假绿、SSRF 逐跳测试入口与目标分离、蓝绿按 active 指针探活、切流验收单探测竞态、执行旧建议前先现场核实、远程 bash 两层解析）** / **二十一 2026-11-15 线上整库补齐、脏数据清理与 cjx8 评论回采（21.1–21.7：旧库缺源致内容少、FTS 触发器 cjk_tokens 阻 raw 写入、脏数据启发式清理、OpenAPI 无评论须回访详情页、URL 锚定正则防后缀仿冒、worker 分批回填、部署锚点与 HEAD 分离）** / **二十二 蓝绿无损部署、零中断验证与回滚证据（22.1–22.7：build 与切流分离、两个独立服务、service 标签残留、切流后回滚、静态门禁自检、故意失败包构造）** / **二十三 统计系统落地与三类「看起来对、实际没生效」（23.1–23.5：Next16 proxy 禁 runtime、SEED_DEMO 判 fresh 只看 posts、容器 DB_PATH 进宿主机 cron 须映射、两类假证据、哨兵退出码与多 agent 隔离评审）** / **二十四 前端「可见性」验收与单行频道栏（24.1–24.8：隐藏滚动条等于删可发现性、无头浏览器证明不了滚动条可见、渐隐末端留白、共享组件搬统计条、并发 CI 取消与队列复用、PS5 无 BOM 中文、Next16 CSS 在 chunks）** / **二十五 PV/UV 统计污染收口（25.1–25.11：先按 visitor_key 拆账、管理员会话豁免与验签同源、自家脚本 UA 清单、页面路由白名单与动态段取值校验、白名单双向覆盖、正则单点、测试数据清理、本机 dev 占 .next、并发提交连带、build 期文件必须进镜像）** / **二十六 已发布过期活动自动清理（26.1–26.7：映射 is_active、存档区语义、人工/自动分脚本、cron 路径映射、保留期与急停、护栏自证判红）** |
 | `docs/会话交接.md` | 早期会话流水（v0.9.13 及以前），含 23 条踩坑清单与取数策略。**已不是入口**，只作历史参考 |
 | `docs/ci-suggestions.md` | 26 条「同类错误复发 → 约束建议单」，含待人类决策项（如 #19 CSP/Trusted Types、#22 文档锚点校验、#23 应急预案、#24 护栏自检、#25 picomatch dev-only ReDoS、#26 prettier 假绿） |
 | `docs/上线清单.md`、`上线就绪报告-20261109.md` | 上线验收表与外部依赖 |
