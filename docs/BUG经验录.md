@@ -1313,6 +1313,7 @@
 - **做法**：备份保留 7 天、导出保留 30 天，按 mtime 清理旧文件；`ACTIVITIES_PRUNE_ENABLED=0` 时脚本 exit 0 且不读 DB；dry-run 严格只读（不建 `artifacts/`、不删旧文件）。
 - **踩坑（独立评审抓到）**：`.env.local` 里手写 `ACTIVITIES_PRUNE_ENABLED=0\r`（CRLF）或尾随空格时，awk 原样导出、`!== "0"` 判真，急停静默失效——文案承诺的「无需 rebuild 急停」直接被推翻。修复：wrapper 的 `read_env` 剥 `\r` / 首尾空白 / 行内注释，node 侧再 `.trim()`；11.1 已有同款 CRLF 教训，本次属于「已知坑未吸收」，护栏已补对应断言。
 - **规则**：任何每日 cron 都要回答「产物往哪堆、怎么停」；没有容量上限的备份/导出等于把磁盘当垃圾桶（本机 C 盘曾 0 字节，见 15.1）；急停开关必须按最脏的手工编辑方式测试。
+- **线上实测补充（2026-11-20）**：`.env.local` 显式写入 `ACTIVITIES_PRUNE_ENABLED=1` 后，cron wrapper 的 `read_env` 会用文件值覆盖外部 `sudo env ACTIVITIES_PRUNE_ENABLED=0` 注入——因此**正式急停路径只有改 `.env.local` 一条**（文档已如此写）；实测把文件改成 `0` 跑 wrapper 得到 `enabled=false, skipped`，恢复 `1` 后 diff 为空、权限仍 0600。若将来要支持「不改文件的临时急停」，需在 wrapper 增加「外部环境值优先」分支并补护栏，属新需求。
 
 ### 26.6 护栏要证明自己能判红
 
