@@ -56,7 +56,7 @@ export default async function AdminHome() {
         </div>
         <div className="stat">
           <b>{stat.online}</b>
-          <span>当前在线（仅后台可见）</span>
+          <span>近 5 分钟在线（仅后台可见）</span>
         </div>
       </div>
 

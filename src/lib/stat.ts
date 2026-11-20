@@ -1,5 +1,6 @@
 import { createHmac } from "node:crypto";
 import { all, one, run, runNoCache } from "./db";
+import { stamp } from "./format";
 
 export type StatSourceType = "direct" | "search" | "external" | "utm";
 export type StatEventKind = "pageview" | "click";
@@ -16,7 +17,6 @@ export type StatRecord = {
   source: string;
 };
 
-const pad = (n: number) => String(n).padStart(2, "0");
 const clip = (value: unknown, max: number) => String(value ?? "").slice(0, max);
 
 // 只保留 referer 的 hostname，绝不落完整 URL（query 里常带 token / code）
@@ -96,16 +96,13 @@ export function makeVisitorKey(input: { ip: string; ua: string; day: string }): 
 }
 
 /**
- * 站点时区（默认 UTC+8）墙钟时间，与 scripts/prune.mjs:29-37 同款口径：
- * 用 UTC getters 读位移后的时间戳，不依赖容器 TZ。
+ * 站点时区墙钟时间。统一委托给 format.ts 的 stamp()：
+ * 它按 TZ_OFFSET > SITE_TZ(IANA) > 默认 UTC+8 解析，与 getStats/queries 的
+ * stampMinutesAgo 完全同口径，消除只配 SITE_TZ 时「今日」跨零点错位。
+ * 默认无环境变量时结果与旧实现逐字相同（Asia/Shanghai 无 DST）。
  */
 export function todayStamp(d: Date = new Date()): string {
-  const m = /^([+-]?)(\d{1,2})(?::?(\d{2}))?$/.exec((process.env.TZ_OFFSET ?? "").trim());
-  const offsetMin = m ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3] ?? 0)) : 8 * 60;
-  const t = new Date(d.getTime() + offsetMin * 60_000);
-  const date = `${t.getUTCFullYear()}-${pad(t.getUTCMonth() + 1)}-${pad(t.getUTCDate())}`;
-  const time = `${pad(t.getUTCHours())}:${pad(t.getUTCMinutes())}:${pad(t.getUTCSeconds())}`;
-  return `${date} ${time}`;
+  return stamp(d);
 }
 
 /** 今天的 YYYY-MM-DD，与 created_at 前缀同格式，可直接 substr 比较 */
@@ -150,12 +147,20 @@ async function statOverviewInner(): Promise<{
   posts: Array<{ target_id: number; clicks: number; pv: number }>;
 }> {
   const day = todayDate();
+  // created_at 是站点时区墙钟字符串（YYYY-MM-DD HH:MM:SS），字典序即时间序。
+  // 用 [dayStart, dayEnd) 范围查询命中 idx_stat_events_created，替代 substr()
+  // 全表扫描；口径与 aggregate-stats.mjs / statSeries 的 dayStart/dayEnd 一致。
+  const dayStart = `${day} 00:00:00`;
+  const nextDayDate = new Date(`${day}T00:00:00.000Z`);
+  nextDayDate.setUTCDate(nextDayDate.getUTCDate() + 1);
+  const dayEndExclusive = `${nextDayDate.toISOString().slice(0, 10)} 00:00:00`;
   const cutoff = todayStamp(new Date(Date.now() - 5 * 60_000));
 
   const totals = await one<{ pv: number; uv: number }>(
     `SELECT COUNT(*) AS pv, COUNT(DISTINCT visitor_key) AS uv
-       FROM stat_events WHERE kind = 'pageview' AND substr(created_at, 1, 10) = ?`,
-    [day]
+       FROM stat_events
+      WHERE kind = 'pageview' AND created_at >= ? AND created_at < ?`,
+    [dayStart, dayEndExclusive]
   );
   const onlineRow = await one<{ uv: number }>(
     `SELECT COUNT(DISTINCT visitor_key) AS uv
@@ -165,34 +170,34 @@ async function statOverviewInner(): Promise<{
   const sources = await all<{ source_type: string; source: string; pv: number }>(
     `SELECT source_type, source, COUNT(*) AS pv
        FROM stat_events
-      WHERE kind = 'pageview' AND substr(created_at, 1, 10) = ?
+      WHERE kind = 'pageview' AND created_at >= ? AND created_at < ?
       GROUP BY source_type, source
       ORDER BY pv DESC
       LIMIT 10`,
-    [day]
+    [dayStart, dayEndExclusive]
   );
   const channels = await all<{ channel_slug: string; clicks: number; pv: number }>(
     `SELECT channel_slug,
             COUNT(CASE WHEN kind = 'click' THEN 1 END) AS clicks,
             COUNT(CASE WHEN kind = 'pageview' THEN 1 END) AS pv
        FROM stat_events
-      WHERE substr(created_at, 1, 10) = ? AND channel_slug <> ''
+      WHERE created_at >= ? AND created_at < ? AND channel_slug <> ''
       GROUP BY channel_slug
       ORDER BY clicks DESC, pv DESC
       LIMIT 10`,
-    [day]
+    [dayStart, dayEndExclusive]
   );
   const posts = await all<{ target_id: number; clicks: number; pv: number }>(
     `SELECT target_id,
             COUNT(CASE WHEN kind = 'click' THEN 1 END) AS clicks,
             COUNT(CASE WHEN kind = 'pageview' THEN 1 END) AS pv
        FROM stat_events
-      WHERE substr(created_at, 1, 10) = ?
+      WHERE created_at >= ? AND created_at < ?
         AND target_type = 'post' AND target_id > 0
       GROUP BY target_id
       ORDER BY clicks DESC, pv DESC
       LIMIT 10`,
-    [day]
+    [dayStart, dayEndExclusive]
   );
 
   return {
@@ -401,9 +406,13 @@ export async function rollupStatDay(
   dateStr: string
 ): Promise<{ date: string; events: number; days: number }> {
   const date = /^\d{4}-\d{2}-\d{2}$/.test(dateStr) ? dateStr : todayDate();
+  const dayStart = `${date} 00:00:00`;
+  const nextDayDate = new Date(`${date}T00:00:00.000Z`);
+  nextDayDate.setUTCDate(nextDayDate.getUTCDate() + 1);
+  const dayEndExclusive = `${nextDayDate.toISOString().slice(0, 10)} 00:00:00`;
   const ev = await one<{ c: number }>(
-    "SELECT COUNT(*) AS c FROM stat_events WHERE substr(created_at, 1, 10) = ?",
-    [date]
+    "SELECT COUNT(*) AS c FROM stat_events WHERE created_at >= ? AND created_at < ?",
+    [dayStart, dayEndExclusive]
   );
   const events = Number(ev?.c ?? 0);
 
@@ -416,8 +425,8 @@ export async function rollupStatDay(
               COUNT(CASE WHEN kind = 'pageview' THEN 1 END),
               COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
               COUNT(CASE WHEN kind = 'click' THEN 1 END)
-         FROM stat_events WHERE substr(created_at, 1, 10) = ?`,
-      [date, date]
+         FROM stat_events WHERE created_at >= ? AND created_at < ?`,
+      [date, dayStart, dayEndExclusive]
     );
     await run(
       `INSERT INTO stat_daily (stat_date, scope, scope_id, pv, uv, clicks)
@@ -426,9 +435,9 @@ export async function rollupStatDay(
               COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
               COUNT(CASE WHEN kind = 'click' THEN 1 END)
          FROM stat_events
-        WHERE substr(created_at, 1, 10) = ? AND channel_slug <> ''
+        WHERE created_at >= ? AND created_at < ? AND channel_slug <> ''
         GROUP BY channel_slug`,
-      [date, date]
+      [date, dayStart, dayEndExclusive]
     );
     await run(
       `INSERT INTO stat_daily (stat_date, scope, scope_id, pv, uv, clicks)
@@ -437,9 +446,9 @@ export async function rollupStatDay(
               COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
               COUNT(CASE WHEN kind = 'click' THEN 1 END)
          FROM stat_events
-        WHERE substr(created_at, 1, 10) = ? AND target_type = 'post' AND target_id > 0
+        WHERE created_at >= ? AND created_at < ? AND target_type = 'post' AND target_id > 0
         GROUP BY target_id`,
-      [date, date]
+      [date, dayStart, dayEndExclusive]
     );
   }
 
