@@ -577,3 +577,5 @@
   3. 若坚持在 `.ps1` 里写中文，统一存 UTF-8 BOM，并加 pre-commit 检查（含非 ASCII 且无 BOM → 拒绝）。
 - **豁免风险**：低。只影响工作区运维脚本，不碰 `src/**`、`constraints.json` 的 `rules` 或 `tests/**` 断言；历史含中文的 `.ps1` 可豁免或批量转 BOM。
 - **影响面**：工作区脚本与文档；不改生产代码，不触发部署。
+
+- **#22 落地（2026-11-20，用户「按建议继续」授权）**：新增只读 `scripts/check-docs-structure.mjs`（章号唯一/递增、小节属当前章、#N 唯一非递减、path:line 不越界、artifacts 完整路径存在；跳过模式/时间戳/线上路径避免假阳性）+ `scripts/check-docs-structure.negative.mjs`（4 个破坏用例）。正向 PASS、负向 4/4、prettier 全 0，证据 `artifacts/docs-structure-20261120.txt`。未改 `constraints.json` 的 rules、未接 `verify.mjs`（接判定属需人逐次批准的外循环资产），两脚本仅作独立只读门禁。
