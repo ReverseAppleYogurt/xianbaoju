@@ -30,11 +30,30 @@ test("详情页：标题、正文与操作区", async ({ page }) => {
   await expect(page.locator(".post-actions")).toBeVisible();
 });
 
-test("搜索：有关键词时显示结果或空态", async ({ page }) => {
-  await page.goto("/search?q=%E7%BA%B8%E5%B7%BE");
-  const list = page.locator(".list > li");
-  const empty = page.locator(".empty");
-  await expect(list.first().or(empty)).toBeVisible();
+test("搜索：无匹配关键词显示确定性空态", async ({ page, errors }) => {
+  // 用时间戳保证库里绝无匹配；不依赖「纸巾」等可能被采集进来的词，消除 or() 弱断言的数据竞态
+  const noHit = `__e2e_empty_${Date.now()}__`;
+  await page.goto(`/search?q=${encodeURIComponent(noHit)}`);
+  await expect(page.locator(".empty")).toContainText("没有找到相关线报");
+  await expect(page.locator(".list > li")).toHaveCount(0);
+  expect(errors).toEqual([]);
+});
+
+test("搜索：命中关键词显示结果列表", async ({ page, errors }) => {
+  // 取首页首条帖子的纯标题文本做关键词：必须排除「置顶」标记(i.pinned-flag)与
+  // 频道票戳(b.prefix)——二者不在 FTS 索引列(仅 title/platform/content)，
+  // 若混进取词会导致搜不到而稳定假阴性。
+  await page.goto("/");
+  const title = await page.locator(".list > li a .item-title").first().evaluate((el) => {
+    const clone = el.cloneNode(true) as HTMLElement;
+    clone.querySelectorAll("i.pinned-flag, b.prefix").forEach((n) => n.remove());
+    return (clone.textContent ?? "").trim();
+  });
+  const match = title.match(/[\u4e00-\u9fa5a-zA-Z0-9]{2,}/);
+  expect(match, `首条标题应有可搜索词：${title}`).not.toBeNull();
+  await page.goto(`/search?q=${encodeURIComponent(match![0].slice(0, 4))}`);
+  await expect(page.locator(".list > li").first()).toBeVisible();
+  expect(errors).toEqual([]);
 });
 
 test("频道页与排行页可用", async ({ page }) => {
