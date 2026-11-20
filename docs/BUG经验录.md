@@ -1000,6 +1000,10 @@
 - **根因**：慢慢买等源大量抓到「正文≈标题、无图、无 `post_images`」的空壳帖；微博超话闲聊帖没有价格/券/折扣/红包等价格信号。
 - **修复**：三类启发式规则——`shell_noimg`（`length(trim(content))<=length(trim(title))+6 AND image='' AND 无 post_images`）、`manmanbuy`（`source_name LIKE '%慢慢买%'`）、`chaohua_chat`（超话且标题无价格信号）；删帖先删子表 `link_clicks/favorites/read_marks/push_logs/post_links/comments/post_images` 再删 `posts`；共删 8,611 条，停用慢慢买/微博超话源，VACUUM 196MB→153MB。
 - **规则**：清理前先备份并统计各规则命中数；删帖必须先删子表再删主表。剩余建议：微博超话存量 243 条（源已停用）、历史上无图帖约 32,999 条尚未处理，建议做成定时清理任务或按需跑一次，不要长期留库。
+- **落地（2026-11-20，用户决策「无图帖全删」）**：新增 `scripts/prune-noimage-posts.mjs`（默认 dry-run、`--apply` 才删；待删集合=`image 空 AND 无 post_images`，排除有图集的 220 条避免图库变孤儿）。线上实测待删 45,101 条（占 36.2%），连带删 `post_links` 45101 / `comments` 3051 / `link_clicks` 44，级联 7 张子表后删 posts，FTS 124550→79451 一致。执行结果：posts 124550→79451，orphanFts=0/missingFts=0，home/search/health 全 200。
+- **踩坑（本轮真实事故，两次）**：① `SQLITE_BUSY`——采集 cron 每分钟/每 5 分钟持写锁，30s busy_timeout 不够致首次 apply 在第一批事务提交前崩（主库零删、备份已生成）；修法是批次事务包 `SQLITE_BUSY` 指数退避重试（异步 sleep，Node 主线程不能 `Atomics.wait`），重跑后重试次数=0。② `Atomics.wait` 在 Node 主线程非法——第一次 BUSY 会直接抛 `Atomics.wait cannot be called in this context`，必须用 `await new Promise(setTimeout)`。③ Windows scp 传脚本带 CRLF（`prune-noimage-posts.mjs: $'\r'`），容器内 node 执行报语法错，须 `sed -i 's/\r$//'` 转 LF（呼应 11.1）。
+- **回滚资产**：容器 `/app/data/zhxb.db.bak-noimg-1795174838706`（289MB，mode 600，成功批次的备份）；`/app/artifacts/prune-noimg-journal-1795174838102.jsonl`（45101 条已删 id，2MB）；证据落盘 `artifacts/prune-noimg-{apply,verify,before-dryrun}-20261120.txt`。回滚=停服→cp 备份覆盖主库→重启。
+- **残留（给人工决策）**：删后采集又新增 238 条无图帖（源本身不带图）——「全删」是治标，建议把本脚本挂 cron 每日定时跑（dry-run 已验证、可安全 `--apply`），或按 21.3 的 `shell_noimg` 只清空壳而非全删；未执行 VACUUM（避免长锁，db 288→305MB 因 WAL 未回收，磁盘充足可接受）。
 
 ### 21.4 cjx8 OpenAPI 不含评论，评论必须回访帖子页
 
