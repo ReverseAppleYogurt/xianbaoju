@@ -46,8 +46,30 @@ after(async () => {
   fs.rmSync(TMP_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
-test("shouldCollectPv：只采 GET/HEAD 的页面路由", () => {
-  for (const pathname of ["/", "/p/123", "/c/deals", "/huodong", "/about"]) {
+test("shouldCollectPv：只采 GET/HEAD 的真实页面路由", () => {
+  for (const pathname of [
+    "/",
+    "/p/123",
+    "/p/123/",
+    "/c/deals",
+    "/c/deals/",
+    "/rank/1h",
+    "/about",
+    "/about/",
+    "/about/terms",
+    "/about/privacy",
+    "/about/group",
+    "/huodong",
+    "/push",
+    "/feedback",
+    "/friend",
+    "/nav",
+    "/app",
+    "/login",
+    "/favorites",
+    "/settings/notify",
+    "/search",
+  ]) {
     assert.equal(collect.shouldCollectPv(pathname, "GET"), true, pathname);
     assert.equal(collect.shouldCollectPv(pathname, "HEAD"), true, pathname);
   }
@@ -77,13 +99,59 @@ test("shouldCollectPv：排除接口 / 后台 / 转链 / 静态资源", () => {
   }
 });
 
-test("isProbeUserAgent：自家健康检查探针 UA 不计 PV，真实浏览器 UA 不受影响", () => {
+test("shouldCollectPv：扫描器/未知路径不计 PV（白名单，不是黑名单）", () => {
+  for (const pathname of [
+    "/.env",
+    "/.git/config",
+    "/wp-admin/network/plugins.php",
+    "/wp-includes/ID3/about.php",
+    "/wp-content/themes/about.php",
+    "/phpinfo.php",
+    "/nmaplowercheck1795120056",
+    "/druid/index.html",
+    "/SDK/webLanguage",
+    "/cgi-bin/luci/;stok=/locale",
+    "/HNAP1",
+    "/xmlrpc.php",
+    "/about/terms/extra",
+    "/p",
+    "/c",
+    "/rank",
+    "/settings",
+    "/not-a-real-page",
+    // 动态段按真实取值校验：扫描器把 .env / *.php 挂在合法前缀下也不能计 PV
+    "/p/.env",
+    "/p/123abc",
+    "/c/.env",
+    "/c/index.php",
+    "/c/shell.jsp",
+    "/c/-deals",
+    "/c/..%2f..%2f.env",
+    "/about/wp-login.php",
+    "/about/.env",
+    "/rank/.env",
+    "/rank/24h",
+  ]) {
+    assert.equal(collect.shouldCollectPv(pathname, "GET"), false, pathname);
+  }
+});
+
+test("isProbeUserAgent：自家脚本与健康检查 UA 不计 PV，真实浏览器 UA 不受影响", () => {
   for (const ua of [
     "curl/7.88.1",
     "curl/8.5.0",
     "Wget/1.21.3",
     "python-requests/2.31.0",
+    "Python-urllib/3.11",
     "Go-http-client/1.1",
+    "undici",
+    "undici/6.19.0",
+    "node",
+    "node-fetch/1.0",
+    "xianbaoju-smoke/1.0",
+    "xianbaoju-seo-audit/1.0",
+    "xianbaoju-img-proxy/1.0",
+    "zhxb-loadtest/1.0",
     " curl/7.88.1 ",
     "CURL/8.5.0",
   ]) {
@@ -97,8 +165,44 @@ test("isProbeUserAgent：自家健康检查探针 UA 不计 PV，真实浏览器
     "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari/605.1",
     "Mozilla/5.0 (compatible; MyBot curl/7.88.1)",
     "Googlebot/2.1 (+http://www.google.com/bot.html)",
+    "nodejs-client/1.0",
+    "my-xianbaoju/1.0",
   ]) {
     assert.equal(collect.isProbeUserAgent(ua), false, String(ua));
+  }
+});
+
+test("白名单覆盖 src/app/(site) 下所有含 page.tsx 的路由：新增页面必须同步登记，否则 CI 变红", () => {
+  const root = new URL("../src/app/(site)/", import.meta.url);
+  const routes: string[] = [];
+  const walk = (dir: URL, prefix: string): void => {
+    const entries = fs.readdirSync(dir, { withFileTypes: true });
+    if (entries.some((entry) => entry.isFile() && entry.name === "page.tsx")) {
+      routes.push(prefix === "" ? "/" : prefix);
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      // 路由组 (xxx) 不进入 URL
+      const segment = /^\(.+\)$/.test(entry.name) ? "" : `/${entry.name}`;
+      walk(new URL(`${entry.name}/`, dir), prefix + segment);
+    }
+  };
+  walk(root, "");
+  assert.ok(routes.length > 0, "src/app/(site) 下应有页面路由");
+
+  const fill: Record<string, string> = {
+    "[id]": "1",
+    "[slug]": "sample",
+    "[window]": "1h",
+    "[period]": "1h",
+  };
+  for (const route of routes) {
+    const probe = route.replace(/\[[^\]]+\]/g, (matched) => fill[matched] ?? "1");
+    assert.equal(
+      collect.shouldCollectPv(probe, "GET"),
+      true,
+      `页面路由 ${route}（样本 ${probe}）未纳入 PV 白名单：请登记进 stat-collect.ts 的 STATIC_PAGE_ROUTES 或动态段校验`
+    );
   }
 });
 

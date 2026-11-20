@@ -5,6 +5,58 @@
  */
 const STATIC_ASSET_RE = /\.(?:js|css|png|jpg|svg|ico|txt|xml|webmanifest|map)$/i;
 
+/**
+ * 固定页面路由（src/app/(site) 下真实存在的 page.tsx）：
+ * 新增页面必须同步加进来，否则不计 PV；覆盖测试会递归扫目录兜住漏登记。
+ */
+const STATIC_PAGE_ROUTES = new Set([
+  "/",
+  "/app",
+  "/favorites",
+  "/feedback",
+  "/friend",
+  "/huodong",
+  "/login",
+  "/nav",
+  "/push",
+  "/search",
+  "/settings/notify",
+]);
+
+/** 动态段必须按真实取值校验，否则 /c/.env、/about/wp-login.php 会被当成页面计入 PV。 */
+const POST_ID_RE = /^[1-9]\d{0,9}$/;
+const CHANNEL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const RANK_WINDOWS = new Set(["1h", "3h", "6h"]);
+const ABOUT_SUBPAGES = new Set(["terms", "privacy", "group"]);
+
+/** 去掉尾部斜杠（根路径除外），让 /about/ 与 /about 等价 */
+function normalize(pathname: string): string {
+  if (pathname.length > 1 && pathname.endsWith("/")) return pathname.slice(0, -1);
+  return pathname;
+}
+
+/**
+ * 只认真实页面路由。
+ * 2026-11-20 线上盘点发现 /.env、/wp-admin/*.php、/phpinfo.php、/druid/index.html、
+ * /.git/config 这类扫描器请求也被计成 PV（stat_events 里数百条），黑名单挡不住，
+ * 因此改为白名单：未知路径一律不采集；动态段按真实取值校验，挡住 /c/.env 这类变体。
+ */
+export function isKnownPageRoute(pathname: string): boolean {
+  const path = normalize(pathname);
+  if (STATIC_PAGE_ROUTES.has(path)) return true;
+  if (path === "/about") return true;
+  const segments = path.split("/");
+  // 只接受恰好一段参数的路径：// 与 /a/b/c 一律拒绝
+  if (segments.length !== 3 || segments[0] !== "") return false;
+  const head = segments[1];
+  const tail = segments[2];
+  if (head === "p") return POST_ID_RE.test(tail);
+  if (head === "c") return CHANNEL_SLUG_RE.test(tail);
+  if (head === "rank") return RANK_WINDOWS.has(tail);
+  if (head === "about") return ABOUT_SUBPAGES.has(tail);
+  return false;
+}
+
 /** 413 / admin 404 / 非法详情页 404 三个早退分支不会走到采集点，这里只判定正常路径 */
 export function shouldCollectPv(pathname: string, method: string): boolean {
   if (method !== "GET" && method !== "HEAD") return false;
@@ -14,16 +66,18 @@ export function shouldCollectPv(pathname: string, method: string): boolean {
   if (pathname.startsWith("/_next/")) return false;
   if (pathname === "/favicon.ico" || pathname === "/icon.svg") return false;
   if (STATIC_ASSET_RE.test(pathname)) return false;
-  return true;
+  return isKnownPageRoute(pathname);
 }
 
 /**
- * 探针/机器人 UA 过滤：自家 self-heal.sh 等健康检查用 curl 直打首页，
- * 每 6~7 秒一次，会把 PV/UV 灌水（2026-11-20 实测占当日 PV 的 98%）。
- * 只按 UA 前缀判断，不拦 IP：真实访客 IE/Safari/Chrome 的 UA 都不会以 curl/ 开头。
+ * 探针/机器人 UA 过滤：自家脚本会把 PV/UV 灌水（2026-11-20 实测自家探针曾占当日 PV 的 98%）。
+ * 覆盖：self-heal / 部署验收的 curl；smoke 的 xianbaoju-smoke；loadtest 的 zhxb-loadtest；
+ * soak / check-security-headers 用的 Node 原生 fetch（undici / node）；验收脚本的 python-urllib。
+ * 只按 UA 前缀判断，不拦 IP：真实访客 IE/Safari/Chrome 的 UA 都不会命中。
  * 注意这是「统计降噪」而非安全边界，伪造 UA 的机器人仍可写入，不影响后台鉴权。
  */
-const PROBE_UA_RE = /^(curl|Wget|python-requests|Go-http-client)\//i;
+const PROBE_UA_RE =
+  /^(?:curl|wget|python-requests|python-urllib|go-http-client|undici|node-fetch|node|xianbaoju-[a-z0-9-]+|zhxb-[a-z0-9-]+)(?:\/|$)/i;
 export function isProbeUserAgent(ua: string | null | undefined): boolean {
   if (!ua) return false;
   return PROBE_UA_RE.test(ua.trim());
