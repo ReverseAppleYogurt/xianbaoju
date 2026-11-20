@@ -24,10 +24,25 @@ const STATIC_PAGE_ROUTES = new Set([
 ]);
 
 /** 动态段必须按真实取值校验，否则 /c/.env、/about/wp-login.php 会被当成页面计入 PV。 */
-const POST_ID_RE = /^[1-9]\d{0,9}$/;
-const CHANNEL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+export const POST_ID_RE = /^[1-9]\d{0,9}$/;
+export const CHANNEL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const RANK_WINDOWS = new Set(["1h", "3h", "6h"]);
 const ABOUT_SUBPAGES = new Set(["terms", "privacy", "group"]);
+
+/** 供测试做「白名单 → 磁盘」反查：登记的路由必须真实存在，避免 404 僵尸条目。 */
+export function knownStaticRoutes(): string[] {
+  return [...STATIC_PAGE_ROUTES];
+}
+
+/** 供测试反查 about 子页：删掉目录却留着子页名会红。 */
+export function knownAboutSubpages(): string[] {
+  return [...ABOUT_SUBPAGES];
+}
+
+/** 供测试反查排行窗口：页面合法集合必须与采集白名单一致。 */
+export function knownRankWindows(): string[] {
+  return [...RANK_WINDOWS];
+}
 
 /** 去掉尾部斜杠（根路径除外），让 /about/ 与 /about 等价 */
 function normalize(pathname: string): string {

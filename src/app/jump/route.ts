@@ -4,6 +4,7 @@ import { getSourceHosts } from "@/lib/queries";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { assertPublicUrl } from "@/lib/ssrf";
+import { POST_ID_RE } from "@/lib/stat-collect";
 
 export const dynamic = "force-dynamic";
 
@@ -50,7 +51,7 @@ export async function GET(req: NextRequest) {
   // p = 帖子 id：正文短链渲染时带上，供未来联盟转链做 post_<id> 归因位。
   // 现在只做整数校验并透传到 X-Jump-Post 头（不改变跳转行为）；无效值当无归因处理。
   const rawPost = req.nextUrl.searchParams.get("p") ?? "";
-  const postId = /^[1-9]\d{0,9}$/.test(rawPost) ? rawPost : "";
+  const postId = POST_ID_RE.test(rawPost) ? rawPost : "";
 
   let extraHosts: string[] = [];
   try {

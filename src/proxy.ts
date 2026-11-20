@@ -5,7 +5,7 @@ import { isOversizedRequest } from "./lib/body-guard";
 import { clientIpFromHeaders } from "./lib/client-ip";
 import { buildCsp, cspDisabledReason, cspEnabled } from "./lib/csp";
 import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./lib/stat";
-import { isProbeUserAgent, shouldCollectPv } from "./lib/stat-collect";
+import { isProbeUserAgent, POST_ID_RE, shouldCollectPv } from "./lib/stat-collect";
 
 /**
  * Next 16 的 proxy（原 middleware）：
@@ -18,7 +18,6 @@ import { isProbeUserAgent, shouldCollectPv } from "./lib/stat-collect";
  *    （判定在 lib/admin-gate.ts，纯函数可单测），并给后台响应加 X-Robots-Tag。
  */
 
-const POST_ID_RE = /^[1-9]\d{0,9}$/;
 const REPORTING_ENDPOINTS = 'csp-endpoint="/api/csp-report"';
 
 function applyCspHeaders(res: NextResponse, policy: string): NextResponse {

@@ -172,8 +172,8 @@ test("isProbeUserAgent：自家脚本与健康检查 UA 不计 PV，真实浏览
   }
 });
 
-test("白名单覆盖 src/app/(site) 下所有含 page.tsx 的路由：新增页面必须同步登记，否则 CI 变红", () => {
-  const root = new URL("../src/app/(site)/", import.meta.url);
+test("白名单与 src/app 路由双向一致：新增页面漏登记与 404 僵尸条目都会变红", () => {
+  const root = new URL("../src/app/", import.meta.url);
   const routes: string[] = [];
   const walk = (dir: URL, prefix: string): void => {
     const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -182,13 +182,14 @@ test("白名单覆盖 src/app/(site) 下所有含 page.tsx 的路由：新增页
     }
     for (const entry of entries) {
       if (!entry.isDirectory()) continue;
-      // 路由组 (xxx) 不进入 URL
+      // 后台页面不计 PV；路由组 (xxx) 不进入 URL
+      if (entry.name === "admin") continue;
       const segment = /^\(.+\)$/.test(entry.name) ? "" : `/${entry.name}`;
       walk(new URL(`${entry.name}/`, dir), prefix + segment);
     }
   };
   walk(root, "");
-  assert.ok(routes.length > 0, "src/app/(site) 下应有页面路由");
+  assert.ok(routes.length > 0, "src/app 下应有页面路由");
 
   const fill: Record<string, string> = {
     "[id]": "1",
@@ -196,12 +197,86 @@ test("白名单覆盖 src/app/(site) 下所有含 page.tsx 的路由：新增页
     "[window]": "1h",
     "[period]": "1h",
   };
+  // 方向一：磁盘 → 白名单（新增页面漏登记会红）
   for (const route of routes) {
     const probe = route.replace(/\[[^\]]+\]/g, (matched) => fill[matched] ?? "1");
     assert.equal(
       collect.shouldCollectPv(probe, "GET"),
       true,
       `页面路由 ${route}（样本 ${probe}）未纳入 PV 白名单：请登记进 stat-collect.ts 的 STATIC_PAGE_ROUTES 或动态段校验`
+    );
+  }
+  // 方向二：白名单 → 磁盘（登记了但页面不存在会红，防 404 僵尸条目）
+  for (const route of collect.knownStaticRoutes()) {
+    assert.ok(
+      routes.includes(route),
+      `白名单登记了 ${route}，但 src/app 下没有对应 page.tsx（404 僵尸条目）`
+    );
+  }
+  // 方向三：动态子页 / 排行窗口 → 磁盘（删了目录却留着名字也会红）
+  for (const sub of collect.knownAboutSubpages()) {
+    assert.ok(
+      routes.includes(`/about/${sub}`),
+      `ABOUT_SUBPAGES 含 ${sub}，但磁盘没有 /about/${sub}/page.tsx`
+    );
+    assert.equal(collect.shouldCollectPv(`/about/${sub}`, "GET"), true, sub);
+  }
+  assert.ok(routes.includes("/rank/[window]"), "磁盘应有 /rank/[window]/page.tsx");
+  for (const window of collect.knownRankWindows()) {
+    assert.equal(collect.shouldCollectPv(`/rank/${window}`, "GET"), true, window);
+  }
+});
+
+test("规则单点：POST_ID_RE 只在 stat-collect 定义，src 内无字面量副本", () => {
+  const literal = /\/\^\[1-9\]\\d\{0,9\}\$\//;
+  const hits: string[] = [];
+  const walk = (dir: URL): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        walk(new URL(`${entry.name}/`, dir));
+        continue;
+      }
+      if (!/\.(ts|tsx)$/.test(entry.name)) continue;
+      const file = new URL(entry.name, dir);
+      if (literal.test(fs.readFileSync(file, "utf8"))) hits.push(file.pathname);
+    }
+  };
+  walk(new URL("../src/", import.meta.url));
+  assert.equal(
+    hits.length,
+    1,
+    `POST_ID_RE 正则字面量只允许出现在 src/lib/stat-collect.ts，实际命中：${hits.join(", ")}`
+  );
+  assert.match(hits[0], /\/src\/lib\/stat-collect\.ts$/);
+  for (const file of ["../src/proxy.ts", "../src/app/jump/route.ts"]) {
+    const source = fs.readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.match(source, /POST_ID_RE/, `${file} 应复用共享的 POST_ID_RE`);
+  }
+});
+
+test("频道 slug 规则与写入侧 isSafeSlug 等价，防止两处漂移", async () => {
+  const { isSafeSlug } = await import("../src/lib/safe-url.ts");
+  const samples = [
+    "deals",
+    "a",
+    "douban-mai",
+    "-bad",
+    "Bad",
+    "a b",
+    "",
+    " deals ",
+    "x".repeat(31),
+    "x".repeat(32),
+    "x".repeat(33),
+    "x".repeat(64),
+    "x".repeat(65),
+  ];
+  for (const sample of samples) {
+    assert.equal(
+      // isSafeSlug 内部会 trim，比较前对齐语义
+      collect.CHANNEL_SLUG_RE.test(sample.trim()),
+      isSafeSlug(sample),
+      `CHANNEL_SLUG_RE 与 isSafeSlug 对 ${JSON.stringify(sample)} 判定不一致`
     );
   }
 });
