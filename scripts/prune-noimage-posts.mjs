@@ -8,6 +8,7 @@
  * 用法：
  *   node scripts/prune-noimage-posts.mjs                 # dry-run，只统计不删
  *   node scripts/prune-noimage-posts.mjs --apply         # 真删（自动先做在线备份）
+ *   node scripts/prune-noimage-posts.mjs --apply --keep-backups 3   # 保留最近 3 份备份，更旧的轮转删除（默认 3）
  *
  * 安全约束（经独立评审加固）：
  * - 待删集合固定为 image 为空「且」无 post_images 的帖子 —— 有图集的帖子不动，避免图库变孤儿。
@@ -106,6 +107,27 @@ try {
     const bsz = fs.statSync(backup).size;
     if (bsz < 1024) throw new Error(`备份文件异常（${bsz} B），中止`);
     log(`  备份完成 size=${bsz} mode=600`);
+
+    // 备份轮转：保留最近 keepBackups 份，删更旧的，避免每日定时跑撑满磁盘
+    const keepBackups = Number(argv[argv.indexOf("--keep-backups") + 1]) || 3;
+    const dataDir = path.dirname(file);
+    const oldBackups = fs
+      .readdirSync(dataDir)
+      .filter((n) => /\.bak-noimg-\d+$/.test(n))
+      .map((n) => ({ n, t: fs.statSync(path.join(dataDir, n)).mtimeMs }))
+      .sort((a, b) => b.t - a.t); // 新 -> 旧
+    const toRemove = oldBackups.slice(keepBackups);
+    for (const b of toRemove) {
+      try {
+        fs.unlinkSync(path.join(dataDir, b.n));
+        log(`  轮转删除旧备份 ${b.n}`);
+      } catch (e) {
+        log(`  !! 轮转删除失败 ${b.n}: ${e.message}（不阻断）`);
+      }
+    }
+    if (toRemove.length === 0 && oldBackups.length <= keepBackups) {
+      log(`  备份轮转：当前 ${oldBackups.length} 份，保留上限 ${keepBackups}，无需删除`);
+    }
 
     // 逐批：先取候选 id，再在事务内**逐条重校验**条件（防并发补图/评论误删）
     const ids = db
