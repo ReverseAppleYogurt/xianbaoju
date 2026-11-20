@@ -563,3 +563,15 @@
   3. CI 增加负向自检：故意传一个不存在的路径，确认 check 返回非 0，防止「覆盖不完整被当成通过」再次发生。
 - **落地证据**：修复前 `stats-check.log:3-4`（解析报错 + `EXIT=0`）；修复后全路径加引号 + 哨兵 999，真实格式问题被暴露（6 个文件需格式化），格式化后 `EXIT=0` 且 CI `format` step exit=0（artifact `verify-20261118-215917.json`）。
 - **影响面**：仅工作区辅助脚本与 CI 步骤；不改 `constraints.json` 的 `rules`、检查严格度或 `tests/**` 既有断言。
+
+## #27 CI 建议单：PS5 无 BOM 中文脚本在远程 base64 链路变乱码（2026-11-20，AI 提；交人决定）
+
+- **复发问题**：`.ps1` 以 UTF-8 无 BOM 保存时，PowerShell 5 按 GBK 解析中文字面量，`[Convert]::ToBase64String(UTF8.GetBytes(...))` 编码的是已损坏字符；远程 Python/bash 收到乱码（本轮 `鎶潃缇婃瘺...`，`SyntaxError: unterminated string literal`）。`docs/BUG经验录.md` 15.3 记过第 1 次，本轮 24.6 为同类第 2 次。
+- **根因层级**：环境/工具链（编码在 写入→PS5 解析→UTF8→base64→bash/Python 链路中丢失）；纯 ASCII 脚本不受影响。
+- **本轮已落地（AI 可做部分）**：远程脚本保持纯 ASCII，中文改用 `\uXXXX`；复杂解析改 `python3 - <<'PY'` 避免 bash 引号嵌套；证据 `_chan_v3_online.txt`（修复前报错）与 `_chan_css_remote.txt`（修复后通过）。
+- **建议做法（按推荐排序）**：
+  1. 【推荐】新增只读脚本 `scripts/remote-exec.mjs`：读入命令文件，断言内容为纯 ASCII（含中文直接拒绝并提示用 `\u`），统一做 UTF-8 base64 + `ssh ... | base64 -d | bash -s`；工作区脚本都改走它，消除手写 base64。
+  2. 在 `docs/工程规范.md` 增加「远程执行脚本必须纯 ASCII；中文走转义或独立 UTF-8 数据文件」一条，并在 `GIT_PUSH_PLAYBOOK.md` 的远程命令章节指回。
+  3. 若坚持在 `.ps1` 里写中文，统一存 UTF-8 BOM，并加 pre-commit 检查（含非 ASCII 且无 BOM → 拒绝）。
+- **豁免风险**：低。只影响工作区运维脚本，不碰 `src/**`、`constraints.json` 的 `rules` 或 `tests/**` 断言；历史含中文的 `.ps1` 可豁免或批量转 BOM。
+- **影响面**：工作区脚本与文档；不改生产代码，不触发部署。

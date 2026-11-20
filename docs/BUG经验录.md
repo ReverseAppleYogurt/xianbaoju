@@ -1131,3 +1131,62 @@
 ### 23.5 一句话
 
 > proxy 不声明 runtime；判 fresh 只用业务表；容器路径进宿主机 cron 必须映射；证据脚本先设哨兵退出码再跑；评审隔离且查框架源码。
+
+## 二十四、前端「可见性」验收：隐藏滚动条、无头浏览器与统计条位置（2026-11-20）
+
+> 线上反馈「频道名到『披着』就没了」，同一需求先后走了「自动换行」「单行滚动」「箭头 + 按需渐隐」三版，提交链 `fde5acb` → `cf8d515` → `cf86489`。关键教训：**能滚动 ≠ 用户知道能滚动**；**无头截图不能证明原生滚动条可见**。证据：`artifacts/chan-bar-v3-*`、`artifacts/screens/chan-v3-online-{top,mid,end,bottom}.png`、`artifacts/verify-ci-cf86489.json`。
+
+### 24.1 单行横栏 + 隐藏滚动条 = 必然截断
+
+- **现象**：440px 窗口下第 4 个频道「披着羊毛的魔鬼」只显示到「披着」，用户反馈「后面的内容显示不出来」。`overflow-x:auto` 实际可滚，但 `scrollbar-width:none` + `::-webkit-scrollbar{display:none}` 让它看起来就是死胡同。
+- **根因**：为省高度把滚动条显式隐藏，等于把「可发现性」一起删了；Windows 11 的 Chrome/Edge 默认覆盖式滚动条，静止时本就不显示，再隐藏就彻底没有线索。
+- **修复**：先改 `flex-wrap:wrap`（能看全，但 440px 下要占 4 行，用户要求回单行）；最终单行 + 细滚动条 + 左右箭头/按需渐隐（`src/components/channel-bar.tsx`、`src/app/globals.css:2154`）。
+- **规则**：横向滚动容器必须至少给一个**静止时可见**的线索（箭头 / 渐隐 / 常显滚动条）。「能滚」不是「看得出能滚」。
+
+### 24.2 无头 Chromium 证明不了「滚动条可见」
+
+- **现象**：CSS 写了 6px 细滚动条，无头截图里完全看不到；`offsetHeight - clientHeight` 只有 0–1px。
+- **根因**：无头 Chromium 使用覆盖式滚动条（overlay）；实测 `--disable-features=OverlayScrollbar` 与 `OverlayScrollbar,FluentOverlayScrollbar` 都无效。另外 Chrome 121+ 里 `scrollbar-width`/`scrollbar-color` 优先于 `::-webkit-scrollbar`，自定义高度会被忽略。
+- **修复**：不把「滚动条可见」当唯一证据；用客户端组件按 `scrollLeft` 写 `data-can-left/right`，用 DOM 断言（箭头数量、`fullyVisible`、末端是否被渐隐压暗）替代看图猜。
+- **规则**：无头截图只能证明布局与文字；原生控件外观、滚动/悬停等交互态必须查 DOM 属性或截交互后的图。
+
+### 24.3 渐隐提示的两个细节：末端压暗与留白
+
+- **现象**：`::after` 渐隐钉在右边缘，滚到最末时最后一个频道仍被压暗；渐隐层若参与命中测试还会挡住频道链接。
+- **修复**：滚动容器加 `padding-right:32px`（等于渐隐宽度），末端内容落在渐隐之外；渐隐 `pointer-events:none`，箭头单独 `z-index:1` 可点；`data-can-right="0"` 时渐隐与右箭头一起消失。
+- **证据**：线上 `lastOutsideFade:true`（`lastRight=396 ≤ barRight-32=396`）；初始 `canRight=1`，点箭头后 `scrollLeft 0→291`，滚到末尾 `canRight=0 / rightBtn=0`。
+- **规则**：渐隐/遮罩类提示必须给同宽的末端留白，否则「提示」会吃掉最后一条内容；遮罩永远 `pointer-events:none`。
+
+### 24.4 共享组件里搬动「共 N 条」的影响面
+
+- **现象**：`共 N 条` 原来在 `Feed` 顶部（`.list-toolbar`），要求移到底部。
+- **根因/影响**：`Feed` 被首页、频道页、搜索页共用，移动是全局行为；但类名保留，`e2e/home.spec.ts` 的 `toContainText(/共 \d+ 条/)` 不受影响。
+- **修复**：`src/components/feed.tsx:490` 把统计条放到 `</ul>` 之后；`.list-toolbar` 由 `border-bottom` 改为 `padding-top`，避免与最后一条的底边框叠成双线。线上 `toolbarAfterList:true`。
+- **规则**：改共享组件的 DOM 顺序前先 grep 使用方与测试选择器；只改位置、不改类名，能把回归面压到最小。
+
+### 24.5 并发会话下 CI 会被 cancel-in-progress，部署包也可能被别人先建好
+
+- **现象**：`fde5acb` 的 CI 显示 `cancelled`，因为另一会话又推了 `12dc058`；`12dc058` 的部署包与 manifest 在我准备打包前已出现在 `/tmp/xbj-deploy/queue/`（manifest 里甚至写明「includes concurrent fde5acb channel bar wrap fix」）。
+- **根因**：Actions 的 concurrency 组按分支取消旧运行；本机多会话共享同一工作树与服务器队列。
+- **修复**：只按**最新远端 HEAD** 等 CI；打包前先 `ls /tmp/xbj-deploy/queue/` 与 `ps -ef | grep scheduled-deploy`，已有同 SHA 包就复用并只做监控；部署脚本自身有 `flock -n`，重复触发只会 `SKIP`。
+- **证据**：`DEPLOY_OK sha=12dc058 window=72s` 由并发会话触发，我只做验收；第二轮 `cf86489` 队列为空才自行打包，`window=69s`、379 次探针 0 个 5xx。
+- **规则**：并发下「当前状态」一律现场复核；包按 `ls-remote` 的 SHA 打，不按记忆里的 SHA；放行只认 `DEPLOY_OK sha=<锚点>` 日志。
+
+### 24.6 远程 base64 脚本里的中文与引号：PS5 无 BOM 会按 GBK 读
+
+- **现象**：`ssh ... "echo <b64> | base64 -d | bash -s"` 里的 Python heredoc 报 `SyntaxError: unterminated string literal`，中文变成 `鎶潃缇婃瘺...`；另有 grep 模式嵌套双引号导致 `bash: unexpected EOF`。
+- **根因**：`.ps1` 保存为 UTF-8 无 BOM，PowerShell 5 按 GBK 解析脚本里的中文字面量，再 base64 时已是坏字节；`docs/BUG经验录.md` 15.3 已记过同类第 1 次。
+- **修复**：远程脚本内不写中文字面量，用 `\u62ab\u7740\u7f8a\u6bdb\u7684\u9b54\u9b3c` 转义；复杂解析改用 `python3 - <<'PY'`，避免 bash 引号嵌套；或把 `.ps1` 存成 UTF-8 带 BOM。
+- **规则**：跨「PowerShell → base64 → bash/Python」的脚本保持纯 ASCII；中文只以转义串出现在最终输出里。
+
+### 24.7 部署后校验 Next 16 的 CSS：路径在 chunks 不在 css
+
+- **现象**：按老习惯 grep `/_next/static/css/<hash>.css` 得到空，误以为样式没上。
+- **根因**：Next 16 + Turbopack 的样式表是 `/_next/static/chunks/<id>.css`（HTML 里 `<link rel="stylesheet" href="/_next/static/chunks/44ljs-c54s91-.css">`）。
+- **修复**：从 HTML 正则 `/_next/static/[^"]+?\.css` 取真实路径，再 GET 断言 `flex-wrap:wrap` / `overflow-x:auto` / 渐隐规则是否存在；线上实测 `.chan-bar{...overflow-x:auto...}`、`.chan-scroll:after{...linear-gradient...}`。
+- **规则**：部署验收要断言「构建产物里真有这次改动」，不要靠「页面看着像」；静态资源路径随框架版本变，从 HTML 里取而不是硬编码。
+
+### 24.8 一句话
+
+> 能滚动不等于看得出能滚动：横向容器必须有静止可见的提示（箭头 / 渐隐 / 常显滚动条）；无头浏览器证明不了原生滚动条，要用 DOM 断言；渐隐要给同宽末端留白并放行点击；共享组件搬位置只改顺序不改类名；并发下只认最新 SHA 与 `DEPLOY_OK`，队列已有包就复用；PS5 远程脚本保持 ASCII；Next 16 的 CSS 在 `/_next/static/chunks/`。
+
