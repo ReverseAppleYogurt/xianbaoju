@@ -1,11 +1,10 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
-import Link from "next/link";
+import ChannelBar from "@/components/channel-bar";
 import Feed from "@/components/feed";
 import Pagination from "@/components/pagination";
 import { getActiveAds, getChannels, listPosts, PAGE_SIZE } from "@/lib/queries";
 import { toFeedItems } from "@/lib/feed-items";
-import { safeColor } from "@/lib/safe-url";
 import { SITE_NAME, SITE_URL, itemListJsonLd, jsonLdSafe } from "@/lib/seo-geo";
 
 export const dynamic = "force-dynamic";
@@ -85,16 +84,14 @@ export default async function HomePage({
           : "线报局 · 全网实时好价与羊毛线报"}
       </h1>
 
-      <div className="chan-scroll">
-        <nav className="chan-bar" aria-label="频道">
-          {topChannels.map((c) => (
-            <Link key={c.slug} className="chan" href={`/c/${c.slug}`}>
-              <b style={{ color: safeColor(c.color) }}>{c.prefix}</b>
-              {c.name}
-            </Link>
-          ))}
-        </nav>
-      </div>
+      <ChannelBar
+        channels={topChannels.map(({ slug, name, prefix, color }) => ({
+          slug,
+          name,
+          prefix,
+          color,
+        }))}
+      />
 
       <Feed
         items={toFeedItems(items)}

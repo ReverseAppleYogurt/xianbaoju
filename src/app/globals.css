@@ -2151,27 +2151,68 @@ summary:focus-visible,
 /* ============================================================
    简洁首页：频道横栏 + 单行列表（对齐线报站的一屏信息密度）
    ============================================================ */
-/* 外层只负责右侧渐隐：横向滚动条本身可见，渐隐在触屏/滚轮场景下作为补充提示 */
+/* 外层负责左右渐隐与箭头：ChannelBar 按滚动位置写 data-can-*，只在还有内容的一侧显示 */
 .chan-scroll {
   position: relative;
 }
+.chan-scroll::before,
 .chan-scroll::after {
   content: "";
   position: absolute;
   top: 0;
-  right: 0;
   bottom: 1px;
-  width: 28px;
+  width: 32px;
   pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--transition-fast);
+}
+.chan-scroll::before {
+  left: 0;
+  background: linear-gradient(to left, transparent, var(--paper));
+}
+.chan-scroll::after {
+  right: 0;
   background: linear-gradient(to right, transparent, var(--paper));
+}
+.chan-scroll[data-can-left="1"]::before,
+.chan-scroll[data-can-right="1"]::after {
+  opacity: 1;
+}
+.chan-nav {
+  position: absolute;
+  top: 50%;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  transform: translateY(-50%);
+  border: 1px solid var(--line-strong);
+  border-radius: 2px;
+  background: var(--paper-raise);
+  color: var(--color-text-secondary);
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+}
+.chan-nav:hover {
+  border-color: var(--stamp);
+  color: var(--stamp);
+}
+.chan-nav.left {
+  left: 2px;
+}
+.chan-nav.right {
+  right: 2px;
 }
 .chan-bar {
   display: flex;
   gap: 2px;
   overflow-x: auto;
   white-space: nowrap;
-  /* 右侧留 28px：滚到最末时最后一个频道落在渐隐之外，不会被压暗 */
-  padding: 4px 28px 4px 0;
+  /* 右侧留 32px：滚到最末时最后一个频道落在渐隐之外，不会被压暗 */
+  padding: 4px 32px 4px 0;
   border-bottom: 1px solid var(--line-strong);
   scrollbar-width: thin;
   scrollbar-color: var(--scrollbar-thumb) transparent;
