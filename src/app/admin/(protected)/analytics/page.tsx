@@ -89,6 +89,8 @@ export default async function AdminAnalytics() {
     if (r.label in REGION_LABELS) {
       return { label: `${REGION_LABELS[r.label as RegionClass]}（旧粗分）`, value: r.pv };
     }
+    // 境外是国家名（无 | 分隔符），原样展示；国内「省|市」才做短格式去后缀。
+    if (!r.label.includes("|")) return { label: r.label, value: r.pv };
     const short = r.label.split("|").map((part) => part.replace(/(省|市|自治区|特别行政区)$/, ""));
     return { label: short.join("·"), value: r.pv };
   });
@@ -200,10 +202,10 @@ export default async function AdminAnalytics() {
       </div>
 
       <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">今日地域分布（省 / 市）</div>
+        <div className="section-title">今日地域分布（国内省市 / 境外国家）</div>
         <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          离线 IP 库本地解析到省市，零网络请求、不记录完整
-          IP；离线库不可用时回退大区粗分（标注「旧粗分」），境外与未知段单独归类。
+          离线双栈 IP 库本地解析，零网络请求、不记录完整 IP：国内精确到省市，境外显示中文国家名。
+          离线库不可用时回退大区粗分（标注「旧粗分」），保留段与未知单独归类。
         </div>
         {regionRows.length === 0 ? (
           <div className="empty" style={{ padding: "24px 10px" }}>

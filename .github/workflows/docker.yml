@@ -55,7 +55,7 @@ jobs:
       # 拆成两步：文件缺失与内联缺失是两种不同的故障，合在一条 && 链里看不到是哪一项。
       - name: 运行期文件齐备性
         run: |
-          docker run --rm --entrypoint /bin/sh ciying-xianbao:latest -c "test -f /app/server.js && test -f /app/scripts/backup.mjs && test -x /app/docker-entrypoint.sh && test -d /app/data && test -f /app/node_modules/ip2region/data/ip2region_v4.xdb && test ! -f /app/node_modules/ip2region/data/ip2region_v6.xdb && echo files-ok"
+          docker run --rm --entrypoint /bin/sh ciying-xianbao:latest -c "test -f /app/server.js && test -f /app/scripts/backup.mjs && test -x /app/docker-entrypoint.sh && test -d /app/data && test -f /app/node_modules/ip2region/data/ip2region_v4.xdb && test -f /app/node_modules/ip2region/data/ip2region_v6.xdb && echo files-ok"
 
       # NEXT_PUBLIC_* 多数只在 Server Component / route handler 使用，值落在 .next/server 而非
       # .next/static；只搜 static 会把「服务器端已内联」误判成「未内联」，所以搜整个 .next。

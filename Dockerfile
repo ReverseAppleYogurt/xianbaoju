@@ -75,11 +75,8 @@ RUN (sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sour
   && rm -rf /var/lib/apt/lists/* \
   && groupadd -r -g 999 app && useradd -r -u 999 -g app app
 
-# standalone 运行所需文件
+# standalone 运行所需文件（Turbopack 会把 ip2region 两份 xdb 都跟踪进来；下面显式重拷保证属主一致）
 COPY --from=builder /app/.next/standalone ./
-# Turbopack 仍会把 ip2region 的 v4+v6 两份 xdb 都跟踪进 standalone；v6 有 37MB 且公网 IPv6
-# 本就归 unknown，镜像里不需要——先删掉，下面只显式带 v4（约 10.6MB）。
-RUN rm -f /app/node_modules/ip2region/data/ip2region_v6.xdb
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
 
@@ -87,9 +84,12 @@ COPY --from=builder /app/public ./public
 # standalone 会带上原生模块）；sql.js 仍留在 package.json 里，这行只为兼容旧脚本。
 COPY --from=builder /app/node_modules/sql.js ./node_modules/sql.js
 
-# 精确省市地域：只带 IPv4 xdb（约 10.6MB），v6 库 37MB 不进镜像（公网 IPv6 仍归 unknown）。
-# 与 geoip.ts 默认路径 process.cwd()/node_modules/ip2region/data/... 一致；GEOIP_XDB_PATH 可覆盖。
+# 精确地域：双栈 xdb 都进镜像（v4 约 10.6MB / v6 约 35.5MB），国内 IPv4+IPv6 精确到省|市，
+# 境外显示中文国家名。与 geoip.ts 默认路径 process.cwd()/node_modules/ip2region/data/... 一致；
+# 环境变量 GEOIP_XDB_PATH / GEOIP_XDB_V6_PATH 可覆盖。v6 缺失或损坏时降级仅 v4（IPv6 回退大区）；
+# v4 缺失/损坏时全部降级大区。
 COPY --from=builder /app/node_modules/ip2region/data/ip2region_v4.xdb ./node_modules/ip2region/data/ip2region_v4.xdb
+COPY --from=builder /app/node_modules/ip2region/data/ip2region_v6.xdb ./node_modules/ip2region/data/ip2region_v6.xdb
 
 # /about 的「最近更新」build 期读 CHANGELOG.md 自动生成简介；镜像内保留一份便于运行时排查
 COPY --from=builder /app/CHANGELOG.md ./CHANGELOG.md

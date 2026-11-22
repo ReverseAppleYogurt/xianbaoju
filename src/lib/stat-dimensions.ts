@@ -145,8 +145,10 @@ function isLocalIp(ip: string): boolean {
 }
 
 /**
- * IP → 地域大类。只认内置前缀表，未知返回 unknown（不猜、不把境外误标成大陆）。
- * `local` 是 clientIpFromHeaders 在 TRUST_PROXY 未配时的固定返回值。
+ * IP → 地域大类（粗分兜底）。只认内置国内前缀表，未知返回 unknown（不猜、不把境外误标成大陆）。
+ * 这是 GeoIP 不可用时的降级路径：正常路径由 geoip.ts 把 region 覆盖成精确省市/境外国家名。
+ * `local` 是 clientIpFromHeaders 在 TRUST_PROXY 未配时的固定返回值；IPv6 不在内置表故归 unknown，
+ * 由 GeoIP v6 库负责精确解析。
  */
 export function classifyRegion(ip: string | null | undefined): RegionClass {
   const value = (ip ?? "").trim();
