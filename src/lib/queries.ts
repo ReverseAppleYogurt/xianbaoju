@@ -640,8 +640,15 @@ export async function createPost(input: {
   return id;
 }
 
-export async function setPostStatus(id: number, status: string) {
-  await run(`UPDATE posts SET status = ? WHERE id = ?`, [status, id]);
+export async function setPostStatus(id: number, status: string, reviewed = false) {
+  // reviewed=true 时写入 reviewed_at，标记「人工已处理」，启动期复检（defaults.ts）会跳过它，
+  // 避免人工 approve/reject 的成果在下次冷启动/蓝绿切流被标题规则重新判级覆盖。
+  await run(
+    reviewed
+      ? `UPDATE posts SET status = ?, reviewed_at = ? WHERE id = ?`
+      : `UPDATE posts SET status = ? WHERE id = ?`,
+    reviewed ? [status, stamp(), id] : [status, id]
+  );
 }
 
 export async function togglePin(id: number, pinned: boolean) {

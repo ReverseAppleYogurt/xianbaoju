@@ -199,6 +199,14 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_auto_review_log_action ON auto_review_log(action, created_at DESC)`,
     ],
   },
+  {
+    // 人工审核标记：区分「人工 approve/reject 过的帖」与「采集入库/启动复检产生的 status」。
+    // defaults.ts 的启动期复检只处理 reviewed_at='' 的帖，避免每次冷启动把人工成果打回 draft。
+    // 空串表示从未人工处理；非空为站点时区时间戳（stamp()）。
+    version: 9,
+    name: "posts_reviewed_at",
+    sql: [`ALTER TABLE posts ADD COLUMN reviewed_at TEXT NOT NULL DEFAULT ''`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

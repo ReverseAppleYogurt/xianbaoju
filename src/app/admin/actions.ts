@@ -114,14 +114,14 @@ export async function logoutAction() {
 
 export async function approveAction(id: number) {
   await requireAdminAction();
-  await setPostStatus(id, "published");
+  await setPostStatus(id, "published", true);
   await announce(id);
   refreshAll();
 }
 
 export async function rejectAction(id: number) {
   await requireAdminAction();
-  await setPostStatus(id, "draft");
+  await setPostStatus(id, "draft", true);
   refreshAll();
 }
 
@@ -136,7 +136,7 @@ export async function batchPostAction(formData: FormData) {
   if (!ids.length) return;
   if (op === "approve") {
     for (const id of ids) {
-      await setPostStatus(id, "published");
+      await setPostStatus(id, "published", true);
       await announce(id);
     }
   } else if (op === "remove") {

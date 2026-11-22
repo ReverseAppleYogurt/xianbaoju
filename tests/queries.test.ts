@@ -498,3 +498,36 @@ test("写批次：四个写入口批内都不失效，结束/异常统一失效�
   );
   assert.equal(await read2(), 2, "异常批次也必须解除抑制，不能永久不失效");
 });
+
+test("人工审核标记：setPostStatus reviewed=true 写 reviewed_at，默认不写", async () => {
+  await freshDb();
+  const auto = await seedPost({ title: "采集入库帖", status: "published" });
+  const manual = await seedPost({ title: "人工审核帖", status: "draft" });
+  await queries.setPostStatus(auto, "draft");
+  assert.equal(
+    (await db.one<{ reviewed_at: string }>("SELECT reviewed_at FROM posts WHERE id = ?", [auto]))
+      ?.reviewed_at,
+    "",
+    "系统改状态不应写 reviewed_at"
+  );
+  await queries.setPostStatus(manual, "published", true);
+  const reviewedAt = (
+    await db.one<{ reviewed_at: string }>("SELECT reviewed_at FROM posts WHERE id = ?", [manual])
+  )?.reviewed_at;
+  assert.ok(reviewedAt && reviewedAt.length > 0, "人工审核应写 reviewed_at 时间戳");
+});
+
+test("人工审核标记：posts.reviewed_at 列存在且默认空串", async () => {
+  await freshDb();
+  const cols = await db.all<{ name: string }>("PRAGMA table_info(posts)");
+  assert.ok(
+    cols.find((c) => c.name === "reviewed_at"),
+    "posts 表应有 reviewed_at 列"
+  );
+  const id = await seedPost({ title: "默认空串检查" });
+  assert.equal(
+    (await db.one<{ reviewed_at: string }>("SELECT reviewed_at FROM posts WHERE id = ?", [id]))
+      ?.reviewed_at,
+    ""
+  );
+});
