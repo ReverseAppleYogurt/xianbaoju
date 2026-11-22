@@ -634,3 +634,22 @@
 - **夹具加固**：`check-guards.negative.mjs` 的 alpha 负向除 exit=1 外还要求输出含 `FAIL broke`，堵住 module-not-found 被误当「负向被抓」的边角。
 - **独立评审两个阻断已修**：① prod-config 负测原从真实仓库读被 `.gitignore` 排除的 `deploy/.env.production`，干净 CI checkout 会 0/6 全红、连累 emergency job；改为内置 fixture，与 checker 的 `expectOff(..., false)` 容忍缺失一致。② docker 负测补精确 hint（args 块数 / 未引用同名变量 / 构建 env 缺少 / DB_PATH / 哨兵值 / image 数）。
 - **证据**：check-guards 正向 PASS（11 guards：10 个有负测 + 1 个登记豁免，全部 cases=N/N）、自身负测 6/6、remote-exec 4/4、check-emergency 64/64。本地单测 / typecheck / format:check 因并发会话未提交的 `reviewed_at` 改动转红（v9 `duplicate column name: reviewed_at`、`defaults-review.test.ts` TS7006），本轮未触碰这些文件，提交态交由 CI 干净 runner 复核。
+
+## #31 CI 建议单：校验器的信任根必须取基线版本（check-constraints 仍是 HEAD 版）（2026-11-23，AI 提；交人落地）
+
+- **复发问题**：`scripts/check-constraints.mjs` 从工作树读 `constraints.json` 的 `rules`，一个 PR 删掉一条 block 规则就能让自己通过；同类问题本轮已在 `scripts/check-diff-scope.mjs` 修好（基线版策略 + 判定器自比 + 逐字比对门禁接线），但老校验器没跟上。
+- **已复发次数 / 涉及文件**：第 2 次（check-diff-scope 首版踩过、check-constraints 现存）；`scripts/check-constraints.mjs:34-48,210-217`、`constraints.json` 的 `rules` 与 `agentPathScope`
+- **根因层级**：流程（判定器与被判对象同源）
+- **建议约束**：把 `git show <base>:constraints.json` 与差集比对抽成共享模块 `scripts/lib/trust-root.mjs`；`check-constraints.mjs` 在有基线时断言 `rules` 数组与基线完全一致、`agentPathScope.forbidden` 未被削弱、`writeAllow` 未新增项。
+- **或建议脚本**：CI 增一步 `node scripts/check-trust-root.mjs`（只读；有基线才启用，本地 skip，基线缺失按首次提交放行）
+- **豁免风险**：无（只加严；基线不存在时放行，避免误伤首次提交）
+- **需批准**：改 `scripts/check-constraints.mjs` 的判定逻辑属外循环资产（`AGENTS.md` 第 6 节，需人类逐次点头）；新增独立脚本则在本轮授权范围内
+
+## #32 CI 建议单：`.ps1` 编码与结构规则零自动化（2026-11-23，AI 提；交人决定）
+
+- **复发问题**：含中文的 `.ps1` 无 BOM → PS5 按 GBK 解析报 `The string is missing the terminator`（15.3 / #27 已记，本轮**本地 `-File`** 再踩，不只是远程 base64 链路）；`param()` 不在脚本第一条语句 → `param is not recognized`。
+- **已复发次数 / 涉及文件**：第 3 次；本轮 `_regress3.ps1`、`_ci_sha.ps1`（工作区草稿，不入库）
+- **根因层级**：环境（约定只写在文档，没有机器检查）
+- **建议约束**：新增 `scripts/check-ps1.mjs` 并入 check-guards 家族：扫仓库内 `*.ps1`（`scripts/` 下 6 个），断言 ①含非 ASCII 字符的文件必须有 UTF-8 BOM ②若出现 `param(` 必须是首条语句；输出 `N/N pass` 并配同名 `.negative.mjs`。
+- **豁免风险**：仓库内 `.ps1` 目前全 ASCII，短期全绿；对工作区草稿无效（不在 CI 范围），需 `AGENTS.md` 同步约定
+- **需批准**：新增护栏脚本属 2026-11-10 授权范围（AI 可自行落地），是否值得做由人定（收益只覆盖 6 个文件）

@@ -1515,3 +1515,55 @@
 ### 30.7 一句话
 
 > 观察期先看闸门语义（`ENABLED=0` 连日志都不写）；判定类功能先全量 dry-run 再谈 enforce；单字中文正则必误伤、必须真实数据回放；纯规则只配做硬闸门、根本解是 AI 二判；远程诊断走 scp UTF-8、部署 manifest/容器名现读现用；verify 的 PATH 与临时文件先自查。
+
+---
+
+## 三十一、安全门禁的信任根与多 agent 收尾（2026-11-22/23）
+
+> 给「Agent 自己判自己」加门禁时，第一版门禁本身犯了同一个错：它读 HEAD 工作树里的策略与判定器，于是同一个 PR 可以改策略让自己通过。两轮独立评审把这个洞挖出来，最终形态是「基线版策略 + 逐字比对门禁接线 + 拒绝 base==HEAD」。提交 `49fd53c`。
+
+### 31.1 门禁读 HEAD 版策略 = 自己判自己
+
+- **现象**：`scripts/check-diff-scope.mjs` 初版从工作树读 `constraints.json` 的 `agentPathScope.writeAllow`。PR 里把违规路径加进白名单、改判定器本体、或删掉 CI step，都能让自己放行——**门禁的信任根来自被判对象本身**。
+- **教训**：任何「用仓库内配置判定仓库内改动」的门禁，策略必须取**基线版本**（`git show <base>:constraints.json`），并额外校验三件事：策略有没有被放宽、判定器本体有没有被改、CI 接线有没有被删。基线里没有这些文件时属「首次引入」，可放行（否则门禁无法落地）。
+- **落地**：`trustRootViolations()`（`scripts/check-diff-scope.mjs:102-170`）比对 `writeAllow` 新增项、`forbidden` 删除项、`rules` 数组变化、checker/负测本体差异、ci.yml 门禁 step 差异。
+- **证据**：负测 10/10，含「同提交放宽 writeAllow 被抓」「判定器本体被改被抓」；`_diffscope_check.txt:19`。
+
+### 31.2 关键字 `includes` 不是校验
+
+- **现象**：二轮终审发现 ci.yml 的检查只做 `includes("check-diff-scope.mjs") && includes("DIFF_BASE_SHA")`。PR 把 run 行改成 `--base HEAD` 后三个字符串仍在 → 空 diff 假绿。
+- **教训**：「接线还在」不等于「接线是安全的」。要么整块逐字比对，要么对关键行做**白名单枚举**（只认唯一允许的形式）。
+- **落地**：`gateBlock()` 从 `- name: 改动路径白名单门禁` 截到下一个 `- name:` 做整块比较；首次引入时要求不含 `--base` 且含 `DIFF_BASE_SHA:`。
+- **证据**：负测「CI 门禁 step 被改成 --base HEAD 时被抓」；`_diffscope_check.txt:15`。
+
+### 31.3 任何可注入基线都禁止 base==HEAD 与全 0 单提交
+
+- **现象**：`--base HEAD` 让 diff 恒为空；全 0 SHA（首次推送）回退根提交后 `root == HEAD`，同样空 diff。
+- **教训**：diff/增量类门禁必须显式拒绝「基线等于 HEAD」这一退化输入；全 0 SHA 要 fail-closed，不能静默当成「没有改动」。
+- **落地**：`if (base === head) fail(..., 2)`；`suppliedZero && base === head` 同样 exit 2。
+- **证据**：负测「base 等于 HEAD 时拒绝空 diff」「全 0 基线且单提交时 fail-closed」；`_diffscope_check.txt:14,17`。
+
+### 31.4 白名单要按 `git ls-files` 现场枚举
+
+- **现象**：初版 `writeAllow` 凭印象列了 19 项，漏掉 `.dockerignore`、`.editorconfig`、`.gitignore`、`.nvmrc`、`.prettierignore`、`.prettierrc.json`、`docker-entrypoint.sh`、`postcss.config.mjs`、`db/`、`e2e/`、`public/` 与中文 md → 正常改动会被 CI 误拦成假红。
+- **教训**：`list_dir` 不显示 dot-files，凭目录直觉必漏；白名单要用 `git ls-files` 过滤到第一层枚举。顺带确认「故意不放行」的项（本轮 `.env.example` 由 `forbidden` 的 `.env*` 优先命中，属需人工审批）。
+- **落地**：`writeAllow` 补齐到 32 项（`constraints.json:87-119`）。
+- **证据**：三轮终审逐项比对「根目录实测 32 项无缺」。
+
+### 31.5 本地 PowerShell 三连坑（本轮全部复现）
+
+- **含中文的 `.ps1` 无 BOM**：`_regress3.ps1` 里 `Select-String -Pattern '<中文>|<中文>'` 被 PS5 按 GBK 解析，报 `The string is missing the terminator`。与 15.3 / #27 同源，但这次是**本地 `-File` 直接执行**也会炸，不只是远程 base64 链路。
+- **`param()` 必须是脚本第一条语句**：`_ci_sha.ps1` 把 `$ErrorActionPreference` 写在 `param()` 之前，报 `param : The term is not recognized`。
+- **行内 `-Command` 被 `NODE_OPTIONS` 注入破坏**：IDE 注入的 `--require=...` 让 `Set-Location; $env:...; & node ...` 解析失败（`Missing expression after unary operator '--'`）。
+- **教训/落地**：新增 `.ps1` 一律纯 ASCII（中文结论写进 `.md`），`param()` 放第一行，调用外部命令一律 `.ps1 -File` 并在脚本内 `$env:NODE_OPTIONS=''`。
+
+### 31.6 多 agent 收尾：评审独立，归档删除三重复核
+
+- **编排**：3 个只读勘察 + 2 个并行执行（文档 / 归档）+ 主 agent 做第三件 + 1 独立评审 + 1 独立监督 + 2 轮终审。执行者自评不可信：首轮评审抓 3 严重 + 1 中级，二轮终审又抓 1 个残留，三轮才 5/5 PASS。
+- **监督的工具边界**：监督 agent 无终端时只能基于落盘证据，**必须由主 agent 补现场命令**（如 `git status --short`），否则「未发现超范围」只是旁证。
+- **归档删除顺序**：①`mtime` / 敏感文件 / 清单字节和 三重复核 → ②恢复被文档引用的文件（本轮 `GIT_PUSH_PLAYBOOK.md:66` 引用 `tag-msg.txt`，差点删断手册命令）→ ③挑出唯一交付物到 `kept-from-archive/` → ④删子目录、保留 `_moved-list.txt`。本轮 2599 文件 / 1.09 GB，释放 889,803,939 B。
+- **并发 HEAD 漂移**：本轮 HEAD 从 `72340c6` 漂到 `12dedc6`，push 前要 `pull --rebase`；验收锚点按 **commit SHA** 而不是「当前 HEAD」。
+
+### 31.7 一句话
+
+> 门禁先问「谁的信」：策略取基线版本、判定器自身纳入比对、拒绝 `base==HEAD` 与全 0 退化输入；接线校验整块逐字比对而非 grep 关键字；白名单用 `git ls-files` 枚举不靠印象；`.ps1` 纯 ASCII + `param` 第一行；评审/监督必须独立于执行者，归档删除先恢复文档引用再删。
