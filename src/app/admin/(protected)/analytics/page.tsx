@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { statOverview, statSeries } from "@/lib/stat";
+import { getPostsByIds } from "@/lib/queries";
+import { statDwellPosts, statOverview, statSeries } from "@/lib/stat";
 import {
   BarChart,
   ChartLegend,
@@ -45,13 +46,17 @@ function TrendSection({
 }
 
 export default async function AdminAnalytics() {
-  const [overview, series7, series30, series90, series365] = await Promise.all([
+  const [overview, series7, series30, series90, series365, dwell] = await Promise.all([
     statOverview(),
     statSeries("site", 0, 7),
     statSeries("site", 0, 30),
     statSeries("site", 0, 90),
     statSeries("site", 0, 365),
+    statDwellPosts(7),
   ]);
+  const dwellTitles = new Map(
+    (await getPostsByIds(dwell.map((d) => d.targetId))).map((p) => [p.id, p.title])
+  );
 
   const todayClicks = overview.channels.reduce((sum, c) => sum + c.clicks, 0);
   const sourceParts = overview.sources.map((s, i) => ({
@@ -125,6 +130,28 @@ export default async function AdminAnalytics() {
           </div>
         ) : (
           <BarChart rows={topPosts} color="var(--archive)" valueLabel="转链点击次数" />
+        )}
+      </div>
+
+      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
+        <div className="section-title">详情页停留 TOP10（近 7 天）</div>
+        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+          只统计停留事件次数与去重访客，不记录停留毫秒；切换标签页/关闭页面时上报一次。
+        </div>
+        {dwell.length === 0 ? (
+          <div className="empty" style={{ padding: "24px 10px" }}>
+            暂无停留数据。
+          </div>
+        ) : (
+          <BarChart
+            rows={dwell.map((d) => ({
+              label: dwellTitles.get(d.targetId)?.slice(0, 18) || `#${d.targetId}`,
+              value: d.events,
+              hint: `访客 ${d.visitors}`,
+            }))}
+            color="var(--mustard)"
+            valueLabel="停留事件次数"
+          />
         )}
       </div>
 

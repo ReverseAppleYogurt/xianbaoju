@@ -1,5 +1,4 @@
-import { listPendingFeedbackReports } from "@/lib/queries";
-import { getPost } from "@/lib/queries";
+import { getPostsByIds, listPendingFeedbackReports } from "@/lib/queries";
 import { shortStamp } from "@/lib/format";
 import { resolveFeedbackAction } from "../../actions";
 
@@ -9,9 +8,10 @@ export const metadata = { robots: { index: false, follow: false } };
 
 export default async function AdminFeedback() {
   const reports = await listPendingFeedbackReports(100);
-  const rows = await Promise.all(
-    reports.map(async (r) => ({ report: r, post: await getPost(r.post_id) }))
+  const titles = new Map(
+    (await getPostsByIds(reports.map((r) => r.post_id))).map((p) => [p.id, p.title])
   );
+  const rows = reports.map((report) => ({ report, title: titles.get(report.post_id) ?? "" }));
 
   return (
     <>
@@ -28,7 +28,7 @@ export default async function AdminFeedback() {
         </div>
       ) : (
         <div className="panel" style={{ padding: "4px 16px" }}>
-          {rows.map(({ report, post }, index) => (
+          {rows.map(({ report, title }, index) => (
             <div
               key={report.id}
               style={{
@@ -39,7 +39,7 @@ export default async function AdminFeedback() {
               <div
                 style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.6, wordBreak: "break-word" }}
               >
-                {post ? `#${report.post_id} ${post.title}` : `#${report.post_id}（已不可见）`}
+                {title ? `#${report.post_id} ${title}` : `#${report.post_id}（已不可见）`}
               </div>
               <div style={{ fontSize: 13, lineHeight: 1.8, wordBreak: "break-word" }}>
                 {report.content}

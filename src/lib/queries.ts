@@ -223,6 +223,26 @@ export async function listNewer(since: number, slug?: string, limit = PAGE_SIZE)
   ]);
 }
 
+/** 按 id 批量取已发布帖的展示字段（后台统计页按 target_id 拼标题，避免逐条 getPost 的 N+1） */
+export async function getPostsByIds(
+  ids: number[]
+): Promise<{ id: number; title: string; channelSlug: string }[]> {
+  const unique = [...new Set(ids.filter((n) => Number.isSafeInteger(n) && n > 0))].slice(0, 100);
+  if (!unique.length) return [];
+  const marks = unique.map(() => "?").join(",");
+  const rows = await all<{ id: number; title: string; channelSlug: string }>(
+    `SELECT p.id, p.title, c.slug AS channelSlug
+       FROM posts p LEFT JOIN channels c ON c.id = p.channel_id
+      WHERE p.id IN (${marks}) AND p.status = 'published'`,
+    unique
+  );
+  return rows.map((r) => ({
+    id: Number(r.id),
+    title: String(r.title ?? ""),
+    channelSlug: String(r.channelSlug ?? ""),
+  }));
+}
+
 export async function getPost(id: number): Promise<PostDetail | undefined> {
   // 只暴露已发布帖：草稿/未审核内容此前可通过 /p/{id} 以 200 被抓并输出 canonical，
   // 造成搜索引擎收录未审核内容（SEO 审计 M1）。详情与 metadata 共用同一查询，一处收口。

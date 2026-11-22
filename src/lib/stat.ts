@@ -1,6 +1,6 @@
 import { createHmac } from "node:crypto";
 import { all, one, run, runNoCache } from "./db";
-import { stamp } from "./format";
+import { stamp, stampMinutesAgo } from "./format";
 
 export type StatSourceType = "direct" | "search" | "external" | "utm";
 export type StatEventKind = "pageview" | "click" | "dwell";
@@ -238,6 +238,39 @@ export async function statOverview(): Promise<Awaited<ReturnType<typeof statOver
 }
 
 /**
+ * 详情页停留事件聚合（只统计原始事件数，不存毫秒，见 api/events/route.ts）。
+ * 失败返回空数组，与 statOverview 同口径：后台辅助数据不能让整页 500。
+ */
+export async function statDwellPosts(
+  days = 7
+): Promise<{ targetId: number; events: number; visitors: number }[]> {
+  const window = Math.min(365, Math.max(1, Math.floor(days) || 7));
+  try {
+    const since = stampMinutesAgo(window * 24 * 60);
+    const rows = await all<{ target_id: number; events: number; visitors: number }>(
+      `SELECT target_id,
+              COUNT(*) AS events,
+              COUNT(DISTINCT visitor_key) AS visitors
+         FROM stat_events
+        WHERE kind = 'dwell' AND target_type = 'post' AND target_id > 0
+          AND created_at >= ?
+        GROUP BY target_id
+        ORDER BY events DESC, target_id ASC
+        LIMIT 10`,
+      [since]
+    );
+    return rows.map((r) => ({
+      targetId: Number(r.target_id ?? 0),
+      events: Number(r.events ?? 0),
+      visitors: Number(r.visitors ?? 0),
+    }));
+  } catch (err) {
+    console.warn("[stat] statDwellPosts 失败", err instanceof Error ? err.message : String(err));
+    return [];
+  }
+}
+
+/**
  * stat_events 是高频写表，实时查询失败时不能每次请求都刷日志。
  * 状态挂 globalThis（符合 constraints.json no-module-level-mutable-cache），
  * 每分钟只打一条并带上累计次数；这不是索引/词典缓存，closeStore 不必清理。
@@ -413,7 +446,7 @@ export async function rollupStatDay(
   nextDayDate.setUTCDate(nextDayDate.getUTCDate() + 1);
   const dayEndExclusive = `${nextDayDate.toISOString().slice(0, 10)} 00:00:00`;
   const ev = await one<{ c: number }>(
-    "SELECT COUNT(*) AS c FROM stat_events WHERE created_at >= ? AND created_at < ?",
+    "SELECT COUNT(*) AS c FROM stat_events WHERE created_at >= ? AND created_at < ? AND kind IN ('pageview', 'click')",
     [dayStart, dayEndExclusive]
   );
   const events = Number(ev?.c ?? 0);
@@ -437,7 +470,8 @@ export async function rollupStatDay(
               COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
               COUNT(CASE WHEN kind = 'click' THEN 1 END)
          FROM stat_events
-        WHERE created_at >= ? AND created_at < ? AND channel_slug <> ''
+        WHERE created_at >= ? AND created_at < ?
+          AND kind IN ('pageview', 'click') AND channel_slug <> ''
         GROUP BY channel_slug`,
       [date, dayStart, dayEndExclusive]
     );

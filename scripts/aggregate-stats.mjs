@@ -70,6 +70,7 @@ try {
            COALESCE(SUM(CASE WHEN kind = 'click' THEN 1 ELSE 0 END), 0) AS clicks
     FROM stat_events
     WHERE created_at >= ? AND created_at < ?
+      AND kind IN ('pageview', 'click')
   `);
   const channelStmt = db.prepare(`
     SELECT channel_slug AS slug,
@@ -78,6 +79,7 @@ try {
            COALESCE(SUM(CASE WHEN kind = 'click' THEN 1 ELSE 0 END), 0) AS clicks
     FROM stat_events
     WHERE created_at >= ? AND created_at < ?
+      AND kind IN ('pageview', 'click')
       AND channel_slug IS NOT NULL AND channel_slug <> ''
     GROUP BY channel_slug
   `);
