@@ -1324,3 +1324,59 @@
 
 > 「已发布」先映射到现有字段而不是造新列；过期不等于可下架，存档区语义先看读取方；人工全量与自动限量分脚本，别拆人工审批门；cron 读 env 要映射容器路径；循环产物要有保留期和急停；护栏要能自证判红。
 
+## 二十七、护栏门禁接进 CI：本地绿 ≠ 干净 runner 绿（2026-11-22）
+
+> 用户批准把 4 个只读门禁接进 Emergency workflow 后，首轮 CI 直接红在 step#7；同期为 5 个 EXEMPT 补负测、做元巡检。以下 8 条都是本轮真实踩过、且靠负测或干净 checkout 模拟才暴露的坑。
+
+### 27.1 负测只校验「至少 1 个用例」= 自证假绿
+
+- **现象**：护栏元巡检 `check-guards.mjs` 首版只要求负测输出含 `N/M` 且分子≥1；`1/2 pass`（只抓到一半）仍判绿。
+- **教训**：元巡检必须要求 `exit=0 && 分子==分母 && 分母≥1`，否则「负向只抓一部分」恰恰是最该防的假绿。
+- **证据**：`parseCases()` + `allCaught` 判据；负测新增「1/2 pass 被判红」用例，6/6 通过。
+
+### 27.2 负测里的 `spawnSync` 会把自己阻塞死
+
+- **现象**：安全头负测用 `spawnSync` 调被检脚本，而同进程刚 `createServer` 的 HTTP server 永远 accept 不到，子进程 `fetch` 挂到超时，`exit=null`。
+- **教训**：负测需要同进程 server 时一律用异步 `spawn` + Promise；看到 `exit=null` 或挂起先怀疑事件循环被同步调用阻塞，而不是网络。
+- **证据**：`check-security-headers.negative.mjs` 的 `run()` 改异步后 4/4；改前 4 个用例全 `exit=null`。
+
+### 27.3 负测不能依赖被 `.gitignore` 的文件
+
+- **现象**：prod-config 负测从真实仓库读 `deploy/.env.production`，本地有、干净 CI checkout 没有，导致负测 0/6 全红并连累 Emergency job。
+- **教训**：负测基线一律内置 fixture；或让负测口径与 checker 一致（checker 的 `expectOff(..., false)` 本来就容忍文件缺失）。本地通过不等于 CI 通过。
+- **证据**：改为 `FIXTURE` 常量后 6/6，且不再读仓库文件。
+
+### 27.4 负测只靠 exit 判定 = 不可证伪
+
+- **现象**：docker 负测只断言 `exit===1`，任何原因导致非零都算「抓到」；变异若写错（替换没命中）也可能因别的原因非零。
+- **教训**：每个变异必须命中目标判据文案（`HINTS`），并校验变异确实生效（前后序列化不同）。「exit 非零」只是必要条件。
+- **证据**：`check-docker.negative.mjs` 7/7，每例带 hint 与变异生效校验。
+
+### 27.5 硬编码路径的变异会随并发文档漂移失效
+
+- **现象**：行号越界用例写死 `scripts/verify.mjs` 加数字，并发会话改写 BUG经验录后该串不再出现，`replace` 静默无操作导致用例 FAIL；换动态正则后又命中镜像里不存在的 `docs/INDEX.md`，被 checker 的 `existsSync` 正确跳过，仍不判红。
+- **教训**：变异要「动态定位且目标文件必须在镜像里真实存在」。负测镜像只写 `docs/` 两个文件，就变异 `docs/ci-suggestions.md` 的行号。
+- **证据**：`check-docs-structure.negative.mjs` 第 4 用例，改后 5/5。
+
+### 27.6 接 CI 前必须模拟「无 artifacts 的干净 checkout」
+
+- **现象**：`check-docs-structure` 与 `check-tt-nav-evidence` 本地绿，接进 Emergency 后 step#7 红——`artifacts/` 被 gitignore，干净 runner 上 18 处文档引用被判缺失。
+- **教训**：① 证据类路径校验在目录不存在时应 SKIP 且 `ok=true`；② **SKIP 文案不能代替 ok 判据**，首版只改 detail 文案，`ok` 仍是 `artifactIssues.length===0`，模拟立刻抓出「FAIL 却写着 SKIP」；③ 接 CI 前用「复制 docs/e2e/scripts、不复制 artifacts」的临时目录本地预演。
+- **证据**：干净 checkout 模拟两门禁 exit=0；CI `7637816` 四绿（Emergency 由红转绿）。
+
+### 27.7 夹具自己也要可证伪
+
+- **现象**：mirror 里的 alpha 负向用 `cwd` 猜 `check-alpha.mjs`，module-not-found 的 `exit=1` 被当成「负向被抓」。
+- **教训**：夹具用 `import.meta.url` 定位被测脚本；除 exit 外还要求输出含被检脚本自己的 FAIL 标记（如 `FAIL broke`）。
+- **证据**：`check-guards.negative.mjs` 夹具加固，6/6。
+
+### 27.8 本地全量红先判归属，不要修别人的在制品
+
+- **现象**：本轮 `npm test` 60 个失败（`duplicate column name: reviewed_at`）、typecheck TS7006、format:check 红，全部落在并发会话未提交的 defaults/migrations 改动上；并发会话随后自行提交修复。
+- **教训**：先 `git status --porcelain` 判归属；不修、不 add 别人的在制品；`git add` 只列明确路径；提交态交由 CI 干净 runner 复核，并在文档里如实写「本地红的原因」。
+- **证据**：并发提交 `6745056` 修复 reviewed_at 后，`7637816` 的 CI 证据包 `MODE=full 14/14 FAILED=0`。
+
+### 27.9 一句话
+
+> 元巡检的判据要比被巡检的护栏更狠（全捕获、命中文案、变异生效）；负测别依赖 gitignore、别用同步阻塞、夹具要能自证；接 CI 前先在「无 artifacts 的干净 checkout」预演；本地红先判是不是并发在制品。
+
