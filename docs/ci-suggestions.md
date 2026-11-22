@@ -614,6 +614,8 @@
   2. 拆成两条 check：一条专查「app 根只允许 `.env.local`」，一条查「`deploy/` 下只允许 `.env.production` 模板」，各自给出明确期望，避免一条泛化规则误伤必需文件。
   3. 在文档里写清「哪些 .env 必须存在、哪些是异常」，并给该 check 增加负向自检（故意造一个 `.env.leak` 应 FAIL），防止白名单放宽后漏报真泄漏。
 - **影响面**：仅 `deploy/verify-deployment.sh` 一个验收脚本；不改 `constraints.json` 的 `rules`、检查严格度或 `tests/**` 断言；不影响生产运行。
+- **落地（2026-11-23，用户「采纳建议」批准）**：采纳推荐 1+3 的**严格版**——不是把 `deploy/` 整目录 prune（那会连同 `deploy/.env.production.bak` 之类真泄漏一起放过），而是精确放行两条确定路径：`! -path "$APP_DIR/.env.local" ! -path "$APP_DIR/deploy/.env.production"`，其余任何 `.env*` 仍一律 FAIL；并抽出 `env_leaks()` 函数供门禁与自检共用，新增 `bash deploy/verify-deployment.sh --self-test` 负向自检（`.env.local`/`deploy/.env.production`/`.env.example` 必放过，`.env.leak` 必被抓）。白名单在函数内按 `$APP_DIR` 现算，避免自检改 `APP_DIR` 后指向真实路径。
+- **验证证据**：`bash -n` exit 0；`--self-test` → `PASS env-leak gate self-test`。check 名称由 `no non-example .env files in app tree` 改为 `no unexpected .env files in app tree`（语义更准）。经验记入 `docs/BUG经验录.md` 32.1。
 
 ## #30 CI 建议单：auto-review 新判定口径与 defaults.ts 启动复检旧口径不一致（2026-11-22，AI 提；交人决策）
 

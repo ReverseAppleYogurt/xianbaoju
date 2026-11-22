@@ -1567,3 +1567,39 @@
 ### 31.7 一句话
 
 > 门禁先问「谁的信」：策略取基线版本、判定器自身纳入比对、拒绝 `base==HEAD` 与全 0 退化输入；接线校验整块逐字比对而非 grep 关键字；白名单用 `git ls-files` 枚举不靠印象；`.ps1` 纯 ASCII + `param` 第一行；评审/监督必须独立于执行者，归档删除先恢复文档引用再删。
+
+## 三十二、门禁误报的修法、删文件连带损坏工具链与「证据锚点跟提交走」（2026-11-23）
+
+> 本轮做了三件改进并上线（`12dedc6`），过程中遇到三个可迁移的坑：门禁白名单误伤生产必需文件、并发会话归档删除把本地 verify 工具链一起删掉、以及「部署的 SHA 与远端最新 SHA 不是同一个」时该怎么记账。提交 `12dedc6`（功能）→ 部署锚点 `12dedc6`。
+
+### 32.1 门禁误报：白名单只放「确定路径」，其余仍一律拦
+
+- **现象**：`deploy/verify-deployment.sh` 的 `no non-example .env files in app tree` 长期 FAIL，命中的是 `/srv/xianbaoju/.env.local` 与 `/srv/xianbaoju/deploy/.env.production`——两个都是生产运行**必需**文件（compose `--env-file` 读取、同脚本的 `secrets rotated` 项还要检查后者）。
+- **为什么不能「整个 deploy/ 目录 prune 掉」**：那会把「deploy/ 下意外多出一个 `.env.production.bak` 真泄漏」一起放过。**放宽白名单时，放宽的粒度就是漏报的粒度**。
+- **正确做法**：只放过两条确定路径 `! -path "$APP_DIR/.env.local" ! -path "$APP_DIR/deploy/.env.production"`，其余任何 `.env*`（含 `.env.leak`）仍 FAIL；并给门禁加**负向自检** `--self-test`：造 `.env.local`/`deploy/.env.production`/`.env.example`（必放过）+ `.env.leak`（必被抓），断言两件事同时成立。
+- **坑中坑**：自检里 `APP_DIR="$tmp"` 后，白名单若在函数外提前算好就会指向真实路径 → 白名单必须在 `env_leaks()` 内部按 `$APP_DIR` 现算。这是「改了输入却忘了重算派生变量」的典型。
+- **证据**：`bash -n` exit 0；`--self-test` 输出 `PASS env-leak gate self-test`；建议单 `docs/ci-suggestions.md` #29。
+
+### 32.2 并发会话归档删除会连坐本地 verify 工具链
+
+- **现象**：另一会话在执行「归档 2599 文件 / 1.09 GB」时把工作区根目录的 `guard-verify.ps1` / `guard-watch.ps1` / `guard-stub.mjs` 一并收走，本轮 `run-full-verify-bg.ps1` 直接报「-File 实参不存在」，full verify 根本没启动。
+- **教训**：共享工作区里的**运维脚本也是被删风险面**。判定「本次 verify 是否真的跑过」不能只看「我启动了进程」，要看 `artifacts/guard-*/manifest.json` 是否新生成了对应时间戳目录；没有新目录 = 没跑。
+- **正确做法（本轮采用）**：工具链被删时不抢修、不重建私有 guard，改走**干净 runner CI 作为权威外循环**（`CI`/`Docker`/`E2E`/`Emergency` 四绿），再从 Actions artifact 拉 `verify-*.json` 核对 `mode=full / ok=true / failed=0 / gitCommit`——证据等价，且不受本地环境漂移影响。
+- **证据**：`artifacts/verify-ci-12dedc6.json`（14871 B，`MODE=full OK=True FAILED=0 GIT_COMMIT=12dedc6`，14/14 步 exit=0）。
+
+### 32.3 部署锚点要按「部署时刻的 SHA」记账，不是「此刻的 HEAD」
+
+- **现象**：`12dedc6` 部署完成后，并发会话又推了 `49fd53c`（纯 governance/CI，无 `src/` 改动），本地 HEAD 立刻漂走。若验收时拿「当前 HEAD」当锚点，会得出「部署的代码 ≠ 远端代码」的错误结论。
+- **教训**：部署/验收的锚点是**部署那一刻的 commit SHA**；之后远端前进属正常，判断标准是「新提交有没有碰运行时资产」——用 `git show --stat <new> | grep src/` 一眼可辨。
+- **落地**：`deploy/scheduled-deploy.sh` 的 `.manifest` 写入 `commit=<full sha>` + 四条 workflow 结论 + 证据包路径，`scheduled-deploy.last` 记录 `sha=... ok=1 window=...s active=...`；验收报告 `artifacts/deploy-verify-12dedc6.txt` 固定锚点。
+- **证据**：`DEPLOY_OK sha=12dedc6 window=115s active=ciying-web-g:3001`；`49fd53c` 改动仅 `.github/` + `scripts/check-diff-scope*` + `docs/` + `constraints.json` + `AGENTS.md`。
+
+### 32.4 新增功能的线上验收要「用真实数据打真实端点」
+
+- **现象**：首次探活 `home=000`、`postId=` 全空，原因有二：①把 `curl` 打进 heredoc 但 PowerShell here-string 带 CRLF，远端 `bash` 把 `\r` 当字符（`'/var/lib/xianbaoju/bluegreen.active'$'\r'`）；②线上**没有 sqlite3 CLI**，`sudo sqlite3` 拿不到 postId。
+- **正确做法**：远端脚本先 `-replace "\r\n","\n"` 再 base64（本项目 #27 同源）；取真实 id 改从**首页 HTML 正则** `grep -oE '/p/[0-9]+'`，不依赖 DB CLI；埋点类端点用浏览器 UA 打（probe UA 会被过滤器忽略，`curl/*` 拿到的 200 是 `{ignored:true}` 假阳性）。
+- **证据**：UUID 修好后 `home=200`、`detail=200`、`POST /api/events {"kind":"dwell","postId":158584}` → `{"ok":true}`、`hideAds=1&sort=priceAsc` → 200、`/admin/analytics` → 307（未登录跳转，非 500）。
+
+### 32.5 一句话
+
+> 放宽门禁只在「确定路径」上放宽并配负向自检；共享工作区的运维脚本随时会被并发会话归档，verify 是否真跑过看新证据目录不看进程；部署锚点记部署时刻的 SHA，远端之后前进属正常；线上验收用真实数据打真实端点，并先防 CRLF 与「无 sqlite3 CLI」两个环境前提。

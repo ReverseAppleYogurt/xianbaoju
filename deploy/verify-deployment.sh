@@ -14,6 +14,45 @@ todo() {
   if eval "$2" >/dev/null 2>&1; then echo "PASS  $1"; else echo "TODO  $1 (see #16)"; fi
 }
 
+# 2026-11-16 扫描 M3：生产目录没有 .git（tar + 增量上传），git ls-files 失败输出空，
+# 原来的 ! ... | grep -q . 恒为 PASS，等于这道门禁从不生效。改用 find 扫实际文件，
+# 不依赖 git 元数据；同时排除 node_modules 与备份/证据目录里的模板。
+#
+# 2026-11-23 采纳 ci-suggestions #29（推荐 1+3）：原规则只排除 *.example，把两个生产必需
+# 文件也判成泄漏——$APP_DIR/.env.local（compose `env_file` 读取、secrets 校验也依赖它）与
+# $APP_DIR/deploy/.env.production（部署模板，下方 `secrets rotated` 项还要检查它）。现在改为
+# 「精确白名单」：只放过这两个确定路径，其余任何 .env* 仍一律 FAIL，避免白名单放宽后漏报真泄漏。
+# 负向自检：`bash deploy/verify-deployment.sh --self-test` 会造一个 .env.leak 断言必须被抓到。
+# 注意：白名单随 APP_DIR 动态计算，自检改 APP_DIR 后必须重算，否则会指向真实路径。
+env_leaks() {
+  find "$APP_DIR" \
+    -path "$APP_DIR/node_modules" -prune -o \
+    -path "$APP_DIR/.git" -prune -o \
+    -path "$APP_DIR/.deploy-backup" -prune -o \
+    -path "$APP_DIR/artifacts" -prune -o \
+    -type f -name '.env*' ! -name '*.example' \
+    ! -path "$APP_DIR/.env.local" ! -path "$APP_DIR/deploy/.env.production" -print
+}
+
+if [ "${1:-}" = "--self-test" ]; then
+  tmp=$(mktemp -d)
+  mkdir -p "$tmp/deploy"
+  : > "$tmp/.env.local"             # 必需，必须放过
+  : > "$tmp/deploy/.env.production" # 必需，必须放过
+  : > "$tmp/.env.example"           # 模板，必须放过
+  : > "$tmp/.env.leak"              # 真实泄漏，必须被抓到
+  APP_DIR="$tmp"
+  hits=$(env_leaks)
+  rm -rf "$tmp"
+  if printf '%s\n' "$hits" | grep -q '/\.env\.leak$' &&
+     ! printf '%s\n' "$hits" | grep -Eq '/\.env\.local$|/deploy/\.env\.production$|/\.env\.example$'; then
+    echo "PASS  env-leak gate self-test (allowlist 放过必需文件，.env.leak 被抓)"
+    exit 0
+  fi
+  echo "FAIL  env-leak gate self-test: hits=$hits"
+  exit 1
+fi
+
 check "docker available" 'command -v docker'
 check "web service running" "cd '$APP_DIR' && docker compose ps --status running | grep -q web"
 check "backup sidecar uid 999" "cd '$APP_DIR' && docker compose exec -T backup id -u | grep -qx 999"
@@ -24,10 +63,8 @@ check "nginx config valid" 'nginx -t'
 check "cron installed" '[ -f /etc/cron.d/xianbaoju ]'
 check "worker cron log 0600" '[ "$(stat -c %a /var/log/xianbaoju-worker.log 2>/dev/null)" = 600 ]'
 check "health cron log 0600" '[ "$(stat -c %a /var/log/xianbaoju-health.log 2>/dev/null)" = 600 ]'
-# 2026-11-16 扫描 M3：生产目录没有 .git（tar + 增量上传），git ls-files 失败输出空，
-# 原来的 ! ... | grep -q . 恒为 PASS，等于这道门禁从不生效。改用 find 扫实际文件，
-# 不依赖 git 元数据；同时排除 node_modules 与备份/证据目录里的模板。
-check "no non-example .env files in app tree" "! find '$APP_DIR' -path '$APP_DIR/node_modules' -prune -o -path '$APP_DIR/.git' -prune -o -path '$APP_DIR/.deploy-backup' -prune -o -path '$APP_DIR/artifacts' -prune -o -type f -name '.env*' ! -name '*.example' -print | grep -q ."
+# .env 门禁函数 env_leaks 与其负向自检已在文件开头定义（见上方 #29 说明）
+check "no unexpected .env files in app tree" '[ -z "$(env_leaks)" ]'
 
 # 2026-11-11 线上故障回归：首页能开，但点任意站内链接整页崩到 error boundary。
 # 两个直接可观测指标，任何一条不满足都说明「站点看起来活着、实际不可用」：
