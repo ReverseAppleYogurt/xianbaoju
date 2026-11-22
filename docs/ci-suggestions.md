@@ -144,7 +144,7 @@
 |---|---|---|
 | `/p/999999`（格式合法但不存在）实测仍返回 200 软 404 | `src/proxy.ts:13,38`、`src/app/(site)/p/[id]/page.tsx:91-94`、`curl -s -o NUL -w "%{http_code}" http://127.0.0.1:3000/p/999999` → 200 | proxy 运行在 Edge 边界，不能直接 import `better-sqlite3` 查库；切换到 Node runtime 或改路由结构需框架级验证 |
 | `style-src` 完全去掉 `'unsafe-inline'` | 全站 200+ 处 React `style={{...}}` 动态属性 | 需把所有动态样式改成 CSS 变量 + class，属大范围重构；旧浏览器可用 `CSP_STYLE_COMPAT=1` 临时兼容（旧文档写的 `NEXT_PUBLIC_CSP_TRUSTED_TYPES` 键名不存在，已修正） |
-| Trusted Types 强制 | `src/lib/csp.ts` 的 `buildCsp(opts.trustedTypes)` | 当前**默认强制**，且已由本机安全 E2E 4/4 验证详情页正常渲染；回退开关是 `CSP_TRUSTED_TYPES=off`；上线前仍建议先 `CSP_REPORT_ONLY=1` 灰度观测 |
+| Trusted Types 强制 | `src/lib/csp.ts` 的 `buildCsp(opts.trustedTypes)` | 当前**默认强制**。首屏 SSR / innerHTML 路径已由本机安全 E2E 4/4 验证详情页正常渲染（范围见 `docs/BUG经验录.md` 10.2 订正）。软导航懒加载 chunk **相反**：A/B 同构建实证默认强制下会触发 `TrustedScriptURL` 拦截（`artifacts/tt-ab-20261113-061528-rerun/summary.txt` 的 `VERDICT=REPRODUCED`、on 组 4 failed；适用与禁外推范围见同目录 `conclusion-scope.txt`）；`e2e/home.spec.ts`「站内软导航」用例（带 `errors` fixture）是复现该拦截的哨兵，不代表安全。回退开关是 `CSP_TRUSTED_TYPES=off`（端到端二选一仍待人类签字，见 #19）；上线前仍建议先 `CSP_REPORT_ONLY=1` 灰度观测 |
 | 图片代理多实例密钥一致、DNS TOCTOU | `src/lib/img-proxy.ts`、`src/lib/ssrf.ts` | 单实例用进程内临时密钥；多实例必须显式配 `IMG_PROXY_SECRET`；DNS 复查与实际连接之间需 pin IP，属架构改造 |
 | GitHub 托管 runner 上的干净外循环证据 | `.github/workflows/ci.yml`（现场复核：三个工作流 branches 字段为 `master`） | 本机无干净 runner 与 secrets，不能代跑；需人 push 后以 Actions 记录为准 |
 | 工作树未提交 / 并发会话在制品 / L0 逐行签字 | `git status --porcelain`、`constraints.json:8` | 外部进程状态与人工评审，代码层无法消除；当前只产出证据包，不代签 |
@@ -392,6 +392,16 @@
 - 建议约束（交人粘贴到 `constraints.json`，AI 不改 `rules` 数组）：`{ "id": "tt-nav-e2e-evidence", "severity": "warn", "enforcement": "manual", "title": "Trusted Types 结论必须挂落盘证据并声明导航路径", "pattern": "(默认强制 TT 安全|TT 兼容性|Trusted Types.*(安全|正常渲染))", "instead": "结论须写成「默认强制 TT 下，<导航路径> 触发/不触发 TrustedScriptURL 拦截」，并给出 artifacts/ 内 A/B 日志路径；只有 page.goto 首屏 SSR 的用例不得外推到软导航懒加载 chunk", "files": ["docs/**/*.md"], "allowFiles": [] }`。
 - 或建议脚本（推荐，交人）：`scripts/check-tt-nav-evidence.mjs`，接在 `scripts/verify.mjs` 的 `prod-config` 步骤之后（该步骤落地需人按 `AGENTS.md:125` 批准），做三件只读检查：① 扫 `e2e/` 是否存在「站内点击 / 登录后跳转」且声明了 `errors` fixture 的用例，缺则 FAIL；② 扫 `docs/BUG经验录.md`、`docs/ci-suggestions.md` 里带「安全 / 正常渲染 / 通过」的 TT 结论，必须同时出现 `artifacts/` 路径与「首屏 SSR / 软导航」适用范围字样；③ 校验 `artifacts/tt-ab-*/` 存在 `HEAD.txt` + `tt-off.log` + `tt-on.log` 且两次锚定的 HEAD 一致。脚本不产出放行结论。
 - 豁免风险：低。`warn` 级 + 只读脚本只约束文档措辞与 E2E 覆盖矩阵，不改 CSP 响应头、不放宽任何 `tests/**` 既有断言、不改 `playwright.config.ts`；唯一误伤是已写明适用范围与证据路径的历史结论被误判，可用 `allowFiles` 对 `docs/会话交接.md` 等历史文档豁免。另：现有 `scan.include` 只含 `src/scripts/tests/tools`、扩展名不含 `.md`，该 rule 即使粘贴也扫不到 `docs/**`，需人同步扩展，或改走上面的建议脚本。
+---
+
+## TT 证据门槛落地记录（2026-11-22，用户「继续」授权，对应 #21）
+
+- 新增只读 `scripts/check-tt-nav-evidence.mjs` + `scripts/check-tt-nav-evidence.negative.mjs`（#21 建议脚本），独立门禁，不接 `verify.mjs`、不改 `constraints.json` rules、不改 `tests/**` 断言、不改外循环资产。
+- 三项检查：① e2e 站内客户端导航（click+waitForURL 同块）且带 errors fixture，并对 `home.spec.ts` 软导航哨兵做定点必要条件断言；② TT 安全/正常渲染结论必须挂 `artifacts/` 路径与「首屏 SSR / 软导航」适用范围（段落级，容忍 10.2 被订正保留的历史原文）；③ `artifacts/tt-ab-*` 有效实验（日志含 ANCHOR HEAD）三文件齐备且两日志 HEAD 一致，无锚定旧实验按废弃跳过。
+- 订正 `ci-suggestions.md:147` 的 TT 结论：A/B 证据是 `VERDICT=REPRODUCED`（默认强制 TT 下软导航触发 TrustedScriptURL 拦截、on 组 4 failed），不是安全背书；「4/4 详情页正常渲染」限定为首屏 SSR / innerHTML 路径；禁外推见 `conclusion-scope.txt`。
+- 验证：正向 PASS、负向 4/4（1 基线 + 3 破坏，目标行精确配对）、docs 结构 PASS、prettier PASS，证据 `artifacts/tt-nav-evidence-20261122.txt`。独立评审首轮抓 2 阻断（软导航判据被硬导航灌水、A/B 证据被写成安全背书）+ 1 重要（负向 harness 假绿），均已修复并终审通过。
+- 已知限制（非阻断）：哨兵正则对 `{ errors, page }` 参数顺序、多行空白敏感（只会导致假红不会放过坏代码）；I1/I2 的段落相邻兜底与历史订正豁免是文本启发式，当前数据无误判。接 `verify.mjs` / `constraints.json` 规则需人类逐次批准，未做。
+
 ---
 
 ## CI 建议单（2026-11-12：主题上班模式「状态分叉 + 无 JS 脱困」复发，AI 提；交人落地）
