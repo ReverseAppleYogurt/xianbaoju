@@ -655,3 +655,20 @@
 - **建议约束**：新增 `scripts/check-ps1.mjs` 并入 check-guards 家族：扫仓库内 `*.ps1`（`scripts/` 下 6 个），断言 ①含非 ASCII 字符的文件必须有 UTF-8 BOM ②若出现 `param(` 必须是首条语句；输出 `N/N pass` 并配同名 `.negative.mjs`。
 - **豁免风险**：仓库内 `.ps1` 目前全 ASCII，短期全绿；对工作区草稿无效（不在 CI 范围），需 `AGENTS.md` 同步约定
 - **需批准**：新增护栏脚本属 2026-11-10 授权范围（AI 可自行落地），是否值得做由人定（收益只覆盖 6 个文件）
+
+## #33 CI 建议单（阻断级）：改动路径白名单门禁对中文文件名误判，等于禁止改 `docs/BUG经验录.md`（2026-11-23，AI 提；交人一行修复）
+
+- **现象**：`c32e40b` 的 CI 在 step#7「改动路径白名单门禁」失败，`f22c228` 同样失败。本地复现输出：`✗ "docs/BUG\347\273\217\351\252\214\345\275\225.md" 不在 writeAllow`，而 `writeAllow` 明确含 `docs`。
+- **根因**：`scripts/check-diff-scope.mjs:195` 用 `git(["diff","--name-only",range])` 且 `:196` 用 `git(["diff","--name-only","HEAD"])`，未关掉 `core.quotepath`（默认 true，本机 `core.autocrlf=true` 环境下同样生效）。非 ASCII 路径被输出成 `"docs/BUG\347..."` 形式，`matches()` 拿它跟白名单 `docs` 比必然不匹配。
+- **影响面（严重）**：仓库里 `docs/BUG经验录.md`、`docs/人工待办.md`、`线报局-深度复刻方案.md` 都是中文名，而 `docs/BUG经验录.md` 正是 `agentPathScope.recommended` 并要求「经验必须写这里」。**该门禁当前的实际效果 = 任何按项目规范记录经验的提交都必然红**，且这不是「改动越界」，是门禁自身编码缺陷。
+- **为何 AI 不直接修**：该脚本把自己纳入信任根比对（`scripts/check-diff-scope.mjs:141-169`，`判定逻辑相对基线被改动，须人工审批`）。AI 自行修改会从「编码误判」变成「判定器被改」，同样红，且违反「判定器本体只能人类改」的既定规则。
+- **修复（一行，交人落地）**：把两处调用改为
+  ```js
+  git(["-c", "core.quotepath=false", "diff", "--name-only", range]);
+  git(["-c", "core.quotepath=false", "diff", "--name-only", "HEAD"]);
+  ```
+  更稳妥的做法是在 `git()` 辅助函数里统一注入 `-c core.quotepath=false`，避免以后新增调用再踩。
+- **配套负测（建议同时加）**：在 `scripts/check-diff-scope.negative.mjs` 增加用例——改动一个中文名文件（如 `docs/BUG经验录.md`）必须 PASS（证明不再误报）；同时保留「中文名文件若不在 writeAllow 仍 FAIL」的反向用例（如 `中文目录/x.md`），确保修复没有把白名单放宽。
+- **豁免风险**：修复后门禁对中文路径判定恢复正确，严格度不变；需人类在改判定器时按信任根流程批准一次（这是设计使然，无法由 AI 自证）。
+- **当前结论**：生产不受影响——线上运行的是 `12dedc6`（四 workflow 全绿 + 真机验收 PASS）；受影响的是含中文文档的仓库提交的 CI 绿灯。
+- **并行状态（2026-11-23 00:40）**：并发的治理会话已推 `ae3fa91`「登记信任根审批（修复 quotepath 误拦的前置）」，即该修复正在按信任根流程走人工审批。本单保留作**根因与负测方案**的书面记录；一旦 quotepath 修复落地，请同时补「中文名在白名单内必须 PASS」的正向负测，并复跑 `c32e40b` 之后的提交确认恢复绿灯。
