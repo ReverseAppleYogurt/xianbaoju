@@ -36,7 +36,7 @@ npm run db:stats                          # 数据现状（条数/带图/空频�
 | 真实目录 | `C:\Users\Administrator\CodeBuddy\xianbaoju` |
 | 旧路径 | `...\CodeBuddy\20261020143254`、`...\CodeBuddy\线报局` 均为指向真实目录的 **junction**，三路径同一份仓库 |
 | 临时脚本区 | `C:\Users\Administrator\CodeBuddy\20261012125003`（本机排查脚本/截图/报告，**不是**项目） |
-| 版本 | `package.json` 的 `version` = `0.9.30`，与 `CHANGELOG.md` 顶部 `v0.9.30` 一致（2026-11-13 对齐；发版时两处同时改） |
+| 版本 | `package.json` 的 `version` = `0.9.31`，与 `CHANGELOG.md` 顶部 `v0.9.31` 一致（2026-11-22 对齐；发版时两处同时改） |
 | 技术栈 | Next 16.4.2（App Router）+ React 19 + TS 5.7 + Tailwind 4 + better-sqlite3（WAL）+ node:test + Playwright |
 | 运行形态 | 单进程 + 单库 SQLite；多实例前必须先做 `docs/PG迁移.md` |
 

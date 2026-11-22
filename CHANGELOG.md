@@ -1,5 +1,15 @@
 # 变更记录
 
+## v0.9.31（2026-11-22）
+
+建立「已发布过期活动自动清理」机制并真机落地，无 `src/**` 变更：
+
+1. **清理语义**：只删 `activities` 表中 `is_active=1 AND end_at < now-保留期（默认 90 天）` 的行；不写 `is_active`，`/huodong` 的「进行中 / 已结束存档」分组不受影响。默认 dry-run 严格只读，`--apply` 才在线备份 + 导出 JSON + 删除；备份留 7 天、导出留 30 天。
+2. **调度与护栏**：新增 `deploy/activities-prune-cron.sh`（独立 flock、读 `.env.local`、`/app/data` 映射回宿主机）与独立 `/etc/cron.d/xianbaoju-activities`（每日 03:20 CST）；`check-emergency.mjs` 新增 15 项断言 + 4 个负向用例；npm scripts `activities:prune` / `activities:prune:apply`。
+3. **生产落地**：线上脚本 + cron.d 已安装（未重跑 `setup-server.sh`，避免覆盖已漂移的 nginx）；`.env.local` 显式 `ACTIVITIES_PRUNE_RETENTION_DAYS=90` / `ACTIVITIES_PRUNE_ENABLED=1`；连续两晚（11-21、11-22）03:20 自动运行，`matched=0/deleted=0`、`integrity=ok`、健康探针 200。
+4. **急停与可观测**：正式急停路径为改 `.env.local` 的 `ACTIVITIES_PRUNE_ENABLED=0`（实测 `skipped` 生效，外部 env 覆盖会被文件值盖过，已记入 BUG经验录 26.5）；新增 `deploy/probe-active.sh` 动态读 `bluegreen.active` 端口，替代写死 3000 的假红探针。
+5. **证据**：本地护栏 64/64 + 负向 10/10 + 语义测试 6/6 + typecheck/lint/format/constraints/test 全绿；线上日志/导出/DB 证据落 `20261012125003/` 工作区。详见 `docs/BUG经验录.md` 26.1–26.7 与 `docs/INCIDENT-RESPONSE.md` §9。
+
 ## v0.9.30（2026-11-13）
 
 补齐「上班模式外观纠偏 + 生产授权项」的工程经验（`docs/BUG经验录.md` 17.12），无代码变更：
