@@ -1,0 +1,34 @@
+# 首页列表（`/`）
+
+## 入口
+
+- 路由：`src/app/(site)/page.tsx`（`export const dynamic = "force-dynamic"`，`page.tsx:12`）
+- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（平台/价格/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位）、`pagination.tsx`（数字分页）
+- 数据层：`src/lib/queries.ts` → `listPosts`（`:101`，未缓存实现 `:116`）、`getChannels`（`:67`）、`getPlatforms`（`:89`）、`getActiveAds`（`:1005`）
+- 行转换：`src/lib/feed-items.ts` 的 `toFeedItems`；URL 解析/拼装：`src/lib/post-filters.ts`
+
+## 命令
+
+```bash
+npm run dev:restart        # 改完代码重启 dev（禁止 dev 运行时 next build）
+npm run smoke              # 首页/详情/接口冒烟
+npm run seo:audit          # 首页元信息、sitemap、robots、JSON-LD 结构断言
+```
+
+## 不变量（改动前必读）
+
+1. **列表排序固定为 `p.is_pinned DESC, p.published_at DESC, p.id DESC`**（`queries.ts:54-60`、`:204`）。任何文档/文案不得写成「按发布时间倒序」。
+2. **每页 50 条**（`PAGE_SIZE = 50`，`queries.ts:43`），页码参数名 `page`，页码上限 200（`:127`、`:200`）。改这两个数字必须同步 `tests/paging.test.ts` 与分页组件断言。
+3. **首页是零图单行 SSR**：`Feed` 不渲染缩略图；`post_images` 只服务详情页。恢复首页配图会直接拉低 LCP 与首屏条数。
+4. **频道横栏只显示前 16 个 `post_count > 0` 的频道**（`page.tsx:85`）。
+5. **广告位最多插 1 条，且在 Feed 内**（`page.tsx:83`、`:122`；`feed.tsx:465-478`）。`?hideAds=1` 时必须整条消失。
+6. **JSON-LD 必须带 nonce**（`page.tsx:87-102`），序列化只走 `jsonLdSafe`。手写 `<script type="application/ld+json">` 会被 CSP 拦掉。
+7. 页面无 `export const revalidate`；缓存只来自 `queries.ts` 的短 TTL `cached()`：listPosts 5s / channels 10s / platforms 30s / ads 30s。
+
+## 已知坑
+
+- `src/components/quick-grid.tsx` 是**孤儿组件**（全仓无 import），`globals.css` 里还留着 `.quick-grid` 样式。不要因为「看到组件」就以为首页在用它。
+- `Ranking` 只在频道页 `src/app/(site)/c/[slug]/page.tsx` 使用，首页没有。
+- PWA/serviceWorker 只在 `/settings/notify` 的 `push-opt-in.tsx` 里注册，首页不注册。
+- 首页 `getActiveAds().catch(() => [])` 吞异常：广告表异常时首页仍可打开，但也意味着广告挂掉不会报错，需要看 `/admin/ads` 或日志。
+- 分页超过上限（>200）会被夹住而不是 404，写测试时不要假设越界会 404。

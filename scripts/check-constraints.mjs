@@ -184,6 +184,114 @@ function loadImageHosts() {
   }
 }
 
+/**
+ * Agent 读取范围（agentPathScope）的自校验。
+ *
+ * 这段不是「安全边界」，是上下文预算边界：规范要求「最小爆炸半径」，不授予全仓库读取。
+ * 声明式配置最容易变成空话，所以这里只校验两件可验证的事：
+ *   1. mustExist 里列的地图文件必须真实存在且非 0 字节（0 字节 = 写盘失败或幽灵文件），
+ *      地图缺失即拒绝开工。
+ *   2. forbidden 必须覆盖固定的敏感前缀；少了哪条就说明边界被悄悄削弱。
+ * 未声明该段时只 warning 不阻断：负测与影子仓库用最小配置，不能因为缺段就假红。
+ */
+const AGENT_SCOPE_RULE_ID = "agent-path-scope";
+const REQUIRED_FORBIDDEN_PREFIXES = [".env", "data", "artifacts", "node_modules"];
+
+function existsNonEmpty(absPath) {
+  try {
+    const st = statSync(absPath);
+    return st.isDirectory() ? true : st.size > 0;
+  } catch {
+    return false;
+  }
+}
+
+/** glob 只取第一个通配符之前的目录前缀，够判断「地图声称的路径是否存在」。 */
+function globPrefix(glob) {
+  const idx = glob.search(/[*?[{]/);
+  return idx < 0 ? glob : glob.slice(0, idx).replace(/\/+$/, "");
+}
+
+function checkAgentPathScope(config) {
+  const scope = config.agentPathScope;
+  const violations = [];
+  const warnings = [];
+  const missing = [];
+  const weak = [];
+
+  if (!scope || typeof scope !== "object") {
+    warnings.push(
+      "未声明 agentPathScope：Agent 读取范围没有边界，建议按 docs/features/README.md 的约定补段"
+    );
+    return { present: false, violations, warnings, missing, weak, counts: {} };
+  }
+
+  const mustExist = Array.isArray(scope.mustExist) ? scope.mustExist : [];
+  const forbidden = Array.isArray(scope.forbidden) ? scope.forbidden : [];
+  const recommended = Array.isArray(scope.recommended) ? scope.recommended : [];
+
+  for (const rel of mustExist) {
+    if (existsNonEmpty(join(ROOT, rel))) continue;
+    missing.push(rel);
+    violations.push({
+      ruleId: AGENT_SCOPE_RULE_ID,
+      severity: "block",
+      title: "地图文件缺失或为 0 字节",
+      instead:
+        "补齐该文件后重新扫描；地图缺失时不得开工（Feature Map 约定见 docs/features/README.md）",
+      file: rel,
+      line: 0,
+      snippet: `agentPathScope.mustExist 声明了 ${rel}，但文件不存在或为空`,
+    });
+  }
+
+  for (const prefix of REQUIRED_FORBIDDEN_PREFIXES) {
+    const covered = forbidden.some((item) => {
+      const value = String(item).replace(/^\.\//, "");
+      return value === prefix || value.startsWith(prefix);
+    });
+    if (covered) continue;
+    weak.push(prefix);
+    violations.push({
+      ruleId: AGENT_SCOPE_RULE_ID,
+      severity: "block",
+      title: "禁读范围被削弱",
+      instead: `在 agentPathScope.forbidden 里恢复 ${prefix} 相关的 glob（例如 ${prefix}/**）`,
+      file: "constraints.json",
+      line: 0,
+      snippet: `forbidden 未覆盖 ${prefix}`,
+    });
+  }
+
+  for (const rel of recommended) {
+    const prefix = globPrefix(rel);
+    if (!prefix || existsNonEmpty(join(ROOT, prefix))) continue;
+    missing.push(rel);
+    violations.push({
+      ruleId: AGENT_SCOPE_RULE_ID,
+      severity: "block",
+      title: "推荐读取路径不存在（地图漂移）",
+      instead: "删除失效路径或补上对应文件；不要留一条指向已删目录的读取清单",
+      file: rel,
+      line: 0,
+      snippet: `agentPathScope.recommended 里的 ${rel} 不存在`,
+    });
+  }
+
+  return {
+    present: true,
+    violations,
+    warnings,
+    missing,
+    weak,
+    counts: {
+      recommended: recommended.length,
+      forbidden: forbidden.length,
+      mustExist: mustExist.length,
+    },
+  };
+}
+
 function validateRules(config) {
   const problems = [];
   const seen = new Set();
@@ -265,6 +373,10 @@ function main() {
     }
   }
 
+  const scope = checkAgentPathScope(config);
+  violations.push(...scope.violations);
+  for (const warning of scope.warnings) console.warn(`! [warn] ${warning}`);
+
   const blocks = violations.filter((v) => v.severity === "block");
   const warns = violations.filter((v) => v.severity === "warn");
   const ok = blocks.length === 0;
@@ -278,6 +390,13 @@ function main() {
       block: scanRules.filter((r) => r.severity === "block").length,
       warn: scanRules.filter((r) => r.severity === "warn").length,
       manual: manualRules.length,
+    },
+    agentPathScope: {
+      present: scope.present,
+      counts: scope.counts,
+      missing: scope.missing,
+      weak: scope.weak,
+      warnings: scope.warnings,
     },
     violations,
     manualRules: manualRules.map((r) => ({ id: r.id, title: r.title, instead: r.instead })),
@@ -297,6 +416,11 @@ function main() {
   console.log(`约束扫描  constraints.json  (信任阶梯 ${result.stage})`);
   console.log(
     `  规则：block ${result.rules.block} / warn ${result.rules.warn} / manual ${result.rules.manual}   扫描文件：${result.scannedFiles}   目录：${(config.scan?.include ?? []).join(", ")}`
+  );
+  console.log(
+    scope.present
+      ? `  Agent 读取范围：推荐 ${scope.counts.recommended} 条 / 禁读 ${scope.counts.forbidden} 条 / 必存在 ${scope.counts.mustExist} 条`
+      : "  Agent 读取范围：未声明（仅警告）"
   );
   console.log("");
 

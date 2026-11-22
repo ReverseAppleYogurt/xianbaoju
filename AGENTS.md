@@ -137,3 +137,13 @@ CI 建议单
 3. 我打算用什么证据证明它对？这些证据是否由脚本 / CI 实际跑出并落盘 `artifacts/`？
 4. 我是否正在修改第 6 节里的资产？如果是，是否落在 2026-11-10 授权范围内？
 5. 这次踩的坑，是否需要变成一条新约束（第 5 节）？
+
+## 8. 功能地图与长任务账本（2026-11-22 起）
+
+**按功能加载，不整库扫描。** 功能入口/不变量/已知坑在 `docs/features/`（索引 `docs/features/README.md`：首页、详情页、采集、联盟、后台）。开工先定位功能并只读相关 1–2 份；文档与代码不一致时以代码为准，并在同一次提交里修正文档。
+
+**读取范围有边界。** `constraints.json` 的 `agentPathScope` 声明推荐读取路径与禁读路径（`.env*`、`data/`、`artifacts/`、`node_modules/` 等），并由 `check-constraints.mjs` 校验：`mustExist` 里的地图文件缺失或为 0 字节即 FAIL（地图缺失不得开工），`forbidden` 被削弱也会 FAIL。禁读路径若确实要看内容，先说明理由并取得人类同意。
+
+**长任务落账本。** 预计超过 8 轮、跨 3 个以上模块、或已经历过压缩的任务，按 `docs/decision-ledger.md` 建 `artifacts/ledger-<slug>.md`；上下文约 70% 时原始输出落文件只留路径，85% 时写全账本，92% 时按账本压缩续跑（不写会话摘要、不丢不变量）。
+
+**黄金快照是口径，不是可选项。** `tests/golden/cases.json` + `tests/golden/expected.json` 冻结了短链解析与图集抽取的输出。输出变化时测试会 FAIL；重新生成只能用 `GOLDEN_UPDATE=1`，且属人类动作（生成后必须 review diff），Agent 不得为了让测试变绿而更新快照。

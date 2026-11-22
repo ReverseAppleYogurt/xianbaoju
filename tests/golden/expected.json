@@ -1,0 +1,172 @@
+{
+  "version": 1,
+  "note": "黄金输出，禁止手改。由 tests/golden-snapshot.test.ts 在 GOLDEN_UPDATE=1 下生成，人类 review diff 后提交。",
+  "snapshots": {
+    "links-basic-short": [
+      {
+        "rawUrl": "https://u.jd.com/AbCd123",
+        "token": "AbCd123",
+        "supported": true
+      }
+    ],
+    "links-short-no-scheme": [
+      {
+        "rawUrl": "https://u.jd.com/AbCd123",
+        "token": "AbCd123",
+        "supported": true
+      }
+    ],
+    "links-price-tail": [
+      {
+        "rawUrl": "https://u.jd.com/abcd123",
+        "token": "abcd123",
+        "supported": true
+      }
+    ],
+    "links-8char-rejected": [],
+    "links-3cn-unsupported": [
+      {
+        "rawUrl": "https://3.cn/1aBcDe-f",
+        "token": null,
+        "supported": false
+      }
+    ],
+    "links-direct-item": [
+      {
+        "rawUrl": "https://item.jd.com/100012043978.html",
+        "token": null,
+        "supported": true
+      }
+    ],
+    "links-direct-mobile": [
+      {
+        "rawUrl": "https://item.m.jd.com/product/100012043978.html?utm_source=weibo&utm_medium=x",
+        "token": null,
+        "supported": true
+      }
+    ],
+    "links-direct-cjk-tail": [
+      {
+        "rawUrl": "https://item.jd.com/100012043978.html",
+        "token": null,
+        "supported": true
+      }
+    ],
+    "links-embedded-in-other-url": [],
+    "links-dedupe": [
+      {
+        "rawUrl": "https://u.jd.com/AbCd123",
+        "token": "AbCd123",
+        "supported": true
+      }
+    ],
+    "links-max-eight": [
+      {
+        "rawUrl": "https://u.jd.com/Token01",
+        "token": "Token01",
+        "supported": true
+      },
+      {
+        "rawUrl": "https://u.jd.com/Token02",
+        "token": "Token02",
+        "supported": true
+      },
+      {
+        "rawUrl": "https://u.jd.com/Token03",
+        "token": "Token03",
+        "supported": true
+      },
+      {
+        "rawUrl": "https://u.jd.com/Token04",
+        "token": "Token04",
+        "supported": true
+      },
+      {
+        "rawUrl": "https://u.jd.com/Token05",
+        "token": "Token05",
+        "supported": true
+      },
+      {
+        "rawUrl": "https://u.jd.com/Token06",
+        "token": "Token06",
+        "supported": true
+      },
+      {
+        "rawUrl": "https://u.jd.com/Token07",
+        "token": "Token07",
+        "supported": true
+      },
+      {
+        "rawUrl": "https://u.jd.com/Token08",
+        "token": "Token08",
+        "supported": true
+      }
+    ],
+    "links-order-mixed": [
+      {
+        "rawUrl": "https://item.jd.com/100012043978.html",
+        "token": null,
+        "supported": true
+      },
+      {
+        "rawUrl": "https://u.jd.com/AbCd123",
+        "token": "AbCd123",
+        "supported": true
+      }
+    ],
+    "links-empty": [],
+    "links-truncate-drop": [],
+    "links-truncate-keep": [
+      {
+        "rawUrl": "https://u.jd.com/AbCd123",
+        "token": "AbCd123",
+        "supported": true
+      }
+    ],
+    "images-data-src-priority": ["https://b.example.com/b.jpg"],
+    "images-proxy-unwrap": ["https://wx1.sinaimg.cn/mw2000/1.jpg"],
+    "images-proxy-missing-inner": ["https://wx1.sinaimg.cn/mw2000/ok.jpg"],
+    "images-proxy-http-inner": [
+      "https://img01.sogoucdn.com/net/a/04/link?url=http%3A%2F%2Fcdn.example.com%2F1.jpg"
+    ],
+    "images-relative-path": ["https://xianbao.fun/upload/1.jpg"],
+    "images-noise-filtered": ["https://wx1.sinaimg.cn/mw2000/keep.jpg"],
+    "images-unsafe-rejected": [],
+    "images-amp-decode": ["https://cdn.example.com/a.jpg?w=1&h=2"],
+    "images-dedupe-and-limit": ["https://cdn.example.com/0.jpg", "https://cdn.example.com/1.jpg"],
+    "images-strict-whitelist": ["https://wx1.sinaimg.cn/mw2000/ok.jpg"],
+    "images-empty": [],
+    "predicate-usable-matrix": [
+      {
+        "url": "https://wx1.sinaimg.cn/mw2000/1.jpg",
+        "usable": true,
+        "storable": true
+      },
+      {
+        "url": "https://new-cdn.example.com/1.jpg",
+        "usable": false,
+        "storable": true
+      },
+      {
+        "url": "http://wx1.sinaimg.cn/mw2000/1.jpg",
+        "usable": false,
+        "storable": false
+      },
+      {
+        "url": "https://new.xianbao.fun/og-cover.png",
+        "usable": false,
+        "storable": false
+      },
+      {
+        "url": "https://face.t.sinajs.cn/face/a.png",
+        "usable": false,
+        "storable": false
+      },
+      {
+        "url": "",
+        "usable": false,
+        "storable": false
+      }
+    ]
+  }
+}

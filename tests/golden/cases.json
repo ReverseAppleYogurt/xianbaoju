@@ -1,0 +1,160 @@
+{
+  "version": 1,
+  "note": "黄金快照输入样本（人工维护）。输出冻结在 tests/golden/expected.json，由 tests/golden-snapshot.test.ts 逐条比对。改这里等于改测试口径，需人工确认；改业务逻辑导致输出变化时，expected.json 只能由人类用 GOLDEN_UPDATE=1 重新生成并 review diff。",
+  "cases": [
+    {
+      "id": "links-basic-short",
+      "fn": "parseJdShortLinks",
+      "content": "好价！https://u.jd.com/AbCd123 领券下单"
+    },
+    {
+      "id": "links-short-no-scheme",
+      "fn": "parseJdShortLinks",
+      "content": "看这个 u.jd.com/AbCd123"
+    },
+    {
+      "id": "links-price-tail",
+      "fn": "parseJdShortLinks",
+      "content": "https://u.jd.com/abcd12345.50"
+    },
+    {
+      "id": "links-8char-rejected",
+      "fn": "parseJdShortLinks",
+      "content": "https://u.jd.com/abcd1234"
+    },
+    {
+      "id": "links-3cn-unsupported",
+      "fn": "parseJdShortLinks",
+      "content": "https://3.cn/1aBcDe-f 这个不支持转链"
+    },
+    {
+      "id": "links-direct-item",
+      "fn": "parseJdShortLinks",
+      "content": "https://item.jd.com/100012043978.html"
+    },
+    {
+      "id": "links-direct-mobile",
+      "fn": "parseJdShortLinks",
+      "content": "https://item.m.jd.com/product/100012043978.html?utm_source=weibo&utm_medium=x"
+    },
+    {
+      "id": "links-direct-cjk-tail",
+      "fn": "parseJdShortLinks",
+      "content": "https://item.jd.com/100012043978.html今天10点开抢"
+    },
+    {
+      "id": "links-embedded-in-other-url",
+      "fn": "parseJdShortLinks",
+      "content": "https://evil.example.com/u.jd.com/AbCd123 和 https://evil.example.com/x?u=https://item.jd.com/100012043978.html"
+    },
+    {
+      "id": "links-dedupe",
+      "fn": "parseJdShortLinks",
+      "content": "https://u.jd.com/AbCd123 再来一次 https://u.jd.com/AbCd123"
+    },
+    {
+      "id": "links-max-eight",
+      "fn": "parseJdShortLinks",
+      "content": "https://u.jd.com/Token01 https://u.jd.com/Token02 https://u.jd.com/Token03 https://u.jd.com/Token04 https://u.jd.com/Token05 https://u.jd.com/Token06 https://u.jd.com/Token07 https://u.jd.com/Token08 https://u.jd.com/Token09"
+    },
+    {
+      "id": "links-order-mixed",
+      "fn": "parseJdShortLinks",
+      "content": "https://item.jd.com/100012043978.html 先说直链，再说短链 https://u.jd.com/AbCd123"
+    },
+    {
+      "id": "links-empty",
+      "fn": "parseJdShortLinks",
+      "content": ""
+    },
+    {
+      "id": "links-truncate-drop",
+      "fn": "parseJdShortLinks",
+      "content": "$REPEAT(20000, )https://u.jd.com/AbCd123"
+    },
+    {
+      "id": "links-truncate-keep",
+      "fn": "parseJdShortLinks",
+      "content": "$REPEAT(19970, )https://u.jd.com/AbCd123"
+    },
+    {
+      "id": "images-data-src-priority",
+      "fn": "extractStorableImages",
+      "html": "<img src=\"https://a.example.com/a.jpg\" data-src=\"https://b.example.com/b.jpg\">",
+      "baseUrl": "https://xianbao.fun/p/1"
+    },
+    {
+      "id": "images-proxy-unwrap",
+      "fn": "extractStorableImages",
+      "html": "<img src=\"https://img01.sogoucdn.com/net/a/04/link?appid=1&url=https%3A%2F%2Fwx1.sinaimg.cn%2Fmw2000%2F1.jpg\">",
+      "baseUrl": "https://xianbao.fun/p/1"
+    },
+    {
+      "id": "images-proxy-missing-inner",
+      "fn": "extractStorableImages",
+      "html": "<img src=\"https://img01.sogoucdn.com/net/a/04/thumb.jpg\"><img src=\"https://wx1.sinaimg.cn/mw2000/ok.jpg\">",
+      "baseUrl": "https://xianbao.fun/p/1"
+    },
+    {
+      "id": "images-proxy-http-inner",
+      "fn": "extractStorableImages",
+      "html": "<img src=\"https://img01.sogoucdn.com/net/a/04/link?url=http%3A%2F%2Fcdn.example.com%2F1.jpg\">",
+      "baseUrl": "https://xianbao.fun/p/1"
+    },
+    {
+      "id": "images-relative-path",
+      "fn": "extractStorableImages",
+      "html": "<img src=\"/upload/1.jpg\">",
+      "baseUrl": "https://xianbao.fun/p/1"
+    },
+    {
+      "id": "images-noise-filtered",
+      "fn": "extractStorableImages",
+      "html": "<img src=\"https://face.t.sinajs.cn/face/a.png\"><img src=\"https://new.xianbao.fun/og-cover.png\"><img src=\"https://new.xianbao.fun/default-cover.jpg\"><img src=\"https://cdn.example.com/logo.png\"><img src=\"https://cdn.example.com/e.gif\"><img src=\"https://wx1.sinaimg.cn/mw2000/keep.jpg\">",
+      "baseUrl": "https://xianbao.fun/p/1"
+    },
+    {
+      "id": "images-unsafe-rejected",
+      "fn": "extractStorableImages",
+      "html": "<img src=\"http://cdn.example.com/a.jpg\"><img src=\"https://127.0.0.1/a.jpg\"><img src=\"https://localhost/a.jpg\"><img src=\"https://user:pass@cdn.example.com/a.jpg\"><img src=\"https://cdn.example.com:8080/a.jpg\"><img src=\"data:image/png;base64,AAA\"><img src=\"javascript:alert(1)\">",
+      "baseUrl": "https://xianbao.fun/p/1"
+    },
+    {
+      "id": "images-amp-decode",
+      "fn": "extractStorableImages",
+      "html": "<img data-src=\"https://cdn.example.com/a.jpg?w=1&amp;h=2\">",
+      "baseUrl": "https://xianbao.fun/p/1"
+    },
+    {
+      "id": "images-dedupe-and-limit",
+      "fn": "extractStorableImages",
+      "html": "<img src=\"https://cdn.example.com/0.jpg\"><img src=\"https://cdn.example.com/0.jpg\"><img src=\"https://cdn.example.com/1.jpg\"><img src=\"https://cdn.example.com/2.jpg\"><img src=\"https://cdn.example.com/3.jpg\">",
+      "baseUrl": "https://xianbao.fun/p/1",
+      "limit": 2
+    },
+    {
+      "id": "images-strict-whitelist",
+      "fn": "extractImages",
+      "html": "<img src=\"https://evil.example.com/a.jpg\"><img src=\"https://wx1.sinaimg.cn/mw2000/ok.jpg\">",
+      "baseUrl": "https://xianbao.fun/p/1"
+    },
+    {
+      "id": "images-empty",
+      "fn": "extractStorableImages",
+      "html": "",
+      "baseUrl": "https://xianbao.fun/p/1"
+    },
+    {
+      "id": "predicate-usable-matrix",
+      "fn": "imagePredicates",
+      "urls": [
+        "https://wx1.sinaimg.cn/mw2000/1.jpg",
+        "https://new-cdn.example.com/1.jpg",
+        "http://wx1.sinaimg.cn/mw2000/1.jpg",
+        "https://new.xianbao.fun/og-cover.png",
+        "https://face.t.sinajs.cn/face/a.png",
+        ""
+      ]
+    }
+  ]
+}

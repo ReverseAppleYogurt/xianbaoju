@@ -58,6 +58,45 @@
     "exclude": ["node_modules", ".next", "data", "artifacts", "test-results", "playwright-report"],
     "extensions": [".ts", ".tsx", ".mjs", ".js"]
   },
+  "agentPathScope": {
+    "note": "Agent 默认读取范围（上下文预算边界，不是安全边界）。2026-11-22 按用户明确授权由 AI 新增，rules 数组与检查严格度未改动。禁读路径若确实需要读取内容，必须先说明理由并取得人类同意，不要用「临时 grep 一下」绕过。",
+    "mapVersion": "2026-11-22",
+    "recommended": [
+      "AGENTS.md",
+      "constraints.json",
+      "package.json",
+      "docs/INDEX.md",
+      "docs/工程规范.md",
+      "docs/features",
+      "docs/BUG经验录.md",
+      "src",
+      "tests",
+      "scripts",
+      ".github/workflows"
+    ],
+    "forbidden": [
+      ".env*",
+      "data/**",
+      "artifacts/**",
+      "node_modules/**",
+      ".next/**",
+      "test-results/**",
+      "playwright-report/**",
+      ".git/**"
+    ],
+    "mustExist": [
+      "AGENTS.md",
+      "constraints.json",
+      "docs/INDEX.md",
+      "docs/工程规范.md",
+      "docs/features/README.md",
+      "docs/features/home.md",
+      "docs/features/post-detail.md",
+      "docs/features/ingest.md",
+      "docs/features/affiliate.md",
+      "docs/features/admin.md"
+    ]
+  },
   "rules": [
     {
       "id": "no-wasm-bm25",

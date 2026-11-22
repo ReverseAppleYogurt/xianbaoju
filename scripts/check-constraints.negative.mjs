@@ -87,6 +87,42 @@ runCase(
   0
 );
 
+runCase(
+  "agentPathScope 合法时不影响判定",
+  (cfg) => {
+    cfg.agentPathScope = {
+      recommended: ["src"],
+      forbidden: [".env*", "data/**", "artifacts/**", "node_modules/**"],
+      mustExist: ["src"],
+    };
+  },
+  0
+);
+runCase(
+  "agentPathScope 地图缺失被抓",
+  (cfg) => {
+    cfg.agentPathScope = {
+      recommended: ["src"],
+      forbidden: [".env*", "data/**", "artifacts/**", "node_modules/**"],
+      mustExist: ["docs/nonexistent-map.md"],
+    };
+  },
+  1,
+  "agent-path-scope"
+);
+runCase(
+  "agentPathScope 禁读范围被削弱被抓",
+  (cfg) => {
+    cfg.agentPathScope = {
+      recommended: ["src"],
+      forbidden: [".env*", "artifacts/**", "node_modules/**"],
+      mustExist: ["src"],
+    };
+  },
+  1,
+  "agent-path-scope"
+);
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n结果: ${pass}/${total} pass`);
 process.exit(pass === total ? 0 : 1);
