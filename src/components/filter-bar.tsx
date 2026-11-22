@@ -92,6 +92,15 @@ export default function FilterBar({
         只看有券
       </label>
 
+      <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}>
+        排序
+        <select className="select" name="sort" defaultValue={filters.sort} aria-label="排序">
+          <option value="latest">最新发布</option>
+          <option value="priceAsc">价格从低到高</option>
+          <option value="priceDesc">价格从高到低</option>
+        </select>
+      </label>
+
       <button className="btn" type="submit">
         筛选
       </button>

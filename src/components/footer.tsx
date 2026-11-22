@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { ICP_NUMBER, SITE_NAME } from "@/lib/site-config";
+import { ICP_NUMBER, LEGAL_ENTITY, SITE_NAME } from "@/lib/site-config";
 
 export default function Footer() {
   return (
@@ -12,10 +12,12 @@ export default function Footer() {
           </div>
           本站线报由程序采集与人工整理，价格与库存随时间变化，请以下单页为准。
           <br />
-          {ICP_NUMBER ? `ICP 备案：${ICP_NUMBER} · ` : ""}© 2026 {SITE_NAME} All Rights Reserved
+          {ICP_NUMBER ? `ICP 备案：${ICP_NUMBER} · ` : ""}
+          {LEGAL_ENTITY ? `运营主体：${LEGAL_ENTITY} · ` : ""}© 2026 {SITE_NAME} All Rights Reserved
         </div>
         <div className="footer-links">
           <Link href="/about">关于本站</Link>
+          <Link href="/feedback">问题反馈</Link>
           <Link href="/huodong">红包活动</Link>
           <Link href="/app">安装到桌面</Link>
           <Link href="/friend">友情链接</Link>

@@ -21,6 +21,9 @@ function preview(content: string): string {
  * 这部分冗余可达数 KB，属于纯浪费——裁成空值既保类型兼容，又让序列化体积显著下降。
  *
  * 详情页/收藏页不走这个函数，仍然拿完整字段。
+ *
+ * 列表需要可读频道名做 tooltip（频道票戳只有单字代号，看不懂来源），
+ * 因此 channel_name 保留原值，其余不用字段仍补空值。
  */
 export function toFeedItems(posts: FeedPost[]): FeedPost[] {
   return posts.map((p) => ({
@@ -38,7 +41,7 @@ export function toFeedItems(posts: FeedPost[]): FeedPost[] {
     comment_count: p.comment_count,
     // ---- 列表不用的字段：补默认值，避免整行数据进 flight ----
     channel_id: 0,
-    channel_name: "",
+    channel_name: p.channel_name, // 可读频道名，供列表 tooltip 使用
     channel_slug: "",
     source_name: "",
     source_url: "",

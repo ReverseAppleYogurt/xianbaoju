@@ -11,6 +11,7 @@ export type PostFilters = {
   minPrice: number | null;
   maxPrice: number | null;
   coupon: boolean;
+  sort: "latest" | "priceAsc" | "priceDesc";
 };
 
 export const EMPTY_FILTERS: PostFilters = Object.freeze({
@@ -18,6 +19,7 @@ export const EMPTY_FILTERS: PostFilters = Object.freeze({
   minPrice: null,
   maxPrice: null,
   coupon: false,
+  sort: "latest",
 });
 
 const MAX_PRICE = 1_000_000;
@@ -53,11 +55,14 @@ export function parsePostFilters(raw: RawParams): PostFilters {
     [minPrice, maxPrice] = [maxPrice, minPrice];
   }
 
+  const sort = first(raw, "sort");
   return {
     platform,
     minPrice,
     maxPrice,
     coupon: first(raw, "coupon") === "1",
+    // 白名单：非法/缺省一律 latest；first() 天然兼容 string[]
+    sort: sort === "priceAsc" || sort === "priceDesc" ? sort : "latest",
   };
 }
 
@@ -66,7 +71,8 @@ export function hasPostFilters(filters: PostFilters): boolean {
     filters.platform !== "" ||
     filters.minPrice !== null ||
     filters.maxPrice !== null ||
-    filters.coupon
+    filters.coupon ||
+    filters.sort !== "latest"
   );
 }
 
@@ -78,11 +84,12 @@ export function postFilterQuery(filters: PostFilters, q?: string): string {
   if (filters.minPrice !== null) params.set("minPrice", String(filters.minPrice));
   if (filters.maxPrice !== null) params.set("maxPrice", String(filters.maxPrice));
   if (filters.coupon) params.set("coupon", "1");
+  if (filters.sort !== "latest") params.set("sort", filters.sort);
   const query = params.toString();
   return query ? `?${query}` : "";
 }
 
 /** 缓存键必须包含全部筛选维度，否则不同条件会命中同一份列表 */
 export function postFilterCacheKey(filters: PostFilters): string {
-  return `${filters.platform}:${filters.minPrice ?? ""}:${filters.maxPrice ?? ""}:${filters.coupon ? 1 : 0}`;
+  return `${filters.platform}:${filters.minPrice ?? ""}:${filters.maxPrice ?? ""}:${filters.coupon ? 1 : 0}:${filters.sort}`;
 }

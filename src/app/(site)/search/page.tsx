@@ -16,6 +16,7 @@ type SearchParams = {
   minPrice?: string;
   maxPrice?: string;
   coupon?: string;
+  sort?: string;
 };
 
 export async function generateMetadata({
@@ -44,6 +45,7 @@ export default async function SearchPage({
     minPrice: sp.minPrice,
     maxPrice: sp.maxPrice,
     coupon: sp.coupon,
+    sort: sp.sort,
   });
   // 没搜索词也没筛选条件时保持原来的空态，避免把 /search 变成第二个首页
   const showResults = q !== "" || hasPostFilters(filters);

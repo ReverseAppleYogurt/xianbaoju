@@ -7,13 +7,7 @@ import { isStorableImage } from "./post-images";
 import { isAllowedUrl } from "./allowlist.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
 import { linkLabel } from "./shop-link.ts";
-import {
-  EMPTY_FILTERS,
-  hasPostFilters,
-  MAX_PLATFORM,
-  postFilterCacheKey,
-  type PostFilters,
-} from "./post-filters";
+import { EMPTY_FILTERS, MAX_PLATFORM, postFilterCacheKey, type PostFilters } from "./post-filters";
 import type { PushRule } from "./push-rules";
 import type {
   Activity,
@@ -47,6 +41,23 @@ const FEED_SELECT = `
  * 一屏给足信息量比多次翻页更重要。列表单行只有 40px 高，50 条约 2000px。
  */
 export const PAGE_SIZE = 50;
+
+/**
+ * 列表排序统一构造：NULL 价永远排最后，置顶帖仍在最前。
+ * FTS 分支保留原有 fts_rank 自算分（hits.score）作次级排序，不引入 SQL bm25() 函数。
+ */
+const PRICE_ORDER = {
+  priceAsc: `CASE WHEN p.price IS NULL THEN 1 ELSE 0 END ASC, p.price ASC`,
+  priceDesc: `CASE WHEN p.price IS NULL THEN 1 ELSE 0 END ASC, p.price DESC`,
+} as const;
+
+function postOrderBy(sort: PostFilters["sort"], fts = false): string {
+  const price = sort === "priceAsc" || sort === "priceDesc" ? PRICE_ORDER[sort] : "";
+  const tail = fts
+    ? `hits.score DESC, p.published_at DESC, p.id DESC`
+    : `p.published_at DESC, p.id DESC`;
+  return `p.is_pinned DESC${price ? `, ${price}` : ""}, ${tail}`;
+}
 
 /** LIKE 通配符转义：用户输入的 % / _ / \ 必须当字面量，配合 SQL 里的 ESCAPE '\' */
 function escapeLike(input: string): string {
@@ -132,9 +143,16 @@ async function listPostsUncached(opts: {
     // 2026-11-16 扫描 H1：slug（频道内搜索）此前不在 hasPostFilters 里，会被 FTS 分支
     // 静默丢掉——searchByFts 的 SQL 只带 p.status='published'，没有 c.slug 条件。
     // 生产当前无 slug+q 组合调用点，属潜在缺陷；这里显式挡住以防未来接上频道内搜索。
-    if (match && isFtsReady() && !hasPostFilters(filters) && !opts.slug) {
+    // 排序不阻止 FTS：postOrderBy(sort, true) 已支持在命中集上按价格排。
+    // 只有 FTS 无法表达的筛选维度（平台/价格区间/券/频道）才回退 LIKE。
+    const ftsUnsupportedFilter =
+      filters.platform !== "" ||
+      filters.minPrice !== null ||
+      filters.maxPrice !== null ||
+      filters.coupon;
+    if (match && isFtsReady() && !ftsUnsupportedFilter && !opts.slug) {
       try {
-        const hit = await searchByFts(match, page, pageSize);
+        const hit = await searchByFts(match, page, pageSize, filters.sort);
         return {
           items: hit.items,
           total: hit.total,
@@ -181,7 +199,7 @@ async function listPostsUncached(opts: {
 
   const items = await all<FeedPost>(
     `${FEED_SELECT} ${whereSql}
-     ORDER BY p.is_pinned DESC, p.published_at DESC, p.id DESC
+     ORDER BY ${postOrderBy(filters.sort)}
      LIMIT ? OFFSET ?`,
     [...params, pageSize, (page - 1) * pageSize]
   );
@@ -840,7 +858,8 @@ const FTS_HITS_CTE = (scored: boolean) => `
 async function searchByFts(
   match: string,
   page: number,
-  pageSize: number
+  pageSize: number,
+  sort: PostFilters["sort"]
 ): Promise<{ items: FeedPost[]; total: number }> {
   // 计数只要 docid：省掉「命中行数」次 matchinfo + fts_rank 回调（9534 次）
   const totalRow = await one<{ c: number }>(
@@ -853,7 +872,7 @@ async function searchByFts(
      ${FEED_SELECT}
      JOIN hits ON hits.docid = p.id
      WHERE p.status = 'published'
-     ORDER BY p.is_pinned DESC, hits.score DESC, p.published_at DESC, p.id DESC
+     ORDER BY ${postOrderBy(sort, true)}
      LIMIT ? OFFSET ?`,
     [...FTS_WEIGHTS, match, pageSize, (page - 1) * pageSize]
   );

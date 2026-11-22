@@ -70,3 +70,32 @@ test("不同筛选条件的缓存键必须不同", () => {
   const d = postFilterCacheKey(parsePostFilters({ coupon: "1" }));
   assert.equal(new Set([a, b, c, d]).size, 4);
 });
+
+test("sort 白名单：缺省/非法回落到 latest，合法值原样保留", () => {
+  assert.equal(EMPTY_FILTERS.sort, "latest");
+  assert.equal(parsePostFilters({}).sort, "latest");
+  assert.equal(parsePostFilters({ sort: "latest" }).sort, "latest");
+  assert.equal(parsePostFilters({ sort: "priceAsc" }).sort, "priceAsc");
+  assert.equal(parsePostFilters({ sort: "priceDesc" }).sort, "priceDesc");
+  assert.equal(parsePostFilters({ sort: "PRICEASC" }).sort, "latest");
+  assert.equal(parsePostFilters({ sort: ["priceDesc", "priceAsc"] }).sort, "priceDesc");
+});
+
+test("非 latest 排序算「有条件」，并进入 query 与缓存键", () => {
+  const sorted = parsePostFilters({ sort: "priceAsc" });
+  assert.equal(hasPostFilters(sorted), true);
+  assert.equal(hasPostFilters(EMPTY_FILTERS), false);
+
+  assert.equal(postFilterQuery(sorted), "?sort=priceAsc");
+  assert.equal(postFilterQuery(EMPTY_FILTERS), "");
+  assert.match(postFilterQuery(sorted, "纸巾"), /^\?q=/);
+  assert.match(postFilterQuery(sorted, "纸巾"), /sort=priceAsc/);
+  assert.ok(!postFilterQuery(sorted).includes("page="), "page 由分页组件自己管");
+
+  const keys = [
+    postFilterCacheKey(EMPTY_FILTERS),
+    postFilterCacheKey(parsePostFilters({ sort: "priceAsc" })),
+    postFilterCacheKey(parsePostFilters({ sort: "priceDesc" })),
+  ];
+  assert.equal(new Set(keys).size, 3);
+});

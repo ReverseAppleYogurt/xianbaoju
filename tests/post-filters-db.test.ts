@@ -119,3 +119,19 @@ test("getPlatforms 返回去空、去重、有序的真实平台", async () => {
   const platforms = await queries.getPlatforms();
   assert.deepEqual(platforms, ["京东", "拼多多", "淘宝"]);
 });
+
+test("价格升序：NULL 价格排最后", async () => {
+  const res = await queries.listPosts({ filters: F({ sort: "priceAsc" }) });
+  assert.deepEqual(
+    res.items.map((item) => (item.price === null ? null : Number(item.price))),
+    [50, 150, 200, 500, 900, null]
+  );
+});
+
+test("价格降序：NULL 价格排最后", async () => {
+  const res = await queries.listPosts({ filters: F({ sort: "priceDesc" }) });
+  assert.deepEqual(
+    res.items.map((item) => (item.price === null ? null : Number(item.price))),
+    [900, 500, 200, 150, 50, null]
+  );
+});

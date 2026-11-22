@@ -4,6 +4,7 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import CopyButton from "@/components/copy-button";
+import OutboundLink from "@/components/outbound-link";
 import PostGallery from "@/components/post-gallery";
 import ShareButton from "@/components/share-button";
 import { getComments, getPost, getRelated, isFavorited } from "@/lib/queries";
@@ -238,14 +239,9 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
             {post.author ? <span className="dim">作者：{post.author}</span> : null}
             {post.source_name ? <span className="dim">来源：{post.source_name}</span> : null}
             {originalHref ? (
-              <a
-                className="dim"
-                href={originalHref}
-                target="_blank"
-                rel="nofollow noopener noreferrer"
-              >
+              <OutboundLink className="dim" href={originalHref} rel="nofollow noopener noreferrer">
                 原文 ↗
-              </a>
+              </OutboundLink>
             ) : null}
           </div>
         </header>
@@ -266,37 +262,34 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           {link ? (
             <>
               {link.is_broken ? <span className="tag tag-red">链接可能已失效</span> : null}
-              <a
+              <OutboundLink
                 className={`btn ${link.is_broken ? "btn-ghost" : "btn-primary"}`}
                 href={`/go/${link.id}`}
-                target="_blank"
                 rel="nofollow sponsored noopener noreferrer"
               >
                 <IconExternal /> {link.is_broken ? "仍要打开" : link.label || "打开活动页"}
-              </a>
+              </OutboundLink>
               {expand?.truncated && !link.is_broken ? (
-                <a
+                <OutboundLink
                   className="btn btn-ghost"
                   href={expand.href}
-                  target="_blank"
                   rel="nofollow noopener noreferrer"
                 >
                   <IconExternal /> 展开全文 · 查看完整内容
-                </a>
+                </OutboundLink>
               ) : null}
               <span className="tag">推广</span>
             </>
           ) : null}
           {links.slice(1).map((extra) => (
-            <a
+            <OutboundLink
               key={extra.id}
               className="btn btn-ghost"
               href={`/go/${extra.id}`}
-              target="_blank"
               rel="nofollow noopener noreferrer"
             >
               <IconExternal /> {extra.label || "打开活动页"}
-            </a>
+            </OutboundLink>
           ))}
           <CopyButton text={post.title} label="复制标题" />
           {link ? <CopyButton text={link.target_url} label="复制链接" /> : null}
@@ -307,6 +300,9 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
               {favorited ? "★ 已收藏" : "☆ 收藏"}
             </button>
           </form>
+          <Link className="btn btn-ghost" href={`/feedback?post=${post.id}`}>
+            举报失效 / 反馈
+          </Link>
           <Link className="btn btn-ghost" href={`/c/${post.channel_slug}`}>
             回到 {post.channel_name}
           </Link>

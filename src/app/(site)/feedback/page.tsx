@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
-import { listFeedback } from "@/lib/queries";
+import { getPost, listFeedback } from "@/lib/queries";
 import { relativeTime } from "@/lib/format";
 import { submitFeedbackAction } from "./actions";
 
@@ -22,11 +22,18 @@ const ERRORS: Record<string, string> = {
 export default async function FeedbackPage({
   searchParams,
 }: {
-  searchParams: Promise<{ ok?: string; error?: string }>;
+  searchParams: Promise<{ ok?: string; error?: string; post?: string }>;
 }) {
   const [sp, items, hdrs] = await Promise.all([searchParams, listFeedback(20), headers()]);
   const pageUrl = (hdrs.get("referer") ?? "").slice(0, 300);
   const errorText = sp.error ? (ERRORS[sp.error] ?? "提交失败，请稍后重试。") : "";
+
+  // ?post=<id> 由详情页「举报失效 / 反馈」入口带入；只接受合法正整数，getPost 也只返回已发布帖
+  const postId = Number(sp.post);
+  const validPostId = Number.isInteger(postId) && postId > 0 ? postId : 0;
+  const targetPost = validPostId ? await getPost(validPostId) : undefined;
+  // 预填标题按码点裁到 80 字，避免把 emoji 截成半个
+  const targetTitle = targetPost ? Array.from(targetPost.title).slice(0, 80).join("") : "";
 
   return (
     <>
@@ -53,6 +60,11 @@ export default async function FeedbackPage({
 
       {sp.ok ? <div className="notice">已收到你的反馈，感谢补充。</div> : null}
       {errorText ? <div className="notice warn">{errorText}</div> : null}
+      {targetPost ? (
+        <div className="notice">
+          你正在反馈线报 #{targetPost.id}：{targetPost.title}
+        </div>
+      ) : null}
 
       <form
         className="comment-form"
@@ -70,6 +82,7 @@ export default async function FeedbackPage({
             placeholder="例如：11-03 那条京东好价，券已经领不到了，打开是活动已结束。"
             required
             maxLength={500}
+            defaultValue={targetPost ? `线报 #${targetPost.id}「${targetTitle}」：` : undefined}
           />
         </div>
         <div style={{ width: "100%" }}>

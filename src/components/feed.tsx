@@ -420,7 +420,11 @@ export default function Feed({
                   <span className="item-title">
                     {p.is_pinned ? <i className="pinned-flag">置顶</i> : null}
                     {/* 前端只靠 color 给票戳描边上色，底色留白，统一成手盖印 */}
-                    <b className="prefix" style={{ color: safeColor(p.channel_color) }}>
+                    <b
+                      className="prefix"
+                      style={{ color: safeColor(p.channel_color) }}
+                      title={p.channel_name}
+                    >
                       {p.channel_prefix}
                     </b>
                     <Highlight text={p.title} terms={terms} />
@@ -444,6 +448,15 @@ export default function Feed({
                       <span className="platform">
                         <IconFolder />
                         {p.platform}
+                      </span>
+                    ) : null}
+                    {p.channel_name ? (
+                      <span
+                        className="source-name"
+                        style={{ fontSize: 11, opacity: 0.75 }}
+                        title={p.channel_name}
+                      >
+                        {p.channel_name}
                       </span>
                     ) : null}
                   </div>

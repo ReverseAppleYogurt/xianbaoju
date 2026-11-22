@@ -69,6 +69,7 @@ export default async function ChannelPage({
     minPrice?: string;
     maxPrice?: string;
     coupon?: string;
+    sort?: string;
   }>;
 }) {
   const [{ slug }, sp] = await Promise.all([params, searchParams]);
@@ -80,6 +81,7 @@ export default async function ChannelPage({
     minPrice: sp.minPrice,
     maxPrice: sp.maxPrice,
     coupon: sp.coupon,
+    sort: sp.sort,
   });
   // 无效 slug 不能白跑列表/排行/广告查询，也不能把空结果写进跨请求 TTL 缓存
   const user = await currentUser();
@@ -138,6 +140,7 @@ export default async function ChannelPage({
           <input type="hidden" name="minPrice" value={filters.minPrice ?? ""} />
           <input type="hidden" name="maxPrice" value={filters.maxPrice ?? ""} />
           <input type="hidden" name="coupon" value={filters.coupon ? "1" : ""} />
+          <input type="hidden" name="sort" value={filters.sort} />
           <button className={`btn${subscribedRule ? " btn-brand" : ""}`} type="submit">
             {subscribedRule ? "已订阅 · 取消" : user ? "订阅本频道" : "登录后订阅本频道"}
           </button>

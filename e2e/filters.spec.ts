@@ -41,3 +41,22 @@ test("频道页筛选条件写入 URL 且分页器保留", async ({ page, errors
   await expect(hidden.first()).toHaveValue("1");
   expect(realErrors(errors)).toEqual([]);
 });
+
+test("首页排序下拉：提交后条件进入 URL，分页器保留 sort", async ({ page, errors }) => {
+  await page.goto("/");
+  const form = page.locator("form.filter-bar");
+  await expect(form).toBeVisible();
+  const sort = form.locator('select[name="sort"]');
+  await expect(sort).toBeVisible();
+  await expect(sort).toHaveValue("latest");
+
+  await sort.selectOption("priceAsc");
+  await form.getByRole("button", { name: "筛选" }).click();
+  await expect(page).toHaveURL(/sort=priceAsc/);
+  await expect(form.locator('select[name="sort"]')).toHaveValue("priceAsc");
+
+  const hidden = page.locator('.pagination form input[type="hidden"][name="sort"]');
+  expect(await hidden.count()).toBeGreaterThan(0);
+  await expect(hidden.first()).toHaveValue("priceAsc");
+  expect(realErrors(errors)).toEqual([]);
+});

@@ -2,12 +2,23 @@ import type { Metadata } from "next";
 import { headers } from "next/headers";
 import ChannelBar from "@/components/channel-bar";
 import Feed from "@/components/feed";
+import FilterBar from "@/components/filter-bar";
 import Pagination from "@/components/pagination";
-import { getActiveAds, getChannels, listPosts, PAGE_SIZE } from "@/lib/queries";
+import { getActiveAds, getChannels, getPlatforms, listPosts, PAGE_SIZE } from "@/lib/queries";
 import { toFeedItems } from "@/lib/feed-items";
+import { hasPostFilters, parsePostFilters, postFilterQuery } from "@/lib/post-filters";
 import { SITE_NAME, SITE_URL, itemListJsonLd, jsonLdSafe } from "@/lib/seo-geo";
 
 export const dynamic = "force-dynamic";
+
+type HomeSearchParams = {
+  page?: string;
+  platform?: string;
+  minPrice?: string;
+  maxPrice?: string;
+  coupon?: string;
+  sort?: string;
+};
 
 /**
  * 首页 metadata：title 用 absolute 跳过根布局的 "%s - 线报局" 模板，
@@ -48,18 +59,27 @@ export async function generateMetadata({
 export default async function HomePage({
   searchParams,
 }: {
-  searchParams: Promise<{ page?: string }>;
+  searchParams: Promise<HomeSearchParams>;
 }) {
   const sp = await searchParams;
   // Math.floor 必不可少：?page=2.5 会让 OFFSET 变成小数，SQLite 侧静默跳过/重复条目
   const page = Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1);
+  const filters = parsePostFilters({
+    platform: sp.platform,
+    minPrice: sp.minPrice,
+    maxPrice: sp.maxPrice,
+    coupon: sp.coupon,
+    sort: sp.sort,
+  });
 
-  const [{ items, total, pages, page: effectivePage }, channels] = await Promise.all([
-    listPosts({ page }),
-    getChannels(),
-  ]);
-  // 推广位查询异常不能拖垮首页：降级为空数组，信息流照常 SSR 直出
-  const ads = await getActiveAds().catch(() => []);
+  // 四项查询一次性并行；推广位查询异常降级为空数组，不拖垮信息流
+  const [{ items, total, pages, page: effectivePage }, channels, platforms, ads] =
+    await Promise.all([
+      listPosts({ page, filters }),
+      getChannels(),
+      getPlatforms(),
+      getActiveAds().catch(() => []),
+    ]);
   const topChannels = channels.filter((c) => c.post_count > 0).slice(0, 16);
   // 列表页 ItemList：放 body 流、带与 CSP 同一 nonce，走唯一 jsonLdSafe 入口
   const nonce = (await headers()).get("x-nonce") ?? undefined;
@@ -93,16 +113,18 @@ export default async function HomePage({
         }))}
       />
 
+      <FilterBar base="/" filters={filters} platforms={platforms} total={total} />
+
       <Feed
         items={toFeedItems(items)}
         ad={ads[0]}
         total={total}
         pageSize={PAGE_SIZE}
         page={effectivePage}
-        liveEnabled
+        liveEnabled={!hasPostFilters(filters)}
       />
 
-      <Pagination page={effectivePage} pages={pages} base="/" />
+      <Pagination page={effectivePage} pages={pages} base={`/${postFilterQuery(filters)}`} />
     </>
   );
 }
