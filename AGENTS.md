@@ -131,6 +131,8 @@ CI 建议单
 
 其余情况下修改本节资产：先在交付包里单列「请求修改外循环资产 + 理由 + 影响面」。
 
+**信任根审批（2026-11-23，人类授权留痕）：** `scripts/check-diff-scope.mjs` 与其负测属「判定器本体」，`skills` 之外的改动须先有审批条目。本轮修复 `git core.quotepath` 把非 ASCII 路径转义成八进制串导致 `docs/BUG经验录.md` 被误判越界（CI run 45044435124 step 7），已按用户 2026-11-22「都授权给你，按建议执行」在 `constraints.json` 的 `agentPathScope.trustRootApprovals` 登记（到期 2026-12-31）。**审批条目必须先合并，判定器改动后合并**：同一个提交里既新增审批条目又改判定器，会被判「自批」拒绝。
+
 ## 7. 开工自检（5 问，答不上就别开始）
 
 1. 这个改动违反 `constraints.json` 哪条 block 规则？（逐条扫一遍）

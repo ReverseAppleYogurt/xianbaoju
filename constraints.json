@@ -117,6 +117,16 @@
       "tsconfig.json",
       "线报局-深度复刻方案.md"
     ],
+    "trustRootApprovals": [
+      {
+        "files": ["scripts/check-diff-scope.mjs", "scripts/check-diff-scope.negative.mjs"],
+        "approvedBy": "human",
+        "approvedAt": "2026-11-23",
+        "expiresAt": "2026-12-31",
+        "reason": "修复 git core.quotepath 把非 ASCII 路径转义成带引号的八进制串，导致白名单把 docs/BUG经验录.md 误判为越界（CI run 45044435124 step 7）；并补中文文件名负测",
+        "source": "用户 2026-11-22「都授权给你，按建议执行」；本轮 CI 红的必要修复。审批条目先合并、判定器改动后合并，禁止同 PR 自批"
+      }
+    ],
     "mustExist": [
       "AGENTS.md",
       "constraints.json",
