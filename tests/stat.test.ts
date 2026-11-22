@@ -490,3 +490,46 @@ test("statDimensions：设备/地域/在线 IP/重复登录往返与去重口径
   assert.equal(after.repeatLogins.total, 1);
   assert.deepEqual(after.repeatLogins.rows, [{ label: "9.9.9.*", logins: 2, visitors: 2 }]);
 });
+
+test("recordStat 第二参数 ip：仅 pageview 精确省市，事件对象不含完整 IP", async () => {
+  await freshDb();
+  const base: StatRecord = {
+    kind: "pageview",
+    targetType: "site",
+    targetId: 0,
+    path: "/",
+    channelSlug: "",
+    visitorKey: "geo-v1",
+    sourceType: "direct",
+    source: "",
+    region: "huadong",
+  };
+  const event = { ...base };
+  await stat.recordStat(event, "120.24.78.68");
+  assert.deepEqual(
+    Object.keys(event).sort(),
+    [
+      "channelSlug",
+      "kind",
+      "path",
+      "region",
+      "source",
+      "sourceType",
+      "targetId",
+      "targetType",
+      "visitorKey",
+    ].sort(),
+    "事件对象不得被写入 ip 字段"
+  );
+  assert.equal(event.region, "huadong", "不应回写事件对象");
+
+  const dims = await stat.statDimensions();
+  assert.deepEqual(dims.regions, [{ label: "广东省|深圳市", pv: 1 }]);
+
+  // 非 pageview 不做精确解析（click/login 保留大区），无 IP 时保留原值
+  await stat.recordStat({ ...base, kind: "click", visitorKey: "geo-v2" }, "120.24.78.68");
+  await stat.recordStat({ ...base, visitorKey: "geo-v3" });
+  const after = await stat.statDimensions();
+  // statDimensions 只统计 pageview：click 不计入地域面板，故 huadong 只来自无 IP 的那条 PV
+  assert.ok(after.regions.some((r) => r.label === "huadong" && r.pv === 1));
+});

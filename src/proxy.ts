@@ -68,21 +68,25 @@ function collectPageview(req: NextRequest, pathname: string): void {
     const { sourceType, source } = classifyTraffic(req.headers.get("referer"), req.nextUrl);
     const ip = clientIpFromHeaders(req.headers);
     const ua = req.headers.get("user-agent") ?? "";
-    void recordStat({
-      kind: "pageview",
-      targetType,
-      targetId: Number.isFinite(targetId) ? targetId : 0,
-      // pathname 本身不含 query，token 不会落库
-      path: pathname,
-      channelSlug: channelMatch?.[1] ?? "",
-      visitorKey: makeVisitorKey({ ip, ua, day: todayStamp().slice(0, 10) }),
-      sourceType,
-      source,
-      // 全部是粗分/脱敏值：设备大类、国内大区、IPv4 /24 掩码，无完整 IP/UA 原文落库
-      device: classifyDevice(ua),
-      region: classifyRegion(ip),
-      ipLabel: maskIpLabel(ip),
-    }).catch(() => {});
+    void recordStat(
+      {
+        kind: "pageview",
+        targetType,
+        targetId: Number.isFinite(targetId) ? targetId : 0,
+        // pathname 本身不含 query，token 不会落库
+        path: pathname,
+        channelSlug: channelMatch?.[1] ?? "",
+        visitorKey: makeVisitorKey({ ip, ua, day: todayStamp().slice(0, 10) }),
+        sourceType,
+        source,
+        // 全部是粗分/脱敏值：设备大类、国内大区、IPv4 /24 掩码，无完整 IP/UA 原文落库
+        device: classifyDevice(ua),
+        region: classifyRegion(ip),
+        ipLabel: maskIpLabel(ip),
+        // 第二参数仅供 recordStat 内部做本地 GeoIP 查表，绝不写入事件对象/SQL/日志
+      },
+      ip
+    ).catch(() => {});
   } catch {
     /* 统计失败绝不影响主站响应 */
   }

@@ -77,12 +77,19 @@ RUN (sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sour
 
 # standalone 运行所需文件
 COPY --from=builder /app/.next/standalone ./
+# Turbopack 仍会把 ip2region 的 v4+v6 两份 xdb 都跟踪进 standalone；v6 有 37MB 且公网 IPv6
+# 本就归 unknown，镜像里不需要——先删掉，下面只显式带 v4（约 10.6MB）。
+RUN rm -f /app/node_modules/ip2region/data/ip2region_v6.xdb
 COPY --from=builder /app/.next/static ./.next/static
 COPY --from=builder /app/public ./public
 
 # 兼容遗留依赖：v0.9.10 起实际数据层是 better-sqlite3（已在 serverExternalPackages 声明，
 # standalone 会带上原生模块）；sql.js 仍留在 package.json 里，这行只为兼容旧脚本。
 COPY --from=builder /app/node_modules/sql.js ./node_modules/sql.js
+
+# 精确省市地域：只带 IPv4 xdb（约 10.6MB），v6 库 37MB 不进镜像（公网 IPv6 仍归 unknown）。
+# 与 geoip.ts 默认路径 process.cwd()/node_modules/ip2region/data/... 一致；GEOIP_XDB_PATH 可覆盖。
+COPY --from=builder /app/node_modules/ip2region/data/ip2region_v4.xdb ./node_modules/ip2region/data/ip2region_v4.xdb
 
 # /about 的「最近更新」build 期读 CHANGELOG.md 自动生成简介；镜像内保留一份便于运行时排查
 COPY --from=builder /app/CHANGELOG.md ./CHANGELOG.md

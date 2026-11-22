@@ -27,7 +27,8 @@ const nextConfig: NextConfig = {
   poweredByHeader: false,
   // better-sqlite3 是原生模块（.node 二进制），必须当外部依赖交给 Node 运行时加载，
   // 让 bundler 打包会报 "Cannot find module better_sqlite3.node"
-  serverExternalPackages: ["better-sqlite3"],
+  // ip2region 依赖 node:fs 读 11MB xdb，同样交给 Node 运行时；xdb 由 Dockerfile 显式 COPY。
+  serverExternalPackages: ["better-sqlite3", "ip2region"],
   // 说明：Next 16 生产模式的内置 gzip 是生效的（curl 实测首页 162KB → 25.7KB，6.3:1）。
   // 曾误判为「已移除」是因为 Invoke-WebRequest 会自动解压并剥离 Content-Encoding 头，
   // 只有 `curl -D -` 才能看到真实响应头。反代层可再加 brotli（比 gzip 小 15-20%），非必需。

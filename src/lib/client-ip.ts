@@ -4,8 +4,8 @@
  * 为什么单独抽一份：同一套采信规则要服务两种调用方——
  * - `src/lib/req.ts`：Server Action / Route Handler 里取限流键（async，走 next/headers）；
  * - `src/proxy.ts`：后台入口 IP 白名单（同步，直接用请求头）。
- * proxy 可能运行在 Edge 运行时，`import net from "node:net"` 会直接构建失败，
- * 所以这里自带 IP 格式校验，不依赖 `net.isIP`。
+ * 保持纯字符串实现、不依赖 `net.isIP`：便于 node:test 直接断言，也让本模块不被运行时绑定；
+ * Next 16 的 proxy 固定 Node.js runtime（见 proxy.ts:165），但纯函数口径无需随之改变。
  *
  * 采信规则：
  * - `cf-connecting-ip` / `x-real-ip` / `x-forwarded-for` 全是**可伪造的请求头**，

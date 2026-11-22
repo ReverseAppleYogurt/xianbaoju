@@ -9,6 +9,7 @@ import { purgeDemoOnce } from "./demo-purge";
 import { runMigrations } from "./migrations";
 import { seedDatabase } from "./seed";
 import { invalidateReadCache } from "./cache";
+import { closeGeo } from "./geoip";
 import { type SqlJsCompat, openDatabase } from "./sqlite-driver";
 
 /**
@@ -213,6 +214,9 @@ export async function closeStore(): Promise<void> {
   // 必须在 early return 之前做，否则这几项在异常路径下永远清不掉。
   setFtsReady(false);
   invalidateReadCache();
+  // GeoIP 句柄与索引/读缓存同属跨请求单例：换库/测试隔离时必须释放，
+  // 否则 close 后 lookup 会抛 CLOSED，或新库仍命中旧实例（人工规则：closeStore 显式清零）。
+  closeGeo();
   const pending = globalStore.__zhxb;
   if (!pending) return;
   globalStore.__zhxb = undefined;

@@ -1,7 +1,8 @@
 import { createHmac } from "node:crypto";
 import { all, one, run, runNoCache } from "./db";
 import { stamp, stampMinutesAgo } from "./format";
-import { classifyDevice, classifyRegion, maskIpLabel } from "./stat-dimensions";
+import { lookupProvinceCity } from "./geoip";
+import { classifyDevice, classifyRegion, maskIpLabel, isCoarseRegion } from "./stat-dimensions";
 
 export type StatSourceType = "direct" | "search" | "external" | "utm";
 export type StatEventKind = "pageview" | "click" | "dwell" | "login";
@@ -121,8 +122,20 @@ const KINDS = new Set<string>(["pageview", "click", "dwell", "login"]);
 const TARGET_TYPES = new Set<string>(["site", "post", "channel", "link"]);
 const SOURCE_TYPES = new Set<string>(["direct", "search", "external", "utm"]);
 
-/** 高频写：runNoCache 只落盘不清读缓存；任何失败都只 warn，统计不能拖垮主站。 */
-export async function recordStat(event: StatRecord): Promise<void> {
+/**
+ * 高频写：runNoCache 只落盘不清读缓存；任何失败都只 warn，统计不能拖垮主站。
+ *
+ * 第二参数 ip 只用于本地 GeoIP 查表，**绝不写进 StatRecord / SQL / 日志**：
+ * 事件对象在任何时刻都不含完整 IP，维持 stat_events 的隐私基线。
+ * 只对 pageview 做精确省市（地域面板只统计 pageview）；click/login 保留大区粗分，
+ * 避免把冷启动 GeoIP 初始化（约 45ms）压到跳转等高频路径上。
+ */
+export async function recordStat(event: StatRecord, ip?: string): Promise<void> {
+  let region = event.region ?? "";
+  if (event.kind === "pageview" && ip && (!region || isCoarseRegion(region))) {
+    const precise = await lookupProvinceCity(ip);
+    if (precise) region = precise;
+  }
   try {
     await runNoCache(
       `INSERT INTO stat_events
@@ -139,7 +152,7 @@ export async function recordStat(event: StatRecord): Promise<void> {
         SOURCE_TYPES.has(event.sourceType) ? event.sourceType : "direct",
         clip(event.source, 120),
         clip(event.device, 16),
-        clip(event.region, 24),
+        clip(region, 32),
         clip(event.ipLabel, 48),
         todayStamp(),
       ]

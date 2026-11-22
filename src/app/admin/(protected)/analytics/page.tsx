@@ -83,10 +83,15 @@ export default async function AdminAnalytics() {
     label: DEVICE_LABELS[d.label as DeviceClass] ?? DEVICE_LABELS.other,
     value: d.pv,
   }));
-  const regionRows = dimensions.regions.map((r) => ({
-    label: REGION_LABELS[r.label as RegionClass] ?? REGION_LABELS.unknown,
-    value: r.pv,
-  }));
+  const regionRows = dimensions.regions.map((r) => {
+    // 新数据是「省|市」精确文本（广东省|深圳市），老数据是 huabei 等大区枚举：
+    // 白名单命中才翻译，并标注「旧粗分」；短格式「广东·深圳」避免柱状图 92px 标签截断。
+    if (r.label in REGION_LABELS) {
+      return { label: `${REGION_LABELS[r.label as RegionClass]}（旧粗分）`, value: r.pv };
+    }
+    const short = r.label.split("|").map((part) => part.replace(/(省|市|自治区|特别行政区)$/, ""));
+    return { label: short.join("·"), value: r.pv };
+  });
   const onlineIpRows = dimensions.onlineIps.map((row) => ({
     label: row.label,
     value: row.hits,
@@ -195,9 +200,10 @@ export default async function AdminAnalytics() {
       </div>
 
       <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">今日地域分布（粗略）</div>
+        <div className="section-title">今日地域分布（省 / 市）</div>
         <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          按 IP 前缀归到国内大区；未收录段归入「未知」，不接入第三方 GeoIP，不记录完整 IP。
+          离线 IP 库本地解析到省市，零网络请求、不记录完整
+          IP；离线库不可用时回退大区粗分（标注「旧粗分」），境外与未知段单独归类。
         </div>
         {regionRows.length === 0 ? (
           <div className="empty" style={{ padding: "24px 10px" }}>

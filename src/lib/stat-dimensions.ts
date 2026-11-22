@@ -1,14 +1,13 @@
 /**
- * 统计维度的纯函数：设备分类、粗略地域、脱敏 IP 标签。
+ * 统计维度的纯函数：设备分类、大区兜底、脱敏 IP 标签。
  *
- * 为什么单独成文件：
- * - proxy 跑在 Edge runtime，不能引 node:net / geoip 数据库；这里只用字符串与正则。
- * - 可像 stat-collect.ts 一样被 node:test 直接断言，不依赖数据库与 Next。
+ * 为什么单独成文件：只用字符串与正则，可被 node:test 直接断言，不依赖数据库与 Next。
+ * 精确省市由 geoip.ts（Node-only）另行提供；本模块的大区值既是无 xdb 时的兜底，
+ * 也是历史数据（迁移前写入的记录）的展示口径。
  *
  * 隐私基线（沿用 schema.ts 对 stat_events 的约定）：绝不落完整 IP / UA 原文。
- * 本模块产出的三个值都是「去向粗分」：device 是设备大类；region 是国内大区/境外/未知；
- * ipLabel 是 IPv4 前三段 + .* / IPv6 前两组 + :: 的脱敏标签，仅用于后台在线 TOP10 展示，
- * 即使数据泄露也无法还原到单台主机。
+ * device 是设备大类；classifyRegion 产出国内大区/境外/未知；lookupProvinceCity 产出「省|市」文本；
+ * ipLabel 是 IPv4 前三段 + .* / IPv6 前两组 + :: 的脱敏标签。
  */
 
 export type DeviceClass = "mobile" | "tablet" | "desktop" | "other";
@@ -63,9 +62,9 @@ export const REGION_LABELS: Record<RegionClass, string> = {
 };
 
 /**
- * 中国大陆省级 IP 段的「大区粗分」表。只收录主流运营商常见的 /8 或 /12 段，
- * 目的是给后台一个可读的地域分布，不追求地理精度；未命中一律 unknown。
- * 数据刻意保持小、可审计；引入 GeoIP 库要额外依赖与定期更新，不适合本项目。
+ * 中国大陆省级 IP 段的「大区粗分」表（兜底口径）。只收录主流运营商常见的 /8 或 /12 段，
+ * 未命中一律 unknown。优先使用 geoip.ts 的精确省市；xdb 不可用或查询失败时回退到这里。
+ * 数据刻意保持小、可审计，作为离线库缺失时的确定性兜底。
  */
 const CN_PREFIXES: Array<{ prefix: string; region: RegionClass }> = [
   // 华北：北京 / 天津 / 河北 / 山西 / 内蒙古
@@ -157,6 +156,11 @@ export function classifyRegion(ip: string | null | undefined): RegionClass {
     if (value === prefix || value.startsWith(`${prefix}.`)) return region;
   }
   return "unknown";
+}
+
+/** 判断已存的 region 是否是大区兜底值（含空串）：是则允许精确省市覆盖，否则保留原值。 */
+export function isCoarseRegion(region: string): boolean {
+  return !region || region === "unknown" || region in REGION_LABELS;
 }
 
 /**
