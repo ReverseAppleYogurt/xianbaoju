@@ -116,3 +116,58 @@ test("所有 delete 结果 reasons 非空（可解释）", async () => {
     if (v.action === "delete") assert.ok(v.reasons.length > 0, `delete 必须有理由：${c.title}`);
   }
 });
+
+/* ---------- 2026-11-22 shadow 抽查纠偏回归 ---------- */
+
+test("单字「蹲」不再触发噪音闸门：蹲券/蹲好价的生活帖不被误删", async () => {
+  for (const title of [
+    "#月薪6千过出两万的生活质量#靠疯狂蹲券、抢霸王餐",
+    "#淘宝##天猫#蹲到天猫免单攻略了 这波羊毛我先薅为敬",
+  ]) {
+    const v = await judgePost({ ...base, title, content: "蹲券攻略", price: null });
+    assert.notEqual(v.action, "delete", `不应误删：${title}`);
+  }
+});
+
+test("软优惠信号单独出现不足以自动放行：仅券/优惠/红包的软文转人工", async () => {
+  for (const title of [
+    "#好物分享# 这款草本舒缓膏真的绝了 天然植物配方",
+    "早餐看看 每天可领大额红包 闪购搜8886",
+  ]) {
+    const v = await judgePost({ ...base, title, content: "领券下单更划算", price: null });
+    assert.equal(v.action, "keep", `软信号应转人工：${title}`);
+    assert.match(v.reasons.join(" "), /软优惠信号/);
+  }
+});
+
+test("新闻/社会叙事语境不放行：正文含金额也不当线报", async () => {
+  const v = await judgePost({
+    ...base,
+    title: "#女子利用极速退款薅羊毛被抓#大学生买多退少数百次被判刑",
+    content: "涉案金额 1499 元，警方已介入调查",
+    price: null,
+  });
+  assert.equal(v.action, "keep");
+  assert.match(v.reasons.join(" "), /新闻/);
+});
+
+test("硬信号仍可自动放行：带数字价格的好价不受影响", async () => {
+  const v = await judgePost({
+    ...base,
+    title: "怕冷星人牛奶绒四件套 直发只要 99 元 包邮",
+    content: "到手 99 元",
+    price: 99,
+  });
+  assert.equal(v.action, "approve");
+  assert.equal(v.signal.deal, true);
+});
+
+test("硬信号+新闻语境仍转人工：金额出现在报道内容里不自动放行", async () => {
+  const v = await judgePost({
+    ...base,
+    title: "通报：某平台促销纠纷 涉案 5000 元",
+    content: "警方通报涉案 5000 元",
+    price: null,
+  });
+  assert.equal(v.action, "keep");
+});

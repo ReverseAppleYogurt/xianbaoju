@@ -41,10 +41,32 @@ export type ReviewOptions = {
   minLength?: number;
 };
 
-/** 与 defaults.ts:653-655 完全一致：优惠信号 + 抽奖/助力等噪音 */
-const STRONG_DEAL_RE =
-  /([¥￥]\s*\d+|\d+(?:\.\d+)?\s*元|券|折|立减|满\s*\d+|到手|补贴|津贴|秒杀|特价|直降|清仓|免单|口令|密令|红包|优惠|免配送费|半价|便宜|拍\s*\d+\s*件)/;
-const JUNK_RE = /(\/\/@|抽奖|抽中|抽到|好运来袭|洗洗眼|复活|助力|接龙|互粉|帮我|蹲|我猜对)/;
+/**
+ * 优惠信号分两级（2026-11-22 shadow 抽查纠偏）：
+ * - 硬信号带数字/明确机制词：可据以自动 approve。
+ * - 软信号（券/优惠/红包/便宜/秒杀…）单独出现不足以放行：社会新闻正文里
+ *   讨论「打折/红包」、软文写「羊毛」都会命中旧版 STRONG_DEAL_RE 被误放行。
+ * 因此 approve 只认 HARD_DEAL_RE；软信号留给 AI 二判/人工。
+ */
+const HARD_DEAL_RE =
+  /([¥￥]\s*\d+|\d+(?:\.\d+)?\s*元|\d+(?:\.\d+)?\s*折|立减\s*\d+|满\s*\d+\s*减|到手\s*\d+|券后\s*\d+|满减|直降\s*\d+|补贴\s*\d+|拍\s*\d+\s*件)/;
+const SOFT_DEAL_RE =
+  /(券|折|立减|到手|补贴|津贴|秒杀|特价|直降|清仓|免单|口令|密令|红包|优惠|免配送费|半价|便宜)/;
+/**
+ * 噪音信号：去掉单字「蹲」（2026-11-22 抽查：生活帖/攻略帖含「蹲券/蹲好价」被误删 4 条）。
+ * 保留抽奖/助力/接龙等强噪音；「蹲XXX」若确为营销话术，交给 AI 二判/人工，不直接删。
+ */
+const JUNK_RE = /(\/\/@|抽奖|抽中|抽到|好运来袭|洗洗眼|复活|助力|接龙|互粉|帮我|我猜对)/;
+
+/** 新闻/社会叙事语境：标题含这些词时，正文里的金额/折扣多是报道内容而非线报 */
+const NEWS_CONTEXT_RE = /(被抓|判刑|通报|调查|据报道|新闻|警方|法院|判决|辟谣)/;
+
+function hasHardDeal(text: string): boolean {
+  return testRe(HARD_DEAL_RE, text);
+}
+function hasSoftDeal(text: string): boolean {
+  return testRe(SOFT_DEAL_RE, text);
+}
 
 /** 私域交易诱导话术：必须与可疑外链同时出现才算 badLink，避免误杀正文里的正常客服提示 */
 const INDUCE_RE = /(加微信|加威信|微信号|私聊|私信我|扫码(?:加|领|进)|二维码)/;
@@ -130,7 +152,7 @@ export async function judgePost(
       reasons: hard,
       engine: "rule",
       signal: {
-        deal: testRe(STRONG_DEAL_RE, combined),
+        deal: hasHardDeal(combined),
         junk: testRe(JUNK_RE, combined),
         risk: hasRisk(combined),
         priceAnomaly: isPriceAnomaly(post.price ?? null, title),
@@ -140,10 +162,12 @@ export async function judgePost(
     };
   }
 
-  const deal = testRe(STRONG_DEAL_RE, combined);
+  const deal = hasHardDeal(combined);
+  const newsContext = testRe(NEWS_CONTEXT_RE, `${title} ${content.slice(0, 80)}`);
 
   // ---- 明确好价：规则直接放行，不调用 AI ----
-  if (deal) {
+  // 新闻语境下的金额/折扣是报道内容；仅有软信号（券/优惠/红包）也不足以自动放行。
+  if (deal && !newsContext) {
     return {
       action: "approve",
       reasons: ["命中价格/优惠/券/到手等明确优惠信号，且未命中任何硬闸门"],
@@ -161,9 +185,14 @@ export async function judgePost(
 
   // ---- 信号模糊：仅有 AI 时才二判；无 AI 一律 keep 转人工 ----
   if (!opts.ai) {
+    const hint = newsContext
+      ? "命中新闻/社会叙事语境，正文金额不视为线报"
+      : hasSoftDeal(combined)
+        ? "仅有软优惠信号（券/优惠/红包等），不足以自动放行"
+        : "无明确优惠信号且未命中硬闸门";
     return {
       action: "keep",
-      reasons: ["无明确优惠信号且未命中硬闸门，无 AI 判定，转人工"],
+      reasons: [`${hint}，无 AI 判定，转人工`],
       engine: "rule",
       signal: {
         deal: false,
