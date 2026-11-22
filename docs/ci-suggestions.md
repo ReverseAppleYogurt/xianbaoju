@@ -546,6 +546,7 @@
 - **建议约束（交人粘贴，AI 不改 `rules` 数组）**：`{ "id": "guard-negative-must-fail", "severity": "warn", "title": "护栏负向用例必须能把自己判红", "instead": "新增断言时同步更新影子目录 FILES，并跑 --self-test 验证破坏能被抓到" }`。现有 `scan.include` 不含 `scripts/check-*.mjs`，须人扩展或走上面的脚本。
 - **豁免风险**：低。只读、不改产品代码、不放宽 `tests/**` 既有断言；唯一误伤是没有 `--self-test` 入口的巡检脚本，应登记豁免而不是静默跳过。
 - **需要用户提供**：① 是否批准新增 `scripts/check-guards.mjs`（推荐）；② 是否批准接进 `Emergency` workflow；③ 是否把 #22 的 `check-docs-structure.mjs` 同批落地。
+- **护栏元巡检落地（2026-11-22，用户「按建议继续」授权）**：新增只读 `scripts/check-guards.mjs` + `scripts/check-guards.negative.mjs`。正向枚举 11 个 `check-*.mjs`（4 个 negative-file、1 个 self-test、6 个登记豁免）；负测判据收紧为 exit=0 且「分子==分母且分母≥1」才算全部捕获（修掉首版只要求分子≥1 的假绿 B1）；补精确版 `check() && check()` 静态检查（I4）；默认 JSON 落 `artifacts/guards-meta-<ts>.json`（I1）。独立评审撤销 `check-security-headers.mjs` 不成立的原豁免（I3），补真实负测 `scripts/check-security-headers.negative.mjs`（本地 HTTP server 喂缺 CSP/HSTS/TT 指令，异步 spawn 避免阻塞 event loop，4/4）；负向 mirror 覆盖 6 分支（I5），并修掉夹具用 cwd 猜路径导致 module-not-found 被误当「负向被抓」的边角假绿。证据：正向 PASS（failed=0, guards=11，见 `artifacts/guards-meta-2026-11-22-09-54-24-330Z.json`）、负向 6/6、安全头负向 4/4；修复前的 `artifacts/guards-meta-2026-11-22-09-52-43-102Z.json`（failed=2，spawnSync 阻塞导致 exit=null）保留为迭代证据，不删档。prettier / lint / typecheck / 333 单测全绿。未接 `scripts/verify.mjs` / workflow / `constraints.json` rules，本轮仍是独立只读门禁。
 
 ---
 
@@ -587,5 +588,6 @@
   3. 若坚持在 `.ps1` 里写中文，统一存 UTF-8 BOM，并加 pre-commit 检查（含非 ASCII 且无 BOM → 拒绝）。
 - **豁免风险**：低。只影响工作区运维脚本，不碰 `src/**`、`constraints.json` 的 `rules` 或 `tests/**` 断言；历史含中文的 `.ps1` 可豁免或批量转 BOM。
 - **影响面**：工作区脚本与文档；不改生产代码，不触发部署。
+- **远程执行封装落地（2026-11-22，用户「按建议继续」授权）**：新增只读 `scripts/remote-exec.mjs` + `scripts/remote-exec.negative.mjs`，`docs/工程规范.md` 增加「远程执行脚本规范」。默认 dry-run 只打印将执行的 ssh 命令；逐字节断言纯 ASCII（中文直接拒绝并提示 `\uXXXX`）；CRLF 归一为 LF 后按 UTF-8 做 base64，统一走 `ssh ... | base64 -d | bash -s`；`--execute` 用 argv 数组 `spawnSync("ssh", ...)`，无 shell 注入面。独立评审指出的 CRLF 假绿已修：脚本输出 `crlf=<n>` 与完整 B64，负测解码验证解码后无 `0D` 且内容等于 LF 版本（4/4 pass）。未改生产代码、未触发部署。
 
 - **#22 落地（2026-11-20，用户「按建议继续」授权）**：新增只读 `scripts/check-docs-structure.mjs`（章号唯一/递增、小节属当前章、#N 唯一非递减、path:line 不越界、artifacts 完整路径存在；跳过模式/时间戳/线上路径避免假阳性）+ `scripts/check-docs-structure.negative.mjs`（4 个破坏用例）。正向 PASS、负向 4/4、prettier 全 0，证据 `artifacts/docs-structure-20261120.txt`。未改 `constraints.json` 的 rules、未接 `verify.mjs`（接判定属需人逐次批准的外循环资产），两脚本仅作独立只读门禁。
