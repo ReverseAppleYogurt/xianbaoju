@@ -1380,3 +1380,89 @@
 
 > 元巡检的判据要比被巡检的护栏更狠（全捕获、命中文案、变异生效）；负测别依赖 gitignore、别用同步阻塞、夹具要能自证；接 CI 前先在「无 artifacts 的干净 checkout」预演；本地红先判是不是并发在制品。
 
+## 二十八、过期活动自动清理的交付链条与线上锚点纠偏（2026-11-22）
+
+> 从「建立过期活动清理机制」到 v0.9.31 发版、再到同步线上版本标记的完整链条。前 7 条见二十六章，本章记后半段的 6 条新经验。
+
+### 28.1 线上版本标记必须按「真实代码」回填，不能照抄发版提交
+
+- **现象**：v0.9.31 发版提交是 `1a64b96`，但线上 `.deploy-anchor` 停在 11-16 的 `378ba89`。按发版建议"把版本标记同步到线上"时，直接写 `HEAD=1a64b96` 看起来天经地义。
+- **根因**：并发会话在发版后又部署了一轮（`fcb2ed2`），线上实际代码比发版提交更新。把锚点写成 `1a64b96` 就是**假证据**——锚点声称的版本与磁盘上的代码不符，违反铁律 2「证据必须真实」。
+- **修复**：用 git blob SHA256 精确比对线上文件与候选提交——挑一组「在候选提交间有差异」的判别文件（`scripts/check-guards.mjs` 等只在 `fcb2ed2` 存在，blob=`158581d8…`），线上 hash 全部吻合 → 真实锚点是 `fcb2ed2`。回填 `HEAD=fcb2ed2... TAG=<最近祖先 tag> SOURCE=blob-verified-fcb2ed2`，原锚点备份。
+- **规则**：并发仓库里"我发版的 SHA"≠"线上运行的 SHA"。更新锚点前必须先现场核实代码指纹；用判别文件（有差异的文件）而非共同文件（各版本都一样的 `package.json`）来定位；`SOURCE` 字段写清校验方式，让第三人能复现。
+
+### 28.2 发版 tag 与 HEAD 漂移：用祖先链而非 SHA 相等判成功
+
+- **现象**：推送后脚本判据 `HEAD==远端master==tag^{commit}` 返回 `MATCH=false`，看起来发版失败。
+- **根因**：并发会话在 tag 推送间隙又推了新提交，本地 HEAD 与远端 master 都前移到 `fcb2ed2`，而 tag 仍正确指向 `1a64b96`。
+- **修复**：改用 `git merge-base --is-ancestor <发版SHA> HEAD`（exit=0 表示在祖先链上）+ tag 对象本地远端 SHA 一致 + `tag^{commit}` 等于发版提交，三项均通过即发版成功。
+- **规则**：并发仓库判发版/部署锚点用「祖先链 + 对象一致」，不要用「HEAD 恰好等于目标 SHA」——后者会被正常的后续漂移误判为失败。
+
+### 28.3 授权修 CI 前先看当前 HEAD，可能已被并发会话修好
+
+- **现象**：用户授权修 `e00abcb` 的 TS7016 + theme 测试红，现场一查 HEAD 已到 `951a0f0`，四个 workflow 全绿，本地 typecheck/契约/约束也全绿。
+- **教训**：先跑 CI 状态查询 + 本地复核，确认问题仍在再动手；已修复的问题重复改会引入新风险。"确认无需做"本身就是交付，如实写证据即可。
+- **证据**：`_ci_status_before_fix.txt`、`_verify_ci_fix_out.txt`（typecheck 0 / contract 0 / constraints PASS），本次零代码改动、零提交。
+
+### 28.4 蓝绿 active 端口会漂移，健康探针必须动态读取
+
+- **现象**：验证脚本写死 `127.0.0.1:3000` 探 health 得到 `000`（假红）；同期 active 已从 `ciying-web-g|3001` 切回 `ciying-web|3000`。
+- **修复**：新增 `deploy/probe-active.sh` 读 `/var/lib/xianbaoju/bluegreen.active` 的 `容器|端口`，探该端口的 `/api/health` 与 `/`；nginx `:80` 另有探针。两种 active 下都实测 200。
+- **规则**：蓝绿架构里任何健康探针、验收锚点都不得写死端口；从 active 状态文件动态取。写死端口的假红比真故障更耗排查时间。
+
+### 28.5 Windows 远程脚本（PowerShell → ssh）三个编码/解析坑
+
+- **现象**：① here-string 含 CRLF，base64 后远程 bash 报 `true\r: command not found`、`date: invalid argument 's\r'`；② `scp ... "$remote:/tmp/..."` 被 PS 解析成驱动器变量报 "Variable reference is not valid"；③ 追加重定向 `>>` 产出 UTF-16，读出来每个字符间夹 `\0`。
+- **修复**：编码前 `$cmd = $cmd.Replace("\`r","")`；远程目标写 `${remote}:/path`；输出用 `Out-String | Set-Content -Encoding utf8`，不用 `>>`。
+- **规则**：远程命令一律 base64 + `base64 -d | bash -s`，编码前去 CRLF；PowerShell 变量后紧跟冒号必须 `${var}`；捕获输出显式指定 UTF-8。11.1/15.3 已有同类，本次是具体触发场景的补录。
+
+### 28.6 定时清理的"首次自动执行"要跨夜核实，日志轮转别误判为丢失
+
+- **现象**：安装 cron 次日查看，日志只剩一条（11-22），担心 11-21 那轮没跑。
+- **根因**：logrotate 于 11-22 00:00 轮转，旧的进入 `.log.1`。
+- **核实**：`.log.1` 有 11-21 03:20 记录；两晚的 `artifacts/activities-prune-auto-*.json` 都在且 `rows: []`；DB `integrity=ok`、`activities=3` 未变。
+- **规则**：定时任务的验证要「日志 + 产物 + 状态」三方交叉；日志缺失先看 `.log.1`/logrotate status，不要立刻判定任务没运行。
+
+### 28.7 一句话
+
+> 线上版本标记按真实代码指纹回填而非发版 SHA；并发漂移用祖先链判成功；授权修 CI 先核对是否已修好；蓝绿探针动态读 active；PS→ssh 去 CRLF、变量加花括号、输出写 UTF-8；定时任务跨夜核实且日志轮转不算丢失。
+
+
+## 二十九、统计污染画像、启动期复检反噬与终审三连击（2026-11-22）
+
+> 三类问题同日暴露：PV 数字 87% 是机器流量却当成真实访问；「待审核」清了又涨是启动期规则把人工成果打回；修复本身被终审抓出迁移/漏调用方/测试假绿。共同教训：**数字先拆账再下结论，修复先过终审再放行**。
+
+### 29.1 统计污染：先按行为画像区分机器与真人，别靠 UA 黑名单
+
+- **现象**：后台 11-20 显示 PV 3641 / UV 281，看起来像真实流量。按 `visitor_key` 聚合后：4 个 key 占 3014 次（83%）——探针 1061 次全打 `/` 且间隔 1s；本机诊断 1015 次 referer=公网 IP；两个页面遍历 812/126 次按帖子 ID 连续递减、中位间隔 1–15s。
+- **教训**：白名单（第25章 `isKnownPageRoute`）挡得住 `/.env`、`*.php` 这类假路径（11:42 后归零），但挡不住**走真实页面的脚本**和搜索引擎爬虫（Googlebot 抓 `/p/<id>` 照样计入）。区分靠三特征：请求节奏（间隔中位数 1s、几十次挤在几秒内）、path 多样性（连续 ID 遍历 vs 真人 1–3 次自然浏览）、来源（direct/公网 IP）。UA 黑名单是辅助不是主判据。
+- **落地**：新增 `isCrawlerUserAgent()`（`stat-collect.ts`，独立于自家探针判定）在采集点早退；线上按 key 精确清理 3345 行（3148+28+169），PV 3641→296、UV 281→218，备份 2 份、每批硬校验行数 + `integrity_check=ok`。证据 `artifacts/stat-cleanup-final-20261122.txt`、`artifacts/stat-crawler-classification-5f1e7c8.txt`。
+
+### 29.2 「待审核」清了又涨：启动期全量复检把人工审核打回草稿
+
+- **现象**：待审核长期 784→579，清一批又涨回来。采集入库硬编码 `published`（`ingest.ts:229-232`）根本不产草稿——矛盾点就是线索。
+- **根因**：`defaults.ts:652-664/683-693` 在 `ensureDefaults()`（每次进程冷启动/蓝绿切流都跑）里全量扫所有微博/论坛帖，标题无优惠信号就打回 draft。人工 approve 的帖下次重启又被打回，只增不减；生产自动审核关闭、无自动过期，后台列表只渲染 30 条而统计是全量。
+- **教训**：**幂等的「数据清洗」若放在每次启动执行，就成了反复覆盖人工决策的元凶**。一次性迁移（migrations.ts）和常驻规则（ensureDefaults）必须分开：清洗类逻辑要么只跑一次，要么显式排除人工已处理对象。
+- **落地**：migration v9 加 `posts.reviewed_at`，approve/reject/恢复回收站/自审通过都写时间戳，两段复检加 `AND reviewed_at=''`——人工决策免疫、新采集帖仍被复检。方案先出 CI 建议单 #28 交人决策，未擅自手工删 579 条草稿（先根治机制）。证据 `artifacts/draft-backlog-diagnosis-910987b.txt`、`artifacts/reviewed-at-fix-6745056.txt`。
+
+### 29.3 修复本身被终审抓出三类缺陷（别自证放行）
+
+- **现象**：主体修复本地全绿、CI 三绿，独立评审仍判定「不足以放行」，抓出：①v9 裸 `ALTER TABLE`，库已手工加列时 duplicate column 让**启动失败**（`ci-suggestions.md` 记载该坑真实发生过）；②auto-review approve 和恢复回收站漏写 reviewed_at，下次重启仍被打回；③测试里 junkDraft 本就是 draft、断言仍是 draft，删掉降级逻辑也全绿（假绿）。
+- **教训**：**编译/类型/单测全绿 ≠ 正确**。终审要专门找「修复自身的回归面」：迁移幂等（并发/手工改库）、所有调用方是否覆盖、测试是否真的会因功能损坏而红。监督 agent 另抓到报告算术错误（3317 vs 3148+28+169=3345）——数字类结论必须复算。
+- **落地**：Migration 类型加可选 `guard`，v9 探测列存在则跳过 ALTER；补两个漏调用方；测试从 342→347 覆盖 published 垃圾帖降级/论坛路径/reject 保持/迁移幂等/自审/恢复。修完重跑全绿才放行。
+
+### 29.4 线上数据清理的安全流程与「被误判为全表扫描」
+
+- **流程**：全库备份（better-sqlite3 `db.backup()`，`INTEGRITY=ok` + 行数比对）→ 只读出精确清单（按行为画像判定 + 打印每个 key）→ 硬校验行数不符即 abort → 事务按 `id` 精确删 → 删后 `integrity_check` + 画像复核。有备份才动生产数据。
+- **EXPLAIN 打脸直觉**：原以为 `substr(created_at,1,10)` 全表扫描，线上 EXPLAIN 显示带 `kind='pageview'` 的查询本来就走 `idx_stat_events_target` 覆盖索引；只有不带 kind 的 COUNT 才是 SCAN→SEARCH 的真实改善。**优化结论必须 EXPLAIN 实证，不能靠 SQL 长相猜**。
+- **跨天删除**：已跨天时绝不能用「今日」，锁定目标日期的确切行；蓝绿 active 中途从 `ciying-web-g` 切到 `ciying-web`，DB 是同一 bind mount，现场切容器继续、确认无并发部署。
+
+### 29.5 紧急 workflow 红在别人的阵地：不擅自改文档刷绿
+
+- **现象**：reviewed_at 提交 CI/Docker/E2E 三绿，Emergency 失败在 step#7 `check-docs-structure.mjs`，报 18 处 artifact 引用缺失。
+- **根因**：并发会话在 `BUG经验录.md` 引用了 `artifacts/theme-workmode-*.txt` 等路径，而这些文件被 `.gitignore:16` 忽略、从未提交，干净 runner 拉不到（第27章同款坑复发）。本提交只动 5 个源码/测试文件、无 docs。
+- **规则**：放行走 `ci.yml + docker.yml` 双绿（已满足）；别人引入的红如实报告、**不擅自改他人文档去刷绿**。写经验时引用证据用带日期戳的 artifacts 文件名（检查器跳过 `\d{8}` 快照），避免自己制造新的 artifact 缺失。
+
+### 29.6 一句话
+
+> PV 高先按 visitor_key 拆账别信总数；「待审核」涨先查启动规则别怪采集；修复完必过终审找回归面；迁移要幂等、调用方要全覆盖、测试要会因功能坏而红；优化先 EXPLAIN；线上删除先备份+硬校验；别人的红别拿来刷自己的绿。
