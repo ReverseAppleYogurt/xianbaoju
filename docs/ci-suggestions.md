@@ -591,3 +591,15 @@
 - **远程执行封装落地（2026-11-22，用户「按建议继续」授权）**：新增只读 `scripts/remote-exec.mjs` + `scripts/remote-exec.negative.mjs`，`docs/工程规范.md` 增加「远程执行脚本规范」。默认 dry-run 只打印将执行的 ssh 命令；逐字节断言纯 ASCII（中文直接拒绝并提示 `\uXXXX`）；CRLF 归一为 LF 后按 UTF-8 做 base64，统一走 `ssh ... | base64 -d | bash -s`；`--execute` 用 argv 数组 `spawnSync("ssh", ...)`，无 shell 注入面。独立评审指出的 CRLF 假绿已修：脚本输出 `crlf=<n>` 与完整 B64，负测解码验证解码后无 `0D` 且内容等于 LF 版本（4/4 pass）。未改生产代码、未触发部署。
 
 - **#22 落地（2026-11-20，用户「按建议继续」授权）**：新增只读 `scripts/check-docs-structure.mjs`（章号唯一/递增、小节属当前章、#N 唯一非递减、path:line 不越界、artifacts 完整路径存在；跳过模式/时间戳/线上路径避免假阳性）+ `scripts/check-docs-structure.negative.mjs`（4 个破坏用例）。正向 PASS、负向 4/4、prettier 全 0，证据 `artifacts/docs-structure-20261120.txt`。未改 `constraints.json` 的 rules、未接 `verify.mjs`（接判定属需人逐次批准的外循环资产），两脚本仅作独立只读门禁。
+
+## #28 CI 建议单：启动期全量复检导致「待审核」反复堆积（2026-11-22，AI 提；交人决策）
+
+- **问题**：后台「待审核」长期显示数百条且清了又涨。2026-11-20 实测 784 条，11-22 仍有 579（微博搜索系 555 + 线报酷论坛系 24）。这不是采集边产边堆——采集入库在 `src/lib/ingest.ts:229-232` 硬编码 `'published'`，根本不产草稿。
+- **根因**：`src/lib/defaults.ts:652-664`（微博搜索）与 `:683-693`（论坛源）在 `ensureDefaults()` 里全量扫描所有历史帖（`SELECT id,title FROM posts WHERE source_name ...`，无 status/时间条件），按标题规则把不合格的打回 draft。`ensureDefaults` 在 `src/lib/db.ts:117` 的 `createStore()` 里调用，每次进程冷启动 / 蓝绿切流后首次访问 DB 都会重跑。于是人工 approve 的帖下次重启又被打回 draft，草稿数只增不减。生产自动审核关闭（`deploy/.env.production:40-42` 的 `AUTO_REVIEW_ENABLED=0`），无自动过期机制；后台草稿列表只渲染 30 条（`(protected)/page.tsx:30`），与全量统计口径不一致，放大「清不完」的感受。
+- **为何 AI 不直接修**：给两段 SQL 加 `AND status='draft'` 虽能止住「已发布被打回」，但会让低质量新采集帖（入库即 published）绕过降级直接上前线——属质量回归。正确根治需区分「人工审核」与「采集入库」两种 published（加 `reviewed_at` / `status_locked` 字段 + migration + UI 联动），或把判级职责下沉到采集侧并停止启动期复检。这些触及状态机语义与迁移，超出 AI 自动放行边界，交人决策。
+- **建议做法（按推荐排序）**：
+  1. 【推荐】新增 `reviewed_at` 字段（migration v9）：`approveAction` / `batchPostAction(approve)` 写入时间戳；`defaults.ts` 两段复检排除 `reviewed_at<>''` 的帖。人工成果不再丢失，新采集帖仍被复检降级。需同步 `queries.ts` 的 `setPostStatus` 与两个 action。
+  2. 判级下沉：`ingest.ts` 入库时按 `auto-review.ts:44-47` 的 `STRONG_DEAL_RE/JUNK_RE` 直接定 status，从 `ensureDefaults` 删除两段全量复检（一次性迁移补齐历史数据后移除）。改动大，需灰度验证标题规则误判率。
+  3. 缓解（不改语义）：扩 `listAdminPosts`（`queries.ts:583-593`）支持按 source_name + 时间筛选与分页，`batchPostAction`（`actions.ts:128-148`）补「按筛选条件批量处理」，先让人工消化存量；配合 health-cron 加「草稿水位」告警观察趋势。
+- **本轮 AI 已做**：只读诊断 + 独立评审（证据落盘 `artifacts/stat-cleanup-final-20261122.txt` 与本单）；曾尝试方案 1 的简化版（加 status 限定）后发现质量回归风险，**已完全撤销**，未留任何代码改动；未删 579 条草稿（正确做法是先根治机制）。
+- **影响面**：涉及 posts 状态机 / migration / 后台 action 与 UI，需人类评审后落地；不碰 `constraints.json` 的 `rules` 与 `tests/**` 既有断言。
