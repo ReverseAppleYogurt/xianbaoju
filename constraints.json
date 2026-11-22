@@ -59,7 +59,7 @@
     "extensions": [".ts", ".tsx", ".mjs", ".js"]
   },
   "agentPathScope": {
-    "note": "Agent 默认读取范围（上下文预算边界，不是安全边界）。2026-11-22 按用户明确授权由 AI 新增，rules 数组与检查严格度未改动。禁读路径若确实需要读取内容，必须先说明理由并取得人类同意，不要用「临时 grep 一下」绕过。",
+    "note": "Agent 读取范围（上下文预算边界）+ 改动路径白名单（CI 强制）。2026-11-22 按用户明确授权由 AI 新增，rules 数组与检查严格度未改动。recommended/forbidden 管读，writeAllow 管写（scripts/check-diff-scope.mjs 在 CI 独立门禁里执行，不进 verify 的 14 步）；白名单默认拒绝未列出的根目录新文件。禁读路径若确实需要读取内容，必须先说明理由并取得人类同意，不要用「临时 grep 一下」绕过。",
     "mapVersion": "2026-11-22",
     "recommended": [
       "AGENTS.md",
@@ -83,6 +83,39 @@
       "test-results/**",
       "playwright-report/**",
       ".git/**"
+    ],
+    "writeAllow": [
+      ".dockerignore",
+      ".editorconfig",
+      ".github",
+      ".gitignore",
+      ".nvmrc",
+      ".prettierignore",
+      ".prettierrc.json",
+      "AGENTS.md",
+      "CHANGELOG.md",
+      "Dockerfile",
+      "README.md",
+      "constraints.json",
+      "db",
+      "deploy",
+      "docker-compose.yml",
+      "docker-entrypoint.sh",
+      "docs",
+      "e2e",
+      "eslint.config.mjs",
+      "next.config.ts",
+      "package-lock.json",
+      "package.json",
+      "playwright.config.ts",
+      "postcss.config.mjs",
+      "public",
+      "scripts",
+      "src",
+      "tests",
+      "tools",
+      "tsconfig.json",
+      "线报局-深度复刻方案.md"
     ],
     "mustExist": [
       "AGENTS.md",

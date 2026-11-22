@@ -21,6 +21,9 @@ jobs:
       # pin 到 v4 标签实际指向的 commit SHA，避免可变标签被投毒；
       # 升级时由人核对 git ls-remote 的新 SHA 再改这里。
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          # 改动路径白名单需要 base..HEAD 的完整历史；shallow checkout 会让 diff 失真。
+          fetch-depth: 0
 
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
@@ -33,6 +36,20 @@ jobs:
       # 构建上下文门禁：真实密钥不得进入 builder 镜像层，runner 不带全量 scripts
       - name: 构建上下文密钥门禁
         run: node scripts/check-build-context.mjs
+
+      # 元巡检：判定器必须自带可证伪的负测（PR 阶段也要跑，不能只等 master 的 emergency）。
+      - name: 护栏负测门禁
+        run: |
+          node scripts/check-guards.mjs
+          node scripts/check-guards.negative.mjs
+
+      # 2026-11-22 约束下沉：改动路径必须落在 constraints.json 的
+      # agentPathScope.writeAllow 内。独立前置门禁，不进 verify 的 14 步。
+      # 基线取 push.before / PR base.sha；全 0 SHA 由脚本回退根提交（fail-closed）。
+      - name: 改动路径白名单门禁
+        run: node scripts/check-diff-scope.mjs --out artifacts/diff-scope.json
+        env:
+          DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
 
       # verify --full 已含浏览器层 XSS 用例，干净 runner 需要自带 Chromium
       - name: 安装 Playwright 浏览器
