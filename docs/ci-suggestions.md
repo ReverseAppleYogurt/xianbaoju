@@ -626,3 +626,11 @@
   2. 短期缓解：在 `defaults.ts` 两段复检的注释里标注「正则已过时，以 auto-review.ts 为准」，并在切 `enforce` 前由人确认是否同步正则——把口径不一致从「隐性」变「显性检查项」。
   3. 根治（与 #28 方案 1/2 合并）：启动复检整体下线，判级职责统一下沉到采集侧 + 全自审，从根上消除双轨。
 - **影响面**：涉及 `auto-review.ts` / `defaults.ts` 与共享规则文件，需人类评审后落地；不碰 `constraints.json` 的 `rules` 与 `tests/**` 既有断言；当前 shadow 状态下不紧急。
+
+## 二轮护栏收口落地记录（2026-11-22，用户「按推荐继续」批准推荐①）
+
+- **Emergency workflow 接入**：`.github/workflows/emergency.yml` 新增 5 个只读步骤（check-docs-structure / check-tt-nav-evidence / check-guards / check-guards.negative / remote-exec.negative），每次 push 产出独立门禁与负测证据。**未改 `scripts/verify.mjs` 的 14 步判定、未改 ci.yml / docker.yml / e2e.yml / soak.yml**；接入正式放行判定仍需人逐次批准。
+- **EXEMPT 五项销项**：build-context（5/5）、constraints（4/4）、docker（7/7）、evidence（8/8）、prod-config（6/6）补齐真实负测并删除对应豁免；`check-guards.mjs` 的 EXEMPT 仅留 workspace（真实磁盘阈值会在干净 runner 假红）。check-docker 负测从工作区 docker-negative-test.mjs 完整迁入主项目，并把「只靠 exit 猜」改为每个变异命中目标文案 + 变异生效校验。
+- **夹具加固**：`check-guards.negative.mjs` 的 alpha 负向除 exit=1 外还要求输出含 `FAIL broke`，堵住 module-not-found 被误当「负向被抓」的边角。
+- **独立评审两个阻断已修**：① prod-config 负测原从真实仓库读被 `.gitignore` 排除的 `deploy/.env.production`，干净 CI checkout 会 0/6 全红、连累 emergency job；改为内置 fixture，与 checker 的 `expectOff(..., false)` 容忍缺失一致。② docker 负测补精确 hint（args 块数 / 未引用同名变量 / 构建 env 缺少 / DB_PATH / 哨兵值 / image 数）。
+- **证据**：check-guards 正向 PASS（11 guards：10 个有负测 + 1 个登记豁免，全部 cases=N/N）、自身负测 6/6、remote-exec 4/4、check-emergency 64/64。本地单测 / typecheck / format:check 因并发会话未提交的 `reviewed_at` 改动转红（v9 `duplicate column name: reviewed_at`、`defaults-review.test.ts` TS7006），本轮未触碰这些文件，提交态交由 CI 干净 runner 复核。

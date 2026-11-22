@@ -12,7 +12,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "guardsneg-"));
 // I5（独立评审）：mirror 必须覆盖所有核心判据分支，而不只是「有/无负测」。
 //  - check-alpha：.negative.mjs 路径，真负测会把自己判红（输出 1/1 pass）
 //  - check-beta ：--self-test 路径（输出 2/2 被正确捕获）
-//  - check-docker：无负测但命中 EXEMPT 的路径（名字与真实豁免表一致）
+//  - check-workspace：无负测但命中 EXEMPT 的路径（名字与真实豁免表一致）
 function mirror() {
   const d = path.join(tmp, `case-${fs.readdirSync(tmp).length}`);
   const sd = path.join(d, "scripts");
@@ -31,7 +31,7 @@ function mirror() {
       `import { fileURLToPath } from "node:url";`,
       `const target = path.join(path.dirname(fileURLToPath(import.meta.url)), "check-alpha.mjs");`,
       `const r = spawnSync(process.execPath, [target, "--break"], { encoding: "utf8" });`,
-      `if (r.status !== 1) { console.log("FAIL negative not caught"); process.exit(1); }`,
+      `if (r.status !== 1 || !/FAIL broke/.test(r.stdout || "")) { console.log("FAIL negative not caught"); process.exit(1); }`,
       `console.log("PASS 负向被抓");`,
       `console.log("结果: 1/1 pass");`,
       "",
@@ -41,7 +41,7 @@ function mirror() {
     path.join(sd, "check-beta.mjs"),
     `if (process.argv.includes("--self-test")) {\n  console.log("beta 负向用例：2/2 被正确捕获");\n  process.exit(0);\n}\nconsole.log("OK beta");\n`
   );
-  fs.writeFileSync(path.join(sd, "check-docker.mjs"), `console.log("OK exempt");\n`);
+  fs.writeFileSync(path.join(sd, "check-workspace.mjs"), `console.log("OK exempt");\n`);
   return d;
 }
 

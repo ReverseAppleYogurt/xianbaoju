@@ -29,16 +29,13 @@ const outFile =
 const asJson = argv.includes("--json");
 const scriptsDir = path.join(root, "scripts");
 
-// 无负测入口的巡检脚本必须显式登记理由（#24：登记豁免而不是静默跳过）
-// I3（独立评审 2026-11-22）：check-security-headers 已补真实负测（本地 HTTP server 喂缺头响应），
-// 原「由 check-tt-nav-evidence 覆盖」理由不成立，撤销豁免。
+// 无负测入口的巡检脚本必须显式登记理由（#24：登记豁免而不是静默跳过）。
+// 2026-11-22 二轮：build-context / constraints / docker / evidence / prod-config
+// 均已补真实负测并销项，原「依赖真实 .next」的 prod-config 理由经代码核实不成立。
+// 仅 workspace 因真实磁盘阈值（<2GB 假红）保留豁免。
 const EXEMPT = {
-  "check-build-context.mjs": "构建上下文门禁，易失断言少；负向覆盖由 build 步骤本身提供",
-  "check-constraints.mjs": "constraints schema 校验，由 verify:constraints 自身负向数据覆盖",
-  "check-docker.mjs": "Dockerfile/compose 静态检查，负向用例在工作区 docker-negative-test.mjs",
-  "check-evidence.mjs": "证据包字段校验，由 verify 步骤 8/8 契约覆盖",
-  "check-prod-config.mjs": "生产配置检查，依赖真实 .next 产物，无独立负测入口",
-  "check-workspace.mjs": "工作区前置自检（磁盘/幽灵文件），环境依赖强、无负测入口",
+  "check-workspace.mjs":
+    "工作区前置自检依赖真实磁盘余量，<2GB 会在干净 runner 假红；镜像负测无法覆盖该分支，保留豁免",
 };
 
 // 解析负测的用例计数。兼容三种真实格式：

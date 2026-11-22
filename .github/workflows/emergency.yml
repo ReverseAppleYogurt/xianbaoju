@@ -25,3 +25,10 @@ jobs:
       - run: npm ci
       - run: node scripts/check-emergency.mjs
       - run: node scripts/check-emergency.mjs --self-test
+      # 独立只读门禁（2026-11-22 用户批准接 #24 推荐①）；
+      # 不进 verify.mjs 放行判定，仅为每次 push 增加可审计的负向证据。
+      - run: node scripts/check-docs-structure.mjs
+      - run: node scripts/check-tt-nav-evidence.mjs
+      - run: node scripts/check-guards.mjs
+      - run: node scripts/check-guards.negative.mjs
+      - run: node scripts/remote-exec.negative.mjs
