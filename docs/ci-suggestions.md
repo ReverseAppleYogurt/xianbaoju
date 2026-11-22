@@ -603,3 +603,26 @@
   3. 缓解（不改语义）：扩 `listAdminPosts`（`queries.ts:583-593`）支持按 source_name + 时间筛选与分页，`batchPostAction`（`actions.ts:128-148`）补「按筛选条件批量处理」，先让人工消化存量；配合 health-cron 加「草稿水位」告警观察趋势。
 - **本轮 AI 已做**：只读诊断 + 独立评审（证据落盘 `artifacts/stat-cleanup-final-20261122.txt` 与本单）；曾尝试方案 1 的简化版（加 status 限定）后发现质量回归风险，**已完全撤销**，未留任何代码改动；未删 579 条草稿（正确做法是先根治机制）。
 - **影响面**：涉及 posts 状态机 / migration / 后台 action 与 UI，需人类评审后落地；不碰 `constraints.json` 的 `rules` 与 `tests/**` 既有断言。
+
+## #29 CI 建议单：verify-deployment.sh 的「无 .env」门禁与生产必需文件冲突（2026-11-22，AI 提；交人落地）
+
+- **问题**：部署后跑 `deploy/verify-deployment.sh`，20 项 PASS、1 项 FAIL：`no non-example .env files in app tree`。但精确定位命中的是 `/srv/xianbaoju/.env.local`（生产密钥，脚本另一处还依赖它做 secrets 校验）与 `/srv/xianbaoju/deploy/.env.production`（部署模板，同脚本 `secrets rotated` 项检查它并 PASS）。这两个都是生产运行**必需**文件，不是泄漏。
+- **根因**：脚本那条 find 只排除了 `*.example`，没排除 `.env.local` 与 `deploy/` 模板目录，门禁规则与项目实际布局自相矛盾——这是一直存在的缺陷，不是某次部署引入（两个文件早于本轮多日）。历史 `.env.local.bak-*` 已归档到 `.deploy-backup/` 后仍 FAIL，证明根因是这两个必需文件。
+- **本轮 AI 已做**：把两个历史 `.env.local.bak-20261111-090223` / `.env.local.bak-20261112-1315` 归档到 `/srv/xianbaoju/.deploy-backup/env-cleanup-20261122-172336/`（权限 700，可回滚）；未改动门禁脚本判定逻辑（改外循环资产需人批准）。
+- **建议做法（按推荐排序）**：
+  1. 【推荐】修 `deploy/verify-deployment.sh` 那条 find：在 prune 列表加 `deploy/` 目录，并把 `.env.local` 列为白名单（它本就该在 app 根且被 compose `env_file` 读取）；保留对「意外出现的 `.env` / `.env.production` 副本」的告警。
+  2. 拆成两条 check：一条专查「app 根只允许 `.env.local`」，一条查「`deploy/` 下只允许 `.env.production` 模板」，各自给出明确期望，避免一条泛化规则误伤必需文件。
+  3. 在文档里写清「哪些 .env 必须存在、哪些是异常」，并给该 check 增加负向自检（故意造一个 `.env.leak` 应 FAIL），防止白名单放宽后漏报真泄漏。
+- **影响面**：仅 `deploy/verify-deployment.sh` 一个验收脚本；不改 `constraints.json` 的 `rules`、检查严格度或 `tests/**` 断言；不影响生产运行。
+
+## #30 CI 建议单：auto-review 新判定口径与 defaults.ts 启动复检旧口径不一致（2026-11-22，AI 提；交人决策）
+
+- **问题**：本轮按 shadow 抽查纠偏了 `src/lib/auto-review.ts` 的判定规则（去单字「蹲」误删、deal 分硬/软信号、加新闻语境闸门、【价格】括号格式算硬信号）。但 `src/lib/defaults.ts` 的启动期复检（微博搜索 `:652-664` / 论坛 `:683-693`）仍用旧的宽泛正则（含单字「蹲」、软信号放行）。两套规则并存，口径不一致。
+- **根因**：`auto-review.ts` 的正则是从 `defaults.ts` 复制而来，注释原写「与 defaults.ts:653-655 完全一致」。本轮修了前者、未同步后者（`defaults.ts` 当时正由并发会话改动，AI 遵守文件独占未碰）。
+- **风险**：全自审当前是 shadow（不动数据），所以口径不一致暂不产生实际后果。但一旦切 `enforce`，同一条帖可能被启动复检（旧规则）与自审（新规则）判出相反结论——例如「蹲券攻略帖」被启动复检查成 junk 打回 draft，又被自审判为软信号转人工，行为难以预测与审计。
+- **为何 AI 不直接修**：`defaults.ts` 属并发会话独占文件，且 #28 已记录该文件正被人类/其他会话改动（启动复检只处理 draft 的治理）。贸然合并两套正则会与并发改动冲突，且触及「启动复检」这一外循环资产语义，交人决策。
+- **建议做法（按推荐排序）**：
+  1. 【推荐】把判定正则抽成单一真相源 `src/lib/review-rules.ts`，`auto-review.ts` 与 `defaults.ts` 都 import 它，杜绝两处复制漂移；同时把本轮 6 例回归测试覆盖到启动复检路径。需人类确认并发会话已收尾后落地。
+  2. 短期缓解：在 `defaults.ts` 两段复检的注释里标注「正则已过时，以 auto-review.ts 为准」，并在切 `enforce` 前由人确认是否同步正则——把口径不一致从「隐性」变「显性检查项」。
+  3. 根治（与 #28 方案 1/2 合并）：启动复检整体下线，判级职责统一下沉到采集侧 + 全自审，从根上消除双轨。
+- **影响面**：涉及 `auto-review.ts` / `defaults.ts` 与共享规则文件，需人类评审后落地；不碰 `constraints.json` 的 `rules` 与 `tests/**` 既有断言；当前 shadow 状态下不紧急。
