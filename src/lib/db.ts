@@ -360,9 +360,16 @@ export async function applyAutoReviewAtomic(input: {
     let changed = 0;
     if (input.nextStatus) {
       // status='draft' 安全阀：判定期间被人工处理过的帖子不再改动
+      // 自动审核 approve 也写 reviewed_at：judgePost 的 AI 二判比 defaults 的宽泛正则更准，
+      // 若不标记，下次冷启动会被旧规则打回 draft（自审成果被启动复检覆盖）。
+      // reject（nextStatus='draft'）不写：保持待人工复检的可能。
+      const reviewedMark = input.nextStatus === "published" ? [input.log.createdAt] : [];
       changed = store.compat.runChanges(
-        `UPDATE posts SET status = ? WHERE id = ? AND status = 'draft'`,
-        [input.nextStatus, input.postId]
+        `UPDATE posts SET status = ?${reviewedMark.length ? ", reviewed_at = ?" : ""}
+          WHERE id = ? AND status = 'draft'`,
+        reviewedMark.length
+          ? [input.nextStatus, reviewedMark[0], input.postId]
+          : [input.nextStatus, input.postId]
       );
     }
     store.compat.run(

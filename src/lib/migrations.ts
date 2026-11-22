@@ -18,6 +18,11 @@ export type Migration = {
   version: number;
   name: string;
   sql: string[];
+  /**
+   * 可选前置守卫：返回 true 才执行 sql。用于 ADD COLUMN 这类无法 IF NOT EXISTS 的语句——
+   * 若库已被手工/并发加过同名列，guard 探测到就直接记录版本、跳过 SQL，避免 duplicate column 让启动失败。
+   */
+  guard?: (db: Database) => boolean;
 };
 
 /**
@@ -205,6 +210,14 @@ export const MIGRATIONS: Migration[] = [
     // 空串表示从未人工处理；非空为站点时区时间戳（stamp()）。
     version: 9,
     name: "posts_reviewed_at",
+    guard: (db) => {
+      try {
+        db.run("SELECT reviewed_at FROM posts LIMIT 1");
+        return true; // 列已存在（手工/并发加过），跳过 ALTER
+      } catch {
+        return false;
+      }
+    },
     sql: [`ALTER TABLE posts ADD COLUMN reviewed_at TEXT NOT NULL DEFAULT ''`],
   },
 ];
@@ -260,7 +273,9 @@ export async function runMigrations(db: Database): Promise<{ applied: number[] }
   for (const migration of pending) {
     db.run("BEGIN");
     try {
-      for (const statement of migration.sql) db.run(statement);
+      if (!migration.guard || !migration.guard(db)) {
+        for (const statement of migration.sql) db.run(statement);
+      }
       db.run("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)", [
         migration.version,
         migration.name,

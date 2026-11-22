@@ -1375,7 +1375,11 @@ export async function listTrashedPosts(limit = 200): Promise<FeedPost[]> {
 
 /** 带 status='trash' 安全阀，绝不误改管理员手动 draft 或已发布帖 */
 export async function restoreTrashedPost(id: number): Promise<void> {
-  await run(`UPDATE posts SET status = 'published' WHERE id = ? AND status = 'trash'`, [id]);
+  // 人工恢复等同于 approve：写 reviewed_at，避免下次启动复检把弱标题帖打回 draft
+  await run(
+    `UPDATE posts SET status = 'published', reviewed_at = ? WHERE id = ? AND status = 'trash'`,
+    [stamp(), id]
+  );
 }
 
 export async function countTrashedPosts(): Promise<number> {

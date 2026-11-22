@@ -531,3 +531,42 @@ test("人工审核标记：posts.reviewed_at 列存在且默认空串", async ()
     ""
   );
 });
+
+test("人工恢复回收站帖写入 reviewed_at（不被启动复检打回）", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "回收站恢复测试", status: "trash" });
+  await queries.restoreTrashedPost(id);
+  const row = await db.one<{ status: string; reviewed_at: string }>(
+    "SELECT status, reviewed_at FROM posts WHERE id = ?",
+    [id]
+  );
+  assert.equal(row?.status, "published");
+  assert.ok(row?.reviewed_at && row.reviewed_at.length > 0, "人工恢复应写 reviewed_at");
+});
+
+test("自动审核 approve 写入 reviewed_at（自审成果不被启动复检覆盖）", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "自审通过测试", status: "draft" });
+  const applied = await db.applyAutoReviewAtomic({
+    postId: id,
+    nextStatus: "published",
+    log: {
+      postTitle: "自审通过测试",
+      postContent: "",
+      postSourceUrl: "",
+      action: "approve",
+      reasons: "test",
+      mode: "enforce",
+      engine: "ai",
+      signal: "{}",
+      createdAt: "2026-11-22 12:00:00",
+    },
+  });
+  assert.equal(applied, 1);
+  const row = await db.one<{ status: string; reviewed_at: string }>(
+    "SELECT status, reviewed_at FROM posts WHERE id = ?",
+    [id]
+  );
+  assert.equal(row?.status, "published");
+  assert.equal(row?.reviewed_at, "2026-11-22 12:00:00", "自审 approve 应写 reviewed_at");
+});
