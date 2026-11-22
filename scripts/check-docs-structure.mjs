@@ -100,6 +100,9 @@ add(
 // 3) 文中 path:line 引用与 artifacts/ 路径
 const lineRefIssues = [];
 const artifactIssues = [];
+// 证据文件被 .gitignore 忽略，干净 checkout / CI runner 上 artifacts/ 根本不存在。
+// 此时跳过「路径真实存在」校验（否则接进 CI 必假红）；本地有该目录时仍严格校验。
+const artifactsPresent = fs.existsSync(path.join(root, "artifacts"));
 for (const [name, text] of [
   ["BUG经验录.md", bugText],
   ["ci-suggestions.md", sugText],
@@ -131,10 +134,12 @@ add(
 );
 add(
   "artifact-refs",
-  artifactIssues.length === 0,
-  artifactIssues.length
-    ? `${artifactIssues.length} 处缺失，如 ${artifactIssues.slice(0, 8).join("; ")}`
-    : "文中引用的 artifacts/ 路径均存在"
+  !artifactsPresent || artifactIssues.length === 0,
+  !artifactsPresent
+    ? "SKIP：干净 checkout 无 artifacts/（证据被 .gitignore 忽略），跳过路径存在性校验"
+    : artifactIssues.length
+      ? `${artifactIssues.length} 处缺失，如 ${artifactIssues.slice(0, 8).join("; ")}`
+      : "文中引用的 artifacts/ 路径均存在"
 );
 
 const failed = rows.filter((r) => !r.ok);

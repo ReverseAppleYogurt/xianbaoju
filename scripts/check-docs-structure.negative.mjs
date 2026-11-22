@@ -54,7 +54,28 @@ run(
   "suggestions-numbering"
 );
 // 4) 行号越界：把某引用行号改成 999999
-run("行号越界被抓", (b) => b.replace(/(scripts\/verify\.mjs):\d+/, "$1:999999"), id, "line-refs");
+// 动态取第一条 path:line 引用再放大行号：硬编码 scripts/verify.mjs: 会随并发文档改动失效。
+run(
+  "行号越界被抓",
+  (b) => {
+    // line-refs 只校验镜像里真实存在的目标文件；docs/ci-suggestions.md 是运行用例时写入的，
+    // 变异它的行号必然触发越界（docs/INDEX.md 等镜像中不存在，会被 checker 正确跳过）。
+    const m = b.match(/(docs\/ci-suggestions\.md):(\d+)/);
+    return m ? b.replace(m[0], `${m[1]}:999999`) : b;
+  },
+  id,
+  "line-refs"
+);
+// 5) artifacts/ 存在时引用缺失证据必须判红（证明干净 checkout 的 SKIP 不是永久放过）
+run(
+  "artifacts 引用缺失被抓",
+  (b) => {
+    fs.mkdirSync(path.join(tmp, "artifacts"), { recursive: true });
+    return b.replace(/^## 一、.*$/m, (m) => `${m}\n\n证据见 artifacts/missing-evidence.txt。`);
+  },
+  id,
+  "artifact-refs"
+);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n结果: ${pass} pass / ${fail} fail`);

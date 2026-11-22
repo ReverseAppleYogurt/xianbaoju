@@ -104,8 +104,11 @@ add(
     : "带安全/正常渲染的 TT 结论均挂 artifacts 路径并声明首屏 SSR/软导航范围"
 );
 
-// 3) A/B 落盘证据：三文件齐备 + 两日志 HEAD 一致
-const abDirs = fs.existsSync(path.join(root, "artifacts"))
+// 3) A/B 落盘证据：三文件齐备 + 两日志 HEAD 一致。
+//    证据被 .gitignore 忽略，干净 checkout / CI runner 无 artifacts/ 时跳过（否则接 CI 必假红）；
+//    本地有该目录时仍严格校验，负测 mirror 也照常判红。
+const artifactsPresent = fs.existsSync(path.join(root, "artifacts"));
+const abDirs = artifactsPresent
   ? fs
       .readdirSync(path.join(root, "artifacts"))
       .filter(
@@ -140,14 +143,16 @@ for (const d of abDirs) {
 }
 add(
   "tt-ab-evidence",
-  valid.length > 0 && abIssues.length === 0,
-  abDirs.length === 0
-    ? "artifacts/ 下无 tt-ab-* 实验目录"
-    : abIssues.length
-      ? abIssues.join("; ")
-      : valid.length
-        ? `有效 A/B 证据齐备且 HEAD 一致（${valid.join(", ")}）${deprecated.length ? `；跳过无锚定的废弃实验 ${deprecated.join(",")}` : ""}`
-        : "所有 tt-ab-* 实验均无 ANCHOR HEAD 行（证据不足）"
+  artifactsPresent ? valid.length > 0 && abIssues.length === 0 : true,
+  !artifactsPresent
+    ? "SKIP：干净 checkout 无 artifacts/（证据被 .gitignore 忽略），跳过 A/B 证据校验"
+    : abDirs.length === 0
+      ? "artifacts/ 下无 tt-ab-* 实验目录"
+      : abIssues.length
+        ? abIssues.join("; ")
+        : valid.length
+          ? `有效 A/B 证据齐备且 HEAD 一致（${valid.join(", ")}）${deprecated.length ? `；跳过无锚定的废弃实验 ${deprecated.join(",")}` : ""}`
+          : "所有 tt-ab-* 实验均无 ANCHOR HEAD 行（证据不足）"
 );
 
 const failed = rows.filter((r) => !r.ok);
