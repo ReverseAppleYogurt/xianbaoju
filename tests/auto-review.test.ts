@@ -171,3 +171,15 @@ test("硬信号+新闻语境仍转人工：金额出现在报道内容里不自�
   });
   assert.equal(v.action, "keep");
 });
+
+test("【价格】标注是硬信号：采集线报常见格式自动放行", async () => {
+  for (const title of [
+    "【7.81】闪魔 苹果钢化膜2片+送贴膜神器",
+    "【26起】觅橘 羊毛打底裤 徐璐推荐",
+    "JD【12.5】京觅 四川爱媛果冻橙净重4.5斤",
+  ]) {
+    const v = await judgePost({ ...base, title, content: "", price: null });
+    assert.equal(v.action, "approve", `【价格】应自动放行：${title}`);
+    assert.equal(v.signal.deal, true);
+  }
+});
