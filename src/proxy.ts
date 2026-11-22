@@ -5,6 +5,7 @@ import { isOversizedRequest } from "./lib/body-guard";
 import { clientIpFromHeaders } from "./lib/client-ip";
 import { buildCsp, cspDisabledReason, cspEnabled } from "./lib/csp";
 import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./lib/stat";
+import { classifyDevice, classifyRegion, maskIpLabel } from "./lib/stat-dimensions";
 import {
   isCrawlerUserAgent,
   isProbeUserAgent,
@@ -65,6 +66,8 @@ function collectPageview(req: NextRequest, pathname: string): void {
     const targetType = postMatch ? "post" : channelMatch ? "channel" : "site";
     const targetId = postMatch ? Number(postMatch[1]) : 0;
     const { sourceType, source } = classifyTraffic(req.headers.get("referer"), req.nextUrl);
+    const ip = clientIpFromHeaders(req.headers);
+    const ua = req.headers.get("user-agent") ?? "";
     void recordStat({
       kind: "pageview",
       targetType,
@@ -72,13 +75,13 @@ function collectPageview(req: NextRequest, pathname: string): void {
       // pathname 本身不含 query，token 不会落库
       path: pathname,
       channelSlug: channelMatch?.[1] ?? "",
-      visitorKey: makeVisitorKey({
-        ip: clientIpFromHeaders(req.headers),
-        ua: req.headers.get("user-agent") ?? "",
-        day: todayStamp().slice(0, 10),
-      }),
+      visitorKey: makeVisitorKey({ ip, ua, day: todayStamp().slice(0, 10) }),
       sourceType,
       source,
+      // 全部是粗分/脱敏值：设备大类、国内大区、IPv4 /24 掩码，无完整 IP/UA 原文落库
+      device: classifyDevice(ua),
+      region: classifyRegion(ip),
+      ipLabel: maskIpLabel(ip),
     }).catch(() => {});
   } catch {
     /* 统计失败绝不影响主站响应 */

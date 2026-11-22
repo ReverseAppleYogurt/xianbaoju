@@ -5,6 +5,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 import { parseChangelog, type ChangelogEntry } from "../../../lib/changelog";
+import { CONTACT_EMAIL, ICP_NUMBER, LEGAL_ENTITY } from "@/lib/site-config";
 
 export const metadata: Metadata = {
   title: "关于本站",
@@ -55,6 +56,38 @@ export default function AboutPage() {
           本站部分链接（活动入口、推广位、商品按钮）为电商联盟推广链接，包含京东联盟、多多进宝、淘宝联盟等。通过这些链接产生的符合条件的订单，本站可能获得平台佣金；佣金不额外增加你的购买价格，也不作为线报排序依据。价格、库存、活动规则以商家页面为准，交易纠纷由平台与商家处理。
         </p>
         {/* cps-disclosure:end */}
+
+        <h2 id="operator" style={{ fontSize: 15, margin: "22px 0 8px" }}>
+          运营主体与备案
+        </h2>
+        <p>
+          {LEGAL_ENTITY ? (
+            <>
+              运营主体：{LEGAL_ENTITY}
+              <br />
+            </>
+          ) : null}
+          {ICP_NUMBER ? (
+            <>
+              ICP 备案号：{ICP_NUMBER}
+              <br />
+            </>
+          ) : null}
+          {CONTACT_EMAIL ? (
+            <>
+              联系邮箱：{CONTACT_EMAIL}
+              <br />
+            </>
+          ) : null}
+          {!LEGAL_ENTITY && !ICP_NUMBER && !CONTACT_EMAIL ? (
+            <>
+              本站为个人运营的信息聚合站点，目前通过纯 IP
+              方式提供访问；备案主体信息将在主管部门审核通过后公示。如需核实运营方或提出投诉，请通过
+              <Link href="/feedback">留言反馈</Link>
+              联系我们，我们会尽快回复。本站不对第三方链接的内容与交易承担责任。
+            </>
+          ) : null}
+        </p>
 
         <h2 id="contact" style={{ fontSize: 15, margin: "22px 0 8px" }}>
           联系我们

@@ -1,8 +1,9 @@
 "use server";
 
 import { randomInt } from "node:crypto";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
+import { recordLoginStat } from "@/lib/stat";
 import {
   consumeCaptcha,
   consumeLoginCode,
@@ -52,6 +53,16 @@ function backTo(mode: Mode, email: string, extra = ""): string {
   const base = `/login?mode=${mode}`;
   const mail = email ? `&email=${encodeURIComponent(email)}` : "";
   return `${base}${mail}${extra}`;
+}
+
+/** 登录/注册成功统计（fire-and-forget）；UA 只读 header，绝不记邮箱或用户 id。 */
+async function noteLogin(ip: string): Promise<void> {
+  try {
+    const ua = (await headers()).get("user-agent") ?? "";
+    recordLoginStat({ ip, ua });
+  } catch {
+    /* 统计失败不影响登录 */
+  }
 }
 
 /**
@@ -154,6 +165,7 @@ export async function verifyCodeAction(formData: FormData) {
     if (!id || !user) redirect(withNext("/login?mode=code&error=create", next));
   }
 
+  await noteLogin(ip);
   await setUserCookie(user.id);
   redirect(safeNext(next));
 }
@@ -201,6 +213,7 @@ export async function loginPasswordAction(formData: FormData) {
     redirect(withNext(backTo("password", email, `&error=${error}`), next));
   }
 
+  await noteLogin(ip);
   await setUserCookie(user.id);
   redirect(safeNext(next));
 }
@@ -280,6 +293,7 @@ export async function registerAction(formData: FormData) {
   }
 
   if (!userId) redirect(withNext(backTo("register", email, "&sent=1&error=exists"), next));
+  await noteLogin(ip);
   await setUserCookie(userId);
   redirect(safeNext(next));
 }

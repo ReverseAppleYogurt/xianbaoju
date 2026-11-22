@@ -1,9 +1,10 @@
 import { createHmac } from "node:crypto";
 import { all, one, run, runNoCache } from "./db";
 import { stamp, stampMinutesAgo } from "./format";
+import { classifyDevice, classifyRegion, maskIpLabel } from "./stat-dimensions";
 
 export type StatSourceType = "direct" | "search" | "external" | "utm";
-export type StatEventKind = "pageview" | "click" | "dwell";
+export type StatEventKind = "pageview" | "click" | "dwell" | "login";
 export type StatTargetType = "site" | "post" | "channel" | "link";
 
 export type StatRecord = {
@@ -15,6 +16,10 @@ export type StatRecord = {
   visitorKey: string;
   sourceType: StatSourceType;
   source: string;
+  /** 均为去标识化粗分维度，来自 stat-dimensions.ts；可选，缺省写空串。 */
+  device?: string;
+  region?: string;
+  ipLabel?: string;
 };
 
 const clip = (value: unknown, max: number) => String(value ?? "").slice(0, max);
@@ -112,7 +117,7 @@ function todayDate(): string {
 
 // dwell 只进 stat_events 原始表，PV/UV/clicks 的日表与实时查询仍只认 pageview/click，
 // 因此加入白名单不会污染既有统计口径（见 statOverviewInner / rollupStatDay 的 kind 条件）。
-const KINDS = new Set<string>(["pageview", "click", "dwell"]);
+const KINDS = new Set<string>(["pageview", "click", "dwell", "login"]);
 const TARGET_TYPES = new Set<string>(["site", "post", "channel", "link"]);
 const SOURCE_TYPES = new Set<string>(["direct", "search", "external", "utm"]);
 
@@ -121,8 +126,9 @@ export async function recordStat(event: StatRecord): Promise<void> {
   try {
     await runNoCache(
       `INSERT INTO stat_events
-         (kind, target_type, target_id, path, channel_slug, visitor_key, source_type, source, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         (kind, target_type, target_id, path, channel_slug, visitor_key, source_type, source,
+          device, region, ip_label, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         KINDS.has(event.kind) ? event.kind : "pageview",
         TARGET_TYPES.has(event.targetType) ? event.targetType : "site",
@@ -132,12 +138,36 @@ export async function recordStat(event: StatRecord): Promise<void> {
         clip(event.visitorKey, 64),
         SOURCE_TYPES.has(event.sourceType) ? event.sourceType : "direct",
         clip(event.source, 120),
+        clip(event.device, 16),
+        clip(event.region, 24),
+        clip(event.ipLabel, 48),
         todayStamp(),
       ]
     );
   } catch (err) {
     console.warn("[stat] recordStat 失败", err instanceof Error ? err.message : String(err));
   }
+}
+
+/**
+ * 登录成功事件：用于后台「重复登录」画像。只记去标识化维度，不记邮箱/用户id。
+ * visitor_key 用 ip|ua|day 派生，同一浏览器当天多次登录会落到同一 key；
+ * 跨天按天轮换，避免长期可追踪（与 PV 的 UV 口径一致）。
+ */
+export function recordLoginStat(input: { ip: string; ua: string }): void {
+  void recordStat({
+    kind: "login",
+    targetType: "site",
+    targetId: 0,
+    path: "/login",
+    channelSlug: "",
+    visitorKey: makeVisitorKey({ ip: input.ip, ua: input.ua, day: todayStamp().slice(0, 10) }),
+    sourceType: "direct",
+    source: "",
+    device: classifyDevice(input.ua),
+    region: classifyRegion(input.ip),
+    ipLabel: maskIpLabel(input.ip),
+  }).catch(() => {});
 }
 
 async function statOverviewInner(): Promise<{
@@ -234,6 +264,101 @@ export async function statOverview(): Promise<Awaited<ReturnType<typeof statOver
   } catch (err) {
     console.warn("[stat] statOverview 失败", err instanceof Error ? err.message : String(err));
     return { todayPv: 0, todayUv: 0, online: 0, sources: [], channels: [], posts: [] };
+  }
+}
+
+export type StatDimensions = {
+  /** 今日 PV 按设备大类分布 */
+  devices: Array<{ label: string; pv: number }>;
+  /** 今日 PV 按地域大类分布 */
+  regions: Array<{ label: string; pv: number }>;
+  /** 近 5 分钟在线的脱敏 IP 段 TOP10（hits=事件数，visitors=去重访客） */
+  onlineIps: Array<{ label: string; hits: number; visitors: number }>;
+  /** 近 7 天同一脱敏 IP 段重复登录（>=2 次）的段；total 为重复登录事件总数 */
+  repeatLogins: {
+    total: number;
+    rows: Array<{ label: string; logins: number; visitors: number }>;
+  };
+};
+
+async function statDimensionsInner(): Promise<StatDimensions> {
+  const day = todayDate();
+  const dayStart = `${day} 00:00:00`;
+  const nextDayDate = new Date(`${day}T00:00:00.000Z`);
+  nextDayDate.setUTCDate(nextDayDate.getUTCDate() + 1);
+  const dayEnd = `${nextDayDate.toISOString().slice(0, 10)} 00:00:00`;
+  const cutoff = todayStamp(new Date(Date.now() - 5 * 60_000));
+  const weekAgo = stampMinutesAgo(7 * 24 * 60);
+
+  const [devices, regions, onlineIps, repeatRows, repeatTotal] = await Promise.all([
+    all<{ label: string; pv: number }>(
+      `SELECT CASE WHEN device = '' THEN 'unknown' ELSE device END AS label, COUNT(*) AS pv
+         FROM stat_events
+        WHERE kind = 'pageview' AND created_at >= ? AND created_at < ?
+        GROUP BY label ORDER BY pv DESC`,
+      [dayStart, dayEnd]
+    ),
+    all<{ label: string; pv: number }>(
+      `SELECT CASE WHEN region = '' THEN 'unknown' ELSE region END AS label, COUNT(*) AS pv
+         FROM stat_events
+        WHERE kind = 'pageview' AND created_at >= ? AND created_at < ?
+        GROUP BY label ORDER BY pv DESC`,
+      [dayStart, dayEnd]
+    ),
+    all<{ label: string; hits: number; visitors: number }>(
+      `SELECT ip_label AS label, COUNT(*) AS hits, COUNT(DISTINCT visitor_key) AS visitors
+         FROM stat_events
+        WHERE created_at >= ? AND ip_label <> ''
+        GROUP BY ip_label ORDER BY hits DESC, label ASC LIMIT 10`,
+      [cutoff]
+    ),
+    all<{ label: string; logins: number; visitors: number }>(
+      `SELECT ip_label AS label, COUNT(*) AS logins, COUNT(DISTINCT visitor_key) AS visitors
+         FROM stat_events
+        WHERE kind = 'login' AND created_at >= ? AND ip_label <> ''
+        GROUP BY ip_label HAVING COUNT(*) >= 2
+        ORDER BY logins DESC, label ASC LIMIT 10`,
+      [weekAgo]
+    ),
+    one<{ c: number }>(
+      `SELECT COALESCE(SUM(n - 1), 0) AS c FROM (
+         SELECT COUNT(*) AS n FROM stat_events
+        WHERE kind = 'login' AND created_at >= ? AND ip_label <> ''
+        GROUP BY ip_label HAVING COUNT(*) >= 2
+       )`,
+      [weekAgo]
+    ),
+  ]);
+
+  const toCount = (rows: Array<{ label: string; pv: number }>) =>
+    rows.map((row) => ({ label: String(row.label ?? ""), pv: Number(row.pv ?? 0) }));
+
+  return {
+    devices: toCount(devices),
+    regions: toCount(regions),
+    onlineIps: onlineIps.map((row) => ({
+      label: String(row.label ?? ""),
+      hits: Number(row.hits ?? 0),
+      visitors: Number(row.visitors ?? 0),
+    })),
+    repeatLogins: {
+      total: Number(repeatTotal?.c ?? 0),
+      rows: repeatRows.map((row) => ({
+        label: String(row.label ?? ""),
+        logins: Number(row.logins ?? 0),
+        visitors: Number(row.visitors ?? 0),
+      })),
+    },
+  };
+}
+
+/** 与 statOverview 同款兜底：查询异常返回空维度，不让后台整体 500。 */
+export async function statDimensions(): Promise<StatDimensions> {
+  try {
+    return await statDimensionsInner();
+  } catch (err) {
+    console.warn("[stat] statDimensions 失败", err instanceof Error ? err.message : String(err));
+    return { devices: [], regions: [], onlineIps: [], repeatLogins: { total: 0, rows: [] } };
   }
 }
 

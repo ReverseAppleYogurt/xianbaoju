@@ -65,6 +65,7 @@ export default async function ChannelPage({
     page?: string;
     sub?: string;
     unsub?: string;
+    category?: string;
     platform?: string;
     minPrice?: string;
     maxPrice?: string;
@@ -78,6 +79,7 @@ export default async function ChannelPage({
   if (!channel) notFound();
   const page = Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1);
   const filters = parsePostFilters({
+    category: sp.category,
     platform: sp.platform,
     minPrice: sp.minPrice,
     maxPrice: sp.maxPrice,
@@ -139,6 +141,7 @@ export default async function ChannelPage({
         <form action={toggleChannelSubscribeAction}>
           <input type="hidden" name="slug" value={channel.slug} />
           <input type="hidden" name="page" value={effectivePage} />
+          <input type="hidden" name="category" value={filters.category} />
           <input type="hidden" name="platform" value={filters.platform} />
           <input type="hidden" name="minPrice" value={filters.minPrice ?? ""} />
           <input type="hidden" name="maxPrice" value={filters.maxPrice ?? ""} />

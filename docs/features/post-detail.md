@@ -4,6 +4,7 @@
 
 - 路由：`src/app/(site)/p/[id]/page.tsx`（`dynamic = "force-dynamic"`，`:24`）
 - 同目录：`actions.ts`（点赞/收藏等 Server Action）、`comment-form.tsx`、`loading.tsx`
+- 详情页操作区同时提供：登录态服务端收藏（`toggleFavoriteAction`）、游客可用的「标记兴趣」（`star-button.tsx`，写 localStorage）、带确认弹层的 `OutboundLink`（第三方链接风险提示）。
 - 数据：`src/lib/queries.ts` 的 `getPost`（`:226-258`）、`getComments`（`:260-268`）、`getRelated`、`isFavorited`
 - 渲染：正文 `src/lib/html.ts` 的 `renderContent`（`:78-86`）；图集 `src/components/post-gallery.tsx`（客户端灯箱）
 

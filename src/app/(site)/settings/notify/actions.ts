@@ -116,6 +116,7 @@ export async function toggleChannelSubscribeAction(formData: FormData) {
   // 订阅/取消是整页跳转：把当前筛选条件原样带回频道页，否则一点订阅就丢条件，
   // 且 page=N 会指向「未筛选列表」的第 N 页。
   const filters = parsePostFilters({
+    category: text(formData, "category"),
     platform: text(formData, "platform"),
     minPrice: text(formData, "minPrice"),
     maxPrice: text(formData, "maxPrice"),

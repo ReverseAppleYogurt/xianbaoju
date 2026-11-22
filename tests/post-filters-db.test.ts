@@ -159,3 +159,25 @@ test("隐藏广告：is_ad=1 的帖子不进列表，且搜索+FTS 不会绕过"
     await db.run("UPDATE posts SET is_ad = 0 WHERE id = ?", [ad!.id]);
   }
 });
+
+test("品类筛选命中关键词，且搜索+品类组合不绕过条件", async () => {
+  // 6 条夹具里 3 条标题含「显卡」、1 条含「硬盘」，都属数码关键词
+  const digital = await queries.listPosts({ filters: F({ category: "digital" }) });
+  assert.equal(digital.total, 4);
+  assert.ok(digital.items.every((item) => /显卡|硬盘/.test(item.title)));
+
+  // 母婴在夹具里没有关键词：必须返回空，不能「放宽成全部」
+  const baby = await queries.listPosts({ filters: F({ category: "baby" }) });
+  assert.equal(baby.total, 0);
+
+  // 搜索 + 品类：必须回退 LIKE 并同时满足两边，不能走 FTS 丢掉 category
+  const both = await queries.listPosts({ q: "显卡", filters: F({ category: "digital" }) });
+  assert.equal(both.total, 3);
+  assert.ok(both.items.every((item) => /显卡/.test(item.title)));
+
+  // 品类 + 平台组合：交集而非并集
+  const jdDigital = await queries.listPosts({
+    filters: F({ category: "digital", platform: "京东" }),
+  });
+  assert.equal(jdDigital.total, 3, "京东显卡×2 + 京东硬盘×1");
+});

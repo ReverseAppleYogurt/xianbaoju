@@ -13,6 +13,28 @@ import {
   postFilterQuery,
 } from "../src/lib/post-filters.ts";
 
+test("品类：白名单内的 key 生效，非法/大写/数组注入按不筛选", () => {
+  assert.equal(parsePostFilters({ category: "food" }).category, "food");
+  assert.equal(parsePostFilters({ category: "  baby  " }).category, "baby");
+  assert.equal(parsePostFilters({ category: "appliance" }).category, "appliance");
+  assert.equal(parsePostFilters({ category: "FOOD" }).category, "");
+  assert.equal(parsePostFilters({ category: "food' OR 1=1--" }).category, "");
+  assert.equal(parsePostFilters({ category: ["food", "baby"] }).category, "food");
+  assert.equal(hasPostFilters(parsePostFilters({ category: "food" })), true);
+});
+
+test("品类进入 query 与缓存键，翻页/分享不丢条件且不串列表", () => {
+  const food = parsePostFilters({ category: "food" });
+  assert.equal(postFilterQuery(food), "?category=food");
+  assert.equal(postFilterQuery(food, "纸巾"), "?q=%E7%BA%B8%E5%B7%BE&category=food");
+  const keys = new Set([
+    postFilterCacheKey(EMPTY_FILTERS),
+    postFilterCacheKey(food),
+    postFilterCacheKey(parsePostFilters({ category: "baby" })),
+  ]);
+  assert.equal(keys.size, 3);
+});
+
 test("空参数得到全空筛选，且不算「有条件」", () => {
   const filters = parsePostFilters({});
   assert.deepEqual(filters, EMPTY_FILTERS);

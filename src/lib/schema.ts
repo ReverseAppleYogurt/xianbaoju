@@ -264,7 +264,9 @@ CREATE INDEX IF NOT EXISTS idx_captchas_expires ON captchas(expires_at);
 -- 反馈列表实为 ORDER BY created_at DESC，与索引列序一致可避免 filesort
 CREATE INDEX IF NOT EXISTS idx_feedback_time ON feedback(created_at DESC);
 
--- 统计事件明细（永久留存）：只存去标识化字段，绝不存 IP / UA / 完整 referer（防 query token 泄露）
+-- 统计事件明细（永久留存）：只存去标识化字段，绝不存完整 IP / UA / referer（防 query token 泄露）。
+-- device/region/ip_label 是粗分维度：设备大类、国内大区、IPv4 /24 掩码（如 1.2.3.*），
+-- 均由 stat-dimensions.ts 的纯函数产出，无法还原单台主机；老库靠 migrations.ts v11 补列。
 CREATE TABLE IF NOT EXISTS stat_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL,
@@ -275,12 +277,17 @@ CREATE TABLE IF NOT EXISTS stat_events (
   visitor_key TEXT NOT NULL DEFAULT '',
   source_type TEXT NOT NULL DEFAULT 'direct',
   source TEXT NOT NULL DEFAULT '',
+  device TEXT NOT NULL DEFAULT '',
+  region TEXT NOT NULL DEFAULT '',
+  ip_label TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_stat_events_created ON stat_events (created_at);
 CREATE INDEX IF NOT EXISTS idx_stat_events_target ON stat_events (kind, target_type, target_id, created_at);
 CREATE INDEX IF NOT EXISTS idx_stat_events_visitor ON stat_events (visitor_key, created_at);
 CREATE INDEX IF NOT EXISTS idx_stat_events_channel ON stat_events (channel_slug, created_at);
+-- idx_stat_events_ip_label 依赖 v11 迁移补列，放在 POST_DEFAULTS_INDEX_SQL（db.ts 在迁移后执行），
+-- 不能放在这里：老库执行 SCHEMA_SQL 时还没有 ip_label 列，会直接启动失败。
 
 -- 统计日聚合：周/月/季/年趋势由日表 SQL 滚动求和，不建额外表
 CREATE TABLE IF NOT EXISTS stat_daily (
@@ -322,6 +329,8 @@ CREATE INDEX IF NOT EXISTS idx_auto_review_log_action ON auto_review_log(action,
  * 同时补上按时间清理明细表所需的首列索引，避免 prune 全表扫描。
  */
 export const POST_DEFAULTS_INDEX_SQL = `
+-- 依赖 v11 迁移补列 ip_label，必须等 db.ts 跑完 runMigrations 再建（老库在 SCHEMA_SQL 阶段还没这列）
+CREATE INDEX IF NOT EXISTS idx_stat_events_ip_label ON stat_events (ip_label, created_at);
 CREATE INDEX IF NOT EXISTS idx_posts_channel_status ON posts(channel_id, status, is_pinned DESC, published_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_source ON posts(source_name, id DESC);
 CREATE INDEX IF NOT EXISTS idx_links_checked ON post_links(checked_at);

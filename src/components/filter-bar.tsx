@@ -4,6 +4,7 @@ import {
   postFilterQuery,
   type PostFilters,
 } from "@/lib/post-filters";
+import { POST_CATEGORIES } from "@/lib/post-categories";
 
 /**
  * 列表筛选条：纯 Server Component 的 GET 表单，没有 "use client"、没有 onChange。
@@ -36,6 +37,23 @@ export default function FilterBar({
       style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap", marginBottom: 12 }}
     >
       {q ? <input type="hidden" name="q" value={q} /> : null}
+
+      <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}>
+        品类
+        <select
+          className="select"
+          name="category"
+          defaultValue={filters.category}
+          aria-label="品类"
+        >
+          <option value="">全部品类</option>
+          {POST_CATEGORIES.map((c) => (
+            <option key={c.key} value={c.key}>
+              {c.label}
+            </option>
+          ))}
+        </select>
+      </label>
 
       <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}>
         平台

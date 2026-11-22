@@ -1,6 +1,8 @@
 import { all, getStore, insert, one, run, runNoCache, runWithChanges } from "./db";
 import { cached } from "./cache";
 import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./stat";
+import { classifyDevice, classifyRegion, maskIpLabel } from "./stat-dimensions";
+import { categoryKeywords } from "./post-categories";
 import { buildMatchQuery, FTS_WEIGHTS, isFtsReady } from "./fts";
 import { stamp, stampMinutesAgo } from "./format";
 import { isStorableImage } from "./post-images";
@@ -146,6 +148,7 @@ async function listPostsUncached(opts: {
     // 排序不阻止 FTS：postOrderBy(sort, true) 已支持在命中集上按价格排。
     // 只有 FTS 无法表达的筛选维度（平台/价格区间/券/频道）才回退 LIKE。
     const ftsUnsupportedFilter =
+      filters.category !== "" ||
       filters.platform !== "" ||
       filters.minPrice !== null ||
       filters.maxPrice !== null ||
@@ -175,6 +178,23 @@ async function listPostsUncached(opts: {
   }
 
   // 服务端筛选：状态来自 URL query，全部参数化，不拼字符串进 SQL
+  // 品类是关键词 OR 匹配（标题/正文/平台三处），关键词来自白名单常量，值用 ? 绑定。
+  // 无关键词的合法 key 也不会放宽成「全部」——此时不匹配任何行，避免假实现。
+  if (filters.category) {
+    const keywords = categoryKeywords(filters.category);
+    const ors = keywords.flatMap(() => [
+      "p.title LIKE ? ESCAPE '\\'",
+      "p.content LIKE ? ESCAPE '\\'",
+      "p.platform LIKE ? ESCAPE '\\'",
+    ]);
+    if (ors.length === 0) {
+      where.push("0 = 1");
+    } else {
+      where.push(`(${ors.join(" OR ")})`);
+      const pattern = keywords.map((kw) => `%${escapeLike(kw)}%`);
+      for (const p of pattern) params.push(p, p, p);
+    }
+  }
   if (filters.platform) {
     where.push("p.platform = ?");
     params.push(filters.platform);
@@ -330,29 +350,27 @@ function rankPostsUncached(window: RankWindow, since: string) {
 }
 
 /**
- * 活动页要同时展示「进行中」和「已结束」两段：只查有效活动的话，一条活动到期后
- * 整页会静默变空（2026-11-11 实测京东/淘宝两条 11-09 到期后 /huodong 只剩拼多多一条，
- * 京东/淘宝两个 tab 直接显示"暂无活动"）。
+ * 活动页只展示「进行中」的活动：到期即下线，不再在页面上保留「已结束 / 存档」区。
+ * 产品口径（2026-11-23）：过期活动对访客没有价值，旧入口多已失效；物理删除由
+ * scripts/auto-prune-activities.mjs 每日清理，页面只负责即时不展示。
  *
- * 分组用的 now 在查询层取一次，页面渲染期间不再调 Date.now()（会触发 react-hooks/purity）。
+ * 保留 30s 缓存是为了避免每个请求都打库；活动到期后最多延迟 30s 消失，
+ * 且查询用同一个 now 参数，页面渲染期间不调 Date.now()（避免 react-hooks/purity）。
+ * ended 字段保留空数组以兼容既有调用方类型，不再查库。
  */
 export async function getActivitiesWithState(): Promise<{ live: Activity[]; ended: Activity[] }> {
-  return cached("activities:all", 30_000, async () => {
+  const live = await cached("activities:all", 30_000, async () => {
     const now = stampMinutesAgo(0);
-    // 两条 SQL 而不是「查全表再在 JS 里打标」：返回的每行都是纯 Activity，
-    // 不用解构剔除派生字段（否则 eslint 会为占位的 _live 报 unused-vars）。
-    const live = await all<Activity>(
+    return all<Activity>(
       `SELECT * FROM activities
         WHERE is_active = 1 AND start_at <= ? AND end_at >= ? ORDER BY id ASC`,
       [now, now]
     );
-    const ended = await all<Activity>(
-      `SELECT * FROM activities
-        WHERE is_active = 1 AND (start_at > ? OR end_at < ?) ORDER BY id ASC`,
-      [now, now]
-    );
-    return { live, ended };
   });
+  // 到期活动不再展示；缓存可能让刚过期的行多留 30s，用渲染时的 now 再过滤一次，
+  // 保证「绝不展示已过期」。now 在查询层取一次，不进 React 渲染路径。
+  const now = stampMinutesAgo(0);
+  return { live: live.filter((a) => a.start_at <= now && a.end_at >= now), ended: [] };
 }
 
 /** 只要「当前有效」的活动（历史调用方语义不变） */
@@ -487,6 +505,9 @@ export async function trackClick(
         ? makeVisitorKey({ ip: meta.ip, ua: meta.ua ?? "", day: todayStamp().slice(0, 10) })
         : "",
       ...classifyTraffic(meta?.referer ?? null, meta?.url ?? new URL("http://localhost/")),
+      device: classifyDevice(meta?.ua),
+      region: classifyRegion(meta?.ip),
+      ipLabel: maskIpLabel(meta?.ip),
     });
   } catch (err) {
     console.warn("trackClick: recordStat failed", err);

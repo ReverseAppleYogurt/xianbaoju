@@ -1,6 +1,12 @@
 import Link from "next/link";
 import { getPostsByIds } from "@/lib/queries";
-import { statDwellPosts, statOverview, statSeries } from "@/lib/stat";
+import { statDimensions, statDwellPosts, statOverview, statSeries } from "@/lib/stat";
+import {
+  DEVICE_LABELS,
+  REGION_LABELS,
+  type DeviceClass,
+  type RegionClass,
+} from "@/lib/stat-dimensions";
 import {
   BarChart,
   ChartLegend,
@@ -46,13 +52,14 @@ function TrendSection({
 }
 
 export default async function AdminAnalytics() {
-  const [overview, series7, series30, series90, series365, dwell] = await Promise.all([
+  const [overview, series7, series30, series90, series365, dwell, dimensions] = await Promise.all([
     statOverview(),
     statSeries("site", 0, 7),
     statSeries("site", 0, 30),
     statSeries("site", 0, 90),
     statSeries("site", 0, 365),
     statDwellPosts(7),
+    statDimensions(),
   ]);
   const dwellTitles = new Map(
     (await getPostsByIds(dwell.map((d) => d.targetId))).map((p) => [p.id, p.title])
@@ -72,6 +79,24 @@ export default async function AdminAnalytics() {
     .sort((a, b) => b.clicks - a.clicks)
     .slice(0, 10)
     .map((p) => ({ label: `#${p.target_id}`, value: p.clicks, hint: `PV ${p.pv}` }));
+  const deviceRows = dimensions.devices.map((d) => ({
+    label: DEVICE_LABELS[d.label as DeviceClass] ?? DEVICE_LABELS.other,
+    value: d.pv,
+  }));
+  const regionRows = dimensions.regions.map((r) => ({
+    label: REGION_LABELS[r.label as RegionClass] ?? REGION_LABELS.unknown,
+    value: r.pv,
+  }));
+  const onlineIpRows = dimensions.onlineIps.map((row) => ({
+    label: row.label,
+    value: row.hits,
+    hint: `访客 ${row.visitors}`,
+  }));
+  const repeatLoginRows = dimensions.repeatLogins.rows.map((row) => ({
+    label: row.label,
+    value: row.logins,
+    hint: `访客 ${row.visitors}`,
+  }));
 
   return (
     <>
@@ -152,6 +177,63 @@ export default async function AdminAnalytics() {
             color="var(--mustard)"
             valueLabel="停留事件次数"
           />
+        )}
+      </div>
+
+      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
+        <div className="section-title">今日设备分布</div>
+        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+          按 UA 归为手机 / 平板 / 桌面，只存大类，不记录完整 UA。
+        </div>
+        {deviceRows.length === 0 ? (
+          <div className="empty" style={{ padding: "24px 10px" }}>
+            暂无设备数据。
+          </div>
+        ) : (
+          <BarChart rows={deviceRows} color="var(--stamp)" valueLabel="页面浏览量 PV" />
+        )}
+      </div>
+
+      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
+        <div className="section-title">今日地域分布（粗略）</div>
+        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+          按 IP 前缀归到国内大区；未收录段归入「未知」，不接入第三方 GeoIP，不记录完整 IP。
+        </div>
+        {regionRows.length === 0 ? (
+          <div className="empty" style={{ padding: "24px 10px" }}>
+            暂无地域数据。
+          </div>
+        ) : (
+          <BarChart rows={regionRows} color="var(--archive)" valueLabel="页面浏览量 PV" />
+        )}
+      </div>
+
+      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
+        <div className="section-title">在线来源 IP 段 TOP10（近 5 分钟）</div>
+        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+          IPv4 只保留前三段（如 1.2.3.*），IPv6 保留前两组；无法定位到单台主机。仅后台可见。
+        </div>
+        {onlineIpRows.length === 0 ? (
+          <div className="empty" style={{ padding: "24px 10px" }}>
+            近 5 分钟暂无在线请求。
+          </div>
+        ) : (
+          <BarChart rows={onlineIpRows} color="var(--mustard)" valueLabel="请求次数" />
+        )}
+      </div>
+
+      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
+        <div className="section-title">重复登录 IP 段 TOP10（近 7 天）</div>
+        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+          同一脱敏 IP 段登录 2 次及以上才计入；累计重复登录 {dimensions.repeatLogins.total}{" "}
+          次。仅后台可见，不记录邮箱。
+        </div>
+        {repeatLoginRows.length === 0 ? (
+          <div className="empty" style={{ padding: "24px 10px" }}>
+            暂无重复登录记录。
+          </div>
+        ) : (
+          <BarChart rows={repeatLoginRows} color="var(--stamp-deep)" valueLabel="登录次数" />
         )}
       </div>
 

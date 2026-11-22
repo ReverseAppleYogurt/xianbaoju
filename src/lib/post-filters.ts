@@ -5,8 +5,10 @@
  * 表单是无 JS 的 GET，因此链接可分享、可收藏、翻页不丢条件，搜索引擎也不会
  * 看到需要执行脚本才有内容的空壳。这里保持纯函数，便于单测覆盖边界值。
  */
+import { normalizeCategory } from "./post-categories.ts";
 
 export type PostFilters = {
+  category: string;
   platform: string;
   minPrice: number | null;
   maxPrice: number | null;
@@ -16,6 +18,7 @@ export type PostFilters = {
 };
 
 export const EMPTY_FILTERS: PostFilters = Object.freeze({
+  category: "",
   platform: "",
   minPrice: null,
   maxPrice: null,
@@ -59,6 +62,7 @@ export function parsePostFilters(raw: RawParams): PostFilters {
 
   const sort = first(raw, "sort");
   return {
+    category: normalizeCategory(first(raw, "category")),
     platform,
     minPrice,
     maxPrice,
@@ -71,6 +75,7 @@ export function parsePostFilters(raw: RawParams): PostFilters {
 
 export function hasPostFilters(filters: PostFilters): boolean {
   return (
+    filters.category !== "" ||
     filters.platform !== "" ||
     filters.minPrice !== null ||
     filters.maxPrice !== null ||
@@ -84,6 +89,7 @@ export function hasPostFilters(filters: PostFilters): boolean {
 export function postFilterQuery(filters: PostFilters, q?: string): string {
   const params = new URLSearchParams();
   if (q) params.set("q", q);
+  if (filters.category) params.set("category", filters.category);
   if (filters.platform) params.set("platform", filters.platform);
   if (filters.minPrice !== null) params.set("minPrice", String(filters.minPrice));
   if (filters.maxPrice !== null) params.set("maxPrice", String(filters.maxPrice));
@@ -96,5 +102,5 @@ export function postFilterQuery(filters: PostFilters, q?: string): string {
 
 /** 缓存键必须包含全部筛选维度，否则不同条件会命中同一份列表 */
 export function postFilterCacheKey(filters: PostFilters): string {
-  return `${filters.platform}:${filters.minPrice ?? ""}:${filters.maxPrice ?? ""}:${filters.coupon ? 1 : 0}:${filters.hideAds ? 1 : 0}:${filters.sort}`;
+  return `${filters.category}:${filters.platform}:${filters.minPrice ?? ""}:${filters.maxPrice ?? ""}:${filters.coupon ? 1 : 0}:${filters.hideAds ? 1 : 0}:${filters.sort}`;
 }

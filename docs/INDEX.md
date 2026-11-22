@@ -122,7 +122,7 @@ npm scripts（按用途分组，完整表见 `package.json`）：
 - `scripts/check-docker.mjs`：校验 Dockerfile / compose 一致性，`--out` 落盘；本机无 docker，交给 CI。
 - `scripts/{dev-restart,start-dev,watch-dev,autostart-dev}.ps1`：dev 生命周期。**后台起服务必须用 `Invoke-CimMethod Win32_Process Create`**（`Start-Process` 起的子进程会随工具调用结束被回收）。
 - `scripts/{backup,restore,backup-drill}.mjs`：在线备份 / 恢复 / 恢复演练。
-- `scripts/auto-prune-activities.mjs` + `deploy/activities-prune-cron.sh`：每日 03:20 清「已发布（`is_active=1`）且超保留期（默认 90 天）」的过期活动；默认 dry-run、不写 `is_active`、在线备份 + 导出 + `ACTIVITIES_PRUNE_ENABLED=0` 急停。人工全量清理仍走 `scripts/prune-activities.mjs`（需人批准）。见 BUG经验录 26.1–26.7。
+- `scripts/auto-prune-activities.mjs` + `deploy/activities-prune-cron.sh`：每日 03:20 清「已发布（`is_active=1`）且超保留期（默认 90 天）」的过期活动；默认 dry-run、不写 `is_active`、在线备份 + 导出 + `ACTIVITIES_PRUNE_ENABLED=0` 急停。人工全量清理仍走 `scripts/prune-activities.mjs`（需人批准）。见 BUG经验录 26.1–26.7。**2026-11-23 产品口径变更**：`/huodong` 不再展示「已结束 / 存档」区，`getActivitiesWithState()` 只返回进行中活动；到期即时下线，物理删除仍由上述 cron 按保留期执行。
 - `scripts/rotate-secrets.mjs`、`check-prod-config.mjs`、`check-security-headers.mjs`、`check-build-context.mjs`：上线前后自检。
 - 存量回填脚本（`cjx8-detail-backfill` / `cjx8-image-backfill` 等）与两条回填 cron 已于 2026-11-12 下线（cjx8 收敛为官方 OpenAPI 单源）；详情回填仍可通过 `POST /api/worker/run` 的 `backfillDetail` / `backfillPostId(s)` 参数按需触发，图片随新采集入库。
 - `deploy/verify-deployment.sh`：**部署后真机验收**（PASS/FAIL 必检 + TODO 待落地），在服务器上跑。

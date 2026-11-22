@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import CopyButton from "@/components/copy-button";
+import OutboundLink from "@/components/outbound-link";
 import { dateOnly } from "@/lib/format";
 import { renderContent } from "@/lib/html";
 import { getActivitiesWithState } from "@/lib/queries";
@@ -51,14 +52,11 @@ function matchCat(activity: Activity, cat: Exclude<Cat, "index">): boolean {
  * 正文只存纯文本、渲染走 renderContent（转义 + 白名单链接），不存 HTML：
  * 活动正文是运营手填的，任何「存 HTML 再 dangerouslySetInnerHTML」都是自找 XSS。
  */
-function ActivityCard({ activity, ended }: { activity: Activity; ended?: boolean }) {
+function ActivityCard({ activity }: { activity: Activity }) {
   const href = safeExternalHref(activity.url);
 
   return (
-    <article
-      className="panel"
-      style={{ padding: "16px 18px", marginBottom: 14, opacity: ended ? 0.72 : 1 }}
-    >
+    <article className="panel" style={{ padding: "16px 18px", marginBottom: 14 }}>
       <div style={{ display: "flex", alignItems: "center", gap: 10, flexWrap: "wrap" }}>
         <span
           style={{
@@ -86,20 +84,6 @@ function ActivityCard({ activity, ended }: { activity: Activity; ended?: boolean
           {" · "}
           {dateOnly(activity.start_at)} 至 {dateOnly(activity.end_at)}
         </span>
-
-        {ended ? (
-          <span
-            style={{
-              fontSize: 12,
-              padding: "1px 6px",
-              borderRadius: 4,
-              border: "1px solid var(--line-strong)",
-              color: "var(--color-text-tertiary)",
-            }}
-          >
-            已结束
-          </span>
-        ) : null}
       </div>
 
       {activity.content ? (
@@ -131,16 +115,15 @@ function ActivityCard({ activity, ended }: { activity: Activity; ended?: boolean
         </div>
       ) : null}
 
-      {href && !ended ? (
-        <a
+      {href ? (
+        <OutboundLink
           className="btn btn-primary"
           href={href}
-          target="_blank"
           rel="nofollow sponsored noopener noreferrer"
-          style={{ display: "inline-block", marginTop: 12 }}
+          title="点击后将跳转到第三方活动页，请核对域名与活动规则"
         >
-          去参与
-        </a>
+          去参与（离开本站提示）
+        </OutboundLink>
       ) : null}
     </article>
   );
@@ -153,12 +136,12 @@ export default async function HuodongPage({
 }) {
   const params = await searchParams;
   const cat = toCat(params.cat);
-  const { live, ended } = await getActivitiesWithState();
+  // 过期活动即时下线：查询层只返回进行中的活动，页面不再展示「已结束 / 存档」区。
+  const { live } = await getActivitiesWithState();
 
   const pick = (rows: Activity[]) =>
     cat === "index" ? rows : rows.filter((activity) => matchCat(activity, cat));
   const liveRows = pick(live);
-  const endedRows = pick(ended);
 
   return (
     <>
@@ -197,20 +180,6 @@ export default async function HuodongPage({
           </Link>{" "}
           告诉我们你想要的平台。
         </div>
-      ) : null}
-
-      {endedRows.length > 0 ? (
-        <>
-          <div className="section-title" style={{ marginTop: 18 }}>
-            已结束
-            <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
-              仅作存档，入口可能已失效
-            </span>
-          </div>
-          {endedRows.map((activity) => (
-            <ActivityCard key={activity.id} activity={activity} ended />
-          ))}
-        </>
       ) : null}
 
       <div className="notice" style={{ marginTop: 18 }}>

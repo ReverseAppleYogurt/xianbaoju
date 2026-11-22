@@ -235,6 +235,28 @@ export const MIGRATIONS: Migration[] = [
     },
     sql: [`ALTER TABLE feedback ADD COLUMN post_id INTEGER NOT NULL DEFAULT 0`],
   },
+  {
+    // 后台统计多元化：设备大类 / 国内大区 / IPv4 /24 脱敏标签。
+    // 三列都是常量默认值的可选维度，值来自 stat-dimensions.ts 的纯函数，
+    // 不存完整 IP / UA（沿用 stat_events 的去标识化基线）。
+    // guard 探测 stat_events 是否已有 device 列：新库 schema.ts 已建、或并发手工加过时跳过 ALTER。
+    version: 11,
+    name: "stat_events_dimensions",
+    guard: (db) => {
+      try {
+        db.run("SELECT device FROM stat_events LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [
+      `ALTER TABLE stat_events ADD COLUMN device TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE stat_events ADD COLUMN region TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE stat_events ADD COLUMN ip_label TEXT NOT NULL DEFAULT ''`,
+      `CREATE INDEX IF NOT EXISTS idx_stat_events_ip_label ON stat_events (ip_label, created_at)`,
+    ],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

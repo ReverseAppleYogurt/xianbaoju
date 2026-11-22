@@ -8,6 +8,7 @@ import OutboundLink from "@/components/outbound-link";
 import PostGallery from "@/components/post-gallery";
 import PostDwellTracker from "@/components/post-dwell-tracker";
 import ShareButton from "@/components/share-button";
+import StarButton from "@/components/star-button";
 import { getComments, getPost, getRelated, isFavorited } from "@/lib/queries";
 import { renderContent } from "@/lib/html";
 import { expandTarget, monetizedLinks, stripExpandPlaceholder } from "@/lib/post-cta";
@@ -296,6 +297,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           <CopyButton text={post.title} label="复制标题" />
           {link ? <CopyButton text={link.target_url} label="复制链接" /> : null}
           <ShareButton title={post.title} url={postUrl} />
+          <StarButton postId={post.id} />
           <form action={toggleFavoriteAction}>
             <input type="hidden" name="postId" value={post.id} />
             <button className={`btn${favorited ? " btn-brand" : ""}`} type="submit">

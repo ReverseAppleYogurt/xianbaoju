@@ -12,6 +12,7 @@ export const dynamic = "force-dynamic";
 type SearchParams = {
   q?: string;
   page?: string;
+  category?: string;
   platform?: string;
   minPrice?: string;
   maxPrice?: string;
@@ -42,6 +43,7 @@ export default async function SearchPage({
   const q = (sp.q ?? "").trim();
   const page = Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1);
   const filters = parsePostFilters({
+    category: sp.category,
     platform: sp.platform,
     minPrice: sp.minPrice,
     maxPrice: sp.maxPrice,

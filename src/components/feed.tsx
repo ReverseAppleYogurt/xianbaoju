@@ -11,6 +11,7 @@ import { mergeFeedItems } from "@/lib/feed-merge";
 import type { FeedPost } from "@/lib/types";
 import { IconComment, IconCopy, IconExternal, IconFolder } from "./icons";
 import Highlight from "./highlight";
+import StarButton from "./star-button";
 
 const READ_KEY = "zh_read_ids";
 /** 超过 90 天的线报：券大多已失效，列表里挂个提示标签 */
@@ -461,6 +462,9 @@ export default function Feed({
                     ) : null}
                   </div>
                 </Link>
+                <div style={{ display: "flex", justifyContent: "flex-end", padding: "0 8px 4px" }}>
+                  <StarButton postId={p.id} compact />
+                </div>
               </li>
               {ad && index === Math.max(0, ad.position - 1) ? (
                 <li>

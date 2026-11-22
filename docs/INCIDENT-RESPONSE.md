@@ -113,7 +113,7 @@ sudo test -x /srv/xianbaoju/deploy/self-heal.sh && echo EXEC_OK
 ## 9. 本轮已知缺口（如实披露，不宣称完成）
 
 1. **后台 activities CRUD 不存在**：全仓唯一写入是 `src/lib/seed.ts` 的种子数据，`src/app/admin/**` 没有活动增删改；因此「方案 A（后台手工录入活动元数据 + 到期下架）」以此为**前置依赖**，本轮未实现（改 `src/` 需 rebuild 与产品决策）。
-2. **`scripts/prune-activities.mjs` 是人工全量清理**：超过保留期（默认 90 天）的 `end_at` 行会被 DELETE，连同 `/huodong` 的「已结束 / 存档」展示一起移除；保留期属产品决策，需人拍板。默认 dry-run **不写库但会写导出 JSON 到 `artifacts/`**；`--apply` 前必须停 web（已打印告警），先在线备份再导出再删除。2026-11-20 起另有 `scripts/auto-prune-activities.mjs` 专供 cron 每日自动清理「已发布且超保留期」的行（见本节第 9 项）。
+2. **`scripts/prune-activities.mjs` 是人工全量清理**：超过保留期（默认 90 天）的 `end_at` 行会被 DELETE；保留期属产品决策，需人拍板。默认 dry-run **不写库但会写导出 JSON 到 `artifacts/`**；`--apply` 前必须停 web（已打印告警），先在线备份再导出再删除。2026-11-20 起另有 `scripts/auto-prune-activities.mjs` 专供 cron 每日自动清理「已发布且超保留期」的行（见本节第 9 项）。**2026-11-23 起 `/huodong` 不再展示「已结束 / 存档」区，活动到期即时下线；物理删除仍按保留期由 cron 执行。**
 3. **cron 模板曾会覆盖手工追加（已收敛）**：`deploy/setup-server.sh` 的 `/etc/cron.d/xianbaoju` 模板已含 self-heal / integrity；2026-11-20 又把 `/etc/cron.d/xianbaoju-activities` 纳入同一脚本安装。若再手工追加其它 cron 仍会被重跑覆盖，纳入模板属部署脚本变更，**需人批准**。
 4. **`scripts/check-emergency.mjs` 未接放行判定**：`.github/workflows/emergency.yml` 已把它作为独立门禁运行（2026-11-20 现场核对），但它不在 `scripts/verify.mjs` 的 STEPS 里，结果不能替代 `verify --full` 与 Docker 双绿的放行证据；接入放行判定需人逐次批准（见 `docs/ci-suggestions.md` #23）。
 5. **本机未跑 `npm run verify -- --full`**：dev 常驻 3000 与 `next build` 共用 `.next`（`no-dev-build-conflict`）；构建/冒烟/契约结论以干净 runner CI 为准。
@@ -121,7 +121,7 @@ sudo test -x /srv/xianbaoju/deploy/self-heal.sh && echo EXEC_OK
 7. **certbot 会改写 nginx 基线**：签发/续期后 `integrity-baseline.sh check` 必然报 `NGINX_CONFIG_CHANGED`，需在每次可信变更后重跑 `init`；备案期暂不涉及。
 8. **本轮证据文件**：`artifacts/verify-20261114-003832.json`（quick 9/9）、`_task2_verify.txt`（护栏 30+/负向 5、format/lint/typecheck/262 单测、活动 dry-run）、`_task2_e2e.txt`（契约 + 全量 E2E）、`artifacts/activities-prune-*.json`（导出）。提交后以干净 runner 证据包为准。
 9. **已发布过期活动自动清理（2026-11-20 落地，已纳入部署模板）**：
-   - `scripts/auto-prune-activities.mjs`：只删 `is_active=1 AND end_at < now-保留期`（默认 90 天，可用 `--retention-days` 或 `.env.local` 的 `ACTIVITIES_PRUNE_RETENTION_DAYS` 调整）；**不写 `is_active`**，`/huodong` 的「进行中 / 已结束存档」分组逻辑不变。默认 dry-run，`--apply` 才写；WAL 在线备份（保留 7 天）+ 导出 JSON 到 `artifacts/`（保留 30 天）+ `busy_timeout=10000`，可在 web 运行时执行，无需停站。
+   - `scripts/auto-prune-activities.mjs`：只删 `is_active=1 AND end_at < now-保留期`（默认 90 天，可用 `--retention-days` 或 `.env.local` 的 `ACTIVITIES_PRUNE_RETENTION_DAYS` 调整）；**不写 `is_active`**。默认 dry-run，`--apply` 才写；WAL 在线备份（保留 7 天）+ 导出 JSON 到 `artifacts/`（保留 30 天）+ `busy_timeout=10000`，可在 web 运行时执行，无需停站。2026-11-23 起 `/huodong` 只查进行中活动，已结束的不展示（与自然过期的 30s 缓存延迟由查询层二次过滤兜住）。
    - `deploy/activities-prune-cron.sh` + `/etc/cron.d/xianbaoju-activities`：每日 03:20（`CRON_TZ=Asia/Shanghai`），独立 flock；从 `.env.local` 读 `DB_PATH`/`TZ_OFFSET`/开关/保留期，并把容器 `/app/data/*` 映射回宿主机挂载目录（沿用 stats-cron.sh 范式）。
    - 紧急停：在 `/srv/xianbaoju/.env.local` 加 `ACTIVITIES_PRUNE_ENABLED=0`，cron 每次读文件，**无需 rebuild**。
    - 护栏：`node scripts/check-emergency.mjs` 新增 15 项断言、`--self-test` 新增 4 个负向用例；该护栏由 `emergency.yml` 独立运行，但未接入 `verify.mjs` 放行判定（见本节第 4 项）。

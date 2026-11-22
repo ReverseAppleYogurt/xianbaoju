@@ -13,6 +13,7 @@ export const dynamic = "force-dynamic";
 
 type HomeSearchParams = {
   page?: string;
+  category?: string;
   platform?: string;
   minPrice?: string;
   maxPrice?: string;
@@ -66,6 +67,7 @@ export default async function HomePage({
   // Math.floor 必不可少：?page=2.5 会让 OFFSET 变成小数，SQLite 侧静默跳过/重复条目
   const page = Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1);
   const filters = parsePostFilters({
+    category: sp.category,
     platform: sp.platform,
     minPrice: sp.minPrice,
     maxPrice: sp.maxPrice,

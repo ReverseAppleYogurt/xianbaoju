@@ -27,6 +27,13 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 6. 后台管理的实体是固定集合：ads / channels / comments / push / sources / feedback / posts（帖子入口在仪表盘），**没有** activities 与 post_links 管理页。不要承诺「后台能改活动位」。
 7. 广告位只能新增与启停，不能编辑 URL（`addAdAction` `:456`、`toggleAdAction` `:476`），且只展示 1 条。
 
+## 统计维度（2026-11-23）
+
+- `/admin/analytics` 除 PV/UV/来源/频道TOP/停留TOP 外，新增四块只读面板：今日设备分布、今日地域分布（粗分大区）、近 5 分钟在线 IP 段 TOP10、近 7 天重复登录 IP 段 TOP10。
+- 维度值来自 `src/lib/stat-dimensions.ts` 的纯函数：`classifyDevice(ua)` 归手机/平板/桌面/其他；`classifyRegion(ip)` 只认内置国内前缀表，未命中归 unknown（不接 GeoIP、不猜境外）；`maskIpLabel(ip)` 只留 IPv4 前三段 / IPv6 前两组。
+- 隐私基线：stat_events 只存粗分维度，**绝不存完整 IP / UA / referer**；`device/region/ip_label` 三列由 migrations v11 为老库补齐，索引必须在 `POST_DEFAULTS_INDEX_SQL`（迁移后）建，不能写进 `SCHEMA_SQL`。
+- 登录事件 `kind='login'` 由 `recordLoginStat()` 在三处登录/注册成功路径写入，用于重复登录画像；KINDS 白名单已含该值。统计查询失败一律返回零值，不让后台 500。
+
 ## 已知坑
 
 - `analytics` 页只读，没有任何写 Action；想加导出就在 `actions.ts` 新增并挂 `requireAdminAction`。

@@ -8,18 +8,21 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { register } from "node:module";
+import Database from "better-sqlite3";
 
 register("./support/loader.mjs", import.meta.url);
 
 type DbModule = typeof import("../src/lib/db.ts");
 type StatModule = typeof import("../src/lib/stat.ts");
 type StatRecord = import("../src/lib/stat.ts").StatRecord;
+type DimensionsModule = typeof import("../src/lib/stat-dimensions.ts");
 
 const TMP_DIR = path.join(os.tmpdir(), `zhxb-stat-${process.pid}-${Date.now()}`);
 const DB_FILE = path.join(TMP_DIR, "test.db");
 
 let db: DbModule;
 let stat: StatModule;
+let dims: DimensionsModule;
 const savedEnv: Record<string, string | undefined> = {};
 
 before(async () => {
@@ -34,6 +37,7 @@ before(async () => {
   fs.mkdirSync(TMP_DIR, { recursive: true });
   db = await import("../src/lib/db.ts");
   stat = await import("../src/lib/stat.ts");
+  dims = await import("../src/lib/stat-dimensions.ts");
 });
 
 after(async () => {
@@ -396,4 +400,93 @@ test("recordStat：字符串字段截断；写失败只 warn 不抛", async () =
     sourceType: "direct",
     source: "",
   }); // 不应 reject
+});
+
+test("老库升级：SCHEMA_SQL 不会在 v11 补列前给 stat_events 建 ip_label 索引", async () => {
+  const schema = await import("../src/lib/schema.ts");
+  const old = new Database(":memory:");
+  // 模拟 v10 老库：stat_events 存在但没有 device/region/ip_label 三列
+  old.exec(`CREATE TABLE stat_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL, target_type TEXT NOT NULL, target_id INTEGER NOT NULL DEFAULT 0,
+    path TEXT NOT NULL DEFAULT '', channel_slug TEXT NOT NULL DEFAULT '',
+    visitor_key TEXT NOT NULL DEFAULT '', source_type TEXT NOT NULL DEFAULT 'direct',
+    source TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`);
+  // db.ts 的真实顺序：先 SCHEMA_SQL，后 runMigrations。这一步必须在老库上不抛错
+  assert.doesNotThrow(() => old.exec(schema.SCHEMA_SQL));
+  const idx = old
+    .prepare(
+      "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_stat_events_ip_label'"
+    )
+    .all() as Array<{ name: string }>;
+  assert.equal(idx.length, 0, "SCHEMA_SQL 不该在补列前建依赖 ip_label 的索引");
+  const postIdx = (schema.POST_DEFAULTS_INDEX_SQL.match(/idx_stat_events_ip_label/g) ?? []).length;
+  assert.equal(postIdx, 1, "ip_label 索引必须在 POST_DEFAULTS_INDEX_SQL（迁移后）建立且仅一次");
+  old.close();
+});
+
+test("stat-dimensions：设备/地域/脱敏 IP 均为粗分，不回显原文", () => {
+  assert.equal(dims.classifyDevice("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)"), "mobile");
+  assert.equal(dims.classifyDevice("Mozilla/5.0 (iPad; CPU OS 17_0)"), "tablet");
+  assert.equal(dims.classifyDevice("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"), "desktop");
+  assert.equal(dims.classifyDevice(""), "other");
+
+  assert.equal(dims.classifyRegion("10.0.0.1"), "local");
+  assert.equal(dims.classifyRegion("local"), "local");
+  assert.equal(dims.classifyRegion("61.135.123.45"), "huabei");
+  assert.equal(dims.classifyRegion("8.8.8.8"), "unknown");
+  assert.equal(dims.classifyRegion(""), "unknown");
+
+  assert.equal(dims.maskIpLabel("61.135.123.45"), "61.135.123.*");
+  assert.equal(dims.maskIpLabel("2001:db8:abcd::1"), "2001:db8::");
+  assert.equal(dims.maskIpLabel("local"), "");
+  assert.ok(!dims.maskIpLabel("61.135.123.45").includes("45"));
+});
+
+test("statDimensions：设备/地域/在线 IP/重复登录往返与去重口径", async () => {
+  await freshDb();
+  const base: StatRecord = {
+    kind: "pageview",
+    targetType: "site",
+    targetId: 0,
+    path: "/",
+    channelSlug: "",
+    visitorKey: "v1",
+    sourceType: "direct",
+    source: "",
+  };
+  for (const item of [
+    { ...base, device: "mobile", region: "huadong", ipLabel: "1.2.3.*", visitorKey: "v1" },
+    { ...base, device: "mobile", region: "huadong", ipLabel: "1.2.3.*", visitorKey: "v2" },
+    { ...base, device: "desktop", region: "huanan", ipLabel: "5.6.7.*", visitorKey: "v3" },
+  ]) {
+    await stat.recordStat(item);
+  }
+  const result = await stat.statDimensions();
+  assert.deepEqual(result.devices, [
+    { label: "mobile", pv: 2 },
+    { label: "desktop", pv: 1 },
+  ]);
+  assert.deepEqual(result.regions, [
+    { label: "huadong", pv: 2 },
+    { label: "huanan", pv: 1 },
+  ]);
+  const ip = result.onlineIps.find((row) => row.label === "1.2.3.*");
+  assert.equal(ip?.hits, 2);
+  assert.equal(ip?.visitors, 2);
+  assert.ok(result.onlineIps.length <= 10, "在线 IP 必须封顶 10 条");
+
+  // 同一 IP 段 2 次登录（不同 visitorKey）算重复；单人登录 1 次不算
+  for (const visitorKey of ["v1", "v2"]) {
+    await stat.recordStat({
+      ...base,
+      kind: "login",
+      visitorKey,
+      ipLabel: "9.9.9.*",
+    });
+  }
+  await stat.recordStat({ ...base, kind: "login", visitorKey: "v3", ipLabel: "8.8.8.*" });
+  const after = await stat.statDimensions();
+  assert.equal(after.repeatLogins.total, 1);
+  assert.deepEqual(after.repeatLogins.rows, [{ label: "9.9.9.*", logins: 2, visitors: 2 }]);
 });
