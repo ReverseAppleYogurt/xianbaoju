@@ -1,0 +1,74 @@
+import { listPendingFeedbackReports } from "@/lib/queries";
+import { getPost } from "@/lib/queries";
+import { shortStamp } from "@/lib/format";
+import { resolveFeedbackAction } from "../../actions";
+
+export const dynamic = "force-dynamic";
+
+export const metadata = { robots: { index: false, follow: false } };
+
+export default async function AdminFeedback() {
+  const reports = await listPendingFeedbackReports(100);
+  const rows = await Promise.all(
+    reports.map(async (r) => ({ report: r, post: await getPost(r.post_id) }))
+  );
+
+  return (
+    <>
+      <div className="section-title" style={{ marginTop: 0 }}>
+        失效举报
+        <span className="dim" style={{ fontSize: 12, letterSpacing: 0, marginLeft: 10 }}>
+          用户从线报详情页提交的「举报失效 / 反馈」，一键撤下后帖子进回收站
+        </span>
+      </div>
+
+      {rows.length === 0 ? (
+        <div className="empty" style={{ padding: "30px 10px" }}>
+          暂无待处理的线报失效举报。
+        </div>
+      ) : (
+        <div className="panel" style={{ padding: "4px 16px" }}>
+          {rows.map(({ report, post }, index) => (
+            <div
+              key={report.id}
+              style={{
+                padding: "14px 0",
+                borderBottom: index === rows.length - 1 ? "none" : "var(--border)",
+              }}
+            >
+              <div
+                style={{ fontSize: 14, fontWeight: 600, lineHeight: 1.6, wordBreak: "break-word" }}
+              >
+                {post ? `#${report.post_id} ${post.title}` : `#${report.post_id}（已不可见）`}
+              </div>
+              <div style={{ fontSize: 13, lineHeight: 1.8, wordBreak: "break-word" }}>
+                {report.content}
+              </div>
+              <div className="dim" style={{ fontSize: 11, marginTop: 4 }}>
+                {shortStamp(report.created_at)}
+                {report.contact ? ` · 联系：${report.contact}` : ""}
+              </div>
+              <div className="actions" style={{ marginTop: 8 }}>
+                <form action={resolveFeedbackAction}>
+                  <input type="hidden" name="feedbackId" value={report.id} />
+                  <input type="hidden" name="postId" value={report.post_id} />
+                  <button className="mini-btn" type="submit">
+                    确认失效并撤下
+                  </button>
+                </form>
+                <a
+                  className="mini-btn"
+                  href={`/p/${report.post_id}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  查看线报 ↗
+                </a>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </>
+  );
+}

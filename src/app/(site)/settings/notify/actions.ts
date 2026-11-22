@@ -120,6 +120,7 @@ export async function toggleChannelSubscribeAction(formData: FormData) {
     minPrice: text(formData, "minPrice"),
     maxPrice: text(formData, "maxPrice"),
     coupon: text(formData, "coupon"),
+    hideAds: text(formData, "hideAds"),
     sort: text(formData, "sort"),
   });
   const filterQuery = postFilterQuery(filters).replace(/^\?/, "&");

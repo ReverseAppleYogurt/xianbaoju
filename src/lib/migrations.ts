@@ -220,6 +220,21 @@ export const MIGRATIONS: Migration[] = [
     },
     sql: [`ALTER TABLE posts ADD COLUMN reviewed_at TEXT NOT NULL DEFAULT ''`],
   },
+  {
+    // 反馈闭环：/feedback?post=<id> 带入的线报 id，运营在后台据此一键撤下。
+    // 老库没有该列；guard 探测到已手工加过时跳过 ALTER，避免 duplicate column 让启动失败。
+    version: 10,
+    name: "feedback_post_id",
+    guard: (db) => {
+      try {
+        db.run("SELECT post_id FROM feedback LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE feedback ADD COLUMN post_id INTEGER NOT NULL DEFAULT 0`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

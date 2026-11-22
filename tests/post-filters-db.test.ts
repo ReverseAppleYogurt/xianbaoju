@@ -135,3 +135,27 @@ test("价格降序：NULL 价格排最后", async () => {
     [900, 500, 200, 150, 50, null]
   );
 });
+
+test("隐藏广告：is_ad=1 的帖子不进列表，且搜索+FTS 不会绕过", async () => {
+  const ad = await db.one<{ id: number }>(
+    "SELECT id FROM posts WHERE fingerprint = 'filter-1' LIMIT 1"
+  );
+  assert.ok(ad?.id, "应能定位到测试帖");
+  await db.run("UPDATE posts SET is_ad = 1 WHERE id = ?", [ad!.id]);
+  try {
+    const all = await queries.listPosts({});
+    assert.equal(all.total, 6, "不隐藏时广告帖仍展示");
+
+    const hidden = await queries.listPosts({ filters: F({ hideAds: "1" }) });
+    assert.equal(hidden.total, 5, "hideAds 必须在 SQL 里排除 is_ad=1");
+    assert.ok(!hidden.items.some((item) => item.id === ad!.id));
+
+    const searchHidden = await queries.listPosts({ q: "显卡", filters: F({ hideAds: "1" }) });
+    assert.ok(
+      !searchHidden.items.some((item) => item.id === ad!.id),
+      "搜索分支不能绕过 hideAds（FTS 无 is_ad 条件，必须回退 LIKE）"
+    );
+  } finally {
+    await db.run("UPDATE posts SET is_ad = 0 WHERE id = ?", [ad!.id]);
+  }
+});

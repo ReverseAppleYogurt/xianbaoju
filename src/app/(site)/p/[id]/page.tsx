@@ -6,6 +6,7 @@ import { notFound } from "next/navigation";
 import CopyButton from "@/components/copy-button";
 import OutboundLink from "@/components/outbound-link";
 import PostGallery from "@/components/post-gallery";
+import PostDwellTracker from "@/components/post-dwell-tracker";
 import ShareButton from "@/components/share-button";
 import { getComments, getPost, getRelated, isFavorited } from "@/lib/queries";
 import { renderContent } from "@/lib/html";
@@ -258,6 +259,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           alt={post.title}
         />
 
+        <PostDwellTracker postId={post.id} />
         <div className="post-actions">
           {link ? (
             <>

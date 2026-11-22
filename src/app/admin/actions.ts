@@ -23,6 +23,7 @@ import {
   getChannelBySlug,
   getPost,
   getPushChannels,
+  resolveFeedbackReport,
   setCommentStatus,
   setCommentsStatus,
   hideCommentsBySource,
@@ -188,6 +189,24 @@ export async function removeAction(id: number) {
   await requireAdminAction();
   await deletePost(id);
   refreshAll();
+}
+
+/**
+ * 用户举报线报失效后，运营在 /admin/feedback 一键撤下：
+ * 双重校验（反馈 id 与 post_id 都在白名单、帖子仍是 published），只允许 published→trash，
+ * 复用 setPostStatus 的 reviewed 语义避免启动期复检把人工成果打回。硬删仍走 removeAction。
+ */
+export async function resolveFeedbackAction(formData: FormData) {
+  await requireAdminAction();
+  const feedbackId = Number(formData.get("feedbackId"));
+  const postId = Number(formData.get("postId"));
+  if (!Number.isSafeInteger(feedbackId) || feedbackId <= 0) return;
+  if (!Number.isSafeInteger(postId) || postId <= 0) return;
+  if (!(await resolveFeedbackReport(feedbackId, postId))) return;
+
+  refreshAll();
+  revalidatePath("/admin/feedback");
+  revalidatePath("/feedback");
 }
 
 export async function createPostAction(formData: FormData) {

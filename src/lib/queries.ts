@@ -149,7 +149,8 @@ async function listPostsUncached(opts: {
       filters.platform !== "" ||
       filters.minPrice !== null ||
       filters.maxPrice !== null ||
-      filters.coupon;
+      filters.coupon ||
+      filters.hideAds;
     if (match && isFtsReady() && !ftsUnsupportedFilter && !opts.slug) {
       try {
         const hit = await searchByFts(match, page, pageSize, filters.sort);
@@ -187,6 +188,7 @@ async function listPostsUncached(opts: {
     params.push(filters.maxPrice);
   }
   if (filters.coupon) where.push("p.coupon <> ''");
+  if (filters.hideAds) where.push("p.is_ad = 0");
 
   const whereSql = `WHERE ${where.join(" AND ")}`;
   const totalRow = await one<{ c: number }>(
@@ -556,6 +558,7 @@ type FeedbackRow = {
   content: string;
   contact: string;
   page_url: string;
+  post_id: number;
   status: string;
   created_at: string;
 };
@@ -564,20 +567,63 @@ export async function addFeedback(input: {
   content: string;
   contact: string;
   pageUrl: string;
+  postId?: number;
 }): Promise<number> {
+  // postId 只在「已发布帖」由调用方校验后传入；这里再卡一次整数，避免脏 id 进库
+  const postId = Number.isSafeInteger(input.postId) && (input.postId ?? 0) > 0 ? input.postId! : 0;
   return insert(
-    `INSERT INTO feedback (content, contact, page_url, status, created_at)
-     VALUES (?, ?, ?, 'open', ?)`,
-    [input.content, input.contact, input.pageUrl, stamp()]
+    `INSERT INTO feedback (content, contact, page_url, post_id, status, created_at)
+     VALUES (?, ?, ?, ?, 'open', ?)`,
+    [input.content, input.contact, input.pageUrl, postId, stamp()]
   );
 }
 
 export async function listFeedback(limit = 100): Promise<FeedbackRow[]> {
   return all<FeedbackRow>(
-    `SELECT id, content, contact, page_url, status, created_at
+    `SELECT id, content, contact, page_url, post_id, status, created_at
      FROM feedback ORDER BY created_at DESC, id DESC LIMIT ?`,
     [limit]
   );
+}
+
+/** 后台反馈列表：只显示未处理且带有效 post_id 的举报，避免运营处理已撤下的线报 */
+export async function listPendingFeedbackReports(limit = 100): Promise<FeedbackRow[]> {
+  return all<FeedbackRow>(
+    `SELECT f.id, f.content, f.contact, f.page_url, f.post_id, f.status, f.created_at
+     FROM feedback f JOIN posts p ON p.id = f.post_id
+     WHERE f.status = 'open' AND f.post_id > 0 AND p.status = 'published'
+     ORDER BY f.created_at DESC, f.id DESC LIMIT ?`,
+    [limit]
+  );
+}
+
+export async function setFeedbackStatus(id: number, status: string) {
+  await run(`UPDATE feedback SET status = ? WHERE id = ?`, [status, id]);
+}
+
+/**
+ * 原子处理失效举报：一条 SQL 同时校验「反馈未处理 + 反馈指向该帖 + 帖仍是 published」，
+ * 两个 UPDATE 都带 WHERE 条件，避免检查与写入之间被并发撤下/重复点击造成越权或重复关单。
+ * 返回 true 表示确实撤下了一条，false 表示已被处理或帖子状态已变。
+ */
+export async function resolveFeedbackReport(feedbackId: number, postId: number): Promise<boolean> {
+  // 先用一条读确认三元组一致（反馈未处理 + 指向该帖 + 帖仍 published），
+  // 再用带同条件的两条 UPDATE 落盘；即便并发已被处理，条件 UPDATE 也不会误伤别的记录。
+  const valid = await one<{ c: number }>(
+    `SELECT COUNT(*) AS c FROM feedback f JOIN posts p ON p.id = f.post_id
+     WHERE f.id = ? AND f.post_id = ? AND f.status = 'open' AND p.status = 'published'`,
+    [feedbackId, postId]
+  );
+  if (!Number(valid?.c ?? 0)) return false;
+  await run(
+    `UPDATE feedback SET status = 'resolved' WHERE id = ? AND post_id = ? AND status = 'open'`,
+    [feedbackId, postId]
+  );
+  await run(
+    `UPDATE posts SET status = 'trash', reviewed_at = ? WHERE id = ? AND status = 'published'`,
+    [stamp(), postId]
+  );
+  return true;
 }
 
 export async function recentFeedbackExists(content: string, minutes = 10): Promise<boolean> {

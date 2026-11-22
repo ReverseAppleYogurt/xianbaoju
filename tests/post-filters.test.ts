@@ -81,6 +81,17 @@ test("sort 白名单：缺省/非法回落到 latest，合法值原样保留", (
   assert.equal(parsePostFilters({ sort: ["priceDesc", "priceAsc"] }).sort, "priceDesc");
 });
 
+test("hideAds 只认 1，算「有条件」，并进入 query 与缓存键", () => {
+  const hidden = parsePostFilters({ hideAds: "1" });
+  assert.equal(hidden.hideAds, true);
+  assert.equal(EMPTY_FILTERS.hideAds, false);
+  assert.equal(parsePostFilters({ hideAds: "true" }).hideAds, false);
+  assert.equal(hasPostFilters(hidden), true);
+  assert.equal(postFilterQuery(hidden), "?hideAds=1");
+  assert.match(postFilterQuery(hidden, "纸巾"), /hideAds=1/);
+  assert.equal(new Set([postFilterCacheKey(EMPTY_FILTERS), postFilterCacheKey(hidden)]).size, 2);
+});
+
 test("非 latest 排序算「有条件」，并进入 query 与缓存键", () => {
   const sorted = parsePostFilters({ sort: "priceAsc" });
   assert.equal(hasPostFilters(sorted), true);

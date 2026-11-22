@@ -28,9 +28,11 @@ export default async function FeedbackPage({
   const pageUrl = (hdrs.get("referer") ?? "").slice(0, 300);
   const errorText = sp.error ? (ERRORS[sp.error] ?? "提交失败，请稍后重试。") : "";
 
-  // ?post=<id> 由详情页「举报失效 / 反馈」入口带入；只接受合法正整数，getPost 也只返回已发布帖
-  const postId = Number(sp.post);
-  const validPostId = Number.isInteger(postId) && postId > 0 ? postId : 0;
+  // ?post=<id> 由详情页「举报失效 / 反馈」入口带入；只接受十进制正整数字符串，
+  // 避免 Number("0x10")/Number("1e2") 这类非直观输入被当成线报 id；getPost 也只返回已发布帖。
+  const rawPost = sp.post ?? "";
+  const validPostId =
+    /^[1-9]\d*$/.test(rawPost) && Number.isSafeInteger(Number(rawPost)) ? Number(rawPost) : 0;
   const targetPost = validPostId ? await getPost(validPostId) : undefined;
   // 预填标题按码点裁到 80 字，避免把 emoji 截成半个
   const targetTitle = targetPost ? Array.from(targetPost.title).slice(0, 80).join("") : "";
@@ -72,6 +74,7 @@ export default async function FeedbackPage({
         style={{ flexDirection: "column", alignItems: "stretch" }}
       >
         <input type="hidden" name="pageUrl" value={pageUrl} />
+        {targetPost ? <input type="hidden" name="postId" value={targetPost.id} /> : null}
         <div style={{ width: "100%" }}>
           <label className="sr-only" htmlFor="feedback-content">
             反馈内容

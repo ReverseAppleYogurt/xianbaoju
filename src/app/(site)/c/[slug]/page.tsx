@@ -69,6 +69,7 @@ export default async function ChannelPage({
     minPrice?: string;
     maxPrice?: string;
     coupon?: string;
+    hideAds?: string;
     sort?: string;
   }>;
 }) {
@@ -81,6 +82,7 @@ export default async function ChannelPage({
     minPrice: sp.minPrice,
     maxPrice: sp.maxPrice,
     coupon: sp.coupon,
+    hideAds: sp.hideAds,
     sort: sp.sort,
   });
   // 无效 slug 不能白跑列表/排行/广告查询，也不能把空结果写进跨请求 TTL 缓存
@@ -93,14 +95,15 @@ export default async function ChannelPage({
       user ? findPushRule(user.id, "channel", channel.slug) : Promise.resolve(null),
       getPlatforms(),
     ]);
-  const ad = ads[0]
-    ? {
-        title: ads[0].title,
-        description: ads[0].description,
-        url: ads[0].url,
-        position: ads[0].position,
-      }
-    : undefined;
+  const ad =
+    ads[0] && !filters.hideAds
+      ? {
+          title: ads[0].title,
+          description: ads[0].description,
+          url: ads[0].url,
+          position: ads[0].position,
+        }
+      : undefined;
   // 频道页 ItemList：与首页同口径，body 流 + 同 nonce + 唯一 jsonLdSafe
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   const itemList = jsonLdSafe(
@@ -140,6 +143,7 @@ export default async function ChannelPage({
           <input type="hidden" name="minPrice" value={filters.minPrice ?? ""} />
           <input type="hidden" name="maxPrice" value={filters.maxPrice ?? ""} />
           <input type="hidden" name="coupon" value={filters.coupon ? "1" : ""} />
+          <input type="hidden" name="hideAds" value={filters.hideAds ? "1" : ""} />
           <input type="hidden" name="sort" value={filters.sort} />
           <button className={`btn${subscribedRule ? " btn-brand" : ""}`} type="submit">
             {subscribedRule ? "已订阅 · 取消" : user ? "订阅本频道" : "登录后订阅本频道"}

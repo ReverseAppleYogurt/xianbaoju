@@ -2,7 +2,7 @@
 
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { addFeedback, recentFeedbackExists } from "@/lib/queries";
+import { addFeedback, getPost, recentFeedbackExists } from "@/lib/queries";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 
@@ -37,8 +37,14 @@ export async function submitFeedbackAction(formData: FormData) {
 
   const contact = text(formData, "contact").replace(/\s+/g, " ").trim().slice(0, MAX_CONTACT);
   const pageUrl = text(formData, "pageUrl").trim().slice(0, MAX_URL);
+  // 举报入口带的 postId 必须在这里复核：隐藏字段可被伪造，只有「已发布帖」才允许关联，
+  // 否则攻击者能把任意 id（含未发布/回收帖）写进反馈表，干扰运营撤下动作。
+  const postRaw = text(formData, "postId");
+  const postId =
+    /^[1-9]\d*$/.test(postRaw) && Number.isSafeInteger(Number(postRaw)) ? Number(postRaw) : 0;
+  const targetPost = postId ? await getPost(postId) : undefined;
 
-  await addFeedback({ content, contact, pageUrl });
+  await addFeedback({ content, contact, pageUrl, postId: targetPost ? postId : 0 });
 
   revalidatePath("/feedback");
   redirect("/feedback?ok=1");

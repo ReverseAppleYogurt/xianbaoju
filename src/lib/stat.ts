@@ -3,7 +3,7 @@ import { all, one, run, runNoCache } from "./db";
 import { stamp } from "./format";
 
 export type StatSourceType = "direct" | "search" | "external" | "utm";
-export type StatEventKind = "pageview" | "click";
+export type StatEventKind = "pageview" | "click" | "dwell";
 export type StatTargetType = "site" | "post" | "channel" | "link";
 
 export type StatRecord = {
@@ -110,7 +110,9 @@ function todayDate(): string {
   return todayStamp().slice(0, 10);
 }
 
-const KINDS = new Set<string>(["pageview", "click"]);
+// dwell 只进 stat_events 原始表，PV/UV/clicks 的日表与实时查询仍只认 pageview/click，
+// 因此加入白名单不会污染既有统计口径（见 statOverviewInner / rollupStatDay 的 kind 条件）。
+const KINDS = new Set<string>(["pageview", "click", "dwell"]);
 const TARGET_TYPES = new Set<string>(["site", "post", "channel", "link"]);
 const SOURCE_TYPES = new Set<string>(["direct", "search", "external", "utm"]);
 
@@ -193,7 +195,7 @@ async function statOverviewInner(): Promise<{
             COUNT(CASE WHEN kind = 'pageview' THEN 1 END) AS pv
        FROM stat_events
       WHERE created_at >= ? AND created_at < ?
-        AND target_type = 'post' AND target_id > 0
+        AND kind IN ('pageview', 'click') AND target_type = 'post' AND target_id > 0
       GROUP BY target_id
       ORDER BY clicks DESC, pv DESC
       LIMIT 10`,
@@ -446,7 +448,8 @@ export async function rollupStatDay(
               COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
               COUNT(CASE WHEN kind = 'click' THEN 1 END)
          FROM stat_events
-        WHERE created_at >= ? AND created_at < ? AND target_type = 'post' AND target_id > 0
+        WHERE created_at >= ? AND created_at < ?
+          AND kind IN ('pageview', 'click') AND target_type = 'post' AND target_id > 0
         GROUP BY target_id`,
       [date, dayStart, dayEndExclusive]
     );

@@ -83,6 +83,8 @@ CREATE TABLE IF NOT EXISTS feedback (
   content TEXT NOT NULL,
   contact TEXT NOT NULL DEFAULT '',
   page_url TEXT NOT NULL DEFAULT '',
+  -- 由详情页「举报失效」带入：运营据此一键撤下对应线报（0=通用留言）
+  post_id INTEGER NOT NULL DEFAULT 0,
   status TEXT NOT NULL DEFAULT 'open',
   created_at TEXT NOT NULL
 );

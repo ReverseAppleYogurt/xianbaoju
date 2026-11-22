@@ -17,6 +17,7 @@ type HomeSearchParams = {
   minPrice?: string;
   maxPrice?: string;
   coupon?: string;
+  hideAds?: string;
   sort?: string;
 };
 
@@ -69,6 +70,7 @@ export default async function HomePage({
     minPrice: sp.minPrice,
     maxPrice: sp.maxPrice,
     coupon: sp.coupon,
+    hideAds: sp.hideAds,
     sort: sp.sort,
   });
 
@@ -117,7 +119,7 @@ export default async function HomePage({
 
       <Feed
         items={toFeedItems(items)}
-        ad={ads[0]}
+        ad={filters.hideAds ? undefined : ads[0]}
         total={total}
         pageSize={PAGE_SIZE}
         page={effectivePage}
