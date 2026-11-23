@@ -49,11 +49,13 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 
 - `stat_events` 新增 `device_model`（clip 32）/ `device_os`（clip 24）/ `device_browser`（clip 24）三列，各列独立单迁移单 guard（v12 终审定下的规矩）；仅 pageview 与 login 有意义，crawler/sec 留空。
 - 解析在 `stat-dimensions.ts` 的 `parseDeviceDetail(ua)`（纯函数自写正则，零新依赖——ua-parser-js 有供应链前科且 constraints 反对加运行时依赖）：浏览器壳优先（微信/QQ/UC/夸克/百度/华为/小米/OPPO/vivo 先于 Chrome 兜底）、浏览器只留主版本、OS 只到大版本、Android 型号逐段过滤语言段（zh-CN）/冻结占位 K/WebView 标记 wv。
-- 天然限制（面板文案已写明，非缺陷）：苹果 UA 不含机型（只有 iPhone/iPad，Safari 型号要靠 client hints 且 Safari 不发）；新版安卓 Chrome 型号冻结为 K，真实型号主要来自国内壳浏览器；Windows UA 不区分 10/11（区分需要 Accept-CH opt-in 收集 Sec-CH-UA-Platform-Version，是独立二期）。
-- `/admin/analytics` 设备面板扩展三榜（今日口径）：设备型号 TOP10、系统版本 TOP10、浏览器版本 TOP10；`statDeviceDetail()` 与 statDimensions 同款零值兜底；无明细 PV 计数在面板说明里展示。
-- 隐私基线不变：完整 UA 绝不落库；三列都是粗粒度文本，「型号+OS+浏览器」组合的再识别风险靠「只存主版本 + 型号截断 32」缓解。
+- **client hints 合并**（`mergeClientHints`，UA-CH 预埋）：next.config.ts 声明 `Accept-CH: Sec-CH-UA-Model, Sec-CH-UA-Platform-Version`，浏览器记住后在 **HTTPS** 的后续同源请求带高熵头，采集侧按优先级合并——model 非空即覆盖（补安卓冻结 UA 的真实型号，含括号/Mozilla/Build 特征的伪造值整体拒绝）；os 仅 Windows 按 platform-version 拆 10/11（≥13 → 11，1-12 → 10，其余平台一律不用避免口径翻新）；browser 故意不读 sec-ch-ua（低熵品牌表会把微信/QQ 全显示成 Chromium，反而劣化壳优先结果）。**纯 HTTP 部署下 ch 头为空，函数等价恒等**——预埋零成本，备案后切 HTTPS 自动生效。
+- `/admin/analytics` 设备面板三榜（今日口径）：设备型号 / 系统版本 / 浏览器版本 TOP10；类目 >10 时 TOP10 之外自动合并成「其他 N 类」一行（statDeviceDetail 的 totals 聚合查出总数与去重类目数，展示层拼接）；无明细 PV 计数在面板说明里展示。
+- 隐私基线不变：完整 UA 绝不落库；三列都是粗粒度文本；ch 是客户端可控输入，与 UA 同款清洗（去引号/截断/伪造特征拒绝——含括号/分号/Mozilla/Build/AppleWebKit/Gecko 的值整体拒绝保留 base），10 样本 × 特征循环断言守护。注意 `device_model` 在 HTTPS + ch 生效后是**设备级精确机型字符串**（如 "HUAWEI P60 Pro"），但它只是设备属性、非用户身份，且不与 IP/UA 原文关联落库。
 
 ## 已知坑
+
+- **Accept-CH 生效时序**：非 Critical-CH，浏览器要先见过一次声明头、同一会话的后续导航才带高熵头——新会话首次导航不带 hints 属预期，不是缺陷。
 
 - `analytics` 页只读，没有任何写 Action；想加导出就在 `actions.ts` 新增并挂 `requireAdminAction`。
 - 后台登录页本身也走限流桶，压测/自动化连续登录会把自己锁住 10 分钟。

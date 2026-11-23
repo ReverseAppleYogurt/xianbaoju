@@ -1,5 +1,15 @@
 # 变更记录
 
+## v0.9.34（2026-11-23）
+
+设备明细补齐：UA-CH（client hints）采集预埋 + 三榜「其他 N 类」合并展示：
+
+1. **Accept-CH 预埋**：next.config.ts 声明 `Accept-CH: Sec-CH-UA-Model, Sec-CH-UA-Platform-Version`——浏览器记住后只在 **HTTPS** 的后续请求发送高熵头；纯 HTTP（当前生产形态）下为空，函数等价恒等，预埋零成本，备案切 HTTPS 后自动生效。
+2. **mergeClientHints**（stat-dimensions.ts）：model 非空即覆盖（补安卓冻结 UA 真实型号；含括号/Mozilla/Build 特征的伪造值整体拒绝）；os 仅 Windows 按 platform-version 拆 10/11（≥13 → 11，1-12 → 10）；browser 故意不读 sec-ch-ua——低熵品牌表把微信/QQ 全显示成 Chromium，会劣化壳优先解析。
+3. **覆盖范围**：pageview（proxy）与 login（noteLogin 从同一 headers() 读取）两口径一致；crawler/sec 保持留空。
+4. **「其他 N 类」**：设备三榜类目 >10 时 TOP10 之外自动合并一行（totals 聚合查总数与去重类目数，展示层拼接），不再静默丢失长尾。
+5. **证据**：单测 406→408 全绿（mergeClientHints 优先级/Win10-11/伪造拒绝 + others 合并 + api-contract Accept-CH 存在断言）；typecheck/lint/format/constraints/build 全绿；dev 守护占位 stub 流程（占 3000 探活）跑通受控测试后恢复；独立探查 + 评审 + 监督 + 终审流程；CI/Docker/E2E/Emergency 四绿后蓝绿部署。
+
 ## v0.9.33（2026-11-23）
 
 设备统计细化到型号 / 系统版本 / 浏览器版本（migrations v14/v15/v16）：

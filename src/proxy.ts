@@ -15,6 +15,7 @@ import {
   classifyDevice,
   classifyRegion,
   maskIpLabel,
+  mergeClientHints,
   parseDeviceDetail,
 } from "./lib/stat-dimensions";
 import {
@@ -106,7 +107,13 @@ function collectPageview(req: NextRequest, pathname: string): void {
     const targetId = postMatch ? Number(postMatch[1]) : 0;
     const { sourceType, source } = classifyTraffic(req.headers.get("referer"), req.nextUrl);
     const ip = clientIpFromHeaders(req.headers);
-    const deviceDetail = parseDeviceDetail(ua);
+    // client hints（HTTPS 下浏览器按 Accept-CH 记忆后发送）：合并进 UA 解析结果，
+    // 补安卓冻结 UA 的型号与 Windows 10/11；纯 HTTP 下头为空，等价恒等
+    const deviceDetail = mergeClientHints(parseDeviceDetail(ua), {
+      model: req.headers.get("sec-ch-ua-model"),
+      platform: req.headers.get("sec-ch-ua-platform"),
+      platformVersion: req.headers.get("sec-ch-ua-platform-version"),
+    });
     void recordStat(
       {
         kind: "pageview",

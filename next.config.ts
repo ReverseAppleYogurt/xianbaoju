@@ -14,6 +14,10 @@ const securityHeaders = [
   // 禁止其他站点以 no-cors 方式复用本站资源；图片已统一走同源代理，不受影响
   { key: "Cross-Origin-Resource-Policy", value: "same-origin" },
   { key: "X-Permitted-Cross-Domain-Policies", value: "none" },
+  // 申请高熵 UA-CH（设备型号 / 平台版本）：浏览器记住本站声明后，在 HTTPS 的后续同源
+  // 请求里带 sec-ch-ua-model / sec-ch-ua-platform-version，用于补齐 UA 解析的天然限制
+  // （安卓冻结 UA 的型号、Windows 10/11 区分）。纯 HTTP 下浏览器不发这些头，无副作用。
+  { key: "Accept-CH", value: "Sec-CH-UA-Model, Sec-CH-UA-Platform-Version" },
 ];
 
 const nextConfig: NextConfig = {

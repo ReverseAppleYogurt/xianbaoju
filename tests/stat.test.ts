@@ -557,6 +557,43 @@ test("parseDeviceDetail：典型 UA 解析到型号/系统/浏览器主版本", 
   assert.ok(samples.length >= 10, "样本覆盖不足");
 });
 
+test("mergeClientHints：ch 覆盖优先级与 Windows 10/11 判定", () => {
+  const p = dims.parseDeviceDetail;
+  const m = dims.mergeClientHints;
+  // 安卓冻结 UA + ch 真实型号 → model 被覆盖（去引号）
+  const frozen = p(
+    "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+  );
+  const withModel = m(frozen, { model: '"HUAWEI P60 Pro"' });
+  assert.deepEqual(withModel, { model: "HUAWEI P60 Pro", os: "Android 14", browser: "Chrome 120" });
+  // Windows 10/11：platform-version 13+ → Win11；1-12 → Win10；缺失 → 保持 "Windows"
+  const winUa =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
+  assert.equal(m(p(winUa), { platform: "Windows", platformVersion: "15.0.0" }).os, "Windows 11");
+  assert.equal(m(p(winUa), { platform: "Windows", platformVersion: "10.0.0" }).os, "Windows 10");
+  assert.equal(m(p(winUa), { platform: "Windows", platformVersion: "0.0.0" }).os, "Windows");
+  assert.equal(m(p(winUa), { platform: "Windows", platformVersion: '"bad"' }).os, "Windows");
+  // 平台不匹配不覆盖（ch 说 Windows 但 UA 是 Mac）
+  const macUa = p(
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+  );
+  assert.equal(m(macUa, { platform: "Windows", platformVersion: "15.0.0" }).os, "macOS");
+  // 非 Windows 平台的 platformVersion 一律不用（不翻新 Android/iOS 口径）
+  const android = p(
+    "Mozilla/5.0 (Linux; Android 13; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+  );
+  const merged = m(android, { platform: "Android", platformVersion: "34.0.0" });
+  assert.equal(merged.os, "Android 13");
+  // ch 为空 = 恒等（纯 HTTP 部署形态）
+  assert.deepEqual(m(frozen, {}), frozen);
+  // ch 超长型号截断 32 + 引号清洗
+  assert.equal(m(frozen, { model: '"' + "Y".repeat(40) + '"' }).model, "Y".repeat(32));
+  // 隐私红线：含 UA 结构特征的 ch 值直接拒绝（保留 UA 解析结果），引号被剥离
+  const bad = m(frozen, { model: '"(Mozilla) P60" ' });
+  assert.equal(bad.model, "", "含括号/Mozilla 的伪造值应整体拒绝");
+  assert.equal(m(frozen, { model: '"P60 (2023)"' }).model, "", "含括号即拒绝");
+});
+
 test("stat-dimensions：设备/地域/脱敏 IP 均为粗分，不回显原文", () => {
   assert.equal(dims.classifyDevice("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)"), "mobile");
   assert.equal(dims.classifyDevice("Mozilla/5.0 (iPad; CPU OS 17_0)"), "tablet");
@@ -736,6 +773,44 @@ test("设备明细往返：型号/系统/浏览器三榜 + 无明细计数", asy
     { label: "夸克 6", pv: 1 },
   ]);
   assert.equal(detail.unknown, 1, "只有老数据形态那条无明细");
+  // 类目数 ≤10 → others 全 null（三榜就是全量）
+  assert.deepEqual(detail.others, { models: null, oses: null, browsers: null });
+});
+
+test("设备明细「其他 N 类」合并行：超过 10 类时 TOP10 之外的 PV 聚合", async () => {
+  await freshDb();
+  // 注入 13 个不同型号，各 1 条 PV（前 3 条各 2 条 PV 拉开排序）
+  for (let i = 0; i < 13; i++) {
+    const model = i < 3 ? `TOP${i}` : `LONGTAIL${i}`;
+    const times = i < 3 ? 2 : 1;
+    for (let t = 0; t < times; t++) {
+      await stat.recordStat({
+        kind: "pageview",
+        targetType: "site",
+        targetId: 0,
+        path: "/",
+        channelSlug: "",
+        visitorKey: `o${i}-${t}`,
+        sourceType: "direct",
+        source: "",
+        deviceModel: model,
+        deviceOs: "Android 13",
+        deviceBrowser: "Chrome 120",
+      });
+    }
+  }
+  const detail = await stat.statDeviceDetail();
+  const top3 = ["TOP0", "TOP1", "TOP2"];
+  assert.equal(
+    detail.models.slice(0, 3).every((r) => top3.includes(r.label) && r.pv === 2),
+    true,
+    "TOP10 前三应是各 2 条 PV 的 TOP* 型号"
+  );
+  assert.equal(detail.models.length, 10, "榜单仍截断 10 行");
+  assert.deepEqual(detail.others.models, [{ label: "其他 3 类", pv: 3 }], "13 类 − TOP10 = 3 类");
+  // os/browser 只有一个类目 → others 为 null
+  assert.deepEqual(detail.others.oses, null);
+  assert.deepEqual(detail.others.browsers, null);
 });
 
 test("访客深度分析：登录时段/留存/停留退出/点击热力/爬虫/安全往返", async () => {

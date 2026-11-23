@@ -7,6 +7,7 @@ import {
   classifyRegion,
   maskIpLabel,
   isCoarseRegion,
+  mergeClientHints,
   parseDeviceDetail,
 } from "./stat-dimensions";
 
@@ -224,8 +225,17 @@ export async function recordStat(event: StatRecord, ip?: string): Promise<void> 
  * visitor_key 用 ip|ua|day 派生，同一浏览器当天多次登录会落到同一 key；
  * 跨天按天轮换，避免长期可追踪（与 PV 的 UV 口径一致）。
  */
-export function recordLoginStat(input: { ip: string; ua: string }): void {
-  const detail = parseDeviceDetail(input.ua);
+export function recordLoginStat(input: {
+  ip: string;
+  ua: string;
+  /** UA-CH 头（HTTPS 下浏览器按 Accept-CH 发送）：补安卓冻结型号与 Windows 10/11 */
+  hints?: {
+    model?: string | null;
+    platform?: string | null;
+    platformVersion?: string | null;
+  };
+}): void {
+  const detail = mergeClientHints(parseDeviceDetail(input.ua), input.hints ?? {});
   void recordStat({
     kind: "login",
     targetType: "site",
@@ -439,12 +449,18 @@ export async function statDimensions(): Promise<StatDimensions> {
 export type StatDeviceDetail = {
   /** 设备型号 TOP10（今日 PV；苹果/冻结 UA 只有 iPhone/iPad 级别） */
   models: Array<{ label: string; pv: number }>;
-  /** 系统版本 TOP10（Android 13 / iOS 17 / Windows …） */
+  /** 系统版本 TOP10（Android 13 / iOS 17 / Windows 11 …） */
   oses: Array<{ label: string; pv: number }>;
   /** 浏览器主版本 TOP10（Chrome 124 / 微信 8 …） */
   browsers: Array<{ label: string; pv: number }>;
   /** 无明细的今日 PV 数（v16 前老数据或爬虫/壳 UA 未命中） */
   unknown: number;
+  /** 三榜「TOP10 之外」合并行：label 为「其他 N 类」；类目数 ≤10 时为 null */
+  others: {
+    models: Array<{ label: string; pv: number }> | null;
+    oses: Array<{ label: string; pv: number }> | null;
+    browsers: Array<{ label: string; pv: number }> | null;
+  };
 };
 
 /**
@@ -457,7 +473,7 @@ async function statDeviceDetailInner(): Promise<StatDeviceDetail> {
   const nextDayDate = new Date(`${day}T00:00:00.000Z`);
   nextDayDate.setUTCDate(nextDayDate.getUTCDate() + 1);
   const dayEnd = `${nextDayDate.toISOString().slice(0, 10)} 00:00:00`;
-  const [models, oses, browsers, unknown] = await Promise.all([
+  const [models, oses, browsers, unknown, totalsRows] = await Promise.all([
     all<{ label: string; pv: number }>(
       `SELECT device_model AS label, COUNT(*) AS pv FROM stat_events
         WHERE kind = 'pageview' AND created_at >= ? AND created_at < ? AND device_model <> ''
@@ -482,14 +498,51 @@ async function statDeviceDetailInner(): Promise<StatDeviceDetail> {
           AND device_model = '' AND device_os = '' AND device_browser = ''`,
       [dayStart, dayEnd]
     ),
+    // 三榜的「TOP10 之外」合并行需要总数与去重类目数；一条 SQL 按三列拆 CASE 聚合即可
+    all<{ kind: string; pv: number; d: number }>(
+      `SELECT 'model' AS kind,
+              COUNT(*) FILTER (WHERE device_model <> '') AS pv,
+              COUNT(DISTINCT CASE WHEN device_model <> '' THEN device_model END) AS d
+         FROM stat_events
+        WHERE kind = 'pageview' AND created_at >= ? AND created_at < ?
+        UNION ALL
+       SELECT 'os',
+              COUNT(*) FILTER (WHERE device_os <> ''),
+              COUNT(DISTINCT CASE WHEN device_os <> '' THEN device_os END)
+         FROM stat_events
+        WHERE kind = 'pageview' AND created_at >= ? AND created_at < ?
+        UNION ALL
+       SELECT 'browser',
+              COUNT(*) FILTER (WHERE device_browser <> ''),
+              COUNT(DISTINCT CASE WHEN device_browser <> '' THEN device_browser END)
+         FROM stat_events
+        WHERE kind = 'pageview' AND created_at >= ? AND created_at < ?`,
+      [dayStart, dayEnd, dayStart, dayEnd, dayStart, dayEnd]
+    ),
   ]);
+  const totals = new Map(totalsRows.map((r) => [r.kind, r]));
   const toCount = (rows: Array<{ label: string; pv: number }>) =>
     rows.map((row) => ({ label: String(row.label ?? ""), pv: Number(row.pv ?? 0) }));
+  // TOP10 之外的 PV 合并成一行「其他 N 类」：去重类目数 > 10 才有（≤10 时三榜就是全量）
+  const otherRow = (rows: Array<{ label: string; pv: number }>, kind: string) => {
+    const t = totals.get(kind);
+    if (!t) return null;
+    const distinct = Number(t.d ?? 0);
+    if (distinct <= 10) return null;
+    const listed = rows.reduce((sum, r) => sum + r.pv, 0);
+    const rest = Number(t.pv ?? 0) - listed;
+    return [{ label: `其他 ${distinct - 10} 类`, pv: rest }];
+  };
   return {
     models: toCount(models),
     oses: toCount(oses),
     browsers: toCount(browsers),
     unknown: Number(unknown?.c ?? 0),
+    others: {
+      models: otherRow(toCount(models), "model"),
+      oses: otherRow(toCount(oses), "os"),
+      browsers: otherRow(toCount(browsers), "browser"),
+    },
   };
 }
 
@@ -499,7 +552,13 @@ export async function statDeviceDetail(): Promise<StatDeviceDetail> {
     return await statDeviceDetailInner();
   } catch (err) {
     console.warn("[stat] statDeviceDetail 失败", err instanceof Error ? err.message : String(err));
-    return { models: [], oses: [], browsers: [], unknown: 0 };
+    return {
+      models: [],
+      oses: [],
+      browsers: [],
+      unknown: 0,
+      others: { models: null, oses: null, browsers: null },
+    };
   }
 }
 

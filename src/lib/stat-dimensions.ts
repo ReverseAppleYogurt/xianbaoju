@@ -137,6 +137,52 @@ export function parseDeviceDetail(ua: string | null | undefined): DeviceDetail {
   return { model, os, browser };
 }
 
+/** UA-CH 头（sec-ch-ua-*）：浏览器在安全上下文（HTTPS）且服务端声明过 Accept-CH 后才发送。 */
+export type ClientHints = {
+  /** sec-ch-ua-model，裸值带引号（如 `"HUAWEI P60"`），可伪造/超长，必须清洗 */
+  model?: string | null;
+  /** sec-ch-ua-platform（低熵头，默认发送）：Windows / Android / iOS / macOS / ChromeOS / Linux */
+  platform?: string | null;
+  /** sec-ch-ua-platform-version，如 "13.0.0"（Windows 11 的平台主版本 ≥13） */
+  platformVersion?: string | null;
+};
+
+/**
+ * 把 client hints 合并进 UA 解析结果——只补三个 UA 天然限制，不做口径翻新：
+ * - model：非空（去引号后）即覆盖，修复新版安卓 Chrome 冻结 UA 的型号缺失；
+ * - os：仅 Windows 按 platform-version 拆 10/11（Chromium：Win11 平台版本 ≥13，Win10 是 1-12）；
+ *   Android/iOS/macOS 的 platform-version 一律不用——UA 已解析出大版本，覆盖会翻新历史口径；
+ * - browser：故意不读 sec-ch-ua——低熵品牌表只有 Chromium/Google Chrome/Edge，国内壳
+ *   （微信/QQ/UC）全显示成 Chromium，合并反而劣化 parseDeviceDetail 的壳优先结果。
+ *
+ * ch 是客户端可控输入：与 UA 同款清洗（去引号/截断 32），失败一律保留 base 原值。
+ * 前提：UA-CH 仅在 HTTPS 生效；纯 HTTP 部署下 ch 头为空，函数等价于恒等。
+ */
+export function mergeClientHints(base: DeviceDetail, ch: ClientHints): DeviceDetail {
+  const result: DeviceDetail = { ...base };
+  const cleanModel = (ch.model ?? "")
+    .trim()
+    .replace(/^"+|"+$/g, "")
+    .trim();
+  // ch 是客户端可控输入：含 UA 结构特征（括号 / 分号 / Mozilla / Build / AppleWebKit /
+  // Gecko）的值按伪造处理直接拒绝（真实机型如 "HUAWEI P60 Pro" 不含这些），保留 base 原值
+  if (
+    cleanModel &&
+    !/[();]/.test(cleanModel) &&
+    !/Mozilla|Build\/|AppleWebKit|Gecko\//i.test(cleanModel)
+  ) {
+    result.model = cleanModel.slice(0, 32);
+  }
+
+  const platform = (ch.platform ?? "").trim().replace(/^"+|"+$/g, "");
+  const version = parseFloat((ch.platformVersion ?? "").trim().replace(/^"+|"+$/g, ""));
+  if (platform === "Windows" && result.os === "Windows" && Number.isFinite(version)) {
+    if (version >= 13) result.os = "Windows 11";
+    else if (version >= 1) result.os = "Windows 10";
+  }
+  return result;
+}
+
 export type RegionClass =
   | "huabei"
   | "huadong"

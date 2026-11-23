@@ -58,8 +58,17 @@ function backTo(mode: Mode, email: string, extra = ""): string {
 /** 登录/注册成功统计（fire-and-forget）；UA 只读 header，绝不记邮箱或用户 id。 */
 async function noteLogin(ip: string): Promise<void> {
   try {
-    const ua = (await headers()).get("user-agent") ?? "";
-    recordLoginStat({ ip, ua });
+    const h = await headers();
+    recordLoginStat({
+      ip,
+      ua: h.get("user-agent") ?? "",
+      // HTTPS 下浏览器按 Accept-CH 记忆后会带高熵 UA-CH 头；纯 HTTP 下为空
+      hints: {
+        model: h.get("sec-ch-ua-model"),
+        platform: h.get("sec-ch-ua-platform"),
+        platformVersion: h.get("sec-ch-ua-platform-version"),
+      },
+    });
   } catch {
     /* 统计失败不影响登录 */
   }

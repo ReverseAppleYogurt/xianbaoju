@@ -264,6 +264,11 @@ test("生产响应带 nonce 型 CSP，且每次请求 nonce 都不同", async ()
   assert.match(first.headers.get("permissions-policy") ?? "", /camera=\(\)/);
   assert.equal(first.headers.get("cross-origin-resource-policy"), "same-origin");
   assert.equal(first.headers.get("x-permitted-cross-domain-policies"), "none");
+  // 高熵 UA-CH 申请：HTTPS 下浏览器记住后带 sec-ch-ua-model / platform-version（补设备明细）
+  assert.match(
+    first.headers.get("accept-ch") ?? "",
+    /Sec-CH-UA-Model,\s*Sec-CH-UA-Platform-Version/
+  );
   assert.notEqual(policy, second.headers.get("content-security-policy"));
 });
 
