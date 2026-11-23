@@ -50,3 +50,8 @@ cd "$APP_DIR"
 echo "$(date -Is) 触发统计日聚合"
 # 不 || true 吞失败：node 的非零退出要留给 cron 日志（与 worker-cron.sh 同口径）。
 "$NODE_BIN" scripts/aggregate-stats.mjs
+
+# 明细保留期清理（默认 180 天，STAT_RETENTION_DAYS 可覆盖；分批删防锁库）。
+# stat_daily 日聚合已落盘，趋势图不受影响；后台面板最长窗口 90 天。
+echo "$(date -Is) 触发明细保留期清理"
+"$NODE_BIN" scripts/prune-stat-events.mjs

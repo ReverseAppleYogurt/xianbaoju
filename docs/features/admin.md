@@ -35,6 +35,16 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - GeoIP 单例挂 globalThis（首次双库 open 约 60-95ms，查询 4μs/次），xdb 缺失/损坏返回空并回退大区；`closeStore()` 调 `closeGeo()` 清句柄。Docker runner 双库都 COPY（v4 10.6MB / v6 35.5MB），docker.yml 断言两库都在；非 Docker 部署可用 `GEOIP_XDB_PATH` / `GEOIP_XDB_V6_PATH` 覆盖，缺 v6 时降级为仅 v4（IPv6 归空）。境外国名在面板原样展示（无 `|` 分隔符），国内「省|市」才做短格式。
 - 登录事件 `kind='login'` 由 `recordLoginStat()` 在三处登录/注册成功路径写入，用于重复登录画像；KINDS 白名单已含该值。统计查询失败一律返回零值，不让后台 500。
 
+## 访客深度分析 / 爬虫 / 安全预警（2026-11-23，v12）
+
+- `/admin/analytics` 新增六块只读面板：访客留存（本周活跃天数分桶）、登录时段分布（近 7 天 24 桶）、停留质量与退出页（深读率/跳出率/退出页 TOP10）、页面点击分布（近 7 天九宫格热力 + 路径 TOP10）、爬虫画像（品牌 TOP）、安全预警（近 24h 信号类型 + 脱敏 IP 段 TOP）。
+- migrations v12/v13 给 stat_events 各加一列：`visitor_stable`（HMAC(ip|ua|week) 周轮换键，**仅 pageview 写入**，跨桶不可关联，隐私窗口 ≤7 天）与 `extra`（JSON，如 ui_click 的 `{"g":5,"el":"a"}`）。**单列单迁移 + 单列 guard**：合并成一条迁移时，极端「半列库」会 duplicate column 崩溃启动（终审抓到并拆分）；schema.ts 新库直建，索引不需要（窗口查询全扫量级可控）。
+- 新 kind：`ui_click`（页面内点击，与转链 click 口径完全隔离）/ `crawler`（爬虫旁路，品牌短名进 source）/ `sec`（安全事件：admin_blocked / oversize / bad_post_id / rate_limited）。三者都**不进 stat_daily**（rollup 只认 pageview/click），实时查询即口径。
+- 采集点：`proxy.ts` 爬虫旁路（isCrawlerUserAgent 命中→crawler 事件，`crawlerBrand()` 产品牌名，每 IP 120/min 节流，与真实抓取速率对齐）与三处 sec 埋点（每 IP 5/min 节流，换 IP 的分布式扫描器可绕过——由 prune 保留期兜底，属已知取舍）；`api/events/route.ts` 扩 ui_click 分支（path 必须命中 isKnownPageRoute 白名单、九宫格 1-9、el ∈ a/b/u；per-IP 60/min + 全站 1200/min）；前端 `click-tracker.tsx` 挂 `(site)` 布局，单次加载 ≤30 条、200ms 合并、坐标钳制、点击瞬间快照路径、sendBeacon。
+- 监控：`/api/metrics` 新增 `zhxb_stat_events_24h{kind}` gauge（墙钟口径 stampMinutesAgo），外部监控可对 sec 突增直接配告警规则。
+- 保留期：`scripts/prune-stat-events.mjs` 按 `STAT_RETENTION_DAYS`（默认 180 天）分批删 stat_events 老行（5000/批，WAL+busy_timeout），已挂进 `deploy/stats-cron.sh` 每日聚合之后；stat_daily 日聚合不受清理影响。
+- 已知取舍：未知路径扫描（/wp-login.php 等）不记录（避免把 favicon 级 404 噪音当攻击），由 nginx 层限流兜底；dwell 不存毫秒，深读率 = 停留事件 / 详情 PV 的近似口径。
+
 ## 已知坑
 
 - `analytics` 页只读，没有任何写 Action；想加导出就在 `actions.ts` 新增并挂 `requireAdminAction`。

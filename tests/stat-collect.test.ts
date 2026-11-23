@@ -209,6 +209,21 @@ test("isCrawlerUserAgent：外部搜索引擎/抓取/监控 UA 不计 PV，真�
   assert.equal(collect.isCrawlerUserAgent("curl/7.88.1"), false);
 });
 
+test("crawlerBrand：命中品牌短名，非爬虫/空值返回空串（UA 原文不落库的前提）", () => {
+  assert.equal(collect.crawlerBrand("Googlebot/2.1 (+http://www.google.com/bot.html)"), "Google");
+  assert.equal(collect.crawlerBrand("Google-InspectionTool/1.0"), "Google");
+  assert.equal(collect.crawlerBrand("Mozilla/5.0 (compatible; Baiduspider/2.0)"), "Baidu");
+  assert.equal(collect.crawlerBrand("Bytespider"), "ByteDance");
+  assert.equal(collect.crawlerBrand("Mozilla/5.0 Chrome/122"), "");
+  assert.equal(collect.crawlerBrand(""), "");
+  assert.equal(collect.crawlerBrand(null), "");
+  // 品牌短名必须是无空格的稳定 token（进 source 列做 GROUP BY）
+  for (const ua of ["Googlebot/2.1", "Bingbot/2.0", "SemrushBot/7"]) {
+    const brand = collect.crawlerBrand(ua);
+    assert.ok(brand.length > 0 && !brand.includes(" "), brand);
+  }
+});
+
 test("白名单与 src/app 路由双向一致：新增页面漏登记与 404 僵尸条目都会变红", () => {
   const root = new URL("../src/app/", import.meta.url);
   const routes: string[] = [];

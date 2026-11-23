@@ -1,5 +1,16 @@
 # 变更记录
 
+## v0.9.32（2026-11-23）
+
+后台访客深度分析 + 爬虫画像 + 安全预警（migrations v12，4 文件级新增）：
+
+1. **采集**：stat_events 新增 `visitor_stable`（HMAC(ip|ua|week) 周轮换键，仅 pageview，跨周不可关联）与 `extra`（JSON）两列；新 kind `ui_click`（页面内点击九宫格）/ `crawler`（爬虫旁路，品牌短名）/ `sec`（admin 拦截 / 413 / 非法详情 id / events 429）；均不进 stat_daily 日表口径。
+2. **前端埋点**：`click-tracker.tsx` 挂 `(site)` 布局，视口 3×3 桶 + 元素类别（a/b/u），单次加载 ≤30 条、200ms 合并、坐标钳制、sendBeacon；服务端 path 必须命中真实页面路由白名单。
+3. **后台面板**：`/admin/analytics` 新增访客留存（活跃天数分桶，窗口对齐轮换桶）、登录时段（24 桶）、停留质量与退出页（深读率/跳出率/退出页 TOP10）、页面点击分布（GridHeat 九宫格 + 路径 TOP10）、爬虫画像、安全预警（近 24h 信号 + 脱敏 IP 段 TOP）六块。
+4. **监控**：`/api/metrics` 新增 `zhxb_stat_events_24h{kind}` gauge；`scripts/prune-stat-events.mjs` 按 `STAT_RETENTION_DAYS`（默认 180 天）分批清理明细，挂进 stats-cron.sh。
+5. **地域双栈**（同日早些）：IPv4+IPv6 精确省市 + 境外中文国家名，详见上一轮部署记录。
+6. **证据与评审**：单测 403→404 全绿、typecheck/lint/format/constraints/build 全绿；独立评审（2 重要：prune TZ_OFFSET 解析错位可误删、留存滚动窗口与轮换桶错位虚增；7 次要）与独立监督（结论：合规）并行完成；修复 2 重要 + 5 次要（v12 拆分为 v12/v13 单列迁移、TZ_OFFSET 正则+越界校验、留存窗口精确对齐桶起点、坐标钳制/路径快照、热力口径、爬虫节流 120/min）；**已知遗留（接受）**：sec 事件换 IP 可绕过每 IP 节流（prune 保留期兜底）、迁移并发冷启动竞态（v11 起既有模式）、未知路径扫描不入库（favicon 级噪音过滤成本高，nginx 限流兜底）。CI/Docker/E2E/Emergency 四绿后蓝绿部署。
+
 ## v0.9.31（2026-11-22）
 
 建立「已发布过期活动自动清理」机制并真机落地，无 `src/**` 变更：

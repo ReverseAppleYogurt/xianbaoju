@@ -1,6 +1,17 @@
 import Link from "next/link";
 import { getPostsByIds } from "@/lib/queries";
-import { statDimensions, statDwellPosts, statOverview, statSeries } from "@/lib/stat";
+import {
+  statClickHeat,
+  statCrawlers,
+  statDimensions,
+  statDwellPosts,
+  statEngagement,
+  statLoginHours,
+  statOverview,
+  statRetention,
+  statSecurity,
+  statSeries,
+} from "@/lib/stat";
 import {
   DEVICE_LABELS,
   REGION_LABELS,
@@ -10,12 +21,22 @@ import {
 import {
   BarChart,
   ChartLegend,
+  GridHeat,
   ShareBar,
   TrendChart,
   type TrendPoint,
 } from "@/components/admin-charts";
 
 export const dynamic = "force-dynamic";
+
+/** 安全信号 → 中文短名（source 列存的英文枚举） */
+const SECURITY_LABELS: Record<string, string> = {
+  admin_blocked: "后台入口探测",
+  oversize: "超大请求体",
+  bad_post_id: "非法详情 id",
+  rate_limited: "触发限流",
+  other: "其他",
+};
 
 function TrendSection({
   title,
@@ -52,7 +73,21 @@ function TrendSection({
 }
 
 export default async function AdminAnalytics() {
-  const [overview, series7, series30, series90, series365, dwell, dimensions] = await Promise.all([
+  const [
+    overview,
+    series7,
+    series30,
+    series90,
+    series365,
+    dwell,
+    dimensions,
+    loginHours,
+    retention,
+    engagement,
+    clickHeat,
+    crawlers,
+    security,
+  ] = await Promise.all([
     statOverview(),
     statSeries("site", 0, 7),
     statSeries("site", 0, 30),
@@ -60,6 +95,12 @@ export default async function AdminAnalytics() {
     statSeries("site", 0, 365),
     statDwellPosts(7),
     statDimensions(),
+    statLoginHours(7),
+    statRetention(),
+    statEngagement(),
+    statClickHeat(7),
+    statCrawlers(7),
+    statSecurity(),
   ]);
   const dwellTitles = new Map(
     (await getPostsByIds(dwell.map((d) => d.targetId))).map((p) => [p.id, p.title])
@@ -103,6 +144,43 @@ export default async function AdminAnalytics() {
     label: row.label,
     value: row.logins,
     hint: `访客 ${row.visitors}`,
+  }));
+  const loginHourRows = loginHours.map((h) => ({
+    label: `${String(h.hour).padStart(2, "0")} 时`,
+    value: h.count,
+  }));
+  const retentionParts = [
+    {
+      label: `仅 1 天活跃（新访客型）`,
+      value: retention.oneDay,
+      color: "var(--stamp)",
+    },
+    { label: `2-3 天活跃`, value: retention.fewDays, color: "var(--mustard)" },
+    { label: `4-7 天活跃（高频回访）`, value: retention.mostDays, color: "var(--archive)" },
+  ];
+  const deepReadRate =
+    engagement.detailPv > 0
+      ? Math.min(100, Math.round((engagement.dwellEvents / engagement.detailPv) * 100))
+      : 0;
+  const exitRows = engagement.exitPages.map((e) => ({
+    label: e.path.length > 18 ? `${e.path.slice(0, 17)}…` : e.path,
+    value: e.exits,
+  }));
+  const clickPageRows = clickHeat.pages.map((p) => ({
+    label: p.path.length > 18 ? `${p.path.slice(0, 17)}…` : p.path,
+    value: p.clicks,
+  }));
+  const crawlerRows = crawlers.brands.map((b) => ({
+    label: b.name,
+    value: b.hits,
+  }));
+  const secKindRows = security.kinds.map((k) => ({
+    label: SECURITY_LABELS[k.name] ?? k.name,
+    value: k.hits,
+  }));
+  const secIpRows = security.ips.map((r) => ({
+    label: r.label,
+    value: r.hits,
   }));
 
   return (
@@ -242,6 +320,134 @@ export default async function AdminAnalytics() {
           </div>
         ) : (
           <BarChart rows={repeatLoginRows} color="var(--stamp-deep)" valueLabel="登录次数" />
+        )}
+      </div>
+
+      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
+        <div className="section-title">访客留存（本周活跃天数分布）</div>
+        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+          基于周轮换去标识化键（HMAC(ip|ua|week)，7 天后自动换新、跨周不可关联）：把本周有过 PV 的{" "}
+          {retention.total} 个访客按活跃天数分桶；「仅 1 天」≈ 新访客，「4-7 天」≈ 高频回访。
+        </div>
+        {retention.total === 0 ? (
+          <div className="empty" style={{ padding: "24px 10px" }}>
+            本周暂无留存数据（上线后向前累积）。
+          </div>
+        ) : (
+          <ShareBar parts={retentionParts} />
+        )}
+      </div>
+
+      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
+        <div className="section-title">登录时段分布（近 7 天）</div>
+        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+          登录/注册成功事件的 24 小时分布，用于发现异常时段的集中登录（撞库多发生在凌晨）。
+        </div>
+        <BarChart rows={loginHourRows} color="var(--stamp)" valueLabel="登录成功次数（按小时）" />
+      </div>
+
+      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
+        <div className="section-title">停留质量与退出页（今日）</div>
+        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+          深读率 = 详情页停留事件 / 详情页 PV（停留 ≥2 秒记一次，不记录毫秒）；跳出率 = 当日只浏览 1
+          页的访客占比；退出页 = 每个访客当日最后一次浏览的页面。
+        </div>
+        <div className="admin-grid" style={{ marginBottom: 14 }}>
+          <div className="stat">
+            <b>{deepReadRate}%</b>
+            <span>深读率（停留事件 / 详情 PV）</span>
+          </div>
+          <div className="stat">
+            <b>{Math.round(engagement.bounceRate * 100)}%</b>
+            <span>跳出率（当日仅 1 页访客）</span>
+          </div>
+          <div className="stat">
+            <b>{engagement.dwellVisitors}</b>
+            <span>产生停留的访客</span>
+          </div>
+          <div className="stat">
+            <b>{engagement.detailPv}</b>
+            <span>详情页 PV</span>
+          </div>
+        </div>
+        <div className="section-title" style={{ fontSize: 14 }}>
+          退出页 TOP10
+        </div>
+        {exitRows.length === 0 ? (
+          <div className="empty" style={{ padding: "16px 10px" }}>
+            今日暂无退出页数据。
+          </div>
+        ) : (
+          <BarChart rows={exitRows} color="var(--archive)" valueLabel="作为退出页的次数" />
+        )}
+      </div>
+
+      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
+        <div className="section-title">页面点击分布（近 7 天）</div>
+        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+          前端把视口切成 3×3 九宫格上报点击桶（不记录坐标原文/选择器/文本）；路径白名单外的点击
+          一律丢弃。共 {clickHeat.total} 条。
+        </div>
+        {clickPageRows.length === 0 ? (
+          <div className="empty" style={{ padding: "24px 10px" }}>
+            暂无点击数据。
+          </div>
+        ) : (
+          <>
+            <div style={{ marginBottom: 16 }}>
+              <GridHeat grid={clickHeat.grid} valueLabel="全站九宫格点击热力" />
+            </div>
+            <div className="section-title" style={{ fontSize: 14 }}>
+              点击最多的页面 TOP10
+            </div>
+            <BarChart rows={clickPageRows} color="var(--mustard)" valueLabel="页面内点击次数" />
+          </>
+        )}
+      </div>
+
+      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
+        <div className="section-title">爬虫画像（近 7 天）</div>
+        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+          识别到的公开爬虫请求（不进 PV/UV 口径），按品牌短名聚合；UA 原文不落库。共{" "}
+          {crawlers.total} 次。
+        </div>
+        {crawlerRows.length === 0 ? (
+          <div className="empty" style={{ padding: "24px 10px" }}>
+            近 7 天未记录到爬虫。
+          </div>
+        ) : (
+          <BarChart rows={crawlerRows} color="var(--archive)" valueLabel="抓取次数" />
+        )}
+      </div>
+
+      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
+        <div className="section-title">安全预警（近 24 小时）</div>
+        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+          后台入口探测 / 超大请求体 / 非法详情 id / 触发限流 四类信号；同一来源每分钟最多记 5 条
+          防风暴。持续走高的 IP 段建议在 nginx 层封禁。共 {security.total} 条。
+        </div>
+        {secKindRows.length === 0 ? (
+          <div className="empty" style={{ padding: "24px 10px" }}>
+            近 24 小时无安全事件。
+          </div>
+        ) : (
+          <>
+            <div style={{ marginBottom: 16 }}>
+              <BarChart
+                rows={secKindRows}
+                color="var(--stamp-deep)"
+                valueLabel="安全事件次数（按类型）"
+              />
+            </div>
+            <div className="section-title" style={{ fontSize: 14 }}>
+              来源 IP 段 TOP10
+            </div>
+            <BarChart
+              rows={secIpRows}
+              color="var(--stamp-deep)"
+              valueLabel="事件次数（按脱敏 IP 段）"
+            />
+          </>
         )}
       </div>
 

@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import { NextRequest, NextResponse } from "next/server";
 import { subscriberCount } from "@/lib/bus";
-import { DB_PATH } from "@/lib/db";
-import { parseStamp } from "@/lib/format";
+import { all, DB_PATH } from "@/lib/db";
+import { parseStamp, stampMinutesAgo } from "@/lib/format";
 import { getRecentRuns, getSources, getStats } from "@/lib/queries";
 import { isWorkerAuthorized, unauthorized } from "@/lib/worker-auth";
 
@@ -66,6 +66,17 @@ export async function GET(req: NextRequest) {
   });
 
   const mem = process.memoryUsage();
+  // 统计/安全事件量（近 24h 按 kind）：外部监控可直接对 sec 突增做告警规则
+  let statKindRows: Array<{ kind: string; c: number }> = [];
+  try {
+    // created_at 是站点时区墙钟字符串，必须用 stampMinutesAgo 口径（不能用 UTC toISOString）
+    statKindRows = await all<{ kind: string; c: number }>(
+      `SELECT kind, COUNT(*) AS c FROM stat_events WHERE created_at >= ? GROUP BY kind`,
+      [stampMinutesAgo(24 * 60)]
+    );
+  } catch {
+    statKindRows = [];
+  }
   const lines: string[] = [
     "# HELP zhxb_posts_total 已发布线报总数",
     "# TYPE zhxb_posts_total gauge",
@@ -107,6 +118,14 @@ export async function GET(req: NextRequest) {
     "# TYPE zhxb_memory_heap_used_bytes gauge",
     `zhxb_memory_heap_used_bytes ${mem.heapUsed}`,
   ];
+
+  // 统计与安全事件量：sec 突增可直接配告警规则（如 5 分钟 > 50 条）
+  lines.push("# HELP zhxb_stat_events_24h 近 24h stat_events 事件数（按 kind）");
+  lines.push("# TYPE zhxb_stat_events_24h gauge");
+  for (const row of statKindRows) {
+    const kind = row.kind.replace(/["\\\n]/g, " ");
+    lines.push(`zhxb_stat_events_24h{kind="${kind}"} ${Number(row.c)}`);
+  }
 
   // 逐源状态：label 带源 id 与名字，便于在 Grafana 里定位「哪个源停了多久」
   lines.push("# HELP zhxb_source_last_run_seconds 距上次运行的秒数（-1 表示从未运行）");

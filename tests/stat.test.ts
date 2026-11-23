@@ -425,6 +425,61 @@ test("老库升级：SCHEMA_SQL 不会在 v11 补列前给 stat_events 建 ip_la
   old.close();
 });
 
+test("v12/v13 老库升级：v11 结构逐列补齐后 recordStat 可写入，半列库不会崩溃", async () => {
+  const migrations = await import("../src/lib/migrations.ts");
+  const v12 = migrations.MIGRATIONS.find((m) => m.version === 12);
+  const v13 = migrations.MIGRATIONS.find((m) => m.version === 13);
+  assert.ok(v12 && v13, "缺少 v12/v13 迁移");
+  // guard 只调 db.run("SELECT ...")。better-sqlite3 原生实例没有 .run（compat 层才有），
+  // 直接传会在 guard 里抛 TypeError 被 catch 吞成 false——必须包一层 compat 形状；
+  // 类型上 MIGRATIONS 沿用 sql.js 的 Database 签名，这里断言后调用
+  const compat = (d: InstanceType<typeof Database>) =>
+    ({ run: (sql: string) => d.exec(sql) }) as unknown;
+  const asGuard = (g: unknown) => g as unknown as (d: unknown) => boolean;
+
+  // v11 已升级库：无 v12/v13 两列 → 两条迁移依次执行 → INSERT 14 列成功
+  const old = new Database(":memory:");
+  old.exec(`CREATE TABLE stat_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL, target_type TEXT NOT NULL, target_id INTEGER NOT NULL DEFAULT 0,
+    path TEXT NOT NULL DEFAULT '', channel_slug TEXT NOT NULL DEFAULT '',
+    visitor_key TEXT NOT NULL DEFAULT '', source_type TEXT NOT NULL DEFAULT 'direct',
+    source TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '',
+    region TEXT NOT NULL DEFAULT '', ip_label TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL)`);
+  assert.equal(asGuard(v12.guard)(compat(old)), false, "v11 结构应触发 v12");
+  for (const sql of v12.sql) old.exec(sql);
+  assert.equal(asGuard(v13.guard)(compat(old)), false, "补完 v12 后 v13 仍应触发");
+  for (const sql of v13.sql) old.exec(sql);
+  // 补列后 INSERT 14 列必须成功（缺列会静默失败让统计归零，这是 guard 的存在意义）
+  assert.doesNotThrow(() => {
+    old
+      .prepare(
+        `INSERT INTO stat_events (kind, target_type, target_id, path, channel_slug, visitor_key,
+         source_type, source, device, region, ip_label, visitor_stable, extra, created_at)
+       VALUES ('pageview', 'site', 0, '/', '', 'v', 'direct', '', 'desktop', '', '', 's', '', '2026-11-23 08:00:00')`
+      )
+      .run();
+  });
+  old.close();
+
+  // 半列库（手工只补了 extra）：v12 补 visitor_stable、v13 跳过 extra——单列迁移各管各列，
+  // 任何顺序都不会 duplicate column 崩溃启动（终审抓过合并迁移的这个坑）
+  const half = new Database(":memory:");
+  half.exec(`CREATE TABLE stat_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, target_type TEXT NOT NULL,
+    target_id INTEGER NOT NULL DEFAULT 0, path TEXT NOT NULL DEFAULT '',
+    channel_slug TEXT NOT NULL DEFAULT '', visitor_key TEXT NOT NULL DEFAULT '',
+    source_type TEXT NOT NULL DEFAULT 'direct', source TEXT NOT NULL DEFAULT '',
+    device TEXT NOT NULL DEFAULT '', region TEXT NOT NULL DEFAULT '',
+    ip_label TEXT NOT NULL DEFAULT '', extra TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL)`);
+  assert.equal(asGuard(v12.guard)(compat(half)), false, "缺 visitor_stable 应触发 v12");
+  for (const sql of v12.sql) half.exec(sql);
+  assert.equal(asGuard(v13.guard)(compat(half)), true, "已有 extra 应跳过 v13");
+  half.close();
+});
+
 test("stat-dimensions：设备/地域/脱敏 IP 均为粗分，不回显原文", () => {
   assert.equal(dims.classifyDevice("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)"), "mobile");
   assert.equal(dims.classifyDevice("Mozilla/5.0 (iPad; CPU OS 17_0)"), "tablet");
@@ -532,4 +587,140 @@ test("recordStat 第二参数 ip：仅 pageview 精确省市，事件对象不�
   const after = await stat.statDimensions();
   // statDimensions 只统计 pageview：click 不计入地域面板，故 huadong 只来自无 IP 的那条 PV
   assert.ok(after.regions.some((r) => r.label === "huadong" && r.pv === 1));
+});
+
+test("makeStableVisitorKey：同周稳定、跨周轮换、与按天键不同", () => {
+  const k1 = stat.makeStableVisitorKey({ ip: "1.2.3.4", ua: "UA" });
+  const k2 = stat.makeStableVisitorKey({ ip: "1.2.3.4", ua: "UA" });
+  assert.equal(k1, k2, "同周同 ip|ua 必须同键");
+  assert.equal(k1.length, 32);
+  const daily = stat.makeVisitorKey({ ip: "1.2.3.4", ua: "UA", day: "2026-11-23" });
+  assert.notEqual(k1, daily, "稳定键与日键口径隔离");
+  // 不同 ip/ua 必须不同键（碰撞会让留存虚高）
+  assert.notEqual(k1, stat.makeStableVisitorKey({ ip: "1.2.3.5", ua: "UA" }));
+  assert.notEqual(k1, stat.makeStableVisitorKey({ ip: "1.2.3.4", ua: "UA2" }));
+});
+
+test("访客深度分析：登录时段/留存/停留退出/点击热力/爬虫/安全往返", async () => {
+  await freshDb();
+  const pv = (over: Partial<StatRecord>): StatRecord => ({
+    kind: "pageview",
+    targetType: "site",
+    targetId: 0,
+    path: "/",
+    channelSlug: "",
+    visitorKey: "v-default",
+    sourceType: "direct",
+    source: "",
+    ...over,
+  });
+
+  // 登录时段：直接注入固定墙钟时间的 login 原始行（recordStat 的 created_at 由 todayStamp
+  // 决定、测试无法控时；db.insert 写的行与登录成功路径落库形态一致）
+  const loginAt = new Date(Date.now() - 2 * 86_400_000);
+  loginAt.setUTCHours(0, 30, 0, 0); // UTC 00:30 = 站点默认 UTC+8 的 08:30
+  // created_at 是站点墙钟字符串（UTC+8）：注入的行必须同样转成墙钟口径，否则桶位差 8 小时
+  const wallClock = new Date(loginAt.getTime() + 8 * 3600_000);
+  await db.insert(
+    `INSERT INTO stat_events (kind, target_type, target_id, path, channel_slug, visitor_key,
+       source_type, source, device, region, ip_label, visitor_stable, extra, created_at)
+     VALUES ('login', 'site', 0, '/login', '', 'lh1', 'direct', '', 'desktop', '', '9.9.9.*', '', '', ?)`,
+    [wallClock.toISOString().slice(0, 19).replace("T", " ")]
+  );
+  const hours = await stat.statLoginHours(7);
+  assert.equal(hours.length, 24);
+  assert.equal(hours[8].count, 1, "UTC 00:30 → 墙钟 08 时桶");
+  assert.equal(
+    hours.reduce((s, h) => s + h.count, 0),
+    1
+  );
+
+  // 留存：stable A 活跃 2 天、stable B 活跃 1 天（不同日由手动 UPDATE 制造不可靠，改用两条记录
+  // 同日 + visitor_stable 区分——分桶口径只看「本周活跃天数」，同日多访客各算 1 天）
+  await stat.recordStat(pv({ visitorKey: "r1", stableVisitorKey: "stableA" }));
+  await stat.recordStat(pv({ visitorKey: "r2", stableVisitorKey: "stableB" }));
+  // 空稳定键（v12 前老数据形态）不参与留存聚合
+  await stat.recordStat(pv({ visitorKey: "r3", stableVisitorKey: "" }));
+  const retention = await stat.statRetention();
+  // 同一查询窗口内 stableA/stableB 各出现 1 天 → 全部落「仅 1 天」桶
+  assert.equal(retention.total, 2);
+  assert.equal(retention.oneDay, 2);
+  assert.equal(retention.fewDays, 0);
+
+  // 停留与退出：详情页 2 PV + 1 dwell（深读率 50%），v9 当日只 1 页（跳出样本）
+  await stat.recordStat(pv({ targetType: "post", targetId: 1, path: "/p/1", visitorKey: "v9" }));
+  await stat.recordStat(pv({ targetType: "post", targetId: 2, path: "/p/2", visitorKey: "v9" }));
+  await stat.recordStat({
+    kind: "dwell",
+    targetType: "post",
+    targetId: 1,
+    path: "/p/1",
+    channelSlug: "",
+    visitorKey: "v9",
+    sourceType: "direct",
+    source: "",
+  });
+  const eng = await stat.statEngagement();
+  assert.equal(eng.detailPv, 2);
+  assert.equal(eng.dwellEvents, 1);
+  // 跳出口径按 visitor_key 当日全量：r1/r2/r3 各 1 页（单页）+ v9 两页 → 3/4
+  assert.equal(eng.bounceRate, 0.75);
+  // 退出页口径：每个当日访客恰好贡献一条（末次 PV）；created_at 秒级并列时取哪条不定，
+  // 所以只断言总量与首页命中，不断言 v9 的具体末次
+  assert.equal(
+    eng.exitPages.reduce((s, e) => s + e.exits, 0),
+    4,
+    "每个当日访客恰好一条退出页"
+  );
+  assert.ok(
+    eng.exitPages.some((e) => e.path === "/"),
+    "单页访客的退出页是其唯一页面"
+  );
+
+  // 点击热力：3 条 ui_click，g=1×2、g=9×1，坏 extra 忽略
+  await stat.recordStat(
+    pv({ kind: "ui_click", path: "/p/1", extra: '{"g":1,"el":"a"}', visitorKey: "c1" })
+  );
+  await stat.recordStat(
+    pv({ kind: "ui_click", path: "/p/1", extra: '{"g":1,"el":"b"}', visitorKey: "c1" })
+  );
+  await stat.recordStat(
+    pv({ kind: "ui_click", path: "/", extra: '{"g":9,"el":"u"}', visitorKey: "c2" })
+  );
+  await stat.recordStat(pv({ kind: "ui_click", path: "/", extra: "not-json", visitorKey: "c2" }));
+  const heat = await stat.statClickHeat(7);
+  assert.equal(heat.total, 4);
+  assert.equal(heat.grid[0], 2);
+  assert.equal(heat.grid[8], 1);
+  assert.deepEqual(
+    heat.pages.map((p) => p.path),
+    ["/p/1", "/"]
+  );
+
+  // 爬虫与安全
+  await stat.recordStat(
+    pv({
+      kind: "crawler",
+      sourceType: "crawler",
+      source: "Google",
+      visitorKey: "",
+      ipLabel: "6.6.6.*",
+    })
+  );
+  await stat.recordStat(
+    pv({
+      kind: "sec",
+      sourceType: "security",
+      source: "admin_blocked",
+      visitorKey: "",
+      ipLabel: "7.7.7.*",
+    })
+  );
+  const crawlers = await stat.statCrawlers(7);
+  assert.equal(crawlers.total, 1);
+  assert.deepEqual(crawlers.brands, [{ name: "Google", hits: 1 }]);
+  const sec = await stat.statSecurity();
+  assert.equal(sec.total, 1);
+  assert.deepEqual(sec.kinds, [{ name: "admin_blocked", hits: 1 }]);
+  assert.deepEqual(sec.ips, [{ label: "7.7.7.*", hits: 1 }]);
 });

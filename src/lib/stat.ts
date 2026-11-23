@@ -4,8 +4,9 @@ import { stamp, stampMinutesAgo } from "./format";
 import { lookupProvinceCity } from "./geoip";
 import { classifyDevice, classifyRegion, maskIpLabel, isCoarseRegion } from "./stat-dimensions";
 
-export type StatSourceType = "direct" | "search" | "external" | "utm";
-export type StatEventKind = "pageview" | "click" | "dwell" | "login";
+export type StatSourceType = "direct" | "search" | "external" | "utm" | "crawler" | "security";
+export type StatEventKind =
+  "pageview" | "click" | "dwell" | "login" | "ui_click" | "crawler" | "sec";
 export type StatTargetType = "site" | "post" | "channel" | "link";
 
 export type StatRecord = {
@@ -21,6 +22,10 @@ export type StatRecord = {
   device?: string;
   region?: string;
   ipLabel?: string;
+  /** 仅 pageview 写入：HMAC(ip|ua|week) 7 天轮换键，供本周留存分析。 */
+  stableVisitorKey?: string;
+  /** JSON 扩展（如 ui_click 的 {"g":5,"el":"a"}）；clip 到 120 字符。 */
+  extra?: string;
 };
 
 const clip = (value: unknown, max: number) => String(value ?? "").slice(0, max);
@@ -102,6 +107,23 @@ export function makeVisitorKey(input: { ip: string; ua: string; day: string }): 
 }
 
 /**
+ * 跨天稳定访客键（留存分析用）：HMAC(ip|ua|week)，week 是 7 天轮换桶（非自然周）。
+ * 隐私权衡：比 visitor_key（按天轮换）的可关联窗口放大到 ≤7 天，换取「本周第 N 天活跃」
+ * 的留存口径；跨周不可关联、仍不可还原 IP/UA。仅 pageview 写入，登录/点击不写。
+ */
+export function makeStableVisitorKey(input: { ip: string; ua: string }): string {
+  const salt =
+    process.env.STAT_VISITOR_SALT?.trim() ||
+    process.env.ADMIN_SECRET?.trim() ||
+    VISITOR_SALT_FALLBACK;
+  const week = Math.floor(Date.now() / (7 * 24 * 60 * 60 * 1000));
+  return createHmac("sha256", salt)
+    .update(`${input.ip}|${input.ua}|w${week}`)
+    .digest("hex")
+    .slice(0, 32);
+}
+
+/**
  * 站点时区墙钟时间。统一委托给 format.ts 的 stamp()：
  * 它按 TZ_OFFSET > SITE_TZ(IANA) > 默认 UTC+8 解析，与 getStats/queries 的
  * stampMinutesAgo 完全同口径，消除只配 SITE_TZ 时「今日」跨零点错位。
@@ -116,11 +138,29 @@ function todayDate(): string {
   return todayStamp().slice(0, 10);
 }
 
-// dwell 只进 stat_events 原始表，PV/UV/clicks 的日表与实时查询仍只认 pageview/click，
-// 因此加入白名单不会污染既有统计口径（见 statOverviewInner / rollupStatDay 的 kind 条件）。
-const KINDS = new Set<string>(["pageview", "click", "dwell", "login"]);
+// dwell/ui_click/crawler/sec 只进 stat_events 原始表，PV/UV/clicks 的日表与实时查询
+// 仍只认 pageview/click，因此加入白名单不会污染既有统计口径
+// （见 statOverviewInner / rollupStatDay 的 kind 条件）。
+// ui_click = 页面内点击（九宫格桶进 extra，与转链 click 完全隔离）；
+// crawler = 爬虫 UA 旁路（品牌名进 source）；sec = 安全事件（admin 拦截/413/404/429）。
+const KINDS = new Set<string>([
+  "pageview",
+  "click",
+  "dwell",
+  "login",
+  "ui_click",
+  "crawler",
+  "sec",
+]);
 const TARGET_TYPES = new Set<string>(["site", "post", "channel", "link"]);
-const SOURCE_TYPES = new Set<string>(["direct", "search", "external", "utm"]);
+const SOURCE_TYPES = new Set<string>([
+  "direct",
+  "search",
+  "external",
+  "utm",
+  "crawler",
+  "security",
+]);
 
 /**
  * 高频写：runNoCache 只落盘不清读缓存；任何失败都只 warn，统计不能拖垮主站。
@@ -140,8 +180,8 @@ export async function recordStat(event: StatRecord, ip?: string): Promise<void> 
     await runNoCache(
       `INSERT INTO stat_events
          (kind, target_type, target_id, path, channel_slug, visitor_key, source_type, source,
-          device, region, ip_label, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          device, region, ip_label, visitor_stable, extra, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         KINDS.has(event.kind) ? event.kind : "pageview",
         TARGET_TYPES.has(event.targetType) ? event.targetType : "site",
@@ -154,6 +194,8 @@ export async function recordStat(event: StatRecord, ip?: string): Promise<void> 
         clip(event.device, 16),
         clip(region, 32),
         clip(event.ipLabel, 48),
+        clip(event.stableVisitorKey, 64),
+        clip(event.extra, 120),
         todayStamp(),
       ]
     );
@@ -632,4 +674,271 @@ export async function rollupStatDay(
     [date]
   );
   return { date, events, days: Number(done?.c ?? 0) };
+}
+
+/* ==================== 访客深度分析（2026-11-23） ====================
+ * 登录时段 / 本周留存 / 停留质量与退出页 / 点击分布 / 爬虫 / 安全预警。
+ * 全部走 stat_events 现有索引（created_at / ip_label / kind），失败返回零值兜底，
+ * 与 statOverview/statDwellPosts 同口径：后台辅助数据不能让整页 500。
+ * ==================================================================== */
+
+export type StatLoginHours = { hour: number; count: number }[];
+
+/** 近 N 天登录时段分布（0-23 点，补零到 24 桶）。登录事件由 recordLoginStat 写入。 */
+export async function statLoginHours(days = 7): Promise<StatLoginHours> {
+  const window = Math.min(90, Math.max(1, Math.floor(days) || 7));
+  try {
+    const since = stampMinutesAgo(window * 24 * 60);
+    const rows = await all<{ h: string; c: number }>(
+      `SELECT substr(created_at, 12, 2) AS h, COUNT(*) AS c
+         FROM stat_events
+        WHERE kind = 'login' AND created_at >= ?
+        GROUP BY h`,
+      [since]
+    );
+    const map = new Map(rows.map((r) => [Number(r.h), Number(r.c)]));
+    return Array.from({ length: 24 }, (_, hour) => ({ hour, count: map.get(hour) ?? 0 }));
+  } catch (err) {
+    console.warn("[stat] statLoginHours 失败", err instanceof Error ? err.message : String(err));
+    return Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }));
+  }
+}
+
+export type StatRetention = {
+  total: number;
+  oneDay: number;
+  fewDays: number;
+  mostDays: number;
+};
+
+/**
+ * 留存画像（基于 visitor_stable = HMAC(ip|ua|week)，7 天轮换）：
+ * 把当前轮换桶内有过 pageview 的访客按「活跃天数」分桶：1 天 / 2-3 天 / 4-7 天。
+ * 查询窗口必须与轮换桶对齐（取当前桶起点到 now，而不是滚动 now-7d）——
+ * 滚动窗口必然跨一次轮换点，会把连续活跃的访客拆成两个键、虚增 total 与「仅 1 天」桶。
+ * visitor_stable 为空（v12 前的老数据或登录事件）不参与聚合，向前累积。
+ */
+export async function statRetention(): Promise<StatRetention> {
+  const fallback: StatRetention = { total: 0, oneDay: 0, fewDays: 0, mostDays: 0 };
+  try {
+    // 当前 7 天轮换桶的起点（epoch 桶，与时区无关）：键在该时刻统一切换。
+    // 必须用 stamp(精确到秒) 而非 stampMinutesAgo(分钟取整)——分钟向上取整会把
+    // 轮换点前 ≤60 秒的旧键 PV 错误卷进窗口，残余「跨桶虚增」。
+    const weekMs = 7 * 24 * 60 * 60 * 1000;
+    const bucketStart = stamp(new Date(Math.floor(Date.now() / weekMs) * weekMs));
+    const rows = await all<{ days: number }>(
+      `SELECT COUNT(DISTINCT substr(created_at, 1, 10)) AS days
+         FROM stat_events
+        WHERE kind = 'pageview' AND visitor_stable <> ''
+          AND created_at >= ?
+        GROUP BY visitor_stable`,
+      [bucketStart]
+    );
+    const buckets = [0, 0, 0];
+    for (const r of rows) {
+      const d = Number(r.days ?? 0);
+      if (d >= 4) buckets[2] += 1;
+      else if (d >= 2) buckets[1] += 1;
+      else if (d === 1) buckets[0] += 1;
+    }
+    return { total: rows.length, oneDay: buckets[0], fewDays: buckets[1], mostDays: buckets[2] };
+  } catch (err) {
+    console.warn("[stat] statRetention 失败", err instanceof Error ? err.message : String(err));
+    return fallback;
+  }
+}
+
+export type StatEngagement = {
+  detailPv: number;
+  dwellEvents: number;
+  dwellVisitors: number;
+  bounceRate: number;
+  exitPages: Array<{ path: string; exits: number }>;
+};
+
+/**
+ * 停留质量与退出页（今日口径）：
+ * - 深读率：dwell 事件数 / 详情页 PV（dwell = 页面停留 ≥2 秒上报一次，无毫秒值，见 api/events）；
+ * - 跳出率：当日只产生 1 次 pageview 的访客占比；
+ * - 退出页：当日每个 visitor_key 最后一次 pageview 的 path 分布（窗口函数取末次）。
+ */
+export async function statEngagement(): Promise<StatEngagement> {
+  const fallback: StatEngagement = {
+    detailPv: 0,
+    dwellEvents: 0,
+    dwellVisitors: 0,
+    bounceRate: 0,
+    exitPages: [],
+  };
+  try {
+    const dayStart = `${todayDate()} 00:00:00`;
+    const nextDayDate = new Date(`${todayDate()}T00:00:00.000Z`);
+    nextDayDate.setUTCDate(nextDayDate.getUTCDate() + 1);
+    const dayEnd = `${nextDayDate.toISOString().slice(0, 10)} 00:00:00`;
+    const inDay = "created_at >= ? AND created_at < ?";
+
+    const dwell = await one<{ events: number; visitors: number }>(
+      `SELECT COUNT(*) AS events, COUNT(DISTINCT visitor_key) AS visitors
+         FROM stat_events WHERE kind = 'dwell' AND ${inDay}`,
+      [dayStart, dayEnd]
+    );
+    const detail = await one<{ pv: number }>(
+      `SELECT COUNT(*) AS pv FROM stat_events WHERE kind = 'pageview' AND target_type = 'post' AND ${inDay}`,
+      [dayStart, dayEnd]
+    );
+    const bounce = await one<{ single: number; total: number }>(
+      `SELECT COUNT(CASE WHEN c = 1 THEN 1 END) AS single, COUNT(*) AS total
+         FROM (SELECT COUNT(*) AS c FROM stat_events
+                WHERE kind = 'pageview' AND visitor_key <> '' AND ${inDay}
+                GROUP BY visitor_key)`,
+      [dayStart, dayEnd]
+    );
+    // SQLite 3.25+ 支持窗口函数；better-sqlite3 / sql.js 均内置新版
+    const exits = await all<{ path: string; exits: number }>(
+      `SELECT path, COUNT(*) AS exits
+         FROM (SELECT visitor_key, path,
+                      ROW_NUMBER() OVER (PARTITION BY visitor_key ORDER BY created_at DESC) AS rn
+                 FROM stat_events
+                WHERE kind = 'pageview' AND visitor_key <> '' AND ${inDay})
+        WHERE rn = 1 AND path <> ''
+        GROUP BY path
+        ORDER BY exits DESC
+        LIMIT 10`,
+      [dayStart, dayEnd]
+    );
+    const dwellEvents = Number(dwell?.events ?? 0);
+    const detailPv = Number(detail?.pv ?? 0);
+    const bounceTotal = Number(bounce?.total ?? 0);
+    return {
+      detailPv,
+      dwellEvents,
+      dwellVisitors: Number(dwell?.visitors ?? 0),
+      // 分母为 0 时跳出率按 0 处理，避免 NaN 渲染
+      bounceRate: bounceTotal > 0 ? Number(bounce?.single ?? 0) / bounceTotal : 0,
+      exitPages: exits.map((r) => ({ path: String(r.path ?? ""), exits: Number(r.exits ?? 0) })),
+    };
+  } catch (err) {
+    console.warn("[stat] statEngagement 失败", err instanceof Error ? err.message : String(err));
+    return fallback;
+  }
+}
+
+export type StatClickHeat = {
+  total: number;
+  pages: Array<{ path: string; clicks: number }>;
+  grid: number[];
+};
+
+/**
+ * 页面点击分布（近 7 天 ui_click）：TOP 路径 + 全站九宫格占比。
+ * extra = {"g":1..9,"el":"a|button|other"}，g 是视口九宫格桶（左上=1，右下=9）。
+ */
+export async function statClickHeat(days = 7): Promise<StatClickHeat> {
+  const fallback: StatClickHeat = { total: 0, pages: [], grid: Array<number>(9).fill(0) };
+  try {
+    const since = stampMinutesAgo(Math.min(90, Math.max(1, Math.floor(days) || 7)) * 24 * 60);
+    const rows = await all<{ extra: string }>(
+      `SELECT extra FROM stat_events
+        WHERE kind = 'ui_click' AND created_at >= ? AND extra <> ''
+        ORDER BY created_at DESC LIMIT 20000`,
+      [since]
+    );
+    const grid = Array<number>(9).fill(0);
+    const byPath = new Map<string, number>();
+    let total = 0;
+    for (const r of rows) {
+      let g = 0;
+      try {
+        const parsed = JSON.parse(r.extra) as { g?: unknown };
+        const n = Number(parsed.g);
+        if (Number.isInteger(n) && n >= 1 && n <= 9) g = n;
+      } catch {
+        /* extra 损坏按无桶处理 */
+      }
+      total += 1;
+      if (g > 0) grid[g - 1] += 1;
+    }
+    // 路径聚合单独查（GROUP BY 走索引，比在 JS 里聚合 2 万行省内存）
+    const pathRows = await all<{ path: string; c: number }>(
+      `SELECT path, COUNT(*) AS c FROM stat_events
+        WHERE kind = 'ui_click' AND created_at >= ? AND path <> ''
+        GROUP BY path ORDER BY c DESC LIMIT 10`,
+      [since]
+    );
+    for (const r of pathRows) byPath.set(String(r.path), Number(r.c));
+    return {
+      total,
+      pages: pathRows.map((r) => ({ path: String(r.path), clicks: Number(r.c) })),
+      grid,
+    };
+  } catch (err) {
+    console.warn("[stat] statClickHeat 失败", err instanceof Error ? err.message : String(err));
+    return fallback;
+  }
+}
+
+export type StatCrawlers = { total: number; brands: Array<{ name: string; hits: number }> };
+
+/** 爬虫画像（近 N 天 crawler 事件）：按品牌（source 列）TOP。UA 原文不落库。 */
+export async function statCrawlers(days = 7): Promise<StatCrawlers> {
+  try {
+    const since = stampMinutesAgo(Math.min(90, Math.max(1, Math.floor(days) || 7)) * 24 * 60);
+    const rows = await all<{ source: string; c: number }>(
+      `SELECT CASE WHEN source = '' THEN 'other' ELSE source END AS source, COUNT(*) AS c
+         FROM stat_events
+        WHERE kind = 'crawler' AND created_at >= ?
+        GROUP BY source ORDER BY c DESC LIMIT 10`,
+      [since]
+    );
+    const totalRow = await one<{ c: number }>(
+      `SELECT COUNT(*) AS c FROM stat_events WHERE kind = 'crawler' AND created_at >= ?`,
+      [since]
+    );
+    return {
+      total: Number(totalRow?.c ?? 0),
+      brands: rows.map((r) => ({ name: String(r.source), hits: Number(r.c) })),
+    };
+  } catch (err) {
+    console.warn("[stat] statCrawlers 失败", err instanceof Error ? err.message : String(err));
+    return { total: 0, brands: [] };
+  }
+}
+
+export type StatSecurity = {
+  total: number;
+  kinds: Array<{ name: string; hits: number }>;
+  ips: Array<{ label: string; hits: number }>;
+};
+
+/** 安全预警（近 24h sec 事件）：按信号类型 + 脱敏 IP 段 TOP（idx_stat_events_ip_label 现成）。 */
+export async function statSecurity(): Promise<StatSecurity> {
+  try {
+    const since = stampMinutesAgo(24 * 60);
+    const kinds = await all<{ source: string; c: number }>(
+      `SELECT CASE WHEN source = '' THEN 'other' ELSE source END AS source, COUNT(*) AS c
+         FROM stat_events
+        WHERE kind = 'sec' AND created_at >= ?
+        GROUP BY source ORDER BY c DESC LIMIT 10`,
+      [since]
+    );
+    const ips = await all<{ ip_label: string; c: number }>(
+      `SELECT CASE WHEN ip_label = '' THEN 'unknown' ELSE ip_label END AS ip_label, COUNT(*) AS c
+         FROM stat_events
+        WHERE kind = 'sec' AND created_at >= ?
+        GROUP BY ip_label ORDER BY c DESC LIMIT 10`,
+      [since]
+    );
+    const totalRow = await one<{ c: number }>(
+      `SELECT COUNT(*) AS c FROM stat_events WHERE kind = 'sec' AND created_at >= ?`,
+      [since]
+    );
+    return {
+      total: Number(totalRow?.c ?? 0),
+      kinds: kinds.map((r) => ({ name: String(r.source), hits: Number(r.c) })),
+      ips: ips.map((r) => ({ label: String(r.ip_label), hits: Number(r.c) })),
+    };
+  } catch (err) {
+    console.warn("[stat] statSecurity 失败", err instanceof Error ? err.message : String(err));
+    return { total: 0, kinds: [], ips: [] };
+  }
 }

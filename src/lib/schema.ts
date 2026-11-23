@@ -280,6 +280,10 @@ CREATE TABLE IF NOT EXISTS stat_events (
   device TEXT NOT NULL DEFAULT '',
   region TEXT NOT NULL DEFAULT '',
   ip_label TEXT NOT NULL DEFAULT '',
+  -- visitor_stable：HMAC(ip|ua|week) 7 天轮换键（仅 pageview 写入），供本周留存分析；
+  -- extra：JSON 扩展（如 ui_click 的 {"g":5,"el":"a"} 九宫格桶），老库靠 migrations v12 补列。
+  visitor_stable TEXT NOT NULL DEFAULT '',
+  extra TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_stat_events_created ON stat_events (created_at);

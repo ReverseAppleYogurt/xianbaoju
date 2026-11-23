@@ -111,3 +111,45 @@ export function isCrawlerUserAgent(ua: string | null | undefined): boolean {
   if (!ua) return false;
   return CRAWLER_UA_RE.test(ua.trim());
 }
+
+/**
+ * 爬虫品牌识别（供 crawler 事件的 source 列）：只认 CRAWLER_UA_RE 同一清单里的公开标识，
+ * 返回稳定短名；未命中返回空串。与判定函数分开是为了不改动既有正则语义与测试断言。
+ * UA 原文仍不落库——只落这里产出的品牌短名。
+ */
+const CRAWLER_BRANDS: Array<[RegExp, string]> = [
+  [/google-?inspectiontool|google-?read-?aloud|googlebot/i, "Google"],
+  [/baiduspider/i, "Baidu"],
+  [/bingbot|bingpreview/i, "Bing"],
+  [/yandexbot/i, "Yandex"],
+  [/duckduckbot/i, "DuckDuckGo"],
+  [/sogou/i, "Sogou"],
+  [/360spider/i, "360"],
+  [/yisouspider/i, "Yisou"],
+  [/slurp/i, "Yahoo"],
+  [/facebookexternalhit|facebot/i, "Facebook"],
+  [/twitterbot/i, "Twitter"],
+  [/linkedinbot/i, "LinkedIn"],
+  [/whatsapp/i, "WhatsApp"],
+  [/telegrambot/i, "Telegram"],
+  [/applebot/i, "Apple"],
+  [/ahrefsbot/i, "Ahrefs"],
+  [/semrushbot/i, "Semrush"],
+  [/mj12bot/i, "MJ12"],
+  [/dotbot/i, "DotBot"],
+  [/petalbot/i, "Petal"],
+  [/bytespider/i, "ByteDance"],
+  [/chrome-lighthouse/i, "Lighthouse"],
+  [/gtmetrix/i, "GTmetrix"],
+  [/uptimerobot/i, "UptimeRobot"],
+  [/datadog/i, "Datadog"],
+  [/newrelicpinger/i, "NewRelic"],
+  [/statuscake/i, "StatusCake"],
+  [/pingdom/i, "Pingdom"],
+];
+
+export function crawlerBrand(ua: string | null | undefined): string {
+  if (!ua) return "";
+  const hit = CRAWLER_BRANDS.find(([re]) => re.test(ua));
+  return hit ? hit[1] : "";
+}

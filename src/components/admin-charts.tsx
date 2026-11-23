@@ -224,3 +224,56 @@ export function ShareBar({
     </>
   );
 }
+
+/**
+ * 九宫格点击热力：把视口 3×3 分桶的点击量画成色块矩阵（左上=1 … 右下=9）。
+ * 色深按占比线性映射，最大值占满主题色、0 值沉底色；纯 SVG/Div，无客户端脚本。
+ */
+export function GridHeat({ grid, valueLabel = "点击量" }: { grid: number[]; valueLabel?: string }) {
+  if (grid.length !== 9) return null;
+  const max = Math.max(1, ...grid);
+  const total = grid.reduce((s, v) => s + v, 0);
+  if (total <= 0) return null;
+  return (
+    <div
+      role="img"
+      aria-label={`九宫格点击热力：${grid.map((v, i) => `格${i + 1} ${v}`).join("，")}`}
+      style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 4, maxWidth: 320 }}
+    >
+      {grid.map((v, i) => {
+        const ratio = v / max;
+        return (
+          <div
+            key={i}
+            title={`格${i + 1}：${v} 次（${((v / total) * 100).toFixed(1)}%）`}
+            style={{
+              background: "var(--paper-sink)",
+              borderRadius: 3,
+              minHeight: 56,
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "center",
+              fontSize: 12,
+              position: "relative",
+            }}
+          >
+            {/* 强度层：主题色 + opacity 线性映射（不用 color-mix，兼容旧内核） */}
+            <div
+              style={{
+                position: "absolute",
+                inset: 0,
+                background: "var(--stamp)",
+                opacity: ratio * 0.85,
+                borderRadius: 3,
+              }}
+            />
+            <span style={{ position: "relative" }}>{v}</span>
+          </div>
+        );
+      })}
+      <div className="dim" style={{ fontSize: 11, gridColumn: "1 / -1", marginTop: 2 }}>
+        {valueLabel}（左上=视口左上角，共 {total} 次）
+      </div>
+    </div>
+  );
+}

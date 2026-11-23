@@ -1,3 +1,4 @@
+import ClickTracker from "@/components/click-tracker";
 import Footer from "@/components/footer";
 import Masthead from "@/components/masthead";
 import Sidebar from "@/components/sidebar";
@@ -31,6 +32,7 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
         </main>
       </div>
       <Footer />
+      <ClickTracker />
     </>
   );
 }

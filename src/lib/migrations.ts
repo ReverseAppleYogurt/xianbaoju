@@ -257,6 +257,38 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_stat_events_ip_label ON stat_events (ip_label, created_at)`,
     ],
   },
+  {
+    // 访客留存键（2026-11-23）。visitor_stable = HMAC(ip|ua|week)：7 天轮换的跨天稳定键——
+    // 同一轮换桶内可识别「本周第 N 天活跃」，跨桶不可关联，隐私窗口 ≤7 天；
+    // 比「无 day 的 HMAC」长期追踪弱一档。仅 pageview 写入。
+    // 单列单迁移 + 单列 guard：合在一条迁移里用联合探测，极端「半列库」会 duplicate column 崩溃启动。
+    version: 12,
+    name: "stat_events_visitor_stable",
+    guard: (db) => {
+      try {
+        db.run("SELECT visitor_stable FROM stat_events LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE stat_events ADD COLUMN visitor_stable TEXT NOT NULL DEFAULT ''`],
+  },
+  {
+    // 页面点击分布埋点（2026-11-23）。extra = JSON（如 {"g":5,"el":"a"}）：
+    // 九宫格桶与元素类别，供点击热力面板；老数据为空串不参与聚合。
+    version: 13,
+    name: "stat_events_click_extra",
+    guard: (db) => {
+      try {
+        db.run("SELECT extra FROM stat_events LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE stat_events ADD COLUMN extra TEXT NOT NULL DEFAULT ''`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

@@ -4,14 +4,22 @@ import { adminGateBlocks, isAdminPath } from "./lib/admin-gate";
 import { isOversizedRequest } from "./lib/body-guard";
 import { clientIpFromHeaders } from "./lib/client-ip";
 import { buildCsp, cspDisabledReason, cspEnabled } from "./lib/csp";
-import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./lib/stat";
+import {
+  classifyTraffic,
+  makeStableVisitorKey,
+  makeVisitorKey,
+  recordStat,
+  todayStamp,
+} from "./lib/stat";
 import { classifyDevice, classifyRegion, maskIpLabel } from "./lib/stat-dimensions";
 import {
+  crawlerBrand,
   isCrawlerUserAgent,
   isProbeUserAgent,
   POST_ID_RE,
   shouldCollectPv,
 } from "./lib/stat-collect";
+import { rateLimit } from "./lib/ratelimit";
 
 /**
  * Next 16 的 proxy（原 middleware）：
@@ -58,8 +66,30 @@ function collectPageview(req: NextRequest, pathname: string): void {
     // 管理员本人在前台浏览、自家健康检查探针都不计入统计：
     // 前者避免「自己看一眼就让 PV+1 / 占掉一个 UV」，后者避免 self-heal 每 6s 打首页灌水。
     if (verifyAdminSessionToken(req.cookies.get(ADMIN_COOKIE_NAME)?.value)) return;
+    // 保留字面量形式：stat-collect.test 的守护断言按源码顺序校验豁免先于 recordStat
     if (isProbeUserAgent(req.headers.get("user-agent"))) return;
-    if (isCrawlerUserAgent(req.headers.get("user-agent"))) return;
+    const ua = req.headers.get("user-agent") ?? "";
+    // 爬虫不再静默丢弃：记一条 crawler 事件（品牌名进 source），供后台爬虫画像。
+    // 每 IP 节流防表膨胀：120/min——正常引擎抓取可达每秒数页，10/min 会严重低估。
+    if (isCrawlerUserAgent(ua)) {
+      const ip0 = clientIpFromHeaders(req.headers);
+      if (rateLimit(`crawl:${ip0}`, ip0 === "local" ? 1200 : 120, 60_000).ok) {
+        void recordStat({
+          kind: "crawler",
+          targetType: "site",
+          targetId: 0,
+          path: pathname,
+          channelSlug: "",
+          visitorKey: "",
+          sourceType: "crawler",
+          source: crawlerBrand(ua),
+          device: classifyDevice(ua),
+          region: classifyRegion(ip0),
+          ipLabel: maskIpLabel(ip0),
+        }).catch(() => {});
+      }
+      return;
+    }
 
     const postMatch = /^\/p\/([^/]+)\/?$/.exec(pathname);
     const channelMatch = /^\/c\/([^/]+)\/?$/.exec(pathname);
@@ -67,7 +97,6 @@ function collectPageview(req: NextRequest, pathname: string): void {
     const targetId = postMatch ? Number(postMatch[1]) : 0;
     const { sourceType, source } = classifyTraffic(req.headers.get("referer"), req.nextUrl);
     const ip = clientIpFromHeaders(req.headers);
-    const ua = req.headers.get("user-agent") ?? "";
     void recordStat(
       {
         kind: "pageview",
@@ -77,6 +106,8 @@ function collectPageview(req: NextRequest, pathname: string): void {
         path: pathname,
         channelSlug: channelMatch?.[1] ?? "",
         visitorKey: makeVisitorKey({ ip, ua, day: todayStamp().slice(0, 10) }),
+        // 周轮换稳定键：只在本自然周内可关联，供留存面板（详见 stat.ts makeStableVisitorKey）
+        stableVisitorKey: makeStableVisitorKey({ ip, ua }),
         sourceType,
         source,
         // 全部是粗分/脱敏值：设备大类、国内大区、IPv4 /24 掩码，无完整 IP/UA 原文落库
@@ -89,6 +120,33 @@ function collectPageview(req: NextRequest, pathname: string): void {
     ).catch(() => {});
   } catch {
     /* 统计失败绝不影响主站响应 */
+  }
+}
+
+/**
+ * 安全事件旁路（admin 拦截 / 413 / 非法详情 id / events 429）：kind=sec，信号类型进 source。
+ * 不存完整 IP/UA（同 PV 口径）；每 IP 节流，防扫描器风暴把 stat_events 写爆。
+ */
+function recordSecEvent(req: NextRequest, pathname: string, signal: string): void {
+  try {
+    const ip = clientIpFromHeaders(req.headers);
+    if (!rateLimit(`sec:${ip}`, ip === "local" ? 600 : 5, 60_000).ok) return;
+    const ua = req.headers.get("user-agent") ?? "";
+    void recordStat({
+      kind: "sec",
+      targetType: "site",
+      targetId: 0,
+      path: pathname,
+      channelSlug: "",
+      visitorKey: "",
+      sourceType: "security",
+      source: signal,
+      device: classifyDevice(ua),
+      region: classifyRegion(ip),
+      ipLabel: maskIpLabel(ip),
+    }).catch(() => {});
+  } catch {
+    /* 安全埋点失败绝不影响响应 */
   }
 }
 
@@ -123,6 +181,7 @@ export function proxy(req: NextRequest) {
       transferEncoding: req.headers.get("transfer-encoding"),
     })
   ) {
+    recordSecEvent(req, pathname, "oversize");
     return applyCspHeaders(new NextResponse("payload too large", { status: 413 }), policy);
   }
 
@@ -152,10 +211,12 @@ export function proxy(req: NextRequest) {
     })
   ) {
     console.warn(JSON.stringify({ event: "admin_access_blocked", path: pathname.slice(0, 60) }));
+    recordSecEvent(req, pathname, "admin_blocked");
     return applyCspHeaders(hardNotFound(req, requestHeaders), policy);
   }
 
   if (matched && !POST_ID_RE.test(matched[1])) {
+    recordSecEvent(req, pathname, "bad_post_id");
     return applyCspHeaders(hardNotFound(req, requestHeaders), policy);
   }
 
