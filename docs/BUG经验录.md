@@ -1613,3 +1613,77 @@
 ### 32.7 一句话
 
 > 放宽门禁只在「确定路径」上放宽并配负向自检；共享工作区的运维脚本随时会被并发会话归档，verify 是否真跑过看新证据目录不看进程；部署锚点记部署时刻的 SHA，远端之后前进属正常；线上验收用真实数据打真实端点，并先防 CRLF 与「无 sqlite3 CLI」两个环境前提；路径做字符串比对前先关 `core.quotepath`，否则中文文件名必被误判成越界。
+
+## 三十三、统计细化与召回链路（2026-11-23）：迁移、外部链接、UA 三组坑
+
+> 一天内连做「设备型号/OS/浏览器细化 + UA-CH 预埋 + 邮件订阅与每日精选」，独立评审与终审共抓到 3 个阻断/重要级、10 余个次要项。以下 7 条都是**已被测试或线上数据证实**的模式，不是推测。证据：`artifacts/verify-ci-8e9d5cd.json`、`_verify-live-device.txt`、`_e2e-subscribe.txt`、`_poll-deploy-growth2.txt`。
+
+### 33.1 一条迁移只加一列：合并迁移在「半列库」上会 duplicate column 崩溃启动
+
+- **现象**：v12 一条迁移同时 `ADD COLUMN visitor_stable` + `ADD COLUMN extra`，guard 用一条 `SELECT visitor_stable, extra` 联合探测。终审指出：若某库历史上「手工只补了一列」，guard 返回 false → 迁移执行两条 ALTER → 第二条 `duplicate column` 抛错 → 迁移回滚 → **启动失败**。
+- **根因**：把「是否需要补列」当成一个整体判断，而 ALTER 是逐条执行、无事务级幂等。SQLite 的 `ADD COLUMN` 没有 `IF NOT EXISTS`。
+- **修复**：拆成 v12（visitor_stable）与 v13（extra）两条单列迁移，各自单列 guard；v14/v15/v16 设备三列同样单列单迁移。测试补「半列库」场景：v12 触发、v13 跳过。
+- **规则**：**一条迁移只加一列，guard 只探该列**。需要加 N 列就写 N 条迁移；这样任何「部分已应用」的状态都能自愈。另：guard 里的探测 SQL 只 SELECT 目标列，不要顺手多查（多查会让「别的列缺失」被误判成本列缺失）。
+- **反面教训**：上一版 guard 注释写「逐列探测」，实现却是联合探测——**注释与实现不一致本身就是缺陷信号**，终审正是靠读注释与代码对不上才追到这条。
+
+### 33.2 探针函数的 `catch { return false }` 会把环境差异吞成「正确结果」
+
+- **现象**：给迁移 guard 写测试时直接传 better-sqlite3 实例，测试「通过」了（guard 返回 false，与预期一致）。实际上 better-sqlite3 原生实例**没有 `.run()`**（那是项目 compat 层的方法），guard 内部 `db.run(...)` 抛 `TypeError`，被 catch 吞掉 → 返回 false。**测试验证的是「TypeError 被吞」，不是「列存在与否」**。
+- **根因**：`try/catch` + `return false` 的探针把三类完全不同的情况归并成同一返回值：列不存在（真判断）、连接/驱动错误（环境问题）、SQL 语法错（代码问题）。
+- **修复**：测试里包一层与生产一致的 compat 形状 `{ run: (sql) => db.exec(sql) }` 再调用 guard；并额外断言「补列后 guard 必须返回 true」——这一步才能区分「真探测」与「恒 false」。
+- **规则**：任何「catch 后返回中性值」的函数，测试必须**成对断言两个方向**（该 false 时 false、该 true 时 true）。只有单向断言时，一个永远返回 false 的实现也能全绿。同类：`lookupProvinceCity` 的 catch 返回空串，必须同时测「命中返回省市」与「不命中返回空」。
+
+### 33.3 脚本与 Web 应用共享代码：单份 `.mjs` 或进容器，别做「测试测 A、生产跑 B」
+
+- **现象**：每日精选脚本 `send-digest.mjs` 最初 `import src/lib/digest.ts`（链上有 db→geoip→ip2region）。本地 `npm run digest:dry` 正常，**线上宿主机执行直接失败**：`Cannot find package 'ip2region'`——宿主机 `/srv/xianbaoju/node_modules` 不完整；且镜像 runner 阶段只 COPY 了 `scripts/backup.mjs`，容器里也没有该脚本。
+- **根因**：假设「脚本在宿主跑 = 有完整 node_modules」。实际这套部署里完整依赖只在镜像内；宿主只有 web 应用运行不需要的精简依赖（或者根本没有）。
+- **修复**：把选品 SQL / 模板 / 订阅者读写抽成 `deploy/digest/send-digest` + `deploy/digest-core.mjs`（纯 `.mjs`，只接收调用方传入的 better-sqlite3 实例，不 import `src/`），cron 改为 `docker exec <active容器> node digest/send-digest.mjs` 在容器内执行；单测 `import` 同一份 `digest-core.mjs`。
+- **规则**：① cron/运维脚本要么**纯 JS 无 `src/` 依赖**、要么**进容器执行**，二者选一；② 绝不允许「`src/lib` 一份生产实现 + `scripts/` 另一份实现、测试只测前者」——那是评审明确反对的漂移源（本轮最初就是双实现，被评审打回重做成单份）。③ 判断脚本能否在宿主跑，不要看本地绿，要看**宿主的 node_modules 是否是应用运行所需的完整集合**。
+
+### 33.4 门禁约束的是目录语义，不是「某一行 COPY」——解法是调整归属，不是放宽检查
+
+- **现象**：把 digest 脚本放进 `scripts/` 后，CI `build-context` 门禁红：`runner 仍在 COPY scripts/ 目录中的其它文件`。该规则的存在理由是「防止把运维脚本与固定测试凭据带进镜像」。
+- **错误解法**（没做，但很容易做）：改 `check-build-context.mjs` 允许这两个文件——那是信任根，且会削弱「scripts/ 整体不进镜像」的长期保护。
+- **正确解法**：认识到 digest cron 脚本的**归属是 `deploy/`（运维编排）而非 `scripts/`（开发/运维混合）**，用 `git mv` 移到 `deploy/digest/`，Dockerfile 从 `/app/deploy/digest/` COPY 到 `/app/digest/`；`package.json`、cron、单测路径同步。
+- **规则**：门禁报「某目录不许做 X」时，先问「这个文件在语义上属于该目录吗」；归属错了就挪位置，归属对了才谈例外（且例外需人工审批）。把「绕开门禁」伪装成「重构」也算违规——判断标准是目录语义是否真的变了。
+
+### 33.5 给用户发链接，必须用「用户此刻能访问的来源」，不能用配置里的理想域名
+
+- **现象**：`NEXT_PUBLIC_SITE_URL=https://xianbaoju.com`（为备案后准备），但当前 443 未开、只有 80 可用。确认信/退订链接若按配置拼 `https://`，用户点开**必然失败**（浏览器直接连不上）。
+- **根因**：`siteOrigin()` 优先读配置，把「部署目标态」当成「当前可访问态」。配置项在协议/域名切换期是**未来态**，不是现状。
+- **修复**：`siteOrigin()` 改为优先用当前请求的 `x-forwarded-host` / `x-forwarded-proto`（用户正在用哪个地址访问，就用哪个回信），配置只作「无请求上下文」时的回退；cron 侧显式传 `SITE_URL=http://xianbaoju.com`（80 已验证 200）。
+- **规则**：任何发给终端用户的绝对链接（邮件、webhook 回跳、分享卡），来源优先级是**当前请求 > 环境探测 > 配置**。切 HTTPS/CDN/域名前，先全链路 grep `NEXT_PUBLIC_SITE_URL` 之类配置的消费点，逐一确认「当前可访问」。
+- **验证方式**：`curl -s -o /dev/null -w "%{http_code}" https://域名` 与 `http://域名` 各打一次，用结果说话，不要假设备案后才有问题。
+
+### 33.6 UA 无法可靠区分时**留空**，任何「疑似」启发式都会误标主流流量
+
+- **现象**：为识别 iPadOS 13+ 桌面模式（UA 与 macOS 完全一致），加了启发式「Macintosh + 无 Mobile/ 且带 Safari → 标 iPad (疑似)」。评审指出：**macOS 上所有浏览器都满足该条件**（Chrome/Edge UA 也以 `Safari/537.36` 结尾），等于把整个桌面 Mac 流量标成 iPad，同时系统榜写 macOS，面板自相矛盾。
+- **根因**：把「无法区分」当成「可以用启发式猜」，而启发式命中的是**多数派**而不是目标群体（真实 Mac 用户远多于 iPad 桌面模式）。
+- **修复**：删除该分支，桌面端 model 留空；面板文案如实写「苹果设备 UA 不含具体机型」。
+- **规则**：① 统计字段的默认值应是**未知/空**，不是猜测值；② 写启发式前先问「这个条件命中的是目标群体还是多数派」；③ 测试样本必须覆盖**主流正常流量**（本轮最初只测 iPhone/Android，缺 Mac 样本，所以缺陷没被测试拦住——补 Mac Chrome / Mac Safari 两个守护后修复才成立）。
+- **附加**：顺带修掉三个同类「正则捕获组」缺陷：`Firefox/(\d+)|FxiOS/(\d+)` 两个捕获组只读 `m[1]` 导致 iOS Firefox 永远无版本；`baiduboxapp|baidubrowser/?(\d+)?` 交替分支无捕获组导致百度壳永远无版本；`QQ/(\d+)` 把手机 QQ（IM App）记成 QQ 浏览器。**规则**：`pick(正则, 名字)` 这类「读 m[1]」的辅助函数，正则里**只能有一个捕获组**，多分支就拆多行。
+
+### 33.7 UA-CH（client hints）：只在 HTTPS 生效、非 Critical 需二次请求、model 是可控输入
+
+- **现象/事实**：`Accept-CH` 响应头声明后，**纯 HTTP 下浏览器完全不发**；且非 `Critical-CH` 时，浏览器要先见过一次声明头、**同会话后续导航**才带高熵头（新会话首次导航没有）。实测线上 `curl -sI` 能看到 `Accept-CH` 头，但当前 80 端口下不会有 `sec-ch-ua-model` 进来。
+- **落地方式**：`mergeClientHints(base, ch)` 只补三处：model 非空即覆盖（补安卓冻结 UA）；os 仅 Windows 按 `platform-version ≥13→11 / 1-12→10`；**browser 故意不读 `sec-ch-ua`**——低熵品牌表只有 Chromium/Google Chrome/Edge，会把微信/QQ/UC 全显示成 Chromium，反而劣化已有的壳优先解析。
+- **安全**：`sec-ch-ua-model` 是客户端完全可控的字符串，必须当不可信输入处理——去引号、截断 32、**含 `( ) ; Mozilla Build/ AppleWebKit Gecko/` 等 UA 结构特征的整值拒绝**（真实机型如 `HUAWEI P60 Pro` 不会含这些），拒绝时保留 UA 解析结果。
+- **规则**：① 引入只在 HTTPS/特定协议下生效的浏览器特性时，「预埋」必须做到「纯 HTTP 下等价恒等」并写进注释，否则会被后人当成坏代码删掉；② 合并策略要**逐字段评估**，不能整包覆盖——本轮 model/os 该覆盖、browser 该忽略，一刀切会劣化；③ 端到端验收要区分「头存在」与「值被正确合并」，测试直接喂 header 值断言落库结果。
+
+### 33.8 文档里的数字必须从最新证据复制，不能凭记忆或推算
+
+- **现象**：CHANGELOG 写「单测 404→410 全绿」，实际最新门禁是 **406**。终审逐条比对 `artifacts/local-gate-analytics-20261123.txt` 后判为「记录失真」。
+- **根因**：改动过程中多次跑测试，最后一次的增量靠脑补（「加了 2 个用例所以 +2」），而中间还有用例被合并/拆分。
+- **规则**：① CHANGELOG / 交付说明里的测试数、文件数、耗时，一律从**最后一次生成的 artifacts 文件**复制，并写明证据文件名；② 改完测试后重新跑一次门禁再写数字；③ 评审时把「文档数字 vs artifacts 数字」当成必查项——这类失真会削弱全部其他证据的可信度。
+- **同类**：`docs` 里的「每 IP 10/min 节流」在代码改成 120/min 后未同步，同属「文档静默过期」（见 7.4）。
+
+### 33.9 追加数据会打破同测试内的比例断言——比例类断言必须独立 `freshDb`
+
+- **现象**：在既有「停留质量」测试里追加两条 PV 用于验证设备明细，`bounceRate` 断言从 0.75 变成 0.833（访客基数 4→6），测试红。
+- **根因**：同一 test 共享一个库，比例类断言的分母是「该库当前全部数据」，任何后续 INSERT 都会改变它。
+- **修复**：把设备明细断言拆成独立 test（各自 `freshDb`），原测试数据不动。
+- **规则**：断言**比例/占比/排名**的测试，必须在独立数据库上跑；只有「计数累加」类断言可以在同一 test 内追加数据。另：`ORDER BY pv DESC, label ASC` 在 SQLite 是 BINARY 排序（大小写敏感），`'SM-G991B' < 'X…' < 'iPhone'`，断言顺序不要凭直觉写。
+
+### 33.10 一句话
+
+> 一条迁移只加一列并只探该列；「catch 返回中性值」的探针必须双向断言；脚本要么纯 mjs 与测试共用、要么进容器跑，禁止双实现；门禁报目录越界先看归属对不对；发链接用请求真实来源而非配置理想域名；UA 分不清就留空，别用命中多数派的启发式；UA-CH 只在 HTTPS 生效且 model 必须清洗、browser 不要读；文档数字从 artifacts 复制；比例断言独立建库。
