@@ -1,35 +1,31 @@
 #!/usr/bin/env bash
 # 每天 08:00（UTC+8）发送「今日精选」邮件（scripts/send-digest.mjs）。
 #
-# 安装约定（与 worker-cron.sh / stats-cron.sh 一致）：
-#   - 独立文件 /etc/cron.d/xianbaoju-digest，避免给主 cron.d 加 CRON_TZ 影响其它任务：
+# **在 web 容器内执行**，不是在宿主：
+#   - 脚本要 import src/lib（经由 loader 解析 .ts），依赖 ip2region / better-sqlite3 等
+#     全部在镜像里；宿主 /srv/xianbaoju/node_modules 并不完整（实测缺 ip2region）。
+#   - DB 路径是容器内 /app/data/zhxb.db（compose 把宿主 ./data 挂进来）。
+#     与 deploy/prune-noimage-cron.sh 的 docker exec 模式一致。
+#
+# 安装约定：
+#   - 独立文件 /etc/cron.d/xianbaoju-digest：
 #       SHELL=/bin/bash
 #       PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 #       CRON_TZ=Asia/Shanghai
 #       0 8 * * * root /srv/xianbaoju/deploy/digest-cron.sh >> /var/log/xianbaoju-digest.log 2>&1
-#   - 脚本在宿主执行（不是容器内）：DB 路径默认 /srv/xianbaoju/data/zhxb.db，
-#     node 用宿主安装的 /usr/local/bin/node（与 worker-cron.sh 同款探测顺序）。
-#   - 日志 /var/log/xianbaoju-digest.log 已被 logrotate-xianbaoju 的 xianbaoju-*.log 通配覆盖。
+#   - 日志 /var/log/xianbaoju-digest.log 已被 logrotate-xianbaoju 的 xianbaoju-*.log 覆盖。
+#
+# 邮件里的链接必须**当前可达**：NEXT_PUBLIC_SITE_URL 配的是 https://xianbaoju.com
+# （为备案后准备），但 443 未开、只有 80 可用，因此这里显式传 http:// 的地址；
+# HTTPS 上线后改 DIGEST_SITE_URL（或直接改这里）为 https 即可。
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/srv/xianbaoju}"
-ENV_FILE="$APP_DIR/.env.local"
+STATE_DIR="${STATE_DIR:-/var/lib/xianbaoju}"
 LOCK=/var/lock/xianbaoju-digest.lock
-
-# node 探测：优先显式 NODE_BIN，其次 PATH，再退回常见安装位置
-NODE_BIN="${NODE_BIN:-}"
-if [ -z "$NODE_BIN" ]; then
-  if command -v node >/dev/null 2>&1; then
-    NODE_BIN="$(command -v node)"
-  elif [ -x /usr/local/bin/node ]; then
-    NODE_BIN=/usr/local/bin/node
-  elif [ -x /usr/bin/node ]; then
-    NODE_BIN=/usr/bin/node
-  else
-    echo "$(date -Is) 找不到 node，无法发送每日精选" >&2
-    exit 1
-  fi
-fi
+ACTIVE_FILE="$STATE_DIR/bluegreen.active"
+MAX_PER_RUN="${DIGEST_MAX_PER_RUN:-300}"
+SITE_URL="${DIGEST_SITE_URL:-http://xianbaoju.com}"
 
 if ! exec 9>"$LOCK"; then
   echo "$(date -Is) 无法创建邮件锁文件 $LOCK，本轮中止" >&2
@@ -40,14 +36,19 @@ if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
   exit 0
 fi
 
-cd "$APP_DIR"
-# ENV_FILE / DB_PATH / SITE_URL 全部显式传入：cron 环境不继承 shell 变量
-DRY_RUN="${DRY_RUN:-}"
+# 蓝绿：跟着当前 active 容器走，避免发到旧实例的库（同一份挂载其实一致，但保持一致更稳）
+CONTAINER="$(cut -d'|' -f1 "$ACTIVE_FILE" 2>/dev/null || true)"
+[ -n "${CONTAINER:-}" ] || CONTAINER="ciying-web"
+
 ARGS=()
-if [ "$DRY_RUN" = "1" ]; then
+if [ "${DRY_RUN:-}" = "1" ]; then
   ARGS+=(--dry-run)
 fi
-ENV_FILE="$ENV_FILE" \
-DB_PATH="${DB_PATH:-$APP_DIR/data/zhxb.db}" \
-DIGEST_MAX_PER_RUN="${DIGEST_MAX_PER_RUN:-300}" \
-"$NODE_BIN" --experimental-strip-types --no-warnings scripts/send-digest.mjs "${ARGS[@]}" 2>&1 | sed "s/^/$(date -Is) /"
+
+docker exec -w /app \
+  -e DB_PATH=/app/data/zhxb.db \
+  -e SITE_URL="$SITE_URL" \
+  -e DIGEST_MAX_PER_RUN="$MAX_PER_RUN" \
+  "$CONTAINER" \
+  node scripts/send-digest.mjs "${ARGS[@]}" 2>&1 \
+  | sed "s/^/$(date -Is) /"

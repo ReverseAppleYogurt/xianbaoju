@@ -97,6 +97,11 @@ COPY --from=builder /app/CHANGELOG.md ./CHANGELOG.md
 # 备份脚本：runner 只带运行期需要的那一个，运维/测试脚本与固定 CI 凭据不进镜像
 COPY --from=builder /app/scripts/backup.mjs ./scripts/backup.mjs
 
+# 每日精选：digest cron 用 docker exec 在容器内跑（宿主 node_modules 不完整），
+# 依赖 scripts/*.mjs 是纯 JS + 镜像里已有的 better-sqlite3 / nodemailer。
+COPY --from=builder /app/scripts/send-digest.mjs ./scripts/send-digest.mjs
+COPY --from=builder /app/scripts/digest-core.mjs ./scripts/digest-core.mjs
+
 # 入口脚本：以 root 启动 → chown 数据卷 → gosu 降权。原因见脚本头部注释
 # （bind mount ./data:/app/data 会覆盖镜像里 chown 好的属主，不修就是 EACCES）
 COPY docker-entrypoint.sh /app/docker-entrypoint.sh

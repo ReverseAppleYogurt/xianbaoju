@@ -8,19 +8,22 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { register } from "node:module";
+import Database from "better-sqlite3";
+
+// 纯 .mjs 核心：与生产脚本 scripts/send-digest.mjs 用的是同一份实现
+import * as core from "../scripts/digest-core.mjs";
 
 register("./support/loader.mjs", import.meta.url);
 
 type DbModule = typeof import("../src/lib/db.ts");
 type SubsModule = typeof import("../src/lib/email-subscribers.ts");
-type DigestModule = typeof import("../src/lib/digest.ts");
 
 const TMP_DIR = path.join(os.tmpdir(), `zhxb-subs-${process.pid}-${Date.now()}`);
 const DB_FILE = path.join(TMP_DIR, "test.db");
 
 let db: DbModule;
 let subs: SubsModule;
-let digest: DigestModule;
+
 const savedEnv: Record<string, string | undefined> = {};
 
 before(async () => {
@@ -34,7 +37,6 @@ before(async () => {
   fs.mkdirSync(TMP_DIR, { recursive: true });
   db = await import("../src/lib/db.ts");
   subs = await import("../src/lib/email-subscribers.ts");
-  digest = await import("../src/lib/digest.ts");
 });
 
 after(async () => {
@@ -222,18 +224,24 @@ test("digest 选品：近 24h 有点击优先，不足用最新补，最多 8 �
     [old, old]
   );
 
-  const { items } = await digest.buildDigest();
-  assert.equal(items.length, 8, "满额 8 条");
-  assert.equal(items[0].title, "hot-3", "点击最多的排第一");
-  assert.ok(
-    items.slice(0, 3).every((i) => i.title.startsWith("hot-")),
-    "有点击的 3 条必须全部入选"
-  );
-  assert.equal(
-    items.some((i) => i.title === "too-old"),
-    false,
-    "48h 前的帖子不得入选"
-  );
+  // 用生产脚本同一份实现（scripts/digest-core.mjs），直连同一个库文件
+  const conn = new Database(DB_FILE, { readonly: true });
+  try {
+    const items = core.pickDigestItems(conn, wall(new Date(now.getTime() - 24 * 3600_000)));
+    assert.equal(items.length, 8, "满额 8 条");
+    assert.equal(items[0].title, "hot-3", "点击最多的排第一");
+    assert.ok(
+      items.slice(0, 3).every((i) => i.title.startsWith("hot-")),
+      "有点击的 3 条必须全部入选"
+    );
+    assert.equal(
+      items.some((i) => i.title === "too-old"),
+      false,
+      "48h 前的帖子不得入选"
+    );
+  } finally {
+    conn.close();
+  }
 });
 
 test("digest 模板：纯文本含退订链接，HTML 转义标题防注入", () => {
@@ -246,11 +254,11 @@ test("digest 模板：纯文本含退订链接，HTML 转义标题防注入", ()
       publishedAt: "",
     },
   ];
-  const text = digest.digestText(items, "https://x.test", "https://x.test/api/unsubscribe?t=abc");
+  const text = core.digestText(items, "https://x.test", "https://x.test/api/unsubscribe?t=abc");
   assert.match(text, /https:\/\/x\.test\/p\/1/);
   assert.match(text, /一键退订：https:\/\/x\.test\/api\/unsubscribe\?t=abc/);
 
-  const html = digest.digestHtml(items, "https://x.test", "https://x.test/api/unsubscribe?t=abc");
+  const html = core.digestHtml(items, "https://x.test", "https://x.test/api/unsubscribe?t=abc");
   assert.equal(html.includes("<script>alert(1)</script>"), false, "标题必须转义，不能原样注入");
   assert.match(html, /&lt;script&gt;/);
   assert.match(html, /unsubscribe\?t=abc/);

@@ -73,12 +73,25 @@ async function sendConfirmMail(email: string, token: string): Promise<void> {
   }
 }
 
-/** 站点根地址：SITE_URL 优先，否则按请求头推导（纯 HTTP 部署下也能拼出可用链接）。 */
+/**
+ * 站点根地址：**优先用当前请求的真实协议与 host**，而不是配置里的 NEXT_PUBLIC_SITE_URL。
+ *
+ * 原因（线上实测）：NEXT_PUBLIC_SITE_URL 配的是 https://xianbaoju.com（为备案后准备），
+ * 但当前 443 未开、只有 80 可用；若确认信里拼 https 链接，用户点开必然失败。
+ * 用户此刻是通过哪个地址访问的，就用哪个地址回信，等价于「一定可达」。
+ * 只有在拿不到请求头（极少数场景）时才回退配置。
+ */
 export async function siteOrigin(): Promise<string> {
+  try {
+    const h = await headers();
+    const host = (h.get("x-forwarded-host") || h.get("host") || "").trim();
+    if (host && /^[A-Za-z0-9.:-]+$/.test(host)) {
+      const proto = (h.get("x-forwarded-proto") || "").trim() === "https" ? "https" : "http";
+      return `${proto}://${host}`;
+    }
+  } catch {
+    /* 不在请求上下文（例如别处复用）时走配置回退 */
+  }
   const configured = process.env.SITE_URL || process.env.NEXT_PUBLIC_SITE_URL;
-  if (configured) return configured.replace(/\/+$/, "");
-  const h = await headers();
-  const host = h.get("x-forwarded-host") || h.get("host") || "localhost:3000";
-  const proto = h.get("x-forwarded-proto") || "http";
-  return `${proto}://${host}`;
+  return (configured || "http://localhost:3000").replace(/\/+$/, "");
 }
