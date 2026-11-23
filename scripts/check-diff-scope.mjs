@@ -36,15 +36,19 @@ function fail(message, code = 2) {
   process.exit(code);
 }
 
+// 2026-11-23：git 默认 core.quotepath=true 会把中文路径输出成八进制转义串，
+// 与白名单做字符串比对必然失配（docs/BUG经验录.md 被误判越界）。在唯一出口统一关闭。
+const GIT_OPTS = ["-c", "core.quotepath=false"];
 function git(args, cwd = ROOT) {
+  const full = [...GIT_OPTS, ...args];
   try {
-    return execFileSync(GIT, args, {
+    return execFileSync(GIT, full, {
       cwd,
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     }).trim();
   } catch (err) {
-    fail(`git ${args.join(" ")} 失败：${err.message}`, 2);
+    fail(`git ${full.join(" ")} 失败：${err.message}`, 2);
   }
 }
 
@@ -105,15 +109,36 @@ function gateBlock(text) {
 }
 
 /**
+ * 基线（而非本次提交）里是否已有针对该文件的人类有效审批。
+ * 从 baseConfig 取审批是防自批的关键：本次提交往 constraints.json 塞审批不会被读到，
+ * 只有前序已合并进基线的审批才生效（AGENTS.md 第 6 节「审批条目先合并、判定器改动后合并」）。
+ */
+function approvalCovers(baseConfig, file, today) {
+  const approvals = baseConfig?.agentPathScope?.trustRootApprovals;
+  if (!Array.isArray(approvals)) return false;
+  return approvals.some(
+    (approval) =>
+      approval?.approvedBy === "human" &&
+      Array.isArray(approval.files) &&
+      approval.files.includes(file) &&
+      typeof approval.expiresAt === "string" &&
+      /^\d{4}-\d{2}-\d{2}$/.test(approval.expiresAt) &&
+      approval.expiresAt >= today
+  );
+}
+
+/**
  * 信任根不能被同一个改动自修改：策略（constraints.json）、判定器本体、CI 接线
  * 必须与基线一致，否则 PR 可以自己放宽白名单再让自己通过。
  * 基线里本来就没有这些文件时属「首次引入」，允许（否则本门禁无法落地）。
+ * 例外：基线里已有未过期的人类审批条目覆盖该文件时放行（审批先于改动合并）。
  */
 function trustRootViolations(base, config, writable, forbidden) {
   const out = [];
+  const today = new Date().toISOString().slice(0, 10);
+  let baseConfig = null;
   const baseRaw = gitShow(`${base}:constraints.json`);
   if (baseRaw !== null) {
-    let baseConfig;
     try {
       baseConfig = JSON.parse(baseRaw);
     } catch {
@@ -164,7 +189,7 @@ function trustRootViolations(base, config, writable, forbidden) {
           reason: "首次引入的门禁接线不符合安全模板（禁止 --base，必须注入 DIFF_BASE_SHA）",
         });
       }
-    } else {
+    } else if (!approvalCovers(baseConfig, file, today)) {
       out.push({ file, reason: "判定逻辑相对基线被改动，须人工审批" });
     }
   }

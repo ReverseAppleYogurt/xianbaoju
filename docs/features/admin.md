@@ -59,7 +59,7 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - **双 opt-in**：`email_subscribers`（email/token/confirmed_at/unsubscribed_at，**不存 IP/UA**）。提交后只发确认信，**点确认链接才进发送列表**；防止「替他人订阅」把投诉率推高、拖垮发信域。未确认记录 30 天后由 daily 脚本清理（隐私政策已披露）。
 - **退订必须 POST**：`/api/unsubscribe` 的 GET 只渲染确认页，POST 才落库。原因：Outlook Safe Links / Proofpoint / Mimecast 会在投递时预取正文链接，GET 即退订会让用户毫不知情被退订（评审抓过的阻断项）。邮件同时带 `List-Unsubscribe` + `List-Unsubscribe-Post: List-Unsubscribe=One-Click`（RFC 8058，Gmail/Yahoo 2024 起对批量发信的硬要求）。
 - **选品**：1.2 万帖/天绝不逐帖推送，只发「过去 24h 最值得点的 8 条」（优先 `link_clicks` 热度，不足用最新补齐）。
-- **单一实现**：模板/选品在 `src/lib/digest.ts`，由 `scripts/send-digest.mjs`（cron，`--experimental-strip-types` 直接 import 生产代码）与单测共用，避免「脚本与 src 两份手抄漂移、测试保护的却是永不部署的那份」。
+- **单一实现**：模板/选品在 `deploy/digest/digest-core.mjs`（纯 `.mjs`，不 import 任何 `.ts`）。cron 由 `deploy/digest-cron.sh` 在 active 容器内执行 `digest/send-digest.mjs`（Dockerfile runner 用 `COPY --from=builder /app/deploy/digest/ ./digest/`），单测 import 同一份 `digest-core.mjs`。宿主 `/srv/xianbaoju/node_modules` 不完整，禁止在宿主直接跑——历史故障：旧脚本 import `src/lib` 的 `.ts` 依赖链触发 `Cannot find package 'ip2region'`（见 BUG经验录 33.3/33.4）。
 - **发送上限**：`DIGEST_MAX_PER_RUN` 默认 300。与登录验证码共用同一个 SMTP 账号时，免费邮箱有每日收件上限，封号会**连带打死邮箱登录**——放量前必须换独立发信服务（专用子域/第三方 ESP），这是当前最大的运维风险。
 - **调度**：`/etc/cron.d/xianbaoju-digest` 每日 08:00 CST 跑 `deploy/digest-cron.sh`；一天一行 `digest_runs`，重复运行同日自动跳过；单封失败不重试（避免被当垃圾源）。
 

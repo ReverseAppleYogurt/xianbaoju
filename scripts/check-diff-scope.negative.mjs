@@ -18,12 +18,17 @@ function sh(args, cwd) {
   return r.stdout.trim();
 }
 
-function scaffold(name) {
+function scaffold(name, opts = {}) {
   const d = path.join(tmp, name);
   fs.mkdirSync(path.join(d, "scripts"), { recursive: true });
   fs.mkdirSync(path.join(d, ".github", "workflows"), { recursive: true });
   fs.copyFileSync(CHECKER, path.join(d, "scripts", "check-diff-scope.mjs"));
-  fs.copyFileSync(CONFIG, path.join(d, "constraints.json"));
+  // 审批条目来自真实 constraints.json。需要构造「基线无审批」场景时在此裁掉，
+  // 用来验证防自批：同一次提交里加审批不能让判定器改动放行。
+  const cfg = JSON.parse(fs.readFileSync(CONFIG, "utf8"));
+  if (opts.noApproval && cfg.agentPathScope) delete cfg.agentPathScope.trustRootApprovals;
+  if (opts.approval) cfg.agentPathScope.trustRootApprovals = opts.approval;
+  fs.writeFileSync(path.join(d, "constraints.json"), `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
   fs.copyFileSync(
     path.join(here, "..", ".github", "workflows", "ci.yml"),
     path.join(d, ".github", "workflows", "ci.yml")
@@ -34,9 +39,9 @@ function scaffold(name) {
   return d;
 }
 
-function runCase(label, mutate, wantExit, wantFile) {
+function runCase(label, mutate, wantExit, wantFile, opts = {}) {
   total++;
-  const d = scaffold(`case-${total}`);
+  const d = scaffold(`case-${total}`, opts);
   fs.writeFileSync(path.join(d, "README.md"), "base\n", "utf8");
   sh(["add", "."], d);
   sh(["commit", "-q", "-m", "base"], d);
@@ -171,14 +176,121 @@ runCase(
 );
 
 runCase(
-  "判定器本体被改被抓",
+  "判定器本体被改且基线无审批时被抓",
   (d) => {
     const p = path.join(d, "scripts", "check-diff-scope.mjs");
     fs.appendFileSync(p, "\n// injected change\n", "utf8");
   },
   1,
-  "scripts/check-diff-scope.mjs"
+  "scripts/check-diff-scope.mjs",
+  { noApproval: true }
 );
+
+// 2026-11-23 quotepath 修复的成对负测：中文名在白名单内放行、不在白名单内仍抓。
+runCase(
+  "中文文件名在 writeAllow 内放行（docs 白名单）",
+  (d) => {
+    fs.mkdirSync(path.join(d, "docs"), { recursive: true });
+    fs.writeFileSync(path.join(d, "docs", "经验录.md"), "x\n", "utf8");
+  },
+  0
+);
+
+runCase(
+  "中文目录名不在 writeAllow 内仍被抓",
+  (d) => {
+    fs.mkdirSync(path.join(d, "未授权目录"), { recursive: true });
+    fs.writeFileSync(path.join(d, "未授权目录", "x.md"), "x\n", "utf8");
+  },
+  1,
+  "未授权目录/x.md"
+);
+
+// 审批防自批：审批只存在于 HEAD、基线没有时，判定器改动仍须被抓。
+{
+  total++;
+  const d = scaffold(`case-${total}`, { noApproval: true });
+  fs.writeFileSync(path.join(d, "README.md"), "base\n", "utf8");
+  sh(["add", "-A"], d);
+  sh(["commit", "-q", "-m", "base"], d);
+  const base = sh(["rev-parse", "HEAD"], d);
+  // 本次提交里追加有效审批 + 改判定器：审批不在基线，禁止放行（自批）。
+  const cfgPath = path.join(d, "constraints.json");
+  const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+  cfg.agentPathScope.trustRootApprovals = [
+    {
+      files: ["scripts/check-diff-scope.mjs"],
+      approvedBy: "human",
+      approvedAt: "2026-11-23",
+      expiresAt: "2026-12-31",
+    },
+  ];
+  fs.writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
+  fs.appendFileSync(
+    path.join(d, "scripts", "check-diff-scope.mjs"),
+    "\n// self-approved change\n",
+    "utf8"
+  );
+  sh(["add", "-A"], d);
+  sh(["commit", "-q", "-m", "change"], d);
+  const r = spawnSync(
+    process.execPath,
+    [path.join(d, "scripts", "check-diff-scope.mjs"), "--base", base, "--json"],
+    { cwd: d, encoding: "utf8", env: { ...process.env, DIFF_BASE_SHA: "" } }
+  );
+  let verdict = null;
+  try {
+    verdict = JSON.parse(r.stdout || "");
+  } catch {
+    /* ignore */
+  }
+  const hit =
+    r.status === 1 && verdict?.violations?.some((v) => v.file === "scripts/check-diff-scope.mjs");
+  console.log(`${hit ? "PASS" : "FAIL"} 自批（审批只在 HEAD）仍被抓 (exit=${r.status})`);
+  if (hit) pass++;
+  else console.log(`${r.stdout || ""}${r.stderr || ""}`.slice(-400));
+}
+
+// 基线里有有效审批时判定器改动放行（审批先于改动合并的正向路径）。
+{
+  total++;
+  const d = scaffold(`case-${total}`, {
+    approval: [
+      {
+        files: ["scripts/check-diff-scope.mjs", "scripts/check-diff-scope.negative.mjs"],
+        approvedBy: "human",
+        approvedAt: "2026-11-23",
+        expiresAt: "2026-12-31",
+      },
+    ],
+  });
+  fs.writeFileSync(path.join(d, "README.md"), "base\n", "utf8");
+  sh(["add", "-A"], d);
+  sh(["commit", "-q", "-m", "base"], d);
+  const base = sh(["rev-parse", "HEAD"], d);
+  fs.appendFileSync(
+    path.join(d, "scripts", "check-diff-scope.mjs"),
+    "\n// pre-approved change\n",
+    "utf8"
+  );
+  sh(["add", "-A"], d);
+  sh(["commit", "-q", "-m", "change"], d);
+  const r = spawnSync(
+    process.execPath,
+    [path.join(d, "scripts", "check-diff-scope.mjs"), "--base", base, "--json"],
+    { cwd: d, encoding: "utf8", env: { ...process.env, DIFF_BASE_SHA: "" } }
+  );
+  let verdict = null;
+  try {
+    verdict = JSON.parse(r.stdout || "");
+  } catch {
+    /* ignore */
+  }
+  const hit = r.status === 0 && verdict?.ok === true;
+  console.log(`${hit ? "PASS" : "FAIL"} 基线有效审批覆盖时判定器改动放行 (exit=${r.status})`);
+  if (hit) pass++;
+  else console.log(`${r.stdout || ""}${r.stderr || ""}`.slice(-400));
+}
 
 total++;
 {
