@@ -10,8 +10,8 @@ import path from "node:path";
 import { register } from "node:module";
 import Database from "better-sqlite3";
 
-// 纯 .mjs 核心：与生产脚本 scripts/send-digest.mjs 用的是同一份实现
-import * as core from "../scripts/digest-core.mjs";
+// 纯 .mjs 核心：与生产脚本 deploy/digest/send-digest.mjs 用的是同一份实现
+import * as core from "../deploy/digest/digest-core.mjs";
 
 register("./support/loader.mjs", import.meta.url);
 

@@ -50,5 +50,5 @@ docker exec -w /app \
   -e SITE_URL="$SITE_URL" \
   -e DIGEST_MAX_PER_RUN="$MAX_PER_RUN" \
   "$CONTAINER" \
-  node scripts/send-digest.mjs "${ARGS[@]}" 2>&1 \
+  node digest/send-digest.mjs "${ARGS[@]}" 2>&1 \
   | sed "s/^/$(date -Is) /"
