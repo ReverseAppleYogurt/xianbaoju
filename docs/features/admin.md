@@ -53,6 +53,16 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - `/admin/analytics` 设备面板三榜（今日口径）：设备型号 / 系统版本 / 浏览器版本 TOP10；类目 >10 时 TOP10 之外自动合并成「其他 N 类」一行（statDeviceDetail 的 totals 聚合查出总数与去重类目数，展示层拼接）；无明细 PV 计数在面板说明里展示。
 - 隐私基线不变：完整 UA 绝不落库；三列都是粗粒度文本；ch 是客户端可控输入，与 UA 同款清洗（去引号/截断/伪造特征拒绝——含括号/分号/Mozilla/Build/AppleWebKit/Gecko 的值整体拒绝保留 base），10 样本 × 特征循环断言守护。注意 `device_model` 在 HTTPS + ch 生效后是**设备级精确机型字符串**（如 "HUAWEI P60 Pro"），但它只是设备属性、非用户身份，且不与 IP/UA 原文关联落库。
 
+## 邮件订阅与每日精选（2026-11-23，v0.9.35）
+
+- **为什么是邮件**：Web Push 与 PWA 安装都被浏览器强制要求 HTTPS，本站备案前是纯 HTTP，技术上不可用；邮件是当前唯一能主动触达用户的渠道。
+- **双 opt-in**：`email_subscribers`（email/token/confirmed_at/unsubscribed_at，**不存 IP/UA**）。提交后只发确认信，**点确认链接才进发送列表**；防止「替他人订阅」把投诉率推高、拖垮发信域。未确认记录 30 天后由 daily 脚本清理（隐私政策已披露）。
+- **退订必须 POST**：`/api/unsubscribe` 的 GET 只渲染确认页，POST 才落库。原因：Outlook Safe Links / Proofpoint / Mimecast 会在投递时预取正文链接，GET 即退订会让用户毫不知情被退订（评审抓过的阻断项）。邮件同时带 `List-Unsubscribe` + `List-Unsubscribe-Post: List-Unsubscribe=One-Click`（RFC 8058，Gmail/Yahoo 2024 起对批量发信的硬要求）。
+- **选品**：1.2 万帖/天绝不逐帖推送，只发「过去 24h 最值得点的 8 条」（优先 `link_clicks` 热度，不足用最新补齐）。
+- **单一实现**：模板/选品在 `src/lib/digest.ts`，由 `scripts/send-digest.mjs`（cron，`--experimental-strip-types` 直接 import 生产代码）与单测共用，避免「脚本与 src 两份手抄漂移、测试保护的却是永不部署的那份」。
+- **发送上限**：`DIGEST_MAX_PER_RUN` 默认 300。与登录验证码共用同一个 SMTP 账号时，免费邮箱有每日收件上限，封号会**连带打死邮箱登录**——放量前必须换独立发信服务（专用子域/第三方 ESP），这是当前最大的运维风险。
+- **调度**：`/etc/cron.d/xianbaoju-digest` 每日 08:00 CST 跑 `deploy/digest-cron.sh`；一天一行 `digest_runs`，重复运行同日自动跳过；单封失败不重试（避免被当垃圾源）。
+
 ## 已知坑
 
 - **Accept-CH 生效时序**：非 Critical-CH，浏览器要先见过一次声明头、同一会话的后续导航才带高熵头——新会话首次导航不带 hints 属预期，不是缺陷。

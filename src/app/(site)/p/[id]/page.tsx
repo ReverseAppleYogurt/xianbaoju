@@ -9,7 +9,7 @@ import PostGallery from "@/components/post-gallery";
 import PostDwellTracker from "@/components/post-dwell-tracker";
 import ShareButton from "@/components/share-button";
 import StarButton from "@/components/star-button";
-import { getComments, getPost, getRelated, isFavorited } from "@/lib/queries";
+import { getComments, getPost, getRelated, isFavorited, rankPosts } from "@/lib/queries";
 import { renderContent } from "@/lib/html";
 import { expandTarget, monetizedLinks, stripExpandPlaceholder } from "@/lib/post-cta";
 import { imgProxyUrl } from "@/lib/img-proxy";
@@ -122,10 +122,14 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
   // 上游帖子的原文链接：只放行 https 且通过外链白名单的域名
   const originalHref = safeExternalHref(post.source_url);
 
-  const [comments, related] = await Promise.all([
+  const [comments, related, ranked] = await Promise.all([
     getComments(post.id),
     getRelated(post.id, post.channel_id),
+    // 跨频道热门（近 6h），提升单次会话的浏览深度；rankPosts 自带 15s 缓存
+    rankPosts("6h").catch(() => []),
   ]);
+  // 排除当前帖自身，最多 6 条「热帖榜」
+  const hot = ranked.filter((r) => r.id !== post.id).slice(0, 6);
 
   const user = await currentUser();
   const favorited = user ? await isFavorited(user.id, post.id) : false;
@@ -150,7 +154,8 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
   const jsonLd = [
     {
       "@context": "https://schema.org",
-      "@type": "Article",
+      // NewsArticle（Article 子类）：线报是时效性内容，Google News / 新闻富结果只认 NewsArticle
+      "@type": "NewsArticle",
       "@id": postUrl,
       headline: post.title,
       description: jsonLdDescription,
@@ -296,7 +301,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           ))}
           <CopyButton text={post.title} label="复制标题" />
           {link ? <CopyButton text={link.target_url} label="复制链接" /> : null}
-          <ShareButton title={post.title} url={postUrl} />
+          <ShareButton title={post.title} url={postUrl} utmSource="share" utmMedium="post" />
           <StarButton postId={post.id} />
           <form action={toggleFavoriteAction}>
             <input type="hidden" name="postId" value={post.id} />
@@ -384,6 +389,46 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           </ul>
         </section>
       )}
+
+      {hot.length > 0 && (
+        <section style={{ marginTop: 26 }}>
+          <div className="section-title">
+            热帖榜（近 6 小时）
+            <Link
+              href="/rank/6h"
+              className="dim"
+              style={{ marginLeft: 8, fontSize: 12, fontWeight: "normal" }}
+            >
+              查看完整排行
+            </Link>
+          </div>
+          <ul className="list">
+            {hot.map((r) => (
+              <li key={r.id}>
+                <Link href={`/p/${r.id}`}>
+                  <span className="item-title">
+                    <b className="prefix" style={{ color: safeColor(r.channel_color) }}>
+                      {r.channel_prefix}
+                    </b>
+                    {r.title}
+                  </span>
+                  <div className="item-meta">
+                    <span className="platform">热度 {r.hot}</span>
+                  </div>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      <section style={{ marginTop: 26 }}>
+        <div className="notice">
+          每天上万条线报看不完？<Link href="/subscribe">订阅每日精选</Link>
+          ，每天一封，只发最多人点开的 8 条，随时可退订。也可以用
+          <a href="/rss.xml">RSS</a> 放进阅读器。
+        </div>
+      </section>
     </>
   );
 }

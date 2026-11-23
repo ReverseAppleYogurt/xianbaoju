@@ -229,6 +229,35 @@ CREATE TABLE IF NOT EXISTS push_rules (
 CREATE UNIQUE INDEX IF NOT EXISTS uq_push_rules ON push_rules (user_id, kind, value);
 CREATE INDEX IF NOT EXISTS idx_push_rules_user ON push_rules (user_id, enabled);
 
+-- 邮件订阅（2026-11-23）：纯 HTTP 部署下 Web Push / PWA 被浏览器要求 HTTPS，
+-- 邮件是唯一可主动触达的渠道。**双 opt-in**：必须点确认信里的链接（confirmed_at 非空）
+-- 才进发送列表，防止替他人订阅拖垮发信域；token 同时用于确认与退订（48 hex）。
+-- 不存 IP/UA；unsubscribed_at 非空即退订（保留行用于避免再次误发与统计）。
+CREATE TABLE IF NOT EXISTS email_subscribers (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  email TEXT NOT NULL UNIQUE,
+  token TEXT NOT NULL,
+  channel_slug TEXT NOT NULL DEFAULT '',
+  -- confirmed_at 非空才进入发送列表（双 opt-in）：防止替他人订阅 + 保护发信域信誉。
+  -- 该表不存 IP/UA，退订后行保留用于「防止再次误发」与统计，隐私政策已披露。
+  confirmed_at TEXT,
+  unsubscribed_at TEXT,
+  last_sent_at TEXT,
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_email_subscribers_token ON email_subscribers (token);
+
+-- 每日精选发送记录：一天一行，sent/failed 便于观察投递健康度（邮件失败不重试，避免被当垃圾源）。
+CREATE TABLE IF NOT EXISTS digest_runs (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  digest_date TEXT NOT NULL UNIQUE,
+  sent INTEGER NOT NULL DEFAULT 0,
+  failed INTEGER NOT NULL DEFAULT 0,
+  skipped INTEGER NOT NULL DEFAULT 0,
+  detail TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS ad_slots (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   title TEXT NOT NULL,

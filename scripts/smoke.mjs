@@ -30,6 +30,7 @@ const ROUTES = [
   ["/search?q=%E7%BA%B8%E5%B7%BE", 200],
   ["/nav", 200],
   ["/push", 200],
+  ["/subscribe", 200],
   ["/about", 200],
   ["/huodong", 200],
   ["/about/privacy", 200],

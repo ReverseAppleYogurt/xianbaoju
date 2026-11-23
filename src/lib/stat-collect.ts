@@ -22,6 +22,7 @@ const STATIC_PAGE_ROUTES = new Set([
   "/push",
   "/search",
   "/settings/notify",
+  "/subscribe",
 ]);
 
 /** 动态段必须按真实取值校验，否则 /c/.env、/about/wp-login.php 会被当成页面计入 PV。 */

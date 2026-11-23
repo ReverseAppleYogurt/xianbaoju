@@ -16,6 +16,9 @@ export default function Footer() {
           {LEGAL_ENTITY ? `运营主体：${LEGAL_ENTITY} · ` : ""}© 2026 {SITE_NAME} All Rights Reserved
         </div>
         <div className="footer-links">
+          <Link href="/subscribe" style={{ fontWeight: 600 }}>
+            订阅每日精选
+          </Link>
           <Link href="/about">关于本站</Link>
           <Link href="/feedback">问题反馈</Link>
           <Link href="/huodong">红包活动</Link>

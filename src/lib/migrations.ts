@@ -331,6 +331,56 @@ export const MIGRATIONS: Migration[] = [
     },
     sql: [`ALTER TABLE stat_events ADD COLUMN device_browser TEXT NOT NULL DEFAULT ''`],
   },
+  {
+    // 邮件订阅 + 每日精选发送记录（2026-11-23）。纯 HTTP 下 Web Push/PWA 不可用，
+    // 邮件是唯一可主动触达的渠道；CREATE TABLE IF NOT EXISTS 幂等，guard 探表存在。
+    version: 17,
+    name: "email_subscribers_digest",
+    guard: (db) => {
+      try {
+        db.run("SELECT 1 FROM email_subscribers LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [
+      `CREATE TABLE IF NOT EXISTS email_subscribers (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         email TEXT NOT NULL UNIQUE,
+         token TEXT NOT NULL,
+         channel_slug TEXT NOT NULL DEFAULT '',
+         unsubscribed_at TEXT,
+         last_sent_at TEXT,
+         created_at TEXT NOT NULL
+       )`,
+      `CREATE INDEX IF NOT EXISTS idx_email_subscribers_token ON email_subscribers (token)`,
+      `CREATE TABLE IF NOT EXISTS digest_runs (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         digest_date TEXT NOT NULL UNIQUE,
+         sent INTEGER NOT NULL DEFAULT 0,
+         failed INTEGER NOT NULL DEFAULT 0,
+         skipped INTEGER NOT NULL DEFAULT 0,
+         detail TEXT NOT NULL DEFAULT '',
+         created_at TEXT NOT NULL
+       )`,
+    ],
+  },
+  {
+    // 双 opt-in 确认时间（2026-11-23）：单 opt-in 允许替他人灌订阅，
+    // 且无确认的地址会推高投诉率、拖垮发信域；只有 confirmed_at 非空的才进发送列表。
+    version: 18,
+    name: "email_subscribers_confirmed",
+    guard: (db) => {
+      try {
+        db.run("SELECT confirmed_at FROM email_subscribers LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE email_subscribers ADD COLUMN confirmed_at TEXT`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

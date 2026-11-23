@@ -1,9 +1,10 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 
 export const metadata: Metadata = {
   title: "线报推送",
   description:
-    "线报局推送配置文档：Web Push、Bark、ntfy、钉钉、飞书、企业微信的适用平台、准备工作与配置步骤。",
+    "线报局推送配置文档：每日精选邮件、Web Push、Bark、ntfy、钉钉、飞书、企业微信的适用平台、准备工作与配置步骤。",
   alternates: { canonical: "/push" },
 };
 
@@ -25,10 +26,10 @@ const CHANNELS: Channel[] = [
     platforms: "桌面 Chrome / Edge / Firefox，安卓 Chrome；iPhone / iPad 需 iOS 16.4 及以上。",
     prep: "不需要注册，也不用填任何密钥；只要浏览器支持 Web Push（服务端 VAPID 由站长配置好）。",
     steps: [
-      "用支持推送的浏览器打开本站，进入「推送设置」页（/settings/notify）。",
-      "点「开启浏览器推送」。",
-      "浏览器弹出通知权限时选「允许」，看到「已开启」即完成。",
-      "iPhone / iPad：先在 Safari 里点「分享 → 添加到主屏幕」，再从主屏幕图标打开本站，重复第 2 步。",
+      "注意：Web Push 要求 HTTPS，本站备案完成前暂用纯 HTTP 访问，浏览器会拒绝订阅；此时请改用「每日精选邮件」。",
+      "备案完成后：用支持推送的浏览器打开本站，进入「推送设置」页（/settings/notify）。",
+      "点「开启浏览器推送」，浏览器弹出通知权限时选「允许」。",
+      "iPhone / iPad：先在 Safari 里点「分享 → 添加到主屏幕」，再从主屏幕图标打开本站。",
     ],
     notes: [
       "订阅只对当前浏览器 + 当前设备生效，换设备或换浏览器要重新订阅。",
@@ -134,6 +135,17 @@ export default function PushPage() {
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
           新线报秒级到达，不装 App 也能收
         </span>
+      </div>
+
+      <div className="panel" style={{ padding: "16px 18px", marginBottom: 18 }}>
+        <h2 style={{ fontSize: 14, marginBottom: 8 }}>最快的方式：订阅每日精选邮件</h2>
+        <p style={{ margin: "0 0 10px", color: "var(--color-text-secondary)", fontSize: 13 }}>
+          每天一封，只发过去 24 小时最多人点开的 8 条线报，一分钟看完；不需要安装任何
+          App，也不需要浏览器推送权限。随时一键退订。
+        </p>
+        <Link className="btn btn-primary" href="/subscribe">
+          去订阅（填个邮箱就行）
+        </Link>
       </div>
 
       <div className="panel" style={{ padding: "16px 18px", marginBottom: 18 }}>

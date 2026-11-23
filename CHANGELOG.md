@@ -1,5 +1,17 @@
 # 变更记录
 
+## v0.9.35（2026-11-23）
+
+新客留存与流量：邮件订阅 + 每日精选（HTTP 阶段唯一可主动触达的渠道）+ 内容互链与分享归因：
+
+1. **背调结论（线上实测）**：近 7 天 direct 6118 PV / external 1118（自家 IP）/ 搜索 4；UV 27、内容 24h 新增 11991 帖；`push_channels` 空表、webpush 无订阅——「内容极强但触达为零」。Web Push / PWA 需 HTTPS，纯 HTTP 下不可用，故邮件为唯一可主动触达渠道。
+2. **邮件订阅（双 opt-in）**：migrations v17/v18 建 `email_subscribers`（email/token/confirmed_at/unsubscribed_at，不存 IP/UA）+ `digest_runs`；`/subscribe` 页 + server action（双桶限流）+ 确认信 + `/api/subscribe/confirm`；未确认 30 天自动清理（隐私政策同步披露）。
+3. **退订协议**：GET 只渲染确认页、POST 才退订（防邮件安全网关预取导致静默退订），并带 RFC 8058 `List-Unsubscribe` 一键退订头。
+4. **每日精选**：`scripts/send-digest.mjs`（cron `deploy/digest-cron.sh` 每日 08:00）+ `DIGEST_MAX_PER_RUN` 上限；选品/模板在 `src/lib/digest.ts` 由脚本与测试共用，消除双实现漂移。
+5. **获客/互链/归因**：RSS 升到 100 条并输出 `content:encoded` 完整正文 + 首图 enclosure + Cache-Control；详情页新增「热帖榜（近 6h）」与订阅提示；分享链接带 UTM（可算清分享带来多少 PV）；JSON-LD `Article`→`NewsArticle`；`/push` 页修复 `/settings/notify` 死链并置顶邮件入口。
+6. **证据**：单测 408（v0.9.34 基线）→ **414 全绿**（normalizeEmail 多级域名、双 opt-in 全状态、确认链接 30 天有效期、公平轮转、digest 选品/转义）；build exit=0；smoke 含 `/subscribe` 200；证据 `artifacts/local-gate-analytics-20261123.txt`。
+7. **评审修复**：独立评审 2 阻断（GET 退订被邮件网关预取、digest 与验证码共用 SMTP 无上限）+ 4 重要（多级域名被拒、隐私政策未同步、单 opt-in 可代订、脚本与 src 双实现漂移）+ 终审 3 重要（`process.exit` 绕过 finally、`LIMIT+id ASC` 永久饥饿、当日幂等不存在）全部修复；独立监督结论合规。
+
 ## v0.9.34（2026-11-23）
 
 设备明细补齐：UA-CH（client hints）采集预埋 + 三榜「其他 N 类」合并展示：

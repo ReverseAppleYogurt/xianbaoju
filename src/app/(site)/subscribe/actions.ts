@@ -1,0 +1,84 @@
+"use server";
+
+import { headers } from "next/headers";
+
+import { normalizeEmail, subscribeEmail } from "@/lib/email-subscribers";
+import { mailConfigured, sendSubscribeConfirm } from "@/lib/mail";
+import { rateLimit } from "@/lib/ratelimit";
+import { clientIp } from "@/lib/req";
+
+export type SubscribeState = { ok: boolean; message: string };
+
+/**
+ * 订阅每日精选（双 opt-in）：
+ * 写库后发确认信，用户点确认链接才进发送列表。
+ *
+ * - 统一文案：不区分「新订阅 / 已订阅 / 已退订」，避免被用来枚举某邮箱是否订阅过本站；
+ * - 确认信 fire-and-forget：SMTP 慢不能卡住表单，且失败不影响用户重试；
+ * - 限流双桶（每 IP 5 次/10 分钟 + 全站 200 次/小时）只挡明显滥用，真正的防滥用靠双 opt-in
+ *   ——没有确认点击就不会有任何群发邮件发出。
+ */
+export async function subscribeAction(
+  _prev: SubscribeState,
+  formData: FormData
+): Promise<SubscribeState> {
+  const email = normalizeEmail(formData.get("email"));
+  if (!email) return { ok: false, message: "邮箱格式不正确，请检查后重试。" };
+
+  const ip = await clientIp().catch(() => "local");
+  if (!rateLimit(`sub:${ip}`, 5, 10 * 60_000).ok) {
+    return { ok: false, message: "提交太频繁，请 10 分钟后再试。" };
+  }
+  if (!rateLimit("sub:global", 200, 60 * 60_000).ok) {
+    return { ok: false, message: "当前订阅请求过多，请稍后再试。" };
+  }
+
+  const rawChannel = String(formData.get("channel") ?? "").trim();
+  const channel = /^[a-z0-9][a-z0-9-]{0,63}$/.test(rawChannel) ? rawChannel : "";
+
+  // 先判 SMTP：未配置就别写库，避免留下一堆永远收不到确认信的待确认记录
+  if (!mailConfigured()) {
+    return { ok: false, message: "邮件服务暂未就绪，请稍后再试或改用 RSS。" };
+  }
+
+  const outcome = await subscribeEmail(email, channel).catch(() => ({
+    status: "invalid" as const,
+  }));
+  if (outcome.status === "invalid") {
+    return { ok: false, message: "订阅失败，请稍后再试。" };
+  }
+
+  // 已确认用户不重复发确认信（否则邮箱里会堆同样的邮件）
+  if (outcome.status !== "already") {
+    void sendConfirmMail(email, outcome.token);
+  }
+
+  // 统一文案：不区分「新订阅 / 已订阅 / 已退订」，防止被用来枚举某邮箱是否订阅过本站
+  return {
+    ok: true,
+    message: "如果该邮箱可用，你会收到一封确认邮件；点邮件里的「确认订阅」即完成（30 天内有效）。",
+  };
+}
+
+async function sendConfirmMail(email: string, token: string): Promise<void> {
+  try {
+    const origin = await siteOrigin();
+    await sendSubscribeConfirm(
+      email,
+      `${origin}/api/subscribe/confirm?t=${encodeURIComponent(token)}`,
+      `${origin}/api/unsubscribe?t=${encodeURIComponent(token)}`
+    );
+  } catch {
+    /* 发信失败用户会重试；不在此处记录邮箱/异常细节 */
+  }
+}
+
+/** 站点根地址：SITE_URL 优先，否则按请求头推导（纯 HTTP 部署下也能拼出可用链接）。 */
+export async function siteOrigin(): Promise<string> {
+  const configured = process.env.SITE_URL || process.env.NEXT_PUBLIC_SITE_URL;
+  if (configured) return configured.replace(/\/+$/, "");
+  const h = await headers();
+  const host = h.get("x-forwarded-host") || h.get("host") || "localhost:3000";
+  const proto = h.get("x-forwarded-proto") || "http";
+  return `${proto}://${host}`;
+}

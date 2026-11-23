@@ -14,29 +14,9 @@ export function mailConfigured(): boolean {
  * 也就是说生产环境配了 SMTP 反而比不配更糟（不配至少会明确拒绝登录）。
  */
 export async function sendLoginCode(email: string, code: string): Promise<void> {
-  const host = process.env.SMTP_HOST?.trim();
-  if (!host) throw new Error("SMTP_HOST 未配置");
-
-  const port = Number(process.env.SMTP_PORT ?? 465);
-  // 465 是隐式 TLS，587 走 STARTTLS；其余端口按非加密处理（内网中继常见）
-  const secure = port === 465;
-  const user = process.env.SMTP_USER?.trim();
-  const pass = process.env.SMTP_PASS ?? "";
-  const from = process.env.SMTP_FROM?.trim() || user || `no-reply@${host}`;
-
-  const transporter = nodemailer.createTransport({
-    host,
-    port,
-    secure,
-    auth: user ? { user, pass } : undefined,
-    // 不设超时的话 SMTP 服务器不响应会把整个 Server Action 挂住
-    connectionTimeout: 10_000,
-    greetingTimeout: 10_000,
-    socketTimeout: 15_000,
-  });
-
-  await transporter.sendMail({
-    from,
+  const transport = createTransport();
+  await transport.sendMail({
+    ...sender(),
     to: email,
     subject: "线报局登录验证码",
     text: `你的登录验证码是 ${code}，10 分钟内有效。\n\n如非本人操作，请忽略本邮件。`,
@@ -45,3 +25,66 @@ export async function sendLoginCode(email: string, code: string): Promise<void> 
       `10 分钟内有效。</p><p style="color:#888">如非本人操作，请忽略本邮件。</p>`,
   });
 }
+
+/** SMTP 传输器（每次新建：邮件频率低，复用连接池反而在 Serverless/长跑进程里难清理）。 */
+function createTransport() {
+  const host = process.env.SMTP_HOST?.trim();
+  if (!host) throw new Error("SMTP_HOST 未配置");
+  const port = Number(process.env.SMTP_PORT ?? 465);
+  // 465 是隐式 TLS，587 走 STARTTLS；其余端口按非加密处理（内网中继常见）
+  const secure = port === 465;
+  const user = process.env.SMTP_USER?.trim();
+  const pass = process.env.SMTP_PASS ?? "";
+  return nodemailer.createTransport({
+    host,
+    port,
+    secure,
+    auth: user ? { user, pass } : undefined,
+    // 不设超时的话 SMTP 服务器不响应会把整个调用挂住
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
+  });
+}
+
+function sender() {
+  const host = process.env.SMTP_HOST?.trim() || "localhost";
+  const user = process.env.SMTP_USER?.trim();
+  const from = process.env.SMTP_FROM?.trim() || user || `no-reply@${host}`;
+  return { from };
+}
+
+/**
+ * 订阅确认信（双 opt-in）：只有点了确认链接才会进发送列表。
+ * 带 List-Unsubscribe 头（指向退订页），让邮箱客户端直接给出退订按钮。
+ */
+export async function sendSubscribeConfirm(
+  email: string,
+  confirmUrl: string,
+  unsubscribeUrl: string
+): Promise<void> {
+  const transport = createTransport();
+  await transport.sendMail({
+    ...sender(),
+    to: email,
+    subject: "确认订阅线报局每日精选",
+    text: `请点击下面的链接确认订阅：\n${confirmUrl}\n\n确认后每天会收到一封「今日精选」（最多 8 条线报）。\n如非本人操作，请忽略本邮件，不会有任何影响。\n\n退订：${unsubscribeUrl}`,
+    html:
+      `<p>请点击下面的按钮确认订阅：</p>` +
+      `<p><a href="${escapeHtml(confirmUrl)}" style="display:inline-block;padding:10px 20px;background:#1a6ee0;color:#fff;border-radius:6px;text-decoration:none">确认订阅</a></p>` +
+      `<p style="color:#888;font-size:13px">确认后每天会收到一封「今日精选」（最多 8 条线报），随时可退订。</p>` +
+      `<p style="color:#888;font-size:13px">如非本人操作，请忽略本邮件，不会有任何影响。</p>`,
+    headers: {
+      // RFC 2369 / RFC 8058：一键退订（邮箱客户端据此显示退订按钮）
+      "List-Unsubscribe": `<${unsubscribeUrl}>`,
+      "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+      "Auto-Submitted": "auto-generated",
+    },
+  });
+}
+
+/**
+ * 每日精选的群发**不在**这里：它需要独立进程 + flock + 每日上限，
+ * 由 scripts/send-digest.mjs（cron）执行，模板与选品复用 src/lib/digest.ts。
+ * 刻意不提供「请求内群发」函数——挂在 Next 生命周期里会被超时截断且难以限流。
+ */

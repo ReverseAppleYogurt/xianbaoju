@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { getPostsByIds } from "@/lib/queries";
+import { subscriberStats } from "@/lib/email-subscribers";
 import {
   statClickHeat,
   statCrawlers,
@@ -89,6 +90,7 @@ export default async function AdminAnalytics() {
     crawlers,
     security,
     deviceDetail,
+    emails,
   ] = await Promise.all([
     statOverview(),
     statSeries("site", 0, 7),
@@ -104,6 +106,7 @@ export default async function AdminAnalytics() {
     statCrawlers(7),
     statSecurity(),
     statDeviceDetail(),
+    subscriberStats().catch(() => ({ total: 0, active: 0, unsubscribed: 0 })),
   ]);
   const dwellTitles = new Map(
     (await getPostsByIds(dwell.map((d) => d.targetId))).map((p) => [p.id, p.title])
@@ -210,6 +213,13 @@ export default async function AdminAnalytics() {
         <div className="stat">
           <b>{todayClicks}</b>
           <span>今日转链点击</span>
+        </div>
+        <div className="stat">
+          <b>{emails.active}</b>
+          <span>
+            邮件订阅（活跃 / 累计 {emails.total}）
+            {emails.unsubscribed > 0 ? ` · 已退订 ${emails.unsubscribed}` : ""}
+          </span>
         </div>
       </div>
 

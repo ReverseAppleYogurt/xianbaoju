@@ -2,12 +2,31 @@
 
 import { useEffect, useRef, useState } from "react";
 
-type ShareButtonProps = { title: string; url: string };
+type ShareButtonProps = { title: string; url: string; utmSource?: string; utmMedium?: string };
+
+/** 给分享链接加 UTM：分享带来的回流会在统计里落到 utm 来源，能算清「分享带来多少 PV」。 */
+function withUtm(url: string, source: string, medium: string): string {
+  try {
+    const u = new URL(url);
+    u.searchParams.set("utm_source", source);
+    u.searchParams.set("utm_medium", medium);
+    u.searchParams.set("utm_campaign", "share");
+    return u.toString();
+  } catch {
+    return url;
+  }
+}
 
 /** 分享按钮：优先系统分享面板，不支持时退化为复制「标题 + 链接」。 */
-export default function ShareButton({ title, url }: ShareButtonProps) {
+export default function ShareButton({
+  title,
+  url,
+  utmSource,
+  utmMedium = "social",
+}: ShareButtonProps) {
   const [done, setDone] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const shareUrl = utmSource ? withUtm(url, utmSource, utmMedium) : url;
 
   useEffect(() => {
     return () => {
@@ -23,10 +42,10 @@ export default function ShareButton({ title, url }: ShareButtonProps) {
 
   const copyFallback = async () => {
     try {
-      await navigator.clipboard.writeText(`${title} ${url}`);
+      await navigator.clipboard.writeText(`${title} ${shareUrl}`);
     } catch {
       const ta = document.createElement("textarea");
-      ta.value = `${title} ${url}`;
+      ta.value = `${title} ${shareUrl}`;
       ta.style.position = "fixed";
       ta.style.opacity = "0";
       document.body.appendChild(ta);
@@ -40,7 +59,7 @@ export default function ShareButton({ title, url }: ShareButtonProps) {
   const share = async () => {
     if (typeof navigator.share === "function") {
       try {
-        await navigator.share({ title, url });
+        await navigator.share({ title, url: shareUrl });
         return;
       } catch {
         // 用户取消或系统面板不可用：落到复制，保证按钮始终有反馈。

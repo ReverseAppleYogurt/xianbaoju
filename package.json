@@ -1,6 +1,6 @@
 {
   "name": "xianbaoju",
-  "version": "0.9.34",
+  "version": "0.9.35",
   "private": true,
   "scripts": {
     "dev": "next dev -p 3000",
@@ -28,6 +28,8 @@
     "verify:constraints": "node scripts/check-constraints.mjs",
     "seo:audit": "node --experimental-strip-types scripts/seo-geo-audit.mjs",
     "dedupe:audit": "node --experimental-strip-types scripts/dedupe-audit.mjs",
+    "digest": "node --experimental-strip-types scripts/send-digest.mjs",
+    "digest:dry": "node --experimental-strip-types scripts/send-digest.mjs --dry-run",
     "verify": "node scripts/verify.mjs",
     "verify:full": "node scripts/verify.mjs --full",
     "verify:gate": "node scripts/check-evidence.mjs",
@@ -40,7 +42,7 @@
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "node --experimental-strip-types --test tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts tests/paging.test.ts tests/ingest.test.ts tests/queries.test.ts tests/post-images.test.ts tests/jd-union.test.ts tests/affiliate.test.ts tests/security.test.ts tests/security-hardening.test.ts tests/security-config.test.ts tests/proxy-headers.test.ts tests/feed-merge.test.ts tests/openapi-parse.test.ts tests/cjx8-comments.test.ts tests/ixbk-comments.test.ts tests/comments-schema.test.ts tests/push-rules.test.ts tests/push-subscriptions.test.ts tests/post-filters.test.ts tests/post-filters-db.test.ts tests/password.test.ts tests/captcha.test.ts tests/admin-gate.test.ts tests/detail-html.test.ts tests/seo-geo.test.ts tests/cjx8-comment-sync.test.ts tests/geoip.test.ts tests/stat.test.ts tests/stat-collect.test.ts tests/seed-demo.test.ts tests/admin-session.test.ts tests/changelog.test.ts tests/auto-review.test.ts tests/defaults-review.test.ts tests/golden-snapshot.test.ts",
+    "test": "node --experimental-strip-types --test tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts tests/paging.test.ts tests/ingest.test.ts tests/queries.test.ts tests/post-images.test.ts tests/jd-union.test.ts tests/affiliate.test.ts tests/security.test.ts tests/security-hardening.test.ts tests/security-config.test.ts tests/proxy-headers.test.ts tests/feed-merge.test.ts tests/openapi-parse.test.ts tests/cjx8-comments.test.ts tests/ixbk-comments.test.ts tests/comments-schema.test.ts tests/push-rules.test.ts tests/push-subscriptions.test.ts tests/post-filters.test.ts tests/post-filters-db.test.ts tests/password.test.ts tests/captcha.test.ts tests/admin-gate.test.ts tests/detail-html.test.ts tests/seo-geo.test.ts tests/cjx8-comment-sync.test.ts tests/geoip.test.ts tests/stat.test.ts tests/stat-collect.test.ts tests/email-subscribers.test.ts tests/seed-demo.test.ts tests/admin-session.test.ts tests/changelog.test.ts tests/auto-review.test.ts tests/defaults-review.test.ts tests/golden-snapshot.test.ts",
     "test:contract": "node --experimental-strip-types --test tests/api-contract.test.ts",
     "soak": "node scripts/soak.mjs",
     "test:coverage": "node --experimental-strip-types --test --experimental-test-coverage tests/lib.test.ts tests/fts.test.ts tests/suggest.test.ts tests/seo-geo.test.ts"
