@@ -425,11 +425,13 @@ test("老库升级：SCHEMA_SQL 不会在 v11 补列前给 stat_events 建 ip_la
   old.close();
 });
 
-test("v12/v13 老库升级：v11 结构逐列补齐后 recordStat 可写入，半列库不会崩溃", async () => {
+test("v12-v16 老库升级：v11 结构逐列补齐后 recordStat 可写入，半列库不会崩溃", async () => {
   const migrations = await import("../src/lib/migrations.ts");
-  const v12 = migrations.MIGRATIONS.find((m) => m.version === 12);
-  const v13 = migrations.MIGRATIONS.find((m) => m.version === 13);
-  assert.ok(v12 && v13, "缺少 v12/v13 迁移");
+  const chain = [12, 13, 14, 15, 16].map((v) => {
+    const m = migrations.MIGRATIONS.find((x) => x.version === v);
+    assert.ok(m, `缺少 v${v} 迁移`);
+    return m!;
+  });
   // guard 只调 db.run("SELECT ...")。better-sqlite3 原生实例没有 .run（compat 层才有），
   // 直接传会在 guard 里抛 TypeError 被 catch 吞成 false——必须包一层 compat 形状；
   // 类型上 MIGRATIONS 沿用 sql.js 的 Database 签名，这里断言后调用
@@ -437,7 +439,7 @@ test("v12/v13 老库升级：v11 结构逐列补齐后 recordStat 可写入，�
     ({ run: (sql: string) => d.exec(sql) }) as unknown;
   const asGuard = (g: unknown) => g as unknown as (d: unknown) => boolean;
 
-  // v11 已升级库：无 v12/v13 两列 → 两条迁移依次执行 → INSERT 14 列成功
+  // v11 已升级库：无 v12-v16 五列 → 五条迁移依次执行 → INSERT 17 列成功
   const old = new Database(":memory:");
   old.exec(`CREATE TABLE stat_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -447,17 +449,21 @@ test("v12/v13 老库升级：v11 结构逐列补齐后 recordStat 可写入，�
     source TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '',
     region TEXT NOT NULL DEFAULT '', ip_label TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL)`);
-  assert.equal(asGuard(v12.guard)(compat(old)), false, "v11 结构应触发 v12");
-  for (const sql of v12.sql) old.exec(sql);
-  assert.equal(asGuard(v13.guard)(compat(old)), false, "补完 v12 后 v13 仍应触发");
-  for (const sql of v13.sql) old.exec(sql);
-  // 补列后 INSERT 14 列必须成功（缺列会静默失败让统计归零，这是 guard 的存在意义）
+  for (const m of chain) {
+    assert.equal(asGuard(m.guard)(compat(old)), false, `v${m.version} 应触发`);
+    for (const sql of m.sql) old.exec(sql);
+    // 补列后逐条迁移幂等：同一列再触发 guard 应跳过
+    assert.equal(asGuard(m.guard)(compat(old)), true, `v${m.version} 补列后应跳过`);
+  }
+  // 补列后 INSERT 17 列必须成功（缺列会静默失败让统计归零，这是 guard 的存在意义）
   assert.doesNotThrow(() => {
     old
       .prepare(
         `INSERT INTO stat_events (kind, target_type, target_id, path, channel_slug, visitor_key,
-         source_type, source, device, region, ip_label, visitor_stable, extra, created_at)
-       VALUES ('pageview', 'site', 0, '/', '', 'v', 'direct', '', 'desktop', '', '', 's', '', '2026-11-23 08:00:00')`
+         source_type, source, device, region, ip_label, visitor_stable, extra,
+         device_model, device_os, device_browser, created_at)
+       VALUES ('pageview', 'site', 0, '/', '', 'v', 'direct', '', 'desktop', '', '', 's', '',
+         'SM-G991B', 'Android 13', 'Chrome 120', '2026-11-23 08:00:00')`
       )
       .run();
   });
@@ -474,10 +480,81 @@ test("v12/v13 老库升级：v11 结构逐列补齐后 recordStat 可写入，�
     device TEXT NOT NULL DEFAULT '', region TEXT NOT NULL DEFAULT '',
     ip_label TEXT NOT NULL DEFAULT '', extra TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL)`);
-  assert.equal(asGuard(v12.guard)(compat(half)), false, "缺 visitor_stable 应触发 v12");
-  for (const sql of v12.sql) half.exec(sql);
-  assert.equal(asGuard(v13.guard)(compat(half)), true, "已有 extra 应跳过 v13");
+  assert.equal(asGuard(chain[0].guard)(compat(half)), false, "缺 visitor_stable 应触发 v12");
+  for (const sql of chain[0].sql) half.exec(sql);
+  assert.equal(asGuard(chain[1].guard)(compat(half)), true, "已有 extra 应跳过 v13");
   half.close();
+});
+
+test("parseDeviceDetail：典型 UA 解析到型号/系统/浏览器主版本", () => {
+  const p = dims.parseDeviceDetail;
+  // 微信内嵌（Android 真实型号 + 壳优先于 Chrome）
+  const wechat = p(
+    "Mozilla/5.0 (Linux; Android 13; HUAWEI P60 Build/HUAWEIP60; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/116.0.0.0 Mobile Safari/537.36 MicroMessenger/8.0.49"
+  );
+  assert.deepEqual(wechat, { model: "HUAWEI P60", os: "Android 13", browser: "微信 8" });
+  // iPhone 冻结 UA：型号只有 iPhone，Safari 取 Version/
+  const iphone = p(
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
+  );
+  assert.deepEqual(iphone, { model: "iPhone", os: "iOS 17", browser: "Safari 17" });
+  // Windows Edge（Edg/ 无 e）
+  const edge = p(
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36 Edg/124.0.2478.51"
+  );
+  assert.deepEqual(edge, { model: "", os: "Windows", browser: "Edge 124" });
+  // 新版安卓 Chrome 冻结 UA：型号 K 被跳过
+  const frozen = p(
+    "Mozilla/5.0 (Linux; Android 14; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+  );
+  assert.deepEqual(frozen, { model: "", os: "Android 14", browser: "Chrome 120" });
+  // QQ 浏览器壳
+  const qq = p(
+    "Mozilla/5.0 (Linux; U; Android 12; zh-CN; V2242A Build/SP1A.210812.011) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/100.0.4896.58 Quark/6.2.4 Mobile Safari/537.36"
+  );
+  assert.equal(qq.browser, "夸克 6");
+  assert.equal(qq.model, "V2242A");
+  assert.equal(qq.os, "Android 12");
+  // 空值与占位
+  assert.deepEqual(p(""), { model: "", os: "", browser: "" });
+  assert.deepEqual(p("local"), { model: "", os: "", browser: "" });
+  assert.deepEqual(p("Googlebot/2.1"), { model: "", os: "", browser: "" });
+  // Mac 桌面浏览器（Chrome 也带 Safari/ 令牌）：不得误标「iPad (疑似)」（评审抓过的误标）
+  const macChrome = p(
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
+  );
+  assert.deepEqual(macChrome, { model: "", os: "macOS", browser: "Chrome 124" });
+  const macSafari = p(
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Safari/605.1.15"
+  );
+  assert.deepEqual(macSafari, { model: "", os: "macOS", browser: "Safari 17" });
+  // iPad UA（带 iPad 字样）
+  const ipad = p(
+    "Mozilla/5.0 (iPad; CPU OS 17_4 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.4 Mobile/15E148 Safari/604.1"
+  );
+  assert.deepEqual(ipad, { model: "iPad", os: "iPadOS 17", browser: "Safari 17" });
+  // Linux 桌面（os 榜的 Linux 类目）
+  const linux = p(
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/121.0.0.0 Safari/537.36"
+  );
+  assert.deepEqual(linux, { model: "", os: "Linux", browser: "Chrome 121" });
+  // 手机 QQ IM App 的 QQ/8.9 不得记成 QQ浏览器（评审抓过的误配）
+  const qqIm = p(
+    "Mozilla/5.0 (Linux; Android 12; V2242A Build/SP1A.210812.011) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/100.0.4896.58 Mobile Safari/537.36 QQ/8.9.83"
+  );
+  assert.equal(qqIm.browser, "Chrome 100");
+  // 隐私红线（循环守护）：全部样本的三列不含 UA 原文特征
+  const samples = [wechat, iphone, edge, frozen, qq, macChrome, macSafari, ipad, linux, qqIm];
+  for (const d of samples) {
+    for (const part of [d.model, d.os, d.browser]) {
+      assert.equal(part.includes("("), false, `不得含括号：${part}`);
+      assert.equal(part.includes("Mozilla"), false, `不得含 Mozilla：${part}`);
+      assert.equal(part.includes("Build/"), false, `不得含 Build/：${part}`);
+      assert.equal(part.includes("."), false, `只留主版本无小数点：${part}`);
+      assert.ok(part.length <= 32, `长度 clip：${part}`);
+    }
+  }
+  assert.ok(samples.length >= 10, "样本覆盖不足");
 });
 
 test("stat-dimensions：设备/地域/脱敏 IP 均为粗分，不回显原文", () => {
@@ -599,6 +676,66 @@ test("makeStableVisitorKey：同周稳定、跨周轮换、与按天键不同", 
   // 不同 ip/ua 必须不同键（碰撞会让留存虚高）
   assert.notEqual(k1, stat.makeStableVisitorKey({ ip: "1.2.3.5", ua: "UA" }));
   assert.notEqual(k1, stat.makeStableVisitorKey({ ip: "1.2.3.4", ua: "UA2" }));
+});
+
+test("设备明细往返：型号/系统/浏览器三榜 + 无明细计数", async () => {
+  await freshDb();
+  const pv = (over: Partial<StatRecord>): StatRecord => ({
+    kind: "pageview",
+    targetType: "site",
+    targetId: 0,
+    path: "/",
+    channelSlug: "",
+    visitorKey: "v-default",
+    sourceType: "direct",
+    source: "",
+    ...over,
+  });
+  await stat.recordStat(
+    pv({
+      visitorKey: "d1",
+      deviceModel: "SM-G991B",
+      deviceOs: "Android 13",
+      deviceBrowser: "Chrome 120",
+    })
+  );
+  await stat.recordStat(
+    pv({
+      visitorKey: "d2",
+      deviceModel: "iPhone",
+      deviceOs: "iOS 17",
+      deviceBrowser: "Safari 17",
+    })
+  );
+  // 老数据形态（v16 前写入的行无明细字段）
+  await stat.recordStat(pv({ visitorKey: "d3" }));
+  // 超长型号被 clip 到 32 字符
+  await stat.recordStat(
+    pv({
+      visitorKey: "d4",
+      deviceModel: "X".repeat(40),
+      deviceOs: "Android 12",
+      deviceBrowser: "夸克 6",
+    })
+  );
+  const detail = await stat.statDeviceDetail();
+  // pv 并列时按 label 字典序（BINARY）：大写 < 小写
+  assert.deepEqual(detail.models, [
+    { label: "SM-G991B", pv: 1 },
+    { label: "X".repeat(32), pv: 1 },
+    { label: "iPhone", pv: 1 },
+  ]);
+  assert.deepEqual(detail.oses, [
+    { label: "Android 12", pv: 1 },
+    { label: "Android 13", pv: 1 },
+    { label: "iOS 17", pv: 1 },
+  ]);
+  assert.deepEqual(detail.browsers, [
+    { label: "Chrome 120", pv: 1 },
+    { label: "Safari 17", pv: 1 },
+    { label: "夸克 6", pv: 1 },
+  ]);
+  assert.equal(detail.unknown, 1, "只有老数据形态那条无明细");
 });
 
 test("访客深度分析：登录时段/留存/停留退出/点击热力/爬虫/安全往返", async () => {

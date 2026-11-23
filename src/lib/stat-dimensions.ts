@@ -34,6 +34,109 @@ export const DEVICE_LABELS: Record<DeviceClass, string> = {
   other: "其他/未知",
 };
 
+export type DeviceDetail = { model: string; os: string; browser: string };
+
+/**
+ * UA → 设备明细（型号 / 系统版本 / 浏览器主版本）。自写正则、零新依赖：
+ * 项目明确反对新增运行时依赖（ua-parser-js 有供应链前科），且真实需求只有
+ * 「壳浏览器品牌+主版本 / OS 名+大版本 / 型号截断」三件事。
+ *
+ * 隐私基线：完整 UA 绝不落库。本函数产出的三个文本全部是粗粒度——
+ * 浏览器只留主版本（Chrome 120 而非 120.0.0.0）、OS 只到大版本、型号截断到 32 字符。
+ * 已知天然限制（写进面板文案）：苹果 UA 不再含机型（只有 iPhone/iPad），
+ * Android 新版 Chrome 型号被冻结为 K（真实型号只存在于国内壳浏览器与老内核），
+ * Windows 不区分 10/11（区分需要 client hints opt-in，是独立二期）。
+ */
+export function parseDeviceDetail(ua: string | null | undefined): DeviceDetail {
+  const value = (ua ?? "").slice(0, 512);
+  const empty: DeviceDetail = { model: "", os: "", browser: "" };
+  if (!value.trim()) return empty;
+
+  // ---- 系统版本 ----
+  let os = "";
+  const android = /Android\s+(\d+)/i.exec(value);
+  const ios = /(?:iPhone|iPad|iPod)[\s\S]*?OS\s+(\d+)_/i.exec(value);
+  if (android) {
+    os = `Android ${android[1]}`;
+  } else if (ios) {
+    os = /iPad/i.test(value) ? `iPadOS ${ios[1]}` : `iOS ${ios[1]}`;
+  } else if (/HarmonyOS|OpenHarmony/i.test(value)) {
+    const hn = /HarmonyOS\s*(\d+)?/i.exec(value);
+    os = hn && hn[1] ? `HarmonyOS ${hn[1]}` : "HarmonyOS";
+  } else if (/Windows/i.test(value)) {
+    os = "Windows";
+  } else if (/Macintosh|Mac OS X/i.test(value)) {
+    os = "macOS";
+  } else if (/CrOS/i.test(value)) {
+    os = "ChromeOS";
+  } else if (/Linux|X11/i.test(value)) {
+    os = "Linux";
+  }
+
+  // ---- 设备型号 ----
+  let model = "";
+  if (android) {
+    // 括号内逐段找 Android 后的型号段：可能是 "Android 13; SM-G991B Build/xxx"，
+    // 也可能是国内壳的多段形态 "Android 12; zh-CN; V2242A Build/xxx"（语言段要先跳过）
+    const parens = /\(([^)]*)\)/.exec(value)?.[1] ?? "";
+    const segments = parens.split(";").map((s) => s.trim());
+    const idx = segments.findIndex((s) => /^Android/i.test(s));
+    if (idx >= 0) {
+      for (let i = idx + 1; i < segments.length; i++) {
+        const seg = segments[i].replace(/\s*Build\/.*$/i, "").trim();
+        // 跳过冻结占位 K、WebView 标记 wv、语言段 zh-CN / en-US
+        if (!seg || seg === "K" || /^wv$/i.test(seg) || /^[a-z]{2}(-[a-z]{2,4})?$/i.test(seg)) {
+          continue;
+        }
+        model = seg.slice(0, 32);
+        break;
+      }
+    }
+  } else if (/iPhone/i.test(value)) {
+    model = "iPhone";
+  } else if (/iPad/i.test(value)) {
+    model = "iPad";
+  }
+  // Macintosh 不标机型：iPadOS 13+ 桌面模式 UA 与 macOS 完全一致，任何「疑似」启发式
+  // 都会把真实 Mac 浏览器（命中主体）误标（评审抓过），桌面端型号留空更诚实。
+
+  // ---- 浏览器（主版本）。顺序关键：国内壳先判，否则全被兜底的 Chrome 吞掉 ----
+  let browser = "";
+  const pick = (re: RegExp, name: string): boolean => {
+    const m = re.exec(value);
+    if (m) {
+      browser = m[1] ? `${name} ${m[1]}` : name;
+      return true;
+    }
+    return false;
+  };
+  const matched =
+    pick(/MicroMessenger\/(\d+)/i, "微信") ||
+    // 手机 QQ（IM App）的 UA 也含 QQ/\d，但那不是浏览器——只认 MQQBrowser/QQBrowser
+    pick(/(?:MQQ|QQ)Browser\/(\d+)/i, "QQ浏览器") ||
+    pick(/UCBrowser\/(\d+)/i, "UC") ||
+    pick(/Quark\/(\d+)/i, "夸克") ||
+    // 百度 App（baiduboxapp）UA 历史上常不带版本，最后兜底只出名字
+    pick(/baidubrowser\/(\d+)/i, "百度") ||
+    pick(/baiduboxapp\/(\d+)/i, "百度") ||
+    pick(/baiduboxapp|baidubrowser/i, "百度") ||
+    pick(/HuaweiBrowser\/(\d+)/i, "华为浏览器") ||
+    pick(/MiuiBrowser\/(\d+)/i, "小米浏览器") ||
+    pick(/HeyTapBrowser\/(\d+)/i, "OPPO浏览器") ||
+    pick(/VivoBrowser\/(\d+)/i, "vivo浏览器") ||
+    pick(/Edg(?:e|iOS|A)?\/(\d+)/i, "Edge") ||
+    pick(/(?:OPR|Opera)\/(\d+)/i, "Opera") ||
+    pick(/SamsungBrowser\/(\d+)/i, "三星浏览器") ||
+    pick(/FxiOS\/(\d+)/i, "Firefox") ||
+    pick(/Firefox\/(\d+)/i, "Firefox") ||
+    pick(/Chrome\/(\d+)/i, "Chrome") ||
+    pick(/Version\/(\d+)[\s\S]*?Safari/i, "Safari") ||
+    /Safari/i.test(value);
+  if (matched && !browser) browser = "Safari";
+
+  return { model, os, browser };
+}
+
 export type RegionClass =
   | "huabei"
   | "huadong"

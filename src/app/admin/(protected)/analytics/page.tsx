@@ -5,6 +5,7 @@ import {
   statCrawlers,
   statDimensions,
   statDwellPosts,
+  statDeviceDetail,
   statEngagement,
   statLoginHours,
   statOverview,
@@ -87,6 +88,7 @@ export default async function AdminAnalytics() {
     clickHeat,
     crawlers,
     security,
+    deviceDetail,
   ] = await Promise.all([
     statOverview(),
     statSeries("site", 0, 7),
@@ -101,6 +103,7 @@ export default async function AdminAnalytics() {
     statClickHeat(7),
     statCrawlers(7),
     statSecurity(),
+    statDeviceDetail(),
   ]);
   const dwellTitles = new Map(
     (await getPostsByIds(dwell.map((d) => d.targetId))).map((p) => [p.id, p.title])
@@ -266,9 +269,12 @@ export default async function AdminAnalytics() {
       </div>
 
       <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">今日设备分布</div>
+        <div className="section-title">今日设备分布（大类 / 型号 / 系统 / 浏览器）</div>
         <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          按 UA 归为手机 / 平板 / 桌面，只存大类，不记录完整 UA。
+          按 UA 粗粒度解析：大类 + 型号 + 系统版本 + 浏览器主版本，不记录完整 UA。 苹果设备 UA
+          不含具体机型（只有 iPhone/iPad），新版安卓 Chrome 型号冻结为 K， Windows 不区分
+          10/11——均为浏览器厂商主动降熵，属天然限制而非本站偷懒。 今日无明细的 PV{" "}
+          {deviceDetail.unknown} 条（历史老数据或未识别 UA）。
         </div>
         {deviceRows.length === 0 ? (
           <div className="empty" style={{ padding: "24px 10px" }}>
@@ -276,6 +282,23 @@ export default async function AdminAnalytics() {
           </div>
         ) : (
           <BarChart rows={deviceRows} color="var(--stamp)" valueLabel="页面浏览量 PV" />
+        )}
+        {[
+          { title: "设备型号 TOP10", rows: deviceDetail.models, color: "var(--stamp)" },
+          { title: "系统版本 TOP10", rows: deviceDetail.oses, color: "var(--archive)" },
+          { title: "浏览器版本 TOP10", rows: deviceDetail.browsers, color: "var(--mustard)" },
+        ].map(
+          (block) =>
+            block.rows.length > 0 && (
+              <div key={block.title} style={{ marginTop: 18 }}>
+                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>{block.title}</div>
+                <BarChart
+                  rows={block.rows.map((r) => ({ label: r.label, value: r.pv }))}
+                  color={block.color}
+                  valueLabel="页面浏览量 PV"
+                />
+              </div>
+            )
         )}
       </div>
 

@@ -289,6 +289,48 @@ export const MIGRATIONS: Migration[] = [
     },
     sql: [`ALTER TABLE stat_events ADD COLUMN extra TEXT NOT NULL DEFAULT ''`],
   },
+  {
+    // 设备明细三列（2026-11-23，parseDeviceDetail）：型号 / 系统版本 / 浏览器主版本，
+    // 全部粗粒度文本（完整 UA 绝不落库）。仅 pageview 写入有意义，其他 kind 为空串。
+    // 三列各自单迁移单 guard（v12 终审定下的规矩）。
+    version: 14,
+    name: "stat_events_device_model",
+    guard: (db) => {
+      try {
+        db.run("SELECT device_model FROM stat_events LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE stat_events ADD COLUMN device_model TEXT NOT NULL DEFAULT ''`],
+  },
+  {
+    version: 15,
+    name: "stat_events_device_os",
+    guard: (db) => {
+      try {
+        db.run("SELECT device_os FROM stat_events LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE stat_events ADD COLUMN device_os TEXT NOT NULL DEFAULT ''`],
+  },
+  {
+    version: 16,
+    name: "stat_events_device_browser",
+    guard: (db) => {
+      try {
+        db.run("SELECT device_browser FROM stat_events LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE stat_events ADD COLUMN device_browser TEXT NOT NULL DEFAULT ''`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

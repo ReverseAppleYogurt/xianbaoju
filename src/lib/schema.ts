@@ -284,6 +284,12 @@ CREATE TABLE IF NOT EXISTS stat_events (
   -- extra：JSON 扩展（如 ui_click 的 {"g":5,"el":"a"} 九宫格桶），老库靠 migrations v12 补列。
   visitor_stable TEXT NOT NULL DEFAULT '',
   extra TEXT NOT NULL DEFAULT '',
+  -- 设备明细三列（parseDeviceDetail 粗粒度文本，完整 UA 绝不落库）：型号 / 系统版本 / 浏览器主版本。
+  -- 苹果 UA 不含机型（只有 iPhone/iPad）、新版 Android Chrome 型号冻结为 K、Windows 不分 10/11，
+  -- 均为 UA 熵降低的天然限制；老库靠 migrations v14/v15/v16 补列。
+  device_model TEXT NOT NULL DEFAULT '',
+  device_os TEXT NOT NULL DEFAULT '',
+  device_browser TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_stat_events_created ON stat_events (created_at);

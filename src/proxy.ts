@@ -11,7 +11,12 @@ import {
   recordStat,
   todayStamp,
 } from "./lib/stat";
-import { classifyDevice, classifyRegion, maskIpLabel } from "./lib/stat-dimensions";
+import {
+  classifyDevice,
+  classifyRegion,
+  maskIpLabel,
+  parseDeviceDetail,
+} from "./lib/stat-dimensions";
 import {
   crawlerBrand,
   isCrawlerUserAgent,
@@ -86,6 +91,10 @@ function collectPageview(req: NextRequest, pathname: string): void {
           device: classifyDevice(ua),
           region: classifyRegion(ip0),
           ipLabel: maskIpLabel(ip0),
+          // 爬虫 UA 不是真实访客设备，明细留空
+          deviceModel: "",
+          deviceOs: "",
+          deviceBrowser: "",
         }).catch(() => {});
       }
       return;
@@ -97,6 +106,7 @@ function collectPageview(req: NextRequest, pathname: string): void {
     const targetId = postMatch ? Number(postMatch[1]) : 0;
     const { sourceType, source } = classifyTraffic(req.headers.get("referer"), req.nextUrl);
     const ip = clientIpFromHeaders(req.headers);
+    const deviceDetail = parseDeviceDetail(ua);
     void recordStat(
       {
         kind: "pageview",
@@ -114,6 +124,10 @@ function collectPageview(req: NextRequest, pathname: string): void {
         device: classifyDevice(ua),
         region: classifyRegion(ip),
         ipLabel: maskIpLabel(ip),
+        // 设备明细（型号/OS 版本/浏览器主版本，粗粒度文本）：解析一次复用
+        deviceModel: deviceDetail.model,
+        deviceOs: deviceDetail.os,
+        deviceBrowser: deviceDetail.browser,
         // 第二参数仅供 recordStat 内部做本地 GeoIP 查表，绝不写入事件对象/SQL/日志
       },
       ip

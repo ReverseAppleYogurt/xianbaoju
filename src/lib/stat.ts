@@ -2,7 +2,13 @@ import { createHmac } from "node:crypto";
 import { all, one, run, runNoCache } from "./db";
 import { stamp, stampMinutesAgo } from "./format";
 import { lookupProvinceCity } from "./geoip";
-import { classifyDevice, classifyRegion, maskIpLabel, isCoarseRegion } from "./stat-dimensions";
+import {
+  classifyDevice,
+  classifyRegion,
+  maskIpLabel,
+  isCoarseRegion,
+  parseDeviceDetail,
+} from "./stat-dimensions";
 
 export type StatSourceType = "direct" | "search" | "external" | "utm" | "crawler" | "security";
 export type StatEventKind =
@@ -22,6 +28,11 @@ export type StatRecord = {
   device?: string;
   region?: string;
   ipLabel?: string;
+  /** 设备明细（parseDeviceDetail 粗粒度文本）：型号 / 系统版本 / 浏览器主版本。
+   *  pageview/login 写入，crawler/sec 留空；完整 UA 绝不落库，见 stat-dimensions.ts 的口径注释。 */
+  deviceModel?: string;
+  deviceOs?: string;
+  deviceBrowser?: string;
   /** 仅 pageview 写入：HMAC(ip|ua|week) 7 天轮换键，供本周留存分析。 */
   stableVisitorKey?: string;
   /** JSON 扩展（如 ui_click 的 {"g":5,"el":"a"}）；clip 到 120 字符。 */
@@ -180,8 +191,9 @@ export async function recordStat(event: StatRecord, ip?: string): Promise<void> 
     await runNoCache(
       `INSERT INTO stat_events
          (kind, target_type, target_id, path, channel_slug, visitor_key, source_type, source,
-          device, region, ip_label, visitor_stable, extra, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          device, region, ip_label, visitor_stable, extra, device_model, device_os, device_browser,
+          created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         KINDS.has(event.kind) ? event.kind : "pageview",
         TARGET_TYPES.has(event.targetType) ? event.targetType : "site",
@@ -196,6 +208,9 @@ export async function recordStat(event: StatRecord, ip?: string): Promise<void> 
         clip(event.ipLabel, 48),
         clip(event.stableVisitorKey, 64),
         clip(event.extra, 120),
+        clip(event.deviceModel, 32),
+        clip(event.deviceOs, 24),
+        clip(event.deviceBrowser, 24),
         todayStamp(),
       ]
     );
@@ -210,6 +225,7 @@ export async function recordStat(event: StatRecord, ip?: string): Promise<void> 
  * 跨天按天轮换，避免长期可追踪（与 PV 的 UV 口径一致）。
  */
 export function recordLoginStat(input: { ip: string; ua: string }): void {
+  const detail = parseDeviceDetail(input.ua);
   void recordStat({
     kind: "login",
     targetType: "site",
@@ -222,6 +238,9 @@ export function recordLoginStat(input: { ip: string; ua: string }): void {
     device: classifyDevice(input.ua),
     region: classifyRegion(input.ip),
     ipLabel: maskIpLabel(input.ip),
+    deviceModel: detail.model,
+    deviceOs: detail.os,
+    deviceBrowser: detail.browser,
   }).catch(() => {});
 }
 
@@ -414,6 +433,73 @@ export async function statDimensions(): Promise<StatDimensions> {
   } catch (err) {
     console.warn("[stat] statDimensions 失败", err instanceof Error ? err.message : String(err));
     return { devices: [], regions: [], onlineIps: [], repeatLogins: { total: 0, rows: [] } };
+  }
+}
+
+export type StatDeviceDetail = {
+  /** 设备型号 TOP10（今日 PV；苹果/冻结 UA 只有 iPhone/iPad 级别） */
+  models: Array<{ label: string; pv: number }>;
+  /** 系统版本 TOP10（Android 13 / iOS 17 / Windows …） */
+  oses: Array<{ label: string; pv: number }>;
+  /** 浏览器主版本 TOP10（Chrome 124 / 微信 8 …） */
+  browsers: Array<{ label: string; pv: number }>;
+  /** 无明细的今日 PV 数（v16 前老数据或爬虫/壳 UA 未命中） */
+  unknown: number;
+};
+
+/**
+ * 今日设备明细分布：型号 / 系统版本 / 浏览器三个 GROUP BY（parseDeviceDetail 粗粒度文本）。
+ * 与 statDimensions 同「今日」口径；老数据三列为空串归入 unknown，不参与三榜。
+ */
+async function statDeviceDetailInner(): Promise<StatDeviceDetail> {
+  const day = todayDate();
+  const dayStart = `${day} 00:00:00`;
+  const nextDayDate = new Date(`${day}T00:00:00.000Z`);
+  nextDayDate.setUTCDate(nextDayDate.getUTCDate() + 1);
+  const dayEnd = `${nextDayDate.toISOString().slice(0, 10)} 00:00:00`;
+  const [models, oses, browsers, unknown] = await Promise.all([
+    all<{ label: string; pv: number }>(
+      `SELECT device_model AS label, COUNT(*) AS pv FROM stat_events
+        WHERE kind = 'pageview' AND created_at >= ? AND created_at < ? AND device_model <> ''
+        GROUP BY device_model ORDER BY pv DESC, label ASC LIMIT 10`,
+      [dayStart, dayEnd]
+    ),
+    all<{ label: string; pv: number }>(
+      `SELECT device_os AS label, COUNT(*) AS pv FROM stat_events
+        WHERE kind = 'pageview' AND created_at >= ? AND created_at < ? AND device_os <> ''
+        GROUP BY device_os ORDER BY pv DESC, label ASC LIMIT 10`,
+      [dayStart, dayEnd]
+    ),
+    all<{ label: string; pv: number }>(
+      `SELECT device_browser AS label, COUNT(*) AS pv FROM stat_events
+        WHERE kind = 'pageview' AND created_at >= ? AND created_at < ? AND device_browser <> ''
+        GROUP BY device_browser ORDER BY pv DESC, label ASC LIMIT 10`,
+      [dayStart, dayEnd]
+    ),
+    one<{ c: number }>(
+      `SELECT COUNT(*) AS c FROM stat_events
+        WHERE kind = 'pageview' AND created_at >= ? AND created_at < ?
+          AND device_model = '' AND device_os = '' AND device_browser = ''`,
+      [dayStart, dayEnd]
+    ),
+  ]);
+  const toCount = (rows: Array<{ label: string; pv: number }>) =>
+    rows.map((row) => ({ label: String(row.label ?? ""), pv: Number(row.pv ?? 0) }));
+  return {
+    models: toCount(models),
+    oses: toCount(oses),
+    browsers: toCount(browsers),
+    unknown: Number(unknown?.c ?? 0),
+  };
+}
+
+/** 兜底：查询异常返回空明细，不让后台整体 500。 */
+export async function statDeviceDetail(): Promise<StatDeviceDetail> {
+  try {
+    return await statDeviceDetailInner();
+  } catch (err) {
+    console.warn("[stat] statDeviceDetail 失败", err instanceof Error ? err.message : String(err));
+    return { models: [], oses: [], browsers: [], unknown: 0 };
   }
 }
 

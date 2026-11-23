@@ -1,5 +1,14 @@
 # 变更记录
 
+## v0.9.33（2026-11-23）
+
+设备统计细化到型号 / 系统版本 / 浏览器版本（migrations v14/v15/v16）：
+
+1. **解析**：`stat-dimensions.ts` 新增 `parseDeviceDetail(ua)` 纯函数（自写正则零新依赖）：浏览器壳优先（微信/QQ/UC/夸克/百度/华为/小米/OPPO/vivo）、浏览器只留主版本、OS 大版本、Android 型号逐段过滤语言段与冻结占位 K。
+2. **落库**：stat_events 三列 device_model(32)/device_os(24)/device_browser(24)，单列单迁移单 guard；仅 pageview/login 写入，crawler/sec 留空；完整 UA 绝不落库。
+3. **面板**：`/admin/analytics` 设备面板扩展三榜（型号/系统/浏览器 TOP10，今日口径）+ 无明细 PV 计数；天然限制（苹果无机型、安卓冻结 UA、Win 不分 10/11）在面板文案如实写明。
+4. **证据**：单测 404→406 全绿（解析 10 例含 Mac/iPad/Linux/QQ-IM 守护 + 迁移往返扩到 v16 幂等 + 设备明细往返含 clip）；typecheck/lint/format/constraints/build 全绿；独立探查 + 独立评审（1 重要：Mac 全量误标 iPad 疑似 + 7 次要：FxiOS/百度/QQ 版本丢失、Linux 双重归类、三次重复解析等，全部修复）+ 独立监督 + 终审流程；CI/Docker/E2E/Emergency 四绿后蓝绿部署。
+
 ## v0.9.32（2026-11-23）
 
 后台访客深度分析 + 爬虫画像 + 安全预警（migrations v12，4 文件级新增）：

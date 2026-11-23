@@ -45,6 +45,14 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - 保留期：`scripts/prune-stat-events.mjs` 按 `STAT_RETENTION_DAYS`（默认 180 天）分批删 stat_events 老行（5000/批，WAL+busy_timeout），已挂进 `deploy/stats-cron.sh` 每日聚合之后；stat_daily 日聚合不受清理影响。
 - 已知取舍：未知路径扫描（/wp-login.php 等）不记录（避免把 favicon 级 404 噪音当攻击），由 nginx 层限流兜底；dwell 不存毫秒，深读率 = 停留事件 / 详情 PV 的近似口径。
 
+## 设备明细（2026-11-23，v14/v15/v16）
+
+- `stat_events` 新增 `device_model`（clip 32）/ `device_os`（clip 24）/ `device_browser`（clip 24）三列，各列独立单迁移单 guard（v12 终审定下的规矩）；仅 pageview 与 login 有意义，crawler/sec 留空。
+- 解析在 `stat-dimensions.ts` 的 `parseDeviceDetail(ua)`（纯函数自写正则，零新依赖——ua-parser-js 有供应链前科且 constraints 反对加运行时依赖）：浏览器壳优先（微信/QQ/UC/夸克/百度/华为/小米/OPPO/vivo 先于 Chrome 兜底）、浏览器只留主版本、OS 只到大版本、Android 型号逐段过滤语言段（zh-CN）/冻结占位 K/WebView 标记 wv。
+- 天然限制（面板文案已写明，非缺陷）：苹果 UA 不含机型（只有 iPhone/iPad，Safari 型号要靠 client hints 且 Safari 不发）；新版安卓 Chrome 型号冻结为 K，真实型号主要来自国内壳浏览器；Windows UA 不区分 10/11（区分需要 Accept-CH opt-in 收集 Sec-CH-UA-Platform-Version，是独立二期）。
+- `/admin/analytics` 设备面板扩展三榜（今日口径）：设备型号 TOP10、系统版本 TOP10、浏览器版本 TOP10；`statDeviceDetail()` 与 statDimensions 同款零值兜底；无明细 PV 计数在面板说明里展示。
+- 隐私基线不变：完整 UA 绝不落库；三列都是粗粒度文本，「型号+OS+浏览器」组合的再识别风险靠「只存主版本 + 型号截断 32」缓解。
+
 ## 已知坑
 
 - `analytics` 页只读，没有任何写 Action；想加导出就在 `actions.ts` 新增并挂 `requireAdminAction`。
