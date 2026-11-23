@@ -1687,3 +1687,38 @@
 ### 33.10 一句话
 
 > 一条迁移只加一列并只探该列；「catch 返回中性值」的探针必须双向断言；脚本要么纯 mjs 与测试共用、要么进容器跑，禁止双实现；门禁报目录越界先看归属对不对；发链接用请求真实来源而非配置理想域名；UA 分不清就留空，别用命中多数派的启发式；UA-CH 只在 HTTPS 生效且 model 必须清洗、browser 不要读；文档数字从 artifacts 复制；比例断言独立建库。
+
+## 三十四、信任根修复与审批消费（2026-11-23）：中文路径误判的闭环
+
+> 提交 `0d4e443`。CI step#7「改动路径白名单门禁」连续两次把纯中文文档提交判红（`c32e40b` / `26ae88b`），根因是 git 默认 `core.quotepath=true` 把非 ASCII 路径转义成八进制串，与白名单做字符串比对必然失配。修复本身属于「判定器本体」，须先有基线审批才能改——这条流程本身也暴露出一个缺口。共 4 条已证实经验。
+
+### 34.1 路径做字符串比对前先关 quotepath，且要在唯一出口关
+
+- **现象**：`✗ "docs/BUG\\347\\273\\217..." 不在 writeAllow`，而 `writeAllow` 明确含 `docs`。两次都是纯文档提交，与改动内容无关。
+- **根因**：`git diff --name-only` 默认把非 ASCII 路径输出成带引号的八进制转义串；`matches()` 拿它跟白名单比必然不匹配。
+- **修法**：在 `git()` 辅助函数里统一注入 `["-c","core.quotepath=false", ...args]`，而不是在每个调用点各加一次——后者会在新增调用时再次踩坑。`gitShow()` 读的是 blob 内容不是路径，不受 quotepath 影响，无需改。
+- **规则**：任何「拿 git 输出的路径做字符串比对」的门禁，先问「非 ASCII / 空格 / 换行会怎么被引用」；用 `-c core.quotepath=false` 或 `-z` 按 NUL 分隔读。
+
+### 34.2 审批条目登记了，不代表判定器会消费它——缺这一步仍改不动
+
+- **现象**：前序提交 `ae3fa91` 已把 `trustRootApprovals` 写进 `constraints.json`（`approvedBy=human`、到期 2026-12-31），但 `trustRootViolations()` 当时只做「基线 vs 当前逐字比对」，任何判定器改动一律判违规。只改 quotepath 不改这里，CI 仍会红——只是原因从「中文名越界」变成「判定器被改」。
+- **修法**：新增 `approvalCovers(baseConfig, file, today)`，在判定器本体/负测被改时，若**基线版** constraints.json 有覆盖该文件的人类有效审批则放行。
+- **防自批关键**：审批只能从 `baseConfig`（`gitShow(base:constraints.json)`）读，不能从当前 HEAD 读。否则同一次提交里塞审批 + 改判定器就能自证放行，信任根形同虚设。
+- **收紧项**：`expiresAt` 必须匹配 `^\d{4}-\d{2}-\d{2}$` 再做字典序比较；非补零串（`2026-2-1`）会让过期审批误判有效。`ci.yml` 接线**不走**审批放行，仍逐字比对门禁 step——接线是执行门禁的信任根，放它等于批准 A 时夹带 B。
+
+### 34.3 信任根修复的负测必须成对，且要覆盖审批机制本身
+
+- **修法**：负测补 5 条——①中文名在白名单内 PASS；②中文目录不在白名单仍 FAIL（防止修复顺手放宽）；③判定器改动且基线无审批 FAIL；④自批（审批只在 HEAD、基线无审批）FAIL；⑤基线有效审批覆盖时 PASS。
+- **为什么负测也要能构造「基线无审批」**：`scaffold()` 默认复制当前 constraints.json（含审批）。若不裁掉审批，原来那条「判定器被改被抓」的负测会被新逻辑放行而假红。给 scaffold 加 `noApproval` / `approval` 选项后，14/14 pass 才真实可证伪。
+- **工具链坑**：PowerShell 函数内 `$lines +=` 会创建局部副本、主脚本数组不变，写出的证据文件只剩最后一行——函数内要改数组必须用 `$script:lines`。此外 `execute_command` 的 stdout 常为空，证据须 `cmd /c ... > file 2>&1` 重定向后再读文件。
+
+### 34.4 端到端证据闭环：从红到绿要拿到四件套，不能只看 job log
+
+- **证据链**：本地负测 14/14 → 精确 add 三文件提交 `0d4e443` → 推送 SHA 核验（`ls-remote` 比对，不信 push exit code）→ 四 workflow 全绿 → 拉 Actions artifact 核 `mode=full / ok=true / failed=0 / skipped=0 / gitCommit=0d4e443`、14 步 exit=0 → 读 `diff-scope.json` 确认 `violations: [] / ok: true`。
+- **为什么必须读 `diff-scope.json`**：CI success 只说明 step 过了，`diff-scope.json` 才是 step#7 判定本身的落盘结果（base/head/files/violations），能证明「审批放行逻辑在真实 runner 生效」而非本地伪造。
+- **独立评审 + 独立监督**：两个只读 agent 并行复核，评审抓出 3 个低危项（expiresAt 格式、错误日志缺 `-c`、ci.yml 非门禁部分无信任根校验），前两个当场修，第三个属既有缺口另记建议；监督确认审批先合并、改动只限两脚本 + 一处文档、未自证、未超范围。
+- **可迁移原则**：改信任根类资产 = 「基线审批先合并 → 精确暂存判定器改动 → 本地成对负测 → 远端全绿 + 证据包字段核对 → diff-scope.json 直接证明判定器行为」。任何一步缺失都不能宣布放行。
+
+### 34.5 一句话
+
+> 路径比对先关 `core.quotepath`，且在唯一出口关；审批登记了还得判定器会消费，且只认基线审批才不自批；信任根的负测要成对并覆盖审批机制；从红到绿的放行证据必须包含证据包四件套和判定器自身的落盘 JSON，不能只凭 job log。
