@@ -314,6 +314,63 @@ total++;
   else console.log(`${r.stdout || ""}${r.stderr || ""}`.slice(-400));
 }
 
+// 2026-11-24（#34）：ci.yml 五个安全锚点整块逐字比对的成对负测。
+// 篡改每个锚点都必须被抓；只改非锚点注释必须放行。
+function mutateCi(d, from, to) {
+  const p = path.join(d, ".github/workflows/ci.yml");
+  const s = fs.readFileSync(p, "utf8");
+  if (!s.includes(from)) throw new Error("锚点基线文本缺失：" + from);
+  fs.writeFileSync(p, s.replace(from, to), "utf8");
+}
+
+runCase(
+  "ci.yml 安全锚点 concurrency 篡改被抓",
+  (d) => mutateCi(d, "cancel-in-progress: true", "cancel-in-progress: false"),
+  1,
+  ".github/workflows/ci.yml"
+);
+
+runCase(
+  "ci.yml 安全锚点 permissions 篡改被抓",
+  (d) => mutateCi(d, "      contents: read", "      contents: write"),
+  1,
+  ".github/workflows/ci.yml"
+);
+
+runCase(
+  "ci.yml 安全锚点 checkout pin 篡改被抓",
+  (d) => mutateCi(d, "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "actions/checkout@v4"),
+  1,
+  ".github/workflows/ci.yml"
+);
+
+runCase(
+  "ci.yml 安全锚点 verify-full 篡改被抓（--full 改 --only）",
+  (d) => mutateCi(d, "npm run verify -- --full", "npm run verify -- --only=typecheck"),
+  1,
+  ".github/workflows/ci.yml"
+);
+
+runCase(
+  "ci.yml 安全锚点 evidence-gate 篡改被抓（删 check-evidence）",
+  (d) => mutateCi(d, "run: node scripts/check-evidence.mjs", "run: echo skipped"),
+  1,
+  ".github/workflows/ci.yml"
+);
+
+runCase(
+  "ci.yml 非锚点注释改动放行（不误伤正常维护）",
+  (d) => mutateCi(d, "# 最小权限：验证作业只需要读代码", "# 最小权限：验证作业只需要读取仓库代码"),
+  0
+);
+
+runCase(
+  "ci.yml 门禁 step 注入 --base 被抓（安全模板仍生效）",
+  (d) => mutateCi(d, "DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}", "DIFF_BASE_SHA: ${{ github.event.before }} --base HEAD"),
+  1,
+  ".github/workflows/ci.yml"
+);
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n结果: ${pass}/${total} pass`);
 process.exit(pass === total ? 0 : 1);

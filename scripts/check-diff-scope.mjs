@@ -98,14 +98,73 @@ function gitShow(spec) {
   }
 }
 
-/** 只取 CI 里「改动路径白名单门禁」这一个 step 的完整块，逐字比对而不是关键字猜测。 */
-function gateBlock(text) {
-  const marker = "- name: 改动路径白名单门禁";
+/**
+ * 取 CI 里某个命名 step / 顶层块的完整文本，逐字比对而不是关键字猜测。
+ * 2026-11-24（#34）：原来只保护「改动路径白名单门禁」一个 step，其余安全接线
+ * （checkout pin、verify --full、check-evidence、permissions、concurrency）可被静默改写。
+ */
+function namedBlock(text, marker, nextIndent = "      - name:") {
   const idx = text.indexOf(marker);
   if (idx < 0) return null;
   const rest = text.slice(idx);
-  const next = rest.indexOf("\n      - name:", 1);
+  const next = rest.indexOf(`\n${nextIndent}`, 1);
   return (next < 0 ? rest : rest.slice(0, next)).trimEnd();
+}
+
+/** 只取 CI 里「改动路径白名单门禁」这一个 step 的完整块（保留给专门的安全模板校验）。 */
+function gateBlock(text) {
+  return namedBlock(text, "- name: 改动路径白名单门禁");
+}
+
+/**
+ * ci.yml 安全锚点：每个必须是「整块逐字一致」，否则判须人工审批。
+ * 用整块比对而非 `includes(/\bverify --full/)`，避免把判据退化成关键字猜测
+ * （BUG经验录 31.2：关键字 includes 不是校验）。
+ */
+const CI_ANCHORS = [
+  { name: "concurrency", marker: "concurrency:", next: "jobs:" },
+  { name: "permissions", marker: "    permissions:", next: "    steps:" },
+  { name: "checkout", marker: "- uses: actions/checkout@", next: "      - uses:" },
+  {
+    name: "verify-full",
+    marker: "- name: 外循环验证",
+    next: "      - name:",
+  },
+  {
+    name: "evidence-gate",
+    marker: "- name: 放行证据门禁",
+    next: "      - name:",
+  },
+];
+
+function ciAnchorViolations(before, after, file) {
+  const out = [];
+  for (const { name, marker, next } of CI_ANCHORS) {
+    const b = namedBlock(before, marker, next);
+    const a = namedBlock(after, marker, next);
+    if (b === null || a === null) {
+      out.push({ file, reason: `CI 安全锚点 ${name} 缺失（基线或当前）` });
+      continue;
+    }
+    if (b !== a) {
+      out.push({ file, reason: `CI 安全锚点 ${name} 相对基线被改动，须人工审批` });
+    }
+  }
+  // 专门校验门禁 step：整块逐字比对 + 安全模板（禁止 --base，必须注入 DIFF_BASE_SHA）。
+  const gateBefore = gateBlock(before);
+  const gateAfter = gateBlock(after);
+  if (!gateAfter) {
+    out.push({ file, reason: "CI 门禁 step 缺失" });
+  } else if (!gateBefore) {
+    if (/\b--base\b/.test(gateAfter) || !gateAfter.includes("DIFF_BASE_SHA:"))
+      out.push({
+        file,
+        reason: "首次引入的门禁接线不符合安全模板（禁止 --base，必须注入 DIFF_BASE_SHA）",
+      });
+  } else if (gateBefore !== gateAfter) {
+    out.push({ file, reason: "CI 门禁 step 相对基线被改动，须人工审批" });
+  }
+  return out;
 }
 
 /**
@@ -174,21 +233,9 @@ function trustRootViolations(base, config, writable, forbidden) {
     const after = readFileSync(join(ROOT, file), "utf8");
     if (before === after) continue;
     if (file.endsWith("ci.yml")) {
-      const beforeBlock = gateBlock(before);
-      const afterBlock = gateBlock(after);
-      if (!afterBlock) {
-        out.push({ file, reason: "CI 门禁 step 缺失" });
-      } else if (beforeBlock && beforeBlock !== afterBlock) {
-        out.push({ file, reason: "CI 门禁 step 相对基线被改动，须人工审批" });
-      } else if (
-        !beforeBlock &&
-        (/\b--base\b/.test(afterBlock) || !afterBlock.includes("DIFF_BASE_SHA:"))
-      ) {
-        out.push({
-          file,
-          reason: "首次引入的门禁接线不符合安全模板（禁止 --base，必须注入 DIFF_BASE_SHA）",
-        });
-      }
+      // ci.yml 是执行门禁的接线本体，不走文件级审批放行（否则批准 A 时夹带 B）。
+      // 五个安全锚点 + 门禁 step 安全模板全部整块逐字比对（见 CI_ANCHORS）。
+      out.push(...ciAnchorViolations(before, after, file));
     } else if (!approvalCovers(baseConfig, file, today)) {
       out.push({ file, reason: "判定逻辑相对基线被改动，须人工审批" });
     }
