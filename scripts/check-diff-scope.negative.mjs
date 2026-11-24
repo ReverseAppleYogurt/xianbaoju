@@ -377,6 +377,79 @@ runCase(
   ".github/workflows/ci.yml"
 );
 
+// 2026-11-24（项2）：基线无门禁 step 时，首次引入必须过安全模板校验（禁止 --base、必须 DIFF_BASE_SHA）。
+// 原「门禁 step 注入 --base」用例因基线已有 gate step，命中的是整块比对分支，覆盖不到 !gateBefore 模板分支。
+function ciWithoutGate(d) {
+  const p = path.join(d, ".github", "workflows", "ci.yml");
+  const s = fs.readFileSync(p, "utf8");
+  const start = s.indexOf("      - name: 改动路径白名单门禁");
+  if (start < 0) throw new Error("基线门禁 step 未找到");
+  const next = s.indexOf("\n      - name:", start + 1);
+  if (next < 0) throw new Error("门禁 step 的下一个 step 未找到");
+  // 保留前导注释，删掉整个门禁 step；next+1 保留下一个 step 的行首缩进。
+  fs.writeFileSync(p, s.slice(0, start) + s.slice(next + 1), "utf8");
+  return p;
+}
+
+function runGateIntroCase(label, gateText, wantViolation) {
+  total++;
+  const d = scaffold(`case-${total}`);
+  const p = ciWithoutGate(d);
+  fs.writeFileSync(path.join(d, "README.md"), "base\n", "utf8");
+  sh(["add", "-A"], d);
+  sh(["commit", "-q", "-m", "base"], d);
+  const base = sh(["rev-parse", "HEAD"], d);
+  // 当前提交：在门禁注释后插入 gate step（基线无 gate，故走 !gateBefore 模板分支）。
+  const s = fs.readFileSync(p, "utf8");
+  const anchor =
+    "      # 基线取 push.before / PR base.sha；全 0 SHA 由脚本回退根提交（fail-closed）。\n";
+  const at = s.indexOf(anchor);
+  if (at < 0) throw new Error("插入锚点未找到");
+  fs.writeFileSync(
+    p,
+    s.slice(0, at + anchor.length) + gateText + "\n" + s.slice(at + anchor.length),
+    "utf8"
+  );
+  sh(["add", "-A"], d);
+  sh(["commit", "-q", "-m", "change"], d);
+  const r = spawnSync(
+    process.execPath,
+    [path.join(d, "scripts", "check-diff-scope.mjs"), "--base", base, "--json"],
+    { cwd: d, encoding: "utf8", env: { ...process.env, DIFF_BASE_SHA: "" } }
+  );
+  let verdict = null;
+  try {
+    verdict = JSON.parse(r.stdout || "");
+  } catch {
+    /* ignore */
+  }
+  const hit = wantViolation
+    ? r.status === 1 && verdict?.violations?.some((v) => v.reason?.includes("首次引入的门禁接线"))
+    : r.status === 0 && verdict?.ok === true;
+  console.log(`${hit ? "PASS" : "FAIL"} ${label} (exit=${r.status})`);
+  if (hit) pass++;
+  else console.log(`${r.stdout || ""}${r.stderr || ""}`.slice(-400));
+}
+
+runGateIntroCase(
+  "无 before：引入含 --base 且缺 DIFF_BASE_SHA 的门禁接线被抓（模板分支）",
+  "      - name: 改动路径白名单门禁\n        run: node scripts/check-diff-scope.mjs --out artifacts/diff-scope.json --base HEAD\n        env:\n          DIFF_BASE_SHA: ${{ github.event.before }}",
+  true
+);
+
+runGateIntroCase(
+  "无 before：引入合规门禁接线放行（模板正向）",
+  "      - name: 改动路径白名单门禁\n        run: node scripts/check-diff-scope.mjs --out artifacts/diff-scope.json\n        env:\n          DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}",
+  false
+);
+
+// 评审发现：上面「含 --base 且缺 DIFF_BASE_SHA」用例实际含 DIFF_BASE_SHA，只覆盖 --base 分支。
+// 补一条真正缺 DIFF_BASE_SHA（且无 --base）的用例，覆盖模板的 !includes 分支。
+runGateIntroCase(
+  "无 before：缺 DIFF_BASE_SHA 的门禁接线被抓（模板另一半）",
+  "      - name: 改动路径白名单门禁\n        run: node scripts/check-diff-scope.mjs --out artifacts/diff-scope.json",
+  true
+);
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n结果: ${pass}/${total} pass`);
 process.exit(pass === total ? 0 : 1);

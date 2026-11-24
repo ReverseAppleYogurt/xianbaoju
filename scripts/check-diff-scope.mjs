@@ -156,7 +156,9 @@ function ciAnchorViolations(before, after, file) {
   if (!gateAfter) {
     out.push({ file, reason: "CI 门禁 step 缺失" });
   } else if (!gateBefore) {
-    if (/\b--base\b/.test(gateAfter) || !gateAfter.includes("DIFF_BASE_SHA:"))
+    // 注意：不能用 /\b--base\b/ —— `-` 是非单词字符，左侧 \b 在 "--base" 前永不成立。
+    // 负测「无 before：引入含 --base 的门禁接线」抓出该正则从未生效。
+    if (/(?:^|\s)--base(?:\s|$|=)/.test(gateAfter) || !gateAfter.includes("DIFF_BASE_SHA:"))
       out.push({
         file,
         reason: "首次引入的门禁接线不符合安全模板（禁止 --base，必须注入 DIFF_BASE_SHA）",
