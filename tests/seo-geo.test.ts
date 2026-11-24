@@ -58,8 +58,9 @@ const ctx = {
 test("站点地址规范化与 sitemap 声明", () => {
   assert.equal(normalizeSite(`${SITE}/`), SITE);
   assert.equal(normalizeSite("ftp://example.com"), SITE_FALLBACK);
-  // 只声明索引，避免主表在 robots 与索引里被重复声明
-  assert.deepEqual(sitemapDeclarations(SITE), [`${SITE}/sitemap-index.xml`]);
+  // 主表 + 索引双入口：索引 5xx 或爬虫不支持 sitemapindex 时，静态主表仍可被发现。
+  // 2026-11-24 经人类批准调整本断言（原为「只声明索引」）。
+  assert.deepEqual(sitemapDeclarations(SITE), [`${SITE}/sitemap.xml`, `${SITE}/sitemap-index.xml`]);
 });
 
 test("robots：通用与 AI 搜索爬虫放行，训练型爬虫拒绝", () => {

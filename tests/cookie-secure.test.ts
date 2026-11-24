@@ -1,6 +1,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { resolveCookieSecure } from "../src/lib/cookie-secure.ts";
+import {
+  INSECURE_SESSION_TTL_MS,
+  SESSION_TTL_MS,
+  resolveCookieSecure,
+  sessionTtlMs,
+} from "../src/lib/cookie-secure.ts";
 
 /**
  * 会话 Cookie 的 Secure 判定（2026-11-24）。
@@ -37,4 +42,15 @@ test("缺少/非法头部时回退 NODE_ENV（本机直连与脚本调用的既�
   assert.equal(resolveCookieSecure(null, "development"), false);
   assert.equal(resolveCookieSecure("ftp", "production"), true);
   assert.equal(resolveCookieSecure("ftp", "development"), false);
+});
+
+test("会话寿命随协议变化：https 14 天，http 降到 12 小时", () => {
+  assert.equal(sessionTtlMs(true), SESSION_TTL_MS);
+  assert.equal(sessionTtlMs(false), INSECURE_SESSION_TTL_MS);
+  assert.equal(SESSION_TTL_MS, 14 * 24 * 60 * 60 * 1000);
+  assert.equal(INSECURE_SESSION_TTL_MS, 12 * 60 * 60 * 1000);
+  // 明文链路必须明显短于加密链路，且不超过 1 天
+  assert.ok(INSECURE_SESSION_TTL_MS < SESSION_TTL_MS);
+  assert.ok(INSECURE_SESSION_TTL_MS <= 24 * 60 * 60 * 1000);
+  assert.ok(INSECURE_SESSION_TTL_MS >= 60 * 60 * 1000, "过短会让用户频繁重新登录");
 });

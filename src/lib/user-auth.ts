@@ -1,10 +1,9 @@
 import crypto from "node:crypto";
 import { cookies, headers } from "next/headers";
-import { resolveCookieSecure } from "./cookie-secure";
+import { resolveCookieSecure, sessionTtlMs } from "./cookie-secure";
 import { getUser } from "./queries";
 
 const COOKIE = "zh_user";
-const TTL_MS = 1000 * 60 * 60 * 24 * 14;
 
 const g = globalThis as unknown as { __zhxbUserSecret?: string };
 
@@ -40,14 +39,17 @@ async function requestIsHttps(): Promise<boolean> {
 
 /** 仅在 Server Action / Route Handler 中调用 */
 export async function setUserCookie(userId: number) {
-  const payload = `${userId}.${Date.now() + TTL_MS}`;
+  // 寿命随协议变化：https 14 天；纯 http 12 小时（明文链路下缩短被劫持窗口）
+  const secure = await requestIsHttps();
+  const ttl = sessionTtlMs(secure);
+  const payload = `${userId}.${Date.now() + ttl}`;
   const jar = await cookies();
   jar.set(COOKIE, `${payload}.${sign(payload)}`, {
     httpOnly: true,
     sameSite: "lax",
-    secure: await requestIsHttps(),
+    secure,
     path: "/",
-    maxAge: Math.floor(TTL_MS / 1000),
+    maxAge: Math.floor(ttl / 1000),
   });
 }
 

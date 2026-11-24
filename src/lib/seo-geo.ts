@@ -100,12 +100,16 @@ export function sitemapPostPageOffset(page: number): number {
 }
 
 /**
- * robots.txt 只声明 sitemap 索引一个固定入口，不查库（构建期静态生成，查库会让干净 runner 挂掉）。
- * 主表由索引内部列出，避免在 robots 与索引里重复声明同一份 URL。
- * 分片数量由 /sitemap-index.xml 在运行时按 getStats().posts 计算。
+ * robots.txt 同时声明「主表」与「索引」两个入口，不查库（构建期静态生成，查库会让干净 runner 挂掉）。
+ *
+ * 为什么接受重复声明：只声明索引时，一旦索引端点 5xx、DB 异常，或遇到不支持 sitemapindex 的
+ * 爬虫/站长平台，全站 sitemap 就彻底不可发现；而主表是静态 urlset，永远可用。
+ * 两行声明的代价只是一次可忽略的重复抓取（索引内部已列主表），换来的是发现性兜底。
+ * 分片数量仍由 /sitemap-index.xml 在运行时按 getStats().posts 计算。
  */
 export function sitemapDeclarations(site: string): string[] {
-  return [`${normalizeSite(site)}/sitemap-index.xml`];
+  const root = normalizeSite(site);
+  return [`${root}/sitemap.xml`, `${root}/sitemap-index.xml`];
 }
 
 export interface RobotsRule {

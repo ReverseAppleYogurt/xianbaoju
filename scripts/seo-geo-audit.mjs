@@ -105,9 +105,11 @@ function behaviorChecks() {
 
   check("robots.no-host", !("host" in cfg), "不输出 Google 不支持、Yandex 格式不符的 Host 指令");
   check(
-    "robots.sitemap-index-only",
-    cfg.sitemap.length === 1 && cfg.sitemap[0].endsWith("/sitemap-index.xml"),
-    `只声明索引：${cfg.sitemap.join(", ")}`
+    "robots.sitemap-dual",
+    cfg.sitemap.length === 2 &&
+      cfg.sitemap.some((u) => u.endsWith("/sitemap.xml")) &&
+      cfg.sitemap.some((u) => u.endsWith("/sitemap-index.xml")),
+    `主表 + 索引双入口（索引不可用时主表仍可发现）：${cfg.sitemap.join(", ")}`
   );
   const generic = cfg.rules.find((r) => r.userAgent === "*");
   check(
@@ -151,8 +153,8 @@ function behaviorChecks() {
   );
   check(
     "robots.declarations-stable",
-    sitemapDeclarations(SITE)[0] === `${SITE}/sitemap-index.xml`,
-    "robots 声明与索引端点一致"
+    sitemapDeclarations(SITE).includes(`${SITE}/sitemap-index.xml`),
+    "robots 声明包含索引端点"
   );
 
   check(
