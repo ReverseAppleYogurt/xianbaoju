@@ -3,8 +3,8 @@
 import { headers } from "next/headers";
 
 import { normalizeEmail, subscribeEmail } from "@/lib/email-subscribers";
+import { checkSubscribeLimit } from "@/lib/login-limits";
 import { mailConfigured, sendSubscribeConfirm } from "@/lib/mail";
-import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 
 export type SubscribeState = { ok: boolean; message: string };
@@ -15,8 +15,9 @@ export type SubscribeState = { ok: boolean; message: string };
  *
  * - 统一文案：不区分「新订阅 / 已订阅 / 已退订」，避免被用来枚举某邮箱是否订阅过本站；
  * - 确认信 fire-and-forget：SMTP 慢不能卡住表单，且失败不影响用户重试；
- * - 限流双桶（每 IP 5 次/10 分钟 + 全站 200 次/小时）只挡明显滥用，真正的防滥用靠双 opt-in
- *   ——没有确认点击就不会有任何群发邮件发出。
+ * - 限流三层（可识别真实 IP 时每 IP 5 次/10 分钟 + 全站 200 次/小时 + 单邮箱 3 次/小时，
+ *   多层预检后统一扣；ip=local 时跳过 per-IP 桶只留全站 + 单邮箱），只挡明显滥用，
+ *   真正的防滥用靠双 opt-in——没有确认点击就不会有任何群发邮件发出。
  */
 export async function subscribeAction(
   _prev: SubscribeState,
@@ -26,11 +27,10 @@ export async function subscribeAction(
   if (!email) return { ok: false, message: "邮箱格式不正确，请检查后重试。" };
 
   const ip = await clientIp().catch(() => "local");
-  if (!rateLimit(`sub:${ip}`, 5, 10 * 60_000).ok) {
-    return { ok: false, message: "提交太频繁，请 10 分钟后再试。" };
-  }
-  if (!rateLimit("sub:global", 200, 60 * 60_000).ok) {
-    return { ok: false, message: "当前订阅请求过多，请稍后再试。" };
+  // 多层预检后统一扣：单邮箱 3 次/小时，防止换 IP 反复给同一邮箱发确认信。
+  // 统一文案不区分是哪一层拒绝，避免被用来探测限流状态。
+  if (!checkSubscribeLimit(ip, email)) {
+    return { ok: false, message: "提交太频繁，请稍后再试。" };
   }
 
   const rawChannel = String(formData.get("channel") ?? "").trim();
@@ -68,8 +68,16 @@ async function sendConfirmMail(email: string, token: string): Promise<void> {
       `${origin}/api/subscribe/confirm?t=${encodeURIComponent(token)}`,
       `${origin}/api/unsubscribe?t=${encodeURIComponent(token)}`
     );
-  } catch {
-    /* 发信失败用户会重试；不在此处记录邮箱/异常细节 */
+  } catch (err) {
+    // 2026-11-24：只记错误分类，不记邮箱/token/确认链接（防 PII 与 token 进日志）。
+    // 发信失败仍对用户显示统一成功文案（防邮箱枚举），但运维可据此发现 SMTP 故障。
+    console.warn(
+      JSON.stringify({
+        event: "subscribe_confirm_mail_failed",
+        errorType: err instanceof Error ? err.name : "unknown",
+        configured: mailConfigured(),
+      })
+    );
   }
 }
 

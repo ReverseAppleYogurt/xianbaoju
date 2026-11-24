@@ -11,7 +11,11 @@ import { assertPublicUrl } from "../src/lib/ssrf.ts";
 import { parseStamp, relativeTime, stamp } from "../src/lib/format.ts";
 import { escapeHtml, excerpt, plainText, renderContent, stripTags } from "../src/lib/html.ts";
 import { peekRateLimit, rateLimit } from "../src/lib/ratelimit.ts";
-import { checkAdminLoginLimit, checkSendCodeLimit } from "../src/lib/login-limits.ts";
+import {
+  checkAdminLoginLimit,
+  checkSendCodeLimit,
+  checkSubscribeLimit,
+} from "../src/lib/login-limits.ts";
 import { tryLock, lockState } from "../src/lib/lock.ts";
 import { cached, invalidateReadCache } from "../src/lib/cache.ts";
 import { pickChannelSlug } from "../src/lib/routing.ts";
@@ -383,6 +387,19 @@ test("发码限流：冷却拒绝时不消耗单邮箱小时配额", () => {
   }
   // 逐层「检查即扣」的旧实现会在这里把 3 次配额扣光，预检实现必须仍有余量
   assert.equal(peekRateLimit(`login-send:email:${email}`, 3, 60 * 60_000), true);
+});
+
+test("订阅限流：同一邮箱换 IP 仍被拒，且 ip=local 时单邮箱桶仍生效", () => {
+  const email = `sub-${Date.now()}@example.com`;
+  assert.equal(checkSubscribeLimit("203.0.113.10", email), true);
+  assert.equal(checkSubscribeLimit("203.0.113.11", email), true);
+  assert.equal(checkSubscribeLimit("203.0.113.12", email), true);
+  // 第 4 次换 IP：单邮箱小时桶已耗尽，必须拒绝（旧实现只有 IP 桶会放行）
+  assert.equal(checkSubscribeLimit("203.0.113.13", email), false);
+  // ip=local（未配 TRUST_PROXY）时 per-IP 桶跳过，但单邮箱桶仍挡得住轰炸
+  const email2 = `sublocal-${Date.now()}@example.com`;
+  for (let i = 0; i < 3; i++) assert.equal(checkSubscribeLimit("local", email2), true);
+  assert.equal(checkSubscribeLimit("local", email2), false);
 });
 
 import {

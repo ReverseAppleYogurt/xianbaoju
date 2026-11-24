@@ -674,3 +674,16 @@
 - **并行状态（2026-11-23 00:40）**：并发的治理会话已推 `ae3fa91`「登记信任根审批（修复 quotepath 误拦的前置）」，即该修复正在按信任根流程走人工审批。本单保留作**根因与负测方案**的书面记录；一旦 quotepath 修复落地，请同时补「中文名在白名单内必须 PASS」的正向负测，并复跑 `c32e40b` 之后的提交确认恢复绿灯。
 - **第二次复现（2026-11-23 21:55，提交 `26ae88b`）**：该提交**只改** `docs/BUG经验录.md`（新增第三十三节）与 `docs/INDEX.md`（章节索引），CI job `137737884845` step#7 仍红：`✗ "docs/BUG\347\273\217\351\252\214\345\275\225.md" 不在 writeAllow`；同提交的 Docker / E2E / Emergency **三绿**。这再次证明失败与改动内容无关，纯粹是门禁对非 ASCII 路径的编码误判，且「按规范写经验 → CI 必红」的结论成立（连续两次，两次都是纯文档提交）。日志：`20261012125003/_job-137737884845.log`。
 - **已修复并放行（2026-11-23 22:55，提交 `0d4e443`）**：审批条目由前序 `ae3fa91` 先合并（`constraints.json` 的 `trustRootApprovals`，`approvedBy=human`、到期 2026-12-31），本提交依授权改判定器，符合「先审批、后改动、不自批」。`check-diff-scope.mjs` 的 `git()` 统一注入 `-c core.quotepath=false`；同时补 `approvalCovers()`——判定器本体/负测被改时只认**基线版**审批（`baseConfig`），同提交自批无效，`ci.yml` 接线仍独立逐字比对不走审批。`check-diff-scope.negative.mjs` 补 5 条成对负测（中文名在白名单内 PASS / 中文目录不在白名单仍 FAIL / 基线无审批改判定器 FAIL / 自批 FAIL / 基线有效审批放行 PASS），本地 14/14 pass。CI run `45198606158` **CI success**：证据包 `mode=full / ok=true / failed=0 / skipped=0 / gitCommit=0d4e443`、14 步 exit=0，`diff-scope.json` 显示 `base=5bb672f..head=0d4e443`、3 文件改动、`violations: [] / ok: true`；Docker/E2E/Emergency 同 SHA 三绿。**本单关闭**，严格度未放宽。证据：`20261012125003/_artifact_0d4e443.txt`、`_diffscope_evidence.txt`、`_neg_evidence.txt`。
+
+## #34 CI 建议单（重要，需新的人类审批）：ci.yml 非门禁部分不在信任根校验内（2026-11-24，独立评审发现，AI 不出手改）
+
+- **现象**：`check-diff-scope.mjs` 的 `trustRootViolations()` 对 `.github/workflows/ci.yml` 只做 `gateBlock()` 逐字比对（`check-diff-scope.mjs:173-188`），即只保护「改动路径白名单门禁」那一个 step。ci.yml 的其它部分（checkout pin、`npm run verify -- --full`、`check-evidence.mjs` 接线、permissions、concurrency）改动**不会被信任根校验抓住**，只要 `.github` 仍在 `writeAllow` 内就放行。
+- **根因**：信任根保护粒度是「step 块」而非「整文件安全模板」。评审在 2026-11-23 quotepath 修复（`0d4e443`）的独立评审中指出：若有人改 ci.yml 把 `npm run verify -- --full` 换成 `--only=<少数步>`、或删掉 `check-evidence.mjs` step，门禁不报——虽有 `check-evidence.mjs` 的 `mode=full` 兜底，但接线本身不该可被静默改写。
+- **为何 AI 不直接修**：`check-diff-scope.mjs` 是判定器本体。虽然当前 `constraints.json` 的 `trustRootApprovals` 有 `approvedBy=human` 条目（到期 2026-12-31），但其 `reason` 明确限定于「quotepath 误判 + 中文负测」；拿旧审批改新用途等于绕过审批语义，且违反「不得自批」铁律。本缺口是独立问题，须有新的、理由匹配的人类审批条目先合并，才能改判定器。
+- **建议修法（交人，审批后由 AI 落地）**：
+  1. 把 ci.yml 信任根校验从「只比 gateBlock」改为「对一组安全锚点逐字比对」：至少覆盖 ① `actions/checkout@` + `fetch-depth: 0`；② `run: npm run verify -- --full`；③ `- name: 放行证据门禁` 块含 `node scripts/check-evidence.mjs`；④ `permissions: contents: read`；⑤ `concurrency` 组存在。锚点用与 `gateBlock()` 相同的「整块逐字截取」方式，不用关键字 `includes`（见 BUG经验录 31.2：关键字不是校验）。
+  2. 保留现有 `gateBlock` 对门禁 step 的专门校验（含「禁止 `--base`、必须注入 `DIFF_BASE_SHA`」安全模板）。
+  3. 负测补成组：逐一篡改上述 5 个锚点，每个都必须被 `trustRootViolations()` 抓到；同时保留「只改 ci.yml 非锚点注释可放行」的正向用例，避免误伤正常改动。
+  4. `trustRootApprovals` 新增一条 `approvedBy=human` 审批，`reason` 写明「ci.yml 安全锚点完整校验」，`files` 含 `scripts/check-diff-scope.mjs` 与 `check-diff-scope.negative.mjs`，**先单独提交审批条目**，再提交判定器改动（禁止同 PR 自批）。
+- **豁免风险**：误伤面限于「合法修改 ci.yml 的 CI 接线」——这类改动本就应人工审核，收紧符合信任根设计；只要锚点用整块逐字比对 + 正向负测覆盖，不会误伤注释/无关 step 增删。
+- **当前状态**：AI 未改判定器、未改 ci.yml。此缺口在 `0d4e443` 已放行的证据链里不影响本次结论——本次 CI 的 `mode=full / 14 步 / gitCommit 锚点` 均已逐项核对，且四 workflow 全绿。本单仅作后续加固待办。

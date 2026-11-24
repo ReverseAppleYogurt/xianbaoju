@@ -80,3 +80,16 @@ export function checkRegisterLimit(ip: string): boolean {
   if (ip !== "local") buckets.push([`register:${ip}`, 5, 60 * 60_000]);
   return consumeAll(buckets);
 }
+
+/**
+ * 邮件订阅限流（2026-11-24）：订阅是「写库 + 发确认信」，攻击面是换 IP 对同一邮箱
+ * 反复发确认信（骚扰 + 拖垮发信域信誉）。双 opt-in 让后果限于一封确认信，但仍需
+ * 单邮箱维度。复用 login-limits 的多层预检，避免全站桶冷却拒绝时误扣邮箱配额。
+ * per-IP 桶在 ip === "local"（未配 TRUST_PROXY）时退化成全站桶会锁死所有人，故跳过。
+ */
+export function checkSubscribeLimit(ip: string, email: string): boolean {
+  const buckets: Bucket[] = [["sub:global", 200, 60 * 60_000]];
+  if (ip !== "local") buckets.push([`sub:${ip}`, 5, 10 * 60_000]);
+  buckets.push([`sub:email:${email}`, 3, 60 * 60_000]);
+  return consumeAll(buckets);
+}
