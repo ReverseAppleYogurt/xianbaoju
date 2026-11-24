@@ -339,7 +339,8 @@ runCase(
 
 runCase(
   "ci.yml 安全锚点 checkout pin 篡改被抓",
-  (d) => mutateCi(d, "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "actions/checkout@v4"),
+  (d) =>
+    mutateCi(d, "actions/checkout@11d5960a326750d5838078e36cf38b85af677262", "actions/checkout@v4"),
   1,
   ".github/workflows/ci.yml"
 );
@@ -366,7 +367,12 @@ runCase(
 
 runCase(
   "ci.yml 门禁 step 注入 --base 被抓（安全模板仍生效）",
-  (d) => mutateCi(d, "DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}", "DIFF_BASE_SHA: ${{ github.event.before }} --base HEAD"),
+  (d) =>
+    mutateCi(
+      d,
+      "DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}",
+      "DIFF_BASE_SHA: ${{ github.event.before }} --base HEAD"
+    ),
   1,
   ".github/workflows/ci.yml"
 );
