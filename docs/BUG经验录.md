@@ -1722,3 +1722,38 @@
 ### 34.5 一句话
 
 > 路径比对先关 `core.quotepath`，且在唯一出口关；审批登记了还得判定器会消费，且只认基线审批才不自批；信任根的负测要成对并覆盖审批机制；从红到绿的放行证据必须包含证据包四件套和判定器自身的落盘 JSON，不能只凭 job log。
+
+## 三十五、git 失败定位与发布锚点 tag：无失败不硬找，有 tag 要核对 peeled SHA（2026-11-24）
+
+> 本轮两个诉求：「git 失败解决」（用户未给报错、让 AI 自己找）与「当前是否剩余需要 git tag」。第一个经现场复核其实无活跃失败，第二个确认 HEAD 未打 tag 并补打。共 5 条已证实经验，证据在工作区 `20261012125003/_gitdiag.txt`、`_git_hunt.txt`、`_git_ci_now.txt`、`_tagcheck.txt`、`_tagcheck2.txt`、`_tag_apply.txt`、`_tag_verify.txt`。
+
+### 35.1 报「git 失败」但本地与 CI 全绿时，不要为了交差而制造失败
+
+- **现象**：用户报「git 失败解决」，追问场景时选「你来找」，未给任何报错。
+- **现场复核六件套**：`git status -sb`（`## master...origin/master`、HEAD=`e69a1d9` 干净）→ `gh-ci-status.ps1`（CI/Docker/E2E/Emergency/Soak 全 success@e69a1d9）→ `git fsck`（仅 2 个 dangling blob，是 GC 碎片非损坏）→ `reflog -25`（全正常 commit，无 reset/rebase/amend 异常）→ `stash list`（空）→ `git grep` 冲突标记（无）。
+- **历史失败定位**：扫工作区日志关键词，找到两处已闭环失败——`_push_docs.txt:13` 的 `STAGED_MISMATCH_ABORT`（中文路径被 `core.quotepath` 转义导致暂存校验失配，已由 `0d4e443` 修复，见 34.1）；`_verify_remote.txt:3` 的 `Failed to connect to github.com:443`（网络抖动，`_push_docs2.txt:18` 重试后 push 成功）。
+- **规则**：先现场复核再下结论；全绿就如实报「无活跃失败」并索要报错原文或时间点，再用 reflog / CI runs 按时间线反查。禁止因为用户说「有失败」就编造一个失败来「修」，也别把 dangling blob、历史告警当成当前故障。
+
+### 35.2 判断是否「需要打 tag」：看 HEAD 是否被精确 tag + 最近 tag 时间 + CHANGELOG 版本
+
+- **现象**：HEAD=`e69a1d9`（2026-11-23T22:57）无精确 tag；最近 tag 停在 11-22（`deploy-20261122-bf1e4f3`、`2026-11-22T17-55-57`、`deploy-20261122-a64c5df`）。
+- **取证三件套**：`git describe --tags --exact-match HEAD`（无匹配）→ `git for-each-ref --sort=-creatordate refs/tags`（最近 tag 列表）→ `git ls-remote --tags origin`（本地与远端逐条对齐）→ 对照 `CHANGELOG.md` 已记到 v0.9.35。
+- **结论**：上一个时间 tag 锚点 `1a64b96` 到 HEAD 共 34 个提交无 tag，含 CHANGELOG 已记录的 v0.9.32~v0.9.35 四个版本；`docs/工程规范.md:91` 的发布链是「打 tag → 构建镜像 → 部署」，当前四 workflow 全绿满足前置。
+- **规则**：打 tag 的判据 = `describe --exact-match` 失败 + 最近 tag 落后于 HEAD + CHANGELOG 有已发布版本；三者缺一就先别打，不要凭「看起来该打」动手。
+
+### 35.3 tag 按提交时间命名，annotated tag 必须带 -c 身份
+
+- **命名**：HEAD 提交时间 `2026-11-23T22:57:13+08:00` → tag `2026-11-23T22-57-13`（冒号换连字符），与历史 `2026-11-22T17-55-57` 等一致；不按打 tag 的当前时间命名。
+- **命令**：`git -c user.name=show968 -c user.email=show968@qq.com tag -a <tag> -m "..." HEAD`——仓库未配 `user.*`，annotated tag 不带身份会失败。
+- **防漂移**：打之前现场复核 HEAD 与 `status --porcelain`（本轮 `PORCELAIN_LINES=0`）；并发会话会让 HEAD 漂移，锚点以打 tag 那一刻的 HEAD 为准，打完再复核 `rev-parse HEAD` 未变。
+
+### 35.4 annotated tag 的远端核对：全量 ls-remote 才有 `^{}` 行，带 pattern 会假阴性
+
+- **现象**：push 成功（`* [new tag]`）后，校验脚本用 `git ls-remote --tags origin "refs/tags/<tag>"` 只返回 tag 对象行、没有 `^{}` 解引用行，判定 `REMOTE_VERIFIED=False`——假阴性。
+- **根因**：`ls-remote` 的 pattern 只做精确 ref 匹配，服务端不会为 annotated tag 展开 `^{}` 伪 ref。
+- **修法**：用全量 `git ls-remote --tags origin`，本地筛出 `refs/tags/<tag>^{}` 行取 SHA 与 HEAD 比对。tag 对象 SHA（`0373770f`）≠ commit SHA（`e69a1d9`），两者都要核对：对象存在 + peeled 指向 HEAD。
+- **规则**：放行证据写「远端 peeled SHA == HEAD」，不能只写「tag 对象存在」，也不能只信 push exit code（本仓库多次 exit 0 但 SHA 未推上去的假绿）。本轮最终 `REMOTE_PEELED_EQ_HEAD=True`，证据 `_tag_verify.txt:5`。
+
+### 35.5 一句话
+
+> 报「git 失败」先现场复核六件套（status/CI/fsck/reflog/stash/冲突标记），全绿就如实说无活跃失败并索要报错原文，不许编造失败；该不该打 tag 看 exact-match 失败 + 最近 tag 落后 + CHANGELOG 已发布版本；tag 按提交时间命名且带 `-c user.*` 身份；远端核对必须全量 `ls-remote` 取 `^{}` peeled SHA 等于 HEAD，带 pattern 查询和 push exit code 都不能单独当证据。
