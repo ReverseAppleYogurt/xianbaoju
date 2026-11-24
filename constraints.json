@@ -133,6 +133,14 @@
         "expiresAt": "2026-12-31",
         "reason": "ci.yml 安全锚点完整校验：把信任根比对从仅 gateBlock 扩展到 checkout pin / fetch-depth / npm run verify -- --full / check-evidence 接线 / permissions / concurrency 一组安全锚点，逐块逐字比对；补 5 锚点篡改负测与正向用例。对应 docs/ci-suggestions.md #34。",
         "source": "用户 2026-11-24「按建议继续，批准按建议放行」；批准 ci-suggestions #34。审批条目先单独合并，判定器改动后合并，禁止同 PR 自批。"
+      },
+      {
+        "files": ["scripts/check-diff-scope.mjs", "scripts/check-diff-scope.negative.mjs"],
+        "approvedBy": "human",
+        "approvedAt": "2026-11-24",
+        "expiresAt": "2026-12-31",
+        "reason": "修复 gateBlock 安全模板 --base 正则从未生效（/\\b--base\\b/ 中连字符非单词字符致左侧 \\b 永不成立，基线无门禁 step 时注入 --base 不会被拒），并补无 before 模板分支的正负向负测（含缺 DIFF_BASE_SHA 分支）。此修复由该项2负测抓出，属对 #34 已批准安全模板校验的正确实现；审批条目先单独合并，判定器改动后合并，禁止同 PR 自批。",
+        "source": "用户 2026-11-24 治理裁定「批准新审批后修复（推荐）」；对应 ci-suggestions #36。"
       }
     ],
     "mustExist": [
