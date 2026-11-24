@@ -1,5 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { RETENTION } from "@/lib/data-retention";
 import { CONTACT_EMAIL, ICP_NUMBER, LEGAL_ENTITY } from "@/lib/site-config";
 
 export const metadata: Metadata = {
@@ -14,7 +15,7 @@ export default function PrivacyPage() {
       <div className="section-title" style={{ marginTop: 0 }}>
         隐私政策
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
-          最后更新：2026-11-09
+          最后更新：2026-11-24
         </span>
       </div>
 
@@ -25,13 +26,20 @@ export default function PrivacyPage() {
           <br />
           2. 使用信息：你点击过的线报（已读状态）、收藏的线报。
           <br />
-          3. 设备与日志：为保障安全与排查故障，服务器会记录访问 IP、User-Agent、请求时间。
+          3. 设备与日志：为保障安全与排查故障，服务器访问日志会记录访问 IP、User-Agent、请求时间。
           <br />
           4. 推送配置：你主动填写的 Bark KEY、ntfy topic、Webhook 地址等。
           <br />
           5. 邮件订阅：你在「订阅每日精选」页提交的邮箱地址、订阅时间、确认与退订时间。
           该邮箱**独立于账号**，仅用于发送每日精选；需点击确认信后才生效（双确认），
           退订后立即停止发送。我们不记录订阅时的 IP 或设备信息。
+          <br />
+          6. 站内统计：为判断内容效果与运行状况，我们记录页面浏览与出站点击。这类事件已去标识化：
+          访客标识为带周轮换的不可逆摘要，IP 只保留网段（如 1.2.3.*），UA
+          只保留设备/系统/浏览器大类， 不保存完整 IP、完整 UA 与完整来源 URL。
+          <br />
+          7. 评论：站内评论可能包含你主动填写的昵称与内容；部分线报的评论由公开渠道汇总展示，
+          其中昵称属于第三方公开信息，来源会在详情页标注。
         </p>
 
         <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>二、我们如何使用</h2>
@@ -55,12 +63,24 @@ export default function PrivacyPage() {
 
         <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>五、保存期限</h2>
         <p>
-          账号信息保存至你申请注销；已读与收藏随账号保存；访问日志默认保留 30 天； 推送日志保留 90
-          天。超出期限的数据会被删除或匿名化。
+          账号信息保存至你申请注销（当前由人工处理，见第七节）；已读与收藏随账号保存。
           <br />
-          邮件订阅：未确认的订阅记录保留 30 天（未点击确认即自动清理）；已确认记录在你退订后
-          保留该邮箱地址，仅用于「避免再次向该地址误发」与订阅人数统计，不再用于发送邮件；
-          如需彻底删除该地址，可通过下方方式联系我们。
+          访问日志：按服务器日志轮转策略保留，当前为 {RETENTION.accessLogDays} 天。
+          <br />
+          站内统计明细（浏览/点击事件）：保留 {RETENTION.statEventDays} 天，到期后自动清理；
+          清理后仅保留不含个人标识的按日汇总数据。
+          <br />
+          出站点击、推送结果、采集运行等明细：按维护窗口定期清理，目标保留 {
+            RETENTION.detailDays
+          }{" "}
+          天。
+          <br />
+          备份文件包含上述数据的副本，保留 {RETENTION.backupDays}{" "}
+          天；删除请求在相关备份轮转后完全生效。
+          <br />
+          邮件订阅：未确认的订阅记录保留 {RETENTION.emailPendingDays} 天（未点击确认即自动清理）；
+          已确认记录在你退订后保留该邮箱地址，仅用于「避免再次向该地址误发」与订阅人数统计，
+          不再用于发送邮件；如需彻底删除该地址，可通过下方方式联系我们。
         </p>
 
         <h2 style={{ fontSize: 15, margin: "20px 0 8px" }}>六、你的权利</h2>

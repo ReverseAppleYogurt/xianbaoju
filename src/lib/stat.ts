@@ -11,7 +11,8 @@ import {
   parseDeviceDetail,
 } from "./stat-dimensions";
 
-export type StatSourceType = "direct" | "search" | "external" | "utm" | "crawler" | "security";
+export type StatSourceType =
+  "direct" | "search" | "external" | "utm" | "ai" | "crawler" | "security";
 export type StatEventKind =
   "pageview" | "click" | "dwell" | "login" | "ui_click" | "crawler" | "sec";
 export type StatTargetType = "site" | "post" | "channel" | "link";
@@ -58,6 +59,33 @@ const SEARCH_HOSTS = new Set(
   ].map((host) => host.replace(/^www\./, ""))
 );
 
+/**
+ * 生成式引擎（AI 搜索/助手）的引用回链域名（2026-11-24）。
+ *
+ * 为什么单列一类而不是并进 search：GEO 的核心指标是「AI 是否引用并带回点击」，
+ * 与搜索引擎自然流量的优化手段完全不同；混在一起就无法判断 llms.txt / 结构化数据是否奏效。
+ * 仍然只落 hostname，不落完整 URL（query 里常带会话 token）。
+ */
+const AI_HOSTS = new Set(
+  [
+    "chatgpt.com",
+    "chat.openai.com",
+    "perplexity.ai",
+    "claude.ai",
+    "gemini.google.com",
+    "bard.google.com",
+    "copilot.microsoft.com",
+    "you.com",
+    "phind.com",
+    "poe.com",
+    "doubao.com",
+    "kimi.moonshot.cn",
+    "yuanbao.tencent.com",
+    "tongyi.aliyun.com",
+    "metaso.cn",
+  ].map((host) => host.replace(/^www\./, ""))
+);
+
 function hostOf(raw: string): { hostname: string; bare: string } | null {
   try {
     const hostname = new URL(raw).hostname.toLowerCase();
@@ -97,9 +125,10 @@ export function classifyTraffic(
     return { sourceType: "direct", source: "" };
   }
 
-  // 4) 搜索引擎 → search，其余 → external；两者都只存 hostname
+  // 4) 搜索引擎 → search；生成式引擎 → ai；其余 → external；三者都只存 hostname
   const source = clip(parsed.hostname, 120);
   if (SEARCH_HOSTS.has(parsed.bare)) return { sourceType: "search", source };
+  if (AI_HOSTS.has(parsed.bare)) return { sourceType: "ai", source };
   return { sourceType: "external", source };
 }
 
@@ -170,6 +199,7 @@ const SOURCE_TYPES = new Set<string>([
   "search",
   "external",
   "utm",
+  "ai",
   "crawler",
   "security",
 ]);

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
-import { cookies } from "next/headers";
+import { cookies, headers } from "next/headers";
+import { resolveCookieSecure } from "./cookie-secure";
 import { getUser } from "./queries";
 
 const COOKIE = "zh_user";
@@ -31,6 +32,12 @@ function sign(payload: string): string {
   return crypto.createHmac("sha256", secret()).update(payload).digest("hex").slice(0, 32);
 }
 
+/** 读取本次请求的真实协议（判定逻辑见 cookie-secure.ts，纯函数可单测） */
+async function requestIsHttps(): Promise<boolean> {
+  const h = await headers();
+  return resolveCookieSecure(h.get("x-forwarded-proto"), process.env.NODE_ENV);
+}
+
 /** 仅在 Server Action / Route Handler 中调用 */
 export async function setUserCookie(userId: number) {
   const payload = `${userId}.${Date.now() + TTL_MS}`;
@@ -38,7 +45,7 @@ export async function setUserCookie(userId: number) {
   jar.set(COOKIE, `${payload}.${sign(payload)}`, {
     httpOnly: true,
     sameSite: "lax",
-    secure: process.env.NODE_ENV === "production",
+    secure: await requestIsHttps(),
     path: "/",
     maxAge: Math.floor(TTL_MS / 1000),
   });

@@ -13,9 +13,10 @@
  * 数据层已迁到 better-sqlite3 + WAL：这里直接用它的 API，
  * 不再走 sql.js 的「读整文件 → export → 写回」（那样会漏掉 WAL 里的最新数据）。
  *
- * 永久留存（用户决策）：stat_events / stat_daily 是明确要求永久保留的统计明细与日聚合，
- * 不在本脚本的清理列表内；本脚本只清 link_clicks / source_runs / push_logs / login_codes。
- * 未来若要给这两张表加任何清理/压缩逻辑，必须先经人工审批，不得由 cron 或脚本自动执行。
+ * 保留期口径统一见 `src/lib/data-retention.ts`（隐私政策与本脚本都引用同一组数值）：
+ * - stat_events 明细由 `deploy/stats-cron.sh` 调 `scripts/prune-stat-events.mjs` 按 180 天清理；
+ * - stat_daily 是按日聚合的长期趋势数据，不在任何清理脚本里，永久保留；
+ * - 本脚本只清 link_clicks / source_runs / push_logs / login_codes 四张明细表（默认 30 天）。
  */
 import fs from "node:fs";
 import path from "node:path";

@@ -151,11 +151,22 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
     publishedAt: post.published_at,
   });
 
+  // 结构化数据里只放「本站确实掌握的事实」：
+  // - 用 Article（而不是 NewsArticle）：本站是聚合站，不属新闻源，NewsArticle 有额外准入语义；
+  // - 不写 brand / offers：Article 没有这两个属性，缺 SKU/库存/卖家时写 Offer 属无效结构化数据；
+  //   价格改放 about 的 Thing 名称里，人可见、机器可读，且不冒充商品页。
+  const jsonLdAbout = [
+    ...(post.channel_name ? [{ "@type": "Thing", name: post.channel_name }] : []),
+    ...(post.platform ? [{ "@type": "Thing", name: post.platform }] : []),
+    ...(post.price !== null && post.price !== undefined
+      ? [{ "@type": "Thing", name: `券后价 ¥${post.price}` }]
+      : []),
+  ];
+
   const jsonLd = [
     {
       "@context": "https://schema.org",
-      // NewsArticle（Article 子类）：线报是时效性内容，Google News / 新闻富结果只认 NewsArticle
-      "@type": "NewsArticle",
+      "@type": "Article",
       "@id": postUrl,
       headline: post.title,
       description: jsonLdDescription,
@@ -163,17 +174,10 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
       dateModified: isoDay(post.published_at),
       inLanguage: "zh-CN",
       articleSection: post.channel_name,
-      ...(post.channel_name ? { about: { "@type": "Thing", name: post.channel_name } } : {}),
-      ...(post.platform ? { brand: { "@type": "Brand", name: post.platform } } : {}),
-      ...(post.price !== null && post.price !== undefined
-        ? {
-            offers: {
-              "@type": "Offer",
-              price: post.price,
-              priceCurrency: "CNY",
-              availability: "https://schema.org/InStock",
-            },
-          }
+      isAccessibleForFree: true,
+      ...(jsonLdAbout.length ? { about: jsonLdAbout } : {}),
+      ...(post.channel_name || post.platform
+        ? { keywords: [post.channel_name, post.platform].filter(Boolean).join(",") }
         : {}),
       author: { "@type": "Organization", "@id": `${SITE_URL}/#organization`, name: SITE_NAME },
       publisher: { "@type": "Organization", "@id": `${SITE_URL}/#organization` },
@@ -184,6 +188,8 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           ? { image: [imageUrl] }
           : {}),
       mainEntityOfPage: { "@type": "WebPage", "@id": postUrl },
+      // 内容是聚合而来：用 isBasedOn 指向原文，比把第三方内容声称为本站原创更准确
+      ...(originalHref ? { isBasedOn: originalHref } : {}),
     },
     {
       "@context": "https://schema.org",

@@ -107,7 +107,7 @@ export function isProbeUserAgent(ua: string | null | undefined): boolean {
  * 只按 UA 子串判断，匹配的都是公开爬虫标识；伪造 UA 仍可写入，属统计降噪非安全边界。
  */
 const CRAWLER_UA_RE =
-  /(?:Googlebot|Baiduspider|Bingbot|YandexBot|DuckDuckBot|Sogou|360Spider|YisouSpider|Slurp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|Bytespider|bingpreview|Google-InspectionTool|Google-Read-Aloud|chrome-lighthouse|GTmetrix|UptimeRobot|Datadog|NewRelicPinger|StatusCake|Pingdom)/i;
+  /(?:Googlebot|Baiduspider|Bingbot|YandexBot|DuckDuckBot|Sogou|360Spider|YisouSpider|Slurp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|Bytespider|bingpreview|Google-InspectionTool|Google-Read-Aloud|chrome-lighthouse|GTmetrix|UptimeRobot|Datadog|NewRelicPinger|StatusCake|Pingdom|GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|PerplexityBot|Perplexity-User)/i;
 export function isCrawlerUserAgent(ua: string | null | undefined): boolean {
   if (!ua) return false;
   return CRAWLER_UA_RE.test(ua.trim());
@@ -119,6 +119,12 @@ export function isCrawlerUserAgent(ua: string | null | undefined): boolean {
  * UA 原文仍不落库——只落这里产出的品牌短名。
  */
 const CRAWLER_BRANDS: Array<[RegExp, string]> = [
+  // 引用型 AI 搜索引擎（2026-11-24）：robots 已放行这些 UA，若不单独识别，
+  // 它们的抓取会被当成真实 PV/UV 计入 pageview，GEO 侧也拿不到任何数据。
+  [/gptbot|oai-searchbot/i, "OpenAI"],
+  [/chatgpt-user/i, "ChatGPT-User"],
+  [/claudebot|claude-web/i, "Anthropic"],
+  [/perplexity/i, "Perplexity"],
   [/google-?inspectiontool|google-?read-?aloud|googlebot/i, "Google"],
   [/baiduspider/i, "Baidu"],
   [/bingbot|bingpreview/i, "Bing"],
