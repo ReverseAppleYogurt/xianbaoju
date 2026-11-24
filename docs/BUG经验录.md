@@ -1757,3 +1757,36 @@
 ### 35.5 一句话
 
 > 报「git 失败」先现场复核六件套（status/CI/fsck/reflog/stash/冲突标记），全绿就如实说无活跃失败并索要报错原文，不许编造失败；该不该打 tag 看 exact-match 失败 + 最近 tag 落后 + CHANGELOG 已发布版本；tag 按提交时间命名且带 `-c user.*` 身份；远端核对必须全量 `ls-remote` 取 `^{}` peeled SHA 等于 HEAD，带 pattern 查询和 push exit code 都不能单独当证据。
+
+## 三十六、ci.yml 信任根从「单点保护」到「安全锚点」（2026-11-24）
+
+> 提交链 `138ec8b`（审批）→ `0448972`（审批格式修正）→ `9b627bf`（判定器）→ `b8bf107`（格式修正）。对应 ci-suggestions #34，人类批准。共 4 条已证实经验。
+
+### 36.1 信任根只保护「当前出问题的那个点」，等于其它入口全开
+
+- **现象**：独立评审发现 `check-diff-scope.mjs` 对 `.github/workflows/ci.yml` 只做 `gateBlock()` 一个 step 的逐字比对（34 章修 quotepath 时保留的原逻辑）。checkout pin、`npm run verify -- --full`、`check-evidence` 接线、permissions、concurrency 改动都不被信任根校验抓住，只要在 `writeAllow` 内就放行。
+- **教训**：修信任根缺陷时不要只盯着"这次红的那个 step"。问一句"同一信任根文件里还有哪些安全关键行没被保护"——把发现记成建议单，别在一次未审批的改动里顺手全改。
+- **落地证据**：`docs/ci-suggestions.md #34`；`check-diff-scope.mjs` 的 `CI_ANCHORS`（36.2）。
+
+### 36.2 审批先单独合并、判定器后合并，中间还要过一次全绿
+
+- **流程**：`138ec8b` 只加审批条目（`constraints.json` 的 `trustRootApprovals`，`reason` 限定 ci.yml 安全锚点）；该提交因 `prettier --check .` 红（我 node 写 JSON 的格式与项目 prettier 不一致）→ `0448972` 单独修格式转绿；确认基线干净后才提交判定器改动 `9b627bf`。
+- **两次格式红**：`9b627bf` 又因负测文件格式红（`b8bf107` 修）。根因是本地 PowerShell 里 `& $node "$args字符串"` 把整串当单个参数传给 prettier，`--check` 可能没检查到目标文件却退出 0——**本地 format 假绿，CI 的 `prettier --check .` 才是权威**。正解：用 `cmd /c "node path/prettier.cjs --check file > out 2>&1"` 拿真实输出，或本地直接跑 `npm run format:check`。
+- **铁律留痕**：审批 reason 限定用途，拿旧审批改新用途等于绕过审批语义；审批条目先合并、判定器改动后合并、禁止同 PR 自批（`approvalCovers` 只读 `baseConfig`，负测覆盖自批路径）。
+
+### 36.3 命名块整块逐字比对：marker + 下一个同缩进键
+
+- **实现**：`namedBlock(text, marker, nextIndent)` 从 marker 起到下一个同缩进键止，`trimEnd()` 后整块比对；`CI_ANCHORS` 五锚点（concurrency / permissions / checkout pin+fetch-depth / `verify --full` / `check-evidence`）各给 marker 与 next 缩进。
+- **关键坑**：`nextIndent` 参数**不要**自己带 `\n`——函数内部已拼 `\n${nextIndent}`，我第一次传 `"\njobs:"` 导致整块截到文件尾，本地自测报"5 个锚点全缺失"。修正为 `"jobs:"` 后正常。
+- **为什么不用正则/includes**：BUG经验录 31.2 已证"关键字 includes 不是校验"。整块逐字比对能抓住"换 pin、加 `--base`、删 `fetch-depth`、`--full` 改 `--only`"等所有语义变化，且不误伤锚点区间外的注释/新 step。
+- **ci.yml 不走文件级审批放行**：它是执行门禁的接线本体，批准 A 时夹带 B 的风险太高；今后 ci.yml 安全锚点变更一律人工审核落地（负测"非锚点注释放行"确保正常维护不被误伤）。
+
+### 36.4 成对负测要覆盖"不误伤"和"边界继续有效"
+
+- **7 条新用例**：5 锚点逐一篡改必须被抓；非锚点注释改动必须放行；门禁 step 注入 `--base` 必须被抓。本地 21/21 pass，CI 的 `check-guards.negative` 显示 `check-diff-scope.mjs: negative-file exit=0 cases=21/21 全捕获`。
+- **重构回归**：把 gateBlock 内联逻辑抽成 namedBlock 后，我一度漏掉"gateBefore 存在且与 gateAfter 不同 → violation"分支，原"门禁 step 被改成 --base HEAD"用例立刻假绿（exit=0）——**老用例是重构的安全网，重构后必须整组重跑，不能只跑新增的**。
+- **用例必须写在汇总之前**：我把 7 条用例追加到文件末尾（`process.exit` 之后），第一次跑还是 14/14，追加的用例是死代码。检查方法：跑完看用例数是否从 14 变成 21，而不是只看"全部 PASS"。
+
+### 36.5 一句话
+
+> 信任根要按"安全锚点"而非"出问题的那个点"保护；审批先单独合并并过一次全绿才能改判定器，reason 限定用途、禁止自批；本地 prettier 假绿要用 cmd 重定向拿真输出；块比对别在 next 参数里多带换行；重构后老负测整组重跑、新增用例必须写在汇总之前。
