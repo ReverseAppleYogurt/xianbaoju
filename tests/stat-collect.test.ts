@@ -304,6 +304,26 @@ test("规则单点：POST_ID_RE 只在 stat-collect 定义，src 内无字面量
     const source = fs.readFileSync(new URL(file, import.meta.url), "utf8");
     assert.match(source, /POST_ID_RE/, `${file} 应复用共享的 POST_ID_RE`);
   }
+  const proxy = fs.readFileSync(new URL("../src/proxy.ts", import.meta.url), "utf8");
+  assert.match(proxy, /postIdCeiling\(\)/, "proxy 必须复用共享的帖子 id 上界，禁止复制字面量");
+  assert.match(proxy, /Number\(matched\[1\]\) > postIdCeiling\(\)/, "超上界 id 必须走真 404");
+});
+
+test("SR-3 默认上限能拦住 /p/999999999，且环境变量覆盖后仍安全回退", async () => {
+  const collect = await import("../src/lib/stat-collect.ts");
+  assert.ok(collect.postIdCeiling() < 999_999_999, "默认上限必须小于软 404 验收样例");
+  assert.equal(collect.postIdCeiling(), 2_000_000);
+
+  const previous = process.env.POST_ID_CEILING;
+  try {
+    process.env.POST_ID_CEILING = "3000000";
+    assert.equal(collect.postIdCeiling(), 3_000_000);
+    process.env.POST_ID_CEILING = "not-a-number";
+    assert.equal(collect.postIdCeiling(), collect.MAX_POST_ID);
+  } finally {
+    if (previous === undefined) delete process.env.POST_ID_CEILING;
+    else process.env.POST_ID_CEILING = previous;
+  }
 });
 
 test("频道 slug 规则与写入侧 isSafeSlug 等价，防止两处漂移", async () => {

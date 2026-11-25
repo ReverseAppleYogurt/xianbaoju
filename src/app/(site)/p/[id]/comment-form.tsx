@@ -3,6 +3,7 @@
 import { useActionState } from "react";
 import { useFormStatus } from "react-dom";
 import { addCommentAction } from "./actions";
+import { CaptchaField } from "@/components/captcha-field";
 import type { CommentFormState } from "@/lib/types";
 
 function SubmitButton() {
@@ -21,7 +22,7 @@ export default function CommentForm({ postId }: { postId: number }) {
 
   // React 19 的 form action 会把非受控输入重置到 defaultValue：
   // 失败时把 fields 回填进 defaultValue，成功时清空；换 key 保证 defaultValue 变化能生效。
-  const formKey = state.ok ? "ok" : `err-${state.error ?? "idle"}`;
+  const formKey = state.ok ? "ok" : `err-${state.error ?? "idle"}-${state.captchaNonce ?? "init"}`;
   const author = state.ok ? "" : (state.fields?.author ?? "");
   const content = state.ok ? "" : (state.fields?.content ?? "");
 
@@ -63,6 +64,7 @@ export default function CommentForm({ postId }: { postId: number }) {
             maxLength={500}
             defaultValue={content}
           />
+          <CaptchaField refreshKey={formKey} />
           <div style={{ display: "flex", justifyContent: "flex-end", marginTop: 8 }}>
             <SubmitButton />
           </div>

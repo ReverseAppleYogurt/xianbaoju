@@ -53,6 +53,8 @@ export type CommentFormState = {
   error?: string;
   ok?: boolean;
   fields?: { author?: string; content?: string };
+  /** 每次失败唯一，用于强制重建 CaptchaField，避免连续同类错误复用已消费的旧图 */
+  captchaNonce?: string;
 };
 
 export type PostDetail = FeedPost & {

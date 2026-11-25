@@ -1,3 +1,6 @@
+import path from "node:path";
+import Database from "better-sqlite3";
+import type { Page } from "@playwright/test";
 import { test, expect } from "./fixtures";
 
 /**
@@ -10,11 +13,49 @@ import { test, expect } from "./fixtures";
  *
  * 不复用 fixtures 的 errors：dev 模式的 HMR WebSocket 噪声不属于产品缺陷。
  */
+
+/** 按当前浏览器持有的 zh_cap 票据读答案，避免并行/残留票据导致猜错图。 */
+function readCaptchaCode(ticket: string): string | undefined {
+  const dbPath = path.join(process.cwd(), "data", "e2e.db");
+  const db = new Database(dbPath, { readonly: true });
+  try {
+    const row = db.prepare("SELECT code FROM captchas WHERE id = ? AND used = 0").get(ticket) as
+      { code?: string } | undefined;
+    return row?.code;
+  } finally {
+    db.close();
+  }
+}
+
+async function captchaTicket(page: Page): Promise<string> {
+  const jar = await page.context().cookies();
+  return jar.find((c) => c.name === "zh_cap")?.value ?? "";
+}
+
+async function gotoWithCaptcha(page: Page, url: string) {
+  const response = page.waitForResponse((r) => r.url().includes("/api/captcha"), {
+    timeout: 20_000,
+  });
+  await page.goto(url);
+  await response;
+
+  let ticket = "";
+  let code = "";
+  for (let i = 0; i < 20 && !code; i++) {
+    ticket = await captchaTicket(page);
+    if (ticket) code = readCaptchaCode(ticket) ?? "";
+    if (!code) await page.waitForTimeout(100);
+  }
+  expect(ticket, "出图后浏览器应拿到 zh_cap 票据").not.toBe("");
+  expect(code, "应能从 e2e 库读到图形验证码答案").toMatch(/^[A-Z2-9]{4}$/);
+  await page.fill("#captcha", code);
+}
+
 test("评论：纯链接被拒绝时给出提示且保留已输入内容", async ({ page }) => {
   await page.goto("/");
   const href = await page.locator(".list > li a").first().getAttribute("href");
   expect(href).toMatch(/^\/p\/\d+$/);
-  await page.goto(href!);
+  await gotoWithCaptcha(page, href!);
 
   const content = `https://example.com/only-link-${Date.now()}`;
   await page.fill("#comment-content", content);

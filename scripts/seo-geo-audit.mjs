@@ -369,6 +369,7 @@ async function httpChecks() {
         r.status === 200 && r.body.includes("application/ld+json") && r.body.includes("WebSite"),
       "首页输出站点级 JSON-LD",
     ],
+    ["/p/999999999", (r) => r.status === 404, "超上限帖子 id 必须真 404（SR-3 软 404 收口）"],
   ];
   for (const [pathname, ok, detail] of targets) {
     try {

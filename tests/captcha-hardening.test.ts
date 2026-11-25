@@ -1,0 +1,112 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { backoffDecision } from "../src/lib/captcha-backoff.ts";
+import { verifyCaptchaChallenge } from "../src/lib/captcha-challenge.ts";
+import { makeHumanTicket, verifyHumanTicket } from "../src/lib/human-ticket-core.ts";
+import { ipPrefix, uaClass } from "../src/lib/req-fingerprint.ts";
+
+const root = process.cwd();
+const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+
+test("请求指纹只保留粗粒度前缀与 UA 大类", () => {
+  assert.equal(ipPrefix("43.143.21.3"), "43.143.21.0/24");
+  assert.equal(ipPrefix("2001:db8:1234:5678::1"), "2001:db8:1234::/48");
+  assert.equal(ipPrefix("local"), "local");
+  assert.equal(uaClass("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)"), "mobile");
+  assert.equal(uaClass("GPTBot/1.0"), "bot");
+  assert.equal(uaClass("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"), "desktop");
+});
+
+test("zh_hv 票据：伪造、过期、跨网段/UA/浏览器实例均拒绝", () => {
+  const now = 1_800_000_000_000;
+  const ua = "Mozilla/5.0 (Windows NT 10.0)";
+  const vid = "11111111-2222-4333-8444-555555555555";
+  const ticket = makeHumanTicket("43.143.21.3", ua, vid, now);
+  assert.equal(verifyHumanTicket(ticket, "43.143.21.9", ua, vid, now), true);
+  assert.equal(verifyHumanTicket(ticket, "43.143.22.3", ua, vid, now), false);
+  assert.equal(verifyHumanTicket(ticket, "43.143.21.3", "Mozilla/5.0 (iPhone)", vid, now), false);
+  assert.equal(verifyHumanTicket(ticket, "43.143.21.3", ua, "other-vid", now), false);
+  assert.equal(verifyHumanTicket(ticket, "43.143.21.3", ua, "", now), false);
+  assert.equal(verifyHumanTicket(ticket, "43.143.21.3", ua, vid, now + 10 * 60_000), false);
+  assert.equal(verifyHumanTicket(`${ticket.slice(0, -1)}0`, "43.143.21.3", ua, vid, now), false);
+  assert.equal(verifyHumanTicket("", "43.143.21.3", ua, vid, now), false);
+});
+
+test("验证码失败退避：3/6/10 次分别进入 60s/10min/1h 冷却", () => {
+  const now = 1_800_000_000_000;
+  const at = (secondsAgo: number) => now - secondsAgo * 1000;
+  assert.equal(backoffDecision([at(1), at(2)], now).blocked, false);
+  assert.equal(backoffDecision([at(1), at(2), at(3)], now).level, 1);
+  assert.equal(backoffDecision([at(1), at(2), at(3)], now).retryAfterSec, 57);
+  assert.equal(backoffDecision([at(1), at(2), at(3), at(4), at(5), at(6)], now).level, 2);
+  assert.equal(
+    backoffDecision(
+      Array.from({ length: 10 }, (_, i) => at(i + 1)),
+      now
+    ).level,
+    3
+  );
+  assert.equal(
+    backoffDecision(
+      Array.from({ length: 10 }, (_, i) => at(3601 + i)),
+      now
+    ).level,
+    0
+  );
+});
+
+test("验证码挑战：无票据早退，答错也消费票据，正确才放行", async () => {
+  let consumed = 0;
+  let settled = 0;
+  const consume = async (id: string, code: string) => {
+    consumed++;
+    return id === "ticket" && code === "ABCD";
+  };
+  const onSettled = () => {
+    settled++;
+  };
+
+  assert.deepEqual(
+    await verifyCaptchaChallenge({ ticket: "", input: "ABCD", consume, onSettled }),
+    { ok: false, reason: "missing" }
+  );
+  assert.equal(consumed, 0);
+  assert.equal(settled, 0);
+
+  assert.deepEqual(
+    await verifyCaptchaChallenge({ ticket: "ticket", input: "ZZZZ", consume, onSettled }),
+    { ok: false, reason: "wrong" }
+  );
+  assert.deepEqual(
+    await verifyCaptchaChallenge({ ticket: "ticket", input: " ab cd ", consume, onSettled }),
+    { ok: true, reason: "ok" }
+  );
+  assert.equal(consumed, 2);
+  assert.equal(settled, 2);
+});
+
+test("评论/反馈已接入人机验证，且验证码失败会强制换图", () => {
+  const commentAction = read("src/app/(site)/p/[id]/actions.ts");
+  const commentForm = read("src/app/(site)/p/[id]/comment-form.tsx");
+  const feedbackAction = read("src/app/(site)/feedback/actions.ts");
+  const feedbackPage = read("src/app/(site)/feedback/page.tsx");
+  const e2e = read("e2e/comment-form.spec.ts");
+
+  assert.match(commentAction, /requireHumanVerification\(formData, ip\)/);
+  assert.match(feedbackAction, /requireHumanVerification\(formData, ip\)/);
+  assert.match(commentForm, /<CaptchaField refreshKey=\{formKey\}/);
+  assert.match(
+    feedbackPage,
+    /<CaptchaField refreshKey=\{sp\.error \? `\$\{sp\.error\}:\$\{randomUUID\(\)\}` : ""\}/
+  );
+  assert.match(feedbackPage, /captcha: "图形验证码未通过/);
+  assert.match(e2e, /readCaptchaCode\(ticket\)/);
+  assert.match(feedbackAction, /async function safePageUrl\(\)/);
+  assert.doesNotMatch(feedbackPage, /name="pageUrl"/);
+
+  const guard = read("src/lib/human-guard.ts");
+  assert.match(guard, /const local = ip === "local" \|\| ip === "unknown"/);
+  assert.match(guard, /if \(!local && \(await hasValidHumanCookie\(ip, ua\)\)\)/);
+});

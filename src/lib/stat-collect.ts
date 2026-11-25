@@ -27,6 +27,16 @@ const STATIC_PAGE_ROUTES = new Set([
 
 /** 动态段必须按真实取值校验，否则 /c/.env、/about/wp-login.php 会被当成页面计入 PV。 */
 export const POST_ID_RE = /^[1-9]\d{0,9}$/;
+/**
+ * 帖子 id 默认上限（proxy O(1) 真 404 用）：当前线上约 11 万条，留 20 倍余量；
+ * 机器扫尾常见 9 位 id 会被拒。不要用它做数据库写入校验，只是 anti-crawl 闸门。
+ * 需要调整时设 POST_ID_CEILING，不必改代码。
+ */
+export const MAX_POST_ID = 2_000_000;
+export function postIdCeiling(): number {
+  const raw = Number(process.env.POST_ID_CEILING ?? MAX_POST_ID);
+  return Number.isSafeInteger(raw) && raw > 0 ? raw : MAX_POST_ID;
+}
 export const CHANNEL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const RANK_WINDOWS = new Set(["1h", "3h", "6h"]);
 const ABOUT_SUBPAGES = new Set(["terms", "privacy", "group"]);

@@ -21,17 +21,13 @@ function readLoginCode(email: string): string | undefined {
   }
 }
 
-/**
- * 图形验证码同样从库里读答案（答案只存在服务端，cookie 里只有票据 id）。
- * 用 rowid 排序而不是 created_at：同一秒内可能生成多张，时间戳精度只有秒。
- */
-function readCaptchaCode(): string | undefined {
+/** 图形验证码只从「当前浏览器持有的票据 id」读答案，避免并行/残留票据误判。 */
+function readCaptchaCode(id: string): string | undefined {
   const dbPath = path.join(process.cwd(), "data", "e2e.db");
   const db = new Database(dbPath, { readonly: true });
   try {
-    const row = db
-      .prepare("SELECT code FROM captchas WHERE used = 0 ORDER BY rowid DESC LIMIT 1")
-      .get() as { code?: string } | undefined;
+    const row = db.prepare("SELECT code FROM captchas WHERE id = ? AND used = 0").get(id) as
+      { code?: string } | undefined;
     return row?.code;
   } finally {
     db.close();
@@ -48,7 +44,9 @@ async function gotoWithCaptcha(page: Page, url: string) {
 
   let code = "";
   for (let i = 0; i < 20 && !code; i++) {
-    code = readCaptchaCode() ?? "";
+    const ticket = await page.context().cookies();
+    const id = ticket.find((c) => c.name === "zh_cap")?.value ?? "";
+    if (id) code = readCaptchaCode(id) ?? "";
     if (!code) await page.waitForTimeout(100);
   }
   expect(code, "应能从 e2e 库读到图形验证码答案").toMatch(/^[A-Z2-9]{4}$/);

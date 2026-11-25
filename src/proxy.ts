@@ -23,6 +23,7 @@ import {
   isCrawlerUserAgent,
   isProbeUserAgent,
   POST_ID_RE,
+  postIdCeiling,
   shouldCollectPv,
 } from "./lib/stat-collect";
 import { rateLimit } from "./lib/ratelimit";
@@ -236,7 +237,7 @@ export function proxy(req: NextRequest) {
     return applyCspHeaders(hardNotFound(req, requestHeaders), policy);
   }
 
-  if (matched && !POST_ID_RE.test(matched[1])) {
+  if (matched && (!POST_ID_RE.test(matched[1]) || Number(matched[1]) > postIdCeiling())) {
     recordSecEvent(req, pathname, "bad_post_id");
     return applyCspHeaders(hardNotFound(req, requestHeaders), policy);
   }

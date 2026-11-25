@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import type { Metadata } from "next";
-import { headers } from "next/headers";
 import { getPost, listFeedback } from "@/lib/queries";
 import { relativeTime } from "@/lib/format";
+import { CaptchaField } from "@/components/captcha-field";
 import { submitFeedbackAction } from "./actions";
 
 export const dynamic = "force-dynamic";
@@ -17,6 +18,8 @@ const ERRORS: Record<string, string> = {
   empty: "反馈内容不能为空，请写下具体是哪条线报、遇到了什么问题。",
   rate: "提交太频繁了，请 10 分钟后再试。",
   dup: "这条内容刚刚已经提交过，请勿重复提交。",
+  captcha: "图形验证码未通过，请重新输入后再提交。",
+  backoff: "验证码失败次数过多，请稍等片刻再试。",
 };
 
 export default async function FeedbackPage({
@@ -24,8 +27,7 @@ export default async function FeedbackPage({
 }: {
   searchParams: Promise<{ ok?: string; error?: string; post?: string }>;
 }) {
-  const [sp, items, hdrs] = await Promise.all([searchParams, listFeedback(20), headers()]);
-  const pageUrl = (hdrs.get("referer") ?? "").slice(0, 300);
+  const [sp, items] = await Promise.all([searchParams, listFeedback(20)]);
   const errorText = sp.error ? (ERRORS[sp.error] ?? "提交失败，请稍后重试。") : "";
 
   // ?post=<id> 由详情页「举报失效 / 反馈」入口带入；只接受十进制正整数字符串，
@@ -73,7 +75,6 @@ export default async function FeedbackPage({
         action={submitFeedbackAction}
         style={{ flexDirection: "column", alignItems: "stretch" }}
       >
-        <input type="hidden" name="pageUrl" value={pageUrl} />
         {targetPost ? <input type="hidden" name="postId" value={targetPost.id} /> : null}
         <div style={{ width: "100%" }}>
           <label className="sr-only" htmlFor="feedback-content">
@@ -98,6 +99,9 @@ export default async function FeedbackPage({
             maxLength={60}
             placeholder="联系方式（选填，邮箱/微信）"
           />
+        </div>
+        <div style={{ width: "100%" }}>
+          <CaptchaField refreshKey={sp.error ? `${sp.error}:${randomUUID()}` : ""} />
         </div>
         <div style={{ display: "flex", justifyContent: "flex-end", width: "100%" }}>
           <button className="btn btn-primary" type="submit">
