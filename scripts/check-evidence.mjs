@@ -9,7 +9,7 @@
  *   1. 证据包非空、可 JSON.parse（顺带防住磁盘满时的 0 字节 / 半截 JSON）
  *   2. mode === "full"（拒绝 only / quick）
  *   3. ok === true、summary.failed === 0、summary.skipped === 0
- *   4. full 模式的 14 个步骤全部存在，且每个 status=pass、exitCode=0
+ *   4. full 模式的 15 个步骤全部存在，且每个 status=pass、exitCode=0
  *   5. environment.gitCommit 非空且等于当前 HEAD 短 SHA（本地 git 优先，
  *      仅 CI 环境才允许 GITHUB_SHA 兜底，防本地伪造锚点）
  *
@@ -48,6 +48,7 @@ const REQUIRED_STEPS = [
   "smoke",
   "contract",
   "e2e-security",
+  "e2e-account",
   "e2e-theme",
 ];
 
