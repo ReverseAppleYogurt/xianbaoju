@@ -1,27 +1,22 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { CAPTCHA_KIND_FIELD, type CaptchaKind } from "@/lib/captcha-shared";
 
 /**
- * 图形验证码输入框 + 可点击刷新的图片。
+ * 验证码输入框：图形码 + 算术题备用挑战（U2 C4）。
  *
- * 为什么是客户端组件：刷新必须换 URL（`?v=`）才能绕开浏览器复用上一张图，
+ * 为什么是客户端组件：刷新/切换必须换 URL（`?v=`）才能绕开浏览器复用上一张图，
  * 纯 Server Component 做不到「不刷新整页换图」，而整页刷新会把用户已填的内容清空。
  *
- * 注意初始值必须是 null（SSR 与 hydration 第一次渲染都用裸 /api/captcha），
- * 用 Date.now() 当初始值会因服务端/客户端时间不同产生 hydration mismatch。
+ * 初始值必须固定（graphic + null + loading）：SSR 与 hydration 第一次渲染都用同一状态，
+ * 用 Date.now() 当初始值会产生 hydration mismatch。
  *
- * 提交失败后必须自动换图：actions.ts 的 captchaRejected 无论校验成败都会删除 zh_cap
- * cookie 并把票据置 used，而 Server Action 的 redirect 是 App Router 软导航，客户端组件
- * 实例会被复用；<img> 不重新 GET /api/captcha，用户看到的仍是已作废的旧图，之后每次
- * 提交都必然 error=captcha（被锁死）。
- * 因此把有状态部分拆成 CaptchaFieldInner，用 key={refreshKey} 重建：key 一变即卸载旧
- * <img>、挂载新 <img>，no-store 响应头保证重新出图并重新签发票据 cookie。
- * 用 key 重建（与 components/search-box.tsx 同一手法）而不是 effect 内 setState，
- * 既覆盖 URL 查询参数变化，也不会触发 react-hooks/set-state-in-effect。
+ * 提交失败后必须自动换图：Server Action 的 redirect/reuse 会复用客户端实例，
+ * <img> 不重新 GET 就会展示已作废的旧票。外层 key={refreshKey} 重建组件解决这一点。
  */
 export function CaptchaField({
-  label = "图形验证码",
+  label = "验证码",
   refreshKey = "",
 }: {
   label?: string;
@@ -31,36 +26,80 @@ export function CaptchaField({
 }
 
 function CaptchaFieldInner({ label }: { label: string }) {
-  const [version, setVersion] = useState<number | null>(null);
-  const src = version ? `/api/captcha?v=${version}` : "/api/captcha";
+  const [mode, setMode] = useState<CaptchaKind>("graphic");
+  const [version, setVersion] = useState(0);
+  const [loading, setLoading] = useState(true);
+  const loadingRef = useRef(true);
+
+  const markReady = () => {
+    loadingRef.current = false;
+    setLoading(false);
+  };
+  const startLoad = (nextMode: CaptchaKind) => {
+    if (loadingRef.current) return;
+    loadingRef.current = true;
+    setLoading(true);
+    setMode(nextMode);
+    setVersion((v) => v + 1);
+  };
+
+  const src =
+    mode === "math"
+      ? `/api/captcha/math${version ? `?v=${version}` : ""}`
+      : `/api/captcha${version ? `?v=${version}` : ""}`;
+  const challengeKey = `${mode}:${version}`;
+
+  const refresh = () => startLoad(mode);
+  const toggle = () => startLoad(mode === "graphic" ? "math" : "graphic");
 
   return (
     <div className="field">
       <label htmlFor="captcha">{label}</label>
       <div className="captcha-row">
         <input
+          key={mode}
           id="captcha"
           name="captcha"
-          inputMode="text"
+          inputMode={mode === "math" ? "numeric" : "text"}
           autoComplete="off"
           autoCapitalize="characters"
           spellCheck={false}
-          maxLength={4}
-          placeholder="图中 4 个字符"
+          maxLength={mode === "math" ? 2 : 4}
+          placeholder={mode === "math" ? "请输入计算结果" : "图中 4 个字符"}
           required
         />
         <button
           type="button"
           className="captcha-img"
-          onClick={() => setVersion(Date.now())}
+          onClick={refresh}
+          disabled={loading}
           title="看不清？点击换一张"
           aria-label="看不清？点击换一张"
         >
           {/* eslint-disable-next-line @next/next/no-img-element -- SVG 接口不经过 next/image 优化 */}
-          <img src={src} alt="图形验证码" width={116} height={38} />
+          <img
+            key={challengeKey}
+            ref={(node) => {
+              if (node?.complete && node.naturalWidth > 0) markReady();
+            }}
+            src={src}
+            alt={mode === "math" ? "算术验证码" : "图形验证码"}
+            width={116}
+            height={38}
+            onLoad={markReady}
+            onError={markReady}
+          />
         </button>
       </div>
-      <p className="captcha-hint">看不清可点击图片换一张（不区分大小写）</p>
+      <input type="hidden" name={CAPTCHA_KIND_FIELD} value={mode} />
+      <div className="captcha-actions">
+        <button type="button" className="captcha-switch" onClick={toggle} disabled={loading}>
+          {mode === "graphic" ? "换一种验证（算术题）" : "返回图形验证码"}
+        </button>
+      </div>
+      <p className="captcha-hint">
+        {mode === "math" ? "请输入两位数的计算结果" : "看不清可点击图片换一张（不区分大小写）"}
+      </p>
     </div>
   );
 }

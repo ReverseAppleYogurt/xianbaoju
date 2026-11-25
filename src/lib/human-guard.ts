@@ -65,8 +65,7 @@ export async function requireHumanVerification(
     return {
       ok: false,
       code: "captcha",
-      error:
-        decision.reason === "missing" ? "请先完成图形验证码。" : "验证码不正确，请换一张再试。",
+      error: decision.reason === "missing" ? "请先完成验证码。" : "验证码不正确，请换一张再试。",
     };
   }
 

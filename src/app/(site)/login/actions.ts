@@ -1,11 +1,10 @@
 "use server";
 
 import { randomInt } from "node:crypto";
-import { cookies, headers } from "next/headers";
+import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { recordLoginStat } from "@/lib/stat";
 import {
-  consumeCaptcha,
   consumeLoginCode,
   createUser,
   createUserWithPassword,
@@ -25,7 +24,7 @@ import { mailConfigured, sendLoginCode } from "@/lib/mail";
 import { clientIp } from "@/lib/req";
 import { safeNext, withNext } from "@/lib/safe-url";
 import { insecureDevAllowed } from "@/lib/security-config";
-import { CAPTCHA_COOKIE, CAPTCHA_LENGTH, normalizeCaptchaInput } from "@/lib/captcha";
+import { verifyCaptchaFromFormData } from "@/lib/captcha-challenge-server";
 import { DUMMY_HASH, hashPassword, passwordProblem, verifyPassword } from "@/lib/password";
 
 /** 控制字符不属于 \s，必须显式排除，否则等价地址变体可绕开按邮箱计数的桶 */
@@ -75,25 +74,14 @@ async function noteLogin(ip: string): Promise<void> {
 }
 
 /**
- * 图形验证码校验（一次性）。
+ * 验证码校验（图形/算术共用，一次性）。
  *
  * 返回 true 表示「这次提交必须被拒绝」。
- * 无论成功失败都把票据置为已用：否则同一张图可以被拿来反复猜密码/反复发码。
- * 失败后页面上那张 <img> 会重新请求 /api/captcha 换一张新的。
+ * 委托统一 wrapper，避免登录链路与评论/反馈链路的规则漂移。
  */
 async function captchaRejected(formData: FormData): Promise<boolean> {
-  const jar = await cookies();
-  const id = jar.get(CAPTCHA_COOKIE)?.value ?? "";
-  const input = normalizeCaptchaInput(formData.get("captcha"));
-  // 无票据（未出图 / cookie 已过期）时没有可消耗的行：早退，避免两次 0 行 UPDATE
-  // 仍触发 persist + 全站读缓存失效（独立终审新问题 2）。
-  if (!id) return true;
-  // 不能再让 && 短路：无条件消费一次（其失败分支本身就会把票据置 used=1），
-  // 输入长度只决定本次是否放行，不影响「提交一次必消耗一张图」。
-  const consumed = await consumeCaptcha(id, input);
-  const valid = input.length === CAPTCHA_LENGTH && consumed;
-  if (id) jar.delete(CAPTCHA_COOKIE);
-  return !valid;
+  const decision = await verifyCaptchaFromFormData(formData);
+  return !decision.ok;
 }
 
 export async function sendCodeAction(formData: FormData) {

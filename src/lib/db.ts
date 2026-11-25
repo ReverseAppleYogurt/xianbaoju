@@ -312,6 +312,24 @@ export async function runWithChanges(sql: string, params: unknown[] = []): Promi
 }
 
 /**
+ * 原子「占坑并读回」：UPDATE ... RETURNING 必须在同一条语句里完成，
+ * 否则 answer 空间小的挑战（算术题只有 90 种）可被并发提交爆破。
+ */
+export async function runReturningOne<T = Record<string, unknown>>(
+  sql: string,
+  params: unknown[] = []
+): Promise<T | undefined> {
+  const store = await getStore();
+  const started = performance.now();
+  const row = store.compat.raw.prepare(sql).get(...(params as never[])) as T | undefined;
+  const ms = performance.now() - started;
+  if (isSlow(ms)) logSlowQuery(ms, sql, row ? 1 : 0);
+  persist(store);
+  if (!writeBatching()) invalidateReadCache();
+  return row;
+}
+
+/**
  * 同步事务：回调内只允许同步 db.run(...)，**禁止 await**。
  *
  * 旧实现 `BEGIN → 每张图一次 await run() → COMMIT` 有两个问题：

@@ -1,4 +1,4 @@
-import { all, getStore, insert, one, run, runNoCache, runWithChanges } from "./db";
+import { all, getStore, insert, one, run, runNoCache, runReturningOne, runWithChanges } from "./db";
 import { cached } from "./cache";
 import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./stat";
 import { classifyDevice, classifyRegion, maskIpLabel } from "./stat-dimensions";
@@ -1337,16 +1337,14 @@ export async function insertCaptcha(id: string, code: string, ttlMinutes = 3) {
  * 无论对错都要置 used —— 否则同一张图可以被反复用来猜密码。
  */
 export async function consumeCaptcha(id: string, code: string): Promise<boolean> {
-  const changes = await runWithChanges(
-    `UPDATE captchas SET used = 1 WHERE id = ? AND code = ? AND used = 0 AND expires_at >= ?`,
-    [id, code, stampMinutesAgo(0)]
+  // 单条原子占坑：先无条件置 used 并读回原答案，再在内存里比对。
+  // 旧实现把答案放进 WHERE，答错时靠第二条 UPDATE 兜底；两条语句之间可被并发请求插入，
+  // 算术题只有 90 种答案，攻击者并发穷举能抢到正确那次（已在评审中确认）。
+  const claimed = await runReturningOne<{ code: string }>(
+    `UPDATE captchas SET used = 1 WHERE id = ? AND used = 0 AND expires_at >= ? RETURNING code`,
+    [id, stampMinutesAgo(0)]
   );
-  // 命中失败也要把这张票据作废（可能是答案错，也可能是过期）；单独一条 UPDATE 保证
-  // 「答案错但票据仍有效」不会发生，从而杜绝离线/在线反复试同一张图。
-  if (changes !== 1) {
-    await run(`UPDATE captchas SET used = 1 WHERE id = ? AND used = 0`, [id]);
-  }
-  return changes === 1;
+  return claimed ? claimed.code === code : false;
 }
 
 export async function saveLoginCode(email: string, code: string, ttlMinutes = 10) {

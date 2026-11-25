@@ -1811,6 +1811,24 @@ ol {
   height: 38px;
 }
 
+.captcha-actions {
+  margin-top: 6px;
+}
+
+.captcha-switch {
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.captcha-switch:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
 .login-card .captcha-hint {
   margin: 6px 0 0;
   font-size: 11px;

@@ -101,7 +101,7 @@ test("评论/反馈已接入人机验证，且验证码失败会强制换图", (
     feedbackPage,
     /<CaptchaField refreshKey=\{sp\.error \? `\$\{sp\.error\}:\$\{randomUUID\(\)\}` : ""\}/
   );
-  assert.match(feedbackPage, /captcha: "图形验证码未通过/);
+  assert.match(feedbackPage, /captcha: "验证码未通过/);
   assert.match(e2e, /readCaptchaCode\(ticket\)/);
   assert.match(feedbackAction, /async function safePageUrl\(\)/);
   assert.doesNotMatch(feedbackPage, /name="pageUrl"/);
@@ -109,4 +109,26 @@ test("评论/反馈已接入人机验证，且验证码失败会强制换图", (
   const guard = read("src/lib/human-guard.ts");
   assert.match(guard, /const local = ip === "local" \|\| ip === "unknown"/);
   assert.match(guard, /if \(!local && \(await hasValidHumanCookie\(ip, ua\)\)\)/);
+});
+
+test("算术题备用挑战：统一票据链路，无答案泄露旁路", () => {
+  const field = read("src/components/captcha-field.tsx");
+  const route = read("src/app/api/captcha/math/route.ts");
+  const login = read("src/app/(site)/login/actions.ts");
+  const guard = read("src/lib/human-guard.ts");
+
+  assert.match(field, /CAPTCHA_KIND_FIELD/);
+  assert.match(field, /换一种验证（算术题）/);
+  assert.match(field, /type="hidden" name=\{CAPTCHA_KIND_FIELD\}/);
+  assert.match(route, /checkCaptchaLimit\(ip\)/);
+  assert.match(route, /insertCaptcha\(id, answer/);
+  assert.match(route, /CAPTCHA_COOKIE/);
+  assert.match(route, /Cache-Control.*no-store/);
+  assert.doesNotMatch(route, /answer:\s*answer/);
+  assert.doesNotMatch(route, /console\.\w+\([^)]*answer/);
+  assert.doesNotMatch(login, /consumeCaptcha\(id, input\)/);
+  assert.doesNotMatch(login, /input\.length === CAPTCHA_LENGTH/);
+  assert.match(login, /verifyCaptchaFromFormData\(formData\)/);
+  assert.match(guard, /verifyCaptchaFromFormData\(formData\)/);
+  assert.doesNotMatch(route, /issueHumanCookie/);
 });

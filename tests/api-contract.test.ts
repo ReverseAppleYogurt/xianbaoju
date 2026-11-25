@@ -107,6 +107,36 @@ test(
   }
 );
 
+test("GET /api/captcha/math 出算术题但不回显答案（U2 C4）", async () => {
+  const res = await get("/api/captcha/math", { headers: { "x-forwarded-proto": "http" } });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", /^image\/svg\+xml/);
+  assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+  assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+  const body = await res.text();
+  assert.match(body, /\d{2} [+-] \d{2} = \?/);
+  assert.match(body, /aria-label="算术验证码"/);
+  assert.doesNotMatch(body, /answer|data-answer|<script|javascript:/i);
+  const cookie = res.headers.get("set-cookie") ?? "";
+  assert.match(cookie, /zh_cap=/);
+  assert.match(cookie, /HttpOnly/i);
+  assert.match(cookie, /SameSite=Lax/i);
+  assert.match(cookie, /Max-Age=180/i);
+  assert.doesNotMatch(cookie, /Secure/i);
+});
+
+test("GET /api/captcha/math 在 https 前向头下下发 Secure Cookie", async () => {
+  const res = await get("/api/captcha/math", { headers: { "x-forwarded-proto": "https" } });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("set-cookie") ?? "", /Secure/i);
+});
+
+test("GET /api/captcha/math 缺 XFP 时按契约服务器的 NODE_ENV 回退，不带 Secure", async () => {
+  const res = await get("/api/captcha/math");
+  assert.equal(res.status, 200);
+  assert.doesNotMatch(res.headers.get("set-cookie") ?? "", /Secure/i);
+});
+
 test("GET /api/feed 符合 FeedResponse schema", async () => {
   const res = await get("/api/feed?since=0");
   assert.equal(res.status, 200);
