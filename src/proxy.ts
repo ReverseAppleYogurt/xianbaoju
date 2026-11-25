@@ -22,6 +22,7 @@ import {
   crawlerBrand,
   isCrawlerUserAgent,
   isProbeUserAgent,
+  parsePostProxySegment,
   POST_ID_RE,
   postIdCeiling,
   shouldCollectPv,
@@ -149,6 +150,13 @@ function collectPageview(req: NextRequest, pathname: string): void {
  * 安全事件旁路（admin 拦截 / 413 / 非法详情 id / events 429）：kind=sec，信号类型进 source。
  * 不存完整 IP/UA（同 PV 口径）；每 IP 节流，防扫描器风暴把 stat_events 写爆。
  */
+function safeSecPath(pathname: string): string {
+  const value = String(pathname ?? "");
+  // 攻击者可把邮箱/令牌塞进非法动态段；安全事件只留结构信息，不回显原始值。
+  if (/[@?#]/.test(value) || value.length > 160) return "redacted";
+  return value;
+}
+
 function recordSecEvent(req: NextRequest, pathname: string, signal: string): void {
   try {
     const ip = clientIpFromHeaders(req.headers);
@@ -158,7 +166,7 @@ function recordSecEvent(req: NextRequest, pathname: string, signal: string): voi
       kind: "sec",
       targetType: "site",
       targetId: 0,
-      path: pathname,
+      path: safeSecPath(pathname),
       channelSlug: "",
       visitorKey: "",
       sourceType: "security",
@@ -237,7 +245,8 @@ export function proxy(req: NextRequest) {
     return applyCspHeaders(hardNotFound(req, requestHeaders), policy);
   }
 
-  if (matched && (!POST_ID_RE.test(matched[1]) || Number(matched[1]) > postIdCeiling())) {
+  const postId = matched ? parsePostProxySegment(matched[1]) : null;
+  if (matched && (!POST_ID_RE.test(postId ?? "") || Number(postId) > postIdCeiling())) {
     recordSecEvent(req, pathname, "bad_post_id");
     return applyCspHeaders(hardNotFound(req, requestHeaders), policy);
   }
@@ -245,6 +254,10 @@ export function proxy(req: NextRequest) {
   const res = NextResponse.next({ request: { headers: requestHeaders } });
   // 即便被白名单放行，后台页面也不该进搜索引擎与网页快照
   if (adminPath) res.headers.set("X-Robots-Tag", "noindex, nofollow");
+  if (pathname === "/settings/account") {
+    res.headers.set("Cache-Control", "no-store");
+    res.headers.set("X-Robots-Tag", "noindex, nofollow");
+  }
   if (shouldCollectPv(pathname, req.method)) collectPageview(req, pathname);
   return applyCspHeaders(res, policy);
 }

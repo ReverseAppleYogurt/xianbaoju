@@ -25,6 +25,14 @@ import { clientIp } from "@/lib/req";
 import { safeNext, withNext } from "@/lib/safe-url";
 import { insecureDevAllowed } from "@/lib/security-config";
 import { verifyCaptchaFromFormData } from "@/lib/captcha-challenge-server";
+import {
+  checkCaptchaBackoff,
+  checkCaptchaSubjectBackoff,
+  clearCaptchaFailures,
+  clearCaptchaSubjectFailures,
+  recordCaptchaFailure,
+  recordCaptchaSubjectFailure,
+} from "@/lib/captcha-backoff";
 import { DUMMY_HASH, hashPassword, passwordProblem, verifyPassword } from "@/lib/password";
 
 /** 控制字符不属于 \s，必须显式排除，否则等价地址变体可绕开按邮箱计数的桶 */
@@ -48,9 +56,19 @@ function normalizeMode(raw: FormDataEntryValue | null): Mode {
   return value === "register" || value === "code" ? value : "password";
 }
 
+/** 邮箱属于 PII：回跳 URL 只带掩码，避免进入浏览器历史、访问日志与 Referer */
+function maskEmail(email: string): string {
+  const value = String(email ?? "").trim();
+  const at = value.indexOf("@");
+  if (at <= 0) return "";
+  const domain = value.slice(at + 1);
+  if (!domain || !domain.includes(".")) return "";
+  return `${value.slice(0, Math.min(2, at))}***@${domain}`;
+}
+
 function backTo(mode: Mode, email: string, extra = ""): string {
   const base = `/login?mode=${mode}`;
-  const mail = email ? `&email=${encodeURIComponent(email)}` : "";
+  const mail = email ? `&email=${encodeURIComponent(maskEmail(email))}` : "";
   return `${base}${mail}${extra}`;
 }
 
@@ -79,8 +97,20 @@ async function noteLogin(ip: string): Promise<void> {
  * 返回 true 表示「这次提交必须被拒绝」。
  * 委托统一 wrapper，避免登录链路与评论/反馈链路的规则漂移。
  */
-async function captchaRejected(formData: FormData): Promise<boolean> {
+async function captchaRejected(formData: FormData, ip: string, email: string): Promise<boolean> {
+  const local = ip === "local" || ip === "unknown";
+  const blocked = local ? checkCaptchaSubjectBackoff(email) : checkCaptchaBackoff(ip, email);
+  if (blocked.blocked) return true;
+
   const decision = await verifyCaptchaFromFormData(formData);
+  if (local) {
+    if (decision.ok) clearCaptchaSubjectFailures(email);
+    else recordCaptchaSubjectFailure(email);
+  } else if (decision.ok) {
+    clearCaptchaFailures(ip, email);
+  } else {
+    recordCaptchaFailure(ip, email);
+  }
   return !decision.ok;
 }
 
@@ -187,7 +217,7 @@ export async function loginPasswordAction(formData: FormData) {
   if (!checkPasswordLoginLimit(ip)) {
     redirect(withNext("/login?mode=password&error=rate", next));
   }
-  if (await captchaRejected(formData)) {
+  if (await captchaRejected(formData, ip, email)) {
     redirect(withNext(backTo("password", email, "&error=captcha"), next));
   }
   if (!password || password.length > 128) {
@@ -237,7 +267,7 @@ export async function registerAction(formData: FormData) {
   if (!checkRegisterLimit(ip)) {
     redirect(withNext("/login?mode=register&error=rate", next));
   }
-  if (await captchaRejected(formData)) {
+  if (await captchaRejected(formData, ip, email)) {
     redirect(withNext(backTo("register", email, "&sent=1&error=captcha"), next));
   }
 

@@ -397,6 +397,40 @@ export const MIGRATIONS: Migration[] = [
     },
     sql: [`ALTER TABLE posts ADD COLUMN price_flag TEXT NOT NULL DEFAULT ''`],
   },
+  {
+    // 用户数据导出/删除审计（U3）。只建表与索引，不写任何历史行；
+    // 审计字段不含邮箱原文/IP/UA，email_hmac 由调用方按 USER_DATA_AUDIT_SECRET 生成。
+    version: 20,
+    name: "user_ops_log",
+    guard: (db) => {
+      try {
+        db.run("SELECT 1 FROM user_ops_log LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [
+      `CREATE TABLE IF NOT EXISTS user_ops_log (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         user_id INTEGER NOT NULL,
+         email_hmac TEXT NOT NULL DEFAULT '',
+         operation TEXT NOT NULL,
+         actor TEXT NOT NULL DEFAULT 'self',
+         channel TEXT NOT NULL DEFAULT 'web',
+         mode TEXT NOT NULL DEFAULT 'apply',
+         status TEXT NOT NULL DEFAULT 'success',
+         request_id TEXT NOT NULL DEFAULT '',
+         detail TEXT NOT NULL DEFAULT '{}',
+         export_path TEXT NOT NULL DEFAULT '',
+         backup_path TEXT NOT NULL DEFAULT '',
+         error TEXT NOT NULL DEFAULT '',
+         created_at TEXT NOT NULL)`,
+      `CREATE INDEX IF NOT EXISTS idx_user_ops_log_user_time ON user_ops_log(user_id, created_at DESC, id DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_user_ops_log_op_time ON user_ops_log(operation, created_at DESC)`,
+      `CREATE INDEX IF NOT EXISTS idx_user_ops_log_time ON user_ops_log(created_at DESC)`,
+    ],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

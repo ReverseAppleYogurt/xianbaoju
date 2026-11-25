@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { cookies, headers } from "next/headers";
+import { redirect } from "next/navigation";
 import { resolveCookieSecure, sessionTtlMs } from "./cookie-secure";
 import { getUser } from "./queries";
 
@@ -76,4 +77,27 @@ export async function currentUser() {
   }
   if (Number(exp) < Date.now()) return null;
   return (await getUser(Number(id))) ?? null;
+}
+
+/** 用户写操作的 CSRF 边界：Server Action 内部必须再鉴权一次，不能只靠页面渲染层 */
+export async function requireUserAction() {
+  const user = await currentUser();
+  if (!user) redirect("/login?next=/settings/account");
+
+  const h = await headers();
+  const host = (h.get("host") ?? "").toLowerCase();
+  const origin = h.get("origin");
+  let badOrigin = false;
+  if (origin && origin !== "null") {
+    try {
+      badOrigin = Boolean(host && new URL(origin).host.toLowerCase() !== host);
+    } catch {
+      badOrigin = true;
+    }
+  }
+  const fetchSite = h.get("sec-fetch-site");
+  if (badOrigin || (fetchSite && !["same-origin", "same-site", "none"].includes(fetchSite))) {
+    redirect("/settings/account?error=origin");
+  }
+  return user;
 }

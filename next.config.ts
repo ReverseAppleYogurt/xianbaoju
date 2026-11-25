@@ -51,6 +51,16 @@ const nextConfig: NextConfig = {
     // 新增采集源若带新的图床域名，optimizer 会返回 400（表现为破图），需在此追加。
     remotePatterns: IMAGE_REMOTE_PATTERNS,
   },
+  // Next 16 对 `[id].md` 这类「段名带后缀」的动态段不会按预期传 params，
+  // 机器副本统一 rewrite 到普通动态段，避免 /p/123.md 落到详情页的软 404 HTML。
+  async rewrites() {
+    return {
+      beforeFiles: [
+        { source: "/p/:id(\\d+)\\.md", destination: "/api/post-md/:id" },
+        { source: "/p/:id(\\d+)\\.facts\\.json", destination: "/api/post-facts/:id" },
+      ],
+    };
+  },
   async headers() {
     return [
       { source: "/(.*)", headers: securityHeaders },

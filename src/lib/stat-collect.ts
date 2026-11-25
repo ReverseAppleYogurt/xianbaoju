@@ -21,6 +21,7 @@ const STATIC_PAGE_ROUTES = new Set([
   "/nav",
   "/push",
   "/search",
+  "/settings/account",
   "/settings/notify",
   "/subscribe",
 ]);
@@ -37,6 +38,12 @@ export function postIdCeiling(): number {
   const raw = Number(process.env.POST_ID_CEILING ?? MAX_POST_ID);
   return Number.isSafeInteger(raw) && raw > 0 ? raw : MAX_POST_ID;
 }
+/** 机器副本后缀解析：/p/123.md 与 /p/123.facts.json 共用同一 id 闸门，但不计 PV */
+export function parsePostProxySegment(raw: string): string | null {
+  const id = String(raw ?? "").replace(/(\.md|\.facts\.json)$/, "");
+  return POST_ID_RE.test(id) ? id : null;
+}
+
 export const CHANNEL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const RANK_WINDOWS = new Set(["1h", "3h", "6h"]);
 const ABOUT_SUBPAGES = new Set(["terms", "privacy", "group"]);

@@ -9,7 +9,15 @@ import type { PostImage } from "@/lib/types";
  * 用原生 <img> 而不是 next/image：详情页要的是原图（对标站是 2000px 的 mw2000），
  * 再走 optimizer 会在缩放/拖拽时反复转码。列表页已改成零图，图片只在这里展示。
  */
-export default function PostGallery({ images, alt }: { images: PostImage[]; alt: string }) {
+export default function PostGallery({
+  images,
+  alt = "线报",
+  alts,
+}: {
+  images: PostImage[];
+  alt?: string;
+  alts?: string[];
+}) {
   const [open, setOpen] = useState(-1);
   const [zoom, setZoom] = useState(1);
   const [xy, setXY] = useState({ x: 0, y: 0 });
@@ -58,7 +66,7 @@ export default function PostGallery({ images, alt }: { images: PostImage[]; alt:
               type="button"
               className={`post-gallery-item${first ? " is-lead" : ""}`}
               onClick={() => setOpen(i)}
-              aria-label={`放大第 ${i + 1} 张图`}
+              aria-label={`放大：${alts?.[i] ?? `${alt} 图 ${i + 1}`}`}
             >
               {failed[i] ? (
                 <span className="img-failed" aria-hidden="true" />
@@ -66,7 +74,7 @@ export default function PostGallery({ images, alt }: { images: PostImage[]; alt:
                 // eslint-disable-next-line @next/next/no-img-element
                 <img
                   src={img.url}
-                  alt={`${alt} 图 ${i + 1}`}
+                  alt={alts?.[i] ?? `${alt} 图 ${i + 1}`}
                   width={img.width || undefined}
                   height={img.height || undefined}
                   loading={first ? "eager" : "lazy"}
@@ -110,7 +118,7 @@ export default function PostGallery({ images, alt }: { images: PostImage[]; alt:
               // eslint-disable-next-line @next/next/no-img-element
               <img
                 src={current.url}
-                alt={`${alt} 大图`}
+                alt={alts?.[open] ?? `${alt} 大图`}
                 referrerPolicy="no-referrer"
                 draggable={false}
                 // 缩略图已失败的大图直接显示失败态；灯箱里加载失败也回退，不再破图

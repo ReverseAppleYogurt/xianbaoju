@@ -362,6 +362,27 @@ CREATE TABLE IF NOT EXISTS auto_review_log (
 );
 CREATE INDEX IF NOT EXISTS idx_auto_review_log_time ON auto_review_log(created_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_auto_review_log_action ON auto_review_log(action, created_at DESC);
+
+-- 用户数据导出/删除审计（U3）：只留不可逆邮箱摘要与计数，不存邮箱原文/IP/UA。
+CREATE TABLE IF NOT EXISTS user_ops_log (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  user_id INTEGER NOT NULL,
+  email_hmac TEXT NOT NULL DEFAULT '',
+  operation TEXT NOT NULL,
+  actor TEXT NOT NULL DEFAULT 'self',
+  channel TEXT NOT NULL DEFAULT 'web',
+  mode TEXT NOT NULL DEFAULT 'apply',
+  status TEXT NOT NULL DEFAULT 'success',
+  request_id TEXT NOT NULL DEFAULT '',
+  detail TEXT NOT NULL DEFAULT '{}',
+  export_path TEXT NOT NULL DEFAULT '',
+  backup_path TEXT NOT NULL DEFAULT '',
+  error TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_ops_log_user_time ON user_ops_log(user_id, created_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_user_ops_log_op_time ON user_ops_log(operation, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_user_ops_log_time ON user_ops_log(created_at DESC);
 `;
 
 /**

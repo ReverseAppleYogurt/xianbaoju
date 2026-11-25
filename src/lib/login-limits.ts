@@ -53,6 +53,23 @@ export function checkCaptchaLimit(ip: string): boolean {
   return consumeAll(buckets);
 }
 
+/** 账号数据导出/删除限流（U3）：删除更严格，且 local 部署不加 per-IP 桶 */
+export function checkUserAccountOpLimit(
+  op: "export" | "delete",
+  userId: number,
+  ip: string
+): boolean {
+  const deleting = op === "delete";
+  const buckets: Bucket[] = [
+    [`user-op:${op}:user:${userId}`, deleting ? 1 : 3, 60 * 60_000],
+    [`user-op:${op}:__global`, deleting ? 30 : 120, 60 * 60_000],
+  ];
+  if (ip !== "local") {
+    buckets.push([`user-op:${op}:ip:${ip}`, deleting ? 5 : 15, 60 * 60_000]);
+  }
+  return consumeAll(buckets);
+}
+
 /**
  * 密码登录的「每次尝试」限流（IP + 全站）。
  *

@@ -306,7 +306,17 @@ test("规则单点：POST_ID_RE 只在 stat-collect 定义，src 内无字面量
   }
   const proxy = fs.readFileSync(new URL("../src/proxy.ts", import.meta.url), "utf8");
   assert.match(proxy, /postIdCeiling\(\)/, "proxy 必须复用共享的帖子 id 上界，禁止复制字面量");
-  assert.match(proxy, /Number\(matched\[1\]\) > postIdCeiling\(\)/, "超上界 id 必须走真 404");
+  assert.match(proxy, /Number\(postId\) > postIdCeiling\(\)/, "超上界 id 必须走真 404");
+});
+
+test("SR-7 机器副本后缀：.md/.facts.json 走同一 id 闸门但不计 PV", async () => {
+  const collect = await import("../src/lib/stat-collect.ts");
+  assert.equal(collect.parsePostProxySegment("123"), "123");
+  assert.equal(collect.parsePostProxySegment("123.md"), "123");
+  assert.equal(collect.parsePostProxySegment("123.facts.json"), "123");
+  assert.equal(collect.parsePostProxySegment("123.json"), null);
+  assert.equal(collect.shouldCollectPv("/p/123.md", "GET"), false);
+  assert.equal(collect.shouldCollectPv("/p/123.facts.json", "GET"), false);
 });
 
 test("SR-3 默认上限能拦住 /p/999999999，且环境变量覆盖后仍安全回退", async () => {

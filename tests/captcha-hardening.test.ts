@@ -2,7 +2,17 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { backoffDecision } from "../src/lib/captcha-backoff.ts";
+import {
+  backoffDecision,
+  captchaBackoffKeyCount,
+  captchaSubjectDigest,
+  checkCaptchaBackoff,
+  checkCaptchaSubjectBackoff,
+  clearCaptchaFailures,
+  clearCaptchaSubjectFailures,
+  recordCaptchaFailure,
+  recordCaptchaSubjectFailure,
+} from "../src/lib/captcha-backoff.ts";
 import { verifyCaptchaChallenge } from "../src/lib/captcha-challenge.ts";
 import { makeHumanTicket, verifyHumanTicket } from "../src/lib/human-ticket-core.ts";
 import { ipPrefix, uaClass } from "../src/lib/req-fingerprint.ts";
@@ -57,6 +67,43 @@ test("验证码失败退避：3/6/10 次分别进入 60s/10min/1h 冷却", () =>
   );
 });
 
+test("验证码失败退避按目标账号/邮箱摘要同时计数，且不落原文", () => {
+  const now = 1_800_000_000_000;
+  const subject = `c5-${now}-user@example.com`;
+  const digest = captchaSubjectDigest(subject);
+  assert.match(digest, /^[0-9a-f]{32}$/);
+  assert.doesNotMatch(digest, /c5-|user|example|@/i);
+  assert.equal(captchaSubjectDigest(null), "");
+  assert.equal(captchaSubjectDigest(42), captchaSubjectDigest("u:42"));
+
+  const ip = `203.0.113.${now % 200}`;
+  clearCaptchaFailures(ip, subject);
+  recordCaptchaFailure(ip, subject, now);
+  recordCaptchaFailure(ip, subject, now);
+  assert.equal(checkCaptchaBackoff(ip, subject, now).blocked, false);
+  recordCaptchaFailure(ip, subject, now);
+  assert.equal(checkCaptchaBackoff(ip, subject, now).blocked, true);
+  clearCaptchaFailures(ip, subject);
+  assert.equal(checkCaptchaBackoff(ip, subject, now).blocked, false);
+});
+
+test("无可信 IP 时仍按目标维度退避，且失败桶有容量上界", () => {
+  const now = 1_800_100_000_000;
+  const subject = `local-subject-${now}`;
+  clearCaptchaSubjectFailures(subject);
+  recordCaptchaSubjectFailure(subject, now);
+  recordCaptchaSubjectFailure(subject, now);
+  assert.equal(checkCaptchaSubjectBackoff(subject, now).blocked, false);
+  recordCaptchaSubjectFailure(subject, now);
+  assert.equal(checkCaptchaSubjectBackoff(subject, now).blocked, true);
+  clearCaptchaSubjectFailures(subject);
+
+  for (let i = 0; i < 20_050; i++) {
+    recordCaptchaSubjectFailure(`flood-${now}-${i}`, now);
+  }
+  assert.ok(captchaBackoffKeyCount() <= 20_000, "失败桶必须有上界，防未认证请求打爆内存");
+});
+
 test("验证码挑战：无票据早退，答错也消费票据，正确才放行", async () => {
   let consumed = 0;
   let settled = 0;
@@ -94,8 +141,8 @@ test("评论/反馈已接入人机验证，且验证码失败会强制换图", (
   const feedbackPage = read("src/app/(site)/feedback/page.tsx");
   const e2e = read("e2e/comment-form.spec.ts");
 
-  assert.match(commentAction, /requireHumanVerification\(formData, ip\)/);
-  assert.match(feedbackAction, /requireHumanVerification\(formData, ip\)/);
+  assert.match(commentAction, /requireHumanVerification\(formData, ip, author\)/);
+  assert.match(feedbackAction, /requireHumanVerification\(formData, ip, contact\)/);
   assert.match(commentForm, /<CaptchaField refreshKey=\{formKey\}/);
   assert.match(
     feedbackPage,
@@ -109,12 +156,21 @@ test("评论/反馈已接入人机验证，且验证码失败会强制换图", (
   const guard = read("src/lib/human-guard.ts");
   assert.match(guard, /const local = ip === "local" \|\| ip === "unknown"/);
   assert.match(guard, /if \(!local && \(await hasValidHumanCookie\(ip, ua\)\)\)/);
+  assert.match(guard, /recordCaptchaSecEvent\(\{/);
+  const events = read("src/lib/captcha-events.ts");
+  assert.match(events, /kind: "sec"/);
+  assert.match(events, /source: input\.event/);
+  const analytics = read("src/app/admin/(protected)/analytics/page.tsx");
+  assert.match(analytics, /captcha_fail: "验证码失败"/);
+  assert.match(analytics, /captcha_block: "验证码冷却拦截"/);
 });
 
 test("算术题备用挑战：统一票据链路，无答案泄露旁路", () => {
   const field = read("src/components/captcha-field.tsx");
   const route = read("src/app/api/captcha/math/route.ts");
   const login = read("src/app/(site)/login/actions.ts");
+  const commentAction = read("src/app/(site)/p/[id]/actions.ts");
+  const feedbackAction = read("src/app/(site)/feedback/actions.ts");
   const guard = read("src/lib/human-guard.ts");
 
   assert.match(field, /CAPTCHA_KIND_FIELD/);
@@ -126,6 +182,9 @@ test("算术题备用挑战：统一票据链路，无答案泄露旁路", () =>
   assert.match(route, /Cache-Control.*no-store/);
   assert.doesNotMatch(route, /answer:\s*answer/);
   assert.doesNotMatch(route, /console\.\w+\([^)]*answer/);
+  assert.match(login, /captchaRejected\(formData, ip, email\)/);
+  assert.match(commentAction, /requireHumanVerification\(formData, ip, author\)/);
+  assert.match(feedbackAction, /requireHumanVerification\(formData, ip, contact\)/);
   assert.doesNotMatch(login, /consumeCaptcha\(id, input\)/);
   assert.doesNotMatch(login, /input\.length === CAPTCHA_LENGTH/);
   assert.match(login, /verifyCaptchaFromFormData\(formData\)/);

@@ -1,10 +1,15 @@
 import { headers } from "next/headers";
 import {
+  captchaSubjectDigest,
   checkCaptchaBackoff,
+  checkCaptchaSubjectBackoff,
   clearCaptchaFailures,
+  clearCaptchaSubjectFailures,
   recordCaptchaFailure,
+  recordCaptchaSubjectFailure,
 } from "./captcha-backoff.ts";
 import { verifyCaptchaFromFormData } from "./captcha-challenge-server.ts";
+import { recordCaptchaSecEvent } from "./captcha-events.ts";
 import { hasValidHumanCookie, issueHumanCookie } from "./human-ticket.ts";
 import { ipPrefix } from "./req-fingerprint.ts";
 
@@ -22,46 +27,64 @@ export type HumanGuardResult =
 
 export async function requireHumanVerification(
   formData: FormData,
-  ip: string
+  ip: string,
+  subject?: string | number | null
 ): Promise<HumanGuardResult> {
   const local = ip === "local" || ip === "unknown";
-
-  if (!local) {
-    const backoff = checkCaptchaBackoff(ip);
-    if (backoff.blocked) {
-      console.warn(
-        JSON.stringify({
-          event: "captcha_block",
-          ip: ipPrefix(ip),
-          level: backoff.level,
-          retryAfterSec: backoff.retryAfterSec,
-        })
-      );
-      return {
-        ok: false,
-        code: "backoff",
-        error: `验证码失败次数过多，请 ${Math.max(1, backoff.retryAfterSec)} 秒后再试。`,
-      };
-    }
-  }
-
+  const subjectDigest = captchaSubjectDigest(subject);
   const hdrs = await headers();
   const ua = hdrs.get("user-agent") ?? "";
+
+  // local/unknown 表示没有可信 IP：不启用 IP 桶（否则全站共用一个），但仍按目标维度退避。
+  const backoff = local ? checkCaptchaSubjectBackoff(subject) : checkCaptchaBackoff(ip, subject);
+  if (backoff.blocked) {
+    console.warn(
+      JSON.stringify({
+        event: "captcha_block",
+        ip: local ? "local" : ipPrefix(ip),
+        subject: subjectDigest,
+        level: backoff.level,
+        retryAfterSec: backoff.retryAfterSec,
+      })
+    );
+    recordCaptchaSecEvent({
+      ip,
+      ua,
+      event: "captcha_block",
+      level: backoff.level,
+      subject: subjectDigest,
+      local,
+    });
+    return {
+      ok: false,
+      code: "backoff",
+      error: `验证码失败次数过多，请 ${Math.max(1, backoff.retryAfterSec)} 秒后再试。`,
+    };
+  }
+
   if (!local && (await hasValidHumanCookie(ip, ua))) return { ok: true };
 
   const decision = await verifyCaptchaFromFormData(formData);
   if (!decision.ok) {
-    if (!local) {
-      const next = recordCaptchaFailure(ip);
-      console.warn(
-        JSON.stringify({
-          event: "captcha_fail",
-          ip: ipPrefix(ip),
-          reason: decision.reason,
-          level: next.level,
-        })
-      );
-    }
+    const next = local ? recordCaptchaSubjectFailure(subject) : recordCaptchaFailure(ip, subject);
+    console.warn(
+      JSON.stringify({
+        event: "captcha_fail",
+        ip: local ? "local" : ipPrefix(ip),
+        subject: subjectDigest,
+        reason: decision.reason,
+        level: next.level,
+      })
+    );
+    recordCaptchaSecEvent({
+      ip,
+      ua,
+      event: "captcha_fail",
+      level: next.level,
+      reason: decision.reason,
+      subject: subjectDigest,
+      local,
+    });
     return {
       ok: false,
       code: "captcha",
@@ -69,8 +92,9 @@ export async function requireHumanVerification(
     };
   }
 
-  if (!local) {
-    clearCaptchaFailures(ip);
+  if (local) clearCaptchaSubjectFailures(subject);
+  else {
+    clearCaptchaFailures(ip, subject);
     await issueHumanCookie(ip, ua);
   }
   return { ok: true };

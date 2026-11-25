@@ -1,7 +1,18 @@
-import { all, getStore, insert, one, run, runNoCache, runReturningOne, runWithChanges } from "./db";
-import { cached } from "./cache";
+import {
+  all,
+  getStore,
+  insert,
+  one,
+  persist,
+  run,
+  runNoCache,
+  runReturningOne,
+  runWithChanges,
+} from "./db";
+import { cached, invalidateReadCache } from "./cache";
 import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./stat";
 import { classifyDevice, classifyRegion, maskIpLabel } from "./stat-dimensions";
+import { userEmailHmac, type UserOpAudit } from "./user-account.ts";
 import { categoryKeywords } from "./post-categories";
 import { buildMatchQuery, FTS_WEIGHTS, isFtsReady } from "./fts";
 import { stamp, stampMinutesAgo } from "./format";
@@ -1420,6 +1431,202 @@ export async function getReadIds(userId: number, limit = 600) {
     [userId, limit]
   );
   return rows.map((r) => Number(r.post_id));
+}
+
+/* ---------------- 用户数据导出/删除（U3） ---------------- */
+
+export async function buildUserDataExport(userId: number, includeEmailSubscription = false) {
+  const user = await getUser(userId);
+  if (!user) return null;
+
+  const favorites = await all<{
+    postId: number;
+    postTitle: string;
+    postUrl: string;
+    createdAt: string;
+  }>(
+    `SELECT p.id AS postId, p.title AS postTitle, '/p/' || p.id AS postUrl, f.created_at AS createdAt
+       FROM favorites f JOIN posts p ON p.id = f.post_id WHERE f.user_id = ? ORDER BY f.created_at DESC`,
+    [userId]
+  );
+  const readMarks = await all<{
+    postId: number;
+    postTitle: string;
+    postUrl: string;
+    createdAt: string;
+  }>(
+    `SELECT p.id AS postId, p.title AS postTitle, '/p/' || p.id AS postUrl, r.created_at AS createdAt
+       FROM read_marks r JOIN posts p ON p.id = r.post_id WHERE r.user_id = ? ORDER BY r.created_at DESC`,
+    [userId]
+  );
+  const pushRules = await all<Record<string, unknown>>(
+    `SELECT * FROM push_rules WHERE user_id = ? ORDER BY id`,
+    [userId]
+  );
+  const pushSubscriptions = await all<Record<string, unknown>>(
+    `SELECT endpoint, p256dh, auth, created_at FROM push_subscriptions WHERE user_id = ? ORDER BY created_at DESC`,
+    [userId]
+  );
+  const pushChannels = await all<Record<string, unknown>>(
+    `SELECT id, name, type, config, enabled, created_at FROM push_channels WHERE user_id = ? AND user_id > 0 ORDER BY id`,
+    [userId]
+  );
+  const loginCodeMetadata = await all<Record<string, unknown>>(
+    `SELECT id, expires_at, used, created_at FROM login_codes WHERE email = ? ORDER BY id DESC`,
+    [user.email]
+  );
+  const operationHistory = await all<Record<string, unknown>>(
+    `SELECT operation, status, created_at FROM user_ops_log WHERE user_id = ? ORDER BY id DESC LIMIT 100`,
+    [userId]
+  );
+  const emailRow = await one<Record<string, unknown>>(
+    `SELECT email, created_at, confirmed_at, unsubscribed_at${includeEmailSubscription ? ", token" : ""}
+       FROM email_subscribers WHERE email = ? LIMIT 1`,
+    [user.email]
+  );
+
+  return {
+    schemaVersion: 1,
+    generatedAt: stampMinutesAgo(0),
+    user: {
+      id: user.id,
+      email: user.email,
+      nickname: user.nickname,
+      role: user.role,
+      createdAt: user.created_at,
+    },
+    favorites,
+    readMarks,
+    pushRules,
+    pushSubscriptions,
+    pushChannels,
+    loginCodeMetadata,
+    operationHistory,
+    emailSubscription: emailRow
+      ? { present: true, ...emailRow }
+      : { present: false, email: user.email },
+    excluded: [
+      "password_hash",
+      "login_codes.code",
+      "captchas.code",
+      "stat_events",
+      "anonymous comments/feedback",
+    ],
+  };
+}
+
+export async function insertUserOpLog(audit: UserOpAudit): Promise<void> {
+  await run(
+    `INSERT INTO user_ops_log
+       (user_id, email_hmac, operation, actor, channel, mode, status, request_id, detail, export_path, backup_path, error, created_at)
+     VALUES (?, ?, ?, ?, ?, 'apply', ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      audit.userId,
+      userEmailHmac(audit.email),
+      audit.operation,
+      audit.actor ?? "self",
+      audit.channel,
+      audit.status ?? "success",
+      audit.requestId,
+      JSON.stringify(audit.detail ?? {}),
+      audit.exportPath ?? "",
+      audit.backupPath ?? "",
+      audit.error ?? "",
+      stampMinutesAgo(0),
+    ]
+  );
+}
+
+export async function listUserOps(userId: number, limit = 20) {
+  return all<Record<string, unknown>>(
+    `SELECT operation, status, detail, created_at FROM user_ops_log WHERE user_id = ? ORDER BY id DESC LIMIT ?`,
+    [userId, limit]
+  );
+}
+
+export async function countUserRows(userId: number, email: string) {
+  const count = async (sql: string, params: unknown[]) =>
+    Number((await one<{ c: number }>(sql, params))?.c ?? 0);
+  return {
+    favorites: await count(`SELECT COUNT(*) AS c FROM favorites WHERE user_id = ?`, [userId]),
+    readMarks: await count(`SELECT COUNT(*) AS c FROM read_marks WHERE user_id = ?`, [userId]),
+    pushRules: await count(`SELECT COUNT(*) AS c FROM push_rules WHERE user_id = ?`, [userId]),
+    pushSubscriptions: await count(
+      `SELECT COUNT(*) AS c FROM push_subscriptions WHERE user_id = ?`,
+      [userId]
+    ),
+    pushChannels: await count(
+      `SELECT COUNT(*) AS c FROM push_channels WHERE user_id = ? AND user_id > 0`,
+      [userId]
+    ),
+    emailSubscription: await count(`SELECT COUNT(*) AS c FROM email_subscribers WHERE email = ?`, [
+      email,
+    ]),
+  };
+}
+
+export async function deleteUserAccount(
+  userId: number,
+  email: string,
+  options: { includeEmailSubscription?: boolean; audit: UserOpAudit }
+): Promise<Record<string, number> | null> {
+  const store = await getStore();
+  const result = store.compat.raw.transaction(() => {
+    const db = store.compat.raw;
+    const user = db
+      .prepare(`SELECT id, email FROM users WHERE id = ? AND email = ?`)
+      .get(userId, email) as { id: number; email: string } | undefined;
+    if (!user) return null;
+
+    const del = (sql: string, params: unknown[]) =>
+      db.prepare(sql).run(...(params as never[])).changes;
+    const channelIds = (
+      db
+        .prepare(`SELECT id FROM push_channels WHERE user_id = ? AND user_id > 0`)
+        .all(userId) as Array<{ id: number }>
+    ).map((r) => Number(r.id));
+
+    const counts: Record<string, number> = {};
+    counts.pushLogs = 0;
+    for (let i = 0; i < channelIds.length; i += 400) {
+      const chunk = channelIds.slice(i, i + 400);
+      const placeholders = chunk.map(() => "?").join(",");
+      counts.pushLogs += del(`DELETE FROM push_logs WHERE channel_id IN (${placeholders})`, chunk);
+    }
+    counts.pushChannels = del(`DELETE FROM push_channels WHERE user_id = ? AND user_id > 0`, [
+      userId,
+    ]);
+    counts.pushSubscriptions = del(`DELETE FROM push_subscriptions WHERE user_id = ?`, [userId]);
+    counts.pushRules = del(`DELETE FROM push_rules WHERE user_id = ?`, [userId]);
+    counts.readMarks = del(`DELETE FROM read_marks WHERE user_id = ?`, [userId]);
+    counts.favorites = del(`DELETE FROM favorites WHERE user_id = ?`, [userId]);
+    counts.loginCodes = del(`DELETE FROM login_codes WHERE email = ?`, [email]);
+    counts.emailSubscribers = options.includeEmailSubscription
+      ? del(`DELETE FROM email_subscribers WHERE email = ?`, [email])
+      : 0;
+    counts.users = del(`DELETE FROM users WHERE id = ? AND email = ?`, [userId, email]);
+    if (counts.users !== 1) throw new Error("USER_DELETE_CONFLICT");
+
+    const audit = options.audit;
+    db.prepare(
+      `INSERT INTO user_ops_log
+         (user_id, email_hmac, operation, actor, channel, mode, status, request_id, detail, created_at)
+       VALUES (?, ?, 'delete', ?, ?, 'apply', ?, ?, ?, ?)`
+    ).run(
+      userId,
+      userEmailHmac(email),
+      audit.actor ?? "self",
+      audit.channel,
+      audit.status ?? "success",
+      audit.requestId,
+      JSON.stringify({ ...(audit.detail as Record<string, unknown>), tables: counts }),
+      stampMinutesAgo(0)
+    );
+    return counts;
+  })();
+  persist(store);
+  invalidateReadCache();
+  return result;
 }
 
 /* ---------------- 自动审核审计日志 ---------------- */

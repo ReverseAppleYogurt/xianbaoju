@@ -152,6 +152,9 @@ export default async function InstallAppPage() {
         <a className="btn" href="/settings/notify">
           通知与订阅设置
         </a>
+        <a className="btn" href="/settings/account">
+          账号与隐私
+        </a>
       </div>
     </>
   );

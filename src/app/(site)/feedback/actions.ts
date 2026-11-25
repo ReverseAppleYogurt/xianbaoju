@@ -43,6 +43,7 @@ export async function submitFeedbackAction(formData: FormData) {
   if (!content) redirect("/feedback?error=empty");
 
   const ip = await clientIp();
+  const contact = text(formData, "contact").replace(/\s+/g, " ").trim().slice(0, MAX_CONTACT);
   // 未配 TRUST_PROXY 时 per-IP 桶会变成全站 3 条/10 分钟：跳过它，只留全站兜底。
   const perIpOk = ip === "local" || rateLimit(`feedback:${ip}`, 3, 10 * 60_000).ok;
   if (!perIpOk || !rateLimit("feedback:__global", 60, 10 * 60_000).ok) {
@@ -50,13 +51,13 @@ export async function submitFeedbackAction(formData: FormData) {
   }
 
   // L2 人机验证：会写 contact 等可能含 PII 的字段，必须先过验证码或 10 分钟通过票据。
-  const human = await requireHumanVerification(formData, ip);
+  // 联系地址只以摘要参与退避，原文不进内存 key 或日志。
+  const human = await requireHumanVerification(formData, ip, contact);
   if (!human.ok) redirect(`/feedback?error=${human.code}`);
 
   // 同一内容 10 分钟内只收一次，防重复提交与连点
   if (await recentFeedbackExists(content, 10)) redirect("/feedback?error=dup");
 
-  const contact = text(formData, "contact").replace(/\s+/g, " ").trim().slice(0, MAX_CONTACT);
   const pageUrl = await safePageUrl();
   // 举报入口带的 postId 必须在这里复核：隐藏字段可被伪造，只有「已发布帖」才允许关联，
   // 否则攻击者能把任意 id（含未发布/回收帖）写进反馈表，干扰运营撤下动作。

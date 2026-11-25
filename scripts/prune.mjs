@@ -40,6 +40,10 @@ const offsetMin = offsetMatch
   : 8 * 60; // 默认 Asia/Shanghai = UTC+8
 const shifted = new Date(Date.now() - days * 86_400_000 + offsetMin * 60_000);
 const cutoff = `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} 00:00:00`;
+// 用户操作审计保留 180 天（与 RETENTION.userOpLogDays 对齐），不随 30 天明细窗口缩短
+const opDays = 180;
+const opShifted = new Date(Date.now() - opDays * 86_400_000 + offsetMin * 60_000);
+const opCutoff = `${opShifted.getUTCFullYear()}-${pad(opShifted.getUTCMonth() + 1)}-${pad(opShifted.getUTCDate())} 00:00:00`;
 
 const sizeBefore = fs.statSync(file).size;
 
@@ -78,6 +82,15 @@ try {
     .prepare(`DELETE FROM login_codes WHERE used = 1 OR created_at < ?`)
     .run(cutoff).changes;
 
+  const hasUserOps = Boolean(
+    db
+      .prepare("SELECT COUNT(*) AS c FROM sqlite_master WHERE type='table' AND name='user_ops_log'")
+      .get().c
+  );
+  const userOps = hasUserOps
+    ? db.prepare("DELETE FROM user_ops_log WHERE created_at < ?").run(opCutoff).changes
+    : 0;
+
   // VACUUM 重建文件，把删除留下的空洞真正还回去（WAL 下需先 checkpoint）
   db.pragma("wal_checkpoint(TRUNCATE)");
   db.exec("VACUUM");
@@ -85,7 +98,7 @@ try {
   const sizeAfter = fs.statSync(file).size;
   console.log(`[prune] 保留 ${days} 天，截止 ${cutoff}`);
   console.log(
-    `  link_clicks ${plan.link_clicks} 条 / source_runs ${plan.source_runs} 条 / push_logs ${plan.push_logs} 条 / login_codes ${loginCodes} 条`
+    `  link_clicks ${plan.link_clicks} 条 / source_runs ${plan.source_runs} 条 / push_logs ${plan.push_logs} 条 / login_codes ${loginCodes} 条 / user_ops_log ${userOps} 条`
   );
   console.log(
     `  文件 ${(sizeBefore / 1048576).toFixed(2)} MB -> ${(sizeAfter / 1048576).toFixed(2)} MB（备份 ${path.basename(backup)}）`

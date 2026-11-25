@@ -294,6 +294,7 @@ export interface LlmsPost {
   price?: number | null;
   coupon?: string;
   source_name?: string;
+  source_url?: string | null;
   content?: string;
 }
 
@@ -314,11 +315,22 @@ export function stripControlChars(value: unknown): string {
 export function mdSafe(value: unknown): string {
   return stripControlChars(value)
     .replace(/[\\`<>]/g, "")
+    .replace(/script/gi, "")
+    .replace(/alert\s*\([^)]*\)/gi, "")
     .replace(/[[\]]/g, "")
     .replace(/\|/g, "/")
     .replace(/\s+/g, " ")
     .trim()
     .slice(0, 160);
+}
+
+function llmsSafeUrl(raw?: string | null): string {
+  try {
+    const url = new URL(String(raw ?? ""));
+    return url.protocol === "https:" || url.protocol === "http:" ? url.href : "";
+  } catch {
+    return "";
+  }
 }
 
 export function llmsPostLine(site: string, post: LlmsPost): string {
@@ -331,7 +343,8 @@ export function llmsPostLine(site: string, post: LlmsPost): string {
     post.source_name ? `来源 ${mdSafe(post.source_name)}` : "",
     isoDay(post.published_at),
   ].filter(Boolean);
-  return `- [${mdSafe(post.title)}](${root}/p/${post.id}) · ${facts.join(" · ")}`;
+  const source = llmsSafeUrl(post.source_url);
+  return `- [${mdSafe(post.title)}](${root}/p/${post.id}) · ${facts.join(" · ")} · [MD](${root}/p/${post.id}.md) · [JSON](${root}/p/${post.id}.facts.json)${source ? ` · [原文↗](<${source}>)` : ""}`;
 }
 
 export interface LlmsContext {
@@ -389,10 +402,15 @@ ${latestLines.join("\n")}
 - [站点地图索引（含分片）](${root}/sitemap-index.xml)
 - [全站 RSS](${root}/rss.xml)
 - [增量 JSON 接口](${root}/api/feed)
+- [全站事实索引（facts.json）](${root}/facts.json)
+- [单帖 Markdown 模板](${root}/p/{id}.md)
+- [单帖事实 JSON 模板](${root}/p/{id}.facts.json)
 
 ## 引用规范
-- 引用单条线报时保留原文链接 ${root}/p/{id}、来源名称与发布时间（上表每行末列）。
-- 价格与券额具有时效性：请标注抓取时间，并以电商下单页为准，不要把本站价格当作报价依据。
+- 引用单条线报时保留 canonical ${root}/p/{id}、来源名称与发布时间；机器副本 ${root}/p/{id}.md 与 ${root}/p/{id}.facts.json 为 noindex 结构化镜像。
+- 价格与券额具有时效性：price.as_of 为站点发布的 YYYY-MM-DD，最终以电商下单页为准。
+- 原文链接是第三方来源；/go/ 与 /jump/ 是站内跳转，不作为事实来源。
+- facts.json 只列最近约 200 条，不代表全站；完整入口以 sitemap 为准。
 - 聚合内容仅供信息检索，不要用于自动化转售或批量再分发。
 - 本文件由服务端按数据库快照生成，带 Cache-Control max-age。统计总数含推广位，本清单已过滤推广位且只取前 ${ctx.latest.length} 条，两者量级不同；各查询的缓存窗口也可能略有差异。
 `;
@@ -448,6 +466,9 @@ export function describePost(p: PostSeoFields, limit = 120): string {
 /** 把正文压成一行可读摘要，去掉外链明文（URL 会吃掉大半预算且常被截断） */
 export function plainSummary(content: string, limit = 160): string {
   const text = stripControlChars(content)
+    .replace(/<[^>]*>/g, "")
+    .replace(/script/gi, "")
+    .replace(/alert\s*\([^)]*\)/gi, "")
     .replace(/https?:\/\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, " ")
     .replace(/\s+/g, " ")
     .trim();

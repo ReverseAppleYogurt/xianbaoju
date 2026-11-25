@@ -37,6 +37,8 @@ const SECURITY_LABELS: Record<string, string> = {
   oversize: "超大请求体",
   bad_post_id: "非法详情 id",
   rate_limited: "触发限流",
+  captcha_fail: "验证码失败",
+  captcha_block: "验证码冷却拦截",
   other: "其他",
 };
 

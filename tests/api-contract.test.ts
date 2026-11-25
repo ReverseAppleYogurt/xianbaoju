@@ -137,6 +137,49 @@ test("GET /api/captcha/math 缺 XFP 时按契约服务器的 NODE_ENV 回退，�
   assert.doesNotMatch(res.headers.get("set-cookie") ?? "", /Secure/i);
 });
 
+test("GET /facts.json 返回机器可读事实索引", async () => {
+  const res = await get("/facts.json");
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") ?? "", /application\/json/);
+  assert.match(res.headers.get("x-robots-tag") ?? "", /noindex/);
+  const body = (await res.json()) as {
+    schema_version: string;
+    count: number;
+    items: Array<{ id: number; links: { canonical: string; markdown: string; facts: string } }>;
+  };
+  assert.equal(body.schema_version, "1.0");
+  assert.ok(Array.isArray(body.items));
+  if (body.items[0]) {
+    assert.match(body.items[0].links.canonical, /\/p\/\d+$/);
+    assert.match(body.items[0].links.markdown, /\.md$/);
+    assert.match(body.items[0].links.facts, /\.facts\.json$/);
+  }
+});
+
+test("单帖 Markdown / facts.json 可用且超上限 id 为 404", async () => {
+  const feed = await get("/api/feed?since=0");
+  const feedBody = (await feed.json()) as { items?: Array<{ id: number }> };
+  const id = feedBody.items?.[0]?.id;
+  assert.ok(id && Number.isInteger(id), "feed 应返回真实帖子 id");
+
+  const md = await get(`/p/${id}.md`);
+  assert.equal(md.status, 200);
+  assert.match(md.headers.get("content-type") ?? "", /^text\/markdown/);
+  assert.match(md.headers.get("x-robots-tag") ?? "", /noindex/);
+  assert.match(md.headers.get("link") ?? "", /rel="canonical"/);
+  assert.match(await md.text(), /^# /);
+
+  const facts = await get(`/p/${id}.facts.json`);
+  assert.equal(facts.status, 200);
+  assert.match(facts.headers.get("content-type") ?? "", /application\/json/);
+  const factsBody = (await facts.json()) as { id: number; links: { canonical: string } };
+  assert.equal(factsBody.id, id);
+  assert.match(factsBody.links.canonical, new RegExp(`/p/${id}$`));
+
+  assert.equal((await get("/p/999999999.md")).status, 404);
+  assert.equal((await get("/p/999999999.facts.json")).status, 404);
+});
+
 test("GET /api/feed 符合 FeedResponse schema", async () => {
   const res = await get("/api/feed?since=0");
   assert.equal(res.status, 200);

@@ -60,7 +60,7 @@ export async function addCommentAction(
   }
 
   // L2 人机验证：zh_hv 有效期内免挑战，否则必须过一次性图形验证码。
-  const human = await requireHumanVerification(formData, ip);
+  const human = await requireHumanVerification(formData, ip, author);
   if (!human.ok) return fail(human.error, fields);
 
   // 反垃圾：不带外链、不超过 200 字、10 分钟内不许重复

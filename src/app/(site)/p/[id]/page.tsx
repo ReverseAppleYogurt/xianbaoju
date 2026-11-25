@@ -17,6 +17,7 @@ import { money, relativeTime, shortStamp } from "@/lib/format";
 import { currentUser } from "@/lib/user-auth";
 import { isStorableImage } from "@/lib/post-images";
 import { safeColor, safeExternalHref } from "@/lib/safe-url";
+import { postImageAlt } from "@/lib/post-facts";
 import { SITE_NAME, SITE_URL, describePost, isoDay, jsonLdSafe } from "@/lib/seo-geo";
 import { toggleFavoriteAction } from "./actions";
 import CommentForm from "./comment-form";
@@ -86,7 +87,11 @@ export async function generateMetadata({
     // 否则详情页丢 /rss.xml 发现链接（docs/BUG经验录.md:484 同类坑）
     alternates: {
       canonical: `/p/${post.id}`,
-      types: { "application/rss+xml": "/rss.xml" },
+      types: {
+        "application/rss+xml": "/rss.xml",
+        "text/markdown": `/p/${post.id}.md`,
+        "application/json": `/p/${post.id}.facts.json`,
+      },
     },
     openGraph: {
       type: "article",
@@ -121,6 +126,12 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   // 上游帖子的原文链接：只放行 https 且通过外链白名单的域名
   const originalHref = safeExternalHref(post.source_url);
+  const galleryImages = post.images
+    .filter((image) => isStorableImage(image.url))
+    .map((image) => ({ ...image, url: imgProxyUrl(image.url) }));
+  const galleryAlts = galleryImages.map((_, i) =>
+    postImageAlt(post.title, i + 1, galleryImages.length, post.platform)
+  );
 
   const [comments, related, ranked] = await Promise.all([
     getComments(post.id),
@@ -264,12 +275,7 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           dangerouslySetInnerHTML={{ __html: renderContent(bodyContent, post.id) }}
         />
 
-        <PostGallery
-          images={post.images
-            .filter((image) => isStorableImage(image.url))
-            .map((image) => ({ ...image, url: imgProxyUrl(image.url) }))}
-          alt={post.title}
-        />
+        <PostGallery images={galleryImages} alt={post.title} alts={galleryAlts} />
 
         <PostDwellTracker postId={post.id} />
         <div className="post-actions">

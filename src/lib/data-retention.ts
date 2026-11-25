@@ -22,6 +22,8 @@ export const RETENTION = {
   accessLogDays: 14,
   /** 站内备份保留（同机 + 每日一次） */
   backupDays: 30,
+  /** 用户导出/删除操作审计（只含脱敏摘要与计数，不含邮箱原文/IP/UA） */
+  userOpLogDays: 180,
 } as const;
 
 export type RetentionKey = keyof typeof RETENTION;

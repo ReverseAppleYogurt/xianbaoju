@@ -36,6 +36,14 @@ test("scripts/prune.mjs 的默认保留天数与 RETENTION.detailDays 一致", (
   assert.equal(fallback, RETENTION.detailDays, "prune.mjs 默认值与 data-retention.ts 不一致");
 });
 
+test("scripts/prune.mjs 用户审计保留期与 RETENTION.userOpLogDays 一致", () => {
+  const src = read("scripts/prune.mjs");
+  const match = /const opDays = (\d+);/.exec(src);
+  assert.ok(match, "prune.mjs 缺少 opDays，用户审计清理可能与隐私政策漂移");
+  assert.equal(Number(match[1]), RETENTION.userOpLogDays);
+  assert.match(src, /DELETE FROM user_ops_log WHERE created_at/);
+});
+
 test("scripts/prune-stat-events.mjs 默认值与 RETENTION.statEventDays 一致", () => {
   const src = read("scripts/prune-stat-events.mjs");
   const match = /:\s*(\d+)\s*\)\s*;/.exec(src);
@@ -89,6 +97,7 @@ test("隐私政策引用常量而不是硬编码数字，并覆盖统计与备�
     "detailDays",
     "backupDays",
     "emailPendingDays",
+    "userOpLogDays",
   ]) {
     assert.ok(src.includes(`RETENTION.${key}`), `隐私页缺少 ${key} 的披露`);
   }
