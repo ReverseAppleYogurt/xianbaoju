@@ -1817,3 +1817,43 @@
 ### 37.4 一句话
 
 > 正则 `\b` 不认连字符开头的参数，用显式 `(?:^|\s)--)flag(?:\s|$|=)`；判定器是信任根，负测抓出 bug 也要先批后改不自批；`A || B` 判据要对 A、B 各出一条负测，名字与构造必须一致。
+
+## 三十八、15 步外循环、tag 补推与蓝绿部署收口（2026-11-26）
+
+> 提交链 `71857be`（U3/SEO/U2 主功能）→ `2b0ceee`（verify 新增 e2e-account）→ `6531ebc`（证据门禁同步，部署锚点）。共 5 条已证实经验。
+
+### 38.1 新增 verify 步骤必须同步 check-evidence 的必需步骤清单
+
+- **现象**：`scripts/verify.mjs` 从 14 步扩到 15 步（新增 `e2e-account`）后，本地 `verify --full` 15/15 全绿，但远端 CI 的 step#10「放行证据门禁」红；同一份证据包里 `e2e-account exit=0`，步骤却整体不被承认。
+- **根因**：`scripts/check-evidence.mjs` 的 `REQUIRED_STEPS` 仍写死 14 项，且 `steps.length !== REQUIRED_STEPS.length` 直接判红；`check-evidence.negative.mjs` 的夹具也写死 14 项。
+- **修法**：三处同步——verify 的 STEPS、check-evidence 的 REQUIRED_STEPS、negative 夹具；负测 8/8、CI 证据 `TOTAL=15 PASSED=15 FAILED=0`。教训：新增/删除 verify 步骤时，证据门禁与负测是同一变更的一部分，不能只改 `verify.mjs`。
+
+### 38.2 tag 审计要同时核对「对象存在」与「peeled commit」
+
+- **现象**：本地 39 个 tag，远端只有 36 个；缺失的 3 个（`2026-11-11T02-16-10`、`2026-11-11T07-26-44`、`2026-11-12T18-56-42`）都不是误报。
+- **取证**：`git ls-remote` 在 github.com:443 抖动下会直接失败；改用 GitHub API `/repos/{owner}/{repo}/tags` 取 `name + commit.sha` 与本地 `for-each-ref` 的 peeled commit 比对，比只查 ref 名更准。
+- **修法**：补推 3 个 tag；复核 `LOCAL=39 REMOTE=39 MISSING=0 MISMATCH=0 REMOTE_ONLY=0`。tag 对象 SHA ≠ commit SHA，必须比对 peeled commit；不能只看 push exit code。
+- **不打的 tag**：`6531ebc` 的版本仍是 v0.9.35、CHANGELOG 没有新版本，按 35.2 三条件不满足，不造「时间 tag」；部署另用 `deploy-20261126-6531ebc` 标记实际部署提交。
+
+### 38.3 部署验收的 `.env` 备份不能留在应用目录
+
+- **现象**：生产补密钥前把 `.env.local` 备份成 `/srv/xianbaoju/.env.local.bak-<ts>`，部署本身成功，但 `deploy/verify-deployment.sh` 报 `FAIL no unexpected .env files in app tree`。
+- **修法**：备份移到 `/var/backups/xianbaoju/`（目录 700、文件 600），应用目录只留 `.env.local` 与 `.env.example`；重跑验收 21/21 PASS。
+- **规则**：应用目录里的备份文件会被「禁止意外 .env」检查抓住；备份要出应用树，且权限收紧。
+
+### 38.4 软 404 会骗过机器副本探测：动态 id 必须取真实值
+
+- **现象**：用 `/p/5131` 探测 `.md` / `.facts.json`，页面 `/p/5131` 返回 200，机器副本却 404；一度误判 rewrite 失效。
+- **根因**：该 id 不存在，详情页仍是软 404（HTTP 200 + noindex）；机器副本走 `getPost()` 正确返回 404。
+- **修法**：从首页 HTML 提取真实 `/p/<id>`（本轮 `196728`）再探测，`.md` / `.facts.json` 均 200，`Content-Type`、`Link: rel=canonical`、`X-Robots-Tag` 全部正确。
+- **规则**：验证机器副本/接口时不要手填 id，先从当前数据面取真实 id；200 不等于内容存在。
+
+### 38.5 蓝绿切流后，health 端口必须跟着 active 走
+
+- **现象**：部署日志已 `DEPLOY_OK ... active=ciying-web-g:3001`，旧 `ciying-web:3000` 被 drain；继续探 3000 会得到 `000`，容易被误判为线上挂了。
+- **修法**：从 `/var/lib/xianbaoju/bluegreen.active` 读 active 端口再探 health；本轮 3001 health `{"ok":true}`、公网首页 200、部署验收 21/21 PASS。
+- **规则**：蓝绿部署后「旧端口 000 + 新端口 200」是正常状态；放行证据必须写 active 端口与对应 health，不能拿固定 3000 当唯一判据。
+
+### 38.6 一句话
+
+> 加 verify 步骤要同步证据门禁与负测；tag 审计要比对 peeled commit 并补推本地-only tag；部署备份文件必须移出应用目录；机器副本探测用真实 id，别被软 404 骗；蓝绿后 health 跟着 active 端口走。证据：`_tag_api_audit_result.txt`、`_deploy_6531ebc.txt`、`_verify_15.txt`、`_neg_gate15.txt`、`artifacts/verify-ci-6531ebc.json`。
