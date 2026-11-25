@@ -131,6 +131,17 @@ const STEPS = [
     env: { WORKER_TOKEN: CI_TOKEN, ADMIN_SECRET: CI_SECRET },
   },
   {
+    // 2026-11-26 用户批准：把登录/评论/算术验证码 E2E 纳入 --full，
+    // 堵住「单测与契约全绿但浏览器表单链路坏掉」的覆盖缺口。独占 3202 端口。
+    id: "e2e-account",
+    label: "登录 / 评论 / 验证码回归（独立 3202 端口）",
+    command: "npm run e2e -- e2e/auth.spec.ts e2e/comment-form.spec.ts e2e/math-captcha.spec.ts",
+    timeoutMs: 600_000,
+    fullOnly: true,
+    dependsOn: "build",
+    env: { WORKER_TOKEN: CI_TOKEN, ADMIN_SECRET: CI_SECRET, E2E_PORT: "3202" },
+  },
+  {
     // 2026-11-13 用户批复：把主题 / 上班模式 E2E 纳入 --full，堵住
     // 「CI 全绿但用户点了上班模式出不来」的覆盖缺口。独占 3201 端口，
     // 与 e2e-security 的 3200 彻底解耦，不依赖「串行刚好没抢到」。
