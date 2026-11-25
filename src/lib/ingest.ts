@@ -3,6 +3,7 @@ import { all, flushNow, insert, one, run, transaction, withWriteBatch } from "./
 import { fetchSource, type RawItem } from "./fetchers";
 import { detectPlatform, extractPrice, hasRisk, rewriteTitle, shortenTitle } from "./ai";
 import { findDuplicate } from "./dedupe";
+import { flagForPrice } from "./post-price";
 import { isAllowedUrl, safeHost } from "./allowlist";
 import { publish } from "./bus";
 import { dispatchPost } from "./push";
@@ -215,6 +216,8 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
     }
 
     const price = item.price ?? extractPrice(item.title);
+    // 价格可信度标记：只打标不改值（货号误判 / 万元级真商品），见 post-price.ts
+    const priceFlag = flagForPrice(price, title);
     // 来源站给了原始发布时间（补历史存档用）就照它入库，否则用抓取时间
     const publishedAt = resolvePublishedAt(item.publishedAt);
     const postChannelId = await resolveChannel(item.category, item.author);
@@ -228,8 +231,8 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
 
     const id = await insert(
       `INSERT INTO posts (channel_id, title, content, image, source_name, source_url, author, platform, price,
-        status, is_pinned, is_ad, hot, pv, published_at, fingerprint, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', 0, 0, 0, 0, ?, ?, ?)`,
+        price_flag, status, is_pinned, is_ad, hot, pv, published_at, fingerprint, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', 0, 0, 0, 0, ?, ?, ?)`,
       [
         postChannelId,
         title,
@@ -240,6 +243,7 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
         item.author?.trim() ?? "",
         platform,
         price,
+        priceFlag,
         publishedAt,
         fp,
         publishedAt,

@@ -381,6 +381,22 @@ export const MIGRATIONS: Migration[] = [
     },
     sql: [`ALTER TABLE email_subscribers ADD COLUMN confirmed_at TEXT`],
   },
+  {
+    // 价格可信度标记（2026-11-25）。实测 74 条价格 >1 万元，最高 811293.33
+    // 其实是货号「QDB-811293.33」被当成价格；这类异常会把「价格从低到高」排序打乱。
+    // 只加标记列、不改任何既有价格数值，展示与排序的取舍留给后续批次（先积累数据）。
+    version: 19,
+    name: "posts_price_flag",
+    guard: (db) => {
+      try {
+        db.run("SELECT price_flag FROM posts LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE posts ADD COLUMN price_flag TEXT NOT NULL DEFAULT ''`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

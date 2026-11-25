@@ -22,6 +22,8 @@ CREATE TABLE IF NOT EXISTS posts (
   author TEXT NOT NULL DEFAULT '',
   platform TEXT NOT NULL DEFAULT '',
   price REAL,
+  -- 价格可信度：'' 正常 / 'high' >1 万（真高端商品）/ 'suspect' 疑似货号·型号误解析
+  price_flag TEXT NOT NULL DEFAULT '',
   coupon TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'published',
   is_pinned INTEGER NOT NULL DEFAULT 0,
