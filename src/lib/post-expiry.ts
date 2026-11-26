@@ -103,8 +103,9 @@ function parseMonthDay(text: string, now: Date): ExpiryParseResult | null {
 function parseDotDate(text: string, now: Date): ExpiryParseResult | null {
   // 间隔收紧到 4 字符 + 量词排除：正文里的「1.5kg」「9.9元」「19.9元包邮」不能因为
   // 后面不远处有「结束」就被当成日期（线上残留 7 条 2027 误判，如「贝亲…9.9元试用」）。
+  // 间隔排除括号：括号内常是注释（线上样本「是9.9（不用管结束）试用」），不是截止语境。
   const forward = text.match(
-    /(?:^|[^\d.])(\d{1,2})\s*[./]\s*(\d{1,2})\s*([^，,。]{0,4})?(?:截止|结束|截团)/
+    /(?:^|[^\d.])(\d{1,2})\s*[./]\s*(\d{1,2})\s*([^，,。（(]{0,4})?(?:截止|结束|截团)/
   );
   if (forward && /[元折]|kg|KG|ml|ML|包邮|克|毫升/.test(forward[3] ?? "")) return null;
   const backward = text.match(/(?:截止到|截止至|截止)\s*(\d{1,2})\s*[./]\s*(\d{1,2})/);

@@ -169,6 +169,16 @@ test("精准性：9.9元/19.9包邮 不被当日期（线上残留 2027 误判�
   );
 });
 
+test("精准性：括号注释里的「结束」不算截止（9.9（不用管结束））", () => {
+  assert.deepEqual(
+    parsePostExpiry(
+      { title: "贝亲金盏花面霜50g 9.9元试用领京红", content: "是9.9（不用管结束）试用" },
+      NOW
+    ),
+    { expiresAt: "", confidence: "none" }
+  );
+});
+
 test("噪声不误判：券有效期/已结束叙述/无关文本 → none", () => {
   for (const title of [
     "麦当劳麦乐鸡块卷15元30万份7天有效期",
