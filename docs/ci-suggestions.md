@@ -727,3 +727,23 @@
   3. #31/#32 完全不做，仅在 `docs/BUG经验录.md` 保留经验，靠人记得。
 - **为何 AI 不直接改**：`ci.yml` 属 `AGENTS.md:121` 外循环资产；#32 有显式「由人定」；接入 CI 涉及判定严格度（`AGENTS.md:126`）。
 - **需要用户提供**：选 1/2/3；若选 1，确认是否接受一次四 workflow 全绿窗口专门做接线（当前 `f9ae419` 四 workflow 因平台 steps=0 全红，无法验证接线后的 CI 绿）。
+
+
+---
+
+## #39 CI 建议单：#31 判定器已落地但 CI 未接线（死代码）+ 4 个绕过缺陷已在本机修复（2026-11-26，AI 提；交人批准接线）
+
+- **复发问题**：人类已批准 #31 判定器改动（`constraints.json` trustRootApprovals 2026-11-26 条目，提交 `9d4c749`），本机实测 `--base <sha>` 真启用（`trustRoot.enabled=true`、violations=[]，证据 `_c31_realrepo.txt`）。但 `scripts/verify.mjs:68-69` 的 constraints 步骤无 `--base`、`ci.yml` 的 verify step（`ci.yml:60-63`）也没注入 `DIFF_BASE_SHA`（只在 diff-scope step 注入，`:49-52`），所以判定器的信任根分支在 CI 里**永远不启用**，等于死代码。这是 #38 第 2 点「不接 CI 等于没用」的具体复发。
+- **本轮 AI 在审批范围内修的 4 个缺陷**（均在 `scripts/check-constraints.mjs`，配套负测 `check-constraints.negative.mjs` 从 7 例扩到 17 例、17/17 全绿，证据 `_c31_verify.txt`）：
+  1. `canonical()` 用 replacer 数组对对象数组退化为 `[{},{}]` → 改 `rules` 的 `severity`/`pattern` 检测不出。改为递归按 key 排序。
+  2. `resolveBase()` 不把 `HEAD` 等字面 ref 解析成 SHA → `--base HEAD` 的 fail-closed 形同虚设。改为 `rev-parse <base>^{commit}` 后比对。
+  3. `trustRootViolations()` 漏比对 `scan` 范围、整段删 `agentPathScope` 可用 `?? {}` 绕过。改为加比 `scan`、显式判整段删除。
+  4. `git()` 写死 `git` 不认 `GIT_BIN`，本机 PATH 无 git 则带 `--base` 必 fail-closed 无法本地证伪；空 `DIFF_BASE_SHA` 会盖掉 `--base`。改为 `GIT_BIN` 支持 + 空串取显式 `--base`。
+  - 负测同时修了两处假绿：`wantExit=2` 改为可验 `wantErr` 子串；影子仓库显式删除外部 `DIFF_BASE_SHA`，避免 CI job-level 注入污染。
+- **为何未在 CI 接线**：`ci.yml` 是 `check-diff-scope.mjs:227-243` 的受保护信任文件，改动触发逐字比对；#31 的人类审批 reason 只覆盖判定器改动，未授权改 `ci.yml`。独立评审给出「新增独立 step 插在 Playwright 之后、step-local 注入 `DIFF_BASE_SHA`、不写 `--base`」的最小方案，技术上不触发 verify-full 锚点，但仍属外循环资产变更，AI 不自行做。
+- **建议做法（按推荐排序）**：
+  1. 【推荐】批准评审方案：在 `ci.yml` 的 Playwright step 之后、verify-full step 之前新增独立 step `node scripts/check-constraints.mjs --json --out artifacts/constraints-trust-root.json`，step-local `env: DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}`；不改现有 verify-full 块，不设 job-level env（会污染负测）。代价：verify 多一步独立门禁，artifacts 多一份 JSON。
+  2. 改 `verify.mjs` 的 constraints 步骤支持从 env 读 `DIFF_BASE_SHA` 并在 `ci.yml` verify step 注入——会改 verify-full 块，触发 `check-diff-scope`「安全锚点被改动须人工审批」，需先单独批准锚点变更。
+  3. 保持死代码，仅靠 `check-diff-scope.mjs:197-225` 对 `rules`/`writeAllow`/`forbidden` 的基线比对兜底（注意它不比 `scan`，放宽扫描面仍可绕过）。
+- **豁免风险**：低。方案 1 只加只读门禁，不改判定器判定、不放宽任何断言；首次提交 `DIFF_BASE_SHA` 为空时 `resolveBase` 回退根提交（与 diff-scope 同源），不会误伤。
+- **需要用户提供**：批准 1/2/3；若选 1，确认接受 artifacts 多一份 trust-root JSON；并一并决定 #38 悬置的 #32（工作树已有 `check-ps1.mjs` + `.negative.mjs`，8/8 全绿，但未获「值得做」批准，本轮未提交）。

@@ -12,10 +12,12 @@
  *   node scripts/check-constraints.mjs
  *   node scripts/check-constraints.mjs --json
  *   node scripts/check-constraints.mjs --out artifacts/constraints.json
+ *   node scripts/check-constraints.mjs --base <sha>   # 信任根基线比对（ci-suggestions #31）
  */
 import { readFileSync, readdirSync, statSync, mkdirSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { execFileSync } from "node:child_process";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CONFIG_PATH = join(ROOT, "constraints.json");
@@ -24,6 +26,92 @@ const argv = process.argv.slice(2);
 const asJson = argv.includes("--json");
 const outIdx = argv.indexOf("--out");
 const outPath = outIdx >= 0 && argv[outIdx + 1] ? resolve(ROOT, argv[outIdx + 1]) : null;
+const baseIdx = argv.indexOf("--base");
+const baseEq = argv.find((a) => a.startsWith("--base="));
+const argBase = baseEq ? baseEq.slice("--base=".length) : baseIdx >= 0 ? argv[baseIdx + 1] : "";
+// 空字符串不能盖掉显式 --base：CI expression 在无基线场景会注入空串。
+const DIFF_BASE_SHA = (process.env.DIFF_BASE_SHA || "").trim() || argBase || "";
+
+const ZERO = /^0{40}$/;
+const GIT = process.env.GIT_BIN || "git";
+function git(args) {
+  return execFileSync(GIT, ["-C", ROOT, ...args], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+/** 与 check-diff-scope.mjs 同源：解析可用的比较基线；失败 fail-closed。 */
+function resolveBase() {
+  if (!DIFF_BASE_SHA) return null;
+  let base = DIFF_BASE_SHA.trim();
+  if (ZERO.test(base)) {
+    try {
+      base = git(["rev-list", "--max-parents=0", "HEAD"]).trim().split(/\r?\n/)[0] ?? "";
+    } catch {
+      base = "";
+    }
+  }
+  if (!base || ZERO.test(base)) throw new Error("无法解析基线 SHA（全 0 且无根提交）");
+  let head;
+  let baseSha;
+  try {
+    head = git(["rev-parse", "HEAD"]).trim();
+    // 基线可能是字面 ref（HEAD / HEAD~1 / 分支名），先解析成 commit SHA 再比，
+    // 否则 `--base HEAD` 的字符串与真实 SHA 永不相等，fail-closed 形同虚设。
+    baseSha = git(["rev-parse", `${base}^{commit}`]).trim();
+  } catch {
+    throw new Error("无法解析 HEAD 或基线 ref 为 commit SHA");
+  }
+  if (head === baseSha) throw new Error("base == HEAD，无法用 head 自比自（fail-closed）");
+  return baseSha;
+}
+function loadBaseConfig(base) {
+  try {
+    return JSON.parse(git(["show", `${base}:constraints.json`]));
+  } catch (err) {
+    throw new Error(`无法读取基线 constraints.json (${base}): ${err.message}`);
+  }
+}
+/** 递归按 key 排序后再序列化：replacer 数组只对顶层有效，对象数组会被退化成 [{},{}]。 */
+function canonical(value) {
+  const norm = (v) => {
+    if (Array.isArray(v)) return v.map(norm);
+    if (v && typeof v === "object") {
+      const out = {};
+      for (const k of Object.keys(v).sort()) out[k] = norm(v[k]);
+      return out;
+    }
+    return v;
+  };
+  return JSON.stringify(norm(value));
+}
+/** 信任根基线检查：rules 全等、writeAllow 未新增、forbidden 未削弱、mustExist 未删。 */
+function trustRootViolations(baseCfg) {
+  const cur = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
+  const errs = [];
+  const baseRules = baseCfg.rules ?? [];
+  const curRules = cur.rules ?? [];
+  if (canonical(baseRules) !== canonical(curRules))
+    errs.push("rules 数组与基线不一致（rules 只能人类改）");
+  // 扫描范围也是信任根：放宽 include / 扩大 exclude / 删 .mjs 扩展名会让 rules 形同虚设。
+  if (canonical(baseCfg.scan ?? null) !== canonical(cur.scan ?? null))
+    errs.push("scan 扫描范围与基线不一致（不得通过缩小扫描面绕过 rules）");
+  const bs = baseCfg.agentPathScope;
+  const cs = cur.agentPathScope;
+  // 整段删除不能靠 ?? {} 蒙混：当前缺失但基线存在 => 直接判违规。
+  if (bs && !cs) errs.push("agentPathScope 整段被删除（禁读/白名单不得移除）");
+  const bso = bs ?? {};
+  const cso = cs ?? {};
+  if (canonical(bso.forbidden) !== canonical(cso.forbidden))
+    errs.push("agentPathScope.forbidden 与基线不一致（禁读不得削弱）");
+  if (canonical(bso.mustExist) !== canonical(cso.mustExist))
+    errs.push("agentPathScope.mustExist 与基线不一致");
+  const baseWrite = new Set(bso.writeAllow ?? []);
+  for (const p of cso.writeAllow ?? []) {
+    if (!baseWrite.has(p)) errs.push(`writeAllow 新增路径：${p}`);
+  }
+  return errs;
+}
 
 const SEVERITIES = new Set(["block", "warn", "manual"]);
 
@@ -324,6 +412,19 @@ function main() {
     process.exit(2);
   }
 
+  let trustRoot = { enabled: false, base: null, violations: [] };
+  if (DIFF_BASE_SHA) {
+    try {
+      const base = resolveBase();
+      if (base) {
+        trustRoot = { enabled: true, base, violations: trustRootViolations(loadBaseConfig(base)) };
+      }
+    } catch (err) {
+      console.error(`信任根基线检查失败（fail-closed）：${err.message}`);
+      process.exit(2);
+    }
+  }
+
   const stage = config.trustLadder?.stage ?? "?";
   const stageName = config.trustLadder?.stageName ?? "未评定";
   const files = collectFiles(config);
@@ -377,6 +478,17 @@ function main() {
   violations.push(...scope.violations);
   for (const warning of scope.warnings) console.warn(`! [warn] ${warning}`);
 
+  for (const msg of trustRoot.violations) {
+    violations.push({
+      ruleId: "TRUST_ROOT_BASELINE",
+      severity: "block",
+      title: msg,
+      file: "constraints.json",
+      line: 1,
+      snippet: "",
+      instead: "恢复基线的 rules / agentPathScope，改动 rules 需人类批准",
+    });
+  }
   const blocks = violations.filter((v) => v.severity === "block");
   const warns = violations.filter((v) => v.severity === "warn");
   const ok = blocks.length === 0;
@@ -385,6 +497,7 @@ function main() {
     generatedAt: new Date().toISOString(),
     stage: `${stage} ${stageName}`,
     config: "constraints.json",
+    trustRoot,
     scannedFiles: relFiles.length,
     rules: {
       block: scanRules.filter((r) => r.severity === "block").length,
