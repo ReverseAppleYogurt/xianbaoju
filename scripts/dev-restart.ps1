@@ -47,16 +47,16 @@ foreach ($procId in $listeners) {
 if ($listeners) { Start-Sleep -Seconds 2 }
 
 Set-Location $root
-# 用 WMI 创建进程：Start-Process / spawn(detached) 都把子进程留在了当前作业对象里，
-# 调用方的 shell 一退出（作业关闭）dev 就跟着死——现象是日志打出 Ready + 一次 /api/health 后
-# 出现 `[?25h` 就没了。WMI 进程挂在 WmiPrvSE 下，不属于任何会话作业，能真正常驻。
+# WMI is used because Start-Process / spawn(detached) keep the child in the
+# caller job object: when the shell exits, dev dies after one /api/health probe.
+# WMI processes live under WmiPrvSE, outside session jobs, so they persist.
 $logOut = Join-Path $env:TEMP "xianbaoju-dev-$Port.out.log"
 $logErr = Join-Path $env:TEMP "xianbaoju-dev-$Port.err.log"
 $command = "cmd.exe /c cd /d `"$root`" && `"$node`" node_modules\next\dist\bin\next dev -p $Port >> `"$logOut`" 2>&1"
 Write-Output "starting: next dev -p $Port (via WMI)"
 $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{ CommandLine = $command }
 if ($created.ReturnValue -ne 0) {
-  Write-Output "FAILED: Win32_Process.Create 返回 $($created.ReturnValue)"
+  Write-Output "FAILED: Win32_Process.Create returned $($created.ReturnValue)"
   exit 1
 }
 Write-Output "launcher pid: $($created.ProcessId)"

@@ -727,6 +727,7 @@
   3. #31/#32 完全不做，仅在 `docs/BUG经验录.md` 保留经验，靠人记得。
 - **为何 AI 不直接改**：`ci.yml` 属 `AGENTS.md:121` 外循环资产；#32 有显式「由人定」；接入 CI 涉及判定严格度（`AGENTS.md:126`）。
 - **需要用户提供**：选 1/2/3；若选 1，确认是否接受一次四 workflow 全绿窗口专门做接线（当前 `f9ae419` 四 workflow 因平台 steps=0 全红，无法验证接线后的 CI 绿）。
+- **落地（2026-11-26）：用户「按建议继续」批准建议 1（#39 方案1）与 #32 落地**。#31 判定器+负测在 `3298c0b`、CI 接线在 `49cbdc1` 已提交推送（接线用独立 step + step-local `DIFF_BASE_SHA`，不动 verify-full 锚点，check-diff-scope 2/2 pass）；#32 的 `check-ps1.mjs`/`.negative.mjs` + `dev-restart.ps1` 注释英文化在同一批准下提交。本机证据：#31 负测 17/17、#32 负测 8/8、check-guards 13/13。远端 CI 平台 steps=0 全红属调度层故障（审批提交 `9d4c749` 同样红），待平台恢复复核。
 
 
 ---
