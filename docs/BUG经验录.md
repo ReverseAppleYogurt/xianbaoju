@@ -1896,3 +1896,38 @@
 ### 39.6 一句话
 
 > 备份演练要复制后打开，不能只看文件存在；发布 tag 与部署 anchor 分开记；GitHub 阻断会让 node-gyp 静默 ep_poll，先分域测网络再止损；中止部署必须同时清进程、维护标记、锁和队列包；verify 只留 tail 会丢失败测试名，flake 要靠本地重复 + CI 重跑判定。证据：`artifacts/v0.9.36-release-attempt.txt`、`artifacts/ci-flake-6ded8f6.txt`、`artifacts/verify-ci-95b1add.json`、`_tag_api_audit_result.txt`。
+
+## 四十、CI 全红但 steps=0：Actions 调度层拒绝与「不可放行」判据（2026-11-26）
+
+> 现场：HEAD `62f88f2` 与新提交 `f765604` 的四 workflow（CI / Docker / E2E / Emergency）全部 failure；共 5 条可复用经验。本轮**未宣布放行**。
+
+### 40.1 症状：秒级失败 + steps=0 + runner 空 = 平台层，不是代码问题
+
+- **现象**：四个不同 workflow 在同一秒创建、job 在 2 秒内 failure；API 显示 `steps_count=0`、`runner_name=''`、日志 blob 404（`BlobNotFound`）、check-run 的 title/summary/text 全空。相邻提交 `6ded8f6`、`95b1add` 同套 workflow 全绿。
+- **判据**：代码问题至少会跑起 step（哪怕是 `npm ci` 或 checkout）；`steps=0` 意味着 job 从未被分配到 runner 执行任何步骤。`githubstatus.com` 报 `All Systems Operational` 也不等于本仓库 Actions 正常（配额 / 调度 / 仓库级限制不体现在公共状态页）。
+- **规则**：遇到「所有 workflow 同时秒红 + steps=0」，先判平台层，不要去改 workflow 或业务代码找不存在的失败用例。
+
+### 40.2 重跑与换提交都无法自救，需等调度恢复
+
+- **实测**：对 `62f88f2` 的四 run 逐个 `rerun-failed-jobs`（HTTP 201），attempt 升到 3/4 仍全部 steps=0、2 秒失败；新提交 `f765604` 重新触发四个 workflow，同样 2 秒 steps=0 失败。
+- **结论**：这是仓库级 / 账号级的 Actions 调度拒绝，重试与新提交都绕不过。放行条件（ci.yml + docker.yml 双绿）在此窗口内无法满足，**必须如实说「未放行」**，不得拿相邻提交的历史绿或本地证据替代。
+
+### 40.3 线上磁盘版本 ≠ 运行容器版本：发布 tag 与部署 tag 分账的现场证据
+
+- **现象**：生产 `/srv/xianbaoju/package.json` 已是 `0.9.36`（文件 mtime 11-26 08:27），但运行容器 `ciying-web-g` 镜像 `Created=2026-11-25T17:20:00Z`（对应 `6531ebc`，v0.9.35）；`ciying-web` 容器已不存在；`/srv/xianbaoju/.deploy-anchor` 还停在 11-23 的 `8e9d5cd`。
+- **根因**：`95b1add` 构建阶段因 GitHub 阻断致 better-sqlite3 prebuild 拉不下来、node-gyp 卡 ep_poll，部署被中止；源码已上传（增量 tar 先覆盖文件再 build），但镜像没重建、蓝绿没切流（见 39.3）。
+- **规则**：判断线上运行版本只看「active 指向的容器 + 镜像 Created」，不看磁盘源码、不看 `.deploy-anchor`、不看最新发布 tag。三处不一致时以容器为准，并在交接文档里同时记「发布版本」与「部署版本」。
+
+### 40.4 蓝绿 active 端口是唯一可信探活目标
+
+- **现象**：`/var/lib/xianbaoju/bluegreen.active` = `ciying-web-g|3001`；探 `127.0.0.1:3000/api/health` 返回 000（旧容器不存在），探 3001 返回 200；nginx upstream 也指向 3001。
+- **规则**：蓝绿切流后写死 3000 的探针会假报「线上挂了」；先读 active 文件再探对应端口，公网首页 200 + active 端口 health 200 才算健康。本次生产实际健康，只是版本落后一个发布。
+
+### 40.5 交接文档的版本字段会腐，需用现场命令复核
+
+- **现象**：`docs/INDEX.md` 顶部仍写 `0.9.31` / 单测 245 例 / 最后核对 11-24 / 经验索引缺三十八、三十九章 / 建议单写 34 条（实际编号到 #37，无 #35）——而 `package.json` 已是 `0.9.36`、单测 478 例。
+- **修法**：本次提交 `f765604` 同步三处，并在版本行写明「发布 tag ≠ 部署 tag、容器仍跑旧镜像」。INDEX.md 自己规定「数字类信息写成现场命令、不写会过期的快照」，但实际仍写了快照——凡版本 / 数量 / 日期字段，接手时一律现场 `node -p`、`npm test` 末尾、`git log -1` 复核。
+
+### 40.6 一句话
+
+> `steps=0` + runner 空 + 秒级失败 = Actions 调度层拒绝，重跑和换提交都救不了，如实报「未放行」；线上运行版本看 active 容器镜像而不是磁盘源码或锚点文件；蓝绿后按 active 端口探活；交接文档的版本/日期字段每次接手都现场复核。证据：`20261012125003/_resume_ci.txt`、`_resume_newdetail.txt`、`_resume_container.txt`、`_resume_platform.txt`、`_resume_status.txt`。
