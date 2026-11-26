@@ -50,20 +50,22 @@ function monthDayAt(now: Date, month: number, day: number, hasMonth: boolean): s
   let target = new Date(year, month - 1, day, 23, 59, 0);
   // Date 会自动把 2.30 滚到 3.2，用回读校验挡掉不存在的日期
   if (target.getMonth() !== month - 1) return null;
-  if (target.getTime() <= now.getTime()) {
-    // 已过/当前时刻：带月份→明年同日（如 11-26 看到「3.31 截止」）；无月份→下月同日。
-    // 不用 -86400000 容差，否则「25日截止」在 26 日仍返回已过期时间（监督 2026-11-26）。
-    if (hasMonth) {
+  if (hasMonth) {
+    // 只有「比发布时刻还早 30 天以上」才判定为次年的日期（如 11 月发「1.16 截止」→ 明年 1 月）。
+    // 不能一见「已过 now」就顺延：正文里「活动于10月31日0点结束」在 11-20 发布，
+    // 说明**该活动当时已结束**，顺延成 2027 反而让它永不清理（2026-11-26 线上实测 21 条）。
+    if (target.getTime() < now.getTime() - 30 * 86_400_000) {
       target = new Date(year + 1, month - 1, day, 23, 59, 0);
-    } else {
-      month += 1;
-      if (month > 12) {
-        month = 1;
-        year += 1;
-      }
-      target = new Date(year, month - 1, day, 23, 59, 0);
-      if (target.getMonth() !== month - 1) return null;
     }
+  } else if (target.getTime() <= now.getTime()) {
+    // 无月份的「D日截止」仍推进到最近的未来同日（下月），避免把 26 日看到的「25日截止」当过期。
+    month += 1;
+    if (month > 12) {
+      month = 1;
+      year += 1;
+    }
+    target = new Date(year, month - 1, day, 23, 59, 0);
+    if (target.getMonth() !== month - 1) return null;
   }
   return wallClock(target);
 }
@@ -99,8 +101,9 @@ function parseMonthDay(text: string, now: Date): ExpiryParseResult | null {
  * 只认带截止动词且月份 1–12、日 1–31，避免把价格「19.9」误读成日期。
  */
 function parseDotDate(text: string, now: Date): ExpiryParseResult | null {
+  // 间隔收紧到 4 字符：正文里的「1.5kg」「19.9元包邮」不能因为后面远处有「结束」就被当日期。
   const forward = text.match(
-    /(?:^|[^\d.])(\d{1,2})\s*[./]\s*(\d{1,2})\s*(?:[^，,。]{0,8})?(?:截止|结束|截团)/
+    /(?:^|[^\d.])(\d{1,2})\s*[./]\s*(\d{1,2})\s*(?:[^，,。]{0,4})?(?:截止|结束|截团)/
   );
   const backward = text.match(/(?:截止到|截止至|截止)\s*(\d{1,2})\s*[./]\s*(\d{1,2})/);
   const m = forward ?? backward;
@@ -228,31 +231,48 @@ function parseTonight(text: string, now: Date): ExpiryParseResult | null {
  * 解析帖子标题/正文的截止时间。
  * @param now 注入的「现在」，便于测试与站点墙钟口径统一（默认 new Date()）
  */
-export function parsePostExpiry(
-  input: { title?: string | null; content?: string | null },
-  now: Date = new Date()
-): ExpiryParseResult {
-  const text = clampText(input.title) + " " + clampText(input.content);
-  if (!text.trim() || !(now instanceof Date) || Number.isNaN(now.getTime())) {
-    return { expiresAt: "", confidence: "none" };
-  }
+const PARSERS = [
+  parseMonthDay,
+  parseDotDate,
+  parseWeekday,
+  parseClock,
+  parseMonthEnd,
+  parseTodayEnd,
+  parseTonight,
+  parseBareHour,
+  parseRelative,
+];
+
+/** 单段文本跑一遍解析链；顺序 = 明确度从高到低，先命中先返回。 */
+function parseText(text: string, now: Date): ExpiryParseResult {
   let low: ExpiryParseResult | null = null;
-  // 顺序 = 明确度从高到低：带月份日期 → 点分隔日期 → 周几 → 带分钟时刻 → 月底 → 今天最后一天
-  // → 今晚时刻 → 裸时刻 → 相对时长。先命中先返回，避免「7点15分」被「15分」抢走。
-  for (const parse of [
-    parseMonthDay,
-    parseDotDate,
-    parseWeekday,
-    parseClock,
-    parseMonthEnd,
-    parseTodayEnd,
-    parseTonight,
-    parseBareHour,
-    parseRelative,
-  ]) {
+  for (const parse of PARSERS) {
     const r = parse(text, now);
     if (r?.confidence === "high") return r;
     if (r?.confidence === "low" && !low) low = r;
   }
   return low ?? { expiresAt: "", confidence: "none" };
+}
+
+export function parsePostExpiry(
+  input: { title?: string | null; content?: string | null },
+  now: Date = new Date()
+): ExpiryParseResult {
+  const title = clampText(input.title);
+  const content = clampText(input.content);
+  if (!title.trim() && !content.trim()) return { expiresAt: "", confidence: "none" };
+  if (!(now instanceof Date) || Number.isNaN(now.getTime())) {
+    return { expiresAt: "", confidence: "none" };
+  }
+  // 标题优先：正文常含活动规则/历史描述（「1.5kg」「活动于10月31日结束」），
+  // 长文本噪声会把重量/旧日期误读成截止时间（线上实测 21 条 2027 误判）。
+  const fromTitle = parseText(title, now);
+  if (fromTitle.confidence === "high") return fromTitle;
+  const fromBody = content
+    ? parseText(content, now)
+    : { expiresAt: "", confidence: "none" as const };
+  if (fromBody.confidence === "high") return fromBody;
+  if (fromTitle.confidence === "low") return fromTitle;
+  if (fromBody.confidence === "low") return fromBody;
+  return { expiresAt: "", confidence: "none" };
 }

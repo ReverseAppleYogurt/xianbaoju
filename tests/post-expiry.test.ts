@@ -128,6 +128,37 @@ test("时刻歧义修复：7点15分结束 是 07:15，不是「15 分钟后」"
   });
 });
 
+test("精准性：正文的旧活动日期不顺延，判为已过期（线上 21 条误判根因）", () => {
+  const published = new Date(2026, 10, 20, 19, 41, 0); // 11-20 发布
+  assert.deepEqual(
+    parsePostExpiry(
+      { title: "支付宝必得10+立减金", content: "活动于10月31日0点结束，赶紧上" },
+      published
+    ),
+    { expiresAt: "2026-10-31 23:59", confidence: "high" }
+  );
+});
+
+test("精准性：跨年日期仍顺延（11月发「1.16截止」→ 明年 1 月）", () => {
+  assert.deepEqual(parsePostExpiry({ title: "京东领购物金活动，1.16截止" }, NOW), {
+    expiresAt: "2027-01-16 23:59",
+    confidence: "high",
+  });
+});
+
+test("精准性：正文重量/价格不放日期（1.5kg / 19.9元包邮）", () => {
+  assert.deepEqual(
+    parsePostExpiry(
+      {
+        title: "李锦记鲜味生抽酱油调味1.5kg 4元",
+        content: "1.5kg 到手4元，19.9元包邮区同款，先领楼上秒刹红包",
+      },
+      NOW
+    ),
+    { expiresAt: "", confidence: "none" }
+  );
+});
+
 test("噪声不误判：券有效期/已结束叙述/无关文本 → none", () => {
   for (const title of [
     "麦当劳麦乐鸡块卷15元30万份7天有效期",
