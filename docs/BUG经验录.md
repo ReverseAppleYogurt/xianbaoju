@@ -1886,6 +1886,13 @@
 - scheduled-deploy 的 cron 会取队列里最新的 `xianbaoju-*.tar.gz`；构建失败后若只杀进程不删包，下一轮 cron 会再次捡起同一个包重新卡住。
 - 本次已 `rm` 掉 `xianbaoju-95b1add.tar.gz` 与同名 `.manifest`，队列清空；回滚/中止后必须同时处理「进程、维护标记、锁、队列包」四件事。
 
-### 39.5 一句话
+### 39.5 「只留 tail」会把失败测试名吃掉：flake 只能靠重跑判
 
-> 备份演练要复制后打开，不能只看文件存在；发布 tag 与部署 anchor 分开记；GitHub 阻断会让 node-gyp 静默 ep_poll，先分域测网络再止损；中止部署必须同时清进程、维护标记、锁和队列包。证据：`artifacts/v0.9.36-release-attempt.txt`、`artifacts/verify-ci-95b1add.json`、`_tag_api_audit_result.txt`。
+- **现象**：`6ded8f6` 的 CI `npm test` 报 `# tests 478 / # pass 477 / # fail 1`，但 `verify` 只把最后 ~2000 字符写进证据 tail，失败用例名在更早的输出里，证据包与 job log 都看不到。
+- **复核**：本地连续 3 次 `npm test` 均 478/478；GitHub `rerun-failed-jobs` 后同一 SHA 的 CI 变 success，确认是偶发而非确定性失败。
+- **教训**：verify 的 tail 是给人看的摘要，不是失败定位工具；`npm test` 失败时 tail 必须至少保留 `not ok` 行/`# fail` 上下文，或把完整日志落 `artifacts/`。无失败用例名时，先本地重复跑 + CI 重跑，不要瞎改代码。
+- **证据**：`artifacts/ci-flake-6ded8f6.txt`、原 run `45735269116`、重跑后 run 仍同 ID 但 conclusion=success。
+
+### 39.6 一句话
+
+> 备份演练要复制后打开，不能只看文件存在；发布 tag 与部署 anchor 分开记；GitHub 阻断会让 node-gyp 静默 ep_poll，先分域测网络再止损；中止部署必须同时清进程、维护标记、锁和队列包；verify 只留 tail 会丢失败测试名，flake 要靠本地重复 + CI 重跑判定。证据：`artifacts/v0.9.36-release-attempt.txt`、`artifacts/ci-flake-6ded8f6.txt`、`artifacts/verify-ci-95b1add.json`、`_tag_api_audit_result.txt`。
