@@ -1,5 +1,16 @@
 # 变更记录
 
+## v0.9.36（2026-11-26）
+
+用户数据权利、机器可读副本与安全收口：把“能导出/能删除/能被 AI 正确引用/能自证”补齐。
+
+1. **U3 账号数据导出/删除**：迁移 v20 建 `user_ops_log`（只存邮箱 HMAC，不存原文/IP/UA）；新增 `/settings/account` 自助入口、`scripts/export-user-data.mjs` 与 `scripts/delete-user-data.mjs`（默认 dry-run、apply 前在线备份、单事务删除 + 审计）；隐私政策与保留期常量、prune 清理交叉锁定。
+2. **SEO-B 机器副本**：新增 `/p/:id.md`、`/p/:id.facts.json`、`/facts.json` 与图片 alt；Next 16 的 `[id].md` 段名不可靠，改为普通 API 动态段 + rewrite；机器副本复用详情页图片安全门槛，不做 `safeExternalHref(url) ?? url` 兜底。
+3. **U2 验证码与观测**：算术题备用挑战、验证码票据每日清理 cron、无可信 IP 时按目标维度退避（不再整体跳过）、失败桶容量上界、`captcha_fail`/`captcha_block` 写入 `stat_events` 并在后台安全面板展示。
+4. **门禁与依赖**：ESLint 升 10.15.0 并显式补 `@types/better-sqlite3`；`verify --full` 扩到 15 步（新增 `e2e-account`，覆盖 auth/comment/math）；`check-evidence` 与负测同步 15 步，避免“E2E 绿但证据门禁红”。
+5. **交付与运维**：`6531ebc` 蓝绿部署（window=159s，active=3001），部署验收 21/21 PASS；补推 3 个本地-only tag，本地/远端各 40 个且 peeled commit 一致；新增 `scripts/backup-drill.mjs`（备份 integrity + 临时复制恢复 + 核心表对比），默认只读。
+6. **证据**：单测 478 全绿（含 U3 5 例、备份演练 2 例、算式/退避/事件）；契约 33；`verify --full` 15/15；CI/Docker/E2E/Emergency 全 success @6531ebc；CI 证据 `artifacts/verify-ci-6531ebc.json`；部署证据 `artifacts/deploy-6531ebc-evidence.txt`。
+
 ## v0.9.35（2026-11-23）
 
 新客留存与流量：邮件订阅 + 每日精选（HTTP 阶段唯一可主动触达的渠道）+ 内容互链与分享归因：
