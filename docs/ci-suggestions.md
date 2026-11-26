@@ -742,7 +742,7 @@
   - 负测同时修了两处假绿：`wantExit=2` 改为可验 `wantErr` 子串；影子仓库显式删除外部 `DIFF_BASE_SHA`，避免 CI job-level 注入污染。
 - **为何未在 CI 接线**：`ci.yml` 是 `check-diff-scope.mjs:227-243` 的受保护信任文件，改动触发逐字比对；#31 的人类审批 reason 只覆盖判定器改动，未授权改 `ci.yml`。独立评审给出「新增独立 step 插在 Playwright 之后、step-local 注入 `DIFF_BASE_SHA`、不写 `--base`」的最小方案，技术上不触发 verify-full 锚点，但仍属外循环资产变更，AI 不自行做。
 - **建议做法（按推荐排序）**：
-  1. 【推荐】批准评审方案：在 `ci.yml` 的 Playwright step 之后、verify-full step 之前新增独立 step `node scripts/check-constraints.mjs --json --out artifacts/constraints-trust-root.json`，step-local `env: DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}`；不改现有 verify-full 块，不设 job-level env（会污染负测）。代价：verify 多一步独立门禁，artifacts 多一份 JSON。
+  1. 【推荐】批准评审方案：在 `ci.yml` 的 Playwright step 之后、verify-full step 之前新增独立 step `node scripts/check-constraints.mjs --json --out artifacts/constraints-trust-root` + 扩展名 `.json`，step-local `env: DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}`；不改现有 verify-full 块，不设 job-level env（会污染负测）。代价：verify 多一步独立门禁，artifacts 多一份 JSON。
   2. 改 `verify.mjs` 的 constraints 步骤支持从 env 读 `DIFF_BASE_SHA` 并在 `ci.yml` verify step 注入——会改 verify-full 块，触发 `check-diff-scope`「安全锚点被改动须人工审批」，需先单独批准锚点变更。
   3. 保持死代码，仅靠 `check-diff-scope.mjs:197-225` 对 `rules`/`writeAllow`/`forbidden` 的基线比对兜底（注意它不比 `scan`，放宽扫描面仍可绕过）。
 - **豁免风险**：低。方案 1 只加只读门禁，不改判定器判定、不放宽任何断言；首次提交 `DIFF_BASE_SHA` 为空时 `resolveBase` 回退根提交（与 diff-scope 同源），不会误伤。
