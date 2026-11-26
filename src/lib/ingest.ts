@@ -161,6 +161,24 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
     }
   };
 
+  /**
+   * 源站列表把已入库帖标成失效（dead class）时，自动抬到失效阈值以上（60 > 50），
+   * 让这类帖立即从列表/热榜消失，无需人工。评分脚本重算时会保留 source_dead（见 post-validity）。
+   */
+  const markSourceDead = async (postId: number) => {
+    await run(
+      `UPDATE posts SET
+         invalid_score = MAX(invalid_score, 60),
+         invalid_reason = CASE
+           WHEN invalid_reason LIKE '%source_dead%' THEN invalid_reason
+           WHEN invalid_reason = '' THEN 'source_dead'
+           ELSE invalid_reason || ',source_dead' END,
+         invalid_checked_at = ?
+       WHERE id = ? AND status = 'published' AND invalid_score < 60`,
+      [stamp(), postId]
+    );
+  };
+
   for (const item of input.items) {
     if (!item.title) {
       skipped++;
@@ -175,7 +193,16 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
     const sameSourceId = seen.has(fp) ? undefined : await getPostIdByFingerprint(fp);
     if (seen.has(fp) || sameSourceId) {
       // 同源同 URL 的老条目：早期入库时可能还没有作者，按本次列表项补一次频道归位
-      if (sameSourceId) await rerouteIfNeeded(sameSourceId, item);
+      if (sameSourceId) {
+        // 源站这次把它标成失效 → 自动写入失效评分（无需人工）
+        if (item.dead) await markSourceDead(sameSourceId);
+        await rerouteIfNeeded(sameSourceId, item);
+      }
+      skipped++;
+      continue;
+    }
+    // 源站标记失效且库中没有的条目：不新增入库（与原 skipDead 行为一致）
+    if (item.dead) {
       skipped++;
       continue;
     }

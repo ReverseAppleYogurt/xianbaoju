@@ -23,6 +23,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
+import { pathToFileURL } from "node:url";
 
 const root = process.cwd();
 const file = path.resolve(root, process.env.DB_PATH ?? "data/zhxb.db");
@@ -32,7 +33,7 @@ const incremental = argv.includes("--incremental");
 const outIdx = argv.indexOf("--out");
 const outFile = outIdx >= 0 ? argv[outIdx + 1] : null;
 const thIdx = argv.indexOf("--threshold");
-const threshold = thIdx >= 0 ? Number(argv[thIdx + 1]) || 50 : 50;
+let threshold = thIdx >= 0 ? Number(argv[thIdx + 1]) || 50 : 50;
 const keepIdx = argv.indexOf("--keep-backups");
 const keepBackups = keepIdx >= 0 ? Number(argv[keepIdx + 1]) || 2 : 2;
 const batchSize = 500;
@@ -70,6 +71,24 @@ if (!cols.includes("invalid_score")) {
   process.exit(2);
 }
 
+// 评分逻辑与阈值从 src/lib/post-validity.ts 单一来源引入（需 --experimental-strip-types）。
+let scoreValidity;
+let INVALID_HIDE_SCORE;
+let DEAD_WORDS;
+try {
+  ({ scoreValidity, INVALID_HIDE_SCORE, DEAD_WORDS } = await import(
+    pathToFileURL(path.join(root, "src/lib/post-validity.ts")).href
+  ));
+} catch (err) {
+  log(`[score-validity] 无法加载评分模块：${err?.message ?? err}`);
+  log("  需要用 node --experimental-strip-types scripts/score-post-validity.mjs 运行");
+  db.close();
+  flushOut();
+  process.exit(1);
+}
+
+if (thIdx < 0) threshold = INVALID_HIDE_SCORE; // 未显式指定时以模块常量为准
+
 const pad = (n) => (n < 10 ? `0${n}` : String(n));
 const stamp = (d = new Date()) =>
   `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
@@ -80,19 +99,7 @@ const staleCutoff = stamp(new Date(now.getTime() - 90 * 86_400_000));
 const DAY = 86_400_000;
 const freshCutoff = stamp(new Date(now.getTime() - DAY));
 
-// 失效反馈词：只取明确指向「东西没了/失效」的说法，避免把「过期自动退」这类规则描述算进来
-const DEAD_WORDS = [
-  "没了",
-  "没有了",
-  "黄了",
-  "无货",
-  "失效",
-  "领完",
-  "下架",
-  "凉了",
-  "售罄",
-  "售完",
-];
+// 失效反馈词与权重都在 src/lib/post-validity.ts（单一来源）
 const deadCond = DEAD_WORDS.map(() => "content LIKE ?").join(" OR ");
 const deadRows = db
   .prepare(`SELECT post_id, COUNT(*) n FROM comments WHERE (${deadCond}) GROUP BY post_id`)
@@ -105,6 +112,7 @@ const where = incremental
 const rows = db
   .prepare(
     `SELECT p.id, p.title, p.expires_at, p.expiry_confidence, p.published_at, p.image,
+            p.invalid_reason,
             (SELECT COUNT(*) FROM post_images i WHERE i.post_id = p.id) AS imgs
        FROM posts p WHERE ${where} ORDER BY p.id`
   )
@@ -145,42 +153,24 @@ const samples = [];
 const batch = db.transaction((slice) => {
   for (const r of slice) {
     processed++;
-    let score = 0;
-    const why = [];
-    // 1) 高置信已过期
-    if (r.expiry_confidence === 2 && r.expires_at && r.expires_at <= nowStamp) {
-      score += 50;
-      why.push("expired");
-    }
-    // 2) 评论失效证据
-    const deadN = deadMap.get(r.id) ?? 0;
-    if (deadN >= 3) {
-      score += 50;
-      why.push(`comment_dead:${deadN}`);
-    } else if (deadN === 2) {
-      score += 35;
-      why.push("comment_dead:2");
-    } else if (deadN === 1) {
-      score += 20;
-      why.push("comment_dead:1");
-    }
-    // 3) 帖龄 > 90 天
-    if (r.published_at && r.published_at < staleCutoff) {
-      score += 20;
-      why.push("stale");
-    }
-    // 4) 无图（清理任务残留）
-    if (!r.image && !r.imgs) {
-      score += 5;
-      why.push("no_image");
-    }
-    if (score > 100) score = 100;
-    const reason = why.join(",");
+    // 统一走 post-validity 的评分（与列表阈值同源）；previousReason 保留采集侧写入的 source_dead
+    const { score, reason } = scoreValidity(
+      {
+        expiresAt: String(r.expires_at ?? ""),
+        expiryConfidence: Number(r.expiry_confidence ?? 0),
+        publishedAt: String(r.published_at ?? ""),
+        hasImage: Boolean(r.image) || Number(r.imgs) > 0,
+        commentDeadCount: deadMap.get(r.id) ?? 0,
+        previousReason: String(r.invalid_reason ?? ""),
+      },
+      nowStamp,
+      staleCutoff
+    );
     if (apply) update.run(score, reason, nowStamp, r.id);
     changed++;
     dist[score] = (dist[score] ?? 0) + 1;
     if (score >= threshold) over++;
-    const key = why[0] ?? "clean";
+    const key = reason.split(",")[0] || "clean";
     reasons[key] = (reasons[key] ?? 0) + 1;
     if (samples.length < 12 && score >= threshold) {
       samples.push({ id: r.id, score, reason, title: String(r.title).slice(0, 30) });

@@ -55,11 +55,9 @@ const FEED_SELECT = `
  */
 export const PAGE_SIZE = 50;
 
-/**
- * 自动失效评分的隐藏阈值，必须与 `scripts/score-post-validity.mjs` 的默认 --threshold 一致。
- * 达到即不进入列表/搜索/热榜，但详情页仍可访问（归档不 404）。
- */
-export const INVALID_HIDE_SCORE = 50;
+// 自动失效评分的隐藏阈值从 post-validity 单一来源导入并转出，避免脚本与列表漂移。
+import { INVALID_HIDE_SCORE } from "./post-validity";
+export { INVALID_HIDE_SCORE };
 
 /**
  * 列表排序统一构造：NULL 价永远排最后，置顶帖仍在最前。

@@ -31,9 +31,12 @@ if ! sudo docker inspect "$CONTAINER" >/dev/null 2>&1; then
 fi
 
 echo "$LOG_PREFIX $(date -u +%FT%TZ) start active=$CONTAINER"
+sudo docker exec "$CONTAINER" mkdir -p /app/src/lib >/dev/null
 sudo docker cp "$DEPLOY_DIR/score-post-validity.mjs" "$CONTAINER:/app/score-post-validity.mjs" >/dev/null
+# 评分权重与阈值在 src/lib/post-validity.ts（单一来源），脚本用 strip-types 直接引用它
+sudo docker cp /srv/xianbaoju/src/lib/post-validity.ts "$CONTAINER:/app/src/lib/post-validity.ts" >/dev/null
 sudo docker exec -w /app -e DB_PATH=/app/data/zhxb.db "$CONTAINER" \
-  node score-post-validity.mjs --apply --keep-backups 2 2>&1
+  node --experimental-strip-types score-post-validity.mjs --apply --keep-backups 2 2>&1
 RC=$?
 echo "$LOG_PREFIX $(date -u +%FT%TZ) done rc=$RC"
 exit $RC

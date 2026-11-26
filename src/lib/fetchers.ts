@@ -30,6 +30,11 @@ export type RawItem = {
   publishedAt?: string;
   /** 详情页里的上游评论（仅配置了 comments 的源），入库时写入 comments 表 */
   comments?: IxbkComment[];
+  /**
+   * 源站在列表里把该条目标为失效（dead class）。
+   * 只对**已入库**帖回传，用于自动更新失效评分；新条目按 skipDead 语义不采。
+   */
+  dead?: boolean;
 };
 
 const UA =
@@ -432,7 +437,8 @@ async function htmlItems(
     $(itemSel).each((_, el) => {
       if (out.length >= limit) return false;
       const node = $(el);
-      if (skipDead && deadRe.test(node.attr("class") ?? "")) return;
+      // 不再直接丢弃：dead 标记要回传给 ingest，用于自动更新**已入库**帖的失效评分
+      const isDead = deadRe.test(node.attr("class") ?? "");
       const titleNode = node.find(cfg.title || "a").first();
       const rawTitle =
         (cfg.titleAttr ? titleNode.attr(cfg.titleAttr) : titleNode.text())?.trim() ?? "";
@@ -491,7 +497,22 @@ async function htmlItems(
       }
       // 已入库/本批重复的条目不占作者配额：否则配额会被首页那些老帖吃光，深页的博主永远轮不到。
       // knownTitles 拦「换 URL 重发」的置顶/bump 帖（赚客吧这类），必须在扣 maxPerAuthor 配额之前
-      if (knownUrls?.has(url)) return;
+      if (knownUrls?.has(url)) {
+        // 已入库且源站这次标了失效：只回传标记，供 ingest 更新失效评分（不占配额、不抓详情）
+        if (isDead) {
+          seenUrls.add(url);
+          out.push({
+            title,
+            url,
+            author: author || undefined,
+            category: category || undefined,
+            dead: true,
+          });
+        }
+        return;
+      }
+      // 源站已标失效的**新**条目仍按旧语义不采（skipDead=false 的源除外）
+      if (isDead && skipDead) return;
       if (knownTitles?.has(normalizeTitle(title))) return;
       if (seenUrls.has(url)) return; // 翻页时首尾可能重叠
       if (maxPerAuthor > 0 && author) {
@@ -561,10 +582,14 @@ async function htmlItems(
      * Array.prototype.sort 在 V8 是稳定排序，同组内仍保持列表顺序。
      */
     const needBody = (it: RawItem) => (it.description ?? "").trim().length < 40;
+    // 失效条目不抓详情：它们只是用来回传 dead 标记，白抓一次详情页既浪费时间也增加对源站请求
+    const fetchable = out.filter((it) => !it.dead);
     const detailTargets =
       cfg.detailPriority === false
-        ? out.slice(0, detailLimit)
-        : [...out].sort((a, b) => Number(needBody(b)) - Number(needBody(a))).slice(0, detailLimit);
+        ? fetchable.slice(0, detailLimit)
+        : [...fetchable]
+            .sort((a, b) => Number(needBody(b)) - Number(needBody(a)))
+            .slice(0, detailLimit);
 
     for (const item of detailTargets) {
       if (!item.url) continue;
