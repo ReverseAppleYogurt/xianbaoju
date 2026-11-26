@@ -1857,3 +1857,35 @@
 ### 38.6 一句话
 
 > 加 verify 步骤要同步证据门禁与负测；tag 审计要比对 peeled commit 并补推本地-only tag；部署备份文件必须移出应用目录；机器副本探测用真实 id，别被软 404 骗；蓝绿后 health 跟着 active 端口走。证据：`_tag_api_audit_result.txt`、`_deploy_6531ebc.txt`、`_verify_15.txt`、`_neg_gate15.txt`、`artifacts/verify-ci-6531ebc.json`。
+
+## 三十九、v0.9.36 收口：备份演练、发布 tag 与「构建卡死」的止损（2026-11-26）
+
+> 提交 `95b1add`（v0.9.36：U3/SEO-B/U2 + verify 15 步 + 备份演练），tag `2026-11-26T08-27-02`。共 4 条。
+
+### 39.1 备份「有文件」不等于「能恢复」：必须做复制后打开
+
+- **做法**：新增 `scripts/backup-drill.mjs`（`npm run db:drill`）：对最新备份做 `PRAGMA integrity_check` → 复制到临时目录再打开 → 与当前库对比核心表行数；全程只读，退出码供 cron/门禁使用。
+- **负测**：正常备份必须 ok；写入 `not a sqlite database` 的坏备份必须 exit≠0、报告里给出 integrity 原因。
+- **边界**：这证明「本机可恢复」，不证明「异地可恢复」；异地副本仍需对象存储/另一台机器，属于外部依赖。
+
+### 39.2 发布 tag 与部署 tag 分开记账
+
+- v0.9.36 的发布 tag 是 `2026-11-26T08-27-02`，指向 `95b1add`；生产部署 tag 仍是 `deploy-20261126-6531ebc`，指向实际运行的 `6531ebc`。
+- 两者不能混：代码发布（含版本/CHANGELOG）可以领先生产；生产 anchor 必须单独记，不能拿最新 tag 当「线上就是它」。
+- 复核：本地/远端各 41 个 tag，MISSING=0、MISMATCH=0、REMOTE_ONLY=0。
+
+### 39.3 GitHub 被阻断时，`npm ci` 的 node-gyp 会静默卡住十几分钟
+
+- **现象**：`95b1add` 蓝绿部署在 `docker compose build` 阶段停住；`scheduled-deploy` 日志只有 DEPLOY_START/EVIDENCE，17 分钟无新行。进程树显示 `npm ci → node-gyp rebuild`，但 node-gyp 处于 `ep_poll`，没有 g++/make 子进程、没有 TCP 连接。
+- **取证**：生产机到 `nodejs.org` 200（6s）、`registry.npmjs.org` 200（2.2s），但 `github.com` `000`（10s 超时）。better-sqlite3 的 prebuild 从 GitHub 拉取，失败后回退 node-gyp，卡在不前进的状态。
+- **教训**：构建卡住时先分别测三个域，不要笼统说「网络不好」；`docker compose build` 的输出被 scheduled-deploy 缓冲，日志静默不等于没在做事，要看进程树/连接/CPU。
+- **止损**：确认没有编译子进程后终止 scheduled-deploy + build 进程，删 `deploy-maintenance` 与 lock，**同时删掉队列里的失败包**；确认 active 仍是旧端口 3001、health ok、公网 200。生产继续跑 `6531ebc`，不因版本元数据强行上线。
+
+### 39.4 失败包不能留在队列里
+
+- scheduled-deploy 的 cron 会取队列里最新的 `xianbaoju-*.tar.gz`；构建失败后若只杀进程不删包，下一轮 cron 会再次捡起同一个包重新卡住。
+- 本次已 `rm` 掉 `xianbaoju-95b1add.tar.gz` 与同名 `.manifest`，队列清空；回滚/中止后必须同时处理「进程、维护标记、锁、队列包」四件事。
+
+### 39.5 一句话
+
+> 备份演练要复制后打开，不能只看文件存在；发布 tag 与部署 anchor 分开记；GitHub 阻断会让 node-gyp 静默 ep_poll，先分域测网络再止损；中止部署必须同时清进程、维护标记、锁和队列包。证据：`artifacts/v0.9.36-release-attempt.txt`、`artifacts/verify-ci-95b1add.json`、`_tag_api_audit_result.txt`。
