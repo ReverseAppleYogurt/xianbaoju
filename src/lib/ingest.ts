@@ -4,6 +4,7 @@ import { fetchSource, type RawItem } from "./fetchers";
 import { detectPlatform, extractPrice, hasRisk, rewriteTitle, shortenTitle } from "./ai";
 import { findDuplicate } from "./dedupe";
 import { flagForPrice } from "./post-price";
+import { parsePostExpiry } from "./post-expiry";
 import { isAllowedUrl, safeHost } from "./allowlist";
 import { publish } from "./bus";
 import { dispatchPost } from "./push";
@@ -229,10 +230,16 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
     // 单图老帖也要过安全校验：posts.image 会经 legacy 回退直接进入详情页与 og:image
     const leadImage = isStorableImage(item.image ?? "") ? String(item.image) : "";
 
+    // 过期解析（方案 §10.3 阶段 5）：以「发布时刻」为基准推断「今晚/D日」，避免补历史帖时错算。
+    // 低置信只记 1（仅提示，不写时间），只有 high 才写 expiresAt 并允许展示端隐藏。
+    const expiry = parsePostExpiry({ title, content }, new Date(publishedAt.replace(" ", "T")));
+    const expiresAt = expiry.confidence === "high" ? expiry.expiresAt : "";
+    const expiryConfidence = expiry.confidence === "high" ? 2 : expiry.confidence === "low" ? 1 : 0;
+
     const id = await insert(
       `INSERT INTO posts (channel_id, title, content, image, source_name, source_url, author, platform, price,
-        price_flag, status, is_pinned, is_ad, hot, pv, published_at, fingerprint, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', 0, 0, 0, 0, ?, ?, ?)`,
+        price_flag, status, is_pinned, is_ad, hot, pv, published_at, expires_at, expiry_confidence, fingerprint, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'published', 0, 0, 0, 0, ?, ?, ?, ?, ?)`,
       [
         postChannelId,
         title,
@@ -245,6 +252,8 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
         price,
         priceFlag,
         publishedAt,
+        expiresAt,
+        expiryConfidence,
         fp,
         publishedAt,
       ]

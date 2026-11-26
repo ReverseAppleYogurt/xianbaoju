@@ -431,6 +431,40 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_user_ops_log_time ON user_ops_log(created_at DESC)`,
     ],
   },
+  {
+    // 过期时间（方案 §10.2 重订后的 v21）。只加列、不改既有行：
+    // 存量回填由 scripts/backfill-expiry.mjs 完成（默认 dry-run）。
+    version: 21,
+    name: "posts_expires_at",
+    guard: (db) => {
+      try {
+        db.run("SELECT expires_at FROM posts LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [
+      `ALTER TABLE posts ADD COLUMN expires_at TEXT NOT NULL DEFAULT ''`,
+      // 过期查询用部分索引（方案 §10.2）：只索引有截止时间的已发布帖，控制写放大。
+      `CREATE INDEX IF NOT EXISTS idx_posts_expiry ON posts(expires_at) WHERE status = 'published' AND expires_at <> ''`,
+    ],
+  },
+  {
+    // 过期置信度（v22）：0 无 / 1 low（仅提示）/ 2 high（可参与「已过期不默认展示」）。
+    // 展示端只认 high，避免把「限时」「双11」这类模糊词误判成已过期。
+    version: 22,
+    name: "posts_expiry_confidence",
+    guard: (db) => {
+      try {
+        db.run("SELECT expiry_confidence FROM posts LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE posts ADD COLUMN expiry_confidence INTEGER NOT NULL DEFAULT 0`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

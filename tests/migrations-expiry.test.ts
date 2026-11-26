@@ -1,0 +1,105 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { MIGRATIONS } from "../src/lib/migrations.ts";
+import { openDatabase, type SqlJsCompat } from "../src/lib/sqlite-driver.ts";
+
+/**
+ * v21/v22（posts.expires_at / expiry_confidence）迁移的幂等性。
+ *
+ * 背景：2026-11-26 线上实测 posts 表没有 expires_at，过期清理机制实际不存在。
+ * 这两条迁移给老库补列 + 部分索引；新库由 schema.ts 直接建好，guard 应返回 true 跳过 SQL
+ * （迁移引擎对重复列会抛错让启动失败）。
+ *
+ * 必须用 openDatabase 的 sql.js 兼容层：guard 里是 `db.run("SELECT ...")`，
+ * 原生 better-sqlite3 对返回行的语句会抛错，测出来的 guard 行为与生产不一致。
+ */
+
+function migration(version: number) {
+  const m = MIGRATIONS.find((x) => x.version === version);
+  if (!m) throw new Error(`缺少 v${version} 迁移`);
+  return m;
+}
+
+/** 老库：v20 时的 posts（没有 expires_at / expiry_confidence） */
+function oldDb(): SqlJsCompat {
+  const db = openDatabase(":memory:");
+  db.exec(`CREATE TABLE posts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    channel_id INTEGER NOT NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    image TEXT NOT NULL DEFAULT '',
+    source_name TEXT NOT NULL DEFAULT '',
+    source_url TEXT NOT NULL DEFAULT '',
+    author TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT '',
+    price REAL,
+    price_flag TEXT NOT NULL DEFAULT '',
+    coupon TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'published',
+    is_pinned INTEGER NOT NULL DEFAULT 0,
+    is_ad INTEGER NOT NULL DEFAULT 0,
+    hot INTEGER NOT NULL DEFAULT 0,
+    pv INTEGER NOT NULL DEFAULT 0,
+    published_at TEXT NOT NULL,
+    fingerprint TEXT UNIQUE,
+    created_at TEXT NOT NULL)`);
+  return db;
+}
+
+function columnNames(db: SqlJsCompat): string[] {
+  const res = db.exec("PRAGMA table_info(posts)");
+  if (!res.length) return [];
+  const nameAt = res[0].columns.indexOf("name");
+  return res[0].values.map((v) => String(v[nameAt]));
+}
+
+function indexNames(db: SqlJsCompat): string[] {
+  const res = db.exec("PRAGMA index_list(posts)");
+  if (!res.length) return [];
+  const nameAt = res[0].columns.indexOf("name");
+  return res[0].values.map((v) => String(v[nameAt]));
+}
+
+test("v21 给老库补 expires_at 并建部分索引，默认空串", () => {
+  const db = oldDb();
+  for (const sql of migration(21).sql) db.run(sql);
+  assert.ok(columnNames(db).includes("expires_at"));
+  assert.ok(indexNames(db).includes("idx_posts_expiry"));
+  db.run(
+    "INSERT INTO posts (channel_id,title,content,published_at,created_at) VALUES (1,'t','c','2026-11-26 10:00:00','2026-11-26 10:00:00')"
+  );
+  const res = db.exec("SELECT expires_at FROM posts");
+  assert.equal(String(res[0].values[0][0]), "");
+  db.close();
+});
+
+test("v22 给老库补 expiry_confidence，默认 0", () => {
+  const db = oldDb();
+  for (const sql of migration(21).sql) db.run(sql);
+  for (const sql of migration(22).sql) db.run(sql);
+  assert.ok(columnNames(db).includes("expiry_confidence"));
+  db.run(
+    "INSERT INTO posts (channel_id,title,content,published_at,created_at) VALUES (1,'t','c','2026-11-26 10:00:00','2026-11-26 10:00:00')"
+  );
+  const res = db.exec("SELECT expiry_confidence FROM posts");
+  assert.equal(Number(res[0].values[0][0]), 0);
+  db.close();
+});
+
+test("guard：新库已有列时返回 true（跳过 SQL，避免 duplicate column 启动失败）", () => {
+  const db = oldDb();
+  for (const sql of migration(21).sql) db.run(sql);
+  for (const sql of migration(22).sql) db.run(sql);
+  assert.equal(migration(21).guard?.(db as never), true);
+  assert.equal(migration(22).guard?.(db as never), true);
+  db.close();
+});
+
+test("guard：老库缺列时返回 false（必须执行 ALTER）", () => {
+  const db = oldDb();
+  assert.equal(migration(21).guard?.(db as never), false);
+  assert.equal(migration(22).guard?.(db as never), false);
+  db.close();
+});

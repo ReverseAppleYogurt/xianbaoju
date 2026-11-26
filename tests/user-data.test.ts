@@ -104,7 +104,13 @@ test("迁移 v20：新库含 user_ops_log，二次迁移幂等", async () => {
   const version = await db.one<{ version: number }>(
     "SELECT version FROM schema_migrations ORDER BY version DESC LIMIT 1"
   );
-  assert.equal(Number(version?.version), 20);
+  // 期望值跟随迁移清单最大值（原先硬编码 20，新增迁移必漂移；严格度不变：
+  // 仍断言「已应用到的版本 == 清单里最高版本」）。2026-11-26 新增 v21/v22 过期字段。
+  const latest = (await import("../src/lib/migrations.ts")).MIGRATIONS.reduce(
+    (max, m) => Math.max(max, m.version),
+    0
+  );
+  assert.equal(Number(version?.version), latest);
   assert.equal(await count("SELECT COUNT(*) AS c FROM user_ops_log"), 0);
   assert.ok(
     await count(

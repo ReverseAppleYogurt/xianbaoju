@@ -117,12 +117,14 @@ export async function listPosts(opts: {
   pageSize?: number;
   q?: string;
   filters?: PostFilters;
+  /** true = 连已过期的一起返回（归档/后台巡检用）；默认隐藏高置信过期帖 */
+  includeExpired?: boolean;
 }): Promise<{ items: FeedPost[]; total: number; page: number; pages: number }> {
   // 关键词进缓存键前先截断：否则 `/search?q=很长的串` 每个变体都会生成一个永不命中的键
   const q = (opts.q ?? "").trim().slice(0, 40);
   const filters = opts.filters ?? EMPTY_FILTERS;
   // 筛选维度必须进缓存键，否则「只看京东」和「全部」会命中同一份列表
-  const key = `posts:${opts.slug ?? ""}:${q}:${opts.page ?? 1}:${opts.pageSize ?? PAGE_SIZE}:${postFilterCacheKey(filters)}`;
+  const key = `posts:${opts.slug ?? ""}:${q}:${opts.page ?? 1}:${opts.pageSize ?? PAGE_SIZE}:${postFilterCacheKey(filters)}:${opts.includeExpired ? "all" : "live"}`;
   return cached(key, 5_000, () => listPostsUncached({ ...opts, q, filters }));
 }
 
@@ -132,6 +134,7 @@ async function listPostsUncached(opts: {
   pageSize?: number;
   q?: string;
   filters?: PostFilters;
+  includeExpired?: boolean;
 }): Promise<{ items: FeedPost[]; total: number; page: number; pages: number }> {
   const pageSize = opts.pageSize ?? PAGE_SIZE;
   const filters = opts.filters ?? EMPTY_FILTERS;
@@ -140,6 +143,13 @@ async function listPostsUncached(opts: {
   const page = Math.min(Math.max(1, Math.floor(opts.page ?? 1)), 200);
   const where: string[] = ["p.status = 'published'"];
   const params: unknown[] = [];
+  // 已过期不默认展示（方案 §8.2）：只隐藏「高置信过期」，低置信（confidence=1）不写时间也不隐藏。
+  // expires_at 是站点墙钟分钟字符串，与 stamp() 同口径可安全字符串比较。
+  const liveCutoff = stamp();
+  if (!opts.includeExpired) {
+    where.push("(p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)");
+    params.push(liveCutoff);
+  }
 
   if (opts.slug) {
     where.push("c.slug = ?");
@@ -167,7 +177,13 @@ async function listPostsUncached(opts: {
       filters.hideAds;
     if (match && isFtsReady() && !ftsUnsupportedFilter && !opts.slug) {
       try {
-        const hit = await searchByFts(match, page, pageSize, filters.sort);
+        const hit = await searchByFts(
+          match,
+          page,
+          pageSize,
+          filters.sort,
+          opts.includeExpired ? "" : liveCutoff
+        );
         return {
           items: hit.items,
           total: hit.total,
@@ -957,22 +973,29 @@ async function searchByFts(
   match: string,
   page: number,
   pageSize: number,
-  sort: PostFilters["sort"]
+  sort: PostFilters["sort"],
+  liveCutoff = ""
 ): Promise<{ items: FeedPost[]; total: number }> {
+  // liveCutoff 非空时同时隐藏高置信过期帖（与 listPosts 默认口径一致）；
+  // 空串表示 includeExpired，归档/巡检搜索不隐藏。
+  const expirySql = liveCutoff
+    ? " AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)"
+    : "";
+  const expiryArg = liveCutoff ? [liveCutoff] : [];
   // 计数只要 docid：省掉「命中行数」次 matchinfo + fts_rank 回调（9534 次）
   const totalRow = await one<{ c: number }>(
     `${FTS_HITS_CTE(false)}
-     SELECT COUNT(*) AS c FROM hits JOIN posts p ON p.id = hits.docid WHERE p.status = 'published'`,
-    [match]
+     SELECT COUNT(*) AS c FROM hits JOIN posts p ON p.id = hits.docid WHERE p.status = 'published'${expirySql}`,
+    [match, ...expiryArg]
   );
   const items = await all<FeedPost>(
     `${FTS_HITS_CTE(true)}
      ${FEED_SELECT}
      JOIN hits ON hits.docid = p.id
-     WHERE p.status = 'published'
+     WHERE p.status = 'published'${expirySql}
      ORDER BY ${postOrderBy(sort, true)}
      LIMIT ? OFFSET ?`,
-    [...FTS_WEIGHTS, match, pageSize, (page - 1) * pageSize]
+    [...FTS_WEIGHTS, match, ...expiryArg, pageSize, (page - 1) * pageSize]
   );
   // total 仍是「全库命中总数」（与旧实现口径一致，不是候选集大小）
   return { items, total: Number(totalRow?.c ?? 0) };

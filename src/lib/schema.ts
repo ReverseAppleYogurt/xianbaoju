@@ -31,6 +31,10 @@ CREATE TABLE IF NOT EXISTS posts (
   hot INTEGER NOT NULL DEFAULT 0,
   pv INTEGER NOT NULL DEFAULT 0,
   published_at TEXT NOT NULL,
+  -- 过期时间（站点墙钟字符串，'' = 未识别/低置信不写；见 src/lib/post-expiry.ts）
+  expires_at TEXT NOT NULL DEFAULT '',
+  -- 过期置信度：0 无 / 1 low（只做提示）/ 2 high（可参与「已过期不展示」）
+  expiry_confidence INTEGER NOT NULL DEFAULT 0,
   fingerprint TEXT UNIQUE,
   created_at TEXT NOT NULL
 );
