@@ -1860,7 +1860,7 @@
 
 ## 三十九、v0.9.36 收口：备份演练、发布 tag 与「构建卡死」的止损（2026-11-26）
 
-> 提交 `95b1add`（v0.9.36：U3/SEO-B/U2 + verify 15 步 + 备份演练），tag `2026-11-26T08-27-02`。共 4 条。
+> 提交 `95b1add`（v0.9.36：U3/SEO-B/U2 + verify 15 步 + 备份演练），tag `2026-11-26T08-27-02`。共 5 条（39.1–39.5，39.6 为一句话总结）。
 
 ### 39.1 备份「有文件」不等于「能恢复」：必须做复制后打开
 
@@ -1931,3 +1931,38 @@
 ### 40.6 一句话
 
 > `steps=0` + runner 空 + 秒级失败 = Actions 调度层拒绝，重跑和换提交都救不了，如实报「未放行」；线上运行版本看 active 容器镜像而不是磁盘源码或锚点文件；蓝绿后按 active 端口探活；交接文档的版本/日期字段每次接手都现场复核。证据：`20261012125003/_resume_ci.txt`、`_resume_newdetail.txt`、`_resume_container.txt`、`_resume_platform.txt`、`_resume_status.txt`。
+
+## 四十一、平台全红期间的「用户授权部署」与验收口径边界（2026-11-26）
+
+> 用户明确指令「采纳建议，立即更新线上版本」。提交 `11149df` 已蓝绿上线。共 5 条；**本次不宣称「放行」，只宣称「用户授权运维操作完成」**。
+
+### 41.1 「部署成功」与「放行」是两件事，不能混为一谈
+
+- **事实**：`11149df` 部署 `DEPLOY_OK window=187s active=ciying-web:3000`，新镜像 ID `89638bba` / Created `2026-11-26T16:03:59+08`（旧 `9dc8625b` / `2026-11-25T17:19:41Z`），health `ok:true`、前门 200、旧容器已排空（`20261012125003/_dep_check.txt`、`_dep_verify.txt`）。
+- **边界**：`constraints.json:22` 要求「ci.yml 与 docker.yml 双绿」才能放行，而当日四 workflow 全 `failure / steps=0`（`_dep_ci.txt`）。用户口头授权「立即更新」是**运维指令**，不等于修改判定器或豁免双绿；独立评审判定为「违反放行判据」，除非人类事后在 `constraints.json.authorization` 与 `AGENTS.md` 第 6 节双处补登记豁免。
+- **规则**：在平台全红窗口部署，交付语必须写「按用户明确指令完成部署，CI 双绿未满足、不宣布放行」；不得写「验收通过/合规上线」。部署动作的真实成功 ≠ 质量门放行。
+
+### 41.2 验收脚本 RESULT: FAIL 必须逐项如实列出，不能被「部署 OK」掩盖
+
+- **现象**：`deploy/verify-deployment.sh` 输出 `RESULT: FAIL`（`_dep_verify.txt:53`），21 PASS / 3 FAIL / 2 TODO；3 个 FAIL 全是 HTTPS 相关（redirect to https、HSTS、https serves site），属已知 ICP/443 外部依赖（INDEX.md #1），2 个 TODO 为 nginx 错误页安全头、SSE X-Accel-Buffering（#16）。
+- **规则**：`DEPLOY_OK` 是 scheduled-deploy 自己的切流判据（health + 前门 + CSP），不是 `verify-deployment.sh` 的整体结论；两者都必须在交付里写清。把 FAIL 说成「全 PASS」是验收口径夸大，独立评审和监督都抓到了这一点。
+
+### 41.3 部署包排除 `.env.example` 是必须的，不是遗漏
+
+- **事实**：`git archive` 打包含 561 条目、零 `.env`/`data/`/`artifacts/` 泄漏（`_dep_verifytar.txt`）。`.env.example` 是 tracked 模板，但 `scheduled-deploy.sh:68` 的 `(^|/)\.env` 正则会命中它而拒包，必须排除。
+- **佐证**：`generate-secrets.mjs` 内容硬编码、不读 `.env.example`；`setup-server.sh` 用 `deploy/.env.production → .env.local`；`verify-deployment.sh` 把 `*.example` 当模板放过。运行依赖的是 `.env.local`，部署后 `deploy/.env.production secrets rotated` PASS。
+- **影响**：`docs/人工待办.md` 若仍让人「复制 `.env.example`」需修正（本次已同步 P0 文档时核对）。
+
+### 41.4 备份辅助文件写权限与回滚 tag 要分开判断
+
+- **现象**：`_dep_backup.txt:3` 写 `image-latest-before.txt` 报 Permission denied（备份目录 `sudo install -d -m 700` 属 root，ubuntu 重定向无权写）；但 `ciying-xianbao:rollback` tag 成功（`:10`），回滚只依赖该 tag 与代码备份（`scheduled-deploy.sh:126-133`），不读那个 txt。
+- **规则**：审计链辅助文件缺失不等于回滚能力丧失；但应修为 `sudo sh -c '... > file'` 或备份目录授权，避免下次真需要镜像 ID 时无据可查。
+
+### 41.5 部署期间改了文档也要有本次时点的 git diff 证据
+
+- **现象**：本次部署同时改了 5 处纯文档漂移（INDEX.md 4 处、上线清单.md 1 处、BUG经验录.md 1 处），但工作区没有「部署时点」的 `git status --porcelain` / `git diff` 落盘；历史 diff 文件不能证明本次没越界到外循环资产。
+- **规则**：部署 + 文档并行改动时，提交前后各落一份 `git status --porcelain` 与 `git diff --name-only`；提交只用明确路径（`git add -A -- docs`，并核对 staged 集合），禁止 `add -A`。
+
+### 41.6 一句话
+
+> 用户授权可以让你「动手部署」，但不能让你「宣布放行」；`DEPLOY_OK` 与 `verify-deployment.sh` 的 RESULT 是两个独立门禁，FAIL 项逐条如实列出；排除 `.env.example` 是防脚本拒包而非遗漏；回滚靠 tag 不靠辅助 txt；并行改文档要落本次时点的 git diff 证据。证据：`20261012125003/_dep_check.txt`、`_dep_verify.txt`、`_dep_verifytar.txt`、`_dep_backup.txt`、`_dep_cleanup.txt`。
