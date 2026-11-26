@@ -57,8 +57,9 @@ function parseMonthDay(text: string, now: Date): ExpiryParseResult | null {
   if (month < 1 || month > 12 || day < 1 || day > 31) return null;
   let year = now.getFullYear();
   let target = new Date(year, month - 1, day, 23, 59, 0);
-  if (target.getTime() < now.getTime() - 86_400_000) {
-    // 无月份的「D日截止」按最近的未来同日（下月）推断；有月份则按明年同日。
+  if (target.getTime() <= now.getTime()) {
+    // 已过/当前时刻的「D日截止」推进到未来：无月份→下月同日，有月份→明年同日。
+    // 不用 -86400000 容差，否则「25日截止」在 26 日仍返回已过期时间（监督 2026-11-26）。
     if (withMonth) {
       target = new Date(year + 1, month - 1, day, 23, 59, 0);
     } else {
@@ -79,17 +80,25 @@ function parseTonight(text: string, now: Date): ExpiryParseResult | null {
   if (!hasCue || !/(截止|结束|截团|开秒|准时开|秒杀)/.test(text)) return null;
   const hourMatch = text.match(/(?:今晚|今天|今夜)\s*(\d{1,2})\s*[:点]/);
   if (hourMatch) {
-    let h = Number(hourMatch[1]);
-    if (h >= 0 && h <= 24) {
-      // 「今晚8点/今晚0点」按晚间口径：0–11 视为次日凌晨/当晚 12 小时制 +12。
-      if (h < 12 && /今晚|今夜/.test(text)) h += 12;
-      if (h === 24) h = 23;
+    const raw = Number(hourMatch[1]);
+    if (raw >= 0 && raw <= 24) {
+      // 12 小时制下的「今晚」：8点→20:00；0点/12点→跨天到次日 00:00；24点→当天 23:59。
+      // 监督 2026-11-26：旧实现 h=0 得到 12:00、h=12 得到当天 12:00，均错。
+      let h = raw;
+      let dayOffset = 0;
+      if (/今晚|今夜/.test(text)) {
+        if (raw === 24) h = 23;
+        else if (raw === 0 || raw === 12) {
+          h = 0;
+          dayOffset = 1;
+        } else if (raw < 12) h += 12;
+      }
       const target = new Date(
         now.getFullYear(),
         now.getMonth(),
-        now.getDate(),
+        now.getDate() + dayOffset,
         h,
-        h === 23 && hourMatch[1] === "24" ? 59 : 0,
+        raw === 24 ? 59 : 0,
         0
       );
       return { expiresAt: wallClock(target), confidence: "high" };

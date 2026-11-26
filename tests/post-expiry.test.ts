@@ -37,6 +37,25 @@ test("今晚8点截团 → 20:00 高置信；今晚24点 → 23:59", () => {
   });
 });
 
+test("今晚0点/12点跨天到次日00:00，24点当天23:59（监督修复）", () => {
+  assert.deepEqual(parsePostExpiry({ title: "今晚0点截止" }, NOW), {
+    expiresAt: "2026-11-27 00:00",
+    confidence: "high",
+  });
+  assert.deepEqual(parsePostExpiry({ title: "今晚12点结束" }, NOW), {
+    expiresAt: "2026-11-27 00:00",
+    confidence: "high",
+  });
+});
+
+test("已过期的 D日截止 推进到未来，不返回过期时间（监督修复）", () => {
+  // NOW=11-26，"25日截止"已过 → 必须是下月 25 日，不能是 11-25。
+  const r = parsePostExpiry({ title: "1元抢，25日截止" }, NOW);
+  assert.equal(r.confidence, "high");
+  assert.equal(r.expiresAt, "2026-12-25 23:59");
+  assert.ok(new Date(r.expiresAt.replace(" ", "T")).getTime() > NOW.getTime());
+});
+
 test("模糊表达不臆造：限时/秒杀/今天/双11 → none", () => {
   for (const title of ["限时1024份", "秒杀929件", "今天天气好", "双11巅峰价6.8折", ""]) {
     assert.deepEqual(parsePostExpiry({ title }, NOW), { expiresAt: "", confidence: "none" }, title);
