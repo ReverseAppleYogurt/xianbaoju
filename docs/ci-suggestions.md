@@ -748,3 +748,18 @@
   3. 保持死代码，仅靠 `check-diff-scope.mjs:197-225` 对 `rules`/`writeAllow`/`forbidden` 的基线比对兜底（注意它不比 `scan`，放宽扫描面仍可绕过）。
 - **豁免风险**：低。方案 1 只加只读门禁，不改判定器判定、不放宽任何断言；首次提交 `DIFF_BASE_SHA` 为空时 `resolveBase` 回退根提交（与 diff-scope 同源），不会误伤。
 - **需要用户提供**：批准 1/2/3；若选 1，确认接受 artifacts 多一份 trust-root JSON；并一并决定 #38 悬置的 #32（工作树已有 `check-ps1.mjs` + `.negative.mjs`，8/8 全绿，但未获「值得做」批准，本轮未提交）。
+
+## #40 CI 建议单：`zh_hv` 票据测试用固定末位篡改，1/16 概率假红（2026-11-27，AI 提；交人批准改 `tests/**`）
+
+- **现象**：`artifacts/dead-unit-2026-11-26T14-05-02.txt` 的全量测试报 `# pass 518 / # fail 1`，失败用例 `not ok 61 - zh_hv 票据：伪造、过期、跨网段/UA/浏览器实例均拒绝`。2026-11-27 现场复跑全量 **552/552 全过、EXIT=0**（`20261012125003/_selftest_summary.txt`），同目录 `dead-flake-2026-11-26T14-05-02.txt` 单测 8 例连跑 3/3 全过 → 确认偶发 flake，非产品回归。
+- **根因（测试断言缺陷，非产品 bug）**：`tests/captcha-hardening.test.ts:43` 用 `` `${ticket.slice(0, -1)}0` `` 伪造签名，把末位**强制改成 `'0'`**；而签名是 hex（`src/lib/human-ticket-core.ts:29` 的 `digest("hex").slice(0, 32)`），末位本就是 `'0'` 的概率为 1/16。此时「篡改值 === 原值」，`verifyHumanTicket` 正确返回 `true`，而断言期望 `false`，于是假红。产品校验逻辑本身正确，不应改。
+- **建议改法（交人批准，AI 不自行改 `tests/**` 既有断言）**：把「固定写 `'0'`」改成「保证与原值不同」，例如：
+  ```ts
+  const last = ticket.at(-1);
+  const flipped = last === "0" ? "1" : "0";
+  assert.equal(verifyHumanTicket(`${ticket.slice(0, -1)}${flipped}`, "43.143.21.3", ua, vid, now), false);
+  ```
+  这样末位必然改变，签名校验必然失败，断言恒成立，不放宽任何既有断言。
+- **为何交人**：`constraints.json` 的 `trustLadder.authorization` 明确 `tests/**` 既有断言只能人类改；本次只出建议单，未动任何测试文件。
+- **同类区分**：与 #37（verify 只留 tail 吃掉失败用例名）不是同一问题——本单证据里用例名可见（`dead-unit` 自带 `FAILS=` 行）；本单是「测试自身确定性缺陷导致偶发红」，属新类别。
+- **证据**：`artifacts/dead-unit-2026-11-26T14-05-02.txt`、`artifacts/dead-flake-2026-11-26T14-05-02.txt`、`20261012125003/_selftest_summary.txt`。
