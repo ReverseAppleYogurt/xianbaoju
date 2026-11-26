@@ -69,6 +69,77 @@ test("低置信表达：今晚结束但无时刻 → low，expiresAt 空", () =>
   });
 });
 
+test("召回扩展：点分隔日期 12.31截止 / 截止3.31（已过则明年）", () => {
+  assert.deepEqual(parsePostExpiry({ title: "星巴克免费领毛毡相框 12.31截止" }, NOW), {
+    expiresAt: "2026-12-31 23:59",
+    confidence: "high",
+  });
+  assert.deepEqual(parsePostExpiry({ title: "境外消费首单5折 截止3.31" }, NOW), {
+    expiresAt: "2027-03-31 23:59",
+    confidence: "high",
+  });
+});
+
+test("召回扩展：26号截止 / 截止到30号", () => {
+  assert.deepEqual(parsePostExpiry({ title: "支付宝搜阿宝领寄件券 26号截止" }, NOW), {
+    expiresAt: "2026-11-26 23:59",
+    confidence: "high",
+  });
+  assert.deepEqual(parsePostExpiry({ title: "安踏返红包 截止到30号" }, NOW), {
+    expiresAt: "2026-11-30 23:59",
+    confidence: "high",
+  });
+});
+
+test("召回扩展：周五19点截止（NOW 是周四）→ 次日 19:00", () => {
+  assert.deepEqual(parsePostExpiry({ title: "黑眼圈社区 周五19点截止 20点瓜分" }, NOW), {
+    expiresAt: "2026-11-27 19:00",
+    confidence: "high",
+  });
+});
+
+test("召回扩展：18点结束（裸时刻）→ 当天 18:00", () => {
+  assert.deepEqual(parsePostExpiry({ title: "京东领购物金18点结束" }, NOW), {
+    expiresAt: "2026-11-26 18:00",
+    confidence: "high",
+  });
+});
+
+test("召回扩展：月底截止 / 最后一天 → 当天或当月末 23:59", () => {
+  assert.deepEqual(parsePostExpiry({ title: "工行八闽有礼 月底截止" }, NOW), {
+    expiresAt: "2026-11-30 23:59",
+    confidence: "high",
+  });
+  assert.deepEqual(parsePostExpiry({ title: "最后一天 淘宝闪购来伊份" }, NOW), {
+    expiresAt: "2026-11-26 23:59",
+    confidence: "high",
+  });
+});
+
+test("时刻歧义修复：7点15分结束 是 07:15，不是「15 分钟后」", () => {
+  assert.deepEqual(parsePostExpiry({ title: "淘宝1.1元限时优惠 7点15分结束" }, NOW), {
+    expiresAt: "2026-11-26 07:15",
+    confidence: "high",
+  });
+  // 反向回归：真正的相对时长仍按分钟算
+  assert.deepEqual(parsePostExpiry({ title: "红包 15分钟截止" }, NOW), {
+    expiresAt: "2026-11-26 10:15",
+    confidence: "high",
+  });
+});
+
+test("噪声不误判：券有效期/已结束叙述/无关文本 → none", () => {
+  for (const title of [
+    "麦当劳麦乐鸡块卷15元30万份7天有效期",
+    "先加购 可领25元惊喜红包 有效期5分钟",
+    "九方智投模拟赛结束了",
+    "青春结束了 第一本看完结的小说",
+    "组队活动已结束，反馈随机",
+  ]) {
+    assert.deepEqual(parsePostExpiry({ title }, NOW), { expiresAt: "", confidence: "none" }, title);
+  }
+});
+
 test("异常输入不抛：超长串 / null / 非法 now → none", () => {
   assert.deepEqual(parsePostExpiry({ title: "x".repeat(5000) + "15分钟截止" }, NOW), {
     expiresAt: "",
