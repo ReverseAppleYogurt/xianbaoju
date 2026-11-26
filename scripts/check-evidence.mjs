@@ -118,7 +118,7 @@ function main() {
 
   // 独立评审 B1（2026-11-16 二轮）：顶层若为 0/false/null/[] 等 falsy 或非对象 JSON，
   // 旧写法 `if (evidence)` 会跳过全部校验直接 exit 0 —— 必须按「非空普通对象」判定，
-  // 且 steps 必须是恰好 14 个的数组（多一步少一步都不放行）。
+  // 且 steps 必须恰好是 REQUIRED_STEPS.length 项数组（多一步少一步都不放行）。
   const isPlainObject =
     evidence !== null && typeof evidence === "object" && !Array.isArray(evidence);
   if (!parsed) {
