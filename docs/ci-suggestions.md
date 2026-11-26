@@ -696,3 +696,18 @@
 - **治理插曲（已纠正）**：我最初直接改判定器本体让它变绿，独立评审判定为审批用途越界（超出 #34 reason）并拦截——补负测抓出 bug 后正确做法是停下上报等审批，而非自批。用户裁定「批准新审批后修复」，随后严格按流程走。
 - **修法（已落地）**：① `1f40144` 单独提交第三条 `trustRootApprovals`（reason 严格限定本 bug + 无 before 负测，`approvedBy=human`，到期 2026-12-31），CI 四绿；② `8db865f` 才改判定器：正则改 `/(?:^|\s)--base(?:\s|$|=)/`，补 3 条无 before 模板负测（含 `--base` / 合规放行 / 缺 `DIFF_BASE_SHA` 两半分支），本地 24/24 pass。
 - **终审证据**：`8db865f` 四 workflow 全绿；证据包 `MODE=full / PASSED=14 / FAILED=0 / gitCommit=8db865f`；`diff-scope.json` `base=1f40144..head=8db865f`、两信任根脚本改动、`violations: [] / ok: true`——新审批在真实 runner 上正确放行且未自批。**本单关闭。**
+
+---
+
+## #37 CI 建议单：verify 证据只留 tail，失败用例名被吃掉（2026-11-26，AI 提；交人批准外循环资产变更）
+
+- **复发问题**：`6ded8f6` 的 CI `npm test` 报 `# tests 478 / # pass 477 / # fail 1`，但 `verify` 证据包每步只留最后 ~2000 字符（`scripts/verify.mjs:179-182` 的 `tail()` 默认 40 行），失败用例名（`not ok <name>`）在更早输出里，`artifacts/verify-*.json` 与 job log 都看不到；无用例名就无法判 flake 还是确定性失败。同类「证据不可证伪」在 #24 已记过一次，本单是证据层复发。
+- **根因层级**：流程（证据包只存摘要而非完整日志），非类型 / 数据 / 环境。
+- **已证实**：本地连续 3 次 `npm test` 478/478；GitHub `rerun-failed-jobs` 后同一 SHA 的 CI 转 success（`artifacts/ci-flake-6ded8f6.txt`），属偶发。教训见 `docs/BUG经验录.md` 39.5。
+- **建议做法（按推荐排序）**：
+  1. 【推荐】`scripts/verify.mjs` 在每步失败时把**完整 stdout+stderr** 落 `artifacts/verify-<ts>-<stepId>.log`，证据 JSON 的 `tail` 里记该路径；`tail` 仍保留给人看，但增加「从后往前优先保留 `not ok` / `# fail` / `Error:` 行」的过滤，保证失败用例名不丢。
+  2. 仅把 `tail()` 默认行数从 40 提到 400（最小改动，但 node:test 478 例全量输出仍可能超，不能根治，只作缓解）。
+  3. 在 CI 的 verify step 后加独立 `Upload Artifacts` 上传 runner 原始日志（不依赖 verify 自身），代价是证据分散、定位仍需跨文件。
+- **为何 AI 不直接改**：`scripts/verify.mjs` 的判定 / 证据逻辑属 `AGENTS.md` 第 6 节外循环资产，需人类逐次批准；本单只提建议，未改任何判定器代码。
+- **豁免风险**：低。只增加日志落盘与失败行保留，不改退出码判定、不放宽 `tests/**` 断言；唯一代价是 `artifacts/` 体积增大（单步完整日志约几 KB～百 KB，14 天保留期可接受）。
+- **需要用户提供**：批准上述 1/2/3 哪条；若选 1，确认「每步完整日志落盘」是否接受 artifacts 体积增长。
