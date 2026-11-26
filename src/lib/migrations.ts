@@ -465,6 +465,28 @@ export const MIGRATIONS: Migration[] = [
     },
     sql: [`ALTER TABLE posts ADD COLUMN expiry_confidence INTEGER NOT NULL DEFAULT 0`],
   },
+  {
+    // 失效自动评分（v23，2026-11-26）。原计划 v23 是 post_links_link_kind，
+    // 但联盟转链批次未开工且已决定不做链接体检，故该编号让给自动失效评分，link_kind 顺延。
+    // 三列一起加：分值、依据、打分时刻（用于增量巡检与误判排查）。
+    version: 23,
+    name: "posts_invalid_score",
+    guard: (db) => {
+      try {
+        db.run("SELECT invalid_score FROM posts LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [
+      `ALTER TABLE posts ADD COLUMN invalid_score INTEGER NOT NULL DEFAULT 0`,
+      `ALTER TABLE posts ADD COLUMN invalid_reason TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE posts ADD COLUMN invalid_checked_at TEXT NOT NULL DEFAULT ''`,
+      // 巡检只扫「未打分的已发布帖」，用部分索引控制写放大
+      `CREATE INDEX IF NOT EXISTS idx_posts_invalid ON posts(invalid_score) WHERE status = 'published'`,
+    ],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

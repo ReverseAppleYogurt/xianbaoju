@@ -56,6 +56,12 @@ const FEED_SELECT = `
 export const PAGE_SIZE = 50;
 
 /**
+ * 自动失效评分的隐藏阈值，必须与 `scripts/score-post-validity.mjs` 的默认 --threshold 一致。
+ * 达到即不进入列表/搜索/热榜，但详情页仍可访问（归档不 404）。
+ */
+export const INVALID_HIDE_SCORE = 50;
+
+/**
  * 列表排序统一构造：NULL 价永远排最后，置顶帖仍在最前。
  * FTS 分支保留原有 fts_rank 自算分（hits.score）作次级排序，不引入 SQL bm25() 函数。
  */
@@ -149,6 +155,10 @@ async function listPostsUncached(opts: {
   if (!opts.includeExpired) {
     where.push("(p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)");
     params.push(liveCutoff);
+    // 自动失效评分（scripts/score-post-validity.mjs 每日计算）：≥阈值不默认展示。
+    // 与「过期」双轨：过期靠文本解析，评分还能覆盖评论失效、超期、无图等信号。
+    where.push("p.invalid_score < ?");
+    params.push(INVALID_HIDE_SCORE);
   }
 
   if (opts.slug) {
@@ -258,8 +268,14 @@ async function listPostsUncached(opts: {
 
 /** 增量：比 since 更新的线报（用于 SSE 降级轮询） */
 export async function listNewer(since: number, slug?: string, limit = PAGE_SIZE) {
-  const where = ["p.status = 'published'", "p.id > ?"];
-  const params: unknown[] = [since];
+  // 与列表同口径：已过期/自动判定失效的帖不再推给前端（补采的老帖常是过期内容）
+  const where = [
+    "p.status = 'published'",
+    "p.id > ?",
+    "(p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)",
+    "p.invalid_score < ?",
+  ];
+  const params: unknown[] = [since, stamp(), INVALID_HIDE_SCORE];
   if (slug) {
     where.push("c.slug = ?");
     params.push(slug);
@@ -337,8 +353,10 @@ export async function getComments(postId: number, limit = 200): Promise<CommentR
 export async function getRelated(postId: number, channelId: number, limit = 6) {
   return all<FeedPost>(
     `${FEED_SELECT} WHERE p.status = 'published' AND p.channel_id = ? AND p.id <> ?
+       AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)
+       AND p.invalid_score < ?
      ORDER BY p.published_at DESC LIMIT ?`,
-    [channelId, postId, limit]
+    [channelId, postId, stamp(), INVALID_HIDE_SCORE, limit]
   );
 }
 
@@ -370,9 +388,11 @@ function rankPostsUncached(window: RankWindow, since: string) {
               + p.hot * 2 + p.pv * 0.02 AS score
      FROM posts p JOIN channels c ON c.id = p.channel_id
      WHERE p.status = 'published'
+       AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)
+       AND p.invalid_score < ?
      ORDER BY score DESC
      LIMIT 20`,
-    [since, since]
+    [since, since, stamp(), INVALID_HIDE_SCORE]
   );
 }
 
@@ -979,9 +999,9 @@ async function searchByFts(
   // liveCutoff 非空时同时隐藏高置信过期帖（与 listPosts 默认口径一致）；
   // 空串表示 includeExpired，归档/巡检搜索不隐藏。
   const expirySql = liveCutoff
-    ? " AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)"
+    ? " AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?) AND p.invalid_score < ?"
     : "";
-  const expiryArg = liveCutoff ? [liveCutoff] : [];
+  const expiryArg = liveCutoff ? [liveCutoff, INVALID_HIDE_SCORE] : [];
   // 计数只要 docid：省掉「命中行数」次 matchinfo + fts_rank 回调（9534 次）
   const totalRow = await one<{ c: number }>(
     `${FTS_HITS_CTE(false)}

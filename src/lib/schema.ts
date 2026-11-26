@@ -35,6 +35,13 @@ CREATE TABLE IF NOT EXISTS posts (
   expires_at TEXT NOT NULL DEFAULT '',
   -- 过期置信度：0 无 / 1 low（只做提示）/ 2 high（可参与「已过期不展示」）
   expiry_confidence INTEGER NOT NULL DEFAULT 0,
+  -- 失效评分 0–100（scripts/score-post-validity.mjs 自动计算，无需人工）：
+  -- 过期 +50 / 评论失效证据 +25~50 / 帖龄>90d +20 / 无图 +5，≥阈值自动不展示
+  invalid_score INTEGER NOT NULL DEFAULT 0,
+  -- 打分依据（逗号分隔，便于排查误判）：expired / comment_dead:N / stale / no_image
+  invalid_reason TEXT NOT NULL DEFAULT '',
+  -- 最近一次自动打分的时刻（站点墙钟）；空串 = 从未打分
+  invalid_checked_at TEXT NOT NULL DEFAULT '',
   fingerprint TEXT UNIQUE,
   created_at TEXT NOT NULL
 );

@@ -1,0 +1,39 @@
+#!/bin/bash
+# 每日自动失效评分（替代人工巡检，见 scripts/score-post-validity.mjs）。
+# - 脚本放宿主机持久目录 /srv/xianbaoju/deploy/，每次 cp 进 active 容器再执行
+#   （蓝绿重建会丢容器内副本）。
+# - flock 防重入；DB 走挂载卷 /app/data（web 与 web-g 共享同一份库）。
+# - 备份轮转由脚本 --keep-backups 2 控制，磁盘占用封顶 ~800MB。
+set -u
+LOCK=/tmp/validity-score.lock
+DEPLOY_DIR=/srv/xianbaoju/deploy
+LOG_PREFIX="[validity-score-cron]"
+
+exec 9>"$LOCK"
+if ! flock -n 9; then
+  echo "$LOG_PREFIX $(date -u +%FT%TZ) 已有实例在运行，跳过"
+  exit 0
+fi
+
+ACTIVE_FILE=/var/lib/xianbaoju/bluegreen.active
+if [ ! -f "$ACTIVE_FILE" ]; then
+  echo "$LOG_PREFIX $(date -u +%FT%TZ) 找不到 $ACTIVE_FILE，跳过"
+  exit 1
+fi
+CONTAINER=$(cut -d'|' -f1 "$ACTIVE_FILE")
+if [ -z "$CONTAINER" ]; then
+  echo "$LOG_PREFIX $(date -u +%FT%TZ) active 容器名为空，跳过"
+  exit 1
+fi
+if ! sudo docker inspect "$CONTAINER" >/dev/null 2>&1; then
+  echo "$LOG_PREFIX $(date -u +%FT%TZ) 容器 $CONTAINER 不存在，跳过"
+  exit 1
+fi
+
+echo "$LOG_PREFIX $(date -u +%FT%TZ) start active=$CONTAINER"
+sudo docker cp "$DEPLOY_DIR/score-post-validity.mjs" "$CONTAINER:/app/score-post-validity.mjs" >/dev/null
+sudo docker exec -w /app -e DB_PATH=/app/data/zhxb.db "$CONTAINER" \
+  node score-post-validity.mjs --apply --keep-backups 2 2>&1
+RC=$?
+echo "$LOG_PREFIX $(date -u +%FT%TZ) done rc=$RC"
+exit $RC

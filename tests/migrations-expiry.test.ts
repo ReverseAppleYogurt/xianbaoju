@@ -88,6 +88,26 @@ test("v22 给老库补 expiry_confidence，默认 0", () => {
   db.close();
 });
 
+test("v23 补失效评分三列 + 部分索引，默认 0/空", () => {
+  const db = oldDb();
+  for (const sql of migration(21).sql) db.run(sql);
+  for (const sql of migration(22).sql) db.run(sql);
+  for (const sql of migration(23).sql) db.run(sql);
+  const names = columnNames(db);
+  assert.ok(names.includes("invalid_score"));
+  assert.ok(names.includes("invalid_reason"));
+  assert.ok(names.includes("invalid_checked_at"));
+  assert.ok(indexNames(db).includes("idx_posts_invalid"));
+  db.run(
+    "INSERT INTO posts (channel_id,title,content,published_at,created_at) VALUES (1,'t','c','2026-11-26 10:00:00','2026-11-26 10:00:00')"
+  );
+  const res = db.exec("SELECT invalid_score, invalid_reason, invalid_checked_at FROM posts");
+  assert.equal(Number(res[0].values[0][0]), 0);
+  assert.equal(String(res[0].values[0][1]), "");
+  assert.equal(String(res[0].values[0][2]), "");
+  db.close();
+});
+
 test("guard：新库已有列时返回 true（跳过 SQL，避免 duplicate column 启动失败）", () => {
   const db = oldDb();
   for (const sql of migration(21).sql) db.run(sql);
