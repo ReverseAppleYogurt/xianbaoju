@@ -23,12 +23,24 @@ export default function PostGallery({
   const [xy, setXY] = useState({ x: 0, y: 0 });
   const [failed, setFailed] = useState<Record<number, boolean>>({});
   const drag = useRef<{ x: number; y: number } | null>(null);
+  const closeBtnRef = useRef<HTMLButtonElement>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const close = useCallback(() => {
     setOpen(-1);
     setZoom(1);
     setXY({ x: 0, y: 0 });
   }, []);
+
+  // 打开时聚焦关闭按钮；关闭后把焦点还给触发的缩略图（aria-modal 对话框必须管理焦点）
+  useEffect(() => {
+    if (open >= 0) {
+      closeBtnRef.current?.focus();
+      return;
+    }
+    triggerRef.current?.focus();
+    triggerRef.current = null;
+  }, [open]);
 
   useEffect(() => {
     if (open < 0) return;
@@ -65,7 +77,10 @@ export default function PostGallery({
               key={img.id || img.url}
               type="button"
               className={`post-gallery-item${first ? " is-lead" : ""}`}
-              onClick={() => setOpen(i)}
+              onClick={(e) => {
+                triggerRef.current = e.currentTarget;
+                setOpen(i);
+              }}
               aria-label={`放大：${alts?.[i] ?? `${alt} 图 ${i + 1}`}`}
             >
               {failed[i] ? (
@@ -130,10 +145,16 @@ export default function PostGallery({
               />
             )}
           </div>
-          <button type="button" className="lightbox-close" onClick={close} aria-label="关闭">
+          <button
+            ref={closeBtnRef}
+            type="button"
+            className="lightbox-close"
+            onClick={close}
+            aria-label="关闭"
+          >
             ×
           </button>
-          <span className="lightbox-count">
+          <span className="lightbox-count" aria-live="polite">
             {open + 1} / {images.length}
           </span>
         </div>

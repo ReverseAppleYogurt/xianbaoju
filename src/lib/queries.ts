@@ -693,23 +693,27 @@ export async function setFeedbackStatus(id: number, status: string) {
  * 返回 true 表示确实撤下了一条，false 表示已被处理或帖子状态已变。
  */
 export async function resolveFeedbackReport(feedbackId: number, postId: number): Promise<boolean> {
-  // 先用一条读确认三元组一致（反馈未处理 + 指向该帖 + 帖仍 published），
-  // 再用带同条件的两条 UPDATE 落盘；即便并发已被处理，条件 UPDATE 也不会误伤别的记录。
-  const valid = await one<{ c: number }>(
-    `SELECT COUNT(*) AS c FROM feedback f JOIN posts p ON p.id = f.post_id
-     WHERE f.id = ? AND f.post_id = ? AND f.status = 'open' AND p.status = 'published'`,
-    [feedbackId, postId]
-  );
-  if (!Number(valid?.c ?? 0)) return false;
-  await run(
-    `UPDATE feedback SET status = 'resolved' WHERE id = ? AND post_id = ? AND status = 'open'`,
-    [feedbackId, postId]
-  );
-  await run(
-    `UPDATE posts SET status = 'trash', reviewed_at = ? WHERE id = ? AND status = 'published'`,
-    [stamp(), postId]
-  );
-  return true;
+  // 两条条件 UPDATE 放进同一同步事务：任意一条影响 0 行就整体回滚，
+  // 杜绝「反馈关了但帖子没撤」的半写，也让返回值反映真实撤帖结果。
+  const store = await getStore();
+  return store.compat.raw.transaction(() => {
+    const db = store.compat.raw;
+    const feedbackChanged = db
+      .prepare(
+        `UPDATE feedback SET status = 'resolved'
+         WHERE id = ? AND post_id = ? AND status = 'open'`
+      )
+      .run(feedbackId, postId).changes;
+    if (!feedbackChanged) return false;
+    const postChanged = db
+      .prepare(
+        `UPDATE posts SET status = 'trash', reviewed_at = ?
+         WHERE id = ? AND status = 'published'`
+      )
+      .run(stamp(), postId).changes;
+    if (!postChanged) throw new Error("反馈指向的帖子已不在 published，回滚关单");
+    return true;
+  })();
 }
 
 export async function recentFeedbackExists(content: string, minutes = 10): Promise<boolean> {
@@ -1749,8 +1753,10 @@ export async function listRecentAutoReviewedIds(
   limit = 500
 ): Promise<Set<number>> {
   const since = stampMinutesAgo(sinceMinutes);
+  // 按最近审核时间倒序取前 N 个，避免 LIMIT 截断到任意子集让老草稿反复占名额（草稿饥饿）。
   const rows = await all<{ post_id: number }>(
-    `SELECT DISTINCT post_id FROM auto_review_log WHERE created_at >= ? LIMIT ?`,
+    `SELECT post_id FROM auto_review_log WHERE created_at >= ?
+     GROUP BY post_id ORDER BY MAX(created_at) DESC LIMIT ?`,
     [since, limit]
   );
   return new Set(rows.map((r) => Number(r.post_id)));

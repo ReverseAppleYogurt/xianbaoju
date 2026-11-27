@@ -12,13 +12,12 @@ export const test = base.extend<{ errors: string[] }>({
     page.on("console", (msg) => {
       if (msg.type() !== "error") return;
       const text = msg.text();
-      // favicon 与主动取消的请求不算缺陷
-      if (
-        /favicon\.ico|ERR_ABORTED|Failed to load resource: the server responded with a status of 404/.test(
-          text
-        )
-      ) {
-        return;
+      // 只豁免主动取消的请求；favicon 的 404 需结合来源 URL 判断，
+      // 其它 404（chunk / API / 图片代理）是真实缺陷，不能被笼统吞掉。
+      if (/ERR_ABORTED/.test(text)) return;
+      if (/404/.test(text)) {
+        const url = msg.location().url ?? "";
+        if (/favicon\.ico/.test(url)) return;
       }
       errors.push(`console: ${text}`);
     });

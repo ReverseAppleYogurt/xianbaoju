@@ -34,7 +34,7 @@ export default async function AccountPage({
   if (!user) redirect("/login?next=/settings/account");
 
   return (
-    <main className="wrap narrow">
+    <div className="wrap narrow">
       <h1>账号与隐私</h1>
       <p className="dim">
         账号：{user.email}（{user.nickname}）
@@ -88,6 +88,6 @@ export default async function AccountPage({
           </button>
         </form>
       </section>
-    </main>
+    </div>
   );
 }

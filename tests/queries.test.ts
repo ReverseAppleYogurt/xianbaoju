@@ -570,3 +570,55 @@ test("自动审核 approve 写入 reviewed_at（自审成果不被启动复检�
   assert.equal(row?.status, "published");
   assert.equal(row?.reviewed_at, "2026-11-22 12:00:00", "自审 approve 应写 reviewed_at");
 });
+
+test("冷却集只取最近审核的 N 个 post_id（LIMIT 不截到任意旧子集）", async () => {
+  await freshDb();
+  const ids: number[] = [];
+  for (let i = 0; i < 6; i++) {
+    const id = await seedPost({ title: `冷却集测试 ${i}` });
+    ids.push(id);
+    await db.insert(
+      `INSERT INTO auto_review_log (post_id, action, created_at) VALUES (?, 'shadow', ?)`,
+      [id, stampMinutesAgo(5 - i)]
+    );
+  }
+  const cooled = await queries.listRecentAutoReviewedIds(60, 2);
+  // 最近审核的是 i=5、i=4（created_at 最新），不是最早的 i=0、i=1
+  assert.equal(cooled.size, 2);
+  assert.ok(cooled.has(ids[5]) && cooled.has(ids[4]), "应取最近审核的 2 个，而非任意子集");
+});
+
+test("失效举报处理：反馈关单与撤帖在同一事务，帖子已撤下时不谎报成功", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "被举报失效的线报", status: "published" });
+  const fid = await db.insert(
+    `INSERT INTO feedback (content, post_id, status, created_at) VALUES (?, ?, 'open', ?)`,
+    ["举报：券已失效", id, stampMinutesAgo(0)]
+  );
+
+  assert.equal(await queries.resolveFeedbackReport(fid, id), true, "首次处理应成功撤帖");
+  assert.equal(
+    (await db.one<{ status: string }>("SELECT status FROM feedback WHERE id = ?", [fid]))?.status,
+    "resolved"
+  );
+  assert.equal(
+    (await db.one<{ status: string }>("SELECT status FROM posts WHERE id = ?", [id]))?.status,
+    "trash"
+  );
+
+  // 帖子已被他人撤下后再处理同一反馈：反馈已非 open，返回 false 且不再写库
+  assert.equal(await queries.resolveFeedbackReport(fid, id), false, "已处理反馈不得重复返回成功");
+
+  // 回滚分支：反馈仍 open 但帖子已非 published → throw 回滚，反馈必须仍为 open（不被半写关掉）
+  const id2 = await seedPost({ title: "并发被撤的线报", status: "trash" });
+  const fid2 = await db.insert(
+    `INSERT INTO feedback (content, post_id, status, created_at) VALUES (?, ?, 'open', ?)`,
+    ["举报：并发撤帖", id2, stampMinutesAgo(0)]
+  );
+  await assert.rejects(() => queries.resolveFeedbackReport(fid2, id2), /回滚/);
+  assert.equal(
+    (await db.one<{ status: string }>("SELECT status FROM feedback WHERE id = ?", [fid2]))?.status,
+    "open",
+    "帖子已非 published 时反馈关单必须随事务回滚"
+  );
+});

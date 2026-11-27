@@ -47,7 +47,7 @@ src/app/            路由与页面（(site) 前台 / admin 后台 / api 路由�
 src/lib/            纯逻辑与数据访问（queries.ts 是数据访问唯一入口）
 src/proxy.ts        Next 16 中间件（CSP/nonce、/admin 闸门）；不要再建 middleware.ts，两者共存直接 build 失败
 scripts/            验证、采集、回填、备份、dev 守护（见第 3 节）
-tests/              node:test 单测（数量以 npm test 现场输出为准，v0.9.36 记录 478 例）
+tests/              node:test 单测（数量以 npm test 现场输出为准，勿写会过期的快照数字）
 deploy/             服务器初始化、nginx、cron、部署后验收
 docs/               规范、经验、待办、压测报告、功能地图 features/（见第 6 节）
 data/zhxb.db        SQLite 主库（gitignore）

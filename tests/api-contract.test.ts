@@ -149,10 +149,11 @@ test("GET /facts.json 返回机器可读事实索引", async () => {
   };
   assert.equal(body.schema_version, "1.0");
   assert.ok(Array.isArray(body.items));
-  if (body.items[0]) {
-    assert.match(body.items[0].links.canonical, /\/p\/\d+$/);
-    assert.match(body.items[0].links.markdown, /\.md$/);
-    assert.match(body.items[0].links.facts, /\.facts\.json$/);
+  assert.ok(body.items.length > 0, "facts 索引应至少包含一条，空索引会让链接格式断言静默跳过");
+  for (const item of body.items) {
+    assert.match(item.links.canonical, /\/p\/\d+$/);
+    assert.match(item.links.markdown, /\.md$/);
+    assert.match(item.links.facts, /\.facts\.json$/);
   }
 });
 

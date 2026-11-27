@@ -763,3 +763,16 @@
 - **为何交人**：`constraints.json` 的 `trustLadder.authorization` 明确 `tests/**` 既有断言只能人类改；本次只出建议单，未动任何测试文件。
 - **同类区分**：与 #37（verify 只留 tail 吃掉失败用例名）不是同一问题——本单证据里用例名可见（`dead-unit` 自带 `FAILS=` 行）；本单是「测试自身确定性缺陷导致偶发红」，属新类别。
 - **证据**：`artifacts/dead-unit-2026-11-26T14-05-02.txt`、`artifacts/dead-flake-2026-11-26T14-05-02.txt`、`20261012125003/_selftest_summary.txt`。
+
+## #41 CI 建议单：四领域扫描的可信根盲区与测试隔离缺口（2026-11-27，AI 提；外循环资产交人）
+
+> 来源：2026-11-27 工程管理 / 逻辑 bug / 前端 UX / 交互测试四领域并行扫描 + 独立评审逐条 file:line 复核。本次已自行落地 B1/B2/B3/B4、C1/C2/C3/C4、D3/D4、A4（普通源码/文档）；以下均为「外循环资产 / 判定器本体 / 人类专属动作」，AI 不自行改，逐条交人。
+
+1. **【阻断·外循环】放行判定脚本不在信任根保护清单** — `scripts/check-diff-scope.mjs:227-231` 的 `trustFiles` 只含 `check-diff-scope*`、`ci.yml`；而 `scripts/verify.mjs`（步骤表）、`scripts/check-evidence.mjs`（`REQUIRED_STEPS`/mode 判定）都在 `writeAllow` 内却不受逐字比对。一个 PR 可同时删减 verify 步骤并放宽 check-evidence 判定，CI 仍宣布全绿。建议：把这两个脚本纳入 `trustFiles`（或设安全锚点），走先审批后改动的信任根流程。需人批准 `check-diff-scope.mjs`（判定器本体）。
+2. **【重要·外循环】verify 证据无 startedHead/endedHead 双锚** — `scripts/verify.mjs:277-297` 只在结束时取 `gitCommit`，开头 :205 未落盘起始 HEAD。并发提交时无法证明「这些步骤跑的就是该 commit」。属增强（AGENTS.md:99 只要求「git commit 有则记」），非现行违规。建议：起止双锚 + `check-evidence.mjs` 校验一致性（#18 gate2 登记未落地）。
+3. **【一般·外循环】emergency 门禁无 artifact 上传** — `.github/workflows/emergency.yml:19-35` 全 `run:` 步、无 `upload-artifact`，`check-guards.mjs` 产出的 `artifacts/guards-meta-*.json` 随 runner 销毁。注意：`docs/INCIDENT-RESPONSE.md:103,118` 明确 emergency 未接放行判定，属既定设计，严重性不应夸大。建议：加 `if: always()` 上传作为审计留痕，`if-no-files-found: error`。
+4. **【需验证·严格度】E2E / 契约 / smoke 固定端口与共享 db** — `playwright.config.ts:13`（`E2E_PORT||3200`，非硬编码）、`scripts/e2e-server.mjs:15`（固定 `data/e2e.db`）、`tests/api-contract.test.ts:10`（`CONTRACT_PORT||3301`）、`scripts/smoke.mjs:23`（3100）：verify 串行 + 独立 runner 下不冲突；仅同机并发会互相覆盖。建议：动态空闲端口 + per-PID db 文件名；`playwright.config.ts` 属检查严格度外循环资产，需人批准。
+5. **【需验证·人类专属】GOLDEN_UPDATE 残留可重写基线并空跑** — `tests/golden-snapshot.test.ts:33,117-127` 顶层按 `GOLDEN_UPDATE=1` 重写 expected.json 且快照用例直接 return；AGENTS.md:152 明示这是人类动作，CI 配置中搜索该变量 0 命中，未见实际残留。建议：加 `NODE_TEST_CONTEXT` 检测禁止测试运行器下 UPDATE；此文件属人类专属口径，AI 不自行改。
+6. **已证伪，勿再报**：`src/lib/ingest.ts:432` 的 `unshift({title})` 看似未 shortenTitle，但 `:229,:232` 入候选池与 `:222` dedupeKey 均已 `shortenTitle`，`src/lib/ai.ts:75-82` 的 clip 幂等，「批内重复帖漏判」不成立。
+
+- **本次自行落地的对照**：B1 `queries.ts` 冷却集确定性排序 + 测试；B2 `resolveFeedbackReport` 同步事务 + 测试；B3 admin sources 每次请求取 now；B4 `ipPrefix` IPv6 规范化 + 测试；C1 sidebar 补排行/感兴趣入口；C2 feed 更多操作按钮 + Esc/Tab + 焦点归还；C3 灯箱焦点管理 + aria-live；D3 fixtures 只豁免 favicon 404；D4 facts.json 非空+遍历断言；A4 INDEX 478→现场口径。

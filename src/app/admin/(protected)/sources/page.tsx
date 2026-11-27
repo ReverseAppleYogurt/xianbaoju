@@ -44,10 +44,12 @@ const BADGE_BASE: CSSProperties = {
 };
 
 /**
- * 渲染时刻：组件 render 期间直接调 Date.now() 会触发 react-hooks/purity，
- * 这里取模块加载时刻作统一基准（页面本身 force-dynamic，每次请求都会重新求值）。
+ * Server Component 每次请求都会重新执行函数体，用 helper 取当前时刻；
+ * 直接在 render 里调 Date.now() 会被 react-hooks/purity 规则拦（见原模块级常量注释的历史）。
  */
-const RENDER_AT = Date.now();
+function requestNow(): number {
+  return Date.now();
+}
 
 /** 停摆阈值：max(interval_min, 5) × 3 分钟 */
 function staleLimitMinutes(intervalMin: number): number {
@@ -77,7 +79,7 @@ type HealthBadge = {
  * 「最近 N 轮」的完整历史；因此「零产出」用可见范围内的连续轮次判断，够不到 N 轮时
  * 只代表「可见范围内连续零产出」，title 里会写明轮次数。
  */
-function sourceHealth(source: Source, recent: SourceRun[]): HealthBadge {
+function sourceHealth(source: Source, recent: SourceRun[], now: number): HealthBadge {
   const total = Number(source.total_runs);
   const ok = Number(source.ok_runs);
   const rate = total > 0 ? Math.round((ok / total) * 100) : 0;
@@ -94,7 +96,7 @@ function sourceHealth(source: Source, recent: SourceRun[]): HealthBadge {
   const limit = staleLimitMinutes(Number(source.interval_min));
   const last = source.last_run_at ? parseStamp(source.last_run_at) : null;
   const lastMs = last ? last.getTime() : NaN;
-  const elapsedMin = Number.isFinite(lastMs) ? Math.floor((RENDER_AT - lastMs) / 60_000) : NaN;
+  const elapsedMin = Number.isFinite(lastMs) ? Math.floor((now - lastMs) / 60_000) : NaN;
 
   if (!Number.isFinite(elapsedMin)) {
     return {
@@ -170,6 +172,9 @@ export default async function AdminSources() {
     brokenLinkCount(),
     listBrokenLinks(8),
   ]);
+
+  // 每次请求取一次当前时刻，传给健康判定，避免模块级常量在服务长期运行时固化「距今多久」。
+  const now = requestNow();
 
   /** 「最近运行」表固定展示的条数 */
   const shownRuns = runs.slice(0, 12);
@@ -258,7 +263,7 @@ export default async function AdminSources() {
         <tbody>
           {sources.map((s) => {
             const rate = s.total_runs ? Math.round((s.ok_runs / s.total_runs) * 100) : 0;
-            const health = sourceHealth(s, recentBySource.get(s.id) ?? []);
+            const health = sourceHealth(s, recentBySource.get(s.id) ?? [], now);
             return (
               <tr key={s.id}>
                 <td className="mono">{s.id}</td>

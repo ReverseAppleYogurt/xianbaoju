@@ -55,6 +55,8 @@ export default function Feed({
   const [toast, setToast] = useState<string | null>(null);
   const [pill, setPill] = useState(0);
   const [menu, setMenu] = useState<{ x: number; y: number; post: FeedPost } | null>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const menuTriggerRef = useRef<HTMLButtonElement | null>(null);
   // 搜索页传 keyword（"empty" 表示空搜索），据此高亮命中词
   const terms = useMemo(
     () => (keyword && keyword !== "empty" ? extractTerms(keyword) : []),
@@ -284,7 +286,15 @@ export default function Feed({
     const post = itemsRef.current.find((p) => p.id === Number(li.dataset.id));
     if (!post) return;
     e.preventDefault();
+    // 右键不是从「更多操作」按钮触发，清掉旧 trigger 避免关闭时焦点归到上一次的按钮
+    menuTriggerRef.current = null;
     setMenu({ x: e.clientX, y: e.clientY, post });
+  };
+
+  /** 键盘用户从「更多操作」按钮打开同一菜单（右键/长按对键盘不可用） */
+  const openMenuFromKeyboard = (e: React.MouseEvent<HTMLButtonElement>, post: FeedPost) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    setMenu({ x: rect.left, y: rect.bottom + 4, post });
   };
 
   /* ---------- 长按 500ms 唤起同一个菜单（手机上既没有 hover 也没有右键） ---------- */
@@ -312,6 +322,7 @@ export default function Feed({
       longPressAt.current = Date.now();
       hoverId.current = null;
       tipPoint.current = null;
+      menuTriggerRef.current = null; // 长按同右键，不归位到上一次的按钮
       setTip(null);
       // 坐标夹取复用菜单渲染里的 innerWidth - 190 逻辑
       setMenu({ x, y, post });
@@ -346,6 +357,16 @@ export default function Feed({
     e.stopPropagation();
   };
 
+  const menuPostId = menu?.post.id ?? null;
+  useEffect(() => {
+    if (menuPostId === null) return;
+    // 打开时把焦点移入菜单首个按钮，关闭后归还触发按钮
+    menuRef.current?.querySelector<HTMLButtonElement>("button")?.focus();
+    return () => {
+      menuTriggerRef.current?.focus();
+    };
+  }, [menuPostId]);
+
   useEffect(() => {
     if (!menu) return;
     const close = () => {
@@ -353,10 +374,24 @@ export default function Feed({
       if (Date.now() - longPressAt.current < 700) return;
       setMenu(null);
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setMenu(null);
+        return;
+      }
+      if (e.key === "Tab" && menuRef.current?.contains(document.activeElement)) {
+        // Tab 离开菜单时关闭，避免菜单与背后内容同时可聚焦
+        queueMicrotask(() => {
+          if (!menuRef.current?.contains(document.activeElement)) setMenu(null);
+        });
+      }
+    };
     document.addEventListener("click", close);
+    document.addEventListener("keydown", onKey);
     window.addEventListener("scroll", close, { passive: true });
     return () => {
       document.removeEventListener("click", close);
+      document.removeEventListener("keydown", onKey);
       window.removeEventListener("scroll", close);
     };
   }, [menu]);
@@ -464,6 +499,25 @@ export default function Feed({
                 </Link>
                 <div style={{ display: "flex", justifyContent: "flex-end", padding: "0 8px 4px" }}>
                   <StarButton postId={p.id} compact />
+                  <button
+                    type="button"
+                    aria-label={`更多操作：${p.title.slice(0, 40)}`}
+                    aria-haspopup="menu"
+                    onClick={(e) => {
+                      menuTriggerRef.current = e.currentTarget;
+                      openMenuFromKeyboard(e, p);
+                    }}
+                    style={{
+                      background: "none",
+                      border: 0,
+                      cursor: "pointer",
+                      padding: "0 4px",
+                      fontSize: 13,
+                      lineHeight: 1,
+                    }}
+                  >
+                    ⋯
+                  </button>
                 </div>
               </li>
               {ad && index === Math.max(0, ad.position - 1) ? (
@@ -533,7 +587,10 @@ export default function Feed({
 
       {menu && (
         <div
+          ref={menuRef}
           className="contextmenu"
+          role="menu"
+          aria-label="线报操作"
           style={{
             position: "fixed",
             left: Math.min(menu.x, (typeof window !== "undefined" ? window.innerWidth : 800) - 190),

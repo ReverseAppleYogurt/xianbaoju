@@ -23,6 +23,12 @@ const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
 test("请求指纹只保留粗粒度前缀与 UA 大类", () => {
   assert.equal(ipPrefix("43.143.21.3"), "43.143.21.0/24");
   assert.equal(ipPrefix("2001:db8:1234:5678::1"), "2001:db8:1234::/48");
+  // IPv6 同一 /48 的不同写法必须归一到同一前缀，否则票据/限流桶被拆分
+  assert.equal(ipPrefix("2001:db8:1234::1"), "2001:db8:1234::/48");
+  assert.equal(ipPrefix("2001:0db8:1234:0000:0000:0000:0000:0001"), "2001:db8:1234::/48");
+  assert.equal(ipPrefix("2001:DB8:1234:abcd::1"), "2001:db8:1234::/48");
+  assert.equal(ipPrefix("2001:db8:1234::1%eth0"), "2001:db8:1234::/48");
+  assert.equal(ipPrefix("::ffff:192.0.2.1"), "0:0:0::/48");
   assert.equal(ipPrefix("local"), "local");
   assert.equal(uaClass("Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)"), "mobile");
   assert.equal(uaClass("GPTBot/1.0"), "bot");

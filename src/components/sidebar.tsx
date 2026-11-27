@@ -71,6 +71,12 @@ export default function Sidebar({
         <SideLink href="/push" className="side-link">
           线报推送
         </SideLink>
+        <SideLink href="/rank/1h" className="side-link">
+          热门排行
+        </SideLink>
+        <SideLink href="/interest" className="side-link">
+          感兴趣
+        </SideLink>
         <SideLink href="/nav" className="side-link">
           全部频道
         </SideLink>
