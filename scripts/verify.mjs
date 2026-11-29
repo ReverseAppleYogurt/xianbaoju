@@ -193,6 +193,9 @@ function main() {
   }
 
   const startedAt = new Date();
+  // #41 第 2 项：起止 HEAD 双锚。开头与结尾各取一次，并发提交时两值不同，
+  // check-evidence.mjs 会据此拒绝放行（证明这批步骤并非全部跑在同一个 commit 上）。
+  const startedHead = gitCommit();
   const stamp = timestamp();
   const jsonPath = join(ARTIFACTS, `verify-${stamp}.json`);
   const logPath = join(ARTIFACTS, `verify-${stamp}.log`);
@@ -289,6 +292,9 @@ function main() {
       node: process.version,
       platform: `${process.platform}-${process.arch}`,
       gitCommit: gitCommit(),
+      // #41 第 2 项：起止双锚，保留 gitCommit 兼容既有门禁与下游消费者。
+      startedHead,
+      endedHead: gitCommit(),
       cwd: ROOT,
     },
     summary: {

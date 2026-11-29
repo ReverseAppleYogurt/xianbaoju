@@ -32,3 +32,15 @@ jobs:
       - run: node scripts/check-guards.mjs
       - run: node scripts/check-guards.negative.mjs
       - run: node scripts/remote-exec.negative.mjs
+      # #41 第 3 项：guard 证据此前随 runner 销毁，审计无法追溯。
+      # emergency 不接放行判定，这里只补审计留痕（if: always() 保留失败运行的证据）。
+      - name: 上传 emergency guard 审计证据
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: emergency-guard-evidence
+          path: |
+            artifacts/guards-meta-*.json
+            artifacts/*guard*.json
+          if-no-files-found: ignore
+          retention-days: 14

@@ -79,6 +79,11 @@ function headCommit() {
   }
 }
 
+function startsWithShort(a, b) {
+  if (typeof a !== "string" || typeof b !== "string") return false;
+  return a.startsWith(b) || b.startsWith(a);
+}
+
 function latestEvidence() {
   if (!existsSync(ARTIFACTS)) return null;
   const files = readdirSync(ARTIFACTS)
@@ -167,6 +172,25 @@ function main() {
         `gitCommit 锚点不一致：证据=${commit}，当前 HEAD/期望=${expected}（证据可能来自旧提交，或用 GITHUB_SHA 伪造）`
       );
     else ok(`gitCommit 锚点一致：${commit}`);
+
+    // #41 第 2 项：起止 HEAD 双锚。并发提交会让 verify 的步骤跨两个 commit，
+    // 此时 startedHead !== endedHead，证据不能证明「这批步骤跑的是同一个 commit」。
+    // 旧证据包无双锚字段时按缺失处理（增强，不放宽）。
+    const startedHead = evidence.environment?.startedHead;
+    const endedHead = evidence.environment?.endedHead;
+    if (!startedHead || !endedHead) {
+      bad(
+        `起止 HEAD 双锚缺失：startedHead=${JSON.stringify(startedHead)} endedHead=${JSON.stringify(endedHead)}`
+      );
+    } else if (startedHead !== endedHead) {
+      bad(
+        `起止 HEAD 不一致：started=${startedHead} ended=${endedHead}（verify 期间发生并发提交，步骤跨 commit）`
+      );
+    } else if (startsWithShort(commit, startedHead) || startsWithShort(startedHead, commit)) {
+      ok(`起止 HEAD 双锚一致：${startedHead}`);
+    } else {
+      bad(`双锚与 gitCommit 不符：started=${startedHead} ended=${endedHead} gitCommit=${commit}`);
+    }
   }
 
   console.log(`放行证据门禁：${target}`);
