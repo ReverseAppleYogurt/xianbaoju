@@ -94,7 +94,7 @@ npm run loadtest     # 压测，报告写 docs/
 
 - CI：`.github/workflows/ci.yml`，push/PR 跑 `npm run verify -- --full`（约束/护栏/生产配置/风格/lint/类型/单测/构建/冒烟/契约/安全 E2E 共 14 步）+ `check-evidence.mjs` 放行证据门禁（mode/锚点/步骤集合机器校验）
 - Docker：`.github/workflows/docker.yml`，干净 runner 上 compose 构建 + 运行期验证（**放行必绿之一**）
-- E2E：独立工作流 `.github/workflows/e2e.yml`，构建后跑 Playwright 桌面 + 移动端（不含视觉基线）；稳定性压测 `soak.yml` 每周一跑 30 分钟
+- E2E：独立工作流 `.github/workflows/e2e.yml`（2026-11-29 起每周一 + 手动，浏览器层用例由 `ci.yml` 的 verify --full 覆盖），构建后跑 Playwright 桌面 + 移动端（不含视觉基线）；稳定性压测 `soak.yml` 2026-11-29 起仅手动触发（原每周 31 分钟占满免费额度）
 - 安全扫描：CodeQL 目前**仅手动触发**（私有仓库 GHAS 许可未开通，开通后恢复 push/PR/schedule）；Dependabot（npm 周更 / Actions 月更）
 - 放行只看 `ci.yml` + `docker.yml` 双绿（另看 emergency 门禁），判据见 `AGENTS.md` 第 2 节
 - 规范与流程：`docs/工程规范.md`；扫描记录：`docs/质量检查.md`；**已踩过的坑与证伪结论：`docs/BUG经验录.md`**

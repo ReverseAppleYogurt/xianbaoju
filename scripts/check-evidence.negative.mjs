@@ -34,7 +34,10 @@ const base = () => ({
   ok: true,
   summary: { total: STEPS.length, passed: STEPS.length, failed: 0, skipped: 0 },
   steps: STEPS.map((id) => ({ id, status: "pass", exitCode: 0 })),
-  environment: { gitCommit: "deadbeef" },
+  // #41 第 2 项起 check-evidence.mjs 要求起止 HEAD 双锚；正向基线必须带齐，
+  // 否则「基线完整证据包 exit=0」会被双锚缺失误伤，check-guards 连带假红。
+  // 下面 7 个负向用例不变，断言不放宽。
+  environment: { gitCommit: "deadbeef", startedHead: "deadbeef", endedHead: "deadbeef" },
 });
 
 function run(label, mutate, wantExit, hint) {

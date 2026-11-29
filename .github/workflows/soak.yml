@@ -1,9 +1,10 @@
 name: Soak
 
 on:
-  schedule:
-    # 每周一 05:00（UTC）跑 30 分钟稳定性压测
-    - cron: "0 5 * * 1"
+  # 2026-11-29 额度精简：个人免费账户私有仓库只有 200 分钟/月，
+  # 实测本 job 单次 31 分钟、每周跑约 133 分钟/月，是额度消耗大头。
+  # 改为手动触发；需要稳定性压测时在 Actions 页手动 dispatch，
+  # 默认 duration 仍为 600 秒（命令行 fallback 1800 秒只在无 inputs 时生效）。
   workflow_dispatch:
     inputs:
       duration:

@@ -127,7 +127,7 @@ npm scripts（按用途分组，完整表见 `package.json`）：
 - 存量回填脚本（`cjx8-detail-backfill` / `cjx8-image-backfill` 等）与两条回填 cron 已于 2026-11-12 下线（cjx8 收敛为官方 OpenAPI 单源）；详情回填仍可通过 `POST /api/worker/run` 的 `backfillDetail` / `backfillPostId(s)` 参数按需触发，图片随新采集入库。
 - `deploy/verify-deployment.sh`：**部署后真机验收**（PASS/FAIL 必检 + TODO 待落地），在服务器上跑。
 
-CI（`.github/workflows/`）：`ci.yml`（verify --full + `check-evidence.mjs` 放行证据门禁 + 证据上传）、`docker.yml`（干净 runner 构建 + 运行期验证）、`e2e.yml`、`soak.yml`、`codeql.yml`、`emergency.yml`（应急门禁）。**放行只看前两个**，这两个保持 push/PR 触发；其余四个为省免费额度已改为定时/手动：`e2e.yml` 每周一 06:00 UTC + `workflow_dispatch`（浏览器层用例由 `ci.yml` 的 verify --full 覆盖）、`emergency.yml` 每周一 06:30 UTC + `workflow_dispatch`（放行前手动跑一次留痕）、`soak.yml` 每周一 05:00 UTC、`codeql.yml` 仅手动。证据门禁机器校验 mode/failed/步骤集合/gitCommit 锚点，CI/Docker 双绿仍需外部查询（见 `check-evidence.mjs` 头部）。六个 workflow 均已加 `concurrency` 防并发覆盖（2026-11-16 扫描 M5），证据保留期统一 14 天。
+CI（`.github/workflows/`）：`ci.yml`（verify --full + `check-evidence.mjs` 放行证据门禁 + 证据上传）、`docker.yml`（干净 runner 构建 + 运行期验证）、`e2e.yml`、`soak.yml`、`codeql.yml`、`emergency.yml`（应急门禁）。**放行只看前两个**，这两个保持 push/PR 触发；其余四个为省免费额度已改为定时/手动：`e2e.yml` 每周一 06:00 UTC + `workflow_dispatch`（浏览器层用例由 `ci.yml` 的 verify --full 覆盖）、`emergency.yml` 每周一 06:30 UTC + `workflow_dispatch`（放行前手动跑一次留痕）、`soak.yml` 2026-11-29 起改为仅手动（原每周一 05:00 UTC 的 31 分钟压测是免费额度大头）、`codeql.yml` 仅手动。证据门禁机器校验 mode/failed/步骤集合/gitCommit 锚点，CI/Docker 双绿仍需外部查询（见 `check-evidence.mjs` 头部）。六个 workflow 均已加 `concurrency` 防并发覆盖（2026-11-16 扫描 M5），证据保留期统一 14 天。
 
 Windows 侧红线：含中文的 `.ps1` 必须 UTF-8 **带 BOM**（否则 PowerShell 5 按 GBK 解析直接语法崩）；复杂命令一律落 `.ps1` 用 `-File` 执行，行内 `powershell -Command` 的 `$` 会被外层 shell 吃掉。
 
