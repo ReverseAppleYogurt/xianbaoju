@@ -227,6 +227,10 @@ function trustRootViolations(base, config, writable, forbidden) {
   const trustFiles = [
     "scripts/check-diff-scope.mjs",
     "scripts/check-diff-scope.negative.mjs",
+    // #41 A1：放行判定链上的两个脚本也纳入逐字比对，堵住「同时删减 verify 步骤
+    // 并放宽 check-evidence 判定仍全绿」的信任根盲区（用户 2026-11-28 批准）。
+    "scripts/verify.mjs",
+    "scripts/check-evidence.mjs",
     ".github/workflows/ci.yml",
   ];
   for (const file of trustFiles) {

@@ -23,6 +23,10 @@ function scaffold(name, opts = {}) {
   fs.mkdirSync(path.join(d, "scripts"), { recursive: true });
   fs.mkdirSync(path.join(d, ".github", "workflows"), { recursive: true });
   fs.copyFileSync(CHECKER, path.join(d, "scripts", "check-diff-scope.mjs"));
+  // #41 A1：verify.mjs / check-evidence.mjs 也进了 trustFiles，夹具必须有这两份文件，
+  // 否则 gitShow(base:file) 返回 null 会被判定器 continue 跳过，负测形同虚设。
+  fs.copyFileSync(path.join(here, "verify.mjs"), path.join(d, "scripts", "verify.mjs"));
+  fs.copyFileSync(path.join(here, "check-evidence.mjs"), path.join(d, "scripts", "check-evidence.mjs"));
   // 审批条目来自真实 constraints.json。需要构造「基线无审批」场景时在此裁掉，
   // 用来验证防自批：同一次提交里加审批不能让判定器改动放行。
   const cfg = JSON.parse(fs.readFileSync(CONFIG, "utf8"));
@@ -450,6 +454,35 @@ runGateIntroCase(
   "      - name: 改动路径白名单门禁\n        run: node scripts/check-diff-scope.mjs --out artifacts/diff-scope.json",
   true
 );
+// #41 A1 信任根扩大：verify.mjs / check-evidence.mjs 纳入 trustFiles 后，
+// 改动它们需人工审批，无审批必须被抓（用户 2026-11-28 批准 A1，审批先单独合并）。
+runCase(
+  "A1 正向：verify.mjs 未改动放行",
+  (d) => {
+    fs.mkdirSync(path.join(d, "src"), { recursive: true });
+    fs.writeFileSync(path.join(d, "src", "a.ts"), "export const a = 2;\n", "utf8");
+  },
+  0
+);
+runCase(
+  "A1 负向：改 verify.mjs 无审批被抓",
+  (d) => {
+    fs.appendFileSync(path.join(d, "scripts", "verify.mjs"), "\n// injected\n", "utf8");
+  },
+  1,
+  "scripts/verify.mjs",
+  { noApproval: true }
+);
+runCase(
+  "A1 负向：改 check-evidence.mjs 无审批被抓",
+  (d) => {
+    fs.appendFileSync(path.join(d, "scripts", "check-evidence.mjs"), "\n// injected\n", "utf8");
+  },
+  1,
+  "scripts/check-evidence.mjs",
+  { noApproval: true }
+);
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n结果: ${pass}/${total} pass`);
 process.exit(pass === total ? 0 : 1);
