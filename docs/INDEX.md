@@ -2,7 +2,7 @@
 
 > **这份文件是「换人 / 换 AI 接手」的唯一入口。** 新会话、新同事先读这一页，再按需跳转。
 > 原则：这里只放**索引与硬事实**（路径、地址、命令、判据），教程与长篇分析留在各自文档里，避免两处漂移。
-> 最后核对：**2026-11-29**（补入第四十二章；本地/远端 master 与线上部署锚点均 `c385d9b`；#40/#41 非用户依赖项全部收口：全量单测 522/522、负测 27/27、GOLDEN_UPDATE 的 CI 防线 fail=1 且 `expected.json` SHA256 不变；蓝绿 `DEPLOY_OK window=87s active=ciying-web:3000`、`verify-deployment.sh RESULT: PASS`、`.deploy-anchor` 已手工补锚；ci/docker/e2e/emergency 在 `c385d9b` 仍平台 `steps=0` 全红，按用户指令忽略平台项，**未宣布放行**；#1 平台与 #3 账号/ICP/备份外部依赖暂停。数字类信息一律现场复核）。
+> 最后核对：**2026-11-29**（补入第四十二章；本地/远端 master 与线上部署锚点均 `c385d9b`；#40/#41 非用户依赖项全部收口：全量单测 522/522、负测 27/27、GOLDEN_UPDATE 的 CI 防线 fail=1 且 `expected.json` SHA256 不变；蓝绿 `DEPLOY_OK window=87s active=ciying-web:3000`、`verify-deployment.sh RESULT: PASS`、`.deploy-anchor` 已手工补锚；ci/docker/e2e/emergency 在 `c385d9b` 仍平台 `steps=0` 全红，按用户指令忽略平台项，**未宣布放行**；#1 平台与 #3 账号/ICP/备份外部依赖暂停。2026-11-29 晚确认平台全红真因是**个人免费账户私有仓库 200 分钟/月额度耗尽**，四个 job 均在 2 秒内 `steps=0` 被拒、annotation 指向 Billing & plans；按用户选择先等 12-01 08:00 UTC 重置，并把 `e2e.yml` / `emergency.yml` 从每次 push 改为每周一 + 手动以省额度，`ci.yml` / `docker.yml` 保留 push 作为双绿放行门禁。数字类信息一律现场复核）。
 
 ---
 
@@ -127,7 +127,7 @@ npm scripts（按用途分组，完整表见 `package.json`）：
 - 存量回填脚本（`cjx8-detail-backfill` / `cjx8-image-backfill` 等）与两条回填 cron 已于 2026-11-12 下线（cjx8 收敛为官方 OpenAPI 单源）；详情回填仍可通过 `POST /api/worker/run` 的 `backfillDetail` / `backfillPostId(s)` 参数按需触发，图片随新采集入库。
 - `deploy/verify-deployment.sh`：**部署后真机验收**（PASS/FAIL 必检 + TODO 待落地），在服务器上跑。
 
-CI（`.github/workflows/`）：`ci.yml`（verify --full + `check-evidence.mjs` 放行证据门禁 + 证据上传）、`docker.yml`（干净 runner 构建 + 运行期验证）、`e2e.yml`、`soak.yml`、`codeql.yml`、`emergency.yml`（应急门禁）。**放行只看前两个**；证据门禁机器校验 mode/failed/步骤集合/gitCommit 锚点，CI/Docker 双绿仍需外部查询（见 `check-evidence.mjs` 头部）。六个 workflow 均已加 `concurrency` 防并发覆盖（2026-11-16 扫描 M5），证据保留期统一 14 天。
+CI（`.github/workflows/`）：`ci.yml`（verify --full + `check-evidence.mjs` 放行证据门禁 + 证据上传）、`docker.yml`（干净 runner 构建 + 运行期验证）、`e2e.yml`、`soak.yml`、`codeql.yml`、`emergency.yml`（应急门禁）。**放行只看前两个**，这两个保持 push/PR 触发；其余四个为省免费额度已改为定时/手动：`e2e.yml` 每周一 06:00 UTC + `workflow_dispatch`（浏览器层用例由 `ci.yml` 的 verify --full 覆盖）、`emergency.yml` 每周一 06:30 UTC + `workflow_dispatch`（放行前手动跑一次留痕）、`soak.yml` 每周一 05:00 UTC、`codeql.yml` 仅手动。证据门禁机器校验 mode/failed/步骤集合/gitCommit 锚点，CI/Docker 双绿仍需外部查询（见 `check-evidence.mjs` 头部）。六个 workflow 均已加 `concurrency` 防并发覆盖（2026-11-16 扫描 M5），证据保留期统一 14 天。
 
 Windows 侧红线：含中文的 `.ps1` 必须 UTF-8 **带 BOM**（否则 PowerShell 5 按 GBK 解析直接语法崩）；复杂命令一律落 `.ps1` 用 `-File` 执行，行内 `powershell -Command` 的 `$` 会被外层 shell 吃掉。
 
@@ -237,7 +237,8 @@ bash deploy/verify-deployment.sh
 | 6 | **单实例内存态限流**，多实例前必须 PG + Redis | 有 `docs/PG迁移.md`；日增超 1 万或需水平扩容时再启动，勿提前重构 |
 | 7 | **本机磁盘曾 0 字节可用**，导致 `write_to_file` 写空、外部命令静默失败（2026-11-12 实测） | 接手先 `Get-PSDrive C` 看剩余空间，低于 2GB 立即清理（`%TEMP%`、`.next`、旧 `artifacts/`、CrashDumps）；写完必须复核文件非空 |
 | 8 | **生产目录无 `.git`、靠增量上传**，源码会漂移（16.4）；cjx8 详情页评论回访已停用（用户决定，21.7/3.1），`/post` 计数缺口对外确认中 | 现用 `.deploy-anchor` 记录 HEAD/tag/包 SHA 缓解；根治需维护窗口改 `git clone + checkout <tag>`。**禁止给 `backfillComments` 加 cron**（`docs/OPENAPI-CJX8.md:40`）；旧 `scripts/cjx8-comments.mjs` 已不存在 |
-| 9 | **干净 runner 结果必须现场核对，不照抄历史快照** | 每次放行按第 2 节四件套：CI + Docker 双绿（现另看 E2E / Emergency）、证据包 `mode` / `failed` / `gitCommit`、锚点一致；`dependabot` 的 `pull_request` 红色运行不计入判据（19.3 / 19.6） |
+| 9 | **干净 runner 结果必须现场核对，不照抄历史快照** | 每次放行按第 2 节四件套：CI + Docker 双绿（E2E / Emergency 已改每周一 + 手动，放行前手动补跑留痕）、证据包 `mode` / `failed` / `gitCommit`、锚点一致；`dependabot` 的 `pull_request` 红色运行不计入判据（19.3 / 19.6） |
+| 10 | **个人免费账户私有仓库只有 200 分钟/月 Actions 额度**（2026-11-29 实测耗尽，四个 job 在 2 秒内 `steps=0` 被拒，annotation 指向 Billing & plans） | 已精简触发面（只保留 CI/Docker 随 push，E2E/Emergency 改每周 + 手动）；若提交频繁仍会耗尽，建议转公开仓库（无限免费）或升级 Pro（3000 分钟/月）；否则每次 push 前先确认剩余额度 |
 
 > 需要人类账号 / 资质 / 法务的动作汇总在 `docs/人工待办.md`。AI 不要代做实名、绑卡、验证码、生成推广链接、提现。
 

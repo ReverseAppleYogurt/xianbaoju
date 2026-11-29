@@ -1,8 +1,10 @@
 name: Emergency
 
 on:
-  push:
-    branches: [master]
+  # 2026-11-29 额度精简：只读巡检不进放行判定，改为每周一 06:30 UTC + 手动触发，
+  # 避免每次 push 消耗私有仓库 Actions 分钟。放行前用 workflow_dispatch 手动跑一次留痕。
+  schedule:
+    - cron: "30 6 * * 1"
   workflow_dispatch:
 
 concurrency:
