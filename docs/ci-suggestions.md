@@ -749,7 +749,7 @@
 - **豁免风险**：低。方案 1 只加只读门禁，不改判定器判定、不放宽任何断言；首次提交 `DIFF_BASE_SHA` 为空时 `resolveBase` 回退根提交（与 diff-scope 同源），不会误伤。
 - **需要用户提供**：批准 1/2/3；若选 1，确认接受 artifacts 多一份 trust-root JSON；并一并决定 #38 悬置的 #32（工作树已有 `check-ps1.mjs` + `.negative.mjs`，8/8 全绿，但未获「值得做」批准，本轮未提交）。
 
-## #40 CI 建议单：`zh_hv` 票据测试用固定末位篡改，1/16 概率假红（2026-11-27，AI 提；交人批准改 `tests/**`）
+## #40 CI 建议单：`zh_hv` 票据测试用固定末位篡改，1/16 概率假红（2026-11-27，AI 提；2026-11-29 用户批准并已落地关闭）
 
 - **现象**：`artifacts/dead-unit-2026-11-26T14-05-02.txt` 的全量测试报 `# pass 518 / # fail 1`，失败用例 `not ok 61 - zh_hv 票据：伪造、过期、跨网段/UA/浏览器实例均拒绝`。2026-11-27 现场复跑全量 **552/552 全过、EXIT=0**（`20261012125003/_selftest_summary.txt`），同目录 `dead-flake-2026-11-26T14-05-02.txt` 单测 8 例连跑 3/3 全过 → 确认偶发 flake，非产品回归。
 - **根因（测试断言缺陷，非产品 bug）**：`tests/captcha-hardening.test.ts:43` 用 `` `${ticket.slice(0, -1)}0` `` 伪造签名，把末位**强制改成 `'0'`**；而签名是 hex（`src/lib/human-ticket-core.ts:29` 的 `digest("hex").slice(0, 32)`），末位本就是 `'0'` 的概率为 1/16。此时「篡改值 === 原值」，`verifyHumanTicket` 正确返回 `true`，而断言期望 `false`，于是假红。产品校验逻辑本身正确，不应改。
@@ -763,16 +763,17 @@
 - **为何交人**：`constraints.json` 的 `trustLadder.authorization` 明确 `tests/**` 既有断言只能人类改；本次只出建议单，未动任何测试文件。
 - **同类区分**：与 #37（verify 只留 tail 吃掉失败用例名）不是同一问题——本单证据里用例名可见（`dead-unit` 自带 `FAILS=` 行）；本单是「测试自身确定性缺陷导致偶发红」，属新类别。
 - **证据**：`artifacts/dead-unit-2026-11-26T14-05-02.txt`、`artifacts/dead-flake-2026-11-26T14-05-02.txt`、`20261012125003/_selftest_summary.txt`。
+- **落地（2026-11-29，用户「2，然后除了上面的以外的待办也继续」批准改 `tests/**`）**：`tests/captcha-hardening.test.ts:49` 已按建议改为 `ticket.at(-1)` + flip（`0`↔`1`），末位必翻转、断言期望 `false` 不变（未放宽断言）；提交 `6610d6f`。证据：改后连跑全量单测 3 次均 521/521、fail=0、exit=0（原 flake 不再出现）。本单关闭。
 
 ## #41 CI 建议单：四领域扫描的可信根盲区与测试隔离缺口（2026-11-27，AI 提；外循环资产交人）
 
 > 来源：2026-11-27 工程管理 / 逻辑 bug / 前端 UX / 交互测试四领域并行扫描 + 独立评审逐条 file:line 复核。本次已自行落地 B1/B2/B3/B4、C1/C2/C3/C4、D3/D4、A4（普通源码/文档）；以下均为「外循环资产 / 判定器本体 / 人类专属动作」，AI 不自行改，逐条交人。
 
-1. **【阻断·外循环】放行判定脚本不在信任根保护清单** — `scripts/check-diff-scope.mjs:227-231` 的 `trustFiles` 只含 `check-diff-scope*`、`ci.yml`；而 `scripts/verify.mjs`（步骤表）、`scripts/check-evidence.mjs`（`REQUIRED_STEPS`/mode 判定）都在 `writeAllow` 内却不受逐字比对。一个 PR 可同时删减 verify 步骤并放宽 check-evidence 判定，CI 仍宣布全绿。建议：把这两个脚本纳入 `trustFiles`（或设安全锚点），走先审批后改动的信任根流程。需人批准 `check-diff-scope.mjs`（判定器本体）。
+1. **【阻断·外循环 · 2026-11-29 已落地】放行判定脚本不在信任根保护清单** — `scripts/check-diff-scope.mjs:227-231` 的 `trustFiles` 原只含 `check-diff-scope*`、`ci.yml`；而 `scripts/verify.mjs`（步骤表）、`scripts/check-evidence.mjs`（`REQUIRED_STEPS`/mode 判定）都在 `writeAllow` 内却不受逐字比对。一个 PR 可同时删减 verify 步骤并放宽 check-evidence 判定，CI 仍宣布全绿。建议：把这两个脚本纳入 `trustFiles`（或设安全锚点），走先审批后改动的信任根流程。需人批准 `check-diff-scope.mjs`（判定器本体）。**落地证据**：用户 2026-11-28 批准 A1；审批条目先单独合并 `2492aaf`（`constraints.json` 的 `trustRootApprovals` 新增 A1 条目），判定器改动后合并 `08f07bf`（trustFiles 加 `verify.mjs` + `check-evidence.mjs`，负测 27/27 含 3 条 A1 用例全过）；以 `2492aaf` 为 base 跑 `check-diff-scope.mjs --json` → `violations=[] ok=true`，证明未自批、审批正确覆盖。
 2. **【重要·外循环】verify 证据无 startedHead/endedHead 双锚** — `scripts/verify.mjs:277-297` 只在结束时取 `gitCommit`，开头 :205 未落盘起始 HEAD。并发提交时无法证明「这些步骤跑的就是该 commit」。属增强（AGENTS.md:99 只要求「git commit 有则记」），非现行违规。建议：起止双锚 + `check-evidence.mjs` 校验一致性（#18 gate2 登记未落地）。
 3. **【一般·外循环】emergency 门禁无 artifact 上传** — `.github/workflows/emergency.yml:19-35` 全 `run:` 步、无 `upload-artifact`，`check-guards.mjs` 产出的 `artifacts/guards-meta-*.json` 随 runner 销毁。注意：`docs/INCIDENT-RESPONSE.md:103,118` 明确 emergency 未接放行判定，属既定设计，严重性不应夸大。建议：加 `if: always()` 上传作为审计留痕，`if-no-files-found: error`。
-4. **【需验证·严格度】E2E / 契约 / smoke 固定端口与共享 db** — `playwright.config.ts:13`（`E2E_PORT||3200`，非硬编码）、`scripts/e2e-server.mjs:15`（固定 `data/e2e.db`）、`tests/api-contract.test.ts:10`（`CONTRACT_PORT||3301`）、`scripts/smoke.mjs:23`（3100）：verify 串行 + 独立 runner 下不冲突；仅同机并发会互相覆盖。建议：动态空闲端口 + per-PID db 文件名；`playwright.config.ts` 属检查严格度外循环资产，需人批准。
-5. **【需验证·人类专属】GOLDEN_UPDATE 残留可重写基线并空跑** — `tests/golden-snapshot.test.ts:33,117-127` 顶层按 `GOLDEN_UPDATE=1` 重写 expected.json 且快照用例直接 return；AGENTS.md:152 明示这是人类动作，CI 配置中搜索该变量 0 命中，未见实际残留。建议：加 `NODE_TEST_CONTEXT` 检测禁止测试运行器下 UPDATE；此文件属人类专属口径，AI 不自行改。
+4. **【需验证·严格度 · 2026-11-29 已验证】E2E / 契约 / smoke 固定端口与共享 db** — `playwright.config.ts:13`（`E2E_PORT||3200`，非硬编码）、`scripts/e2e-server.mjs:15`（固定 `data/e2e.db`）、`tests/api-contract.test.ts:10`（`CONTRACT_PORT||3301`）、`scripts/smoke.mjs:23`（3100）：verify 串行 + 独立 runner 下不冲突；仅同机并发会互相覆盖。建议：动态空闲端口 + per-PID db 文件名；`playwright.config.ts` 属检查严格度外循环资产，需人批准。**验证结论（2026-11-29 只读核实）**：端口 3100/3301/3200/3201/3202 互不重叠、`verify.mjs:233 spawnSync` 串行、临时 db 各自 mkdtemp 独立 → CI 场景无冲突；本地 `test:contract` 红灯已定性为「无 `.next` 生产构建致 `next start` 秒退」，非端口冲突。`verify.mjs` contract 步骤已补 `dependsOn:"build"`、`api-contract.test.ts` stderr 保留诊断（提交 `6610d6f`），单独跑 contract 现为明确 skip 而非 30s hook 误报。动态端口方案仍需人批准（涉及 `playwright.config.ts` 检查严格度），本项验证部分关闭。
+5. **【需验证·人类专属 · 2026-11-29 已验证】GOLDEN_UPDATE 残留可重写基线并空跑** — `tests/golden-snapshot.test.ts:33,117-127` 顶层按 `GOLDEN_UPDATE=1` 重写 expected.json 且快照用例直接 return；AGENTS.md:152 明示这是人类动作，CI 配置中搜索该变量 0 命中，未见实际残留。建议：加 `NODE_TEST_CONTEXT` 检测禁止测试运行器下 UPDATE；此文件属人类专属口径，AI 不自行改。**验证结论（2026-11-29 只读核实）**：全库 `GOLDEN_UPDATE` 9 处命中均在文档/测试注释与 `expected.json`/`cases.json` 元数据，六个 `.github/workflows/*.yml`、`package.json`、`scripts/verify.mjs` 中 0 命中，CI 无触发路径；高危机制确实存在但当前安全。纵深防御（`NODE_TEST_CONTEXT`）仍需人类决定是否加，本项验证部分关闭。
 6. **已证伪，勿再报**：`src/lib/ingest.ts:432` 的 `unshift({title})` 看似未 shortenTitle，但 `:229,:232` 入候选池与 `:222` dedupeKey 均已 `shortenTitle`，`src/lib/ai.ts:75-82` 的 clip 幂等，「批内重复帖漏判」不成立。
 
 - **本次自行落地的对照**：B1 `queries.ts` 冷却集确定性排序 + 测试；B2 `resolveFeedbackReport` 同步事务 + 测试；B3 admin sources 每次请求取 now；B4 `ipPrefix` IPv6 规范化 + 测试；C1 sidebar 补排行/感兴趣入口；C2 feed 更多操作按钮 + Esc/Tab + 焦点归还；C3 灯箱焦点管理 + aria-live；D3 fixtures 只豁免 favicon 404；D4 facts.json 非空+遍历断言；A4 INDEX 478→现场口径。

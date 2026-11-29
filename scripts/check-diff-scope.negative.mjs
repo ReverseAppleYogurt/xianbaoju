@@ -26,7 +26,10 @@ function scaffold(name, opts = {}) {
   // #41 A1：verify.mjs / check-evidence.mjs 也进了 trustFiles，夹具必须有这两份文件，
   // 否则 gitShow(base:file) 返回 null 会被判定器 continue 跳过，负测形同虚设。
   fs.copyFileSync(path.join(here, "verify.mjs"), path.join(d, "scripts", "verify.mjs"));
-  fs.copyFileSync(path.join(here, "check-evidence.mjs"), path.join(d, "scripts", "check-evidence.mjs"));
+  fs.copyFileSync(
+    path.join(here, "check-evidence.mjs"),
+    path.join(d, "scripts", "check-evidence.mjs")
+  );
   // 审批条目来自真实 constraints.json。需要构造「基线无审批」场景时在此裁掉，
   // 用来验证防自批：同一次提交里加审批不能让判定器改动放行。
   const cfg = JSON.parse(fs.readFileSync(CONFIG, "utf8"));
