@@ -149,6 +149,14 @@
         "expiresAt": "2026-12-31",
         "reason": "#31 check-constraints 信任根取基线 + 负测：check-constraints.mjs 从工作树读 rules，PR 可删 block 规则自通过；批准其增加 --base/DIFF_BASE_SHA 解析与 git show <base>:constraints.json 的 rules 全等、writeAllow 未新增、forbidden 未削弱比对，并配套负测。本审批仅覆盖判定器改动，不覆盖、不放宽 rules 数组。",
         "source": "用户 2026-11-26「其他全部按建议继续其他待办，包括需要我放行的，继续完成方案」；审批条目先单独合并，判定器改动后合并，禁止同 PR 自批。"
+      },
+      {
+        "files": ["scripts/check-diff-scope.mjs", "scripts/check-diff-scope.negative.mjs"],
+        "approvedBy": "human",
+        "approvedAt": "2026-11-28",
+        "expiresAt": "2026-12-31",
+        "reason": "#41 A1：把 scripts/verify.mjs 与 scripts/check-evidence.mjs 纳入 check-diff-scope 的 trustFiles 逐字比对，堵住「同时删减 verify 步骤并放宽证据判定仍全绿」的信任根盲区；配套补两个脚本改动的正负向负测。只扩大受保护集合、不放宽任何门禁、不改 rules 数组。对应 docs/ci-suggestions.md #41 第 1 条与 APPROVAL-DRAFTS-20261127.md A1。",
+        "source": "用户 2026-11-28「2，然后除了上面的以外的待办也继续」明确批准第 2 项（含 #41 信任根缺口）；审批条目先单独合并，判定器改动后合并，禁止同一提交自批。"
       }
     ],
     "mustExist": [
