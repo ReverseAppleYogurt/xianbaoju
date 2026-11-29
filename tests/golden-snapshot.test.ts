@@ -12,6 +12,10 @@
  *   - 重新生成：GOLDEN_UPDATE=1 node --experimental-strip-types --test tests/golden-snapshot.test.ts
  *
  * 为什么不做「自动更新快照」的默认行为：默认自动更新会把回归变绿，等于删测试。
+ *
+ * #41 第 5 项纵深防御（2026-11-29 用户批准）：CI runner 上（CI=true，GitHub Actions
+ * 自动注入）即使被注入 GOLDEN_UPDATE=1 也禁止重写 expected.json，防止有人用环境变量
+ * 把快照漂移洗绿。人工本机生成不受影响（本机无 CI 变量），仍须 review diff 后提交。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
@@ -30,7 +34,10 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CASES_PATH = join(HERE, "golden", "cases.json");
 const EXPECTED_PATH = join(HERE, "golden", "expected.json");
-const UPDATE = process.env.GOLDEN_UPDATE === "1";
+// CI 环境禁止 UPDATE：即使 workflow/依赖误设 GOLDEN_UPDATE=1，也不能在 runner 上
+// 重写黄金基线（那会把代码回归洗成绿色快照）。人工本机生成仍允许。
+const UPDATE = process.env.GOLDEN_UPDATE === "1" && !process.env.CI;
+const UPDATE_BLOCKED_BY_CI = process.env.GOLDEN_UPDATE === "1" && !!process.env.CI;
 
 type GoldenFn = "parseJdShortLinks" | "extractStorableImages" | "extractImages" | "imagePredicates";
 
@@ -125,6 +132,16 @@ if (UPDATE) {
     `[golden] 已重写 ${EXPECTED_PATH}：本模式仅供人类使用，必须 review diff 后随提交入库。`
   );
 }
+
+test("黄金快照：CI 环境禁止 GOLDEN_UPDATE 洗绿", () => {
+  // #41 第 5 项：若 CI=true 且注入了 GOLDEN_UPDATE=1，必须明确失败而不是静默放行，
+  // 否则运维会误以为快照已更新、实际跑的是旧基线，掩盖代码回归。
+  assert.equal(
+    UPDATE_BLOCKED_BY_CI,
+    false,
+    "CI 环境禁止 GOLDEN_UPDATE=1：请在人工本机重新生成 expected.json 并 review diff 后提交"
+  );
+});
 
 test("黄金快照：用例 id 唯一", () => {
   const ids = cases.map((target) => target.id);
