@@ -114,6 +114,10 @@ const STEPS = [
     command: "npm run test:contract",
     timeoutMs: 300_000,
     fullOnly: true,
+    // 契约测试用 next start 起生产服务，必须有 .next 构建；单独跑 test:contract 会
+    // 因无构建在 before hook 挂住（30s 超时），--full 下 build 步骤先行才掩盖此问题。
+    // 与 smoke/e2e 一样声明 dependsOn，保证独立执行 contract 也有构建。
+    dependsOn: "build",
     // 生产模式没有 dev-local-only 兜底：必须给测试进程和被它 spawn 的服务同一枚令牌，
     // 否则 /api/scheduler 恒 401，干净 CI runner 上契约测试必红。
     // 随机凭据在同一 verify 进程内生成一次：契约 / E2E 的令牌与图片签名始终对齐，

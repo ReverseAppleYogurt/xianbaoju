@@ -44,6 +44,10 @@ before(async () => {
 
   // 直接用 node 跑 next 的 bin：Windows 上 node_modules/.bin/next 是 sh 脚本
   const nextBin = path.join(process.cwd(), "node_modules", "next", "dist", "bin", "next");
+  // 保留子进程 stderr：next start 无生产构建时会秒退并输出
+  // "Could not find a production build in the '.next' directory"，旧版 stdio:ignore
+  // 把这条真实原因吞掉，只剩 30s 后的「服务未就绪」，无法区分构建缺失与端口冲突。
+  let stderrTail = "";
   child = spawn(process.execPath, [nextBin, "start", "-p", String(PORT)], {
     env: {
       ...process.env,
@@ -54,7 +58,10 @@ before(async () => {
       RATE_LIMIT_MULTIPLIER: "50",
       NODE_ENV: "production",
     },
-    stdio: "ignore",
+    stdio: ["ignore", "ignore", "pipe"],
+  });
+  child.stderr?.on("data", (chunk: Buffer) => {
+    stderrTail = (stderrTail + chunk.toString()).slice(-2000);
   });
 
   for (let i = 0; i < 60; i++) {
@@ -66,7 +73,9 @@ before(async () => {
     }
     await new Promise((r) => setTimeout(r, 500));
   }
-  throw new Error("契约测试服务未就绪");
+  throw new Error(
+    `契约测试服务未就绪（stderr: ${stderrTail || "无输出；检查 .next 生产构建是否存在"}）`
+  );
 });
 
 after(async () => {
