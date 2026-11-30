@@ -153,6 +153,10 @@ export default async function HuodongPage({
         </span>
       </div>
 
+      <Link href="/" className="btn">
+        返回首页
+      </Link>
+
       <nav className="tabs" aria-label="活动平台" style={{ marginLeft: 0, marginBottom: 14 }}>
         {CATS.map((c) => (
           <Link

@@ -250,6 +250,20 @@ export async function recordStat(event: StatRecord, ip?: string): Promise<void> 
   }
 }
 
+/** 站点登录/注册成功事件的统一 path（写库值与画像查询共用，避免两处漂移）。 */
+export const VISITOR_LOGIN_PATH = "/login";
+/** 后台登录路径：即使未来误接统计写入，也不得进入访客登录画像。 */
+export const ADMIN_LOGIN_PATH = "/admin/login";
+
+/**
+ * path 是否属于访客登录画像。空串兼容早期未写 path 的历史行和纯函数测试夹具；
+ * 后台登录路径一律排除（后台登录不应计入重复登录 / 登录时段等访客画像）。
+ */
+export function isVisitorLoginPath(path: string | null | undefined): boolean {
+  const value = (path ?? "").trim();
+  return value === "" || value === VISITOR_LOGIN_PATH || value === "/register";
+}
+
 /**
  * 登录成功事件：用于后台「重复登录」画像。只记去标识化维度，不记邮箱/用户id。
  * visitor_key 用 ip|ua|day 派生，同一浏览器当天多次登录会落到同一 key；
@@ -258,6 +272,8 @@ export async function recordStat(event: StatRecord, ip?: string): Promise<void> 
 export function recordLoginStat(input: {
   ip: string;
   ua: string;
+  /** 调用方路径；默认站点登录，后台路径会被守卫拒绝 */
+  path?: string;
   /** UA-CH 头（HTTPS 下浏览器按 Accept-CH 发送）：补安卓冻结型号与 Windows 10/11 */
   hints?: {
     model?: string | null;
@@ -265,12 +281,17 @@ export function recordLoginStat(input: {
     platformVersion?: string | null;
   };
 }): void {
+  const path = input.path ?? VISITOR_LOGIN_PATH;
+  if (!isVisitorLoginPath(path)) {
+    console.warn("[stat] 拒绝非访客登录路径写入 login 事件");
+    return;
+  }
   const detail = mergeClientHints(parseDeviceDetail(input.ua), input.hints ?? {});
   void recordStat({
     kind: "login",
     targetType: "site",
     targetId: 0,
-    path: "/login",
+    path,
     channelSlug: "",
     visitorKey: makeVisitorKey({ ip: input.ip, ua: input.ua, day: todayStamp().slice(0, 10) }),
     sourceType: "direct",
@@ -386,7 +407,7 @@ export type StatDimensions = {
   devices: Array<{ label: string; pv: number }>;
   /** 今日 PV 按地域大类分布 */
   regions: Array<{ label: string; pv: number }>;
-  /** 近 5 分钟在线的脱敏 IP 段 TOP10（hits=事件数，visitors=去重访客） */
+  /** 近 5 分钟在线的脱敏 IP 段 TOP10（hits=事件数，visitors=去重访客；排除后台登录路径） */
   onlineIps: Array<{ label: string; hits: number; visitors: number }>;
   /** 近 7 天同一脱敏 IP 段重复登录（>=2 次）的段；total 为重复登录事件总数 */
   repeatLogins: {
@@ -422,25 +443,25 @@ async function statDimensionsInner(): Promise<StatDimensions> {
     all<{ label: string; hits: number; visitors: number }>(
       `SELECT ip_label AS label, COUNT(*) AS hits, COUNT(DISTINCT visitor_key) AS visitors
          FROM stat_events
-        WHERE created_at >= ? AND ip_label <> ''
+        WHERE created_at >= ? AND ip_label <> '' AND path <> ?
         GROUP BY ip_label ORDER BY hits DESC, label ASC LIMIT 10`,
-      [cutoff]
+      [cutoff, ADMIN_LOGIN_PATH]
     ),
     all<{ label: string; logins: number; visitors: number }>(
       `SELECT ip_label AS label, COUNT(*) AS logins, COUNT(DISTINCT visitor_key) AS visitors
          FROM stat_events
-        WHERE kind = 'login' AND created_at >= ? AND ip_label <> ''
+        WHERE kind = 'login' AND created_at >= ? AND ip_label <> '' AND path <> ?
         GROUP BY ip_label HAVING COUNT(*) >= 2
         ORDER BY logins DESC, label ASC LIMIT 10`,
-      [weekAgo]
+      [weekAgo, ADMIN_LOGIN_PATH]
     ),
     one<{ c: number }>(
       `SELECT COALESCE(SUM(n - 1), 0) AS c FROM (
          SELECT COUNT(*) AS n FROM stat_events
-        WHERE kind = 'login' AND created_at >= ? AND ip_label <> ''
+        WHERE kind = 'login' AND created_at >= ? AND ip_label <> '' AND path <> ?
         GROUP BY ip_label HAVING COUNT(*) >= 2
        )`,
-      [weekAgo]
+      [weekAgo, ADMIN_LOGIN_PATH]
     ),
   ]);
 
@@ -859,7 +880,7 @@ export async function rollupStatDay(
 
 export type StatLoginHours = { hour: number; count: number }[];
 
-/** 近 N 天登录时段分布（0-23 点，补零到 24 桶）。登录事件由 recordLoginStat 写入。 */
+/** 近 N 天登录时段分布（0-23 点，补零到 24 桶）。登录事件由 recordLoginStat 写入，后台登录路径排除。 */
 export async function statLoginHours(days = 7): Promise<StatLoginHours> {
   const window = Math.min(90, Math.max(1, Math.floor(days) || 7));
   try {
@@ -867,9 +888,9 @@ export async function statLoginHours(days = 7): Promise<StatLoginHours> {
     const rows = await all<{ h: string; c: number }>(
       `SELECT substr(created_at, 12, 2) AS h, COUNT(*) AS c
          FROM stat_events
-        WHERE kind = 'login' AND created_at >= ?
+        WHERE kind = 'login' AND created_at >= ? AND path <> ?
         GROUP BY h`,
-      [since]
+      [since, ADMIN_LOGIN_PATH]
     );
     const map = new Map(rows.map((r) => [Number(r.h), Number(r.c)]));
     return Array.from({ length: 24 }, (_, hour) => ({ hour, count: map.get(hour) ?? 0 }));

@@ -29,11 +29,12 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 
 ## 统计维度（2026-11-23）
 
-- `/admin/analytics` 除 PV/UV/来源/频道TOP/停留TOP 外，新增四块只读面板：今日设备分布、今日地域分布（国内省市 / 境外国家，回退粗分大区）、近 5 分钟在线 IP 段 TOP10、近 7 天重复登录 IP 段 TOP10。
+- `/admin/analytics` 除 PV/UV/来源/频道TOP/停留TOP 外，新增四块只读面板：今日设备分布、今日地域分布（国内省市 / 境外国家，回退粗分大区）、近 5 分钟在线 IP 段 TOP10、近 7 天重复登录 IP 段 TOP10。地域面板已升级为内联 SVG 地图（`src/components/admin-region-map.tsx`）：按钮/滚轮缩放、拖拽平移、悬停/点击单点显示浏览量 PV，原文字柱状明细收进 `<details>` 保留可访问性；坐标与聚合纯函数在 `src/lib/geo-map-data.ts`，零新增依赖、零外部 GeoJSON，SSR 只渲染 viewBox，浏览器 API 仅在 effect/事件回调使用。
 - 维度值来自 `src/lib/stat-dimensions.ts`（纯函数：设备大类、大区兜底、脱敏 IP）与 `src/lib/geoip.ts`（Node-only 离线双栈库）：`classifyDevice(ua)` 归手机/平板/桌面/其他；`lookupProvinceCity(ip)` 用 ip2region v4+v6 xdb（零网络请求）解析——国内返回「省|市」、境外返回中文国家名（内置高频映射，未命中回退英文原文）、保留段/非法返回空串，失败回退 `classifyRegion()` 大区；`maskIpLabel(ip)` 只留 IPv4 前三段 / IPv6 前两组。
 - 隐私基线：stat_events 只存粗分/省市/国家文本，**绝不存完整 IP / UA / referer**；完整 IP 仅作为 `recordStat(event, ip)` 的第二参数在内存里做本地查表，不进事件对象/SQL/日志。`device/region/ip_label` 三列由 migrations v11 为老库补齐，索引必须在 `POST_DEFAULTS_INDEX_SQL`（迁移后）建，不能写进 `SCHEMA_SQL`。
 - GeoIP 单例挂 globalThis（首次双库 open 约 60-95ms，查询 4μs/次），xdb 缺失/损坏返回空并回退大区；`closeStore()` 调 `closeGeo()` 清句柄。Docker runner 双库都 COPY（v4 10.6MB / v6 35.5MB），docker.yml 断言两库都在；非 Docker 部署可用 `GEOIP_XDB_PATH` / `GEOIP_XDB_V6_PATH` 覆盖，缺 v6 时降级为仅 v4（IPv6 归空）。境外国名在面板原样展示（无 `|` 分隔符），国内「省|市」才做短格式。
-- 登录事件 `kind='login'` 由 `recordLoginStat()` 在三处登录/注册成功路径写入，用于重复登录画像；KINDS 白名单已含该值。统计查询失败一律返回零值，不让后台 500。
+- 登录事件 `kind='login'` 由 `recordLoginStat()` 在三处站点登录/注册成功路径写入（`path='/login'`，常量 `VISITOR_LOGIN_PATH`），用于重复登录画像；KINDS 白名单已含该值。后台 `loginAction`（`src/app/admin/actions.ts`）只写审计日志与会话，不调用 `recordLoginStat()`；为防未来误接，重复登录 IP 段 / 登录时段 / 在线 IP 段三条查询统一排除 `path='/admin/login'`（`ADMIN_LOGIN_PATH`），早期空 path 行仍按原口径计入。统计查询失败一律返回零值，不让后台 500。
+- 口径边界：在线 IP 段面板仍沿用既有宽口径（所有带 `ip_label` 的事件，含 sec/crawler/login），只额外排除后台登录路径；地域地图读取 `statDimensions().regions`，该查询只统计 `kind='pageview'`，不复用在线 IP 宽口径。
 
 ## 访客深度分析 / 爬虫 / 安全预警（2026-11-23，v12）
 

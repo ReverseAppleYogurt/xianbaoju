@@ -28,6 +28,7 @@ import {
   TrendChart,
   type TrendPoint,
 } from "@/components/admin-charts";
+import AdminRegionMap from "@/components/admin-region-map";
 
 export const dynamic = "force-dynamic";
 
@@ -344,7 +345,17 @@ export default async function AdminAnalytics() {
             暂无地域数据。
           </div>
         ) : (
-          <BarChart rows={regionRows} color="var(--archive)" valueLabel="页面浏览量 PV" />
+          <>
+            <AdminRegionMap rows={dimensions.regions} />
+            <details style={{ marginTop: 14 }}>
+              <summary style={{ cursor: "pointer", fontSize: 13 }}>
+                查看文字明细（{regionRows.length} 项）
+              </summary>
+              <div style={{ marginTop: 10 }}>
+                <BarChart rows={regionRows} color="var(--archive)" valueLabel="页面浏览量 PV" />
+              </div>
+            </details>
+          </>
         )}
       </div>
 

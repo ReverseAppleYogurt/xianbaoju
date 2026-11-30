@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { loginAction } from "../actions";
 
 // 后台登录页不被索引、不被跟链：地址只掌握在管理员手里，不靠搜索引擎发现
@@ -35,6 +36,9 @@ export default async function AdminLoginPage({
           登录后台
         </button>
       </form>
+      <Link href="/" className="btn">
+        返回站点首页
+      </Link>
     </div>
   );
 }
