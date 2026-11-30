@@ -1,4 +1,5 @@
 import Link from "next/link";
+import BackButton from "@/components/back-button";
 
 export default function NotFound() {
   return (
@@ -26,6 +27,7 @@ export default function NotFound() {
             justifyContent: "center",
           }}
         >
+          <BackButton />
           <Link className="btn btn-primary" href="/">
             回到首页
           </Link>

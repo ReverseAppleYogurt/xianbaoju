@@ -1,4 +1,6 @@
 import { NextResponse, type NextRequest } from "next/server";
+import Database from "better-sqlite3";
+import { DB_PATH } from "./lib/db";
 import { ADMIN_COOKIE_NAME, verifyAdminSessionToken } from "./lib/admin-session";
 import { adminGateBlocks, isAdminPath } from "./lib/admin-gate";
 import { isOversizedRequest } from "./lib/body-guard";
@@ -66,6 +68,27 @@ function hardNotFound(req: NextRequest, requestHeaders: Headers): NextResponse {
   url.pathname = "/_not-found";
   url.search = "";
   return NextResponse.rewrite(url, { status: 404, request: { headers: requestHeaders } });
+}
+
+/**
+ * 代理层只读连接：proxy 是同步函数，而 getStore() 返回 Promise（冷启动要跑迁移），
+ * 这里单独开一个只读句柄做「帖子是否已发布」判定。任何异常（含冷启动时表未建好）
+ * 都 fail-open 放行给页面层，绝不让代理层把详情页拖成 500。
+ */
+const proxyDb = globalThis as unknown as { __zhxbProxyDb?: Database.Database };
+function publishedPostExists(id: number): boolean {
+  try {
+    if (!proxyDb.__zhxbProxyDb) {
+      proxyDb.__zhxbProxyDb = new Database(DB_PATH, { readonly: true, fileMustExist: true });
+    }
+    return Boolean(
+      proxyDb.__zhxbProxyDb
+        .prepare("SELECT 1 FROM posts WHERE id = ? AND status = ?")
+        .get(id, "published")
+    );
+  } catch {
+    return true;
+  }
 }
 
 /** fire-and-forget：同步与异步异常全部吞掉，绝不影响主站响应 */
@@ -248,6 +271,10 @@ export function proxy(req: NextRequest) {
   const postId = matched ? parsePostProxySegment(matched[1]) : null;
   if (matched && (!POST_ID_RE.test(postId ?? "") || Number(postId) > postIdCeiling())) {
     recordSecEvent(req, pathname, "bad_post_id");
+    return applyCspHeaders(hardNotFound(req, requestHeaders), policy);
+  }
+  // 已发布判定必须在流式开始前完成：Next 16 下组件层 notFound() 只换 UI，状态码仍是 200
+  if (matched && !publishedPostExists(Number(postId))) {
     return applyCspHeaders(hardNotFound(req, requestHeaders), policy);
   }
 

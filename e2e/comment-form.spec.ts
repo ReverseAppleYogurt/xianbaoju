@@ -6,10 +6,9 @@ import { test, expect } from "./fixtures";
 /**
  * 评论失败回执的行为验证。
  *
- * 原本同文件还要断言 `/c/nope` 与 `/p/999999` 的 404 状态码，E2E 实测 `/c/nope`
- * 仍返回 200（Next 16 流式渲染下 generateMetadata 的 notFound() 来不及改状态码）。
- * 按铁律 7 不跳过、不弱化失败用例：该发现已记入
- * `docs/架构级改进实施方案-20261109.md` 附录，待结构性修复后再补用例。
+ * `/p/999999` 的状态码断言在代理层预判落地后恢复；`/c/nope` 仍受
+ * Next 16 流式渲染影响（generateMetadata 的 notFound() 来不及改状态码），
+ * 该发现已记入 `docs/架构级改进实施方案-20261109.md` 附录，待结构性修复后再补用例。
  *
  * 不复用 fixtures 的 errors：dev 模式的 HMR WebSocket 噪声不属于产品缺陷。
  */
@@ -50,6 +49,11 @@ async function gotoWithCaptcha(page: Page, url: string) {
   expect(code, "应能从 e2e 库读到图形验证码答案").toMatch(/^[A-Z2-9]{4}$/);
   await page.fill("#captcha", code);
 }
+
+test("不存在的线报 id 返回真正的 404 状态码", async ({ page }) => {
+  const res = await page.request.get("/p/999999");
+  expect(res.status()).toBe(404);
+});
 
 test("评论：纯链接被拒绝时给出提示且保留已输入内容", async ({ page }) => {
   await page.goto("/");

@@ -14,6 +14,7 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const arg = (name, fallback = "") => {
   const hit = process.argv.find((a) => a === `--${name}` || a.startsWith(`--${name}=`));
@@ -43,174 +44,260 @@ const CANDIDATES = [
   "/usr/bin/chromium-browser",
 ].filter(Boolean);
 
-const chromePath = CANDIDATES.find((p) => fs.existsSync(p));
-if (!chromePath) {
-  console.error("找不到 Chrome，请设置 CHROME_PATH");
-  process.exit(2);
-}
-
-const profile = fs.mkdtempSync(path.join(os.tmpdir(), "ciying-scan-"));
-const chrome = spawn(
-  chromePath,
-  [
-    "--headless=new",
-    "--disable-gpu",
-    "--no-sandbox",
-    "--disable-dev-shm-usage",
-    `--remote-debugging-port=${PORT}`,
-    `--user-data-dir=${profile}`,
-    "--window-size=1440,1100",
-    "about:blank",
-  ],
-  { stdio: "ignore" }
-);
+const RETRY_DELAYS_MS = [200, 500, 1000];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-async function getTarget() {
-  for (let i = 0; i < 40; i++) {
+function isRetryableFsError(error) {
+  const code = error && typeof error === "object" ? error.code : undefined;
+  return code === "EBUSY" || code === "EPERM";
+}
+
+/**
+ * 删除临时 profile；Windows/Edge 仍持有句柄时 EBUSY/EPERM 做有界退避。
+ * rm/delay 可注入，便于单测，不碰真实文件系统。
+ * @param {string} target
+ * @param {{
+ *   rm?: (target: string, options: { recursive: boolean; force: boolean }) => void,
+ *   delays?: readonly number[],
+ *   delay?: (ms: number) => Promise<void>,
+ *   isRetryable?: (error: unknown) => boolean,
+ * }} [options]
+ */
+export async function rmWithRetry(target, options = {}) {
+  const {
+    rm = fs.rmSync,
+    delays = RETRY_DELAYS_MS,
+    delay = sleep,
+    isRetryable = isRetryableFsError,
+  } = options;
+
+  for (let attempt = 1; ; attempt++) {
     try {
-      const res = await fetch(`http://127.0.0.1:${PORT}/json/list`);
-      const list = await res.json();
-      const page = list.find((t) => t.type === "page");
-      if (page) return page;
-    } catch {
-      /* 等待 Chrome 起来 */
+      rm(target, { recursive: true, force: true });
+      return { ok: true, attempts: attempt, error: null };
+    } catch (error) {
+      if (!isRetryable(error) || attempt > delays.length) {
+        return { ok: false, attempts: attempt, error };
+      }
+      await delay(delays[attempt - 1]);
     }
-    await sleep(300);
   }
-  return null;
 }
 
-const target = await getTarget();
-if (!target) {
-  chrome.kill("SIGKILL");
-  console.error("Chrome 启动失败");
-  process.exit(2);
+/** 业务错误数决定退出码；profile 清理失败只 warn，绝不改写它。 */
+export function consoleScanExitCode(blockingErrors) {
+  return blockingErrors === 0 ? 0 : 1;
 }
 
-const ws = new WebSocket(target.webSocketDebuggerUrl);
-await new Promise((resolve) => (ws.onopen = resolve));
+/** 先让 WebSocket 正常关闭，避免浏览器句柄尚未释放就删 profile。 */
+async function closeWebSocket(ws) {
+  if (!ws || ws.readyState === WebSocket.CLOSED) return;
+  await new Promise((resolve) => {
+    const timer = setTimeout(resolve, 1000);
+    ws.addEventListener(
+      "close",
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+    ws.close();
+  });
+}
 
-let seq = 0;
-const pending = new Map();
-let events = [];
-
-ws.onmessage = (e) => {
-  const msg = JSON.parse(e.data);
-  if (msg.id && pending.has(msg.id)) {
-    pending.get(msg.id)(msg.result);
-    pending.delete(msg.id);
-  } else if (msg.method) {
-    events.push(msg);
+async function stopChrome(chrome) {
+  if (chrome.exitCode !== null || chrome.signalCode !== null) return;
+  const exited = new Promise((resolve) => chrome.once("exit", resolve));
+  try {
+    chrome.kill("SIGKILL");
+  } catch {
+    /* 已退出 */
   }
-};
-
-const send = (method, params = {}) =>
-  new Promise((resolve) => {
-    const id = ++seq;
-    pending.set(id, resolve);
-    ws.send(JSON.stringify({ id, method, params }));
-  });
-
-await send("Runtime.enable");
-await send("Log.enable");
-await send("Network.enable");
-await send("Page.enable");
-
-if (VIEWPORT === "mobile") {
-  await send("Emulation.setDeviceMetricsOverride", {
-    width: 390,
-    height: 844,
-    deviceScaleFactor: 3,
-    mobile: true,
-  });
-  await send("Emulation.setUserAgentOverride", {
-    userAgent:
-      "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
-  });
+  await Promise.race([exited, sleep(2000)]);
 }
 
-if (COOKIE) {
-  const idx = COOKIE.indexOf("=");
-  const name = COOKIE.slice(0, idx);
-  const value = COOKIE.slice(idx + 1);
-  await send("Network.setCookie", { name, value, url: BASE, path: "/" });
-}
+async function main() {
+  const chromePath = CANDIDATES.find((p) => fs.existsSync(p));
+  if (!chromePath) {
+    console.error("找不到 Chrome，请设置 CHROME_PATH");
+    process.exit(2);
+  }
 
-let blocking = 0;
-const requestUrls = new Map();
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), "ciying-scan-"));
+  const chrome = spawn(
+    chromePath,
+    [
+      "--headless=new",
+      "--disable-gpu",
+      "--no-sandbox",
+      "--disable-dev-shm-usage",
+      `--remote-debugging-port=${PORT}`,
+      `--user-data-dir=${profile}`,
+      "--window-size=1440,1100",
+      "about:blank",
+    ],
+    { stdio: "ignore" }
+  );
 
-for (const route of ROUTES) {
-  events = [];
-  await send("Page.navigate", { url: `${BASE}${route}` });
-  await sleep(4500);
+  async function getTarget() {
+    for (let i = 0; i < 40; i++) {
+      try {
+        const res = await fetch(`http://127.0.0.1:${PORT}/json/list`);
+        const list = await res.json();
+        const page = list.find((t) => t.type === "page");
+        if (page) return page;
+      } catch {
+        /* 等待 Chrome 起来 */
+      }
+      await sleep(300);
+    }
+    return null;
+  }
 
-  const found = [];
-  requestUrls.clear();
+  const target = await getTarget();
+  if (!target) {
+    await stopChrome(chrome);
+    console.error("Chrome 启动失败");
+    process.exit(2);
+  }
 
-  for (const ev of events) {
-    if (ev.method === "Network.requestWillBeSent") {
-      requestUrls.set(ev.params.requestId, ev.params.request.url);
+  const ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve) => (ws.onopen = resolve));
+
+  let seq = 0;
+  const pending = new Map();
+  let events = [];
+
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    if (msg.id && pending.has(msg.id)) {
+      pending.get(msg.id)(msg.result);
+      pending.delete(msg.id);
+    } else if (msg.method) {
+      events.push(msg);
     }
-    if (ev.method === "Runtime.exceptionThrown") {
-      const d = ev.params.exceptionDetails;
-      found.push({
-        kind: "exception",
-        text: d.exception?.description?.split("\n")[0] || d.text,
-        at: (d.stackTrace?.callFrames || [])
-          .slice(0, 4)
-          .map(
-            (f) => `${f.functionName || "<anon>"} ${f.url.replace(BASE, "")}:${f.lineNumber + 1}`
-          )
-          .join(" <- "),
-      });
-    }
-    if (ev.method === "Runtime.consoleAPICalled" && ev.params.type === "error") {
-      found.push({
-        kind: "console.error",
-        text: ev.params.args
-          .map((a) => a.value ?? a.description ?? a.type)
-          .join(" ")
-          .slice(0, 240),
-      });
-    }
-    if (ev.method === "Network.loadingFailed") {
-      const p = ev.params;
-      found.push({
-        kind: "network",
-        text: (p.errorText || "failed") + " " + (requestUrls.get(p.requestId) || ""),
-      });
-    }
-    if (ev.method === "Network.responseReceived") {
-      const { response } = ev.params;
-      if (response.status >= 400 && response.status !== 304) {
+  };
+
+  const send = (method, params = {}) =>
+    new Promise((resolve) => {
+      const id = ++seq;
+      pending.set(id, resolve);
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+
+  await send("Runtime.enable");
+  await send("Log.enable");
+  await send("Network.enable");
+  await send("Page.enable");
+
+  if (VIEWPORT === "mobile") {
+    await send("Emulation.setDeviceMetricsOverride", {
+      width: 390,
+      height: 844,
+      deviceScaleFactor: 3,
+      mobile: true,
+    });
+    await send("Emulation.setUserAgentOverride", {
+      userAgent:
+        "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1",
+    });
+  }
+
+  if (COOKIE) {
+    const idx = COOKIE.indexOf("=");
+    const name = COOKIE.slice(0, idx);
+    const value = COOKIE.slice(idx + 1);
+    await send("Network.setCookie", { name, value, url: BASE, path: "/" });
+  }
+
+  let blocking = 0;
+  const requestUrls = new Map();
+
+  for (const route of ROUTES) {
+    events = [];
+    await send("Page.navigate", { url: `${BASE}${route}` });
+    await sleep(4500);
+
+    const found = [];
+    requestUrls.clear();
+
+    for (const ev of events) {
+      if (ev.method === "Network.requestWillBeSent") {
+        requestUrls.set(ev.params.requestId, ev.params.request.url);
+      }
+      if (ev.method === "Runtime.exceptionThrown") {
+        const d = ev.params.exceptionDetails;
         found.push({
-          kind: `http-${response.status}`,
-          text: response.url,
+          kind: "exception",
+          text: d.exception?.description?.split("\n")[0] || d.text,
+          at: (d.stackTrace?.callFrames || [])
+            .slice(0, 4)
+            .map(
+              (f) => `${f.functionName || "<anon>"} ${f.url.replace(BASE, "")}:${f.lineNumber + 1}`
+            )
+            .join(" <- "),
         });
       }
+      if (ev.method === "Runtime.consoleAPICalled" && ev.params.type === "error") {
+        found.push({
+          kind: "console.error",
+          text: ev.params.args
+            .map((a) => a.value ?? a.description ?? a.type)
+            .join(" ")
+            .slice(0, 240),
+        });
+      }
+      if (ev.method === "Network.loadingFailed") {
+        const p = ev.params;
+        found.push({
+          kind: "network",
+          text: (p.errorText || "failed") + " " + (requestUrls.get(p.requestId) || ""),
+        });
+      }
+      if (ev.method === "Network.responseReceived") {
+        const { response } = ev.params;
+        if (response.status >= 400 && response.status !== 304) {
+          found.push({
+            kind: `http-${response.status}`,
+            text: response.url,
+          });
+        }
+      }
+    }
+
+    const usable = found.filter((f) => {
+      if (/favicon\.ico|ERR_ABORTED/.test(f.text)) return false;
+      // 404 页面本身就是 404 响应，不算缺陷
+      if (route === "/nope-404" && String(f.kind).startsWith("http-4")) return false;
+      return true;
+    });
+    blocking += usable.length;
+
+    console.log(`${route}  errors=${usable.length}`);
+    for (const f of usable) {
+      console.log(`   [${f.kind}] ${f.text}`);
+      if (f.at) console.log(`      ${f.at}`);
     }
   }
 
-  const usable = found.filter((f) => {
-    if (/favicon\.ico|ERR_ABORTED/.test(f.text)) return false;
-    // 404 页面本身就是 404 响应，不算缺陷
-    if (route === "/nope-404" && String(f.kind).startsWith("http-4")) return false;
-    return true;
-  });
-  blocking += usable.length;
-
-  console.log(`${route}  errors=${usable.length}`);
-  for (const f of usable) {
-    console.log(`   [${f.kind}] ${f.text}`);
-    if (f.at) console.log(`      ${f.at}`);
+  await closeWebSocket(ws);
+  await stopChrome(chrome);
+  const cleanup = await rmWithRetry(profile);
+  if (!cleanup.ok) {
+    const code =
+      cleanup.error && typeof cleanup.error === "object" ? cleanup.error.code : "unknown";
+    console.warn(
+      `[scan-console] 临时 profile 清理失败（${code ?? "unknown"}，重试 ${cleanup.attempts} 次）；业务错误计数保持 ${blocking}`
+    );
   }
+
+  console.log(`\n${blocking === 0 ? "✓ 无控制台错误" : `✗ ${blocking} 个错误`}`);
+  process.exit(consoleScanExitCode(blocking));
 }
 
-ws.close();
-chrome.kill("SIGKILL");
-fs.rmSync(profile, { recursive: true, force: true });
-
-console.log(`\n${blocking === 0 ? "✓ 无控制台错误" : `✗ ${blocking} 个错误`}`);
-process.exit(blocking === 0 ? 0 : 1);
+// 被单测 import 时只暴露纯函数，不启动浏览器/不改进程退出码。
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  await main();
+}
