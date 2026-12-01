@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import Feed from "@/components/feed";
 import FilterBar from "@/components/filter-bar";
 import Pagination from "@/components/pagination";
 import { getPlatforms, listPosts, PAGE_SIZE } from "@/lib/queries";
 import { hasPostFilters, parsePostFilters, postFilterQuery } from "@/lib/post-filters";
 import { toFeedItems } from "@/lib/feed-items";
+import { clientIpFromHeaders } from "@/lib/client-ip";
 import { recordSearchQuery } from "@/lib/suggest";
 
 export const dynamic = "force-dynamic";
@@ -63,7 +65,9 @@ export default async function SearchPage({
   const { items, total, pages, page: effectivePage } = result;
 
   // 只统计首页的搜索词（翻页不算新搜索），且不阻塞渲染
-  if (q && page === 1) void recordSearchQuery(q).catch(() => {});
+  if (q && page === 1) {
+    void recordSearchQuery(q, clientIpFromHeaders(await headers())).catch(() => {});
+  }
 
   return (
     <>

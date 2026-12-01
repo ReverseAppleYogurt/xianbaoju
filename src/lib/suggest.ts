@@ -6,6 +6,7 @@
 import { all, getStore, one, runNoCache } from "./db";
 import { stamp } from "./format";
 import { tokenize } from "./fts";
+import { rateLimit } from "./ratelimit";
 import {
   buildTermDictionary,
   collectPostText,
@@ -19,6 +20,8 @@ export type { Suggestion };
 const DICT_TTL_MS = 10 * 60_000;
 // 语料 = 标题 + 正文，单篇正文截 800 字：5000 篇全量太重，取最新 2000 篇足够覆盖常用词
 const DICT_MAX_POSTS = 2000;
+/** hits=1 的刚注入词不直接进全站默认联想，避免单个搜索污染热门词池 */
+const MIN_POPULAR_HITS = 2;
 
 type DictCache = { builtAt: number; postCount: number; terms: Map<string, number> };
 
@@ -58,8 +61,11 @@ async function suggestNames(): Promise<string[]> {
   return rows.map((row) => row.name).filter(Boolean);
 }
 
-/** 记录一次真实搜索（同词 60s 内只写一次，避免分页/刷新刷量） */
-export async function recordSearchQuery(input: string): Promise<void> {
+/**
+ * 记录一次真实搜索（同词 60s 内只写一次，避免分页/刷新刷量）。
+ * ip 只允许来自 clientIpFromHeaders 或默认值，避免伪造头换桶绕过限流。
+ */
+export async function recordSearchQuery(input: string, ip = "local"): Promise<void> {
   const q = String(input ?? "")
     .trim()
     .replace(/\s+/g, " ")
@@ -73,6 +79,9 @@ export async function recordSearchQuery(input: string): Promise<void> {
   if (now - (seen.get(key) ?? 0) < 60_000) return;
   if (seen.size > 2000) seen.clear();
   seen.set(key, now);
+
+  // 同词去重只挡重复词；换词连刷仍会污染热门词池，按 IP 再限一道（8 次/60s）
+  if (!rateLimit(`search:${ip}`, 8, 60_000).ok) return;
 
   // 搜索记账不改帖子内容：走 runNoCache，否则每次搜索首页都会把列表/频道/排行的读缓存全部清空
   await runNoCache(
@@ -95,7 +104,8 @@ export async function suggest(input: string, limit = 8): Promise<Suggestion[]> {
   await getStore(); // 冷启动时库是懒加载的
   const [popular, terms, names] = await Promise.all([
     all<{ q: string; hits: number }>(
-      "SELECT q, hits FROM search_queries ORDER BY hits DESC, last_at DESC LIMIT 60"
+      "SELECT q, hits FROM search_queries WHERE hits >= ? ORDER BY hits DESC, last_at DESC LIMIT 60",
+      [MIN_POPULAR_HITS]
     ),
     termDictionary(),
     suggestNames(),

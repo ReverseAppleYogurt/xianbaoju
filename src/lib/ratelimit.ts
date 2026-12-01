@@ -1,5 +1,8 @@
 type Bucket = { hits: number[]; windowMs: number };
 
+/** 进程内限流桶硬上限：防止随机 key 把 Map 撑到无限大 */
+export const RATE_LIMIT_MAP_CAP = 10_000;
+
 const g = globalThis as unknown as { __zhxbRl?: Map<string, Bucket> };
 
 function store(): Map<string, Bucket> {
@@ -28,6 +31,36 @@ export function peekRateLimit(key: string, limit: number, windowMs: number): boo
 }
 
 /**
+ * 按桶自己的窗口清过期项；仍超上限时按访问顺序淘汰最旧的桶。
+ * 当前正在写的桶必须保留，否则新请求反而会被自己的淘汰逻辑挤掉。
+ */
+function trimStore(map: Map<string, Bucket>, currentKey: string, now: number): void {
+  if (map.size <= RATE_LIMIT_MAP_CAP) return;
+
+  for (const [key, bucket] of map) {
+    // 按「该桶自己的窗口」判断，不能用当前调用的 windowMs：
+    // 否则 60s 的调用会把 1h 窗口的登录/发码桶提前清掉。
+    if (!bucket.hits.length || now - bucket.hits[bucket.hits.length - 1] > bucket.windowMs) {
+      map.delete(key);
+    }
+  }
+  if (map.size <= RATE_LIMIT_MAP_CAP) return;
+
+  for (const key of map.keys()) {
+    if (map.size <= RATE_LIMIT_MAP_CAP) break;
+    if (key === currentKey) continue;
+    map.delete(key);
+  }
+}
+
+/** Map.set 已存在的 key 不改变顺序，显式 delete+set 才算一次访问 */
+function writeBucket(map: Map<string, Bucket>, key: string, bucket: Bucket, now: number): void {
+  map.delete(key);
+  map.set(key, bucket);
+  trimStore(map, key, now);
+}
+
+/**
  * 简单的进程内滑动窗口限流（单实例够用）。
  * 返回 ok=false 时调用方应拒绝请求，并可用 retryAfter 提示。
  */
@@ -45,7 +78,7 @@ export function rateLimit(
 
   if (bucket.hits.length >= cap) {
     const oldest = bucket.hits[0] ?? now;
-    map.set(key, bucket);
+    writeBucket(map, key, bucket, now);
     return {
       ok: false,
       remaining: 0,
@@ -54,16 +87,7 @@ export function rateLimit(
   }
 
   bucket.hits.push(now);
-  map.set(key, bucket);
-
-  // 避免长期运行后 Map 膨胀
-  if (map.size > 5000) {
-    for (const [k, v] of map) {
-      // 按「该桶自己的窗口」判断，不能用当前调用的 windowMs：
-      // 否则 60s 的调用会把 1h 窗口的登录/发码桶提前清掉。
-      if (!v.hits.length || now - v.hits[v.hits.length - 1] > v.windowMs) map.delete(k);
-    }
-  }
+  writeBucket(map, key, bucket, now);
 
   return { ok: true, remaining: cap - bucket.hits.length, retryAfter: 0 };
 }

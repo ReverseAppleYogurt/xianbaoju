@@ -51,6 +51,7 @@ const ROUTES = [
   ["/admin", 307],
   ["/admin/login", 200],
   ["/nope", 404],
+  ["/c/__missing__", 404],
 ];
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "xianbaoju-smoke-"));
@@ -146,6 +147,16 @@ for (const [route, expected] of ROUTES) {
     const ok = res.status === expected;
     if (!ok) failed++;
     console.log(`${ok ? "✓" : "✗"} ${route}  ${res.status}${ok ? "" : ` (期望 ${expected})`}`);
+    if (route === "/c/__missing__") {
+      const robots = res.headers.get("x-robots-tag");
+      const headerOk = robots === "noindex, nofollow";
+      if (!headerOk) {
+        failed++;
+        console.log(`✗ ${route}  x-robots-tag=${robots ?? "(missing)"} (期望 noindex, nofollow)`);
+      } else {
+        console.log(`✓ ${route}  x-robots-tag: noindex, nofollow`);
+      }
+    }
   } catch (err) {
     failed++;
     console.log(`✗ ${route}  ${err.message}`);
