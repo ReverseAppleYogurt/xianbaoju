@@ -77,11 +77,13 @@ export async function recordSearchQuery(input: string, ip = "local"): Promise<vo
   g.__zhxbQuerySeen = seen;
   const key = q.toLowerCase();
   if (now - (seen.get(key) ?? 0) < 60_000) return;
-  if (seen.size > 2000) seen.clear();
-  seen.set(key, now);
 
   // 同词去重只挡重复词；换词连刷仍会污染热门词池，按 IP 再限一道（8 次/60s）
   if (!rateLimit(`search:${ip}`, 8, 60_000).ok) return;
+
+  // 只有真正放行的词才占到去重槽：被限流拒绝的词不能挡住其他 IP 搜同一个合法词
+  if (seen.size > 2000) seen.clear();
+  seen.set(key, now);
 
   // 搜索记账不改帖子内容：走 runNoCache，否则每次搜索首页都会把列表/频道/排行的读缓存全部清空
   await runNoCache(

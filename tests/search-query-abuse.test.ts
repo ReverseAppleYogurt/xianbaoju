@@ -87,3 +87,24 @@ test("热门词：hits=1 的刚注入词不进默认联想，hits>=2 才入池",
   assert.ok(texts.includes("常搜好词"), "达到门槛的真实搜索词应入池");
   assert.ok(!texts.includes("一次性垃圾词"), "hits=1 的刚注入词不能直接进全站默认联想");
 });
+
+test("搜索词：被限流拒绝的词不占去重槽，换 IP 仍可写库", async () => {
+  await freshState();
+  for (let i = 0; i < 8; i++) {
+    await suggestLib.recordSearchQuery(`配额占用词${i}`, "198.51.100.20");
+  }
+
+  const blocked = "被限流词";
+  await suggestLib.recordSearchQuery(blocked, "198.51.100.20");
+  let rows = await db.all<{ q: string }>("SELECT q FROM search_queries");
+  assert.equal(rows.length, 8, "第 9 次同 IP 搜索不能写库");
+  assert.ok(!rows.some((row) => row.q === blocked), "被限流的词不应落库");
+
+  await suggestLib.recordSearchQuery(blocked, "198.51.100.21");
+  rows = await db.all<{ q: string }>("SELECT q FROM search_queries");
+  assert.equal(rows.length, 9, "换 IP 搜同一被拒词应成功写库");
+  assert.ok(
+    rows.some((row) => row.q === blocked),
+    "被限流拒绝的词不应占用全局去重槽"
+  );
+});

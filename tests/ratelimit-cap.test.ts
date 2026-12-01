@@ -51,3 +51,41 @@ test("限流 Map：peek 不新增桶", () => {
   assert.equal(peekRateLimit("missing", 1, 60_000), true);
   assert.equal(map.size, 0);
 });
+
+test("限流 Map：只清过期桶时 LRU 淘汰计数不变", async () => {
+  const { rateLimitTrimStats } = await import("../src/lib/ratelimit.ts");
+  const map = resetStore();
+  const before = rateLimitTrimStats().lruEvictions;
+  const now = Date.now();
+  for (let i = 0; i < RATE_LIMIT_MAP_CAP; i++) {
+    map.set(`stale-stats-${i}`, { hits: [now - 120_000], windowMs: 60_000 });
+  }
+  map.set("active-stats", { hits: [now], windowMs: 60_000 });
+
+  assert.equal(rateLimit("current-stats", 5, 60_000).ok, true);
+  assert.equal(map.size, 2, "过期桶应全部清掉，活跃桶不能被误删");
+  assert.equal(
+    rateLimitTrimStats().lruEvictions - before,
+    0,
+    "第一段按窗口清过期桶不应计入 LRU 淘汰"
+  );
+});
+
+test("限流 Map：全活跃桶触发 LRU 时按实际淘汰数累加", async () => {
+  const { rateLimitTrimStats } = await import("../src/lib/ratelimit.ts");
+  const map = resetStore();
+  const before = rateLimitTrimStats().lruEvictions;
+  for (let i = 0; i < RATE_LIMIT_MAP_CAP; i++) {
+    assert.equal(rateLimit(`old-stats-${i}`, 5, 60_000).ok, true);
+  }
+  assert.equal(map.size, RATE_LIMIT_MAP_CAP);
+
+  assert.equal(rateLimit("fresh-stats", 5, 60_000).ok, true);
+  assert.equal(map.size, RATE_LIMIT_MAP_CAP);
+  assert.ok(map.has("fresh-stats"), "当前写入的桶不能被淘汰");
+  assert.equal(
+    rateLimitTrimStats().lruEvictions - before,
+    1,
+    "新增 1 个桶后应淘汰 1 个最旧桶并累加计数"
+  );
+});

@@ -3,11 +3,22 @@ type Bucket = { hits: number[]; windowMs: number };
 /** 进程内限流桶硬上限：防止随机 key 把 Map 撑到无限大 */
 export const RATE_LIMIT_MAP_CAP = 10_000;
 
-const g = globalThis as unknown as { __zhxbRl?: Map<string, Bucket> };
+const g = globalThis as unknown as {
+  __zhxbRl?: Map<string, Bucket>;
+  __zhxbRlLruEvictions?: number;
+  __zhxbRlLruWarnAt?: number;
+};
+
+const LRU_WARN_INTERVAL_MS = 60_000;
 
 function store(): Map<string, Bucket> {
   if (!g.__zhxbRl) g.__zhxbRl = new Map();
   return g.__zhxbRl;
+}
+
+/** 只读快照：全活跃桶触发的 LRU 淘汰累计数，不含按窗口清理的过期桶。 */
+export function rateLimitTrimStats(): { lruEvictions: number } {
+  return { lruEvictions: g.__zhxbRlLruEvictions ?? 0 };
 }
 
 /** 压测可放大倍数，但非法值（NaN / Infinity / 负数）必须回退 1，不能让限流静默 fail-open */
@@ -46,10 +57,22 @@ function trimStore(map: Map<string, Bucket>, currentKey: string, now: number): v
   }
   if (map.size <= RATE_LIMIT_MAP_CAP) return;
 
+  let evicted = 0;
   for (const key of map.keys()) {
     if (map.size <= RATE_LIMIT_MAP_CAP) break;
     if (key === currentKey) continue;
     map.delete(key);
+    evicted += 1;
+  }
+  if (!evicted) return;
+
+  // 只统计上面的全活跃桶 LRU 淘汰；第一段按桶自身窗口清过期桶不进计数
+  const total = (g.__zhxbRlLruEvictions ?? 0) + evicted;
+  g.__zhxbRlLruEvictions = total;
+  const lastWarnAt = g.__zhxbRlLruWarnAt ?? 0;
+  if (now - lastWarnAt > LRU_WARN_INTERVAL_MS) {
+    g.__zhxbRlLruWarnAt = now;
+    console.warn(`[ratelimit] LRU 淘汰 ${evicted} 个桶（累计 ${total} 个）；建议按 key 空间分桶`);
   }
 }
 
