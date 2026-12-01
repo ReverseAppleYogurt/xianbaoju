@@ -58,22 +58,26 @@ const dbPath = path.join(tmpDir, "smoke.db");
 const srcDb = path.join(process.cwd(), "data", "zhxb.db");
 if (fs.existsSync(srcDb)) fs.copyFileSync(srcDb, dbPath);
 
-// 演示数据清理后 /p/1 已不存在：从现有库取一条真实的已发布帖子
-let postId = 1;
-if (fs.existsSync(srcDb)) {
+/** 临时库里真实的已发布帖子 id；没有就返回 0。 */
+function publishedPostId() {
+  if (!fs.existsSync(dbPath)) return 0;
+  const db = new Database(dbPath, { readonly: true, fileMustExist: true });
   try {
-    const db = new Database(srcDb, { readonly: true });
     const row = db
       .prepare("SELECT id FROM posts WHERE status='published' ORDER BY id DESC LIMIT 1")
       .get();
-    if (row?.id) postId = Number(row.id);
+    return row ? Number(row.id) : 0;
+  } finally {
     db.close();
-  } catch {
-    /* 读取失败就退回 1（CI 空库会种演示数据） */
   }
 }
-const postRoute = ROUTES.find(([route]) => route === "/p/1");
-if (postRoute) postRoute[0] = `/p/${postId}`;
+
+// 本地主库 posts=0 时，复制过来的旧库带 demo_purged 标记，SEED_DEMO=1 不会重新种数据。
+// 删掉临时库，让 next start 以全新 DB_PATH 启动并种出演示帖；断言仍为 /p/<id> 200。
+if (!publishedPostId()) {
+  console.log("smoke fixture: copied DB has no published post; use fresh SEED_DEMO DB");
+  for (const suffix of ["", "-wal", "-shm"]) fs.rmSync(`${dbPath}${suffix}`, { force: true });
+}
 
 const env = {
   ...process.env,
@@ -114,6 +118,22 @@ if (!ready) {
   server.kill("SIGKILL");
   process.exit(1);
 }
+
+// 新库由 next start 在启动时种数据，这里按真实 published id 打详情路由，不硬编码 1。
+let postId = 0;
+for (let i = 0; i < 40 && !postId; i++) {
+  postId = publishedPostId();
+  if (!postId) await sleep(250);
+}
+if (!postId) {
+  console.error("✗ 冒烟库没有已发布帖子，无法验证 /p/<id> 200");
+  server.kill("SIGKILL");
+  fs.rmSync(tmpDir, { recursive: true, force: true });
+  process.exit(1);
+}
+const postRoute = ROUTES.find(([route]) => route === "/p/1");
+if (postRoute) postRoute[0] = `/p/${postId}`;
+console.log(`smoke fixture: /p/1 -> /p/${postId} (published post)`);
 
 let failed = 0;
 for (const [route, expected] of ROUTES) {
