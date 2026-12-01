@@ -2,7 +2,7 @@
 
 > **这份文件是「换人 / 换 AI 接手」的唯一入口。** 新会话、新同事先读这一页，再按需跳转。
 > 原则：这里只放**索引与硬事实**（路径、地址、命令、判据），教程与长篇分析留在各自文档里，避免两处漂移。
-> 最后核对：**2026-12-01**（补入第四十三章；本地 master 至 `fe06a9d`（父 `78ac75c`，**未推送**，远端 `cffc7bd`，本地领先 3 个提交 `8abc8ff`/`78ac75c`/`fe06a9d`）；本轮多 agent 只读质量任务：性能基准在空库下无可归因瓶颈→不改代码、Bug 扫描 6 项 P2 仅记录未修、功能测试修 `scripts/smoke.mjs` 空库夹具；全量 verify 15/15、`mode=full`、三锚 `fe06a9d`、`check-evidence` PASS；**代码层 GO、上线层 NO-GO**（ci/docker 双绿未取得，账号额度耗尽的平台项按用户指令跳过）；#1 平台与 #3 账号/ICP/备份外部依赖暂停。数字类信息一律现场复核）。
+> 最后核对：**2026-12-01**（本地/远端 master 同步于 `98ca1d5`（父 `902dec0`）；上一批 4 提交 `8abc8ff`/`78ac75c`/`fe06a9d`/`902dec0` 已推送；`98ca1d5` 修复 dev-only 依赖漏洞 `cross-spawn@7.0.6`（GHSA-ghv9-86vm-4v8m）→ `overrides` 到 `^7.1.2`，消除全量 audit 阻断，附 CI 建议单 #42；CI run `46596197881` 与 Docker 同 SHA 双绿，证据 `artifacts/verify-ci-98ca1d5.json`（`mode=full` / 15/15 / `failed=0` / `gitCommit=98ca1d5`）+ `check-evidence` PASS；**代码层与放行层 GO，上线层未动**（线上仍跑旧锚点，本次未部署；#1 平台与 #3 账号/ICP/备份外部依赖暂停）。数字类信息一律现场复核）。
 
 ---
 
