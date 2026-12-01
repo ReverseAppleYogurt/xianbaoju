@@ -20,7 +20,7 @@ jobs:
     steps:
       # pin 到 v4 标签实际指向的 commit SHA，避免可变标签被投毒；
       # 升级时由人核对 git ls-remote 的新 SHA 再改这里。
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           # 改动路径白名单需要 base..HEAD 的完整历史；shallow checkout 会让 diff 失真。
           fetch-depth: 0
