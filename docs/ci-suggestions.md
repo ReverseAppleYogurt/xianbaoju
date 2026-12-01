@@ -777,3 +777,12 @@
 6. **已证伪，勿再报**：`src/lib/ingest.ts:432` 的 `unshift({title})` 看似未 shortenTitle，但 `:229,:232` 入候选池与 `:222` dedupeKey 均已 `shortenTitle`，`src/lib/ai.ts:75-82` 的 clip 幂等，「批内重复帖漏判」不成立。
 
 - **本次自行落地的对照**：B1 `queries.ts` 冷却集确定性排序 + 测试；B2 `resolveFeedbackReport` 同步事务 + 测试；B3 admin sources 每次请求取 now；B4 `ipPrefix` IPv6 规范化 + 测试；C1 sidebar 补排行/感兴趣入口；C2 feed 更多操作按钮 + Esc/Tab + 焦点归还；C3 灯箱焦点管理 + aria-live；D3 fixtures 只豁免 favicon 404；D4 facts.json 非空+遍历断言；A4 INDEX 478→现场口径。
+
+---
+
+## #42 CI 建议单：dev-only 传递依赖新漏洞反复打断全量 audit（2026-12-01，AI 提；同类第 2 次）
+
+- **复发问题**：`npm audit --audit-level=moderate`（ci.yml step#13）因 dev-only 传递依赖的新公告转红，阻断否则全绿的 CI。第 1 次是 #25 的 picomatch ReDoS；第 2 次是 2026-12-01 的 `cross-spawn@7.0.6`（GHSA-ghv9-86vm-4v8m，Windows 批处理命令注入，`>=7.0.0 <7.1.0`），由 `eslint@10.x` 依赖的 `^7.0.6` 引入，生产 bundle 不受影响但全量 audit 必红。
+- **本次修复**：`package.json` 的 `overrides` 增 `"cross-spawn": "^7.1.2"`（修复版落在 ESLint 声明的 `^7.0.6` 范围内，无需改上游），`npm install --package-lock-only` 刷新到 `7.1.2`；本地 `npm audit --audit-level=moderate` → `found 0 vulnerabilities`。未改任何 `rules` / 检查严格度 / `tests/**` 断言。
+- **建议约束**：这类漏洞公告不可预测，靠人盯不现实。建议给 CI 加一条「dev-only advisory 隔离」判定：若 `npm audit --json` 的全部命中节点都标 `dev: true` 且 `npm audit --omit=dev` 为 0，则允许全量 audit 报红但**只在 CI 摘要里告警、不阻断放行**，同时把修复 PR 自动建出来（或至少每日定时 `npm audit --json` 落盘提醒）。豁免风险：若某包同时被 prod 与 dev 依赖，`dev: true` 判定会漏，必须以 `--omit=dev` 为第二道判据，且判定逻辑属外循环资产需人批准后方可接线。
+- **当前状态**：未改 CI，改的是依赖锁与 `overrides`；放行仍按 CI + Docker 双绿基线判定，不启用任何豁免。
