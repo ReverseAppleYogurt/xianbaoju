@@ -35,6 +35,17 @@ type Store = {
 const globalStore = globalThis as unknown as { __zhxb?: Promise<Store> };
 
 /**
+ * proxy 层只读句柄（src/proxy.ts 挂到 globalThis）的最小结构声明。
+ * 这里只做类型描述并显式释放，不反向 import proxy.ts，避免循环依赖；
+ * 冷却/告警状态与句柄同生命周期，换库时必须一并清零。
+ */
+const globalProxyDb = globalThis as unknown as {
+  __zhxbProxyDb?: { close(): void };
+  __zhxbProxyDbCooldownUntil?: number;
+  __zhxbProxyDbWarn?: unknown;
+};
+
+/**
  * 采集写批次：只在**当前异步调用链**内抑制逐条缓存失效，结束时统一失效一次。
  *
  * 不能用裸全局计数：一轮采集跨多次 await（抓取/转链/推送，最长十几分钟），
@@ -217,6 +228,19 @@ export async function closeStore(): Promise<void> {
   // GeoIP 句柄与索引/读缓存同属跨请求单例：换库/测试隔离时必须释放，
   // 否则 close 后 lookup 会抛 CLOSED，或新库仍命中旧实例（人工规则：closeStore 显式清零）。
   closeGeo();
+  // proxy 只读句柄与 store 同属跨请求单例：换库/测试隔离时必须 close 并摘掉，
+  // 否则 proxy 仍打旧库文件（Windows 上还会删库 EBUSY）。清理必须在 early return 之前。
+  const proxyHandle = globalProxyDb.__zhxbProxyDb;
+  if (proxyHandle) {
+    delete globalProxyDb.__zhxbProxyDb;
+    try {
+      proxyHandle.close();
+    } catch (err) {
+      console.error("[db] 关闭 proxy 只读连接失败", err);
+    }
+  }
+  delete globalProxyDb.__zhxbProxyDbCooldownUntil;
+  delete globalProxyDb.__zhxbProxyDbWarn;
   const pending = globalStore.__zhxb;
   if (!pending) return;
   globalStore.__zhxb = undefined;

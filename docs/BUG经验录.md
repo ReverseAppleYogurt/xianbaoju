@@ -2084,3 +2084,39 @@
 ### 43.9 一句话
 
 > 空库造成的 404 是数据问题不是代码问题；证据锚点必须跟提交走（先提交、再跑、树要干净）；记录产出物要自带形状自检；查进程用窄条件别用宽正则；测不出瓶颈就说不可归因；存在性校验要覆盖所有同形路由；同步入口的只读句柄挂 `globalThis` 且失败要可观测；三关复核的标准是各自复跑。证据：提交 `fe06a9d`（父 `78ac75c`）；`artifacts/verify-20261201-125857.json`（`mode=full`、15/15、三锚 `fe06a9d`）；`qa-func/{verify-rerun.log,check-evidence-rerun.log,gates-rerun.txt,gates-rerun-audit.txt,smoke.log,dev-restore-audit-rerun.txt}`；`qa-perf/report.md`；`qa-bug2/report.md`（6 项 P2 + C7）；`qa-review3/report.md`；`qa-supervise3/report.md` 第 9 节。
+
+---
+
+## 四十四、公开仓库解额度与同形路由收口（2026-12-01）
+
+> 用户指令：「多 agent 启动继续，然后把这个项目的仓库改成公开，看能不能解决」。本轮 1 实现 + 1 独立评审 + 1 独立监督并行，代码层改动为 `src/proxy.ts`、`src/lib/db.ts`、新增测试、`package.json` 测试接线与文档；全程未部署。
+
+### 44.1 私有仓库额度耗尽可以现场证伪，不必猜账单 API
+
+- **现象**：2026-11-29 Actions 四个 job 2 秒内 `steps=0` 被拒；`/user/settings/billing/actions` 对当前 PAT 返回 404，无法直接读剩余分钟。
+- **做法**：用户批准公开后先用 API `PATCH /repos/{owner}/{repo} {"private":false}`；同 SHA 重跑 CI run `46596914006` attempt=2，job 从 `steps=0` 变成实际 17 步且 success。这就是「额度阻断已解除」的现场证据，比 billing 端点更可靠。
+- **规则**：平台额度类问题先找**可观测的替代判据**（重跑是否真起步骤），不要因为没有账单 API 就把 NO-GO 当永久结论。
+- **公开前必做**：扫 tracked 文件与全 git 历史（本轮 247 条提交）里的私钥头、`ghp_`/`github_pat_`、`KEY=值`、URL 内嵌凭据；只打印文件/行/长度，禁止打印值。`.env.example` 空值、`tests/jd-union.test.ts:380` 的 `u:p@item.jd.com` 与 `tests/security.test.ts:125-130` 的 `evil.example` 均为夹具，不是密钥；无任何 `.env` 真文件被提交。
+
+### 44.2 `/c/:slug` 是第二个同形路由盲点，修法要抄已验证的 `/p/:id`
+
+- **现象**：`src/app/(site)/c/[slug]/page.tsx:79` 的 `notFound()` 在 Next 16 流式渲染下只换 UI，HTTP 仍是 200；`scripts/scan-console.mjs:29` 默认探针含 `/c/yaya`，扫描器自己把软 404 判成 0 错误。
+- **修复**：`src/proxy.ts` 在流式开始前用共享 `CHANNEL_SLUG_RE` + `SELECT 1 FROM channels WHERE slug = ?` 同步判定，不存在走真 404 + `X-Robots-Tag: noindex, nofollow`；口径与 `getChannelBySlug`（`queries.ts:96-103`）一致，不过滤 `is_active`，停用频道不误杀。
+- **规则**：加存在性校验时一次枚举全部同形动态路由；探针集合不能包含已知软 404 路径。
+
+### 44.3 fail-open 不是「吞掉异常」，必须可观测、可恢复、可清理
+
+- **现象**：旧 `publishedPostExists()` 的 `catch { return true }` 静默吞掉 `SQLITE_BUSY` / 表缺失 / 换库；句柄失败后永不重建，`closeStore()` 也不清它。
+- **修复**：`proxyRead()` 区分「确认不存在」与「读失败」；失败时 delete + close 坏句柄、5s 冷却重试、60s 窗口只发一条结构化 `proxy_db_readonly_failed`；`db.ts:closeStore()` 在 early return 前 close/delete 句柄与冷却/告警状态，不反向 import `proxy.ts`。
+- **规则**：跨请求句柄挂 `globalThis`；fail-open 要有节流日志 + 句柄重建路径 + 生命周期清理三件套，缺一不可。
+
+### 44.4 新增测试必须接进显式 test 清单，否则 CI 从不执行
+
+- **现象**：`tests/proxy-channel-404.test.ts` 单跑 7/7，但 `npm test` 仍是 543/543（与基线相同）——`package.json:52` 的 test 是显式文件列表，不是 glob。
+- **修复**：在清单末尾追加该文件，`npm test` 变 550/550；评审逐字比对清单为「纯追加」，既有 60 个路径未删未改。
+- **规则**：新增测试后必须核对**测试总数变化**；计数不变就是没接线，不能只看「新测试自己过」。
+
+### 44.5 监督报告也有时效：以最新现场复跑为准
+
+- **现象**：supervisor 15:45 采到 `format:check` FAIL，fixer 在 15:46 格式化后复跑 exit 0；若照抄早期报告会误判 NO-GO。reviewer 则正确拒绝评审半成品，等 fixer 完成才出具 GO。
+- **规则**：评审/监督结论必须带采样时间；主 agent 终审前自己复跑一遍最新树，冲突时以可复跑的现场证据为准。证据：CI rerun `46596914006` attempt=2（17 步全绿）、`npm test` 550/550、`npm run format:check`/`typecheck`/`lint`/`verify:constraints` 全 exit 0、reviewer GO 与 supervisor 8 次采样。

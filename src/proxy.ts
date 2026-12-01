@@ -21,6 +21,7 @@ import {
   parseDeviceDetail,
 } from "./lib/stat-dimensions";
 import {
+  CHANNEL_SLUG_RE,
   crawlerBrand,
   isCrawlerUserAgent,
   isProbeUserAgent,
@@ -33,7 +34,8 @@ import { rateLimit } from "./lib/ratelimit";
 
 /**
  * Next 16 的 proxy（原 middleware）：
- * 1. 非法详情页 id 返回真正的 404，避免流式渲染下的软 404 被搜索引擎收录；
+ * 1. 非法详情页 id / 不存在的频道 slug 返回真正的 404（后者带 noindex,nofollow），
+ *    避免流式渲染下的软 404 被搜索引擎收录；
  * 2. 下发 nonce 型 CSP，Next 会把 nonce 注入框架脚本，JSON-LD 手动带。
  *    策略本身在 lib/csp.ts（纯函数，可被单测断言），开关由 cspEnabled() 决定：
  *    除 next dev 外一律强制启用（NODE_ENV 漏配也不再静默关闭 CSP）；
@@ -70,25 +72,103 @@ function hardNotFound(req: NextRequest, requestHeaders: Headers): NextResponse {
   return NextResponse.rewrite(url, { status: 404, request: { headers: requestHeaders } });
 }
 
+/** 真 404 + 禁止收录：动态段不存在的页面不该被搜索引擎/网页快照收录 */
+function hardNotFoundNoIndex(req: NextRequest, requestHeaders: Headers): NextResponse {
+  const res = hardNotFound(req, requestHeaders);
+  res.headers.set("X-Robots-Tag", "noindex, nofollow");
+  return res;
+}
+
 /**
  * 代理层只读连接：proxy 是同步函数，而 getStore() 返回 Promise（冷启动要跑迁移），
- * 这里单独开一个只读句柄做「帖子是否已发布」判定。任何异常（含冷启动时表未建好）
- * 都 fail-open 放行给页面层，绝不让代理层把详情页拖成 500。
+ * 这里单独开一个只读句柄做「帖子是否已发布 / 频道是否存在」判定。
+ * 任何异常（含冷启动时库文件还没建好）都 fail-open 放行给页面层，
+ * 绝不让代理层把正常页面拖成 500；但异常必须可观测，不能像以前那样静默吞掉。
  */
-const proxyDb = globalThis as unknown as { __zhxbProxyDb?: Database.Database };
-function publishedPostExists(id: number): boolean {
-  try {
-    if (!proxyDb.__zhxbProxyDb) {
-      proxyDb.__zhxbProxyDb = new Database(DB_PATH, { readonly: true, fileMustExist: true });
-    }
-    return Boolean(
-      proxyDb.__zhxbProxyDb
-        .prepare("SELECT 1 FROM posts WHERE id = ? AND status = ?")
-        .get(id, "published")
-    );
-  } catch {
-    return true;
+const PROXY_DB_WARN_WINDOW_MS = 60_000;
+const PROXY_DB_RETRY_COOLDOWN_MS = 5_000;
+type ProxyDbWarnState = { windowStart: number; count: number; lastLog: number };
+const proxyDb = globalThis as unknown as {
+  __zhxbProxyDb?: Database.Database;
+  __zhxbProxyDbCooldownUntil?: number;
+  __zhxbProxyDbWarn?: ProxyDbWarnState;
+};
+
+/** 时间窗口内只打一条结构化告警：冷启动库文件缺失/查询异常不再每请求刷屏 */
+function warnProxyDbFailure(reason: "open" | "query", err: unknown): void {
+  const now = Date.now();
+  let state = proxyDb.__zhxbProxyDbWarn;
+  if (!state || now - state.windowStart >= PROXY_DB_WARN_WINDOW_MS) {
+    state = { windowStart: now, count: 0, lastLog: 0 };
+    proxyDb.__zhxbProxyDbWarn = state;
   }
+  state.count += 1;
+  if (now - state.lastLog < PROXY_DB_WARN_WINDOW_MS) return;
+  state.lastLog = now;
+  console.warn(
+    JSON.stringify({
+      event: "proxy_db_readonly_failed",
+      reason,
+      count: state.count,
+      windowMs: PROXY_DB_WARN_WINDOW_MS,
+      message: String((err as { message?: unknown } | null)?.message ?? "").slice(0, 120),
+    })
+  );
+}
+
+/** 异常句柄必须摘掉（允许下次重建），并设短冷却防冷启动失败时反复开库 */
+function failProxyDb(reason: "open" | "query", err: unknown): void {
+  const handle = proxyDb.__zhxbProxyDb;
+  if (handle) {
+    delete proxyDb.__zhxbProxyDb;
+    try {
+      handle.close();
+    } catch {
+      /* 句柄已经坏了，关闭失败也要继续走冷却与告警 */
+    }
+  }
+  proxyDb.__zhxbProxyDbCooldownUntil = Date.now() + PROXY_DB_RETRY_COOLDOWN_MS;
+  warnProxyDbFailure(reason, err);
+}
+
+function proxyDbHandle(): Database.Database | null {
+  if (Date.now() < (proxyDb.__zhxbProxyDbCooldownUntil ?? 0)) return null;
+  if (proxyDb.__zhxbProxyDb) return proxyDb.__zhxbProxyDb;
+  try {
+    proxyDb.__zhxbProxyDb = new Database(DB_PATH, { readonly: true, fileMustExist: true });
+    return proxyDb.__zhxbProxyDb;
+  } catch (err) {
+    failProxyDb("open", err);
+    return null;
+  }
+}
+
+/** ok=false 表示读库失败/冷却中；ok=true 且 row=undefined 才是「确实不存在」 */
+type ProxyRead<T> = { ok: true; row: T | undefined } | { ok: false };
+function proxyRead<T>(sql: string, ...params: unknown[]): ProxyRead<T> {
+  const handle = proxyDbHandle();
+  if (!handle) return { ok: false };
+  try {
+    return { ok: true, row: handle.prepare(sql).get(...params) as T | undefined };
+  } catch (err) {
+    failProxyDb("query", err);
+    return { ok: false };
+  }
+}
+
+function publishedPostExists(id: number): boolean {
+  const result = proxyRead<{ "1": number }>(
+    "SELECT 1 FROM posts WHERE id = ? AND status = ?",
+    id,
+    "published"
+  );
+  return !result.ok || Boolean(result.row);
+}
+
+/** 与页面层 getChannelBySlug 同口径：只按 slug 查，绝不能加 is_active 过滤（停用频道仍可访问） */
+function channelExists(slug: string): boolean {
+  const result = proxyRead<{ "1": number }>("SELECT 1 FROM channels WHERE slug = ?", slug);
+  return !result.ok || Boolean(result.row);
 }
 
 /** fire-and-forget：同步与异步异常全部吞掉，绝不影响主站响应 */
@@ -206,6 +286,7 @@ function recordSecEvent(req: NextRequest, pathname: string, signal: string): voi
 export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const matched = /^\/p\/([^/]+)\/?$/.exec(pathname);
+  const channelMatched = /^\/c\/([^/]+)\/?$/.exec(pathname);
 
   // 请求体上限与 CSP 头都要在所有早退分支生效，先生成策略
   const nonce = crypto.randomUUID().replace(/-/g, "");
@@ -276,6 +357,16 @@ export function proxy(req: NextRequest) {
   // 已发布判定必须在流式开始前完成：Next 16 下组件层 notFound() 只换 UI，状态码仍是 200
   if (matched && !publishedPostExists(Number(postId))) {
     return applyCspHeaders(hardNotFound(req, requestHeaders), policy);
+  }
+  // 频道 slug 同样在流式开始前同步校验：不存在的 slug 走真 404 + noindex,nofollow，
+  // 页面层的软 404（200 + metadata noindex）只作为读库失败 fail-open 时的兜底。
+  // 校验口径与 getChannelBySlug 完全一致：不过滤 is_active，停用频道不能被误杀。
+  if (
+    channelMatched &&
+    (!CHANNEL_SLUG_RE.test(channelMatched[1]) || !channelExists(channelMatched[1]))
+  ) {
+    recordSecEvent(req, pathname, "bad_channel_slug");
+    return applyCspHeaders(hardNotFoundNoIndex(req, requestHeaders), policy);
   }
 
   const res = NextResponse.next({ request: { headers: requestHeaders } });

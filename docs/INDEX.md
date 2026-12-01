@@ -2,7 +2,7 @@
 
 > **这份文件是「换人 / 换 AI 接手」的唯一入口。** 新会话、新同事先读这一页，再按需跳转。
 > 原则：这里只放**索引与硬事实**（路径、地址、命令、判据），教程与长篇分析留在各自文档里，避免两处漂移。
-> 最后核对：**2026-12-01**（本地/远端 master 同步于 `98ca1d5`（父 `902dec0`）；上一批 4 提交 `8abc8ff`/`78ac75c`/`fe06a9d`/`902dec0` 已推送；`98ca1d5` 修复 dev-only 依赖漏洞 `cross-spawn@7.0.6`（GHSA-ghv9-86vm-4v8m）→ `overrides` 到 `^7.1.2`，消除全量 audit 阻断，附 CI 建议单 #42；CI run `46596197881` 与 Docker 同 SHA 双绿，证据 `artifacts/verify-ci-98ca1d5.json`（`mode=full` / 15/15 / `failed=0` / `gitCommit=98ca1d5`）+ `check-evidence` PASS；**代码层与放行层 GO，上线层未动**（线上仍跑旧锚点，本次未部署；#1 平台与 #3 账号/ICP/备份外部依赖暂停）。数字类信息一律现场复核）。
+> 最后核对：**2026-12-01**（仓库已改 **public**，私有额度阻断经 CI rerun `46596914006` attempt=2 真实跑 17 步全绿证实解除，切换前扫 247 条历史提交无真实密钥；本轮多 agent 修复 P2-1 `/c/:slug` 真 404 + noindex、P2-3 proxy 只读句柄可观测/重建/`closeStore` 清理，新增测试接线后 `npm test` 550/550；评审 GO、监督 8 次采样范围合规；上一轮 `98ca1d5`/`2fecc68` 的双绿与证据见 `artifacts/verify-ci-*.json`。**上线层未动**（线上仍跑旧锚点，本次未部署；#1 ICP 与 #3 账号/备份外部依赖暂停）。数字类信息一律现场复核）。
 
 ---
 
@@ -137,7 +137,7 @@ Windows 侧红线：含中文的 `.ps1` 必须 UTF-8 **带 BOM**（否则 PowerS
 
 | 项 | 值 |
 |---|---|
-| 远端 | `https://github.com/ReverseAppleYogurt/xianbaoju.git`（**私有**） |
+| 远端 | `https://github.com/ReverseAppleYogurt/xianbaoju.git`（**公开**，2026-12-01 用户指令切换；预检 247 条历史提交无真实密钥、无非 `.env.example` 的 `.env` 被提交；公开后 CI rerun `46596914006` attempt=2 实际跑 17 步全绿，确认私有仓库 200 分钟额度耗尽问题已解除） |
 | 分支 | `master`（唯一长期分支，另有 dependabot 分支） |
 | 凭据 | `C:\Users\Administrator\.git-credentials`（store 文件，含 classic PAT）。**禁止打印、禁止落盘、禁止提交**；仅在用户明确一次性授权时可读 |
 | 完整手册 | 工作区 `C:\Users\Administrator\CodeBuddy\20261012125003\GIT_PUSH_PLAYBOOK.md` |
@@ -238,7 +238,7 @@ bash deploy/verify-deployment.sh
 | 7 | **本机磁盘曾 0 字节可用**，导致 `write_to_file` 写空、外部命令静默失败（2026-11-12 实测） | 接手先 `Get-PSDrive C` 看剩余空间，低于 2GB 立即清理（`%TEMP%`、`.next`、旧 `artifacts/`、CrashDumps）；写完必须复核文件非空 |
 | 8 | **生产目录无 `.git`、靠增量上传**，源码会漂移（16.4）；cjx8 详情页评论回访已停用（用户决定，21.7/3.1），`/post` 计数缺口对外确认中 | 现用 `.deploy-anchor` 记录 HEAD/tag/包 SHA 缓解；根治需维护窗口改 `git clone + checkout <tag>`。**禁止给 `backfillComments` 加 cron**（`docs/OPENAPI-CJX8.md:40`）；旧 `scripts/cjx8-comments.mjs` 已不存在 |
 | 9 | **干净 runner 结果必须现场核对，不照抄历史快照** | 每次放行按第 2 节四件套：CI + Docker 双绿（E2E / Emergency 已改每周一 + 手动，放行前手动补跑留痕）、证据包 `mode` / `failed` / `gitCommit`、锚点一致；`dependabot` 的 `pull_request` 红色运行不计入判据（19.3 / 19.6） |
-| 10 | **个人免费账户私有仓库只有 200 分钟/月 Actions 额度**（2026-11-29 实测耗尽，四个 job 在 2 秒内 `steps=0` 被拒，annotation 指向 Billing & plans） | 已精简触发面（只保留 CI/Docker 随 push，E2E/Emergency 改每周 + 手动）；若提交频繁仍会耗尽，建议转公开仓库（无限免费）或升级 Pro（3000 分钟/月）；否则每次 push 前先确认剩余额度 |
+| 10 | ~~个人免费账户私有仓库只有 200 分钟/月 Actions 额度~~ **已解除（2026-12-01）** | 用户指令把仓库改为 public；预检 247 条提交无真实密钥/无关 `.env` 提交，切换后 CI rerun `46596914006` attempt=2 真实跑满 17 步并 success，不再是 `steps=0` 拒绝。触发面仍保持精简；公开仓库免费额度不等于无限并发，若排队仍严重再评估 Pro 或错峰推送 |
 
 > 需要人类账号 / 资质 / 法务的动作汇总在 `docs/人工待办.md`。AI 不要代做实名、绑卡、验证码、生成推广链接、提现。
 
