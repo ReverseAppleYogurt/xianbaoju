@@ -786,3 +786,12 @@
 - **本次修复**：`package.json` 的 `overrides` 增 `"cross-spawn": "^7.1.2"`（修复版落在 ESLint 声明的 `^7.0.6` 范围内，无需改上游），`npm install --package-lock-only` 刷新到 `7.1.2`；本地 `npm audit --audit-level=moderate` → `found 0 vulnerabilities`。未改任何 `rules` / 检查严格度 / `tests/**` 断言。
 - **建议约束**：这类漏洞公告不可预测，靠人盯不现实。建议给 CI 加一条「dev-only advisory 隔离」判定：若 `npm audit --json` 的全部命中节点都标 `dev: true` 且 `npm audit --omit=dev` 为 0，则允许全量 audit 报红但**只在 CI 摘要里告警、不阻断放行**，同时把修复 PR 自动建出来（或至少每日定时 `npm audit --json` 落盘提醒）。豁免风险：若某包同时被 prod 与 dev 依赖，`dev: true` 判定会漏，必须以 `--omit=dev` 为第二道判据，且判定逻辑属外循环资产需人批准后方可接线。
 - **当前状态**：未改 CI，改的是依赖锁与 `overrides`；放行仍按 CI + Docker 双绿基线判定，不启用任何豁免。
+
+---
+
+## #43 CI 建议单：dev-only 传递依赖 audit 红第 3 次（minimatch，2026-12-01/02，AI 提）
+
+- **复发问题**：`adbe6fb` 的 CI step#13 `npm audit --audit-level=moderate` 再红，命中 `@typescript-eslint/typescript-estree/node_modules/minimatch@11.0.7` 的 3 条 high（GHSA-cf2h-pxjq-68xw 二次方编译时间、GHSA-c859-jr93-m5j4 `escape()` 语义错位、GHSA-hqmv-qgp3-jx75 全局模式缓存内存耗尽；影响 7.4.0–11.0.7）。这是继 #25 picomatch、#42 cross-spawn 之后第 3 次同类「dev-only 新公告阻断全量审计」；`npm audit --omit=dev` 仍应为 0，生产 bundle 不受影响。
+- **本次修复**：`npm view minimatch version` 实测上游已发 `11.0.10`；把 `package.json` 的 `overrides["@typescript-eslint/typescript-estree"].minimatch` 从 `^11.0.6` 提到 `^11.0.8`，`npm install --package-lock-only --ignore-scripts` 刷新锁文件至 `11.0.10`，本地 `npm audit --audit-level=moderate` 须为 0。未改 `rules` / 检查严格度 / `tests/**` 断言，未启用任何豁免。
+- **建议约束**：#42 的「dev-only advisory 隔离判定」仍需人类落地（AI 不改 CI 门禁）。建议把 #42 与 #43 合并成一个可编码规则：`npm audit --json` 全命中节点 `dev:true` 且 `npm audit --omit=dev` 为 0 时降级为告警 + 自动生成修复 PR；同时每日定时审计落盘提醒，避免每次新公告都靠人工发现。判定逻辑属外循环资产，须人批准后方可接线。
+- **当前状态**：只改 `overrides` 与锁文件；放行仍按 CI + Docker 双绿、证据包 `mode=full/ok=true/failed=0` 与 `gitCommit==HEAD` 判定。
