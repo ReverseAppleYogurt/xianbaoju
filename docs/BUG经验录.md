@@ -2025,3 +2025,62 @@
 ### 42.9 一句话
 
 > 交接快照要现场复核、多 agent 要执行与评审监督分离、判定器改动要"先批后改两提交"、flake 修构造不修期望、安全判据要能区分可信主体与攻击者、已验证无问题就别修、部署 OK 后还要补锚点。证据：提交 `74c2db0`/`af05fed`/`6610d6f`/`2492aaf`/`08f07bf`/`f29fae4`/`638cd14`/`43d65f6`/`c385d9b`；本地证据 test 522/522 ×3、负测 27/27、双锚三场景、expected.json SHA256 不变；线上证据四次 `DEPLOY_OK` 与 `verify-deployment.sh RESULT: PASS`。
+
+## 四十三、空库假红、证据锚点跟提交走与门禁记录被截断（2026-11-30/12-01）
+
+> 用户指令：「需要ICP和我的部分都跳过。多agent：其他按建议继续，特别是性能优化、bug扫描、功能测试、工程管理都继续」。5 个 teammate（perf-opt / bug-scan2 / func-test / reviewer3 / supervisor3）+ 负责人并行，本轮代码改动只有一处 `scripts/smoke.mjs`（提交 `fe06a9d`），其余全部只读。结论：**代码层 GO、上线层 NO-GO**（ci/docker 双绿未取得，用户已跳过平台项）。核心 8 条。
+
+### 43.1 冒烟红灯的真因是「空库 + demo_purged」，不是软 404 修复回归
+
+- **现象**：`npm run smoke` 报 `/p/1` 返回 404，`verify --full` 的 smoke 步骤跟着红；第一反应是上一提交 `78ac75c` 的「真 404」改动把合法详情页也拦了。
+- **根因**：本地主库 `posts=0`（空库），复制到临时目录后的库带 `demo_purged=1` 标记，而 `SEED_DEMO` 判断是否种演示数据只看 `posts`（见 23.3）→ 不重新种数据 → 临时库里确实一条 published 都没有。此时 `/p/1` 返回 404 是**正确行为**，不是代码缺陷。
+- **修复**（`fe06a9d`，1 file +29/−9）：`publishedPostId()` 改为从**临时库**（不是源库）只读查最新 published id；查不到就删掉临时库 `db`/`-wal`/`-shm` 三件套，让 `next start` 用全新 `DB_PATH` 启动并重新种数据；服务 ready 后轮询 40×250ms 取真实 id 再拼详情路由；仍取不到就清理临时目录并 `exit 1`，绝不静默通过。`ROUTES` 期望值与 `res.status === expected` 断言逐项未改。
+- **规则**：**夹具可以自适应真实数据，断言不能放宽**。看到「关键路由 404」先查「库里到底有没有数据」（`SELECT count(*) FROM posts WHERE status='published'`），再怀疑代码；空库让 `SEED_DEMO` 自愈比手工塞数据可靠。
+
+### 43.2 `gitCommit=HEAD` 不等于「测的就是这个 HEAD」
+
+- **现象**：上一轮证据包 `verify-20261201-120120.json` 的 `gitCommit`/`startedHead`/`endedHead` 全是 `78ac75c`，`check-evidence.mjs` 也判 PASS；但当时工作树里躺着未提交的 `scripts/smoke.mjs`，而正是这处改动让 smoke 由红转绿——证据说的是「`78ac75c` + 一个没入账的改动」，锚点与实测代码错位。
+- **根因**：`check-evidence.mjs` 只校验证据包**自身**的字段一致性（它的输出末尾自己写着「仅校验证据包自身；CI/Docker 双绿仍需外部查询」），不校验工作树是否干净、也不校验被测文件是否已提交。
+- **修复**：先提交（`fe06a9d`）→ `git status --porcelain` 为空 → 在新 HEAD 上重跑全量 → `verify-20261201-125857.json` 三锚全 `fe06a9d`、15/15、`failed=0/skipped=0`，`check-evidence --expect-commit=fe06a9d` exit 0。
+- **规则**：**证据锚点跟提交走**——先提交、后跑证据；跑之前 `status --porcelain` 必须为空；`check-evidence` PASS 只说明「这个 JSON 自洽」，不说明「测的是这个 commit」，两句话要分开讲。
+
+### 43.3 门禁记录 `CMD` 被截断成 `CMD: "`：记录脚本自己也要有形状自检
+
+- **现象**：`qa-func/gates.txt` 里三条 `CMD` 字段只剩一个引号（`:77`/`:110`/`:216`），命令完全不可复现；独立监督把它列为 P1 阻断。
+- **根因**：记录时把带引号、带 `--` 参数的命令原样塞进 `CMD: ...` 单行，遇到引号包裹就被切开或截断；写完无人回读。
+- **修复**：改出 `gates-rerun.txt`（265 行 / 15 条 CMD），写完立即自检 `BAD_CMD_LINE_COUNT=0`、`MIN_CMD_LINE_LENGTH=30`，逐行审计另存 `gates-rerun-audit.txt`；旧截断版明确标作废，最终汇总只引用新文件。
+- **规则**：**记录本身就是产出物，必须能被回读校验**（「我写了」≠「写对了」）；同一事实在证据目录里只保留一份权威文件，别让新旧两版并存。
+
+### 43.4 宽正则扫 `CommandLine` 会命中自己的工具包装进程
+
+- **现象**：`Get-CimInstance Win32_Process | where CommandLine -match 'next dev|verify|smoke'` 被沙箱直接拒绝——因为匹配到的是**我自己这条** `powershell -Command "...match 'next dev|verify'..."` 的包装进程：命令文本里天然含这些关键字。
+- **修复/规则**：查进程用**窄条件**——`Get-NetTCPConnection -LocalPort 3000 -State Listen` 拿 PID 再 `Get-Process -Id`；判断「是不是 next dev」看**父链**（本次直接父 PID 是 `...\next dev -p 3000`、祖父母是 `cmd.exe ... next dev -p 3000`），不要靠全表正则扫。被拒后不要换等价命令绕过，改查询方式并说明。
+
+### 43.5 空库 dev 下做性能基准：测不出瓶颈就如实报「不可归因」
+
+- **做法**：隔离 3400 端口起真实 dev（3000 留给别的任务），主库 `posts=0`，量首页/列表/详情响应与内存；`format`/`lint`/`typecheck`/`test`（543 pass）全 exit 0。
+- **结论**：没有稳定可归因的瓶颈，**不改代码**；不造演示数据去凑指标。
+- **规则**：基准要么建立在有数据的库上（且必须标明数据是种子数据、与生产分布有差异），要么如实写「空库下不可归因」。为了交一份「优化成果」把噪声说成瓶颈，比不优化更糟。
+
+### 43.6 只拦 `/p/:id` 的漏洞：存在性校验要覆盖全部同形动态路由
+
+- **事实**：`src/proxy.ts:271-279` 只对 `/p/:id` 做 `publishedPostExists()` 校验，`/c/<不存在>` 仍是 200 软 404（`src/app/(site)/c/[slug]/page.tsx:79`）；更隐蔽的是 `scripts/scan-console.mjs:29` 的默认探针集合里含 `/c/yaya`，于是**扫描器自己**把软 404 判成「0 错误」，形成盲点。
+- **规则**：加一层「资源存在性」校验时，要枚举**所有**同形动态段路由（`/p/[id]`、`/c/[slug]` …）；扫描器的探针集合不能包含已知软 404 路径，否则它的「0 问题」不可信。
+- **状态**：本轮仅记录未修（用户指令是只做质量任务，不把修复混进同一 diff）。
+
+### 43.7 `proxy` 只读同步句柄：挂 `globalThis`，且失败必须可观测
+
+- **约束**：`getStore()` 返回 `Promise<Store>`（`src/lib/db.ts:179`），而 Next 16 的 `proxy` 必须保持同步签名、又不能切 runtime（见 23.1）。
+- **做法**：用 `globalThis.__zhxbProxyDb` 存一个 better-sqlite3 **只读副连接**，`publishedPostExists()` 同步 `SELECT 1`；任何异常 fail-open 放行；该句柄不纳入 `closeStore()` 清理（单库生命周期内复用，属已知取舍）。
+- **规则**：跨请求句柄一律挂 `globalThis`（`no-module-level-mutable-cache`）；同步入口不能 await，就用只读连接 + fail-open，但 **fail-open 必须可观测**——本次 `src/proxy.ts:78-92` 静默吞错、句柄失效不重建、`closeStore()` 不清该句柄，已作为待修项登记，不能因为「有兜底」就当作没问题。
+
+### 43.8 三关独立复核的正确形态：各自复跑，不采信转述
+
+- **reviewer3**：四项 PASS（夹具只改夹具没放宽断言、verify 字段齐全、性能任务未改源码、受保护资产零触碰），并在新证据出来后补「R1 已闭合（`fe06a9d`）」。
+- **bug-scan2**：C7 回归抽查自己跑 `git diff 78ac75c..fe06a9d`、自己核受保护路径（空）、逐条核对断言未改，判 GO。
+- **supervisor3**：**自己**重跑 `check-evidence`（`SELF_RUN_EXITCODE=0`）、**自己**重算 gates（265 行/15 条/0 坏行）、**自己**跑受保护路径 `git diff`（空），并当场指出「`qa-review3` 报告早于新证据包」这种形式残留。
+- **规则**：**评审/监督的验收标准是「能自己复跑出同一结果」**，不是「再读一遍报告」；主 agent 汇总时必须逐条标明证据的执行者与复核者，冲突时以实时可复跑的证据为准。
+
+### 43.9 一句话
+
+> 空库造成的 404 是数据问题不是代码问题；证据锚点必须跟提交走（先提交、再跑、树要干净）；记录产出物要自带形状自检；查进程用窄条件别用宽正则；测不出瓶颈就说不可归因；存在性校验要覆盖所有同形路由；同步入口的只读句柄挂 `globalThis` 且失败要可观测；三关复核的标准是各自复跑。证据：提交 `fe06a9d`（父 `78ac75c`）；`artifacts/verify-20261201-125857.json`（`mode=full`、15/15、三锚 `fe06a9d`）；`qa-func/{verify-rerun.log,check-evidence-rerun.log,gates-rerun.txt,gates-rerun-audit.txt,smoke.log,dev-restore-audit-rerun.txt}`；`qa-perf/report.md`；`qa-bug2/report.md`（6 项 P2 + C7）；`qa-review3/report.md`；`qa-supervise3/report.md` 第 9 节。
