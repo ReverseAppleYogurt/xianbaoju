@@ -404,3 +404,41 @@ test("入库：cjx8 详情页评论回访默认关闭，不违反官方「只走
     "未回访详情页自然不应有 cjx8 上游评论"
   );
 });
+
+test("入库：平台推断走注册表（URL host / description 兜底），不是纯函数孤岛", async () => {
+  await freshDb();
+  const batch = await ingestBatch([
+    { title: "好价整箱", url: "https://item.jd.com/123.html" },
+    { title: "好券", description: "天猫超市", url: "https://example.com/x" },
+  ]);
+  assert.equal(batch.added, 2);
+  const rows = await db.all<{ platform: string }>("SELECT platform FROM posts ORDER BY id ASC");
+  assert.deepEqual(
+    rows.map((row) => row.platform),
+    ["京东", "淘宝"]
+  );
+});
+
+test("入库：过期解析 high 写时间+置信度、low 只写置信度（真实写入路径断言）", async () => {
+  await freshDb();
+  const batch = await ingestBatch([
+    {
+      title: "1元红包，15分钟截止",
+      url: "https://example.com/expiry-high",
+      publishedAt: "2026-11-26 10:00:00",
+    },
+    {
+      title: "今晚结束，最后机会",
+      url: "https://example.com/expiry-low",
+      publishedAt: "2026-11-26 10:00:00",
+    },
+  ]);
+  assert.equal(batch.added, 2);
+  const rows = await db.all<{ expires_at: string; expiry_confidence: number }>(
+    "SELECT expires_at, expiry_confidence FROM posts ORDER BY id ASC"
+  );
+  assert.equal(rows[0].expires_at, "2026-11-26 10:15");
+  assert.equal(rows[0].expiry_confidence, 2);
+  assert.equal(rows[1].expires_at, "", "低置信不得写截止时间");
+  assert.equal(rows[1].expiry_confidence, 1);
+});

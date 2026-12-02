@@ -1,8 +1,9 @@
 import crypto from "node:crypto";
 import { all, flushNow, insert, one, run, transaction, withWriteBatch } from "./db";
 import { fetchSource, type RawItem } from "./fetchers";
-import { detectPlatform, extractPrice, hasRisk, rewriteTitle, shortenTitle } from "./ai";
+import { extractPrice, hasRisk, rewriteTitle, shortenTitle } from "./ai";
 import { findDuplicate } from "./dedupe";
+import { inferPlatform } from "./post-platforms";
 import { flagForPrice } from "./post-price";
 import { parsePostExpiry } from "./post-expiry";
 import { isAllowedUrl, safeHost } from "./allowlist";
@@ -208,7 +209,14 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
     }
     seen.add(fp);
 
-    const platform = item.platform || sourcePlatform || detectPlatform(item.title);
+    // A3：真实入库路径只走注册表推断（显式 > 文本别名 > URL host），
+    // 不能只调 ai.detectPlatform(title)——它会漏掉 description/URL 兜底，形成「测过但没生效」的孤岛。
+    const platform = inferPlatform({
+      explicit: item.platform || sourcePlatform,
+      title: item.title,
+      description: item.description,
+      url: item.url,
+    });
     // 入库存完整标题：原来所有来源一律压到 30 字，聚合站的长标题会被永久截成
     // 「…微压瘦腿袜69.9元，…」，省略号连尾巴一起进了库。列表卡片仍在展示层
     // 单行省略（.item-title），详情页 h1 正常换行显示全文。

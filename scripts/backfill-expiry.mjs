@@ -102,9 +102,11 @@ log(
   `  回填前：高置信有截止=${before}  过期占比=${((before / (total || 1)) * 100).toFixed(1)}%（未扣除已到期）`
 );
 
+let backupPath = "";
 if (apply) {
   const ts = Date.now();
-  const bak = `${file}.bak-expiry-${ts}`;
+  backupPath = `${file}.bak-expiry-${ts}`;
+  const bak = backupPath;
   await db.backup(bak);
   fs.chmodSync(bak, 0o600);
   const size = fs.statSync(bak).size;
@@ -124,9 +126,14 @@ if (apply) {
 }
 
 const select = db.prepare(
-  `SELECT id, title, content, published_at FROM posts WHERE ${pendingWhere} ORDER BY id`
+  `SELECT id, title, content, published_at, expires_at, expiry_confidence
+     FROM posts WHERE ${pendingWhere} ORDER BY id`
 );
-const update = db.prepare("UPDATE posts SET expires_at = ?, expiry_confidence = ? WHERE id = ?");
+// 值没变就不写也不计 changed：--rescan 与二次运行的幂等断言都靠这里。
+const update = db.prepare(
+  // 乐观锁：仅当库中仍是读到的旧值才写，避免覆盖并发采集/人工改动；值相同上面已跳过。
+  "UPDATE posts SET expires_at = ?, expiry_confidence = ? WHERE id = ? AND expires_at = ? AND expiry_confidence = ?"
+);
 
 let processed = 0;
 let changed = 0;
@@ -150,9 +157,19 @@ const runBatch = db.transaction((rows) => {
     }
     const expiresAt = r.confidence === "high" ? r.expiresAt : "";
     const conf = r.confidence === "high" ? 2 : r.confidence === "low" ? 1 : 0;
+    if (String(row.expires_at ?? "") === expiresAt && Number(row.expiry_confidence ?? 0) === conf) {
+      continue;
+    }
     if (r.confidence === "high") high++;
     else if (r.confidence === "low") low++;
-    if (apply) update.run(expiresAt, conf, row.id);
+    if (apply)
+      update.run(
+        expiresAt,
+        conf,
+        row.id,
+        String(row.expires_at ?? ""),
+        Number(row.expiry_confidence ?? 0)
+      );
     changed++;
     if (samples.length < 20 && r.confidence === "high") {
       samples.push({ id: row.id, title: String(row.title).slice(0, 40), expiresAt });
@@ -189,6 +206,23 @@ if (samples.length) {
   for (const s of samples) log(`    #${s.id} ${s.title} -> ${s.expiresAt}`);
 }
 log(`  ${apply ? "已写库" : "DRY-RUN：未写库，加 --apply 生效"}`);
+log(
+  JSON.stringify({
+    event: "backfill_expiry",
+    mode: apply ? "apply" : "dry-run",
+    scanned: rows.length,
+    processed,
+    changed,
+    high,
+    low,
+    failed,
+    backupPath,
+    before: Number(before || 0),
+    after: Number(after || 0),
+    expiredNow: Number(expiredNow || 0),
+    samples,
+  })
+);
 
 db.close();
 flushOut();
