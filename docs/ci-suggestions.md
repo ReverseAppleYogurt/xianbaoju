@@ -814,4 +814,4 @@
 - **现场证据**：显式 `--backup=/srv/xianbaoju/backups/zhxb-2026-12-01_14-04-27.db` 后 `ok=true`：integrity=ok、restoredIntegrity=ok、posts 167480/172976（差 3.2% < 5% 阈值），证据 `artifacts/backup-drill-2026-12-02.json`。
 - **建议约束**：`pickBackup()` 改为按文件 `mtime` 倒序取最新，且过滤命名不符合 `zhxb-YYYY-MM-DD*` 的文件（排除 `*-pre-fix-*` 等临时快照）；在 `--backup` 显式指定时打印所选文件与体积供审计。配套加负测：目录里同时放新备份 + 旧 pre-fix 快照，断言选中的是新备份；再加「选中备份体积明显小于同目录最大值」时告警。
 - **豁免风险**：若将来有单文件全量备份命名不同（非 `zhxb-YYYY-MM-DD*`）会被过滤掉，需保留 `--backup` 显式入口作为兜底并按 mtime 兜底排序，不影响手工指定。
-- **当前状态**：未改 `scripts/backup-drill.mjs` 与其测试（判定逻辑属外循环资产，须人批准）；本轮靠显式 `--backup` 完成演练并落盘证据，`docs/BUG经验录.md` 第 45.7 已记录完整现象→根因→修复。
+- **当前状态（2026-12-02 已关闭）**：人类批准「按你建议改」后，`4db2501` 已落地实现（mtime 排序 + 正则过滤 + 体积告警不判红 + stderr 审计）与 3 个负测，`npm test` 574/574、定向 5/5、CI + Docker 双绿（`artifacts/verify-ci-4db2501.json`），蓝绿上线后线上默认参数演练 `ok=true` 自动选中 541MB 最新备份（证据 `artifacts/backup-drill-2026-12-02.json`）。`docs/BUG经验录.md` 45.7 已记录完整现象→根因→修复→落地证据。建议单关闭。
