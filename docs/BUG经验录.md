@@ -2171,3 +2171,53 @@
 - **修复**：用 `sudo env BACKUP_DIR=/srv/xianbaoju/backups DB_PATH=/srv/xianbaoju/data/zhxb.db NODE_OPTIONS= node scripts/backup-drill.mjs --backup=<最新备份绝对路径> --out-dir=/tmp/xbj-deploy` 重跑，结果 `ok=true`：integrity=ok、恢复到临时目录后 integrity=ok、posts 167480/172976（差 3.2%，<5% 阈值）。证据 `artifacts/backup-drill-2026-12-02.json`。
 - **规则**：线上跑演练必须同时给 `BACKUP_DIR`、`DB_PATH`、`--backup` 最新备份、`--out-dir` 可写目录，并用 `sudo` 读 600 备份；默认参数只在本机 `data/backups` 成立。这是同一脚本第 2 次因备份选择/路径踩坑，按第 5 节出建议单 #45。
 - **已落地（2026-12-02，人类批准「按你建议改」）**：提交 `4db2501` 把 `pickBackup()` 改为按 mtime 取最新 + 正则 `^zhxb-\d{4}-\d{2}-\d{2}(?:[_-].*)?\.db$` 排除 pre-fix 快照 + 同 mtime 文件名倒序 tiebreak；显式 `--backup` 审计输出到 stderr，体积偏小写 `warnings` 不判红。新增 3 负测（pre-fix 陷阱 / mtime 顺序 / 显式覆盖），`npm test` 574/574、定向 5/5，CI + Docker 双绿（`artifacts/verify-ci-4db2501.json`）。已蓝绿上线（active=ciying-web-g:3001，验收 `artifacts/deploy-verify-4db2501.txt` 全 PASS），线上默认参数重跑演练 `ok=true` 自动选中 541MB 最新备份、不再误选旧快照，证据 `artifacts/backup-drill-2026-12-02.json`。
+
+---
+
+## 四十六、统计口径收口与「精细示意轮廓」（2026-12-02）
+
+> 用户指令：「后台数据统计排除 admin 登录过后台的物理地址与本机访问地址；今日地域分布地图轮廓画标准；地图增加转链标注」。三方案经 AskUserQuestion 拍板：采集侧跳过 + 脱敏（推荐）、精细内联折线（不引真实测绘 GeoJSON）、大区 + 点击数标注。代码已落工作树（10 文件 440+/22−），**未提交**。
+
+### 46.1 「admin 登录 IP」没有数据源，排除口径只能挂到既有部署配置
+
+- **现象**：想按登录历史反查 admin 的物理地址时发现没有来源：`src/app/admin/actions.ts:99` 登录成功只 `redirect("/admin")`，不写审计、不记 IP；会话 token 也不含 IP。假定「后台有登录审计表」会直接写出空逻辑。
+- **结论**：排除口径 = `isLocalIp`（本机/私网/回环/链路本地）+ `ADMIN_ALLOWED_IPS` 白名单（精确 IP 含 IPv6、IPv4 CIDR），复用 `src/lib/admin-gate.ts` 的 `parseAdminAllowList`，不新建表、不加迁移。
+- **规则**：需求里出现「某个角色的来源 IP」时，先确认有没有落库的审计源；没有就当场说明，并把口径绑到既有配置上，不要为了做统计新增敏感字段（完整 IP 落库会破坏隐私基线）。
+- **配置依赖（必须写进交付说明）**：`ADMIN_ALLOWED_IPS` 为空 / `off` / 无合法条目时 `enabled=false`，白名单段不生效，只排本机与内网；此时 admin 的物理地址仍会进统计。这是部署配置依赖，不是代码缺陷。
+
+### 46.2 排除要插在 pageview 链路，完整 IP 只在内存里比
+
+- 位置：`src/proxy.ts:216`，在 `clientIpFromHeaders()` 之后、`recordStat()` 之前早退；顺序有守护——`tests/stat-collect.test.ts:478` 断言源码里 `isExcludedStatIp(ip, process.env.ADMIN_ALLOWED_IPS)` 必须出现在 `recordStat(` 之前。
+- `isExcludedStatIp()`（`src/lib/stat-collect.ts:190`）只做内存比较：完整 IP 不进事件对象、不进日志、不进 SQL；`isLocalIp` 仅在 `stat-dimensions.ts:270` 加 `export`，语义未改。
+- 单测覆盖：本机/内网恒排除、精确 IP（含 IPv6 大小写）、CIDR 内外、`""` / `null` / 非法配置不误杀、`off` 视为未启用。
+- **`bits=0` 必须单列**：JS 里 `0xffffffff << 32` 等价 `<< 0`，掩码会算成全 1，`0.0.0.0/0` 就会把所有 IPv4 当命中；显式 `mask = 0` 才正确。
+- **已知边界**：crawler 分支（`kind:"crawler"`）未加同一判定，本机/admin 来源若带爬虫 UA 仍记 crawler 事件。取舍是该分支属安全画像、有独立 120/min 节流，保留监控价值；边界必须写进 `docs/features/admin.md`，否则下一轮会被当漏改重开。
+
+### 46.3 统计口径有测试守护时，新需求要新增函数，不要扩大原聚合
+
+- **现象**：`statDimensions().regions` 只统计 pageview，`tests/stat.test.ts` 断言 click 不进地域面板；直接把 `regions` 的 WHERE 放宽会让既有断言红，PV 面板的口径也被悄悄改掉。
+- **修法**：新增 `statRegionClicks()`（`src/lib/stat.ts:500`），同窗口（今日 `00:00:00` ~ 次日 `00:00:00`，站点墙钟）只按 `kind='click'` 聚合，`region=''` 归 `unknown`；页面用 `clickRows` / `clickDetailRows` 独立接线，PV 路径零改动。查询失败 `warn` 返回 `[]`，不让后台整体 500。
+- **事实纠正**：生产转链 click 的 `target_type` 恒为 `'post'`（`src/lib/queries.ts:545` 的 trackClick 写死），按 `target_type='link'` 过滤会得 0 行；`tests/stat.test.ts` 里的 `'link'` 只是诱饵。新查询只按 `kind`，不按 target_type。
+
+### 46.4 粒度不能假装一致：click 只有大区，PV 才有省市
+
+- click 的 `region` 由 `classifyRegion` 写入大区枚举，精确省市解析（`lookupProvinceCity`）被刻意限制在 pageview；在 `/go` 跳转路径加 GeoIP 查表会给转链增加延迟，本轮不采用。
+- UI 必须在图例与明细标题写明「按大区粗分；与 PV 的省市口径不同」，否则同一片区域上两个数字（PV 省市 / click 大区）会被读成同一粒度，属会误导决策的「看起来对」。
+- 地图组件 `AdminRegionMap` 的 `clickRows` 设为可选，不传时行为与旧版完全一致——新增维度不能改变既有调用方的渲染结果。
+
+### 46.5 「轮廓画标准」不必引 GeoJSON：内联示意轮廓 + sanity 测试
+
+- `LAND_PATHS` 从 8 段约 63 顶点扩到 32 段 450 顶点（七大洲 + 25 国示意）；新增 `PROVINCE_PATHS` 38 段 407 顶点（34 个省级行政区 + 南海诸岛示意点），合计 857 顶点，1000×520 等距圆柱投影、保留一位小数。
+- 约束：零 npm 依赖、零外部 GeoJSON、零 fetch，SSR 直出；文件头与 aria 明确「非测绘边界、不作国界依据」。
+- 测试只做 sanity（`tests/geo-map.test.ts`）：段数 ≥20 / 省界 ≥34、以 `M` 开头、坐标有限且在 viewBox 内、无 `NaN`。**不做逐点快照**——逐点快照会把「微调轮廓」变成每次都要改测试的繁文缛节，反而鼓励跳过。
+
+### 46.6 多 agent 并行改同一批文件：中间态类型错误不是缺陷
+
+- **现象**：地图 agent 尚未交付 `clickRows` prop 时，页面已 import 并传参，中途跑 `tsc --noEmit` 报 `clickRows` 不存在；全部 agent 收工后复跑 exit 0。
+- **规则**：并行批次内只在「全部 agent 完成后」跑一次全量 typecheck；中途单点 tsc/test 结果只用于定位，不作为放行依据，也不要据此「修 bug」去改别人的半成品。与 7.2（agent 文件独占）、44.5（报告时效）同族。
+
+### 46.7 本轮证据与遗留
+
+- 定向证据（主 agent 亲自复跑，非 agent 转述）：`tests/geo-map.test.ts` 5/5、`tests/stat-collect.test.ts` 39/39、`tests/stat.test.ts` 24/24，`tsc --noEmit` exit 0。
+- 遗留（按处理顺序）：① 10 文件未提交，未跑全量 `npm test` / `format:check` / `lint` / `verify:constraints`；② 未派独立评审与独立监督；③ 未提交/推送、未取 CI + Docker 双绿证据包；④ 未蓝绿部署；⑤ `docs/features/admin.md:30-38` 未补记排除口径与转链标注的独立口径。
+- 规则：定向测试全绿只证明「改的这三点对」，不能替代全量门禁与外循环；交接时把未跑的门禁逐条列清，不写「基本完成」。
