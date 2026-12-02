@@ -67,6 +67,9 @@ const run = (args: string[], env: Record<string, string> = {}) => {
   const report = JSON.parse(lines[lines.length - 1] ?? "{}") as {
     ok: boolean;
     errors: string[];
+    warnings: string[];
+    backupPath: string;
+    backupBytes: number;
     reportPath: string;
     integrity: string;
     restoredIntegrity: string;
@@ -97,4 +100,58 @@ test("备份演练：损坏/空备份必须判红且给可读原因", () => {
   assert.equal(report.ok, false);
   assert.ok(report.errors.some((e) => /integrity|not a database|file is not a database/i.test(e)));
   assert.ok(fs.existsSync(report.reportPath));
+});
+
+// #45：pickBackup 由「文件名倒序」改为「mtime 最新 + 合法命名过滤」。
+// 用独立目录做负测，避免污染 before 建的主备份。
+function drillDirCase(name: string) {
+  const dir = path.join(TMP_DIR, `case-${name}`);
+  fs.mkdirSync(dir, { recursive: true });
+  return { dir, out: path.join(dir, "artifacts") };
+}
+
+test("备份选择：旧 pre-fix 快照 mtime 更新也不得被选中（#45 负测）", () => {
+  const { dir, out } = drillDirCase("prefix-trap");
+  const good = path.join(dir, "zhxb-2026-12-01_14-04-27.db");
+  const stale = path.join(dir, "zhxb-pre-fix-651.db");
+  fs.copyFileSync(DB_FILE, good);
+  fs.copyFileSync(DB_FILE, stale);
+  // 旧快照 mtime 故意设成比正常备份更新，验证不再靠文件名倒序误选
+  const now = Date.now();
+  fs.utimesSync(good, (now - 86400000) / 1000, (now - 86400000) / 1000);
+  fs.utimesSync(stale, now / 1000, now / 1000);
+
+  const { status, report } = run([`--out-dir=${out}`], { BACKUP_DIR: dir });
+  assert.equal(status, 0, report.errors?.join("; "));
+  assert.equal(report.ok, true);
+  assert.equal(report.backupPath, good, "必须选合法命名的备份，而非 mtime 更新的 pre-fix 快照");
+});
+
+test("备份选择：合法备份按 mtime 取最新，而非文件名倒序（#45 负测）", () => {
+  const { dir, out } = drillDirCase("mtime-order");
+  const older = path.join(dir, "zhxb-2026-12-02_00-00-00.db");
+  const newer = path.join(dir, "zhxb-2026-12-01_00-00-00.db");
+  fs.copyFileSync(DB_FILE, older);
+  fs.copyFileSync(DB_FILE, newer);
+  // 名字里 12-02 的反而更旧（mtime），名字 12-01 的更新
+  const now = Date.now();
+  fs.utimesSync(older, (now - 86400000) / 1000, (now - 86400000) / 1000);
+  fs.utimesSync(newer, now / 1000, now / 1000);
+
+  const { status, report } = run([`--out-dir=${out}`], { BACKUP_DIR: dir });
+  assert.equal(status, 0, report.errors?.join("; "));
+  assert.equal(report.backupPath, newer, "必须按 mtime 选最新，而非文件名倒序");
+});
+
+test("备份选择：显式 --backup 覆盖自动选择并打印审计（#45 负测）", () => {
+  const { dir, out } = drillDirCase("explicit-override");
+  const auto = path.join(dir, "zhxb-2026-12-01_00-00-00.db");
+  const explicit = path.join(dir, "zhxb-2026-11-30_00-00-00.db");
+  fs.copyFileSync(DB_FILE, auto);
+  fs.copyFileSync(DB_FILE, explicit);
+
+  const { status, report } = run([`--backup=${explicit}`, `--out-dir=${out}`], { BACKUP_DIR: dir });
+  assert.equal(status, 0, report.errors?.join("; "));
+  assert.equal(report.backupPath, explicit, "显式 --backup 必须覆盖自动选择");
+  assert.ok(report.backupBytes > 0);
 });
