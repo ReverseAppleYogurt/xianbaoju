@@ -60,7 +60,7 @@ export async function deleteAccountAction(formData: FormData) {
 
   const includeEmailSubscription = formData.get("includeEmailSubscription") === "on";
   // redirect() 靠抛 NEXT_REDIRECT 实现，放在 try 内会被 catch 吞成 ?error=internal。
-  // 与 login/actions.ts 一致：只把真正可能失败的删除/缓存失效放进 try。
+  // 与 login/actions.ts 一致：只把真正可能失败的删除放进 try。
   let result: Awaited<ReturnType<typeof deleteUserAccount>> | undefined;
   try {
     result = await deleteUserAccount(user.id, user.email, {
@@ -74,11 +74,16 @@ export async function deleteAccountAction(formData: FormData) {
         detail: { includeEmailSubscription },
       },
     });
-    revalidatePath("/");
   } catch {
     redirect("/settings/account?error=internal");
   }
   if (!result) redirect("/settings/account?error=confirm");
+  // 缓存失效是非关键步骤：删除已成功后即使它抛错，也不能吞掉 cookie 清理或把主路径改成 error=internal。
+  try {
+    revalidatePath("/");
+  } catch {
+    // 下次自然失效/进程重启会重建缓存，账号已删除这一事实不变。
+  }
   await clearUserCookie();
   redirect("/?account=deleted");
 }

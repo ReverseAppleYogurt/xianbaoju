@@ -45,6 +45,7 @@ const CANDIDATES = [
 ].filter(Boolean);
 
 const RETRY_DELAYS_MS = [200, 500, 1000];
+const PENDING_DIR = path.join(os.tmpdir(), "ciying-scan-pending");
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -90,6 +91,52 @@ export function consoleScanExitCode(blockingErrors) {
   return blockingErrors === 0 ? 0 : 1;
 }
 
+/**
+ * 退避后仍被占用的 profile 移入待删队列，避免 %TEMP% 顶层持续堆积。
+ * 连 rename 都失败时保留原路径，交给告警里的路径人工回收。
+ */
+export function queueFailedProfile(target, options = {}) {
+  const {
+    rename = fs.renameSync,
+    mkdir = fs.mkdirSync,
+    now = Date.now,
+    dir = PENDING_DIR,
+  } = options;
+  try {
+    mkdir(dir, { recursive: true });
+    const dest = path.join(dir, `${path.basename(target)}-${now()}`);
+    rename(target, dest);
+    return { ok: true, path: dest };
+  } catch {
+    return { ok: false, path: target };
+  }
+}
+
+/** 启动时清理上次残留；仍被占用的留到下次，不影响本次业务退出码。 */
+export async function sweepPendingProfiles(options = {}) {
+  const {
+    dir = PENDING_DIR,
+    readDir = fs.readdirSync,
+    rm = fs.rmSync,
+    delays = [],
+    delay = sleep,
+    isRetryable = isRetryableFsError,
+  } = options;
+  const result = { cleaned: [], failed: [] };
+  let entries;
+  try {
+    entries = readDir(dir);
+  } catch {
+    return result;
+  }
+  for (const name of entries) {
+    const target = path.join(dir, name);
+    const cleanup = await rmWithRetry(target, { rm, delays, delay, isRetryable });
+    (cleanup.ok ? result.cleaned : result.failed).push(target);
+  }
+  return result;
+}
+
 /** 先让 WebSocket 正常关闭，避免浏览器句柄尚未释放就删 profile。 */
 async function closeWebSocket(ws) {
   if (!ws || ws.readyState === WebSocket.CLOSED) return;
@@ -123,6 +170,16 @@ async function main() {
   if (!chromePath) {
     console.error("找不到 Chrome，请设置 CHROME_PATH");
     process.exit(2);
+  }
+
+  const swept = await sweepPendingProfiles();
+  if (swept.cleaned.length) {
+    console.log(`[scan-console] 已清理上次残留 profile ${swept.cleaned.length} 个`);
+  }
+  if (swept.failed.length) {
+    console.warn(
+      `[scan-console] 待删 profile 仍被占用 ${swept.failed.length} 个：${swept.failed.join(", ")}`
+    );
   }
 
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), "ciying-scan-"));
@@ -288,8 +345,12 @@ async function main() {
   if (!cleanup.ok) {
     const code =
       cleanup.error && typeof cleanup.error === "object" ? cleanup.error.code : "unknown";
+    const queued = queueFailedProfile(profile);
+    const where = queued.ok
+      ? `已移入待删队列 ${queued.path}`
+      : `目录仍在 ${queued.path}（rename 也失败，需人工回收）`;
     console.warn(
-      `[scan-console] 临时 profile 清理失败（${code ?? "unknown"}，重试 ${cleanup.attempts} 次）；业务错误计数保持 ${blocking}`
+      `[scan-console] 临时 profile 清理失败（${code ?? "unknown"}，重试 ${cleanup.attempts} 次）；${where}；业务错误计数保持 ${blocking}`
     );
   }
 

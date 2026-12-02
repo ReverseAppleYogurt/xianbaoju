@@ -5,7 +5,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { rmWithRetry, consoleScanExitCode } from "../scripts/scan-console.mjs";
+import path from "node:path";
+import {
+  rmWithRetry,
+  consoleScanExitCode,
+  queueFailedProfile,
+  sweepPendingProfiles,
+} from "../scripts/scan-console.mjs";
 
 const source = fs.readFileSync(new URL("../scripts/scan-console.mjs", import.meta.url), "utf8");
 
@@ -97,4 +103,60 @@ test("清理失败不污染业务错误码：0 错误仍 exit 0，有错误仍 e
   assert.match(source, /if \(!cleanup\.ok\) \{[\s\S]*?console\.warn/);
   assert.match(source, /process\.exit\(consoleScanExitCode\(blocking\)\);/);
   assert.doesNotMatch(source, /process\.exit\([^)]*cleanup/);
+});
+
+test("清理失败移入待删队列；队列目录不存在时自动创建", () => {
+  const calls: string[] = [];
+  const queued = queueFailedProfile(path.join("tmp", "ciying-scan-abc"), {
+    dir: "pending",
+    mkdir: (target: string) => {
+      calls.push(`mkdir:${target}`);
+    },
+    rename: (from: string, to: string) => {
+      calls.push(`rename:${from}->${to}`);
+    },
+    now: () => 1234,
+  });
+  assert.equal(queued.ok, true);
+  assert.equal(queued.path, path.join("pending", "ciying-scan-abc-1234"));
+  assert.deepEqual(calls, [
+    "mkdir:pending",
+    `rename:${path.join("tmp", "ciying-scan-abc")}->${queued.path}`,
+  ]);
+
+  const stuck = queueFailedProfile("profile", {
+    rename: () => {
+      throw fsError("EBUSY");
+    },
+  });
+  assert.deepEqual(stuck, { ok: false, path: "profile" });
+});
+
+test("下次启动清理待删队列：成功项删除、仍占用项留到下次，退出码只看业务错误", async () => {
+  const result = await sweepPendingProfiles({
+    dir: "pending",
+    readDir: () => ["old-ok", "old-busy"],
+    rm: (target: string) => {
+      if (target.endsWith("old-busy")) throw fsError("EBUSY");
+    },
+    delays: [],
+  });
+  assert.deepEqual(result.cleaned, [path.join("pending", "old-ok")]);
+  assert.deepEqual(result.failed, [path.join("pending", "old-busy")]);
+  assert.doesNotMatch(source, /process\.exit\([^)]*(swept|queued)/);
+  assert.equal(consoleScanExitCode(0), 0);
+
+  const missing = await sweepPendingProfiles({
+    readDir: () => {
+      throw fsError("ENOENT");
+    },
+  });
+  assert.deepEqual(missing, { cleaned: [], failed: [] });
+});
+
+test("main 在启动时扫描待删队列，并在失败告警中给出目录路径", () => {
+  assert.match(source, /const swept = await sweepPendingProfiles\(\);/);
+  assert.match(source, /const queued = queueFailedProfile\(profile\);/);
+  assert.match(source, /已移入待删队列 \$\{queued\.path\}/);
+  assert.match(source, /目录仍在 \$\{queued\.path\}/);
 });
