@@ -14,7 +14,7 @@ export default function AccountExportButton() {
     setBusy(true);
     setError("");
     try {
-      const result: ExportActionResult = await exportAccountDataAction(new FormData());
+      const result: ExportActionResult = await exportAccountDataAction();
       if (!result.ok) {
         setError(result.error === "rate" ? "操作过于频繁，请稍后再试。" : "导出失败，请稍后重试。");
         return;

@@ -13,7 +13,7 @@ function parseId(req: NextRequest): number | null {
 }
 
 /** 单帖 Markdown 镜像：noindex，避免与 canonical HTML 竞争索引 */
-export async function GET(req: NextRequest, _ctx: { params: Promise<Record<string, never>> }) {
+export async function GET(req: NextRequest) {
   const id = parseId(req);
   const post = id ? await getPost(id) : null;
   if (!post) {

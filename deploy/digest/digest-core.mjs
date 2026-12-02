@@ -124,7 +124,7 @@ export function listActiveSubscribers(db, limit) {
 }
 
 /** 清理长期未确认（隐私政策承诺 30 天）：只删未确认、未退订且创建超过 N 天的行。 */
-export function purgeUnconfirmed(db, cutoff, rawCutoff) {
+export function purgeUnconfirmed(db, cutoff) {
   const count = db
     .prepare(
       `SELECT COUNT(*) AS c FROM email_subscribers

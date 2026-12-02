@@ -18,7 +18,7 @@ const NOT_FOUND_HEADERS = {
 };
 
 /** 单帖事实 JSON：机器副本，noindex；正文用 jsonLdSafe 同款转义防 </script> 注入 */
-export async function GET(req: NextRequest, _ctx: { params: Promise<Record<string, never>> }) {
+export async function GET(req: NextRequest) {
   const id = parseId(req);
   const post = id ? await getPost(id) : null;
   if (!post) {

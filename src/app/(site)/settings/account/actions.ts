@@ -17,7 +17,7 @@ export type ExportActionResult =
   | { ok: true; filename: string; contentType: "application/json"; content: string }
   | { ok: false; error: "auth" | "origin" | "rate" | "internal" };
 
-export async function exportAccountDataAction(formData: FormData): Promise<ExportActionResult> {
+export async function exportAccountDataAction(): Promise<ExportActionResult> {
   const user = await requireUserAction();
   const ip = await clientIp();
   if (!checkUserAccountOpLimit("export", user.id, ip)) return { ok: false, error: "rate" };
