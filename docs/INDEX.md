@@ -2,7 +2,7 @@
 
 > **这份文件是「换人 / 换 AI 接手」的唯一入口。** 新会话、新同事先读这一页，再按需跳转。
 > 原则：这里只放**索引与硬事实**（路径、地址、命令、判据），教程与长篇分析留在各自文档里，避免两处漂移。
-> 最后核对：**2026-12-01**（仓库已改 **public**，私有额度阻断经 CI rerun `46596914006` attempt=2 真实跑 17 步全绿证实解除，切换前扫 247 条历史提交无真实密钥；本轮多 agent 修复 P2-1 `/c/:slug` 真 404 + noindex、P2-3 proxy 只读句柄可观测/重建/`closeStore` 清理，新增测试接线后 `npm test` 550/550；评审 GO、监督 8 次采样范围合规；上一轮 `98ca1d5`/`2fecc68` 的双绿与证据见 `artifacts/verify-ci-*.json`。**上线层未动**（线上仍跑旧锚点，本次未部署；#1 ICP 与 #3 账号/备份外部依赖暂停）。数字类信息一律现场复核）。
+> 最后核对：**2026-12-02**（仓库 public；12-01 多 agent 修复 P2-1 `/c/:slug` 真 404 + noindex、P2-3 proxy 只读句柄可观测/重建/`closeStore` 清理，证据 `artifacts/verify-ci-2fecc68.json`。12-02 接续提交链 `adbe6fb`（限流 LRU 淘汰计数 + 搜索词去重修正）→ `02faef3`（minimatch override 到 11.0.10，dev-only 全量 audit 归零，建议单 #43）→ `d17297d`（P2-6 `revalidatePath` 独立兜底、P2-4 scan-console 待删队列）；后两者 CI + Docker 双绿、`npm test` 562/562，证据 `artifacts/verify-ci-02faef3.json` / `verify-ci-d17297d.json`。线上已依次蓝绿部署 `02faef3`（window=146s）与 `d17297d`（window=106s），部署后验收 `artifacts/deploy-verify-02faef3.txt` / `deploy-verify-d17297d.txt` 全 PASS；#1 ICP 与 #3 账号/备份外部依赖暂停。数字类信息一律现场复核）。
 
 ---
 
@@ -36,7 +36,7 @@ npm run db:stats                          # 数据现状（条数/带图/空频�
 | 真实目录 | `C:\Users\Administrator\CodeBuddy\xianbaoju` |
 | 旧路径 | `...\CodeBuddy\20261020143254`、`...\CodeBuddy\线报局` 均为指向真实目录的 **junction**，三路径同一份仓库 |
 | 临时脚本区 | `C:\Users\Administrator\CodeBuddy\20261012125003`（本机排查脚本/截图/报告，**不是**项目） |
-| 版本 | `package.json` 的 `version` = `0.9.36`，与 `CHANGELOG.md` 顶部 `v0.9.36` 一致（2026-11-26 对齐；发版时两处同时改）。**线上运行版本以部署锚点为准**：生产磁盘代码已是 0.9.36（08:27 上传），但 `95b1add` 因 GitHub 阻断致 node-gyp 卡住而中止，容器仍跑 `6531ebc`（0.9.35）镜像，发布 tag `2026-11-26T08-27-02` ≠ 部署 tag `deploy-20261126-6531ebc` |
+| 版本 | `package.json` 的 `version` = `0.9.36`，与 `CHANGELOG.md` 顶部 `v0.9.36` 一致（发版时两处同时改）。**线上锚点（2026-12-02 现场核对）**：`d17297d`（0.9.36 代码），蓝绿 active=`ciying-web-g:3001`，验收见 `artifacts/deploy-verify-d17297d.txt`；历史 `95b1add` 构建中断 / `6531ebc` 镜像事件已被后续部署覆盖 |
 | 技术栈 | Next 16.4.2（App Router）+ React 19 + TS 5.7 + Tailwind 4 + better-sqlite3（WAL）+ node:test + Playwright |
 | 运行形态 | 单进程 + 单库 SQLite；多实例前必须先做 `docs/PG迁移.md` |
 
