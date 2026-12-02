@@ -487,6 +487,51 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_posts_invalid ON posts(invalid_score) WHERE status = 'published'`,
     ],
   },
+  {
+    // 同款聚合键（方案 §10.2 v24）。只加列不建索引：group_key 由 B2/B3 回填后再一次性建
+    // idx_posts_group，避免空键阶段承担写放大；空串表示不参与聚合，展示层不删行、不改 URL。
+    version: 24,
+    name: "posts_group_key",
+    guard: (db) => {
+      try {
+        db.run("SELECT group_key FROM posts LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE posts ADD COLUMN group_key TEXT NOT NULL DEFAULT ''`],
+  },
+  {
+    // 广告展示位（方案 §10.2 v31）。默认 feed 与既有信息流插位完全一致，
+    // 老数据无需回填即可保持原展示位置；后续 C3 按 placement 统计曝光/CTR。
+    version: 31,
+    name: "ad_slots_placement",
+    guard: (db) => {
+      try {
+        db.run("SELECT placement FROM ad_slots LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE ad_slots ADD COLUMN placement TEXT NOT NULL DEFAULT 'feed'`],
+  },
+  {
+    // 同展示位权重（方案 §10.2 v32）。默认 1 与旧库「按 position 单序」行为兼容，
+    // 新增广告位可显式调权；每条迁移只加一列 + 单列 guard（v12 定下的规矩）。
+    version: 32,
+    name: "ad_slots_weight",
+    guard: (db) => {
+      try {
+        db.run("SELECT weight FROM ad_slots LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE ad_slots ADD COLUMN weight INTEGER NOT NULL DEFAULT 1`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

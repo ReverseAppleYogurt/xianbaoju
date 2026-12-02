@@ -21,6 +21,8 @@ CREATE TABLE IF NOT EXISTS posts (
   source_url TEXT NOT NULL DEFAULT '',
   author TEXT NOT NULL DEFAULT '',
   platform TEXT NOT NULL DEFAULT '',
+  -- 同款聚合键（B2/B3 回填；空串不参与聚合，聚合只影响展示，不删行、不改 URL）
+  group_key TEXT NOT NULL DEFAULT '',
   price REAL,
   -- 价格可信度：'' 正常 / 'high' >1 万（真高端商品）/ 'suspect' 疑似货号·型号误解析
   price_flag TEXT NOT NULL DEFAULT '',
@@ -277,6 +279,10 @@ CREATE TABLE IF NOT EXISTS ad_slots (
   description TEXT NOT NULL DEFAULT '',
   url TEXT NOT NULL DEFAULT '',
   position INTEGER NOT NULL DEFAULT 8,
+  -- 展示位：默认 feed 与既有信息流插位兼容（C3 按 placement 统计曝光/CTR）
+  placement TEXT NOT NULL DEFAULT 'feed',
+  -- 同展示位权重，越大越靠前；默认 1 兼容旧库单序行为
+  weight INTEGER NOT NULL DEFAULT 1,
   start_at TEXT NOT NULL,
   end_at TEXT NOT NULL,
   is_active INTEGER NOT NULL DEFAULT 1
