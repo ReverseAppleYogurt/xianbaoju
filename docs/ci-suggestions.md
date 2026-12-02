@@ -795,3 +795,13 @@
 - **本次修复**：`npm view minimatch version` 实测上游已发 `11.0.10`；把 `package.json` 的 `overrides["@typescript-eslint/typescript-estree"].minimatch` 从 `^11.0.6` 提到 `^11.0.8`，`npm install --package-lock-only --ignore-scripts` 刷新锁文件至 `11.0.10`，本地 `npm audit --audit-level=moderate` 须为 0。未改 `rules` / 检查严格度 / `tests/**` 断言，未启用任何豁免。
 - **建议约束**：#42 的「dev-only advisory 隔离判定」仍需人类落地（AI 不改 CI 门禁）。建议把 #42 与 #43 合并成一个可编码规则：`npm audit --json` 全命中节点 `dev:true` 且 `npm audit --omit=dev` 为 0 时降级为告警 + 自动生成修复 PR；同时每日定时审计落盘提醒，避免每次新公告都靠人工发现。判定逻辑属外循环资产，须人批准后方可接线。
 - **当前状态**：只改 `overrides` 与锁文件；放行仍按 CI + Docker 双绿、证据包 `mode=full/ok=true/failed=0` 与 `gitCommit==HEAD` 判定。
+
+---
+
+## #44 CI 建议单：蓝绿部署包顶层目录污染与陈旧副本混入构建上下文（2026-12-02，AI 提；交人落地）
+
+- **复发问题**：同一日连续两次 `e3e9575` 部署在 `docker compose build` 阶段失败，报错分别指向 `xianbaoju-e3e9575/src/...` 与 `xianbaoju-11149df/src/...` 的同一函数签名冲突。根因是部署包带了 `--prefix=<dir>/`，而 `scheduled-deploy.sh:149` 直接 `tar -xzf -C /srv/xianbaoju`，不剥顶层目录；失败回滚又不删除新目录，旧副本长期留在应用根，被 Docker `COPY . .` 一起打进构建上下文。这是「源码漂移 / 同一代码多副本」的第 2 次实证（前一次是 16.4 `shortenTitle` 源码漂移），但触发路径是部署打包，值得单独设门禁。
+- **现场证据**：第一次 build `TS2554 Expected 1 arguments, but got 0`（新组件 + 旧 action）；第二次 `Expected 0 arguments, but got 1`（旧组件 + 新 action）；`git archive` 去掉 `--prefix` 并把 `/srv/xianbaoju/xianbaoju-*` 移到 `/tmp/xbj-deploy/stale-nested-1796199764/` 后，第三次 `DEPLOY_OK sha=e3e9575 window=81s active=ciying-web-g:3001`。
+- **建议约束**：给 `deploy/scheduled-deploy.sh` 加 preflight：① `tar -tzf "$PKG"` 若所有条目共享同一个顶层目录且该目录不是 `.`，直接 FAIL（除非显式传 `--strip-components=1`）；② 部署前 `find "$APP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'xianbaoju-*'` 非空即 FAIL 并打印清单；③ 构建成功后再清理旧目录，失败时把新目录移到 `.deploy-backup/` 而不是留在应用根。配套在 CI 加 `scripts/check-deploy-package.mjs` 对归档根级条目做负向测试。
+- **豁免风险**：历史手工部署流程确实使用过带前缀包 + `tar --strip-components=1`，门禁必须区分「scheduled-deploy 根级解包」与「手工剥层解包」两条路径，不能一刀切禁止前缀；`xianbaoju-*` 命名若将来成为合法业务子目录需走白名单审批。
+- **当前状态**：未改任何 CI/部署门禁，本轮仅靠人工修包与清目录完成部署；`docs/BUG经验录.md` 第 45.1 已记录完整现象→根因→修复。

@@ -2120,3 +2120,33 @@
 
 - **现象**：supervisor 15:45 采到 `format:check` FAIL，fixer 在 15:46 格式化后复跑 exit 0；若照抄早期报告会误判 NO-GO。reviewer 则正确拒绝评审半成品，等 fixer 完成才出具 GO。
 - **规则**：评审/监督结论必须带采样时间；主 agent 终审前自己复跑一遍最新树，冲突时以可复跑的现场证据为准。证据：CI rerun `46596914006` attempt=2（17 步全绿）、`npm test` 550/550、`npm run format:check`/`typecheck`/`lint`/`verify:constraints` 全 exit 0、reviewer GO 与 supervisor 8 次采样。
+
+---
+
+## 四十五、部署包顶层目录污染、A1 迁移与换 AI 交接（2026-12-01/02）
+
+> 本轮完成 lint 清理发布（`e3e9575`）、总索引同步（`52cc081`）与 A1 迁移代码；两次部署在 `docker compose build` 阶段失败后第三次成功。换 AI 时从 `docs/INDEX.md` 第 0/5/7 节与本章 45.4 续跑。
+
+### 45.1 git archive 的 `--prefix=` 会污染 scheduled-deploy 的应用根
+
+- **现象**：第一次 `e3e9575` 部署 build 报 `xianbaoju-e3e9575/src/components/account-export-button.tsx(17,48): TS2554 Expected 1 arguments, but got 0`；第二次报 `xianbaoju-11149df/src/components/account-export-button.tsx(17,72): TS2554 Expected 0 arguments, but got 1`。本地 `npm run typecheck` 与 CI 全绿，线上却同时看到新旧两套函数签名。
+- **根因**：`deploy/scheduled-deploy.sh:149` 是 `tar -xzf "$PKG" -C "$APP_DIR"`，没有 `--strip-components=1`。本轮打包误带 `--prefix=xianbaoju-<sha>/`，把新代码解压到 `/srv/xianbaoju/xianbaoju-e3e9575/`；回滚只恢复备份、不删新目录，旧的有前缀目录 `xianbaoju-11149df` 也长期留着。Docker 的 `COPY . .` 把这些副本打进构建上下文，TypeScript 同时扫到两套 `account-export-button.tsx`。
+- **修复**：重打包去掉 `--prefix`，`git archive --format=tar.gz -o <pkg> HEAD -- <pathspec>` 输出根级条目；把 `/srv/xianbaoju/xianbaoju-*` 全部 `sudo mv` 到 `/tmp/xbj-deploy/stale-nested-<ts>/`（保留证据、不删除）后再触发。第三次 `DEPLOY_OK sha=e3e9575 window=81s active=ciying-web-g:3001`，验收 `artifacts/deploy-verify-e3e9575.txt` PASS。
+- **规则**：给 `scheduled-deploy.sh` 用的包必须根级条目；历史上带前缀的包只在「手工 `tar --strip-components=1`」流程里合法。回滚不等于清理，失败部署产生的顶层同名目录必须显式移走。见建议单 #44。
+
+### 45.2 Windows 远端脚本的三个静默坑
+
+- 双引号 here-string `@"..."@` 会把 bash 的 `$P` / `$(date)` 当 PowerShell 变量展开，导致 `||` 解析错误；远端 bash 块一律用单引号 `@'...'@` + `__SHA__` 占位符替换。
+- `sudo mkdir` 创建的是 root 属主目录，ubuntu shell 的 `> /var/backups/.../deploy.log` 重定向会 Permission denied；日志先写 `/tmp/xbj-deploy/`，或整条命令放进 `sudo bash -c`。
+- PortableGit 的 `tar.exe -tzf C:\...` 把 `C:` 当远程 host，且子进程找不到 `gzip`；用 `/c/...` 路径并把 `usr/bin` 加进 PATH 才能做包内容自检。本轮自检最终 587 entries / `LEAK_COUNT=0`。
+
+### 45.3 证据锚点是短 SHA
+
+- CI 证据包 `environment.gitCommit` 是 7 位短 SHA（如 `e3e9575` / `52cc081`），不是 40 位提交号；校验要用 `git rev-parse --short=7 HEAD`，同时核对 `startedHead`/`endedHead` 与 `mode=full` / `ok=true` / `failed=0`。
+- 线上 `.deploy-anchor` 在本轮更新前是 `c385d9b`（2026-11-29 旧值），与总索引写的 `0c9fa51` 不一致；已改为 `HEAD=e3e9575... SOURCE=ci-e3e9575`。换 AI 后不要假定锚点与索引天然一致，现场 `cat /srv/xianbaoju/.deploy-anchor`。
+
+### 45.4 A1 迁移当前状态与交接动作
+
+- 已落工作树（**未提交、未 push、未部署**）：`src/lib/migrations.ts` 新增 v24 `posts.group_key`、v31 `ad_slots.placement`、v32 `ad_slots.weight`（各带单列 guard）；`src/lib/schema.ts` 三列同步；`package.json` test 清单新增 `tests/migrations-a1.test.ts`；新测试覆盖默认值、guard 正反与 `runMigrations` 二次执行零迁移。
+- 现场证据：定向 `node --experimental-strip-types --test tests/migrations-a1.test.ts tests/migrations-expiry.test.ts` 10/10；`typecheck` / `format:check` / `lint` / `verify:constraints` 全 exit 0。首次测试曾因 `SqlJsCompat.exec()` 不支持多语句在建 `SCHEMA_SQL` 时失败，改用 `db.raw.exec(SCHEMA_SQL)` 后通过——这是测试写法问题，不是产品缺陷。
+- 下一步（推荐）：先跑全量 `npm test`（预期 571/571），再推 CI/Docker 取外循环证据，显式 `git add -- src/lib/migrations.ts src/lib/schema.ts package.json tests/migrations-a1.test.ts` 提交；随后按 L1 四件套放行并蓝绿部署。**不要在生产执行任何回填脚本的 `--apply`**，也不要把 v25–v30（B2）混进 A1。
