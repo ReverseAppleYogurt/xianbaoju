@@ -805,3 +805,13 @@
 - **建议约束**：给 `deploy/scheduled-deploy.sh` 加 preflight：① `tar -tzf "$PKG"` 若所有条目共享同一个顶层目录且该目录不是 `.`，直接 FAIL（除非显式传 `--strip-components=1`）；② 部署前 `find "$APP_DIR" -mindepth 1 -maxdepth 1 -type d -name 'xianbaoju-*'` 非空即 FAIL 并打印清单；③ 构建成功后再清理旧目录，失败时把新目录移到 `.deploy-backup/` 而不是留在应用根。配套在 CI 加 `scripts/check-deploy-package.mjs` 对归档根级条目做负向测试。
 - **豁免风险**：历史手工部署流程确实使用过带前缀包 + `tar --strip-components=1`，门禁必须区分「scheduled-deploy 根级解包」与「手工剥层解包」两条路径，不能一刀切禁止前缀；`xianbaoju-*` 命名若将来成为合法业务子目录需走白名单审批。
 - **当前状态**：未改任何 CI/部署门禁，本轮仅靠人工修包与清目录完成部署；`docs/BUG经验录.md` 第 45.1 已记录完整现象→根因→修复。
+
+---
+
+## #45 CI 建议单：backup-drill 备份选择按文件名倒序会误选旧备份假红（2026-12-02，AI 提；交人落地）
+
+- **复发问题**：`scripts/backup-drill.mjs` 的 `pickBackup()`（`:35-45`）按文件名倒序取第一个，`zhxb-pre-fix-651.db`（34MB 旧备份）字母序排在 `zhxb-2026-*` 之后，被误当「最新」。线上按默认参数演练报 `ok=false`（users/comments 空、posts 差 10 倍），实际最新备份完好——这是备份选择/路径第 2 次踩坑（第 1 次是默认 `data/backups` 路径与线上 `/srv/xianbaoju/backups` 不符，11-11 靠显式 `--backup` 绕过）。属「工具行为与假设不符」类复发。
+- **现场证据**：显式 `--backup=/srv/xianbaoju/backups/zhxb-2026-12-01_14-04-27.db` 后 `ok=true`：integrity=ok、restoredIntegrity=ok、posts 167480/172976（差 3.2% < 5% 阈值），证据 `artifacts/backup-drill-2026-12-02.json`。
+- **建议约束**：`pickBackup()` 改为按文件 `mtime` 倒序取最新，且过滤命名不符合 `zhxb-YYYY-MM-DD*` 的文件（排除 `*-pre-fix-*` 等临时快照）；在 `--backup` 显式指定时打印所选文件与体积供审计。配套加负测：目录里同时放新备份 + 旧 pre-fix 快照，断言选中的是新备份；再加「选中备份体积明显小于同目录最大值」时告警。
+- **豁免风险**：若将来有单文件全量备份命名不同（非 `zhxb-YYYY-MM-DD*`）会被过滤掉，需保留 `--backup` 显式入口作为兜底并按 mtime 兜底排序，不影响手工指定。
+- **当前状态**：未改 `scripts/backup-drill.mjs` 与其测试（判定逻辑属外循环资产，须人批准）；本轮靠显式 `--backup` 完成演练并落盘证据，`docs/BUG经验录.md` 第 45.7 已记录完整现象→根因→修复。

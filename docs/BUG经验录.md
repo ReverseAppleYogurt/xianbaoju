@@ -2150,3 +2150,23 @@
 - 已落工作树（**未提交、未 push、未部署**）：`src/lib/migrations.ts` 新增 v24 `posts.group_key`、v31 `ad_slots.placement`、v32 `ad_slots.weight`（各带单列 guard）；`src/lib/schema.ts` 三列同步；`package.json` test 清单新增 `tests/migrations-a1.test.ts`；新测试覆盖默认值、guard 正反与 `runMigrations` 二次执行零迁移。
 - 现场证据：定向 `node --experimental-strip-types --test tests/migrations-a1.test.ts tests/migrations-expiry.test.ts` 10/10；`typecheck` / `format:check` / `lint` / `verify:constraints` 全 exit 0。首次测试曾因 `SqlJsCompat.exec()` 不支持多语句在建 `SCHEMA_SQL` 时失败，改用 `db.raw.exec(SCHEMA_SQL)` 后通过——这是测试写法问题，不是产品缺陷。
 - 下一步（推荐）：先跑全量 `npm test`（预期 571/571），再推 CI/Docker 取外循环证据，显式 `git add -- src/lib/migrations.ts src/lib/schema.ts package.json tests/migrations-a1.test.ts` 提交；随后按 L1 四件套放行并蓝绿部署。**不要在生产执行任何回填脚本的 `--apply`**，也不要把 v25–v30（B2）混进 A1。
+
+### 45.5 A1 交付闭环（2026-12-02 现场证据）
+
+- **结果**：45.4 的「下一步」已全部完成。提交 `0b8e5b6`（4 文件，163 insertions/−1）显式路径 add、未 `add -A`；`npm test` 571/571、定向 10/10、typecheck/format/lint/constraints 全 exit 0（证据 `20261012125003/a1-gates-out.txt`，含 6 条 CMD/EXIT）。CI + Docker 双绿，证据 `artifacts/verify-ci-0b8e5b6.json`（mode=full/ok=true/failed=0/gitCommit=0b8e5b6，15/15 步 exit 0）。蓝绿 `DEPLOY_OK sha=0b8e5b6 window=106s active=ciying-web:3000`，`verify-deployment.sh` 21 项全 PASS，前门探针 200/200/404/404，线上锚点与 `docs/INDEX.md` 均同步至 `0b8e5b6`；证据 `artifacts/deploy-verify-0b8e5b6.txt`。
+- **交付方法**：3 agent 并行（只读评审 + 只读监督 + 门禁执行），评审 GO、监督三次采样无越权/无漂移/无证据造假，主 agent 亲自复核证据包四件套后才签字。独立评审与监督结论带 file:line 与采样时间，不照抄。
+- **规则**：交接单写明「未提交」时，接手第一件事是 `git status -sb` + `git diff --stat` 现场复核，不要假定仍是未提交状态；提交后本地/远端 HEAD 必须一致，`git add` 只列明确路径。
+
+### 45.6 PowerShell 验收脚本建证据标记前抛错，用 phase 拆分补落
+
+- **现象**：`deploy-e3e9575.ps1` 模板的 `verify` phase 在硬编码检查 `$out -notmatch 'ACCEPT_FAIL=0'` 处抛 `post-deploy acceptance failed`，尽管 `verify-deployment.sh` 21 项全 PASS、前门探针 4 项全对；`artifacts/deploy-verify-<sha>.txt` 未生成。
+- **根因**：模板把「验部署」和「建验收证据并落盘」耦合在一个 phase；远程 bash 块里 `set -u` + 多行探针的输出被 PowerShell `-File` 的 stdout/stderr 混合处理截断，`ACCEPT_FAIL` 标记行未进入 `$out`，判定抛错阻断了后面的 `Copy-Item` 落盘。部署本身成功（`DEPLOY_OK` + `ACTIVE` 已切换），只是证据环节断裂。
+- **修复**：拆成 `verify`（只轮询 `DEPLOY_OK`）+ `postcheck`（单独跑前门探针、生成 `POSTCHECK_FAIL=0`、合并日志落盘 artifacts）两个 phase，本次以 `postcheck` 补落 `artifacts/deploy-verify-0b8e5b6.txt` 全 PASS。
+- **规则**：部署脚本的「判定」与「证据落盘」必须分 phase；判定字符串（如 `ACCEPT_FAIL=0`）出现在远程块的最后一行时不可靠，应改为独立 phase 里单独 echo 且只 grep 该标记。部署已 `DEPLOY_OK` 但验收脚本抛错时，先现场核对 `ACTIVE` / `verify-deployment.sh` / 探针，不要 rollback 成功部署，只需补落证据。
+
+### 45.7 备份演练脚本误选旧备份与线上路径/权限坑（2026-12-02）
+
+- **现象**：按 `docs/INDEX.md` 第 7 节 #5「每月复跑 backup-drill」执行，线上 `node scripts/backup-drill.mjs --out-dir=artifacts` 报 `EACCES`（artifacts 是 root 属主）；改用 ubuntu + `/tmp` 后报 `BACKUP_NOT_FOUND`；再显式 `BACKUP_DIR=/srv/xianbaoju/backups` 后演练 `ok=false`，选中的是 `zhxb-pre-fix-651.db`（34MB 旧备份），报 users/comments 空、posts 差 10 倍。
+- **根因**：① 脚本默认 `data/backups` 与线上真实备份目录 `/srv/xianbaoju/backups` 不符；② 备份文件权限 600（lxd:docker），须 `sudo` 才能读；③ `pickBackup()` 按文件名倒序取第一个（`scripts/backup-drill.mjs:35-45`），`zhxb-pre-fix-651.db` 字母序排在 `zhxb-2026-*` 之后，被误当「最新」。先前 11-11 演练用显式 `--backup` 故未暴露。
+- **修复**：用 `sudo env BACKUP_DIR=/srv/xianbaoju/backups DB_PATH=/srv/xianbaoju/data/zhxb.db NODE_OPTIONS= node scripts/backup-drill.mjs --backup=<最新备份绝对路径> --out-dir=/tmp/xbj-deploy` 重跑，结果 `ok=true`：integrity=ok、恢复到临时目录后 integrity=ok、posts 167480/172976（差 3.2%，<5% 阈值）。证据 `artifacts/backup-drill-2026-12-02.json`。
+- **规则**：线上跑演练必须同时给 `BACKUP_DIR`、`DB_PATH`、`--backup` 最新备份、`--out-dir` 可写目录，并用 `sudo` 读 600 备份；默认参数只在本机 `data/backups` 成立。建议（未落地，交人类）：`pickBackup()` 改为按文件 mtime 排序并排除 `*-pre-fix-*`/非 `zhxb-YYYY-MM-DD*` 命名，避免误选旧备份误报 FAIL。这是同一脚本第 2 次因备份选择/路径踩坑，按第 5 节出建议单待人类修脚本。
