@@ -120,6 +120,7 @@ npm scripts（按用途分组，完整表见 `package.json`）：
 - `scripts/verify.mjs`：外循环入口，逐步 spawn 并落盘 `artifacts/verify-<ts>.{json,log}`；任一步非 0 即整体失败。
 - `scripts/check-constraints.mjs`：扫 block 规则（只读 `trustLadder`，不判定阶段）。
 - `scripts/check-docker.mjs`：校验 Dockerfile / compose 一致性，`--out` 落盘；本机无 docker，交给 CI。
+- `scripts/check-test-imports.mjs`：测试直连 `../src/**` 的导入契约守卫——测试须注册 `tests/support/loader.mjs`，或整条相对 import 闭包写显式 `.ts` 后缀；防 `ERR_MODULE_NOT_FOUND` 回归。负测 `scripts/check-test-imports.negative.mjs`（6/6）随 `npm test` 与 CI 护栏元巡检执行。见 BUG经验录 46.8。
 - `scripts/{dev-restart,start-dev,watch-dev,autostart-dev}.ps1`：dev 生命周期。**后台起服务必须用 `Invoke-CimMethod Win32_Process Create`**（`Start-Process` 起的子进程会随工具调用结束被回收）。
 - `scripts/{backup,restore,backup-drill}.mjs`：在线备份 / 恢复 / 恢复演练。
 - `scripts/auto-prune-activities.mjs` + `deploy/activities-prune-cron.sh`：每日 03:20 清「已发布（`is_active=1`）且超保留期（默认 90 天）」的过期活动；默认 dry-run、不写 `is_active`、在线备份 + 导出 + `ACTIVITIES_PRUNE_ENABLED=0` 急停。人工全量清理仍走 `scripts/prune-activities.mjs`（需人批准）。见 BUG经验录 26.1–26.7。**2026-11-23 产品口径变更**：`/huodong` 不再展示「已结束 / 存档」区，`getActivitiesWithState()` 只返回进行中活动；到期即时下线，物理删除仍由上述 cron 按保留期执行。

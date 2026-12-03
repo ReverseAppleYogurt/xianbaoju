@@ -1,4 +1,4 @@
-# BUG 经验录
+﻿# BUG 经验录
 
 > 按**根因模式**组织，不是按时间流水账。每条都来自本项目实测，附现象 → 根因 → 修复 → 可复用规则。
 > 目的：下次遇到相似症状时，先查这里，别再花一轮做同样的实验。
@@ -2221,3 +2221,9 @@
 - 定向证据（主 agent 亲自复跑，非 agent 转述）：`tests/geo-map.test.ts` 5/5、`tests/stat-collect.test.ts` 39/39、`tests/stat.test.ts` 24/24，`tsc --noEmit` exit 0。
 - 遗留（按处理顺序）：① 10 文件未提交，未跑全量 `npm test` / `format:check` / `lint` / `verify:constraints`；② 未派独立评审与独立监督；③ 未提交/推送、未取 CI + Docker 双绿证据包；④ 未蓝绿部署；⑤ `docs/features/admin.md:30-38` 未补记排除口径与转链标注的独立口径。
 - 规则：定向测试全绿只证明「改的这三点对」，不能替代全量门禁与外循环；交接时把未跑的门禁逐条列清，不写「基本完成」。
+### 46.8 收尾复盘：定向绿掩盖全量红，约定必须下沉成机器检查（2026-12-03）
+
+- **现象**：第 46 章定向测试（geo-map 5/5、stat-collect 39/39、stat 24/24）全绿，但全量 `npm test` 574 例里 `post-facts.test.ts` 报 ERR_MODULE_NOT_FOUND。根因是新增的 `stat-collect.ts` 用了无后缀相对 import `./admin-gate`：该文件被测试直连，而定向测试注册了 `tests/support/loader.mjs` 能补 `.ts`，`post-facts.test.ts` 没注册就炸。同一条约定在两个测试文件里被「一半遵守」，定向绿把问题藏了起来。
+- **教训**：约定写在文档里等于没写。同类错误第 2 次出现（上次是手工补后缀，这次又漏）必须下沉成脚本：`scripts/check-test-imports.mjs` 扫所有测试直连 `../src/**` 的传递闭包，要么注册 loader、要么整链显式后缀；`import type` 运行时被 strip 不算依赖。配 `scripts/check-test-imports.negative.mjs` 6 例负测（含真实缺陷回放、loader 正例、显式后缀正例、递归二级依赖），确保检查器本身可证伪。
+- **落地证据**：`npm test` 587/587（新增 6 例守卫测试），CI + Docker 双绿 `@ ad1e215`，证据 `artifacts/verify-ci-ad1e215.json`（mode=full/ok=true/failed=0/gitCommit=ad1e215，15/15 步 exit 0）。线上仍运行 `e9e23ae`（运行时代码未变，本轮均为测试/守卫改动，无需重部署）。
+- **踩坑**：`check-guards.mjs` 元巡检会自动发现新增的 `check-*.mjs` 并要求同名 `.negative.mjs` 或 `--self-test`；只把负测写在 `tests/` 里不算数，首轮 CI 因此红在 step#6「护栏负测门禁」，补 `scripts/check-test-imports.negative.mjs` 后才绿。负测输出必须含「N/N 被正确捕获」的可核验计数，否则被判空口 PASS。
