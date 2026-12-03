@@ -2190,7 +2190,7 @@
 - 位置：`src/proxy.ts:216`，在 `clientIpFromHeaders()` 之后、`recordStat()` 之前早退；顺序有守护——`tests/stat-collect.test.ts:478` 断言源码里 `isExcludedStatIp(ip, process.env.ADMIN_ALLOWED_IPS)` 必须出现在 `recordStat(` 之前。
 - `isExcludedStatIp()`（`src/lib/stat-collect.ts:190`）只做内存比较：完整 IP 不进事件对象、不进日志、不进 SQL；`isLocalIp` 仅在 `stat-dimensions.ts:270` 加 `export`，语义未改。
 - 单测覆盖：本机/内网恒排除、精确 IP（含 IPv6 大小写）、CIDR 内外、`""` / `null` / 非法配置不误杀、`off` 视为未启用。
-- **`bits=0` 必须单列**：JS 里 `0xffffffff << 32` 等价 `<< 0`，掩码会算成全 1，`0.0.0.0/0` 就会把所有 IPv4 当命中；显式 `mask = 0` 才正确。
+- **`bits=0` 必须单列**：JS 里 `0xffffffff << 32` 等价 `<< 0`，掩码会算成全 1，`0.0.0.0/0` 反而只命中网络地址本身、漏掉真实的 admin IP；显式 `mask = 0` 才正确。（独立评审纠正：「把所有 IPv4 当命中」是写反的，全 1 掩码等价于精确匹配。）
 - **已知边界**：crawler 分支（`kind:"crawler"`）未加同一判定，本机/admin 来源若带爬虫 UA 仍记 crawler 事件。取舍是该分支属安全画像、有独立 120/min 节流，保留监控价值；边界必须写进 `docs/features/admin.md`，否则下一轮会被当漏改重开。
 
 ### 46.3 统计口径有测试守护时，新需求要新增函数，不要扩大原聚合

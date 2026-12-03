@@ -10,6 +10,7 @@ import {
   statEngagement,
   statLoginHours,
   statOverview,
+  statRegionClicks,
   statRetention,
   statSecurity,
   statSeries,
@@ -94,6 +95,7 @@ export default async function AdminAnalytics() {
     security,
     deviceDetail,
     emails,
+    regionClicks,
   ] = await Promise.all([
     statOverview(),
     statSeries("site", 0, 7),
@@ -110,6 +112,7 @@ export default async function AdminAnalytics() {
     statSecurity(),
     statDeviceDetail(),
     subscriberStats().catch(() => ({ total: 0, active: 0, unsubscribed: 0 })),
+    statRegionClicks(),
   ]);
   const dwellTitles = new Map(
     (await getPostsByIds(dwell.map((d) => d.targetId))).map((p) => [p.id, p.title])
@@ -144,6 +147,12 @@ export default async function AdminAnalytics() {
     const short = r.label.split("|").map((part) => part.replace(/(省|市|自治区|特别行政区)$/, ""));
     return { label: short.join("·"), value: r.pv };
   });
+  // 转链点击按大区粗分（click 的 region 是 classifyRegion 结果），保持原始 label 供地图按大区落点
+  const clickRows = regionClicks.map((c) => ({ label: c.label, clicks: c.clicks }));
+  const clickDetailRows = clickRows.map((c) => ({
+    label: REGION_LABELS[c.label as RegionClass] ?? c.label,
+    value: c.clicks,
+  }));
   const onlineIpRows = dimensions.onlineIps.map((row) => ({
     label: row.label,
     value: row.hits,
@@ -340,20 +349,28 @@ export default async function AdminAnalytics() {
           离线双栈 IP 库本地解析，零网络请求、不记录完整 IP：国内精确到省市，境外显示中文国家名。
           离线库不可用时回退大区粗分（标注「旧粗分」），保留段与未知单独归类。
         </div>
-        {regionRows.length === 0 ? (
+        {regionRows.length === 0 && clickRows.length === 0 ? (
           <div className="empty" style={{ padding: "24px 10px" }}>
             暂无地域数据。
           </div>
         ) : (
           <>
-            <AdminRegionMap rows={dimensions.regions} />
+            <AdminRegionMap rows={dimensions.regions} clickRows={clickRows} />
             <details style={{ marginTop: 14 }}>
               <summary style={{ cursor: "pointer", fontSize: 13 }}>
-                查看文字明细（{regionRows.length} 项）
+                查看文字明细（PV {regionRows.length} 项 / 转链点击 {clickRows.length} 项）
               </summary>
               <div style={{ marginTop: 10 }}>
                 <BarChart rows={regionRows} color="var(--archive)" valueLabel="页面浏览量 PV" />
               </div>
+              {clickRows.length > 0 && (
+                <div style={{ marginTop: 14 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
+                    转链点击（今日，按大区粗分；与 PV 的省市口径不同）
+                  </div>
+                  <BarChart rows={clickDetailRows} color="var(--mustard)" valueLabel="转链点击数" />
+                </div>
+              )}
             </details>
           </>
         )}

@@ -497,6 +497,37 @@ export async function statDimensions(): Promise<StatDimensions> {
   }
 }
 
+/**
+ * 今日转链点击按大区粗分聚合，供后台地域地图叠加快照标注。
+ * 与 statDimensions.regions 同窗口（今日 00:00:00 ~ 次日 00:00:00，站点墙钟）；
+ * click 的 region 由 classifyRegion 写入大区枚举，target_type 生产恒为 'post'，
+ * 因此只按 kind='click' 聚合，不按 target_type 过滤。pageview 仍只进 regions，两边互不混入。
+ * 查询失败只 warn 并返回空数组，不让后台整体 500。
+ */
+export async function statRegionClicks(): Promise<Array<{ label: string; clicks: number }>> {
+  try {
+    const day = todayDate();
+    const dayStart = `${day} 00:00:00`;
+    const nextDayDate = new Date(`${day}T00:00:00.000Z`);
+    nextDayDate.setUTCDate(nextDayDate.getUTCDate() + 1);
+    const dayEnd = `${nextDayDate.toISOString().slice(0, 10)} 00:00:00`;
+    const rows = await all<{ label: string; clicks: number }>(
+      `SELECT CASE WHEN region = '' OR region IS NULL THEN 'unknown' ELSE region END AS label, COUNT(*) AS clicks
+         FROM stat_events
+        WHERE kind = 'click' AND created_at >= ? AND created_at < ?
+        GROUP BY label ORDER BY clicks DESC`,
+      [dayStart, dayEnd]
+    );
+    return rows.map((row) => ({
+      label: String(row.label ?? ""),
+      clicks: Number(row.clicks ?? 0),
+    }));
+  } catch (err) {
+    console.warn("[stat] statRegionClicks 失败", err instanceof Error ? err.message : String(err));
+    return [];
+  }
+}
+
 export type StatDeviceDetail = {
   /** 设备型号 TOP10（今日 PV；苹果/冻结 UA 只有 iPhone/iPad 级别） */
   models: Array<{ label: string; pv: number }>;

@@ -432,3 +432,70 @@ test("trackClick：原有 3 处写入不变，且追加一条统计事件", asyn
   assert.equal(event?.source, "www.baidu.com");
   assert.ok(!JSON.stringify(event).includes("SECRET"));
 });
+
+test("isExcludedStatIp：本机/内网地址恒排除，admin 白名单复用精确 IP 与 IPv4 CIDR", () => {
+  for (const ip of [
+    "local",
+    "127.0.0.1",
+    "10.12.34.56",
+    "172.16.0.1",
+    "192.168.1.20",
+    "::1",
+    "fe80::1",
+  ]) {
+    assert.equal(
+      collect.isExcludedStatIp(ip, ""),
+      true,
+      `本地/内网来源 ${ip} 必须排除，且不受白名单配置影响`
+    );
+  }
+
+  assert.equal(collect.isExcludedStatIp("203.0.113.8", "203.0.113.8"), true);
+  assert.equal(
+    collect.isExcludedStatIp("2001:DB8::1", "2001:db8::1"),
+    true,
+    "IPv6 精确地址要能命中"
+  );
+  assert.equal(collect.isExcludedStatIp("203.0.113.42", "203.0.113.0/24"), true, "CIDR 内命中");
+  assert.equal(collect.isExcludedStatIp("203.0.114.42", "203.0.113.0/24"), false, "CIDR 外不误杀");
+  // bits=0 必须单列：JS 里 0xffffffff << 32 等价 << 0，掩码会算成全 1，
+  // 0.0.0.0/0 反而只命中网络地址本身（8.8.8.8 不命中）；显式 mask=0 才让所有 IPv4 命中。
+  assert.equal(collect.isExcludedStatIp("8.8.8.8", "0.0.0.0/0"), true, "/0 命中所有 IPv4");
+  assert.equal(collect.isExcludedStatIp("8.8.8.8", "8.8.8.8/32"), true, "/32 精确命中");
+  assert.equal(collect.isExcludedStatIp("1.1.1.1", "8.8.8.8/32"), false, "/32 外不误杀");
+  assert.equal(
+    collect.isExcludedStatIp("2001:db8::1", "2001:db8::/32"),
+    false,
+    "IPv6 CIDR 不走 IPv4 掩码路径"
+  );
+  assert.equal(collect.isExcludedStatIp("8.8.8.8", ""), false, "空配置不额外排除");
+  assert.equal(collect.isExcludedStatIp("8.8.8.8", null), false, "null 配置不额外排除");
+  assert.equal(
+    collect.isExcludedStatIp("8.8.8.8", "example.com"),
+    false,
+    "非法配置退化为仅本机判定"
+  );
+  assert.equal(collect.isExcludedStatIp("127.0.0.1", "example.com"), true, "非法配置仍排除本机");
+  assert.equal(collect.isExcludedStatIp("8.8.8.8", "off"), false, "off 视为未启用白名单");
+});
+
+test("proxy 采集路径：来源 IP 排除发生在取 IP 之后、pageview recordStat 之前", () => {
+  const proxySrc = fs.readFileSync(new URL("../src/proxy.ts", import.meta.url), "utf8");
+  const matched = proxySrc.match(/function collectPageview\([\s\S]*?\n\}/);
+  assert.ok(matched, "proxy 必须保留 collectPageview 函数");
+  const body = matched[0];
+  const ipIdx = body.indexOf("const ip = clientIpFromHeaders(req.headers)");
+  const excludeIdx = body.indexOf("isExcludedStatIp(ip, process.env.ADMIN_ALLOWED_IPS)");
+  // 爬虫分支也有 recordStat，必须从排除点往后找 pageview 那一次写入
+  const recordIdx = body.indexOf("void recordStat(", excludeIdx);
+  assert.ok(ipIdx >= 0, "必须先取到客户端 IP");
+  assert.ok(excludeIdx >= 0, "必须用 isExcludedStatIp 排除本机/admin 来源 IP");
+  assert.ok(recordIdx >= 0, "豁免后仍应保留 pageview 写入");
+  assert.ok(ipIdx < excludeIdx && excludeIdx < recordIdx, "IP 判定必须在 pageview 写入前早退");
+  // 只比较 index 无法证明有 return：若有人删掉 return，上面的顺序断言仍绿。
+  assert.match(
+    body,
+    /if \(isExcludedStatIp\(ip, process\.env\.ADMIN_ALLOWED_IPS\)\) return;/,
+    "判定必须是带 return 的早退，不能只调用不拦截"
+  );
+});

@@ -24,6 +24,7 @@ import {
   CHANNEL_SLUG_RE,
   crawlerBrand,
   isCrawlerUserAgent,
+  isExcludedStatIp,
   isProbeUserAgent,
   parsePostProxySegment,
   POST_ID_RE,
@@ -212,6 +213,9 @@ function collectPageview(req: NextRequest, pathname: string): void {
     const targetId = postMatch ? Number(postMatch[1]) : 0;
     const { sourceType, source } = classifyTraffic(req.headers.get("referer"), req.nextUrl);
     const ip = clientIpFromHeaders(req.headers);
+    // 本机/内网来源与 ADMIN_ALLOWED_IPS 里的管理员来源不进统计：
+    // 完整 IP 只在 isExcludedStatIp 内部做内存判定，不写入事件对象、日志或 SQL。
+    if (isExcludedStatIp(ip, process.env.ADMIN_ALLOWED_IPS)) return;
     // client hints（HTTPS 下浏览器按 Accept-CH 记忆后发送）：合并进 UA 解析结果，
     // 补安卓冻结 UA 的型号与 Windows 10/11；纯 HTTP 下头为空，等价恒等
     const deviceDetail = mergeClientHints(parseDeviceDetail(ua), {

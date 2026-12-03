@@ -3,6 +3,9 @@
  * proxy.ts 由 Next 打包，node:test 的 extensionless loader 无法直接 import 它，
  * 把可测部分下沉后，采集规则就能像 admin-gate / body-guard 一样被单测断言。
  */
+import { parseAdminAllowList } from "./admin-gate.ts";
+import { isLocalIp } from "./stat-dimensions.ts";
+
 const STATIC_ASSET_RE = /\.(?:js|css|png|jpg|svg|ico|txt|xml|webmanifest|map)$/i;
 
 /**
@@ -176,4 +179,31 @@ export function crawlerBrand(ua: string | null | undefined): string {
   if (!ua) return "";
   const hit = CRAWLER_BRANDS.find(([re]) => re.test(ua));
   return hit ? hit[1] : "";
+}
+
+/**
+ * PV 来源 IP 排除判定：本机/内网地址恒排除；其余来源复用 ADMIN_ALLOWED_IPS
+ * 这份管理员来源白名单（精确 IP + IPv4 CIDR，与 admin-gate 同口径），
+ * 只做内存比较：完整 IP 绝不进入事件对象、日志或 SQL。
+ * raw 为空 / 关闭 / 无合法条目时不额外排除，避免默认配置下误杀正常访客。
+ */
+export function isExcludedStatIp(ip: string, raw?: string | null): boolean {
+  const value = (ip ?? "").trim();
+  if (isLocalIp(value)) return true;
+
+  const allowList = parseAdminAllowList(raw);
+  if (!allowList.enabled) return false;
+  const lower = value.toLowerCase();
+  if (allowList.exact.includes(lower)) return true;
+  if (!allowList.cidrs.length || lower.includes(":")) return false;
+
+  const parts = lower.split(".").map((part) => Number(part));
+  if (parts.length !== 4 || parts.some((part) => !Number.isInteger(part) || part < 0 || part > 255))
+    return false;
+  const addr = ((parts[0] << 24) | (parts[1] << 16) | (parts[2] << 8) | parts[3]) >>> 0;
+  return allowList.cidrs.some(({ network, bits }) => {
+    // bits=0 要单独处理：JS 的 <<32 等价于 <<0，不能靠位移生成 0 掩码
+    const mask = bits === 0 ? 0 : bits === 32 ? 0xffffffff : (0xffffffff << (32 - bits)) >>> 0;
+    return (addr & mask) >>> 0 === (network & mask) >>> 0;
+  });
 }

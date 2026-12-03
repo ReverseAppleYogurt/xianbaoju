@@ -36,6 +36,13 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - 登录事件 `kind='login'` 由 `recordLoginStat()` 在三处站点登录/注册成功路径写入（`path='/login'`，常量 `VISITOR_LOGIN_PATH`），用于重复登录画像；KINDS 白名单已含该值。后台 `loginAction`（`src/app/admin/actions.ts`）只写审计日志与会话，不调用 `recordLoginStat()`；为防未来误接，重复登录 IP 段 / 登录时段 / 在线 IP 段三条查询统一排除 `path='/admin/login'`（`ADMIN_LOGIN_PATH`），早期空 path 行仍按原口径计入。统计查询失败一律返回零值，不让后台 500。
 - 口径边界：在线 IP 段面板仍沿用既有宽口径（所有带 `ip_label` 的事件，含 sec/crawler/login），只额外排除后台登录路径；地域地图读取 `statDimensions().regions`，该查询只统计 `kind='pageview'`，不复用在线 IP 宽口径。
 
+### 统计来源 IP 排除与转链点击标注（2026-12-02）
+
+- **PV 来源排除**：`src/proxy.ts` 在 `clientIpFromHeaders()` 之后、`recordStat()` 之前调用 `isExcludedStatIp(ip, process.env.ADMIN_ALLOWED_IPS)` 早退（`tests/stat-collect.test.ts` 断言该调用必须在 `recordStat(` 之前）。判定函数 `src/lib/stat-collect.ts` 复用 `admin-gate.ts` 的 `parseAdminAllowList`：本机/私网/回环/链路本地（`isLocalIp`，`stat-dimensions.ts` 已导出）恒排除，其余来源走 `ADMIN_ALLOWED_IPS` 的精确 IP（含 IPv6，大小写不敏感）与 IPv4 CIDR；完整 IP 只在内存里比较，不进事件对象、日志或 SQL。
+- **配置依赖（不是代码缺陷）**：`ADMIN_ALLOWED_IPS` 为空 / `off` / 无合法条目时 `enabled=false`，白名单段不生效，只排本机与内网；此时 admin 的物理地址仍会计入统计。CIDR 的 `bits=0` 显式按 `mask=0` 处理（JS 里 `0xffffffff << 32` 等价 `<< 0`，掩码会变成全 1，不单列会让 `0.0.0.0/0` 只命中网络地址本身、反而漏掉真实的 admin IP）。
+- **已知边界**：`kind='crawler'` 分支未加同一排除判定，本机/admin 来源若带爬虫 UA 仍记 crawler 事件；该分支属安全画像、有独立 120/min 节流，保留监控价值，不在本轮收口范围。`kind='click'`（转链点击）同理未走排除判定，因此下方转链点击标注会包含本机/admin 来源的点击——用户诉求「后台统计排除本机/admin」本轮只落在 PV 链路，click 口径未对齐。若要收口 click，需改 `src/lib/queries.ts` 的 `trackClick()` 并经独立评审复核，不要在此处静默扩大范围。
+- **转链点击标注**：地图新增 `clickRows` 可选 prop（`src/components/admin-region-map.tsx`，不传时转链点击相关渲染与文案与旧版完全一致；轮廓精细化是独立改动，对所有调用方生效），数据来自独立查询 `statRegionClicks()`（`src/lib/stat.ts`）：同今日窗口只按 `kind='click'` 聚合，`region=''` 归 `unknown`；生产 click 的 `target_type` 恒为 `'post'`，**不要**按 `target_type='link'` 过滤（会得 0 行）。click 的 `region` 只有 `classifyRegion` 的大区枚举，PV 才是省市级——文字明细标题写明「按大区粗分；与 PV 的省市口径不同」，地图图例只标注「转链点击（数字徽标）」，避免两个粒度被读成同一口径。徽标以 click 自身落点为锚（`planClickBadges()`，`src/lib/geo-map-data.ts`），**不能**按 PV 点的 key 过滤 click：GeoIP 可用时 PV 是省市 key、click 是大区 `coarse:*` key，两套命名空间无交集，按 PV 点过滤会让标注在生产上恒不渲染（有交叉粒度纯函数测试守护）。查询失败 `warn` 后返回 `[]`，不让后台整体 500。
+
 ## 访客深度分析 / 爬虫 / 安全预警（2026-11-23，v12）
 
 - `/admin/analytics` 新增六块只读面板：访客留存（本周活跃天数分桶）、登录时段分布（近 7 天 24 桶）、停留质量与退出页（深读率/跳出率/退出页 TOP10）、页面点击分布（近 7 天九宫格热力 + 路径 TOP10）、爬虫画像（品牌 TOP）、安全预警（近 24h 信号类型 + 脱敏 IP 段 TOP）。

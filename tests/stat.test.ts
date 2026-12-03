@@ -936,3 +936,63 @@ test("访客深度分析：登录时段/留存/停留退出/点击热力/爬虫/
   assert.deepEqual(sec.kinds, [{ name: "admin_blocked", hits: 1 }]);
   assert.deepEqual(sec.ips, [{ label: "7.7.7.*", hits: 1 }]);
 });
+
+test("statRegionClicks：今日 click 按大区聚合，排除 pageview 与窗口外事件", async () => {
+  await freshDb();
+  const event = (over: Partial<StatRecord>): StatRecord => ({
+    kind: "click",
+    targetType: "post", // 生产转链 click 的 target_type 恒为 post
+    targetId: 42,
+    path: "/go/42",
+    channelSlug: "",
+    visitorKey: "v1",
+    sourceType: "direct",
+    source: "",
+    region: "huadong",
+    ...over,
+  });
+  for (let i = 0; i < 3; i++) await stat.recordStat(event({ visitorKey: `e${i}` }));
+  // link 诱饵也要计入：本函数按 kind='click' 聚合，不按 target_type 过滤
+  for (let i = 0; i < 2; i++) {
+    await stat.recordStat(event({ visitorKey: `l${i}`, targetType: "link", region: "huanan" }));
+  }
+  await stat.recordStat(event({ visitorKey: "e-empty", region: "" }));
+  // PV 诱饵：同窗口内再多也不能混入点击口径
+  for (let i = 0; i < 5; i++) {
+    await stat.recordStat(event({ visitorKey: `pv${i}`, kind: "pageview", region: "xibei" }));
+  }
+
+  // 窗口外事件：昨天 23:59:59 与次日 00:00:00 都不应进入「今日」
+  const day = stat.todayStamp().slice(0, 10);
+  const dayDate = new Date(`${day}T00:00:00.000Z`);
+  const prev = new Date(dayDate);
+  prev.setUTCDate(prev.getUTCDate() - 1);
+  const next = new Date(dayDate);
+  next.setUTCDate(next.getUTCDate() + 1);
+  const insertOutside = async (d: Date, time: string, visitorKey: string) => {
+    await db.insert(
+      `INSERT INTO stat_events (kind, target_type, target_id, path, channel_slug, visitor_key,
+         source_type, source, device, region, ip_label, visitor_stable, extra, created_at)
+       VALUES ('click', 'post', 42, '/go/42', '', ?, 'direct', '', '', 'huabei', '', '', '', ?)`,
+      [visitorKey, `${d.toISOString().slice(0, 10)} ${time}`]
+    );
+  };
+  await insertOutside(prev, "23:59:59", "outside-prev");
+  await insertOutside(next, "00:00:00", "outside-next");
+
+  assert.deepEqual(await stat.statRegionClicks(), [
+    { label: "huadong", clicks: 3 },
+    { label: "huanan", clicks: 2 },
+    { label: "unknown", clicks: 1 },
+  ]);
+  // 原地域面板仍只统计 pageview，click 不得混入
+  const dims = await stat.statDimensions();
+  assert.deepEqual(dims.regions, [{ label: "xibei", pv: 5 }]);
+});
+
+test("statRegionClicks：查询异常只 warn 并返回空数组，不让后台 500", async () => {
+  await freshDb();
+  await db.run("DROP TABLE stat_events");
+  assert.deepEqual(await stat.statRegionClicks(), []);
+  await freshDb();
+});

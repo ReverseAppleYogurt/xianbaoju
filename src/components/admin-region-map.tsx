@@ -15,6 +15,8 @@ import {
   MAP_VIEW,
   MAP_W,
   panViewBox,
+  planClickBadges,
+  PROVINCE_PATHS,
   zoomViewBox,
   type GeoScope,
   type ViewBox,
@@ -22,6 +24,7 @@ import {
 
 /**
  * 后台地域地图：服务端拿到 stat_events.region 文本后 SSR 出 SVG，客户端只改 viewBox。
+ * 轮廓为精细示意轮廓（非测绘边界），全部内联为 TS 常量：零外部资源、离线可用。
  * 交互（滚轮/按钮缩放、拖拽平移、悬停/点击选点）全部在 effect 与事件回调里，
  * 渲染阶段不碰 window/document；不引入外部脚本与 GeoJSON，符合 nonce CSP。
  */
@@ -41,8 +44,32 @@ const SCOPE_LABEL: Record<GeoScope, string> = {
   coarse: "旧粗分",
 };
 
-export default function AdminRegionMap({ rows }: { rows: Array<{ label: string; pv: number }> }) {
+export type RegionMapRow = { label: string; pv: number };
+export type RegionClickRow = { label: string; clicks: number };
+export type AdminRegionMapProps = {
+  rows: RegionMapRow[];
+  /** 可选转链点击行；不传时组件行为与旧版完全一致。 */
+  clickRows?: RegionClickRow[];
+};
+
+export default function AdminRegionMap({ rows, clickRows }: AdminRegionMapProps) {
   const aggregate = useMemo(() => aggregateRegionPoints(rows), [rows]);
+  // 转链点击复用同一套「region 文本 → point.key」聚合口径，只把计数维度换成 clicks。
+  const clickAggregate = useMemo(
+    () =>
+      aggregateRegionPoints((clickRows ?? []).map((row) => ({ label: row.label, pv: row.clicks }))),
+    [clickRows]
+  );
+  const clickByKey = useMemo(
+    () => new Map(clickAggregate.points.map((point) => [point.key, point.pv])),
+    [clickAggregate]
+  );
+  // 徽标以 click 自身落点为锚。PV 省市点与 click 大区点的 key 命名空间不同，
+  // 不能按 PV 点过滤 click（GeoIP 可用时那样会一个徽标都不渲染）。
+  const badges = useMemo(
+    () => planClickBadges(clickAggregate.points, aggregate.points),
+    [clickAggregate, aggregate]
+  );
   const [view, setView] = useState<ViewBox>(() => MAP_VIEW);
   const [activeKey, setActiveKey] = useState<string | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -111,9 +138,15 @@ export default function AdminRegionMap({ rows }: { rows: Array<{ label: string; 
     }
   };
 
-  const active = aggregate.points.find((point) => point.key === activeKey) ?? null;
+  const activePv = aggregate.points.find((point) => point.key === activeKey) ?? null;
+  const activeClick = clickAggregate.points.find((point) => point.key === activeKey) ?? null;
+  // click-only 大区（PV 省市点里没有同 key）也要能选中，否则标注点不可查看。
+  const active = activePv ?? activeClick;
+  const activeClicks = activeClick?.pv ?? 0;
   const maxPv = Math.max(1, ...aggregate.points.map((point) => point.pv));
   const radiusOf = (pv: number) => 4 + Math.sqrt(pv / maxPv) * 10;
+  const badgeText = (clicks: number) =>
+    clicks >= 1000 ? `${(clicks / 1000).toFixed(1)}k` : `${clicks}`;
   const selectPoint = (key: string) => {
     if (suppressClickRef.current) {
       suppressClickRef.current = false;
@@ -152,7 +185,9 @@ export default function AdminRegionMap({ rows }: { rows: Array<{ label: string; 
           重置
         </button>
         <span className="dim" style={{ fontSize: 12 }}>
-          滚轮缩放 · 拖动平移 · 悬停/点击单点查看浏览量 PV
+          {clickRows
+            ? "滚轮缩放 · 拖动平移 · 悬停/点击单点查看浏览量 PV 与转链点击"
+            : "滚轮缩放 · 拖动平移 · 悬停/点击单点查看浏览量 PV"}
         </span>
       </div>
 
@@ -168,7 +203,7 @@ export default function AdminRegionMap({ rows }: { rows: Array<{ label: string; 
         <svg
           viewBox={`${view.x} ${view.y} ${view.w} ${view.h}`}
           role="group"
-          aria-label={`今日地域分布地图，${aggregate.points.length} 个地区`}
+          aria-label={`今日地域分布地图，${aggregate.points.length} 个地区${clickRows ? "，含转链点击标注" : ""}`}
           style={{
             width: "100%",
             height: "auto",
@@ -221,6 +256,20 @@ export default function AdminRegionMap({ rows }: { rows: Array<{ label: string; 
               opacity={0.7}
             />
           ))}
+          {/* 省级精细示意轮廓：非测绘边界；先填同色纸面，再画更浅的省界，避免压过数据点。 */}
+          {PROVINCE_PATHS.map((path, index) => (
+            <path key={`province-fill-${index}`} d={path} fill="var(--paper)" stroke="none" />
+          ))}
+          {PROVINCE_PATHS.map((path, index) => (
+            <path
+              key={`province-line-${index}`}
+              d={path}
+              fill="none"
+              stroke="var(--line)"
+              strokeWidth={0.8}
+              opacity={0.5}
+            />
+          ))}
           {aggregate.points.map((point) => {
             const radius = radiusOf(point.pv);
             const selected = active?.key === point.key;
@@ -229,7 +278,7 @@ export default function AdminRegionMap({ rows }: { rows: Array<{ label: string; 
                 key={point.key}
                 role="button"
                 tabIndex={0}
-                aria-label={`${point.label} 浏览量 PV ${point.pv}`}
+                aria-label={`${point.label} 浏览量 PV ${point.pv}${clickByKey.has(point.key) ? ` 转链点击 ${clickByKey.get(point.key)}` : ""}`}
                 onMouseEnter={() => setActiveKey(point.key)}
                 onFocus={() => setActiveKey(point.key)}
                 onClick={() => selectPoint(point.key)}
@@ -264,6 +313,61 @@ export default function AdminRegionMap({ rows }: { rows: Array<{ label: string; 
               </g>
             );
           })}
+          {/* 转链点击独立标注层：click 落点右上角的数字徽标；click 与 PV 粒度不同时落在各自大区锚点。 */}
+          {clickRows
+            ? badges.map((badge) => {
+                const badgeX = badge.x;
+                const badgeY = badge.y;
+                const selected = activeKey === badge.key;
+                return (
+                  <g
+                    key={`click-${badge.key}`}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`${badge.label} 转链点击 ${badge.clicks}`}
+                    onMouseEnter={() => setActiveKey(badge.key)}
+                    onFocus={() => setActiveKey(badge.key)}
+                    onClick={() => selectPoint(badge.key)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter" || event.key === " ") {
+                        event.preventDefault();
+                        selectPoint(badge.key);
+                      }
+                    }}
+                    style={{ cursor: "pointer" }}
+                  >
+                    <circle
+                      cx={badgeX}
+                      cy={badgeY}
+                      r={9}
+                      fill="var(--paper)"
+                      stroke="var(--mustard)"
+                      strokeWidth={1.5}
+                    />
+                    <text
+                      x={badgeX}
+                      y={badgeY + 3}
+                      textAnchor="middle"
+                      fontSize={9}
+                      fill="var(--ink)"
+                      className="mono"
+                    >
+                      {badgeText(badge.clicks)}
+                    </text>
+                    {selected ? (
+                      <circle
+                        cx={badgeX}
+                        cy={badgeY}
+                        r={12}
+                        fill="none"
+                        stroke="var(--ink)"
+                        strokeWidth={1.5}
+                      />
+                    ) : null}
+                  </g>
+                );
+              })
+            : null}
         </svg>
       </div>
 
@@ -281,13 +385,18 @@ export default function AdminRegionMap({ rows }: { rows: Array<{ label: string; 
         {active ? (
           <>
             <b>{active.label}</b>
-            <span className="mono">浏览量 PV {active.pv}</span>
+            <span className="mono">浏览量 PV {activePv?.pv ?? 0}</span>
+            {clickRows ? <span className="mono">转链点击 {activeClicks}</span> : null}
             <span className="dim">
               {SCOPE_LABEL[active.scope]} · {active.fullLabel}
             </span>
           </>
         ) : (
-          <span className="dim">悬停或点击圆点查看地区浏览量 PV。</span>
+          <span className="dim">
+            {clickRows
+              ? "悬停或点击圆点查看地区浏览量 PV 与转链点击。"
+              : "悬停或点击圆点查看地区浏览量 PV。"}
+          </span>
         )}
       </div>
       <div style={{ display: "flex", gap: 12, flexWrap: "wrap", marginTop: 6, fontSize: 11 }}>
@@ -304,10 +413,29 @@ export default function AdminRegionMap({ rows }: { rows: Array<{ label: string; 
             {SCOPE_LABEL[scope]}
           </span>
         ))}
+        {clickRows ? (
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 4 }}>
+            <span
+              style={{
+                width: 9,
+                height: 9,
+                borderRadius: "50%",
+                border: "1.5px solid var(--mustard)",
+                display: "inline-block",
+              }}
+            />
+            转链点击（数字徽标）
+          </span>
+        ) : null}
       </div>
       {aggregate.unmappedPv > 0 ? (
         <div className="dim" style={{ fontSize: 11, marginTop: 6 }}>
           另有 {aggregate.unmappedPv} PV 未能落点（本地/内网/未知或陌生国家），文字明细保留原值。
+        </div>
+      ) : null}
+      {clickRows && clickAggregate.unmappedPv > 0 ? (
+        <div className="dim" style={{ fontSize: 11, marginTop: 6 }}>
+          另有 {clickAggregate.unmappedPv} 次转链点击未能落点，文字明细保留原值。
         </div>
       ) : null}
     </>

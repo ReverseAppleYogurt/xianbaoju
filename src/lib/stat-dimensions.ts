@@ -267,7 +267,7 @@ const CN_PREFIXES: Array<{ prefix: string; region: RegionClass }> = [
 ];
 
 /** 私有 / 回环 / 链路本地 / 未初始化地址，一律算「本地/内网」 */
-function isLocalIp(ip: string): boolean {
+export function isLocalIp(ip: string): boolean {
   if (ip === "local") return true;
   if (ip === "unknown" || ip === "") return false;
   if (ip.includes(":")) {
