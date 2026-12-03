@@ -11,6 +11,7 @@ import {
 } from "./db";
 import { cached, invalidateReadCache } from "./cache";
 import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./stat";
+import { isExcludedStatIp } from "./stat-collect";
 import { classifyDevice, classifyRegion, maskIpLabel } from "./stat-dimensions";
 import { userEmailHmac, type UserOpAudit } from "./user-account.ts";
 import { categoryKeywords } from "./post-categories";
@@ -527,6 +528,11 @@ export async function trackClick(
     ua?: string;
   }
 ) {
+  // 前台点击数/热榜现与访客数据统计同口径排除：命中本机/私网或 ADMIN_ALLOWED_IPS
+  // 来源时三处业务写入与 recordStat 都不执行。历史累计值不可回滚，改前基线快照见
+  // artifacts/click-counters-before-01f75f2.json。
+  if (isExcludedStatIp(meta?.ip ?? "", process.env.ADMIN_ALLOWED_IPS)) return;
+
   const now = stampMinutesAgo(0);
   // 点击是全站最高频的写操作。这里不清读缓存：否则任何人点一次转链，
   // 列表/频道/排行缓存就全部失效并各自回源，高峰时等于没有缓存。
@@ -538,7 +544,7 @@ export async function trackClick(
   await runNoCache(`UPDATE post_links SET clicks = clicks + 1 WHERE id = ?`, [linkId]);
   await runNoCache(`UPDATE posts SET pv = pv + 1 WHERE id = ?`, [postId]);
 
-  // 追加统计事件：原有 3 处写入与热榜口径不变；这里失败不影响跳转与计数。
+  // 追加统计事件：与三处业务写入同口径，排除来源已在上游早退；这里失败不影响跳转与计数。
   try {
     await recordStat(
       {

@@ -24,13 +24,21 @@ let queries: QueriesModule;
 const savedEnv: Record<string, string | undefined> = {};
 
 before(async () => {
-  for (const key of ["DB_PATH", "SEED_DEMO", "STAT_VISITOR_SALT", "TZ_OFFSET"]) {
+  for (const key of [
+    "DB_PATH",
+    "SEED_DEMO",
+    "STAT_VISITOR_SALT",
+    "TZ_OFFSET",
+    "ADMIN_ALLOWED_IPS",
+  ]) {
     savedEnv[key] = process.env[key];
   }
   process.env.DB_PATH = DB_FILE;
   process.env.STAT_VISITOR_SALT = "test-collect-salt";
   delete process.env.SEED_DEMO;
   delete process.env.TZ_OFFSET;
+  // 正向 trackClick 用例不能被外部注入的 admin 白名单意外命中
+  delete process.env.ADMIN_ALLOWED_IPS;
   fs.mkdirSync(TMP_DIR, { recursive: true });
   db = await import("../src/lib/db.ts");
   collect = await import("../src/lib/stat-collect.ts");
@@ -45,6 +53,52 @@ after(async () => {
   }
   fs.rmSync(TMP_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
+
+async function freshClickFixture(): Promise<{ linkId: number; postId: number }> {
+  if (db) await db.closeStore();
+  for (const file of [DB_FILE, `${DB_FILE}-wal`, `${DB_FILE}-shm`]) {
+    fs.rmSync(file, { force: true, maxRetries: 10, retryDelay: 50 });
+  }
+  const channelId = await db.insert(
+    `INSERT INTO channels (slug, name, prefix, color) VALUES ('test-deals', '测试优惠', '[优惠]', '#f00')`
+  );
+  const postId = await db.insert(
+    `INSERT INTO posts (channel_id, title, published_at, created_at)
+     VALUES (?, 'stat-collect excluded ip post', '2026-01-01 00:00:00', '2026-01-01 00:00:00')`,
+    [channelId]
+  );
+  const linkId = await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url) VALUES (?, 'https://a.test', 'https://a.test')`,
+    [postId]
+  );
+  return { linkId, postId };
+}
+
+async function assertNoClickWrites(linkId: number, postId: number): Promise<void> {
+  const counters = await db.one<{ clicks: number; pv: number }>(
+    `SELECT l.clicks, p.pv FROM post_links l, posts p WHERE l.id = ? AND p.id = ?`,
+    [linkId, postId]
+  );
+  assert.equal(counters?.clicks, 0);
+  assert.equal(counters?.pv, 0);
+  const detail = await db.one<{ c: number }>("SELECT COUNT(*) AS c FROM link_clicks");
+  const event = await db.one<{ c: number }>("SELECT COUNT(*) AS c FROM stat_events");
+  assert.equal(Number(detail?.c), 0, "link_clicks 不得写入");
+  assert.equal(Number(event?.c), 0, "stat_events 不得写入");
+}
+
+// node:test 同文件用例默认串行；仍用 try/finally 还原，避免污染同进程其他用例与外部并行文件。
+async function withAdminAllowList<T>(value: string | undefined, fn: () => Promise<T>): Promise<T> {
+  const previous = process.env.ADMIN_ALLOWED_IPS;
+  try {
+    if (value === undefined) delete process.env.ADMIN_ALLOWED_IPS;
+    else process.env.ADMIN_ALLOWED_IPS = value;
+    return await fn();
+  } finally {
+    if (previous === undefined) delete process.env.ADMIN_ALLOWED_IPS;
+    else process.env.ADMIN_ALLOWED_IPS = previous;
+  }
+}
 
 test("shouldCollectPv：只采 GET/HEAD 的真实页面路由", () => {
   for (const pathname of [
@@ -431,6 +485,39 @@ test("trackClick：原有 3 处写入不变，且追加一条统计事件", asyn
   assert.equal(event?.source_type, "search");
   assert.equal(event?.source, "www.baidu.com");
   assert.ok(!JSON.stringify(event).includes("SECRET"));
+});
+
+test("trackClick：本机/私网来源不写三处业务计数，也不写 stat_events", async () => {
+  await withAdminAllowList(undefined, async () => {
+    for (const ip of ["127.0.0.1", "10.12.34.56"]) {
+      const { linkId, postId } = await freshClickFixture();
+      await queries.trackClick(linkId, postId, {
+        channelSlug: "deals",
+        path: `/go/${linkId}`,
+        referer: "https://www.baidu.com/s?wd=x",
+        url: new URL("https://xianbaoju.com/go/7"),
+        ip,
+        ua: "test-agent",
+      });
+      await assertNoClickWrites(linkId, postId);
+    }
+  });
+  assert.equal(process.env.ADMIN_ALLOWED_IPS, undefined, "测试结束必须还原 ADMIN_ALLOWED_IPS");
+});
+
+test("trackClick：ADMIN_ALLOWED_IPS 命中的公网来源同样不写计数与事件", async () => {
+  const adminIp = "198.51.100.23";
+  await withAdminAllowList(adminIp, async () => {
+    const { linkId, postId } = await freshClickFixture();
+    await queries.trackClick(linkId, postId, {
+      channelSlug: "deals",
+      path: `/go/${linkId}`,
+      ip: adminIp,
+      ua: "test-agent",
+    });
+    await assertNoClickWrites(linkId, postId);
+  });
+  assert.equal(process.env.ADMIN_ALLOWED_IPS, undefined, "测试结束必须还原 ADMIN_ALLOWED_IPS");
 });
 
 test("isExcludedStatIp：本机/内网地址恒排除，admin 白名单复用精确 IP 与 IPv4 CIDR", () => {
