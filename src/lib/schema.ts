@@ -313,9 +313,12 @@ CREATE INDEX IF NOT EXISTS idx_captchas_expires ON captchas(expires_at);
 CREATE INDEX IF NOT EXISTS idx_feedback_time ON feedback(created_at DESC);
 
 -- 统计事件明细（保留期 180 天，口径见 src/lib/data-retention.ts；日聚合 stat_daily 才是长期数据）：
--- 只存去标识化字段，绝不存完整 IP / UA / referer（防 query token 泄露）。
--- device/region/ip_label 是粗分维度：设备大类、国内大区、IPv4 /24 掩码（如 1.2.3.*），
--- 均由 stat-dimensions.ts 的纯函数产出，无法还原单台主机；老库靠 migrations.ts v11 补列。
+-- 完整来源 IP 自本次起仅落 ip_full 一列，用于后台安全审计与来源定位，仅后台可见，
+-- 随 stat_events 保留 180 天；不进事件对象、不进日志，也不进 stat_daily 日汇总。
+-- 脱敏 ip_label 仍保留（IPv4 /24 掩码如 1.2.3.* / IPv6 前两组），老数据靠它回退展示。
+-- device/region 仍是粗分维度：设备大类、国内省/市或境外国家（PV）、click/sec 大区；
+-- 均由 stat-dimensions.ts / geoip.ts 产出。完整 UA / referer 仍绝不落库（防 query token 泄露）；
+-- 老库分别靠 migrations.ts v11（device/region/ip_label）与 v33（ip_full）补列。
 CREATE TABLE IF NOT EXISTS stat_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL,
@@ -329,6 +332,8 @@ CREATE TABLE IF NOT EXISTS stat_events (
   device TEXT NOT NULL DEFAULT '',
   region TEXT NOT NULL DEFAULT '',
   ip_label TEXT NOT NULL DEFAULT '',
+  -- 完整来源 IP（clip 64）：仅后台安全审计/来源定位可见，随明细保留 180 天；不建索引。
+  ip_full TEXT NOT NULL DEFAULT '',
   -- visitor_stable：HMAC(ip|ua|week) 7 天轮换键（仅 pageview 写入），供本周留存分析；
   -- extra：JSON 扩展（如 ui_click 的 {"g":5,"el":"a"} 九宫格桶），老库靠 migrations v12 补列。
   visitor_stable TEXT NOT NULL DEFAULT '',

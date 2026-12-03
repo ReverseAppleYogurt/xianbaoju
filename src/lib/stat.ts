@@ -133,7 +133,8 @@ export function classifyTraffic(
   return { sourceType: "external", source };
 }
 
-// 这只是「去标识化派生盐」，不是安全密钥：目的是让库里不出现 IP / UA 原文，
+// 这只是「去标识化派生盐」，不是安全密钥：目的是让访客键里不出现 IP / UA 原文
+// （完整 IP 现在仅落在 stat_events.ip_full，供后台安全审计使用），
 // 而不是抵御能读到代码的人。需要跨进程一致的 UV 时请显式配置 STAT_VISITOR_SALT。
 const VISITOR_SALT_FALLBACK = "xianbaoju-visitor-key-v1";
 
@@ -208,8 +209,9 @@ const SOURCE_TYPES = new Set<string>([
 /**
  * 高频写：runNoCache 只落盘不清读缓存；任何失败都只 warn，统计不能拖垮主站。
  *
- * 第二参数 ip 只用于内存里的来源排除判定与本地 GeoIP 查表，**绝不写进 StatRecord / SQL / 日志**：
- * 事件对象在任何时刻都不含完整 IP，维持 stat_events 的隐私基线。
+ * 第二参数 ip 用于内存里的来源排除判定与本地 GeoIP 查表，并仅落 stat_events.ip_full
+ * （clip 64，供后台安全审计/来源定位展示，仅后台可见，随明细保留 180 天）；
+ * **绝不写进 StatRecord 事件对象，也不进日志**。
  * 本机/内网与 ADMIN_ALLOWED_IPS 命中来源在查表、写库之前统一早退，所有 kind 同口径；
  * 不传 ip 时保持兼容（不误杀）。只对 pageview 做精确省市（地域面板只统计 pageview），
  * click/login 保留大区粗分，避免把冷启动 GeoIP 初始化（约 45ms）压到跳转等高频路径上。
@@ -225,9 +227,9 @@ export async function recordStat(event: StatRecord, ip?: string): Promise<void> 
     await runNoCache(
       `INSERT INTO stat_events
          (kind, target_type, target_id, path, channel_slug, visitor_key, source_type, source,
-          device, region, ip_label, visitor_stable, extra, device_model, device_os, device_browser,
-          created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          device, region, ip_label, ip_full, visitor_stable, extra, device_model, device_os,
+          device_browser, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         KINDS.has(event.kind) ? event.kind : "pageview",
         TARGET_TYPES.has(event.targetType) ? event.targetType : "site",
@@ -240,6 +242,7 @@ export async function recordStat(event: StatRecord, ip?: string): Promise<void> 
         clip(event.device, 16),
         clip(region, 32),
         clip(event.ipLabel, 48),
+        clip(ip, 64),
         clip(event.stableVisitorKey, 64),
         clip(event.extra, 120),
         clip(event.deviceModel, 32),
@@ -413,8 +416,16 @@ export type StatDimensions = {
   devices: Array<{ label: string; pv: number }>;
   /** 今日 PV 按地域大类分布 */
   regions: Array<{ label: string; pv: number }>;
-  /** 近 5 分钟在线的脱敏 IP 段 TOP10（hits=事件数，visitors=去重访客；排除后台登录路径） */
-  onlineIps: Array<{ label: string; hits: number; visitors: number }>;
+  /** 近 5 分钟在线 IP TOP10：新事件 label/ip 为完整 IP（老数据回退脱敏段），
+   *  segment=ip_label，address=region 原文；hits=事件数，visitors=去重访客；排除后台登录路径。 */
+  onlineIps: Array<{
+    label: string;
+    ip: string;
+    segment: string;
+    address: string;
+    hits: number;
+    visitors: number;
+  }>;
   /** 近 7 天同一脱敏 IP 段重复登录（>=2 次）的段；total 为重复登录事件总数 */
   repeatLogins: {
     total: number;
@@ -446,11 +457,21 @@ async function statDimensionsInner(): Promise<StatDimensions> {
         GROUP BY label ORDER BY pv DESC`,
       [dayStart, dayEnd]
     ),
-    all<{ label: string; hits: number; visitors: number }>(
-      `SELECT ip_label AS label, COUNT(*) AS hits, COUNT(DISTINCT visitor_key) AS visitors
+    all<{
+      label: string;
+      ip: string;
+      segment: string;
+      address: string;
+      hits: number;
+      visitors: number;
+    }>(
+      `SELECT CASE WHEN ip_full <> '' THEN ip_full ELSE ip_label END AS label,
+              ip_full AS ip, ip_label AS segment, COALESCE(MAX(region), '') AS address,
+              COUNT(*) AS hits, COUNT(DISTINCT visitor_key) AS visitors
          FROM stat_events
         WHERE created_at >= ? AND ip_label <> '' AND path <> ?
-        GROUP BY ip_label ORDER BY hits DESC, label ASC LIMIT 10`,
+        GROUP BY label, ip_full, ip_label
+        ORDER BY hits DESC, label ASC LIMIT 10`,
       [cutoff, ADMIN_LOGIN_PATH]
     ),
     all<{ label: string; logins: number; visitors: number }>(
@@ -479,6 +500,9 @@ async function statDimensionsInner(): Promise<StatDimensions> {
     regions: toCount(regions),
     onlineIps: onlineIps.map((row) => ({
       label: String(row.label ?? ""),
+      ip: String(row.ip ?? ""),
+      segment: String(row.segment ?? ""),
+      address: String(row.address ?? ""),
       hits: Number(row.hits ?? 0),
       visitors: Number(row.visitors ?? 0),
     })),
@@ -530,6 +554,51 @@ export async function statRegionClicks(): Promise<Array<{ label: string; clicks:
     }));
   } catch (err) {
     console.warn("[stat] statRegionClicks 失败", err instanceof Error ? err.message : String(err));
+    return [];
+  }
+}
+
+/**
+ * 今日转链点击来源 IP TOP10（后台安全审计/来源定位）：窗口与 statRegionClicks 完全一致，
+ * 按 kind='click' + ip_label<>'' 过滤并排除后台登录路径；聚合键为
+ * CASE WHEN ip_full <> '' THEN ip_full ELSE ip_label END，同网段不同完整 IP 不再合并。
+ * address 为 region 原文（click 只有 classifyRegion 大区，不做省市精确解析）。
+ * 与 statRegionClicks 同款兜底：查询失败只 warn 并返回 []。
+ */
+export async function statClickIps(): Promise<
+  Array<{ label: string; ip: string; segment: string; address: string; hits: number }>
+> {
+  try {
+    const day = todayDate();
+    const dayStart = `${day} 00:00:00`;
+    const nextDayDate = new Date(`${day}T00:00:00.000Z`);
+    nextDayDate.setUTCDate(nextDayDate.getUTCDate() + 1);
+    const dayEnd = `${nextDayDate.toISOString().slice(0, 10)} 00:00:00`;
+    const rows = await all<{
+      label: string;
+      ip: string;
+      segment: string;
+      address: string;
+      hits: number;
+    }>(
+      `SELECT CASE WHEN ip_full <> '' THEN ip_full ELSE ip_label END AS label,
+              ip_full AS ip, ip_label AS segment, COALESCE(MAX(region), '') AS address, COUNT(*) AS hits
+         FROM stat_events
+        WHERE kind = 'click' AND created_at >= ? AND created_at < ?
+          AND ip_label <> '' AND path <> ?
+        GROUP BY label, ip_full, ip_label
+        ORDER BY hits DESC, label ASC LIMIT 10`,
+      [dayStart, dayEnd, ADMIN_LOGIN_PATH]
+    );
+    return rows.map((row) => ({
+      label: String(row.label ?? ""),
+      ip: String(row.ip ?? ""),
+      segment: String(row.segment ?? ""),
+      address: String(row.address ?? ""),
+      hits: Number(row.hits ?? 0),
+    }));
+  } catch (err) {
+    console.warn("[stat] statClickIps 失败", err instanceof Error ? err.message : String(err));
     return [];
   }
 }
@@ -1140,10 +1209,18 @@ export async function statCrawlers(days = 7): Promise<StatCrawlers> {
 export type StatSecurity = {
   total: number;
   kinds: Array<{ name: string; hits: number }>;
-  ips: Array<{ label: string; hits: number }>;
+  /** 近 24h sec 事件来源 IP：新事件 label/ip 为完整 IP，老数据回退脱敏段；
+   *  segment=ip_label，address=region 原文（sec 只到大区）。 */
+  ips: Array<{
+    label: string;
+    ip: string;
+    segment: string;
+    address: string;
+    hits: number;
+  }>;
 };
 
-/** 安全预警（近 24h sec 事件）：按信号类型 + 脱敏 IP 段 TOP（idx_stat_events_ip_label 现成）。 */
+/** 安全预警（近 24h sec 事件）：按信号类型 + 来源 IP/脱敏段 TOP。 */
 export async function statSecurity(): Promise<StatSecurity> {
   try {
     const since = stampMinutesAgo(24 * 60);
@@ -1154,11 +1231,20 @@ export async function statSecurity(): Promise<StatSecurity> {
         GROUP BY source ORDER BY c DESC LIMIT 10`,
       [since]
     );
-    const ips = await all<{ ip_label: string; c: number }>(
-      `SELECT CASE WHEN ip_label = '' THEN 'unknown' ELSE ip_label END AS ip_label, COUNT(*) AS c
+    const ips = await all<{
+      label: string;
+      ip: string;
+      segment: string;
+      address: string;
+      c: number;
+    }>(
+      `SELECT CASE WHEN ip_full <> '' THEN ip_full WHEN ip_label = '' THEN 'unknown'
+                   ELSE ip_label END AS label,
+              ip_full AS ip, ip_label AS segment, COALESCE(MAX(region), '') AS address, COUNT(*) AS c
          FROM stat_events
         WHERE kind = 'sec' AND created_at >= ?
-        GROUP BY ip_label ORDER BY c DESC LIMIT 10`,
+        GROUP BY label, ip_full, ip_label
+        ORDER BY c DESC LIMIT 10`,
       [since]
     );
     const totalRow = await one<{ c: number }>(
@@ -1168,7 +1254,13 @@ export async function statSecurity(): Promise<StatSecurity> {
     return {
       total: Number(totalRow?.c ?? 0),
       kinds: kinds.map((r) => ({ name: String(r.source), hits: Number(r.c) })),
-      ips: ips.map((r) => ({ label: String(r.ip_label), hits: Number(r.c) })),
+      ips: ips.map((r) => ({
+        label: String(r.label ?? ""),
+        ip: String(r.ip ?? ""),
+        segment: String(r.segment ?? ""),
+        address: String(r.address ?? ""),
+        hits: Number(r.c),
+      })),
     };
   } catch (err) {
     console.warn("[stat] statSecurity 失败", err instanceof Error ? err.message : String(err));

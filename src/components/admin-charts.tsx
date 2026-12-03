@@ -13,8 +13,8 @@ export type TrendPoint = {
 };
 
 const SERIES = [
-  { key: "pv", label: "PV", color: "var(--stamp)" },
-  { key: "uv", label: "UV", color: "var(--archive)" },
+  { key: "pv", label: "PV 页面浏览量", color: "var(--stamp)" },
+  { key: "uv", label: "UV 独立访客数", color: "var(--archive)" },
   { key: "clicks", label: "点击", color: "var(--mustard)" },
 ] as const;
 
@@ -47,7 +47,7 @@ export function TrendChart({ points }: { points: TrendPoint[] }) {
     <svg
       viewBox={`0 0 ${W} ${H}`}
       role="img"
-      aria-label={`趋势折线图，共 ${points.length} 天`}
+      aria-label={`趋势折线图（PV 页面浏览量 / UV 独立访客数 / 点击），共 ${points.length} 天`}
       style={{ width: "100%", height: "auto", display: "block" }}
     >
       {[0, 0.25, 0.5, 0.75, 1].map((frac) => {
@@ -116,10 +116,16 @@ export function BarChart({
   rows,
   color = "var(--stamp)",
   valueLabel = "数值",
+  labelWidth = 92,
+  hintWidth = 46,
 }: {
   rows: Array<{ label: string; value: number; hint?: string }>;
   color?: string;
   valueLabel?: string;
+  /** 标签列宽；IP 面板传更宽以完整显示完整 IP（含 IPv6），其它面板沿用默认 92 */
+  labelWidth?: number;
+  /** 次级说明列宽；IP 面板传更宽以完整显示 GeoIP 地址，其它面板沿用默认 46 */
+  hintWidth?: number;
 }) {
   if (rows.length === 0) return null;
   const max = Math.max(1, ...rows.map((r) => r.value));
@@ -137,7 +143,7 @@ export function BarChart({
           <span
             className="mono dim"
             style={{
-              width: 92,
+              width: labelWidth,
               flexShrink: 0,
               fontSize: 12,
               overflow: "hidden",
@@ -168,7 +174,7 @@ export function BarChart({
             {r.value}
           </span>
           {r.hint ? (
-            <span className="dim" style={{ width: 46, textAlign: "right", fontSize: 11 }}>
+            <span className="dim" style={{ width: hintWidth, textAlign: "right", fontSize: 11 }}>
               {r.hint}
             </span>
           ) : null}

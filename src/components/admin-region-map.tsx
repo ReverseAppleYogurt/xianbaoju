@@ -186,8 +186,8 @@ export default function AdminRegionMap({ rows, clickRows }: AdminRegionMapProps)
         </button>
         <span className="dim" style={{ fontSize: 12 }}>
           {clickRows
-            ? "滚轮缩放 · 拖动平移 · 悬停/点击单点查看浏览量 PV 与转链点击"
-            : "滚轮缩放 · 拖动平移 · 悬停/点击单点查看浏览量 PV"}
+            ? "滚轮缩放 · 拖动平移 · 悬停/点击单点查看浏览量 PV（页面浏览量）与转链点击"
+            : "滚轮缩放 · 拖动平移 · 悬停/点击单点查看浏览量 PV（页面浏览量）"}
         </span>
       </div>
 
@@ -385,7 +385,7 @@ export default function AdminRegionMap({ rows, clickRows }: AdminRegionMapProps)
         {active ? (
           <>
             <b>{active.label}</b>
-            <span className="mono">浏览量 PV {activePv?.pv ?? 0}</span>
+            <span className="mono">浏览量 PV（页面浏览量） {activePv?.pv ?? 0}</span>
             {clickRows ? <span className="mono">转链点击 {activeClicks}</span> : null}
             <span className="dim">
               {SCOPE_LABEL[active.scope]} · {active.fullLabel}
@@ -394,8 +394,8 @@ export default function AdminRegionMap({ rows, clickRows }: AdminRegionMapProps)
         ) : (
           <span className="dim">
             {clickRows
-              ? "悬停或点击圆点查看地区浏览量 PV 与转链点击。"
-              : "悬停或点击圆点查看地区浏览量 PV。"}
+              ? "悬停或点击圆点查看地区浏览量 PV（页面浏览量）与转链点击。"
+              : "悬停或点击圆点查看地区浏览量 PV（页面浏览量）。"}
           </span>
         )}
       </div>

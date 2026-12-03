@@ -3,6 +3,7 @@ import { getPostsByIds } from "@/lib/queries";
 import { subscriberStats } from "@/lib/email-subscribers";
 import {
   statClickHeat,
+  statClickIps,
   statCrawlers,
   statDimensions,
   statDwellPosts,
@@ -43,6 +44,21 @@ const SECURITY_LABELS: Record<string, string> = {
   captcha_block: "验证码冷却拦截",
   other: "其他",
 };
+
+/**
+ * IP 面板地址列：把 stat_events.region 原文转成人读文案。
+ * 命中 REGION_LABELS 枚举（大区/旧国家值）直接翻译；国内「省|市」去行政后缀改短格式「省·市」；
+ * 境外国家名原样；空串兜底「地址未知」。与 PV 地域明细同一口径，只是不额外标注「旧粗分」。
+ */
+function formatIpAddress(address: string): string {
+  if (!address) return "地址未知";
+  if (address in REGION_LABELS) return REGION_LABELS[address as RegionClass];
+  if (!address.includes("|")) return address;
+  return address
+    .split("|")
+    .map((part) => part.replace(/(省|市|自治区|特别行政区)$/, ""))
+    .join("·");
+}
 
 function TrendSection({
   title,
@@ -96,6 +112,7 @@ export default async function AdminAnalytics() {
     deviceDetail,
     emails,
     regionClicks,
+    clickIps,
   ] = await Promise.all([
     statOverview(),
     statSeries("site", 0, 7),
@@ -113,6 +130,7 @@ export default async function AdminAnalytics() {
     statDeviceDetail(),
     subscriberStats().catch(() => ({ total: 0, active: 0, unsubscribed: 0 })),
     statRegionClicks(),
+    statClickIps(),
   ]);
   const dwellTitles = new Map(
     (await getPostsByIds(dwell.map((d) => d.targetId))).map((p) => [p.id, p.title])
@@ -156,7 +174,7 @@ export default async function AdminAnalytics() {
   const onlineIpRows = dimensions.onlineIps.map((row) => ({
     label: row.label,
     value: row.hits,
-    hint: `访客 ${row.visitors}`,
+    hint: `${formatIpAddress(row.address)} · 访客 ${row.visitors}`,
   }));
   const repeatLoginRows = dimensions.repeatLogins.rows.map((row) => ({
     label: row.label,
@@ -199,6 +217,12 @@ export default async function AdminAnalytics() {
   const secIpRows = security.ips.map((r) => ({
     label: r.label,
     value: r.hits,
+    hint: formatIpAddress(r.address),
+  }));
+  const clickIpRows = clickIps.map((r) => ({
+    label: r.label,
+    value: r.hits,
+    hint: formatIpAddress(r.address),
   }));
 
   return (
@@ -212,11 +236,11 @@ export default async function AdminAnalytics() {
       <div className="admin-grid">
         <div className="stat">
           <b>{overview.todayPv}</b>
-          <span>今日 PV</span>
+          <span>今日 PV（页面浏览量）</span>
         </div>
         <div className="stat">
           <b>{overview.todayUv}</b>
-          <span>今日 UV</span>
+          <span>今日 UV（独立访客数）</span>
         </div>
         <div className="stat">
           <b>{overview.online}</b>
@@ -377,16 +401,43 @@ export default async function AdminAnalytics() {
       </div>
 
       <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">在线来源 IP 段 TOP10（近 5 分钟）</div>
+        <div className="section-title">转链点击来源 IP TOP10（今日）</div>
         <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          IPv4 只保留前三段（如 1.2.3.*），IPv6 保留前两组；无法定位到单台主机。仅后台可见。
+          今日转链点击按完整来源 IP 聚合；地址粒度沿用现有
+          GeoIP（点击为大区），历史数据回退显示脱敏段。仅后台可见。
+        </div>
+        {clickIpRows.length === 0 ? (
+          <div className="empty" style={{ padding: "24px 10px" }}>
+            今日暂无转链点击来源 IP 数据。
+          </div>
+        ) : (
+          <BarChart
+            rows={clickIpRows}
+            color="var(--mustard)"
+            valueLabel="点击次数（按来源 IP）"
+            labelWidth={480}
+            hintWidth={200}
+          />
+        )}
+      </div>
+
+      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
+        <div className="section-title">在线来源 IP TOP10（近 5 分钟）</div>
+        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+          完整来源 IP + 现有 GeoIP 地址；历史数据（未存完整 IP）回退显示脱敏段。仅后台可见。
         </div>
         {onlineIpRows.length === 0 ? (
           <div className="empty" style={{ padding: "24px 10px" }}>
             近 5 分钟暂无在线请求。
           </div>
         ) : (
-          <BarChart rows={onlineIpRows} color="var(--mustard)" valueLabel="请求次数" />
+          <BarChart
+            rows={onlineIpRows}
+            color="var(--mustard)"
+            valueLabel="请求次数（按来源 IP）"
+            labelWidth={480}
+            hintWidth={200}
+          />
         )}
       </div>
 
@@ -506,7 +557,7 @@ export default async function AdminAnalytics() {
         <div className="section-title">安全预警（近 24 小时）</div>
         <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
           后台入口探测 / 超大请求体 / 非法详情 id / 触发限流 四类信号；同一来源每分钟最多记 5 条
-          防风暴。持续走高的 IP 段建议在 nginx 层封禁。共 {security.total} 条。
+          防风暴。持续走高的 IP 建议在 nginx 层封禁。共 {security.total} 条。
         </div>
         {secKindRows.length === 0 ? (
           <div className="empty" style={{ padding: "24px 10px" }}>
@@ -522,12 +573,14 @@ export default async function AdminAnalytics() {
               />
             </div>
             <div className="section-title" style={{ fontSize: 14 }}>
-              来源 IP 段 TOP10
+              来源 IP TOP10
             </div>
             <BarChart
               rows={secIpRows}
               color="var(--stamp-deep)"
-              valueLabel="事件次数（按脱敏 IP 段）"
+              valueLabel="事件次数（按来源 IP）"
+              labelWidth={480}
+              hintWidth={200}
             />
           </>
         )}
@@ -535,7 +588,7 @@ export default async function AdminAnalytics() {
 
       <div className="section-title">趋势</div>
       <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-        UV 按自然日去重（同一访客跨天会重复计入），跨天累计口径为「人次」。
+        UV（独立访客数）按自然日去重（同一访客跨天会重复计入），跨天累计口径为「人次」。
       </div>
       <TrendSection title="近 7 天" points={series7} />
       <TrendSection title="近 30 天" points={series30} />

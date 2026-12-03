@@ -532,6 +532,22 @@ export const MIGRATIONS: Migration[] = [
     },
     sql: [`ALTER TABLE ad_slots ADD COLUMN weight INTEGER NOT NULL DEFAULT 1`],
   },
+  {
+    // 完整来源 IP（用户授权：仅后台安全审计/来源定位，随 stat_events 保留 180 天）。
+    // 单列单迁移 + 单列 guard（v12 定下的规矩）；只加列不建索引：后台按时间窗口小样本查询，
+    // created_at 现有索引足够，ip_full 不进索引避免给高频写入增加写放大。
+    version: 33,
+    name: "stat_events_ip_full",
+    guard: (db) => {
+      try {
+        db.run("SELECT ip_full FROM stat_events LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE stat_events ADD COLUMN ip_full TEXT NOT NULL DEFAULT ''`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

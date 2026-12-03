@@ -53,11 +53,11 @@ export default async function AdminHome() {
         </div>
         <div className="stat">
           <b>{stat.todayPv}</b>
-          <span>今日 PV</span>
+          <span>今日 PV（页面浏览量）</span>
         </div>
         <div className="stat">
           <b>{stat.todayUv}</b>
-          <span>今日 UV</span>
+          <span>今日 UV（独立访客数）</span>
         </div>
         <div className="stat">
           <b>{stat.online}</b>

@@ -29,16 +29,17 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 
 ## 统计维度（2026-11-23）
 
-- `/admin/analytics` 除 PV/UV/来源/频道TOP/停留TOP 外，新增四块只读面板：今日设备分布、今日地域分布（国内省市 / 境外国家，回退粗分大区）、近 5 分钟在线 IP 段 TOP10、近 7 天重复登录 IP 段 TOP10。地域面板已升级为内联 SVG 地图（`src/components/admin-region-map.tsx`）：按钮/滚轮缩放、拖拽平移、悬停/点击单点显示浏览量 PV，原文字柱状明细收进 `<details>` 保留可访问性；坐标与聚合纯函数在 `src/lib/geo-map-data.ts`，零新增依赖、零外部 GeoJSON，SSR 只渲染 viewBox，浏览器 API 仅在 effect/事件回调使用。
+- `/admin/analytics` 除 PV/UV/来源/频道TOP/停留TOP 外，新增四块只读面板：今日设备分布、今日地域分布（国内省市 / 境外国家，回退粗分大区）、近 5 分钟在线 IP TOP10（新事件完整 IP，老事件回退脱敏段）、近 7 天重复登录 IP 段 TOP10。地域面板已升级为内联 SVG 地图（`src/components/admin-region-map.tsx`）：按钮/滚轮缩放、拖拽平移、悬停/点击单点显示浏览量 PV，原文字柱状明细收进 `<details>` 保留可访问性；坐标与聚合纯函数在 `src/lib/geo-map-data.ts`，零新增依赖、零外部 GeoJSON，SSR 只渲染 viewBox，浏览器 API 仅在 effect/事件回调使用。
 - 维度值来自 `src/lib/stat-dimensions.ts`（纯函数：设备大类、大区兜底、脱敏 IP）与 `src/lib/geoip.ts`（Node-only 离线双栈库）：`classifyDevice(ua)` 归手机/平板/桌面/其他；`lookupProvinceCity(ip)` 用 ip2region v4+v6 xdb（零网络请求）解析——国内返回「省|市」、境外返回中文国家名（内置高频映射，未命中回退英文原文）、保留段/非法返回空串，失败回退 `classifyRegion()` 大区；`maskIpLabel(ip)` 只留 IPv4 前三段 / IPv6 前两组。
-- 隐私基线：stat_events 只存粗分/省市/国家文本，**绝不存完整 IP / UA / referer**；完整 IP 仅作为 `recordStat(event, ip)` 的第二参数在内存里做本地查表，不进事件对象/SQL/日志。`device/region/ip_label` 三列由 migrations v11 为老库补齐，索引必须在 `POST_DEFAULTS_INDEX_SQL`（迁移后）建，不能写进 `SCHEMA_SQL`。
+- 隐私基线（2026-12-03 更新）：stat_events 存粗分/省市/国家文本，**完整来源 IP 只落 `ip_full` 一列**（用户授权，供后台安全审计与来源定位，仅后台可见，随明细保留 180 天）；完整 IP 由 `recordStat(event, ip)` 第二参数写入，仍不进事件对象/日志，完整 UA / referer 也绝不落库。脱敏 `ip_label` 仍保留。`device/region/ip_label` 三列由 migrations v11 为老库补齐，`ip_full` 由 v33 补齐；索引必须在 `POST_DEFAULTS_INDEX_SQL`（迁移后）建，不能写进 `SCHEMA_SQL`，`ip_full` 不建索引。
+- 完整 IP 后台可读（2026-12-03）：`statDimensions().onlineIps` / `statSecurity().ips` / 新增的 `statClickIps()` 每行返回 `{ label, ip, segment, address, hits[, visitors] }`：`label` 新事件为完整 IP、老事件（`ip_full=''`）回退为 `ip_label` 脱敏段，`ip` 为 `ip_full`（老数据空串），`segment` 为 `ip_label`，`address` 为 `region` 原文。聚合键统一用 `CASE WHEN ip_full <> '' THEN ip_full ELSE ip_label END`，同一网段下的不同主机不再被合并成一行；窗口与过滤保持原口径（在线近 5 分钟、安全近 24h `kind='sec'`、点击今日且 `ip_label<>''`），三者均排除 `path='/admin/login'`、`LIMIT 10`。地址粒度沿用现有 GeoIP：PV 省/市或国家，click/sec 只到大区，不接外部数据源。完整 IP 仅后台可见、保留 180 天，不到前台、不进日志、不进日汇总。
 - GeoIP 单例挂 globalThis（首次双库 open 约 60-95ms，查询 4μs/次），xdb 缺失/损坏返回空并回退大区；`closeStore()` 调 `closeGeo()` 清句柄。Docker runner 双库都 COPY（v4 10.6MB / v6 35.5MB），docker.yml 断言两库都在；非 Docker 部署可用 `GEOIP_XDB_PATH` / `GEOIP_XDB_V6_PATH` 覆盖，缺 v6 时降级为仅 v4（IPv6 归空）。境外国名在面板原样展示（无 `|` 分隔符），国内「省|市」才做短格式。
 - 登录事件 `kind='login'` 由 `recordLoginStat()` 在三处站点登录/注册成功路径写入（`path='/login'`，常量 `VISITOR_LOGIN_PATH`），用于重复登录画像；KINDS 白名单已含该值。后台 `loginAction`（`src/app/admin/actions.ts`）只写审计日志与会话，不调用 `recordLoginStat()`；为防未来误接，重复登录 IP 段 / 登录时段 / 在线 IP 段三条查询统一排除 `path='/admin/login'`（`ADMIN_LOGIN_PATH`），早期空 path 行仍按原口径计入。统计查询失败一律返回零值，不让后台 500。
 - 口径边界：在线 IP 段面板仍沿用既有宽口径（所有带 `ip_label` 的事件，含 sec/crawler/login），只额外排除后台登录路径；地域地图读取 `statDimensions().regions`，该查询只统计 `kind='pageview'`，不复用在线 IP 宽口径。
 
 ### 统计来源 IP 排除与转链点击标注（2026-12-02）
 
-- **全量统计来源 IP 排除**：所有 kind（`pageview` / `click` / `crawler` / `sec` / `dwell` / `ui_click` / `login`）统一在 `src/lib/stat.ts` 的 `recordStat(event, ip)` 唯一入口排除，复用 `isExcludedStatIp(ip, process.env.ADMIN_ALLOWED_IPS)`（`src/lib/stat-collect.ts`）；判定函数复用 `admin-gate.ts` 的 `parseAdminAllowList`：本机/私网/回环/链路本地（`isLocalIp`，`stat-dimensions.ts` 已导出）恒排除，其余来源走 `ADMIN_ALLOWED_IPS` 的精确 IP（含 IPv6，大小写不敏感）与 IPv4 CIDR。所有调用点必须传完整 IP 作第二参数，漏传会让排除静默失效；完整 IP 只在内存里比较，不进事件对象、SQL 或日志。
+- **全量统计来源 IP 排除**：所有 kind（`pageview` / `click` / `crawler` / `sec` / `dwell` / `ui_click` / `login`）统一在 `src/lib/stat.ts` 的 `recordStat(event, ip)` 唯一入口排除，复用 `isExcludedStatIp(ip, process.env.ADMIN_ALLOWED_IPS)`（`src/lib/stat-collect.ts`）；判定函数复用 `admin-gate.ts` 的 `parseAdminAllowList`：本机/私网/回环/链路本地（`isLocalIp`，`stat-dimensions.ts` 已导出）恒排除，其余来源走 `ADMIN_ALLOWED_IPS` 的精确 IP（含 IPv6，大小写不敏感）与 IPv4 CIDR。所有调用点必须传完整 IP 作第二参数，漏传会让排除静默失效；完整 IP 除用于统一排除判定外，还会落 `stat_events.ip_full`（仅后台审计可见、保留 180 天），不进事件对象或日志。
 - **配置依赖（不是代码缺陷）**：`ADMIN_ALLOWED_IPS` 为空 / `off` / 无合法条目时 `enabled=false`，白名单段不生效，只排本机与内网；此时 admin 的物理地址仍会计入统计。CIDR 的 `bits=0` 显式按 `mask=0` 处理（JS 里 `0xffffffff << 32` 等价 `<< 0`，掩码会变成全 1，不单列会让 `0.0.0.0/0` 只命中网络地址本身、反而漏掉真实的 admin IP）。
 - **调用点约束**：新增任何 `recordStat()` 调用都必须传完整 IP 作第二参数，并覆盖该 kind 的所有写入路径（`proxy.ts` / `api/events` / `trackClick()` / 登录事件等）；此前 crawler / click 在单个调用点漏排的边界已由 `recordStat()` 唯一出口统一消除，不要再在特定分支旁路补判定，也不要把完整 IP 写进事件对象。`tests/test-import-contract.test.ts` 扫描 `src/**` 全部 `recordStat(` 调用并断言第二参数存在，漏传这边会红。
 - **范围边界（不是代码缺陷，需产品决策）**：本轮排除只作用于 `stat_events`（访客数据统计面板的全部数据源）。`src/lib/queries.ts` 的 `trackClick()` 在 `recordStat()` 之前仍会写 `link_clicks`、`post_links.clicks`、`posts.pv`，admin 来源点击仍计入前台展示的点击数与热榜排序。若要连这些业务计数一并排除，需在 `trackClick()` 的三处写入前加同一 `isExcludedStatIp` 判定并同步调整 `tests/stat-collect.test.ts:385-434` 的计数断言——影响面是前台点击数与热榜排序，且历史累计值不可回滚，未经产品确认不要改。
@@ -46,7 +47,7 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 
 ## 访客深度分析 / 爬虫 / 安全预警（2026-11-23，v12）
 
-- `/admin/analytics` 新增六块只读面板：访客留存（本周活跃天数分桶）、登录时段分布（近 7 天 24 桶）、停留质量与退出页（深读率/跳出率/退出页 TOP10）、页面点击分布（近 7 天九宫格热力 + 路径 TOP10）、爬虫画像（品牌 TOP）、安全预警（近 24h 信号类型 + 脱敏 IP 段 TOP）。
+- `/admin/analytics` 新增六块只读面板：访客留存（本周活跃天数分桶）、登录时段分布（近 7 天 24 桶）、停留质量与退出页（深读率/跳出率/退出页 TOP10）、页面点击分布（近 7 天九宫格热力 + 路径 TOP10）、爬虫画像（品牌 TOP）、安全预警（近 24h 信号类型 + 来源 IP / 老数据脱敏段 TOP）。
 - migrations v12/v13 给 stat_events 各加一列：`visitor_stable`（HMAC(ip|ua|week) 周轮换键，**仅 pageview 写入**，跨桶不可关联，隐私窗口 ≤7 天）与 `extra`（JSON，如 ui_click 的 `{"g":5,"el":"a"}`）。**单列单迁移 + 单列 guard**：合并成一条迁移时，极端「半列库」会 duplicate column 崩溃启动（终审抓到并拆分）；schema.ts 新库直建，索引不需要（窗口查询全扫量级可控）。
 - 新 kind：`ui_click`（页面内点击，与转链 click 口径完全隔离）/ `crawler`（爬虫旁路，品牌短名进 source）/ `sec`（安全事件：admin_blocked / oversize / bad_post_id / rate_limited）。三者都**不进 stat_daily**（rollup 只认 pageview/click），实时查询即口径。
 - 采集点：`proxy.ts` 爬虫旁路（isCrawlerUserAgent 命中→crawler 事件，`crawlerBrand()` 产品牌名，每 IP 120/min 节流，与真实抓取速率对齐）与三处 sec 埋点（每 IP 5/min 节流，换 IP 的分布式扫描器可绕过——由 prune 保留期兜底，属已知取舍）；`api/events/route.ts` 扩 ui_click 分支（path 必须命中 isKnownPageRoute 白名单、九宫格 1-9、el ∈ a/b/u；per-IP 60/min + 全站 1200/min）；前端 `click-tracker.tsx` 挂 `(site)` 布局，单次加载 ≤30 条、200ms 合并、坐标钳制、点击瞬间快照路径、sendBeacon。
@@ -60,7 +61,7 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - 解析在 `stat-dimensions.ts` 的 `parseDeviceDetail(ua)`（纯函数自写正则，零新依赖——ua-parser-js 有供应链前科且 constraints 反对加运行时依赖）：浏览器壳优先（微信/QQ/UC/夸克/百度/华为/小米/OPPO/vivo 先于 Chrome 兜底）、浏览器只留主版本、OS 只到大版本、Android 型号逐段过滤语言段（zh-CN）/冻结占位 K/WebView 标记 wv。
 - **client hints 合并**（`mergeClientHints`，UA-CH 预埋）：next.config.ts 声明 `Accept-CH: Sec-CH-UA-Model, Sec-CH-UA-Platform-Version`，浏览器记住后在 **HTTPS** 的后续同源请求带高熵头，采集侧按优先级合并——model 非空即覆盖（补安卓冻结 UA 的真实型号，含括号/Mozilla/Build 特征的伪造值整体拒绝）；os 仅 Windows 按 platform-version 拆 10/11（≥13 → 11，1-12 → 10，其余平台一律不用避免口径翻新）；browser 故意不读 sec-ch-ua（低熵品牌表会把微信/QQ 全显示成 Chromium，反而劣化壳优先结果）。**纯 HTTP 部署下 ch 头为空，函数等价恒等**——预埋零成本，备案后切 HTTPS 自动生效。
 - `/admin/analytics` 设备面板三榜（今日口径）：设备型号 / 系统版本 / 浏览器版本 TOP10；类目 >10 时 TOP10 之外自动合并成「其他 N 类」一行（statDeviceDetail 的 totals 聚合查出总数与去重类目数，展示层拼接）；无明细 PV 计数在面板说明里展示。
-- 隐私基线不变：完整 UA 绝不落库；三列都是粗粒度文本；ch 是客户端可控输入，与 UA 同款清洗（去引号/截断/伪造特征拒绝——含括号/分号/Mozilla/Build/AppleWebKit/Gecko 的值整体拒绝保留 base），10 样本 × 特征循环断言守护。注意 `device_model` 在 HTTPS + ch 生效后是**设备级精确机型字符串**（如 "HUAWEI P60 Pro"），但它只是设备属性、非用户身份，且不与 IP/UA 原文关联落库。
+- 隐私基线不变：完整 UA 绝不落库；三列都是粗粒度文本；ch 是客户端可控输入，与 UA 同款清洗（去引号/截断/伪造特征拒绝——含括号/分号/Mozilla/Build/AppleWebKit/Gecko 的值整体拒绝保留 base），10 样本 × 特征循环断言守护。注意 `device_model` 在 HTTPS + ch 生效后是**设备级精确机型字符串**（如 "HUAWEI P60 Pro"），但它只是设备属性、非用户身份，且不与完整 UA 原文关联落库（同行 `ip_full` 仅用于后台安全审计、仅后台可见、保留 180 天）。
 
 ## 邮件订阅与每日精选（2026-11-23，v0.9.35）
 

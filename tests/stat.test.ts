@@ -447,7 +447,7 @@ test("v12-v16 老库升级：v11 结构逐列补齐后 recordStat 可写入，�
     ({ run: (sql: string) => d.exec(sql) }) as unknown;
   const asGuard = (g: unknown) => g as unknown as (d: unknown) => boolean;
 
-  // v11 已升级库：无 v12-v16 五列 → 五条迁移依次执行 → INSERT 17 列成功
+  // v11 已升级库：无 v12-v16 五列 → 五条迁移依次执行 → INSERT 18 列成功（ip_full 由 v33 手工补）
   const old = new Database(":memory:");
   old.exec(`CREATE TABLE stat_events (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -463,18 +463,22 @@ test("v12-v16 老库升级：v11 结构逐列补齐后 recordStat 可写入，�
     // 补列后逐条迁移幂等：同一列再触发 guard 应跳过
     assert.equal(asGuard(m.guard)(compat(old)), true, `v${m.version} 补列后应跳过`);
   }
-  // 补列后 INSERT 17 列必须成功（缺列会静默失败让统计归零，这是 guard 的存在意义）
+  // v33 的 ip_full 由独立迁移补；本夹具只测 v12-v16，手工补列后走完整 INSERT 形态
+  old.exec(`ALTER TABLE stat_events ADD COLUMN ip_full TEXT NOT NULL DEFAULT ''`);
+  // 补列后 INSERT 18 列必须成功（缺列会静默失败让统计归零，这是 guard 的存在意义）
   assert.doesNotThrow(() => {
     old
       .prepare(
         `INSERT INTO stat_events (kind, target_type, target_id, path, channel_slug, visitor_key,
-         source_type, source, device, region, ip_label, visitor_stable, extra,
+         source_type, source, device, region, ip_label, ip_full, visitor_stable, extra,
          device_model, device_os, device_browser, created_at)
-       VALUES ('pageview', 'site', 0, '/', '', 'v', 'direct', '', 'desktop', '', '', 's', '',
+       VALUES ('pageview', 'site', 0, '/', '', 'v', 'direct', '', 'desktop', '', '', '1.2.3.4', 's', '',
          'SM-G991B', 'Android 13', 'Chrome 120', '2026-11-23 08:00:00')`
       )
       .run();
   });
+  const storedIp = old.prepare("SELECT ip_full FROM stat_events").get() as { ip_full: string };
+  assert.equal(storedIp.ip_full, "1.2.3.4");
   old.close();
 
   // 半列库（手工只补了 extra）：v12 补 visitor_stable、v13 跳过 extra——单列迁移各管各列，
@@ -492,6 +496,72 @@ test("v12-v16 老库升级：v11 结构逐列补齐后 recordStat 可写入，�
   for (const sql of chain[0].sql) half.exec(sql);
   assert.equal(asGuard(chain[1].guard)(compat(half)), true, "已有 extra 应跳过 v13");
   half.close();
+});
+
+test("v33 迁移：新库直建 ip_full，老库补列可读，半列库与 guard 幂等", async () => {
+  const migrations = await import("../src/lib/migrations.ts");
+  const found = migrations.MIGRATIONS.find((x) => x.version === 33);
+  assert.ok(found, "缺少 v33 迁移");
+  const m = found!;
+  const compat = (d: InstanceType<typeof Database>) =>
+    ({ run: (sql: string) => d.exec(sql) }) as unknown;
+  const asGuard = (g: unknown) => g as unknown as (d: unknown) => boolean;
+
+  await freshDb();
+  const columns = await db.all<{ name: string }>("PRAGMA table_info(stat_events)");
+  assert.ok(
+    columns.some((c) => c.name === "ip_full"),
+    "新库建表必须包含 ip_full"
+  );
+  const fullIndexes = await db.all<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE '%ip_full%'"
+  );
+  assert.deepEqual(fullIndexes, [], "ip_full 不需要索引");
+
+  // v32 老库：有 stat_events 但无 ip_full → guard 触发 → 补列后可读、guard 幂等
+  const old = new Database(":memory:");
+  old.exec(`CREATE TABLE stat_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL, target_type TEXT NOT NULL, target_id INTEGER NOT NULL DEFAULT 0,
+    path TEXT NOT NULL DEFAULT '', channel_slug TEXT NOT NULL DEFAULT '',
+    visitor_key TEXT NOT NULL DEFAULT '', source_type TEXT NOT NULL DEFAULT 'direct',
+    source TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '',
+    region TEXT NOT NULL DEFAULT '', ip_label TEXT NOT NULL DEFAULT '',
+    visitor_stable TEXT NOT NULL DEFAULT '', extra TEXT NOT NULL DEFAULT '',
+    device_model TEXT NOT NULL DEFAULT '', device_os TEXT NOT NULL DEFAULT '',
+    device_browser TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`);
+  assert.equal(asGuard(m.guard)(compat(old)), false, "缺 ip_full 应触发 v33");
+  for (const sql of m.sql) old.exec(sql);
+  assert.equal(asGuard(m.guard)(compat(old)), true, "补列后应跳过 v33");
+  old.exec(
+    `INSERT INTO stat_events (kind, target_type, created_at)
+     VALUES ('pageview', 'site', '2026-12-03 08:00:00')`
+  );
+  const empty = old.prepare("SELECT ip_full FROM stat_events ORDER BY id DESC LIMIT 1").get() as {
+    ip_full: string;
+  };
+  assert.equal(empty.ip_full, "", "老数据补列后默认值应为空串，查询回退脱敏段");
+  old.exec(
+    `INSERT INTO stat_events (kind, target_type, ip_full, created_at)
+     VALUES ('pageview', 'site', '203.0.113.9', '2026-12-03 08:00:00')`
+  );
+  const stored = old.prepare("SELECT ip_full FROM stat_events WHERE ip_full <> ''").get() as {
+    ip_full: string;
+  };
+  assert.equal(stored.ip_full, "203.0.113.9", "补列后完整 IP 可读");
+  old.close();
+
+  // 半列库（手工已加 ip_full）：guard 跳过 ALTER，不会 duplicate column 崩溃
+  const half = new Database(":memory:");
+  half.exec(`CREATE TABLE stat_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL, target_type TEXT NOT NULL,
+    ip_full TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL)`);
+  assert.equal(asGuard(m.guard)(compat(half)), true, "已有 ip_full 的半列库应跳过 v33");
+  assert.doesNotThrow(() => {
+    if (!asGuard(m.guard)(compat(half))) for (const sql of m.sql) half.exec(sql);
+  });
+  half.close();
+  await freshDb();
 });
 
 test("parseDeviceDetail：典型 UA 解析到型号/系统/浏览器主版本", () => {
@@ -680,6 +750,7 @@ test("recordStat 第二参数 ip：仅 pageview 精确省市，事件对象不�
     sourceType: "direct",
     source: "",
     region: "huadong",
+    ipLabel: "1.2.3.*",
   };
   const event = { ...base };
   await stat.recordStat(event, "120.24.78.68");
@@ -687,6 +758,7 @@ test("recordStat 第二参数 ip：仅 pageview 精确省市，事件对象不�
     Object.keys(event).sort(),
     [
       "channelSlug",
+      "ipLabel",
       "kind",
       "path",
       "region",
@@ -699,6 +771,12 @@ test("recordStat 第二参数 ip：仅 pageview 精确省市，事件对象不�
     "事件对象不得被写入 ip 字段"
   );
   assert.equal(event.region, "huadong", "不应回写事件对象");
+  assert.ok(!JSON.stringify(event).includes("120.24.78.68"), "事件对象不得含完整 IP");
+  const row = await db.one<{ ip_full: string; ip_label: string }>(
+    "SELECT ip_full, ip_label FROM stat_events WHERE visitor_key = 'geo-v1'"
+  );
+  assert.equal(row?.ip_full, "120.24.78.68", "完整 IP 仅落 stat_events.ip_full");
+  assert.equal(row?.ip_label, "1.2.3.*", "脱敏段仍保留");
 
   const dims = await stat.statDimensions();
   assert.deepEqual(dims.regions, [{ label: "广东省|深圳市", pv: 1 }]);
@@ -709,6 +787,16 @@ test("recordStat 第二参数 ip：仅 pageview 精确省市，事件对象不�
   const after = await stat.statDimensions();
   // statDimensions 只统计 pageview：click 不计入地域面板，故 huadong 只来自无 IP 的那条 PV
   assert.ok(after.regions.some((r) => r.label === "huadong" && r.pv === 1));
+
+  // 异常超长来源 IP 只写 clip(64)，不影响事件对象口径
+  await stat.recordStat(
+    { ...base, kind: "click", visitorKey: "geo-clip", ipLabel: "9.9.9.*" },
+    "9".repeat(100)
+  );
+  const clipped = await db.one<{ ip_full: string }>(
+    "SELECT ip_full FROM stat_events WHERE visitor_key = 'geo-clip'"
+  );
+  assert.equal(clipped?.ip_full, "9".repeat(64), "ip_full 必须 clip 到 64 字符");
 });
 
 test("recordStat：所有 kind 统一排除本机/admin 来源，不传 IP 与公网 IP 仍写入", async () => {
@@ -774,6 +862,14 @@ test("recordStat：所有 kind 统一排除本机/admin 来源，不传 IP 与�
       await stat.recordStat(eventFor(kind), adminIp);
     }
     assert.equal(await countEvents(), before, "本机/管理员 IP 的所有 kind 都不得新增 stat_events");
+    assert.deepEqual(
+      await db.all<{ ip_full: string }>("SELECT ip_full FROM stat_events WHERE ip_full IN (?, ?)", [
+        "127.0.0.1",
+        adminIp,
+      ]),
+      [],
+      "排除 IP 不得写入 ip_full"
+    );
 
     for (const kind of kinds) {
       await stat.recordStat(eventFor(kind), publicIp);
@@ -1028,7 +1124,9 @@ test("访客深度分析：登录时段/留存/停留退出/点击热力/爬虫/
   const sec = await stat.statSecurity();
   assert.equal(sec.total, 1);
   assert.deepEqual(sec.kinds, [{ name: "admin_blocked", hits: 1 }]);
-  assert.deepEqual(sec.ips, [{ label: "7.7.7.*", hits: 1 }]);
+  assert.deepEqual(sec.ips, [
+    { label: "7.7.7.*", ip: "", segment: "7.7.7.*", address: "", hits: 1 },
+  ]);
 });
 
 test("statRegionClicks：今日 click 按大区聚合，排除 pageview 与窗口外事件", async () => {
@@ -1088,5 +1186,168 @@ test("statRegionClicks：查询异常只 warn 并返回空数组，不让后台 
   await freshDb();
   await db.run("DROP TABLE stat_events");
   assert.deepEqual(await stat.statRegionClicks(), []);
+  await freshDb();
+});
+
+test("完整 IP 查询契约：onlineIps / sec ips / statClickIps 新数据回显完整 IP，老数据回退脱敏段", async () => {
+  await freshDb();
+  const base: StatRecord = {
+    kind: "pageview",
+    targetType: "site",
+    targetId: 0,
+    path: "/",
+    channelSlug: "",
+    visitorKey: "base",
+    sourceType: "direct",
+    source: "",
+  };
+  // 新事件：完整 IP 由第二参数落 ip_full；PV 走精确 GeoIP，click/sec 保留大区。
+  await stat.recordStat(
+    { ...base, visitorKey: "pv-new", region: "huadong", ipLabel: "1.2.3.*" },
+    "120.24.78.68"
+  );
+  await stat.recordStat(
+    { ...base, visitorKey: "pv-new-2", region: "huadong", ipLabel: "1.2.3.*" },
+    "120.24.78.69"
+  );
+  await stat.recordStat(
+    {
+      ...base,
+      kind: "click",
+      visitorKey: "click-new",
+      path: "/go/1",
+      region: "huadong",
+      ipLabel: "5.6.7.*",
+    },
+    "198.51.100.42"
+  );
+  await stat.recordStat(
+    {
+      ...base,
+      kind: "click",
+      visitorKey: "click-new-2",
+      path: "/go/2",
+      region: "huadong",
+      ipLabel: "5.6.7.*",
+    },
+    "198.51.100.99"
+  );
+  // 同一完整 IP 的 click 落在不同 region（老/新口径混用）时仍只出一行，hits 合并。
+  await stat.recordStat(
+    {
+      ...base,
+      kind: "click",
+      visitorKey: "click-region-2",
+      path: "/go/3",
+      region: "xinan",
+      ipLabel: "5.6.7.*",
+    },
+    "198.51.100.42"
+  );
+  await stat.recordStat(
+    {
+      ...base,
+      kind: "sec",
+      visitorKey: "sec-new",
+      region: "huabei",
+      ipLabel: "7.7.7.*",
+      sourceType: "security",
+      source: "admin_blocked",
+    },
+    "203.0.113.77"
+  );
+  // 老事件：ip_full='' 时 label 必须回退到脱敏段，ip 返回空串。
+  const now = stat.todayStamp();
+  const insertOld = async (kind: string, visitorKey: string, ipLabel: string, region: string) => {
+    await db.insert(
+      `INSERT INTO stat_events (kind, target_type, target_id, path, channel_slug, visitor_key,
+         source_type, source, device, region, ip_label, ip_full, visitor_stable, extra, created_at)
+       VALUES (?, 'site', 0, '/', '', ?, 'direct', '', '', ?, ?, '', '', '', ?)`,
+      [kind, visitorKey, region, ipLabel, now]
+    );
+  };
+  await insertOld("pageview", "pv-old", "4.4.4.*", "huanan");
+  await insertOld("click", "click-old", "8.8.8.*", "xinan");
+  await insertOld("sec", "sec-old", "9.9.9.*", "huabei");
+
+  const dims = await stat.statDimensions();
+  assert.deepEqual(
+    dims.onlineIps.find((row) => row.label === "120.24.78.68"),
+    {
+      label: "120.24.78.68",
+      ip: "120.24.78.68",
+      segment: "1.2.3.*",
+      address: "广东省|深圳市", // PV 可做省市级 GeoIP
+      hits: 1,
+      visitors: 1,
+    }
+  );
+  const sibling = dims.onlineIps.find((row) => row.label === "120.24.78.69");
+  assert.ok(sibling, "同一脱敏段下的两台主机必须拆成两行");
+  assert.equal(sibling!.segment, "1.2.3.*");
+  assert.deepEqual(
+    dims.onlineIps.find((row) => row.label === "4.4.4.*"),
+    {
+      label: "4.4.4.*",
+      ip: "",
+      segment: "4.4.4.*",
+      address: "huanan",
+      hits: 1,
+      visitors: 1,
+    }
+  );
+
+  const sec = await stat.statSecurity();
+  assert.deepEqual(
+    sec.ips.find((row) => row.label === "203.0.113.77"),
+    {
+      label: "203.0.113.77",
+      ip: "203.0.113.77",
+      segment: "7.7.7.*",
+      address: "huabei", // sec 只断言大区字符串
+      hits: 1,
+    }
+  );
+  assert.deepEqual(
+    sec.ips.find((row) => row.label === "9.9.9.*"),
+    {
+      label: "9.9.9.*",
+      ip: "",
+      segment: "9.9.9.*",
+      address: "huabei",
+      hits: 1,
+    }
+  );
+
+  const clicks = await stat.statClickIps();
+  assert.deepEqual(
+    clicks.find((row) => row.label === "198.51.100.42"),
+    {
+      label: "198.51.100.42",
+      ip: "198.51.100.42",
+      segment: "5.6.7.*",
+      address: "xinan", // 同一 IP 不同 region 不拆行，取 MAX(region) 作代表地址
+      hits: 2,
+    }
+  );
+  assert.equal(
+    clicks.filter((row) => row.label === "198.51.100.42").length,
+    1,
+    "同一完整 IP 不得因 region 不同拆成两行"
+  );
+  assert.ok(
+    clicks.some((row) => row.label === "198.51.100.99" && row.segment === "5.6.7.*"),
+    "click 同段不同完整 IP 不得合并成一行"
+  );
+  assert.deepEqual(
+    clicks.find((row) => row.label === "8.8.8.*"),
+    {
+      label: "8.8.8.*",
+      ip: "",
+      segment: "8.8.8.*",
+      address: "xinan",
+      hits: 1,
+    }
+  );
   await freshDb();
 });

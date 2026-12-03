@@ -12,7 +12,7 @@
  * 任何一侧改动而另一侧没跟上都会 FAIL（这是刻意的）。
  */
 export const RETENTION = {
-  /** stat_events 明细（已去标识化：HMAC 访客键、IP /24、UA 仅粗分类） */
+  /** stat_events 明细（含完整来源 IP，仅后台可见；HMAC 访客键，UA 仅粗分类） */
   statEventDays: 180,
   /** link_clicks / source_runs / push_logs / login_codes（scripts/prune.mjs 默认值） */
   detailDays: 30,
