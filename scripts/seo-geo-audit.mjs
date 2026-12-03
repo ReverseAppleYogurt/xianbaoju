@@ -252,13 +252,16 @@ function behaviorChecks() {
 
 /* ---------------- 结构断言（源码接线，无法行为化的部分） ---------------- */
 async function wiringChecks() {
-  const [layout, smoke, pkg, detailPage, constraints] = await Promise.all([
-    source("src/app/layout.tsx"),
-    source("scripts/smoke.mjs"),
-    source("package.json"),
-    source("src/app/(site)/p/[id]/page.tsx"),
-    source("constraints.json"),
-  ]);
+  const [layout, smoke, pkg, detailPage, constraints, sitemapIndexRoute, sitemapRoute] =
+    await Promise.all([
+      source("src/app/layout.tsx"),
+      source("scripts/smoke.mjs"),
+      source("package.json"),
+      source("src/app/(site)/p/[id]/page.tsx"),
+      source("constraints.json"),
+      source("src/app/sitemap-index.xml/route.ts"),
+      source("src/app/sitemap.xml/route.ts"),
+    ]);
 
   check(
     "layout.nonce",
@@ -276,6 +279,18 @@ async function wiringChecks() {
     "routes.smoke-wired",
     ["/sitemap-index.xml", "/sitemap/posts/1", "/llms-full.txt"].every((p) => smoke.includes(p)),
     "新增端点已进入冒烟清单"
+  );
+  check(
+    "sitemap.index-visible-total",
+    /listPosts\(\{ page: 1, pageSize: 1 \}\)/.test(sitemapIndexRoute) &&
+      /buildSitemapIndex\(SITE_URL, total\)/.test(sitemapIndexRoute) &&
+      !/getStats/.test(sitemapIndexRoute),
+    "索引分片数按 listPosts 可见条目算，不再用裸 published 计数"
+  );
+  check(
+    "sitemap.subscribe-listed",
+    sitemapRoute.includes('path: "/subscribe"'),
+    "订阅页进入主 sitemap 静态页清单"
   );
   check(
     "scripts.wired",

@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 
 import {
   AI_SEARCH_CRAWLERS,
@@ -118,6 +119,16 @@ test("sitemap index：只声明存在的分片，且不写会诱导重抓的 las
   assert.ok(xml.includes(`${SITE}/sitemap/posts/5`));
   assert.ok(!xml.includes("/sitemap/posts/6"));
   assert.ok(!xml.includes("<lastmod>"));
+});
+
+test("sitemap-index 路由按站点列表口径计算分片，不使用裸 published 计数", () => {
+  const source = readFileSync(
+    new URL("../src/app/sitemap-index.xml/route.ts", import.meta.url),
+    "utf8"
+  );
+  assert.match(source, /listPosts\(\{ page: 1, pageSize: 1 \}\)/);
+  assert.match(source, /buildSitemapIndex\(SITE_URL, total\)/);
+  assert.doesNotMatch(source, /getStats/);
 });
 
 test("urlset：XML 转义、控制字符过滤、日期无时区歧义", () => {

@@ -321,6 +321,62 @@ test("RSS / sitemap 内容类型正确", async () => {
   assert.match(sitemap.headers.get("content-type") || "", /xml/);
 });
 
+/* ---------------- SEO/GEO 机器可读端点契约（只新增断言，不改动既有断言） ---------------- */
+
+test("robots.txt：文本类型 + sitemap 声明 + AI UA/联盟屏蔽", async () => {
+  const res = await get("/robots.txt");
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("content-type") || "", /text\/plain/);
+  const body = await res.text();
+  assert.match(body, /^User-Agent:/im);
+  assert.match(body, /Sitemap:/i);
+  assert.ok(body.includes("GPTBot"), "放行引用型 AI 爬虫");
+  assert.ok(body.includes("Disallow: /go/"), "联盟跳转保持屏蔽");
+  assert.ok(!body.includes("Host:"), "不输出 Google 不支持的 Host 指令");
+});
+
+test("sitemap 索引与分片：XML 类型、合法结构、无诱导重抓的 lastmod", async () => {
+  const index = await get("/sitemap-index.xml");
+  assert.equal(index.status, 200);
+  assert.match(index.headers.get("content-type") || "", /xml/);
+  const indexBody = await index.text();
+  assert.match(indexBody, /<sitemapindex/);
+  assert.ok(indexBody.includes("/sitemap.xml"));
+  assert.ok(!indexBody.includes("<lastmod>"));
+
+  const shard = await get("/sitemap/posts/1");
+  assert.equal(shard.status, 200);
+  assert.match(shard.headers.get("content-type") || "", /xml/);
+  assert.match(await shard.text(), /<urlset/);
+});
+
+test("llms.txt / llms-full.txt：文本类型与可引用事实、引用规范", async () => {
+  const llms = await get("/llms.txt");
+  assert.equal(llms.status, 200);
+  assert.match(llms.headers.get("content-type") || "", /text\/plain/);
+  const llmsBody = await llms.text();
+  assert.ok(llmsBody.includes("# 线报局"));
+  assert.ok(llmsBody.includes("## 最近线报"));
+  assert.ok(llmsBody.includes("## 引用规范"));
+  assert.ok(llmsBody.includes("/llms-full.txt"));
+
+  const full = await get("/llms-full.txt");
+  assert.equal(full.status, 200);
+  assert.match(full.headers.get("content-type") || "", /text\/plain/);
+  assert.ok((await full.text()).includes("完整线报清单"));
+});
+
+test("主 sitemap 覆盖订阅页；超上限帖子 id 为真 404", async () => {
+  const sitemap = await get("/sitemap.xml");
+  assert.equal(sitemap.status, 200);
+  const body = await sitemap.text();
+  assert.match(body, /<urlset/);
+  assert.ok(body.includes("/subscribe"), "订阅页应可被搜索引擎发现");
+
+  const missing = await get("/p/999999999");
+  assert.equal(missing.status, 404);
+});
+
 /* ---------------- 安全响应头 / XSS 回归（新增断言，不改动既有断言） ---------------- */
 
 test("生产响应带 nonce 型 CSP，且每次请求 nonce 都不同", async () => {

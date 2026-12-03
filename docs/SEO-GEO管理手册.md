@@ -47,16 +47,16 @@
 | 文件 | 改动 | 为什么 / 影响面 |
 | --- | --- | --- |
 | `src/lib/seo-geo.ts`（新增） | SEO/GEO 单一配置源：AI 爬虫分组、屏蔽/放行路径、sitemap 分片算法、XML/JSON-LD/Markdown 净化、llms 文本生成、站点实体图谱 | 纯函数、不依赖 Next/DB，单测与巡检脚本直接 import 做行为断言 |
-| `src/app/robots.ts` | 改为调用 `buildRobots()` | 6 个引用型 AI 爬虫显式放行、9 个训练型/opt-out token 拒绝；`Allow` 覆盖 `/api/img`、`/api/feed`；去掉 Google 不支持的 `Host`；只声明 sitemap 索引 |
+| `src/app/robots.ts` | 改为调用 `buildRobots()` | 6 个引用型 AI 爬虫显式放行、9 个训练型/opt-out token 拒绝；`Allow` 覆盖 `/api/img`、`/api/feed`；去掉 Google 不支持的 `Host`；同时声明主表 + 索引双入口 |
 | `src/app/sitemap.xml/route.ts` | 改用统一生成器 | 静态页/频道不再输出会诱导每日重抓的 `lastmod`、详情用无时区日期；新增 `changefreq`；频道 slug 编码；主表仍为 `<urlset>`，不破坏既有契约/E2E |
-| `src/app/sitemap-index.xml/route.ts`（新增） | 运行时按 `getStats().posts` 生成 `<sitemapindex>` | 分片数随库增长自动变化；不写 `lastmod`；robots.txt 保持静态不查库 |
+| `src/app/sitemap-index.xml/route.ts`（新增） | 运行时按 `listPosts().total` 的可见列表口径生成 `<sitemapindex>` | 分片数随站点可见内容增长自动变化；不写 `lastmod`；robots.txt 保持静态不查库 |
 | `src/app/sitemap/posts/[page]/route.ts`（新增） | 第 `N` 片对应主表之后的 5000 条 | 覆盖 5000 条之外的历史详情页；索引已声明的空片返回 200 + 空 urlset，避免 Search Console 报读取失败 |
 | `src/app/llms.txt/route.ts` | 从纯目录升级 | 最近 30 条实体化事实 + 机器可读入口 + 引用规范；排除广告帖；文案不谎称「严格按发布时间倒序」 |
 | `src/app/llms-full.txt/route.ts`（新增） | 最近 200 条带摘要的扩展清单 | 给 AI 引擎更长可引用上下文；摘要剥掉外链明文 |
 | `src/app/layout.tsx` | 输出站点级 JSON-LD（body 流中、带 nonce）；站长验证 meta 配置驱动；`metadataBase` 规范化 | `WebSite` + `SearchAction` + `Organization` 互链；避开 React 19 对 `<head>` 内联 script 的 hoisting；未配验证 token 时不输出 |
 | `scripts/seo-geo-audit.mjs`（新增） | 行为断言 + 结构接线检查 + 可选 HTTP 探活，证据落盘 | 把规则变成可跑检查，而不是文档记忆 |
 | `scripts/smoke.mjs` | ROUTES 增加 3 个新端点 | 新增断言，不放宽既有 |
-| `tests/seo-geo.test.ts`（新增） | 11 组单测 | 覆盖 robots 策略、opt-out token、分片边界、XML 转义、JSON-LD XSS、控制字符 |
+| `tests/seo-geo.test.ts`（新增） | 17 组单测（含 2026-12-04 索引口径守卫） | 覆盖 robots 策略、opt-out token、分片边界、XML 转义、JSON-LD XSS、控制字符 |
 | `package.json` | 加 `seo:audit` 命令；`npm test` / `test:coverage` 纳入新单测 | 最短路径 = 正确路径 |
 
 **2026-11-12 追加（第二批：详情页 / 列表页 / 分页）**
@@ -67,6 +67,15 @@
 | `src/app/(site)/page.tsx` | 新增 `generateMetadata`（absolute title、分页自引用 canonical、RSS types）；H1 随分页变化 | 首页此前无 metadata；`/?page=2` 不再 canonical 回首页 |
 | `src/app/(site)/c/[slug]/page.tsx` | `generateMetadata` 读 `searchParams`，`?page=n` 自引用 canonical；H1 带频道名 | 分页此前全部继承第一页 canonical；H1 此前是泛化「频道线报」 |
 | `src/components/pagination.tsx` | 上一页/下一页补 `rel="prev"/"next"` | 爬虫与可访问性路径提示（Google 已声明不作为索引信号，收益有限但不亏） |
+
+**2026-12-04 追加（分片口径、订阅页与机器端点护栏）**
+
+| 文件 | 改动 | 为什么 |
+| --- | --- | --- |
+| `src/app/sitemap-index.xml/route.ts` | 分片数改按 `listPosts({page:1,pageSize:1}).total` | 与分片查询共用过期/失效过滤，避免为不可见内容生成分片；空片仍返回 200 |
+| `src/app/sitemap.xml/route.ts` | 静态页新增 `/subscribe` | 订阅页已有 canonical，补上搜索发现入口 |
+| `tests/api-contract.test.ts` | 新增 robots / sitemap 索引 / 分片 / llms / llms-full / 订阅页 / 真 404 契约 | 机器可读端点的内容类型与语义不再只靠巡检脚本 |
+| `tests/seo-geo.test.ts` / `scripts/seo-geo-audit.mjs` | 新增索引口径与订阅页源码守卫 | 防止回退到裸 published 计数或漏掉订阅页 |
 
 **未触碰**（需人工批准 / 不在本轮范围）：`deploy/nginx.conf`、`scripts/verify.mjs`、`constraints.json`、`docs/ci-suggestions.md`、`.github/**`。`p/[id]/page.tsx` 与 `(site)/page.tsx` 已于 2026-11-12 第二批处理（见上表），不再属于未触碰。其中 `scripts/verify.mjs` 判定逻辑需人类逐次批准（`AGENTS.md:124`），故巡检脚本未强行接入，对应建议见第 6 节 #6。
 
@@ -211,18 +220,20 @@ node --experimental-strip-types scripts/seo-geo-audit.mjs --url http://127.0.0.1
 - 建议 C：折中——放行但加 `Crawl-delay`（Next 的 `MetadataRoute.Robots` 对该字段支持需先验证），或只对 `/llms*.txt` 放行。
 - 需要用户提供：内容版权口径与带宽预算，以及是否愿意接受 Common Crawl 收录。
 
-**#9 sitemap 用 `LIMIT/OFFSET` 分页，站点持续入库时主表与分片可能重复/漏；`getStats()` 与 `listPosts()` 的 JOIN 口径差会让末片为空**
+**#9 sitemap 用 `LIMIT/OFFSET` 分页，站点持续入库时主表与分片可能重复/漏；索引总数与分页条目跨 5s 缓存键时末片可能为空**
 
-- 建议 A（推荐）：短期已用「空片返回 200 + 空 urlset」兜住 Search Console 报错；中期把 sitemap 改为按 `id` 或 `published_at` 游标切分，需改 `src/lib/queries.ts`（并发会话正在改，需协调）。
-- 建议 B：给主表/分片/索引用同一个短 TTL 与同一快照版本（例如请求级缓存键），降低漂移概率，不改 SQL。
+- 现状（2026-12-04 已收口）：索引与分片都改用 `listPosts()` 可见口径，原 `getStats()` / `listPosts()` JOIN 口径差已消失；剩余漂移只来自 `total` 与 `items` 使用不同缓存键的 5s 快照。
+- 建议 A（推荐）：保留「空片返回 200 + 空 urlset」兜住 Search Console 报错；中期把 sitemap 改为按 `id` 或 `published_at` 游标切分，需改 `src/lib/queries.ts`。
+- 建议 B：给主表/分片/索引用同一个短 TTL 与同一快照版本（例如请求级缓存键），降低跨缓存键漂移概率，不改 SQL。
 - 建议 C：把 sitemap 改成构建期静态生成 + 定时重建，彻底避开运行时分页漂移；代价是新帖收录延迟。
 - 需要用户提供：是否允许改 `src/lib/queries.ts`，以及可接受的新帖收录延迟。
 
-**#10 广告帖仍可能进入 sitemap 与 `getStats().posts` 统计口径**（本轮只在 llms / llms-full 过滤了 `is_ad`）
+**#10 广告帖仍计入 `listPosts().total` 与 sitemap 索引分片数，但主表/分片/llms 已过滤 `is_ad`**
 
-- 建议 A（推荐）：在 `listPosts` 增加 `excludeAds` 选项并让 sitemap 复用，同时给 `getStats` 补一个「可索引条数」计数。
-- 建议 B：只在 sitemap 路由层 `.filter(p => !p.is_ad)`，不动数据层；代价是分页数量与总数仍可能不一致（由 #9 的空片兜底）。
-- 建议 C：不改，把广告帖视为正常内容，只依靠 `nofollow sponsored` 标注。
+- 现状（2026-12-04）：`listPosts().total` 不带 `hideAds`，少量广告帖可能让索引多声明空片；主表、分片与 llms 均已过滤 `is_ad`，空片返回 200 已兜住。
+- 建议 A（推荐）：在 `listPosts` 增加 `excludeAds` 选项并让 sitemap 索引复用，彻底消除由广告帖带来的空片。
+- 建议 B：保持现状，只用路由层 `.filter(p => !p.is_ad)` 与空片 200 兜底；代价是分片数与可见 urlset 数仍可能差几条。
+- 建议 C：把广告帖视为正常内容并取消过滤；代价是搜索结果给广告让位（原 SEO 审计 M1）。
 - 需要用户提供：广告位是否应被搜索引擎收录的产品口径。
 
 **#11 详情页 `jsonLdSafe` 有第二份实现、`datePublished` 仍是无时区 `T` 串、Article 未与 `#organization` 互链**（2026-11-12 已完成：统一用 `@/lib/seo-geo` 的 `jsonLdSafe`、`datePublished/dateModified` 改 `isoDay()`、`author/publisher` 互链 `#organization`、`isPartOf` 指向 `#website`；巡检 `known-gap.detail-datepublished` 已消失）
@@ -253,13 +264,13 @@ node --experimental-strip-types scripts/seo-geo-audit.mjs --url http://127.0.0.1
 - 建议 C：把 HEAD 里的初版 SEO 文件单独回滚到未修改状态，只在工作树保留修复版，避免线上误用；代价是要改已提交历史，需人评估并按 Git 安全规则执行。
 - 需要用户提供：是否授权本轮提交、由谁负责下一次 release 收口、是否允许改已提交历史。
 
-**#15 robots.txt 现在只声明 `/sitemap-index.xml`，sitemap 发现性从双入口收成单点**
+**#15 robots.txt 曾只声明 `/sitemap-index.xml`，sitemap 发现性从双入口收成单点**（2026-11-24 已修复）
 
-- 现状：`sitemapDeclarations()` 只输出索引，主表 `/sitemap.xml` 仅由索引内部列出；索引端点是 `force-dynamic` 且查库。若遇到不支持 sitemapindex 的爬虫、索引 5xx / DB 异常、或站长平台只接受 urlset，全站 sitemap 即不可发现。
-- 建议 A（推荐）：恢复 robots 同时声明主表 + 索引两行，并在手册注明「主表被声明两次是可接受的冗余」；代价是轻微重复抓取，换取发现性。
-- 建议 B：保持单点，但在页脚/文档里给主表加显式链接，并把 `/sitemap-index.xml` 设为部署验收必检项；代价是仍依赖索引运行时可用。
-- 建议 C：把 sitemap 索引改成构建期静态产物 + 定时重建，去掉运行时查库依赖；代价是新帖收录延迟（与 #9 建议 C 同源）。
-- 需要用户提供：是否接受 robots 里重复声明主表、是否愿意承担静态化带来的收录延迟。
+- 历史现状：`sitemapDeclarations()` 只输出索引，主表 `/sitemap.xml` 仅由索引内部列出；索引端点 `force-dynamic` 且查库，索引 5xx / DB 异常或不支持 sitemapindex 的爬虫会让全站 sitemap 不可发现。
+- 修复（已采纳建议 A）：robots 同时声明主表 + 索引两行，主表是静态 urlset、永久可发现；代价是轻微重复抓取。
+- 建议 B（备选）：只在页脚/文档给主表加显式链接，并把 `/sitemap-index.xml` 设为部署验收必检项；仍依赖索引运行时可用。
+- 建议 C（备选）：把索引改成构建期静态产物 + 定时重建；代价是新帖收录延迟（与 #9 建议 C 同源）。
+- 需要用户提供：无；本项已修复，保留记录用于回归说明。
 
 ---
 

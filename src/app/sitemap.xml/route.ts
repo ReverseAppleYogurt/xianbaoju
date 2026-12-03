@@ -24,6 +24,7 @@ export async function GET() {
     { path: "/huodong", priority: "0.8", changefreq: "daily" },
     { path: "/nav", priority: "0.6", changefreq: "weekly" },
     { path: "/push", priority: "0.6", changefreq: "monthly" },
+    { path: "/subscribe", priority: "0.5", changefreq: "monthly" },
     { path: "/app", priority: "0.5", changefreq: "monthly" },
     { path: "/friend", priority: "0.3", changefreq: "monthly" },
     { path: "/about", priority: "0.4", changefreq: "monthly" },

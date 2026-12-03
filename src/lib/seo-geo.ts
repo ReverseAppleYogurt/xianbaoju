@@ -105,7 +105,7 @@ export function sitemapPostPageOffset(page: number): number {
  * 为什么接受重复声明：只声明索引时，一旦索引端点 5xx、DB 异常，或遇到不支持 sitemapindex 的
  * 爬虫/站长平台，全站 sitemap 就彻底不可发现；而主表是静态 urlset，永远可用。
  * 两行声明的代价只是一次可忽略的重复抓取（索引内部已列主表），换来的是发现性兜底。
- * 分片数量仍由 /sitemap-index.xml 在运行时按 getStats().posts 计算。
+ * 分片数量仍由 /sitemap-index.xml 在运行时按 listPosts() 的可见列表总数计算（与分片查询同口径）。
  */
 export function sitemapDeclarations(site: string): string[] {
   const root = normalizeSite(site);
