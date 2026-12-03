@@ -9,7 +9,14 @@ import PostGallery from "@/components/post-gallery";
 import PostDwellTracker from "@/components/post-dwell-tracker";
 import ShareButton from "@/components/share-button";
 import StarButton from "@/components/star-button";
-import { getComments, getPost, getRelated, isFavorited, rankPosts } from "@/lib/queries";
+import {
+  CLICK_COUNTER_HISTORICAL_NOTE,
+  getComments,
+  getPost,
+  getRelated,
+  isFavorited,
+  rankPosts,
+} from "@/lib/queries";
 import { renderContent } from "@/lib/html";
 import { expandTarget, monetizedLinks, stripExpandPlaceholder } from "@/lib/post-cta";
 import { imgProxyUrl } from "@/lib/img-proxy";
@@ -259,7 +266,9 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
             <span className="tag">
               <IconComment /> &nbsp;{post.comment_count} 评论
             </span>
-            <span className="dim">{post.clicks} 次转链</span>
+            <span className="dim" title={CLICK_COUNTER_HISTORICAL_NOTE}>
+              {post.clicks} 次转链
+            </span>
             {post.author ? <span className="dim">作者：{post.author}</span> : null}
             {post.source_name ? <span className="dim">来源：{post.source_name}</span> : null}
             {originalHref ? (

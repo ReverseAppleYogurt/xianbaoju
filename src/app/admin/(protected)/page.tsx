@@ -1,5 +1,10 @@
 import Link from "next/link";
-import { getChannels, getStats, listAdminPosts } from "@/lib/queries";
+import {
+  CLICK_COUNTER_HISTORICAL_NOTE,
+  getChannels,
+  getStats,
+  listAdminPosts,
+} from "@/lib/queries";
 import { statOverview } from "@/lib/stat";
 import { schedulerState } from "@/lib/scheduler";
 import { securityWarnings } from "@/lib/auth";
@@ -50,6 +55,9 @@ export default async function AdminHome() {
         <div className="stat">
           <b>{stats.clicks}</b>
           <span>累计转链点击</span>
+          <span className="dim" style={{ fontSize: 11 }}>
+            {CLICK_COUNTER_HISTORICAL_NOTE}
+          </span>
         </div>
         <div className="stat">
           <b>{stat.todayPv}</b>

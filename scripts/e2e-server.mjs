@@ -19,7 +19,10 @@ if (fs.existsSync(srcDb)) {
   fs.copyFileSync(srcDb, e2eDb);
 }
 
-const hasBuild = fs.existsSync(path.join(root, ".next", "BUILD_ID"));
+// 本地取证可用 E2E_FORCE_DEV=1 绕过陈旧 .next/BUILD_ID，
+// 避免为了跑最新源码去重建与其他会话共用的 .next。CI 干净 runner 不需要该开关。
+const hasBuild =
+  process.env.E2E_FORCE_DEV !== "1" && fs.existsSync(path.join(root, ".next", "BUILD_ID"));
 const standaloneDir = path.join(root, ".next", "standalone");
 const standaloneServer = path.join(standaloneDir, "server.js");
 const useStandalone = hasBuild && fs.existsSync(standaloneServer);

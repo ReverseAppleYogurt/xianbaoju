@@ -56,6 +56,10 @@ const FEED_SELECT = `
  */
 export const PAGE_SIZE = 50;
 
+/** 累计点击含口径切换前的历史数据：只做标注，不回滚旧值。 */
+export const CLICK_COUNTER_HISTORICAL_NOTE =
+  "累计点击含 2026-12-03 15:03 UTC 前历史口径（当时未排除后台来源）";
+
 // 自动失效评分的隐藏阈值从 post-validity 单一来源导入并转出，避免脚本与列表漂移。
 import { INVALID_HIDE_SCORE } from "./post-validity";
 export { INVALID_HIDE_SCORE };
