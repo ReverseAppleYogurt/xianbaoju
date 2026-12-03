@@ -734,7 +734,7 @@ test("rankPosts：clean 窗口计数与 score 来源（is_clean=0 不计入）",
 test("点击口径说明：干净文案固定，历史说明保留", () => {
   assert.equal(
     queries.CLICK_COUNTER_CLEAN_NOTE,
-    "自 2026-12-03 15:03 UTC 起，仅统计非本地/私网且非后台白名单来源的点击"
+    "自干净口径启用后（v34/v35/v36 迁移），仅统计非本地/私网且非后台白名单来源的点击"
   );
   assert.match(queries.CLICK_COUNTER_HISTORICAL_NOTE, /历史口径/);
 });

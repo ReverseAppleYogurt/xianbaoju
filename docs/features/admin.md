@@ -47,7 +47,7 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 
 ### 干净点击口径（2026-12-03，v34/v35/v36）
 
-- 用户授权「不回滚历史值，新增干净口径」：migrations v34/v35/v36 分别为 `link_clicks.is_clean`、`post_links.clicks_clean`、`posts.pv_clean` 加列，均为 `INTEGER NOT NULL DEFAULT 0` 的单列单迁移 + 单列 guard；**不要**把这三列写进 `SCHEMA_SQL` 的 `CREATE TABLE`，否则新库启动会 duplicate column。历史行默认 0，只作为历史累计说明，不参与主展示与热榜 score。
+- 用户授权「不回滚历史值，新增干净口径」：migrations v34/v35/v36 分别为 `link_clicks.is_clean`、`post_links.clicks_clean`、`posts.pv_clean` 加列，均为 `INTEGER NOT NULL DEFAULT 0` 的单列单迁移 + 单列 guard；**不要**把这三列写进 `SCHEMA_SQL` 的 `CREATE TABLE`，否则新库启动会 duplicate column。历史行默认 0，只作为历史累计说明，不参与主展示与热榜 score；干净列从 v34/v35/v36 迁移启用时起算，不回填历史行（文案不写死某一时刻）。
 - `trackClick()` 早退后仍写旧列（`link_clicks` 明细、`post_links.clicks`、`posts.pv`），同时显式写 `is_clean=1` 并并行自增 `clicks_clean` / `pv_clean`；公网非 admin 来源才写，本机/私网/admin 白名单来源三张表与 clean 列都不写。
 - 展示与查询：`FEED_SELECT` 保留 `clicks` 并新增 `clicks_clean = SUM(post_links.clicks_clean)`；`getPost()` 的 links 保留 `clicks` 并新增 `clicks_clean`；`getStats()` 保留 `clicks`（全量明细存量）并新增 `clicksClean = SUM(post_links.clicks_clean)`（干净累计值，不受 30 天明细清理影响）。后台累计卡主数字与详情页「次转链」用 clean 值，历史累计仅在后台以小字展示；`/api/metrics` 新增 `zhxb_clicks_clean_total`，保留 `zhxb_clicks_total`。
 - 热榜：`rankPostsUncached()` 保留 `window_clicks`（全量）供对照，新增 `window_clicks_clean`（近窗口 `is_clean=1`）；score 来源改为 `window_clicks_clean * 3 + p.hot * 2 + p.pv_clean * 0.02`，并 select `pv_clean`。`/rank/[window]` 展示 clean 窗口计数。

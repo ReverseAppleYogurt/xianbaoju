@@ -63,7 +63,7 @@ export const CLICK_COUNTER_HISTORICAL_NOTE =
 
 /** 前台与热榜主展示的干净点击口径；历史累计值保留但不作为主展示值。 */
 export const CLICK_COUNTER_CLEAN_NOTE =
-  "自 2026-12-03 15:03 UTC 起，仅统计非本地/私网且非后台白名单来源的点击";
+  "自干净口径启用后（v34/v35/v36 迁移），仅统计非本地/私网且非后台白名单来源的点击";
 
 // 自动失效评分的隐藏阈值从 post-validity 单一来源导入并转出，避免脚本与列表漂移。
 import { INVALID_HIDE_SCORE } from "./post-validity";
