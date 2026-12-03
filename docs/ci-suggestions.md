@@ -815,3 +815,13 @@
 - **建议约束**：`pickBackup()` 改为按文件 `mtime` 倒序取最新，且过滤命名不符合 `zhxb-YYYY-MM-DD*` 的文件（排除 `*-pre-fix-*` 等临时快照）；在 `--backup` 显式指定时打印所选文件与体积供审计。配套加负测：目录里同时放新备份 + 旧 pre-fix 快照，断言选中的是新备份；再加「选中备份体积明显小于同目录最大值」时告警。
 - **豁免风险**：若将来有单文件全量备份命名不同（非 `zhxb-YYYY-MM-DD*`）会被过滤掉，需保留 `--backup` 显式入口作为兜底并按 mtime 兜底排序，不影响手工指定。
 - **当前状态（2026-12-02 已关闭）**：人类批准「按你建议改」后，`4db2501` 已落地实现（mtime 排序 + 正则过滤 + 体积告警不判红 + stderr 审计）与 3 个负测，`npm test` 574/574、定向 5/5、CI + Docker 双绿（`artifacts/verify-ci-4db2501.json`），蓝绿上线后线上默认参数演练 `ok=true` 自动选中 541MB 最新备份（证据 `artifacts/backup-drill-2026-12-02.json`）。`docs/BUG经验录.md` 45.7 已记录完整现象→根因→修复→落地证据。建议单关闭。
+
+---
+
+## #46 CI 建议单：蓝绿部署前 Docker 可用空间预检不足，构建期镜像解包 ENOSPC（2026-12-04，AI 提；交人落地）
+
+- **复发问题**：第 1 次是本地 `verify --full` 因 C 盘 ENOSPC 假红（#20）；本次是生产机 root 分区剩余 4.8GB 时开始 `docker compose build`，在第三个镜像解包阶段写 overlayfs 失败 `no space left on device`。`deploy/scheduled-deploy.sh` 的 preflight 只要求 `df` 可用 ≥3GB，未把三个镜像 + 未清构建缓存的最坏增量计入。属「磁盘余量预检不足」类第 2 次。
+- **现场证据**：`19:33:24 DEPLOY_START` → `19:34:49 FAIL docker compose build`；`docker system df` 显示 Images 11.04GB（reclaimable 9.483GB）、Build Cache 5.205GB（reclaimable 1.44GB）；错误行 `failed to extract layer ... write /var/lib/containerd/.../metadata.js: no space left on device`。回滚后 active 仍为 `ciying-web-g|3001`、health ok、home 200，未影响线上流量。
+- **建议约束**：把 `scheduled-deploy.sh` 的可用空间阈值从 3GB 提到可配置 `MIN_FREE_GB`（默认 12），并在 `docker compose build` 前先做保守清理 `docker builder prune -af` + `docker image prune -f`（只清 build cache 与 dangling images，不动 tagged/active/rollback 镜像）。配套 CI 加部署预检脚本负测：模拟可用空间低于阈值必须 FAIL，且验证清理命令不含 `-a` 的 image prune。
+- **豁免风险**：小盘机器会被默认 12GB 阈值阻断，需允许人类显式覆盖 `MIN_FREE_GB` 并留审计；保守清理不会删除 `ciying-xianbao:latest` / `:rollback`，但若将来有其他 tagged 无用镜像需人工单独清理。
+- **当前状态**：本次未改门禁；已安全清理回收 9.288GB（可用升至 18GB），用同一验证包重试成功（`DEPLOY_OK sha=eec6451 window=150s active=ciying-web:3000`）。交人落地。
