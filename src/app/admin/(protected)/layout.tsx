@@ -44,7 +44,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
             自审日志
           </Link>
           <Link href="/admin/analytics" className="nav-link">
-            数据统计
+            访客数据统计
           </Link>
           <Link href="/" className="nav-link" target="_blank">
             前台 ↗

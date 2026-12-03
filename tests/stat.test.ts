@@ -26,13 +26,21 @@ let dims: DimensionsModule;
 const savedEnv: Record<string, string | undefined> = {};
 
 before(async () => {
-  for (const key of ["DB_PATH", "SEED_DEMO", "STAT_VISITOR_SALT", "SITE_URL", "TZ_OFFSET"]) {
+  for (const key of [
+    "DB_PATH",
+    "SEED_DEMO",
+    "STAT_VISITOR_SALT",
+    "SITE_URL",
+    "TZ_OFFSET",
+    "ADMIN_ALLOWED_IPS",
+  ]) {
     savedEnv[key] = process.env[key];
   }
   process.env.DB_PATH = DB_FILE;
   delete process.env.SEED_DEMO;
   delete process.env.TZ_OFFSET; // 默认 UTC+8，正是 todayStamp 要测的口径
   delete process.env.SITE_URL;
+  delete process.env.ADMIN_ALLOWED_IPS;
   process.env.STAT_VISITOR_SALT = "test-visitor-salt";
   fs.mkdirSync(TMP_DIR, { recursive: true });
   db = await import("../src/lib/db.ts");
@@ -701,6 +709,92 @@ test("recordStat 第二参数 ip：仅 pageview 精确省市，事件对象不�
   const after = await stat.statDimensions();
   // statDimensions 只统计 pageview：click 不计入地域面板，故 huadong 只来自无 IP 的那条 PV
   assert.ok(after.regions.some((r) => r.label === "huadong" && r.pv === 1));
+});
+
+test("recordStat：所有 kind 统一排除本机/admin 来源，不传 IP 与公网 IP 仍写入", async () => {
+  // 守住 KINDS 白名单：未来新增 kind 必须同步进入本用例，不能悄悄绕过统一排除。
+  const statSrc = fs.readFileSync(new URL("../src/lib/stat.ts", import.meta.url), "utf8");
+  const kindsBlock = statSrc.match(/const KINDS = new Set<string>\(\[([\s\S]*?)\]\);/);
+  assert.ok(kindsBlock, "stat.ts 必须保留 KINDS 白名单");
+  const whitelist = [...kindsBlock[1].matchAll(/"([a-z_]+)"/g)].map((match) => match[1]);
+  const kinds: Array<StatRecord["kind"]> = [
+    "pageview",
+    "click",
+    "dwell",
+    "login",
+    "ui_click",
+    "crawler",
+    "sec",
+  ];
+  assert.deepEqual(whitelist, kinds, "KINDS 白名单变化时必须同步扩充排除用例");
+
+  const fn = statSrc.match(/export async function recordStat\([\s\S]*?\n\}/);
+  assert.ok(fn, "找不到 recordStat 函数体");
+  const guardIdx = fn[0].indexOf("isExcludedStatIp(");
+  const geoIdx = fn[0].indexOf("lookupProvinceCity(");
+  const insertIdx = fn[0].indexOf("INSERT INTO stat_events");
+  assert.ok(
+    guardIdx >= 0 && guardIdx < geoIdx && guardIdx < insertIdx,
+    "来源排除必须在 GeoIP 查表与写库之前"
+  );
+  assert.match(
+    fn[0],
+    /if \(isExcludedStatIp\(ip \?\? "", process\.env\.ADMIN_ALLOWED_IPS\)\) return;/
+  );
+
+  await freshDb();
+  const countEvents = async (): Promise<number> =>
+    Number((await db.one<{ c: number }>("SELECT COUNT(*) AS c FROM stat_events"))?.c ?? 0);
+  const base: StatRecord = {
+    kind: "pageview",
+    targetType: "site",
+    targetId: 0,
+    path: "/",
+    channelSlug: "",
+    visitorKey: "",
+    sourceType: "direct",
+    source: "",
+    // 非大区值，避免 pageview 触发 GeoIP 查表拖慢用例
+    region: "test-region",
+  };
+  const eventFor = (kind: StatRecord["kind"]): StatRecord => ({
+    ...base,
+    kind,
+    visitorKey: `ip-exclude-${kind}`,
+  });
+
+  const previous = process.env.ADMIN_ALLOWED_IPS;
+  const adminIp = "203.0.113.8";
+  const publicIp = "198.51.100.42";
+  process.env.ADMIN_ALLOWED_IPS = adminIp;
+  try {
+    const before = await countEvents();
+    for (const kind of kinds) {
+      await stat.recordStat(eventFor(kind), "127.0.0.1");
+      await stat.recordStat(eventFor(kind), adminIp);
+    }
+    assert.equal(await countEvents(), before, "本机/管理员 IP 的所有 kind 都不得新增 stat_events");
+
+    for (const kind of kinds) {
+      await stat.recordStat(eventFor(kind), publicIp);
+      await stat.recordStat(eventFor(kind));
+      await stat.recordStat(eventFor(kind), "");
+    }
+    assert.equal(
+      await countEvents(),
+      before + kinds.length * 3,
+      "公网 IP、不传 IP 与空串 IP 必须仍能写入，不能一刀切"
+    );
+    const stored = await db.all<{ kind: string }>("SELECT kind FROM stat_events ORDER BY rowid");
+    assert.deepEqual(
+      [...new Set(stored.map((row) => row.kind))].sort(),
+      [...kinds].sort(),
+      "每个 kind 都必须有写入，确认白名单逐一覆盖"
+    );
+  } finally {
+    if (previous === undefined) delete process.env.ADMIN_ALLOWED_IPS;
+    else process.env.ADMIN_ALLOWED_IPS = previous;
+  }
 });
 
 test("makeStableVisitorKey：同周稳定、跨周轮换、与按天键不同", () => {

@@ -186,23 +186,26 @@ function collectPageview(req: NextRequest, pathname: string): void {
     if (isCrawlerUserAgent(ua)) {
       const ip0 = clientIpFromHeaders(req.headers);
       if (rateLimit(`crawl:${ip0}`, ip0 === "local" ? 1200 : 120, 60_000).ok) {
-        void recordStat({
-          kind: "crawler",
-          targetType: "site",
-          targetId: 0,
-          path: pathname,
-          channelSlug: "",
-          visitorKey: "",
-          sourceType: "crawler",
-          source: crawlerBrand(ua),
-          device: classifyDevice(ua),
-          region: classifyRegion(ip0),
-          ipLabel: maskIpLabel(ip0),
-          // 爬虫 UA 不是真实访客设备，明细留空
-          deviceModel: "",
-          deviceOs: "",
-          deviceBrowser: "",
-        }).catch(() => {});
+        void recordStat(
+          {
+            kind: "crawler",
+            targetType: "site",
+            targetId: 0,
+            path: pathname,
+            channelSlug: "",
+            visitorKey: "",
+            sourceType: "crawler",
+            source: crawlerBrand(ua),
+            device: classifyDevice(ua),
+            region: classifyRegion(ip0),
+            ipLabel: maskIpLabel(ip0),
+            // 爬虫 UA 不是真实访客设备，明细留空
+            deviceModel: "",
+            deviceOs: "",
+            deviceBrowser: "",
+          },
+          ip0
+        ).catch(() => {});
       }
       return;
     }
@@ -269,19 +272,22 @@ function recordSecEvent(req: NextRequest, pathname: string, signal: string): voi
     const ip = clientIpFromHeaders(req.headers);
     if (!rateLimit(`sec:${ip}`, ip === "local" ? 600 : 5, 60_000).ok) return;
     const ua = req.headers.get("user-agent") ?? "";
-    void recordStat({
-      kind: "sec",
-      targetType: "site",
-      targetId: 0,
-      path: safeSecPath(pathname),
-      channelSlug: "",
-      visitorKey: "",
-      sourceType: "security",
-      source: signal,
-      device: classifyDevice(ua),
-      region: classifyRegion(ip),
-      ipLabel: maskIpLabel(ip),
-    }).catch(() => {});
+    void recordStat(
+      {
+        kind: "sec",
+        targetType: "site",
+        targetId: 0,
+        path: safeSecPath(pathname),
+        channelSlug: "",
+        visitorKey: "",
+        sourceType: "security",
+        source: signal,
+        device: classifyDevice(ua),
+        region: classifyRegion(ip),
+        ipLabel: maskIpLabel(ip),
+      },
+      ip
+    ).catch(() => {});
   } catch {
     /* 安全埋点失败绝不影响响应 */
   }

@@ -540,20 +540,23 @@ export async function trackClick(
 
   // 追加统计事件：原有 3 处写入与热榜口径不变；这里失败不影响跳转与计数。
   try {
-    await recordStat({
-      kind: "click",
-      targetType: "post",
-      targetId: postId,
-      path: meta?.path ?? "",
-      channelSlug: meta?.channelSlug ?? "",
-      visitorKey: meta?.ip
-        ? makeVisitorKey({ ip: meta.ip, ua: meta.ua ?? "", day: todayStamp().slice(0, 10) })
-        : "",
-      ...classifyTraffic(meta?.referer ?? null, meta?.url ?? new URL("http://localhost/")),
-      device: classifyDevice(meta?.ua),
-      region: classifyRegion(meta?.ip),
-      ipLabel: maskIpLabel(meta?.ip),
-    });
+    await recordStat(
+      {
+        kind: "click",
+        targetType: "post",
+        targetId: postId,
+        path: meta?.path ?? "",
+        channelSlug: meta?.channelSlug ?? "",
+        visitorKey: meta?.ip
+          ? makeVisitorKey({ ip: meta.ip, ua: meta.ua ?? "", day: todayStamp().slice(0, 10) })
+          : "",
+        ...classifyTraffic(meta?.referer ?? null, meta?.url ?? new URL("http://localhost/")),
+        device: classifyDevice(meta?.ua),
+        region: classifyRegion(meta?.ip),
+        ipLabel: maskIpLabel(meta?.ip),
+      },
+      meta?.ip
+    );
   } catch (err) {
     console.warn("trackClick: recordStat failed", err);
   }

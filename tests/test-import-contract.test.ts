@@ -101,3 +101,81 @@ test("真实仓库：所有直连 src 的测试都必须满足契约", () => {
   assert.ok(result.checkedTests > 0, "检查器必须真的扫到直连 src 的测试");
   assert.deepEqual(result.violations, []);
 });
+
+/** 抽出 recordStat(...) 调用：括号配对 + 忽略字符串/注释里的括号与逗号。 */
+function findRecordStatCalls(src: string): Array<{ offset: number; args: string }> {
+  const out: Array<{ offset: number; args: string }> = [];
+  const re = /\brecordStat\s*\(/g;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(src))) {
+    // 排除函数定义 `function recordStat(` 与 import 里的 `recordStat` 引用
+    const before = src.slice(Math.max(0, match.index - 24), match.index);
+    if (/function\s*$/.test(before)) continue;
+    let depth = 1;
+    let quote = "";
+    let i = re.lastIndex;
+    for (; i < src.length && depth > 0; i++) {
+      const ch = src[i];
+      if (quote) {
+        if (ch === "\\") i++;
+        else if (ch === quote) quote = "";
+        continue;
+      }
+      if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+      else if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+    }
+    if (depth === 0) out.push({ offset: match.index, args: src.slice(re.lastIndex, i - 1) });
+  }
+  return out;
+}
+
+/** 顶层逗号分隔的参数个数（对象字面量/JSON/模板串内部的逗号不算）。 */
+function topLevelArgCount(args: string): number {
+  let depth = 0;
+  let quote = "";
+  let count = args.trim() ? 1 : 0;
+  for (let i = 0; i < args.length; i++) {
+    const ch = args[i];
+    if (quote) {
+      if (ch === "\\") i++;
+      else if (ch === quote) quote = "";
+      continue;
+    }
+    if (ch === '"' || ch === "'" || ch === "`") quote = ch;
+    else if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) depth--;
+    else if (ch === "," && depth === 0) count++;
+  }
+  return count;
+}
+
+test("调用点契约：所有 recordStat(...) 都必须传完整 IP 作为第二参数", () => {
+  // 负测：漏传第二参数必须被抓（否则 isExcludedStatIp 收到空串，静默绕过排除）。
+  const bad = findRecordStatCalls('void recordStat({ kind: "click", source: "x" });');
+  assert.equal(bad.length, 1);
+  assert.equal(topLevelArgCount(bad[0].args), 1, "漏传 IP 的调用必须只识别出 1 个参数");
+  const good = findRecordStatCalls('void recordStat({ kind: "click" }, meta?.ip);');
+  assert.equal(topLevelArgCount(good[0].args), 2, "正确调用必须识别出 2 个参数");
+
+  // 正测：扫描 src/ 下所有 .ts/.tsx，逐一断言第二参数存在。
+  const missing: string[] = [];
+  const walk = (dir: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (/\.tsx?$/.test(entry.name)) {
+        const src = fs.readFileSync(full, "utf8");
+        for (const call of findRecordStatCalls(src)) {
+          if (topLevelArgCount(call.args) < 2) {
+            missing.push(
+              `${path.relative(ROOT, full)}:${src.slice(0, call.offset).split("\n").length}`
+            );
+          }
+        }
+      }
+    }
+  };
+  walk(path.join(ROOT, "src"));
+  assert.deepEqual(missing, [], "新增 recordStat 调用点漏传 IP 会让来源排除静默失效");
+});

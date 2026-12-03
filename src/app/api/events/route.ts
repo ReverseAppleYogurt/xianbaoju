@@ -37,20 +37,23 @@ function recordRateLimited(req: NextRequest, kind: string): void {
       const ip = await clientIp();
       if (!rateLimit(`seclog:${ip}`, ip === "local" ? 300 : 5, 60_000).ok) return;
       const ua = req.headers.get("user-agent") ?? "";
-      await recordStat({
-        kind: "sec",
-        targetType: "site",
-        targetId: 0,
-        path: "/api/events",
-        channelSlug: "",
-        visitorKey: "",
-        sourceType: "security",
-        source: "rate_limited",
-        device: classifyDevice(ua),
-        region: classifyRegion(ip),
-        ipLabel: maskIpLabel(ip),
-        extra: kind,
-      });
+      await recordStat(
+        {
+          kind: "sec",
+          targetType: "site",
+          targetId: 0,
+          path: "/api/events",
+          channelSlug: "",
+          visitorKey: "",
+          sourceType: "security",
+          source: "rate_limited",
+          device: classifyDevice(ua),
+          region: classifyRegion(ip),
+          ipLabel: maskIpLabel(ip),
+          extra: kind,
+        },
+        ip
+      );
     } catch {
       /* 统计失败不影响响应 */
     }
@@ -105,16 +108,19 @@ export async function POST(req: NextRequest) {
     // 只给已发布帖记停留：任意 id 不进库，避免灌水与脏数据；getPost 自带 published 闸门
     if (!(await getPost(postId))) return NextResponse.json({ ok: false }, { status: 404 });
 
-    await recordStat({
-      kind: "dwell",
-      targetType: "post",
-      targetId: postId,
-      path: `/p/${postId}`,
-      channelSlug: "",
-      visitorKey,
-      sourceType: "direct",
-      source: "",
-    });
+    await recordStat(
+      {
+        kind: "dwell",
+        targetType: "post",
+        targetId: postId,
+        path: `/p/${postId}`,
+        channelSlug: "",
+        visitorKey,
+        sourceType: "direct",
+        source: "",
+      },
+      ip
+    );
     return NextResponse.json({ ok: true });
   }
 
@@ -129,16 +135,19 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: false }, { status: 400 });
   }
 
-  await recordStat({
-    kind: "ui_click",
-    targetType: "site",
-    targetId: 0,
-    path: rawPath,
-    channelSlug: "",
-    visitorKey,
-    sourceType: "direct",
-    source: "",
-    extra: JSON.stringify({ g: grid, el }),
-  });
+  await recordStat(
+    {
+      kind: "ui_click",
+      targetType: "site",
+      targetId: 0,
+      path: rawPath,
+      channelSlug: "",
+      visitorKey,
+      sourceType: "direct",
+      source: "",
+      extra: JSON.stringify({ g: grid, el }),
+    },
+    ip
+  );
   return NextResponse.json({ ok: true });
 }

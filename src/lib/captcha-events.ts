@@ -15,24 +15,27 @@ export function recordCaptchaSecEvent(input: {
   local?: boolean;
 }): void {
   try {
-    void recordStat({
-      kind: "sec",
-      targetType: "site",
-      targetId: 0,
-      path: "/captcha",
-      channelSlug: "",
-      visitorKey: "",
-      sourceType: "security",
-      source: input.event,
-      device: classifyDevice(input.ua),
-      region: input.local ? "" : classifyRegion(input.ip),
-      ipLabel: input.local ? "local" : maskIpLabel(input.ip),
-      extra: JSON.stringify({
-        level: input.level,
-        reason: input.reason ?? "",
-        subject: input.subject ?? "",
-      }).slice(0, 120),
-    }).catch(() => {});
+    void recordStat(
+      {
+        kind: "sec",
+        targetType: "site",
+        targetId: 0,
+        path: "/captcha",
+        channelSlug: "",
+        visitorKey: "",
+        sourceType: "security",
+        source: input.event,
+        device: classifyDevice(input.ua),
+        region: input.local ? "" : classifyRegion(input.ip),
+        ipLabel: input.local ? "local" : maskIpLabel(input.ip),
+        extra: JSON.stringify({
+          level: input.level,
+          reason: input.reason ?? "",
+          subject: input.subject ?? "",
+        }).slice(0, 120),
+      },
+      input.ip
+    ).catch(() => {});
   } catch {
     /* 安全埋点失败不影响验证流程 */
   }

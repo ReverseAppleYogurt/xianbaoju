@@ -2,6 +2,7 @@ import { createHmac } from "node:crypto";
 import { all, one, run, runNoCache } from "./db";
 import { stamp, stampMinutesAgo } from "./format";
 import { lookupProvinceCity } from "./geoip";
+import { isExcludedStatIp } from "./stat-collect.ts";
 import {
   classifyDevice,
   classifyRegion,
@@ -207,12 +208,14 @@ const SOURCE_TYPES = new Set<string>([
 /**
  * 高频写：runNoCache 只落盘不清读缓存；任何失败都只 warn，统计不能拖垮主站。
  *
- * 第二参数 ip 只用于本地 GeoIP 查表，**绝不写进 StatRecord / SQL / 日志**：
+ * 第二参数 ip 只用于内存里的来源排除判定与本地 GeoIP 查表，**绝不写进 StatRecord / SQL / 日志**：
  * 事件对象在任何时刻都不含完整 IP，维持 stat_events 的隐私基线。
- * 只对 pageview 做精确省市（地域面板只统计 pageview）；click/login 保留大区粗分，
- * 避免把冷启动 GeoIP 初始化（约 45ms）压到跳转等高频路径上。
+ * 本机/内网与 ADMIN_ALLOWED_IPS 命中来源在查表、写库之前统一早退，所有 kind 同口径；
+ * 不传 ip 时保持兼容（不误杀）。只对 pageview 做精确省市（地域面板只统计 pageview），
+ * click/login 保留大区粗分，避免把冷启动 GeoIP 初始化（约 45ms）压到跳转等高频路径上。
  */
 export async function recordStat(event: StatRecord, ip?: string): Promise<void> {
+  if (isExcludedStatIp(ip ?? "", process.env.ADMIN_ALLOWED_IPS)) return;
   let region = event.region ?? "";
   if (event.kind === "pageview" && ip && (!region || isCoarseRegion(region))) {
     const precise = await lookupProvinceCity(ip);
@@ -287,22 +290,25 @@ export function recordLoginStat(input: {
     return;
   }
   const detail = mergeClientHints(parseDeviceDetail(input.ua), input.hints ?? {});
-  void recordStat({
-    kind: "login",
-    targetType: "site",
-    targetId: 0,
-    path,
-    channelSlug: "",
-    visitorKey: makeVisitorKey({ ip: input.ip, ua: input.ua, day: todayStamp().slice(0, 10) }),
-    sourceType: "direct",
-    source: "",
-    device: classifyDevice(input.ua),
-    region: classifyRegion(input.ip),
-    ipLabel: maskIpLabel(input.ip),
-    deviceModel: detail.model,
-    deviceOs: detail.os,
-    deviceBrowser: detail.browser,
-  }).catch(() => {});
+  void recordStat(
+    {
+      kind: "login",
+      targetType: "site",
+      targetId: 0,
+      path,
+      channelSlug: "",
+      visitorKey: makeVisitorKey({ ip: input.ip, ua: input.ua, day: todayStamp().slice(0, 10) }),
+      sourceType: "direct",
+      source: "",
+      device: classifyDevice(input.ua),
+      region: classifyRegion(input.ip),
+      ipLabel: maskIpLabel(input.ip),
+      deviceModel: detail.model,
+      deviceOs: detail.os,
+      deviceBrowser: detail.browser,
+    },
+    input.ip
+  ).catch(() => {});
 }
 
 async function statOverviewInner(): Promise<{
