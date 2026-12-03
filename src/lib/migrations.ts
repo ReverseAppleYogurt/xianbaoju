@@ -548,6 +548,47 @@ export const MIGRATIONS: Migration[] = [
     },
     sql: [`ALTER TABLE stat_events ADD COLUMN ip_full TEXT NOT NULL DEFAULT ''`],
   },
+  {
+    // 干净点击口径（2026-12-03）：历史明细不回滚，新增行用 is_clean=1 标识，
+    // 后台/热榜改读干净口径；老行默认 0 继续服务历史累计说明。
+    version: 34,
+    name: "link_clicks_is_clean",
+    guard: (db) => {
+      try {
+        db.run("SELECT is_clean FROM link_clicks LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE link_clicks ADD COLUMN is_clean INTEGER NOT NULL DEFAULT 0`],
+  },
+  {
+    version: 35,
+    name: "post_links_clicks_clean",
+    guard: (db) => {
+      try {
+        db.run("SELECT clicks_clean FROM post_links LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE post_links ADD COLUMN clicks_clean INTEGER NOT NULL DEFAULT 0`],
+  },
+  {
+    version: 36,
+    name: "posts_pv_clean",
+    guard: (db) => {
+      try {
+        db.run("SELECT pv_clean FROM posts LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE posts ADD COLUMN pv_clean INTEGER NOT NULL DEFAULT 0`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

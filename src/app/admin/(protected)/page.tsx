@@ -1,5 +1,6 @@
 import Link from "next/link";
 import {
+  CLICK_COUNTER_CLEAN_NOTE,
   CLICK_COUNTER_HISTORICAL_NOTE,
   getChannels,
   getStats,
@@ -53,10 +54,13 @@ export default async function AdminHome() {
           <span>待审核</span>
         </div>
         <div className="stat">
-          <b>{stats.clicks}</b>
+          <b>{stats.clicksClean}</b>
           <span>累计转链点击</span>
           <span className="dim" style={{ fontSize: 11 }}>
-            {CLICK_COUNTER_HISTORICAL_NOTE}
+            {CLICK_COUNTER_CLEAN_NOTE}
+          </span>
+          <span className="dim" style={{ fontSize: 11 }} title={CLICK_COUNTER_HISTORICAL_NOTE}>
+            历史累计（含旧口径）：{stats.clicks}
           </span>
         </div>
         <div className="stat">

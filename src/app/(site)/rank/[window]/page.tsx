@@ -77,7 +77,7 @@ export default async function RankPage({ params }: { params: Promise<{ window: s
               </span>
               <div className="item-meta">
                 <span>{row.channel_name}</span>
-                <span>{row.window_clicks} 次转链</span>
+                <span>{row.window_clicks_clean} 次转链</span>
                 <span>热度 {row.hot}</span>
               </div>
             </Link>

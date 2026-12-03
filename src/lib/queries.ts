@@ -45,7 +45,8 @@ const FEED_SELECT = `
     c.name AS channel_name, c.prefix AS channel_prefix,
     c.color AS channel_color, c.slug AS channel_slug,
     (SELECT COUNT(*) FROM comments cm WHERE cm.post_id = p.id AND cm.status = 'published') AS comment_count,
-    (SELECT IFNULL(SUM(l.clicks), 0) FROM post_links l WHERE l.post_id = p.id) AS clicks
+    (SELECT IFNULL(SUM(l.clicks), 0) FROM post_links l WHERE l.post_id = p.id) AS clicks,
+    (SELECT IFNULL(SUM(l.clicks_clean), 0) FROM post_links l WHERE l.post_id = p.id) AS clicks_clean
   FROM posts p
   JOIN channels c ON c.id = p.channel_id
 `;
@@ -59,6 +60,10 @@ export const PAGE_SIZE = 50;
 /** 累计点击含口径切换前的历史数据：只做标注，不回滚旧值。 */
 export const CLICK_COUNTER_HISTORICAL_NOTE =
   "累计点击含 2026-12-03 15:03 UTC 前历史口径（当时未排除后台来源）";
+
+/** 前台与热榜主展示的干净点击口径；历史累计值保留但不作为主展示值。 */
+export const CLICK_COUNTER_CLEAN_NOTE =
+  "自 2026-12-03 15:03 UTC 起，仅统计非本地/私网且非后台白名单来源的点击";
 
 // 自动失效评分的隐藏阈值从 post-validity 单一来源导入并转出，避免脚本与列表漂移。
 import { INVALID_HIDE_SCORE } from "./post-validity";
@@ -319,7 +324,7 @@ export async function getPost(id: number): Promise<PostDetail | undefined> {
   // 已转链的推广链接必须排在最前：详情页只用 links[0] 渲染按钮（src/app/(site)/p/[id]/page.tsx:75），
   // 之前按 id ASC 排序会让晚写入的转链行永远排第二 → 三平台转链在页面上完全不可见。
   post.links = await all<PostDetail["links"][number]>(
-    `SELECT id, label, target_url, clicks, is_broken, checked_at
+    `SELECT id, label, target_url, clicks, clicks_clean, is_broken, checked_at
      FROM post_links WHERE post_id = ?
      ORDER BY CASE WHEN provider <> '' THEN 0 ELSE 1 END, id ASC`,
     [id]
@@ -378,24 +383,27 @@ function rankPostsUncached(window: RankWindow, since: string) {
     title: string;
     hot: number;
     pv: number;
+    pv_clean: number;
     channel_prefix: string;
     channel_color: string;
     channel_name: string;
     window_clicks: number;
+    window_clicks_clean: number;
     score: number;
   }>(
-    `SELECT p.id, p.title, p.hot, p.pv,
+    `SELECT p.id, p.title, p.hot, p.pv, p.pv_clean,
             c.prefix AS channel_prefix, c.color AS channel_color, c.name AS channel_name,
             (SELECT COUNT(*) FROM link_clicks lc WHERE lc.post_id = p.id AND lc.created_at >= ?) AS window_clicks,
-            (SELECT COUNT(*) FROM link_clicks lc WHERE lc.post_id = p.id AND lc.created_at >= ?) * 3
-              + p.hot * 2 + p.pv * 0.02 AS score
+            (SELECT COUNT(*) FROM link_clicks lc WHERE lc.post_id = p.id AND lc.created_at >= ? AND lc.is_clean = 1) AS window_clicks_clean,
+            (SELECT COUNT(*) FROM link_clicks lc WHERE lc.post_id = p.id AND lc.created_at >= ? AND lc.is_clean = 1) * 3
+              + p.hot * 2 + p.pv_clean * 0.02 AS score
      FROM posts p JOIN channels c ON c.id = p.channel_id
      WHERE p.status = 'published'
        AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)
        AND p.invalid_score < ?
      ORDER BY score DESC
      LIMIT 20`,
-    [since, since, stamp(), INVALID_HIDE_SCORE]
+    [since, since, since, stamp(), INVALID_HIDE_SCORE]
   );
 }
 
@@ -442,6 +450,7 @@ export async function getStats() {
     pending: number;
     comments: number;
     clicks: number;
+    clicksClean: number;
   }>(
     `
     SELECT
@@ -449,7 +458,8 @@ export async function getStats() {
       (SELECT COUNT(*) FROM posts WHERE status = 'published' AND published_at >= ?) AS today,
       (SELECT COUNT(*) FROM posts WHERE status = 'draft') AS pending,
       (SELECT COUNT(*) FROM comments) AS comments,
-      (SELECT COUNT(*) FROM link_clicks) AS clicks
+      (SELECT COUNT(*) FROM link_clicks) AS clicks,
+      (SELECT IFNULL(SUM(clicks_clean), 0) FROM post_links) AS clicksClean
   `,
     [todayStart]
   );
@@ -459,6 +469,7 @@ export async function getStats() {
     pending: Number(row?.pending ?? 0),
     comments: Number(row?.comments ?? 0),
     clicks: Number(row?.clicks ?? 0),
+    clicksClean: Number(row?.clicksClean ?? 0),
   };
 }
 
@@ -540,13 +551,15 @@ export async function trackClick(
   const now = stampMinutesAgo(0);
   // 点击是全站最高频的写操作。这里不清读缓存：否则任何人点一次转链，
   // 列表/频道/排行缓存就全部失效并各自回源，高峰时等于没有缓存。
-  await runNoCache(`INSERT INTO link_clicks (post_id, link_id, created_at) VALUES (?, ?, ?)`, [
-    postId,
-    linkId,
-    now,
-  ]);
+  // 旧列继续写、不回滚历史值；clean 列只记口径切换后的点击，供前台与热榜主展示。
+  await runNoCache(
+    `INSERT INTO link_clicks (post_id, link_id, created_at, is_clean) VALUES (?, ?, ?, 1)`,
+    [postId, linkId, now]
+  );
   await runNoCache(`UPDATE post_links SET clicks = clicks + 1 WHERE id = ?`, [linkId]);
+  await runNoCache(`UPDATE post_links SET clicks_clean = clicks_clean + 1 WHERE id = ?`, [linkId]);
   await runNoCache(`UPDATE posts SET pv = pv + 1 WHERE id = ?`, [postId]);
+  await runNoCache(`UPDATE posts SET pv_clean = pv_clean + 1 WHERE id = ?`, [postId]);
 
   // 追加统计事件：与三处业务写入同口径，排除来源已在上游早退；这里失败不影响跳转与计数。
   try {

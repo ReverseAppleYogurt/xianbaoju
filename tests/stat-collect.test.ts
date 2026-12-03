@@ -75,15 +75,26 @@ async function freshClickFixture(): Promise<{ linkId: number; postId: number }> 
 }
 
 async function assertNoClickWrites(linkId: number, postId: number): Promise<void> {
-  const counters = await db.one<{ clicks: number; pv: number }>(
-    `SELECT l.clicks, p.pv FROM post_links l, posts p WHERE l.id = ? AND p.id = ?`,
+  const counters = await db.one<{
+    clicks: number;
+    clicksClean: number;
+    pv: number;
+    pvClean: number;
+  }>(
+    `SELECT l.clicks, l.clicks_clean AS clicksClean, p.pv, p.pv_clean AS pvClean
+       FROM post_links l, posts p WHERE l.id = ? AND p.id = ?`,
     [linkId, postId]
   );
   assert.equal(counters?.clicks, 0);
+  assert.equal(counters?.clicksClean, 0, "post_links.clicks_clean 不得写入");
   assert.equal(counters?.pv, 0);
-  const detail = await db.one<{ c: number }>("SELECT COUNT(*) AS c FROM link_clicks");
+  assert.equal(counters?.pvClean, 0, "posts.pv_clean 不得写入");
+  const detail = await db.one<{ c: number; clean: number }>(
+    "SELECT COUNT(*) AS c, COALESCE(SUM(is_clean), 0) AS clean FROM link_clicks"
+  );
   const event = await db.one<{ c: number }>("SELECT COUNT(*) AS c FROM stat_events");
   assert.equal(Number(detail?.c), 0, "link_clicks 不得写入");
+  assert.equal(Number(detail?.clean), 0, "link_clicks.is_clean=1 不得写入");
   assert.equal(Number(event?.c), 0, "stat_events 不得写入");
 }
 
@@ -464,14 +475,25 @@ test("trackClick：原有 3 处写入不变，且追加一条统计事件", asyn
     ua: "test-agent",
   });
 
-  const click = await db.one<{ clicks: number; pv: number }>(
-    `SELECT l.clicks, p.pv FROM post_links l, posts p WHERE l.id = ? AND p.id = ?`,
+  const click = await db.one<{
+    clicks: number;
+    clicksClean: number;
+    pv: number;
+    pvClean: number;
+  }>(
+    `SELECT l.clicks, l.clicks_clean AS clicksClean, p.pv, p.pv_clean AS pvClean
+       FROM post_links l, posts p WHERE l.id = ? AND p.id = ?`,
     [linkId, postId]
   );
   assert.equal(click?.clicks, 1);
+  assert.equal(click?.clicksClean, 1, "公网非 admin 点击应写 post_links.clicks_clean");
   assert.equal(click?.pv, 1);
-  const detail = await db.one<{ c: number }>("SELECT COUNT(*) AS c FROM link_clicks");
+  assert.equal(click?.pvClean, 1, "公网非 admin 点击应写 posts.pv_clean");
+  const detail = await db.one<{ c: number; clean: number }>(
+    "SELECT COUNT(*) AS c, COALESCE(SUM(is_clean), 0) AS clean FROM link_clicks"
+  );
   assert.equal(Number(detail?.c), 1);
+  assert.equal(Number(detail?.clean), 1, "公网非 admin 点击应写 link_clicks.is_clean=1");
   const event = await db.one<{
     kind: string;
     channel_slug: string;

@@ -172,11 +172,10 @@ test("删除帖子：子表（链接/评论/收藏/已读/点击/推送日志）
        VALUES (?, 'https://u.jd.com/x', 'https://u.jd.com/x', '直达链接', 0)`,
       [id]
     );
-    await db.run(`INSERT INTO link_clicks (post_id, link_id, created_at) VALUES (?, ?, ?)`, [
-      id,
-      linkId,
-      stampMinutesAgo(1),
-    ]);
+    await db.run(
+      `INSERT INTO link_clicks (post_id, link_id, created_at, is_clean) VALUES (?, ?, ?, 1)`,
+      [id, linkId, stampMinutesAgo(1)]
+    );
     await db.run(
       `INSERT INTO comments (post_id, author, content, status, created_at)
        VALUES (?, '路人', '测', 'published', ?)`,
@@ -621,4 +620,121 @@ test("失效举报处理：反馈关单与撤帖在同一事务，帖子已撤�
     "open",
     "帖子已非 published 时反馈关单必须随事务回滚"
   );
+});
+
+test("干净点击展示：FEED_SELECT/getPost 保留 clicks 并新增 clicks_clean", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "干净点击展示线报" });
+  await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks, clicks_clean)
+     VALUES (?, 'https://a.test', 'https://a.test', '历史链接', 7, 3)`,
+    [id]
+  );
+  await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks, clicks_clean)
+     VALUES (?, 'https://b.test', 'https://b.test', '转链', 5, 2)`,
+    [id]
+  );
+
+  const list = await queries.listPosts({ pageSize: 50 });
+  const item = list.items.find((p) => p.id === id);
+  assert.equal(item?.clicks, 12, "历史 clicks 必须保留");
+  assert.equal(item?.clicks_clean, 5, "clicks_clean 应汇总干净列");
+
+  const post = await queries.getPost(id);
+  assert.equal(post?.clicks, 12);
+  assert.equal(post?.clicks_clean, 5);
+  assert.deepEqual(
+    post?.links.map((link) => [link.clicks, link.clicks_clean]),
+    [
+      [7, 3],
+      [5, 2],
+    ]
+  );
+});
+
+test("getStats：clicks 保留明细存量，clicksClean 为干净累计值", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "统计口径线报" });
+  const linkId = await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks, clicks_clean)
+     VALUES (?, 'https://a.test', 'https://a.test', '直达链接', 10, 7)`,
+    [id]
+  );
+  for (const isClean of [1, 0]) {
+    await db.run(
+      `INSERT INTO link_clicks (post_id, link_id, created_at, is_clean) VALUES (?, ?, ?, ?)`,
+      [id, linkId, stampMinutesAgo(1), isClean]
+    );
+  }
+
+  const stats = await queries.getStats();
+  assert.equal(stats.clicks, 2, "clicks 仍为全量 link_clicks 明细存量");
+  assert.equal(
+    stats.clicksClean,
+    7,
+    "clicksClean 取 post_links.clicks_clean 累计，不受明细清理影响"
+  );
+});
+
+test("rankPosts：clean 窗口计数与 score 来源（is_clean=0 不计入）", async () => {
+  await freshDb();
+  const cleanPost = await seedPost({ title: "干净点击热榜帖" });
+  const legacyPost = await seedPost({ title: "历史点击热榜帖" });
+  await db.run("UPDATE posts SET hot = 10, pv = 100, pv_clean = 200 WHERE id = ?", [cleanPost]);
+  await db.run("UPDATE posts SET hot = 20, pv = 1000, pv_clean = 0 WHERE id = ?", [legacyPost]);
+
+  const cleanLink = await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks, clicks_clean)
+     VALUES (?, 'https://a.test', 'https://a.test', '直达链接', 2, 2)`,
+    [cleanPost]
+  );
+  const legacyLink = await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks, clicks_clean)
+     VALUES (?, 'https://b.test', 'https://b.test', '直达链接', 9, 0)`,
+    [legacyPost]
+  );
+  const at = stampMinutesAgo(1);
+  for (let i = 0; i < 2; i++) {
+    await db.run(
+      `INSERT INTO link_clicks (post_id, link_id, created_at, is_clean) VALUES (?, ?, ?, 1)`,
+      [cleanPost, cleanLink, at]
+    );
+  }
+  for (let i = 0; i < 5; i++) {
+    await db.run(
+      `INSERT INTO link_clicks (post_id, link_id, created_at, is_clean) VALUES (?, ?, ?, 0)`,
+      [cleanPost, cleanLink, at]
+    );
+  }
+  for (let i = 0; i < 9; i++) {
+    await db.run(
+      `INSERT INTO link_clicks (post_id, link_id, created_at, is_clean) VALUES (?, ?, ?, 0)`,
+      [legacyPost, legacyLink, at]
+    );
+  }
+
+  const rows = await queries.rankPosts("1h");
+  assert.deepEqual(
+    rows.map((row) => row.id),
+    [legacyPost, cleanPost],
+    "score 必须由 clean 窗口 + pv_clean 决定，历史点击不得把旧帖顶上去"
+  );
+  const cleanRow = rows.find((row) => row.id === cleanPost);
+  const legacyRow = rows.find((row) => row.id === legacyPost);
+  assert.equal(cleanRow?.window_clicks, 7, "全量对照列仍保留历史点击");
+  assert.equal(cleanRow?.window_clicks_clean, 2);
+  assert.equal(cleanRow?.pv_clean, 200);
+  assert.equal(cleanRow?.score, 2 * 3 + 10 * 2 + 200 * 0.02);
+  assert.equal(legacyRow?.window_clicks, 9);
+  assert.equal(legacyRow?.window_clicks_clean, 0);
+  assert.equal(legacyRow?.score, 20 * 2);
+});
+
+test("点击口径说明：干净文案固定，历史说明保留", () => {
+  assert.equal(
+    queries.CLICK_COUNTER_CLEAN_NOTE,
+    "自 2026-12-03 15:03 UTC 起，仅统计非本地/私网且非后台白名单来源的点击"
+  );
+  assert.match(queries.CLICK_COUNTER_HISTORICAL_NOTE, /历史口径/);
 });

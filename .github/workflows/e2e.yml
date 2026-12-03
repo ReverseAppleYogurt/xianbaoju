@@ -1,9 +1,10 @@
 name: E2E
 
 on:
-  # 2026-11-29 额度精简：浏览器层用例已由 ci.yml 的 verify --full 覆盖（含 XSS 用例）。
-  # 私有仓库免费额度只有 200 分钟/月，改为每周一 06:00 UTC + 手动触发，
-  # 避免每次 push 重复消耗分钟；需要即时证据时用 workflow_dispatch 手动跑。
+  # 后台「分析页 IP TOP10」截图证据需随 master 提交产出，故每次 push 到 master 都跑。
+  # 另保留每周一 06:00 UTC 定时兜底 + 手动触发，便于按需复跑取证。
+  push:
+    branches: [master]
   schedule:
     - cron: "0 6 * * 1"
   workflow_dispatch:
@@ -58,5 +59,6 @@ jobs:
             playwright-report
             test-results
             artifacts/e2e-commit.txt
+            artifacts/admin-analytics-*.png
           retention-days: 14
           if-no-files-found: ignore

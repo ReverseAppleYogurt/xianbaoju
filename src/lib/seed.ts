@@ -558,13 +558,16 @@ export function seedDatabase(db: Database) {
     const clicks = (p.hot * 3 + ((i * 11) % 17)) % 40;
     for (let k = 0; k < clicks; k++) {
       const minutesAgo = 2 + ((i * 13 + k * 17) % 350);
-      db.run(`INSERT INTO link_clicks (post_id, link_id, created_at) VALUES (?, ?, ?)`, [
-        postId,
-        linkId,
-        stampMinutesAgo(minutesAgo),
-      ]);
+      db.run(
+        `INSERT INTO link_clicks (post_id, link_id, created_at, is_clean) VALUES (?, ?, ?, 1)`,
+        [postId, linkId, stampMinutesAgo(minutesAgo)]
+      );
     }
-    db.run(`UPDATE post_links SET clicks = ? WHERE id = ?`, [clicks, linkId]);
+    db.run(`UPDATE post_links SET clicks = ?, clicks_clean = ? WHERE id = ?`, [
+      clicks,
+      clicks,
+      linkId,
+    ]);
   });
 
   // 活动位

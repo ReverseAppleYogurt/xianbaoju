@@ -36,7 +36,13 @@ export type FeedPost = {
   channel_color: string;
   channel_slug: string;
   comment_count: number;
+  /** 历史累计点击（含口径切换前数据，不回滚） */
   clicks: number;
+  /**
+   * 干净口径点击（非本地/私网且非后台白名单来源）。
+   * 列表裁字段的 toFeedItems 不传该值，故这里保留可选；getPost 返回的 PostDetail 收窄为必填。
+   */
+  clicks_clean?: number;
 };
 
 export type PostImage = {
@@ -58,6 +64,8 @@ export type CommentFormState = {
 };
 
 export type PostDetail = FeedPost & {
+  /** 详情页始终读取干净口径计数 */
+  clicks_clean: number;
   /** 详情页图集（按 sort 升序）；无 post_images 行时回退 posts.image */
   images: PostImage[];
   links: {
@@ -65,6 +73,7 @@ export type PostDetail = FeedPost & {
     label: string;
     target_url: string;
     clicks: number;
+    clicks_clean: number;
     is_broken: number;
     checked_at: string;
   }[];

@@ -9,6 +9,7 @@ export type RankRow = {
   title: string;
   hot: number;
   window_clicks: number;
+  window_clicks_clean: number;
   channel_prefix: string;
   channel_color: string;
   channel_name: string;
@@ -74,7 +75,7 @@ export default function Ranking({ initial }: { initial: RankRow[] }) {
                 {row.channel_prefix}
               </b>
               <span className="rank-title">{row.title}</span>
-              <span className="rank-hot">{row.window_clicks} 点</span>
+              <span className="rank-hot">{row.window_clicks_clean} 点</span>
             </Link>
           </li>
         ))}
