@@ -2227,3 +2227,10 @@
 - **教训**：约定写在文档里等于没写。同类错误第 2 次出现（上次是手工补后缀，这次又漏）必须下沉成脚本：`scripts/check-test-imports.mjs` 扫所有测试直连 `../src/**` 的传递闭包，要么注册 loader、要么整链显式后缀；`import type` 运行时被 strip 不算依赖。配 `scripts/check-test-imports.negative.mjs` 6 例负测（含真实缺陷回放、loader 正例、显式后缀正例、递归二级依赖），确保检查器本身可证伪。
 - **落地证据**：`npm test` 587/587（新增 6 例守卫测试），CI + Docker 双绿 `@ ad1e215`，证据 `artifacts/verify-ci-ad1e215.json`（mode=full/ok=true/failed=0/gitCommit=ad1e215，15/15 步 exit 0）。线上仍运行 `e9e23ae`（运行时代码未变，本轮均为测试/守卫改动，无需重部署）。
 - **踩坑**：`check-guards.mjs` 元巡检会自动发现新增的 `check-*.mjs` 并要求同名 `.negative.mjs` 或 `--self-test`；只把负测写在 `tests/` 里不算数，首轮 CI 因此红在 step#6「护栏负测门禁」，补 `scripts/check-test-imports.negative.mjs` 后才绿。负测输出必须含「N/N 被正确捕获」的可核验计数，否则被判空口 PASS。
+
+### 46.9 全类型排除要收口在写入口：第 46.2 的 crawler 边界本轮关闭（2026-12-03）
+
+- **现象**：第 46.2 只在 pageview 路径排除 admin/本机 IP，crawler/sec/dwell/ui_click/click/login 仍会写入；用户追加「所有统计都排除 admin 登录 IP 的所有操作」。逐调用点补判定会再次漏掉分支，且第 46.8 已证明「约定写在文档里等于没写」。
+- **修法**：把 `isExcludedStatIp(ip, process.env.ADMIN_ALLOWED_IPS)` 下沉到 `recordStat(event, ip?)` 起点，在 GeoIP 查询与 SQL 插入之前早退；8 个生产调用点全部补第二参数传完整 IP，完整 IP 只留内存。新增 `tests/test-import-contract.test.ts` 扫 `src/**` 的 `recordStat(` 调用，缺第二参数即失败；`tests/stat.test.ts` 覆盖全 kind 排除与无 IP/公网 IP 不误杀。后台导航同步改名「访客数据统计」。
+- **落地证据**：`npm test` 589/589（前轮 587），format/typecheck/lint/verify:constraints 全 0；CI + Docker 双绿 @ `2c0027c`，证据 `artifacts/verify-ci-2c0027c.json`（mode=full/ok=true/failed=0/gitCommit=2c0027c，15/15 步 exit 0）；蓝绿 `DEPLOY_OK window=135s active=ciying-web-g:3001`，验收 `artifacts/deploy-verify-2c0027c.txt` RESULT: PASS + ACCEPT_FAIL=0 + 四探针 200/200/404/404，线上锚点已同步。
+- **遗留与建议**：`link_clicks`/`post_links.clicks`/`posts.pv` 业务计数器不在 `stat_events`，本轮未改，后台点击仍会影响前台热门榜。建议先导出这三个计数快照到 `artifacts/`，再改 `trackClick()` 在排除分支跳过业务累计，或新增 `admin_clicks` 单列区分；历史累计值不可回滚，不要在无快照时直接改。另：本机工具策略拒绝远程 `bash -s` 源码指纹核对，本轮线上一致性依据为部署包 HEAD=`2c0027c`、CI 证据与验收脚本，未直读服务器源码；建议后续在服务器允许的命令白名单内用 `grep -n isExcludedStatIp /srv/xianbaoju/src/lib/stat.ts` 补一次现场核对。
