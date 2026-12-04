@@ -2340,3 +2340,41 @@
 ### 48.7 一句话
 
 > 先复用已有配置键再新增；展示型配置按不可信输入清洗，尤其 mailto 与外链；Reply-To 只放公开联系邮箱，错误日志只留分类；CI 被墙钟取消先看 step 耗时，别改代码；磁盘护栏第一次真实触发 8GB→16GB 并成功部署；线上配置是否存在看渲染结果，不从源码猜。证据：`artifacts/verify-ci-5489b42.json`、`artifacts/deploy-verify-5489b42.txt`、`artifacts/verify-ci-7e6a424.json`、`docs/人工待办.md` #17。
+
+## 四十九、ICP 下号后的补齐：唯一真值、外链安全与多 agent 独立门禁（2026-12-04）
+
+> 用户本轮明确给出「ICP备案已经成功通过，闽ICP备2026049182号-1，多agent把相关内容补齐、补全」。执行 agent：`icp-code`（展示与测试）、`icp-docs`（7 份当前态文档）；独立评审 `icp-reviewer` 两轮 GO，独立监督 `icp-supervisor` 两轮 PASS。共 5 条。
+
+### 49.1 ICP 通过不等于 HTTPS 已就绪
+
+- **现象**：仓库里有 20+ 处写着「ICP 进行中 / 备案办理中 / 待下号」，但用户只提供备案号与通过事实；现场仍是公网 80、443 未监听、域名 webblock 未解除。
+- **落地**：只把「ICP 已通过（`闽ICP备2026049182号-1`）」写入当前态文档；所有 HTTPS、证书、443、CDN/WAF、Web Push 能力统一写「前置已满足，但尚未执行，需单独批准」。`docs/INCIDENT-RESPONSE.md` 保留「备案」与「不接联盟投放」以满足 `scripts/check-emergency.mjs:366`；历史报告与带日期历史章节不改。
+- **规则**：外部资质下号只解锁前置条件，不等于依赖它的基础设施动作已完成。不要在补齐备案号时顺手改 `NEXT_PUBLIC_SITE_URL`、开 443 或绕 DNSPod。
+
+### 49.2 复用已有配置键，但把唯一真值下沉到代码
+
+- **现象**：仓库已有 `NEXT_PUBLIC_ICP_NUMBER` 且已贯通 Dockerfile / compose / 三个页面，但生产该键为空，页面不显示备案号。
+- **修法**：`src/lib/site-config.ts` 保留键名与静态属性访问，新增 `ICP_NUMBER_FALLBACK = "闽ICP备2026049182号-1"`；`resolveIcpNumber()` 只接受 trim 后严格等于该值的 env，其他一切值（空、空白、占位、注入串、格式合法但异号的 `京ICP备…` / `粤ICP备…`）一律回落真实号。
+- **教训**：第 48 章已证明「源码未硬编码 ≠ 线上未配置」，所以不能指望生产 env 一定为空。格式校验只能挡占位/注入，挡不住「合法但错误」的残留配置；用户明确给定的唯一真值必须直接下沉到代码，env 只允许同号确认。
+
+### 49.3 备案号是展示信息，也要走安全外链
+
+- **落地**：`ICP_QUERY_URL = "https://beian.miit.gov.cn/"` 是不经 env 注入的静态常量；页脚、`/about` 的「运营主体与备案」区、`/about/privacy` 的备案号处均渲染为 `<a href={ICP_QUERY_URL} target="_blank" rel="nofollow noopener noreferrer">`。
+- **规则**：备案号属于对外公示信息，链接指向工信部即可，不接受任何用户/环境变量提供 href；`target="_blank"` 必须配 `noopener noreferrer`。
+
+### 49.4 多 agent 文件独占 + 独立门禁抓到两个真问题
+
+- **问题 1（执行中发现）**：`npm test` 是 `package.json` 的显式文件清单，新增 `tests/icp.test.ts` 若不注册就只在单机跑过、不进 CI。主 agent 精确授权在第 52 行末尾追加一个路径，不碰其他脚本。
+- **问题 2（评审发现）**：第一版 `resolveIcpNumber()` 只做「省份汉字 + ICP备 + 数字 + 号」格式校验；`京ICP备12345678号-2` 这类格式合法的异号仍可覆盖真实号。主 agent 决定收紧为唯一真值，删除正则，并让测试反向断言异号必须回落。
+- **独立性证据**：评审与监督均为只读 agent，不复用执行线自检；两轮分别给出 GO / PASS，并各自独立重跑关键命令。日志在 `C:\Users\Administrator\CodeBuddy\20261012125003\icp-logs\`，监督按字节解码确认非空且时间戳合理。
+- **规则**：执行 agent 并行必须文件独占；独立评审/监督要抓「能进 CI 吗」「合法但错的值呢」这类自检容易漏的问题，而不是复读改动清单。
+
+### 49.5 证据边界与未覆盖项
+
+- **内循环证据**：`node --experimental-strip-types --test tests/icp.test.ts` 5/5；`npm test` 624/624；`typecheck` / `lint` / `format:check` / `verify:constraints` / `node scripts/check-emergency.mjs` 64/64 / `node scripts/check-test-imports.mjs` 均 exit 0。
+- **外循环边界**：`icp-logs\verify.log` 只是 `verify:constraints`，不是 15 步全量验证；放行以本轮提交同 SHA 的 CI / Docker / E2E 与 `artifacts/verify-ci-*.json` 为准，不能拿局部日志宣布放行。
+- **未覆盖项与建议**：① HTTPS/443/证书与 DNSPod webblock 未处理——建议用户先确认证书方案与 443 安全组放行，再走 nginx 443 + http→https + cookie Secure + 真机验收，最后才决定 `NEXT_PUBLIC_SITE_URL` 是否切换；不确认前维持现状。② QQ 群号与 HTTPS 加群链接仍缺真实值——建议直接给 `NEXT_PUBLIC_GROUP_NUMBER` / `NEXT_PUBLIC_GROUP_QR_URL` 的真实值，代码已支持空态回退 `/feedback`，不要编造。③ 真实 SMTP 未外发验收——建议提供 SMTP 主机/端口/账号/授权码与测试收件人，再做一次真实验证码投递，密钥只进生产环境文件。
+
+### 49.6 一句话
+
+> ICP 下号只解锁前置条件，不自动等于 HTTPS；备案号沿用已有键但把唯一真值写进代码，env 只允许同号；公示外链固定指向工信部且带安全 rel；多 agent 文件独占加独立评审/监督，抓出了测试注册与「合法异号覆盖」两个真问题。内循环证据：5/5 ICP 测试、624/624 全量、应急护栏 64/64；外循环放行以同 SHA 的 CI/Docker/E2E 为准。

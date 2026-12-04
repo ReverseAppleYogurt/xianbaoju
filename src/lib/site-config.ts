@@ -1,17 +1,28 @@
 /**
  * 站点对外展示的可选配置。
  *
- * 全部通过 NEXT_PUBLIC_* 注入：没配置时页面隐藏对应字段或显示中性空态，
+ * 除备案号外全部通过 NEXT_PUBLIC_* 注入：没配置时页面隐藏对应字段或显示中性空态，
  * 绝不把「【待填】/ 示例 / example.com / 备案办理中」这类占位内容带到线上。
+ * 备案号已真实通过审核，内置可信兜底；env 只允许同号，其余值一律回落。
  * 生产只需在 .env.local 配好这些键并执行一次 build，不需要改页面代码。
  */
 const read = (value?: string) => (value ?? "").trim();
+
+/** 工信部备案查询入口，三处备案号展示共用 */
+export const ICP_QUERY_URL = "https://beian.miit.gov.cn/";
+/** 已通过审核的真实备案号，不再由空环境变量控制展示 */
+export const ICP_NUMBER_FALLBACK = "闽ICP备2026049182号-1";
+/** 备案号由人类给定且唯一，env 只允许同号 */
+export function resolveIcpNumber(raw?: string): string {
+  const candidate = read(raw);
+  return candidate === ICP_NUMBER_FALLBACK ? candidate : ICP_NUMBER_FALLBACK;
+}
 
 export const SITE_URL = read(process.env.NEXT_PUBLIC_SITE_URL);
 export const SITE_NAME = read(process.env.NEXT_PUBLIC_SITE_NAME) || "线报局";
 export const LEGAL_ENTITY = read(process.env.NEXT_PUBLIC_LEGAL_ENTITY);
 export const CONTACT_EMAIL = read(process.env.NEXT_PUBLIC_CONTACT_EMAIL);
-export const ICP_NUMBER = read(process.env.NEXT_PUBLIC_ICP_NUMBER);
+export const ICP_NUMBER = resolveIcpNumber(process.env.NEXT_PUBLIC_ICP_NUMBER);
 export const GROUP_NUMBER = read(process.env.NEXT_PUBLIC_GROUP_NUMBER);
 export const GROUP_QR_URL = read(process.env.NEXT_PUBLIC_GROUP_QR_URL);
 export const OG_IMAGE_URL = read(process.env.NEXT_PUBLIC_OG_IMAGE_URL);

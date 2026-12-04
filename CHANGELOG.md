@@ -9,6 +9,7 @@
 3. **测试与护栏**：新增 `tests/contact-channels.test.ts` 与 `tests/mail.test.ts`（共 11 例），覆盖 mailto 注入、占位邮箱、QQ 群号、外链协议、Reply-To 与凭据不泄漏；`smoke.mjs` 补 `/about/group` 200。
 4. **CI 外循环资产（请求修改已单列）**：`ci.yml` 的 `verify` 作业 `timeout-minutes` 由 20 调到 30。理由：干净 runner 上 `npx playwright install --with-deps chromium` 实测占约 18.5 分钟，20 分钟上限在 `verify --full` 第 14/15 步取消作业；影响面仅放宽墙钟上限，检查项、证据门禁与 pin 均不变。
 5. **证据**：本地 format / lint / typecheck / `npm test` 619/619 / `verify:constraints` / `check-docker` 全绿；独立评审复核无 blocking / major 问题。
+6. **ICP 状态同步（2026-12-04）**：ICP 备案已通过（闽ICP备2026049182号-1，2026-12-04 用户提供）；本轮补齐备案号展示与相关文档状态。未开 443、未改 `NEXT_PUBLIC_SITE_URL`；HTTPS/443 与 DNSPod webblock 仍需单独决策，联盟投放仍需官方资质/授权确认。
 
 ## v0.9.36（2026-11-26）
 

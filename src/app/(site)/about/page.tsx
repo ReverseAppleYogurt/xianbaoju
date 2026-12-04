@@ -11,6 +11,7 @@ import {
   GROUP_NUMBER,
   GROUP_QR_URL,
   ICP_NUMBER,
+  ICP_QUERY_URL,
   LEGAL_ENTITY,
 } from "@/lib/site-config";
 
@@ -82,22 +83,21 @@ export default function AboutPage() {
               <br />
             </>
           ) : null}
-          {ICP_NUMBER ? (
-            <>
-              ICP 备案号：{ICP_NUMBER}
-              <br />
-            </>
-          ) : null}
+          ICP 备案号：
+          <a href={ICP_QUERY_URL} target="_blank" rel="nofollow noopener noreferrer">
+            {ICP_NUMBER}
+          </a>
+          <br />
           {emailChannel ? (
             <>
               联系邮箱：{emailChannel.value}
               <br />
             </>
           ) : null}
-          {!LEGAL_ENTITY && !ICP_NUMBER && !emailChannel ? (
+          {!LEGAL_ENTITY && !emailChannel ? (
             <>
-              本站为个人运营的信息聚合站点，目前通过纯 IP
-              方式提供访问；备案主体信息将在主管部门审核通过后公示。如需核实运营方或提出投诉，请通过
+              本站为个人运营的信息聚合站点，已通过主管部门 ICP
+              备案审核，备案号见上方。如需核实运营方或提出投诉，请通过
               <Link href="/feedback">留言反馈</Link>
               联系我们，我们会尽快回复。本站不对第三方链接的内容与交易承担责任。
             </>

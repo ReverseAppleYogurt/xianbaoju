@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { RETENTION } from "@/lib/data-retention";
-import { CONTACT_EMAIL, ICP_NUMBER, LEGAL_ENTITY } from "@/lib/site-config";
+import { CONTACT_EMAIL, ICP_NUMBER, ICP_QUERY_URL, LEGAL_ENTITY } from "@/lib/site-config";
 
 export const metadata: Metadata = {
   title: "隐私政策",
@@ -15,7 +15,7 @@ export default function PrivacyPage() {
       <div className="section-title" style={{ marginTop: 0 }}>
         隐私政策
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
-          最后更新：2026-11-24
+          最后更新：2026-12-04
         </span>
       </div>
 
@@ -109,8 +109,12 @@ export default function PrivacyPage() {
               <br />
             </>
           ) : null}
-          {ICP_NUMBER ? <>备案号：{ICP_NUMBER}</> : null}
-          {!LEGAL_ENTITY && !CONTACT_EMAIL && !ICP_NUMBER ? (
+          备案号：
+          <a href={ICP_QUERY_URL} target="_blank" rel="nofollow noopener noreferrer">
+            {ICP_NUMBER}
+          </a>
+          <br />
+          {!LEGAL_ENTITY && !CONTACT_EMAIL ? (
             <>
               如需行使上述权利，请使用站内
               <Link href="/feedback" style={{ color: "var(--color-primary)" }}>

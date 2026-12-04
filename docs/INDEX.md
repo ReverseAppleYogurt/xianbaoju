@@ -21,7 +21,7 @@ cd $proj; npm run verify:constraints      # 基线必须是绿的
 npm run db:stats                          # 数据现状（条数/带图/空频道/各源最近运行）
 ```
 
-新会话起手（2026-12-04 本轮结束态）：先现场 `git log -1` 确认 HEAD，不要信任何快照。发布代码锚点 `5489b42`、tag `2026-12-04T04-34-00`、线上 active=`ciying-web:3000`、`.deploy-anchor`=`5489b42`；CI/Docker/E2E 在 `5489b42` 与 docs-only 最终 HEAD 均绿。下一轮待办只剩：QQ 群号/https 加群链接的真实值、真实 SMTP 发信验收；用户要求本会话后续用中文回复。详见 `docs/BUG经验录.md` 四十八章。
+新会话起手（2026-12-04 本轮结束态）：先现场 `git log -1` 确认 HEAD，不要信任何快照。发布代码锚点 `5489b42`、tag `2026-12-04T04-34-00`、线上 active=`ciying-web:3000`、`.deploy-anchor`=`5489b42`；CI/Docker/E2E 在 `5489b42` 与 docs-only 最终 HEAD 均绿。ICP 备案已通过（`闽ICP备2026049182号-1`，2026-12-04 用户提供），页脚/关于/隐私页已补齐展示；但 HTTPS/443 与 DNSPod webblock 仍需单独决策，`NEXT_PUBLIC_SITE_URL` 维持现值不改。下一轮待办：QQ 群号/https 加群链接的真实值、真实 SMTP 发信验收、HTTPS/443 决策；用户要求本会话后续用中文回复。详见 `docs/BUG经验录.md` 四十八、四十九章。
 
 阅读顺序（缺一步不要动手）：
 
@@ -202,7 +202,7 @@ bash deploy/verify-deployment.sh
 - **nginx 模板已合并两个专用 location**（`/_next/static/`、`/api/img`，2026-11-12 起在仓库里，见 16.7）；历史坑：`/api/img/` 带尾斜杠会造成 301↔308 死循环、全站图片打不开，改 location 时保持无尾斜杠。
 - 2026-11-11 已轮换 `ADMIN_PASSWORD`（32 位随机）、补 `IMG_PROXY_SECRET`、`ADMIN_SESSION_EPOCH=2` 吊销旧会话。
 - 网络现状：**公网只开 80，443 未监听** → HSTS 无效、口令明文传输。上 HTTPS 是待办（见第 7 节 #1）。
-- 域名 `xianbaoju.com` A 记录已指向该 IP；ICP 备案待办。
+- 域名 `xianbaoju.com` A 记录已指向该 IP；ICP 备案已通过（`闽ICP备2026049182号-1`，2026-12-04 用户提供），页脚/关于/隐私页已补齐展示。DNSPod webblock 是否解除、HTTPS/443 是否启用仍需单独决策，当前不擅自改 `NEXT_PUBLIC_SITE_URL`。
 - `ciying-backup` 曾因镜像 HEALTHCHECK 探 3000 恒 unhealthy；已改为「30h 内有无新备份文件」判据（16.8），现为 healthy。
 - **生产目录没有 `.git`**，是初始 tar + 增量上传；曾出现 `shortenTitle` 源码漂移（16.4）。找维护窗口改成 `git clone + checkout <tag>`。
 
@@ -234,7 +234,7 @@ bash deploy/verify-deployment.sh
 
 | #   | 事项                                                                                                                               | 建议                                                                                                                                                                                                                                                |
 | --- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 1   | **无 HTTPS（只开 80）**，后台口令明文传输；**ICP 备案进行中**（2026-11-12 用户确认）                                               | 备案通过后立即上 443 + Let's Encrypt：nginx 加 `listen 443 ssl` 与 http→https 跳转，会话 cookie 恢复强制 Secure，约 30 分钟。备案期间**不做公网推广、不接联盟投放**                                                                                 |
+| 1   | **无 HTTPS（只开 80）**，后台口令明文传输；**ICP 已通过**（`闽ICP备2026049182号-1`，2026-12-04 用户提供，页面已展示）             | ICP 前置已满足，但证书与 443 放行、DNSPod webblock 解除仍需用户单独批准。建议路径：用户确认证书方案与 443 安全组后，nginx 加 `listen 443 ssl` + http→https 跳转、会话 cookie 恢复 Secure，真机验收后再决定 `NEXT_PUBLIC_SITE_URL` 是否切换；当前仍不改 SITE_URL、不接联盟投放                                                                                 |
 | 2   | **联盟转链未真联调**（三家只跑过 dry-run，库内拼多多商品链接为 0）                                                                 | 先 `npm run affiliate:check` 看真实 `code`/`desc`，通过后 `affiliate:backfill --limit 5` dry-run；需人类给 PID / AppKey（`docs/人工待办.md` 第 11 条）                                                                                              |
 | 3   | ~~cjx8 上游合规风险~~ **用户 2026-11-11 确认已与所有者达成协议，完全合规**                                                         | 不再把授权当阻断项；官方 OpenAPI 单源每分钟 1 次（口径见 `docs/OPENAPI-CJX8.md`）、来源标注与后台一键撤下保留                                                                                                                                       |
 | 4   | **本机无 docker**，镜像与 compose 只能在 CI 验证                                                                                   | 保持 `docker.yml` 必绿作为放行条件；需本地调试时装 Docker Desktop 再跑 `scripts/check-docker.mjs`                                                                                                                                                   |

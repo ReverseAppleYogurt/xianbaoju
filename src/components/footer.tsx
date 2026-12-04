@@ -5,6 +5,7 @@ import {
   GROUP_NUMBER,
   GROUP_QR_URL,
   ICP_NUMBER,
+  ICP_QUERY_URL,
   LEGAL_ENTITY,
   SITE_NAME,
 } from "@/lib/site-config";
@@ -49,7 +50,10 @@ export default function Footer() {
           ) : null}
           本站线报由程序采集与人工整理，价格与库存随时间变化，请以下单页为准。
           <br />
-          {ICP_NUMBER ? `ICP 备案：${ICP_NUMBER} · ` : ""}
+          <a href={ICP_QUERY_URL} target="_blank" rel="nofollow noopener noreferrer">
+            ICP 备案：{ICP_NUMBER}
+          </a>
+          {" · "}
           {LEGAL_ENTITY ? `运营主体：${LEGAL_ENTITY} · ` : ""}© 2026 {SITE_NAME} All Rights Reserved
         </div>
         <div className="footer-links">

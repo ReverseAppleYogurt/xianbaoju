@@ -105,7 +105,7 @@ npm run loadtest     # 压测，报告写 docs/
 
 - 安全：登录/评论/接口限流、Cookie HttpOnly+Secure、转链白名单、安全响应头、错误边界
 - 数据：后台「清理演示数据」、首轮真实源抓取、`npm run db:backup` 验证
-- 外部：域名备案、环境变量（ADMIN_PASSWORD/ADMIN_SECRET/WORKER_TOKEN/VAPID）、监控拨测
+- 外部：域名备案已通过（闽ICP备2026049182号-1，2026-12-04 用户提供）；HTTPS/443 与 DNSPod webblock 仍需单独决策，Web Push / PWA 依赖 HTTPS，前置尚未执行、需单独批准；环境变量（ADMIN_PASSWORD/ADMIN_SECRET/WORKER_TOKEN/VAPID）、监控拨测
 - 完整清单见 `docs/上线清单.md`，压测结论也在里面
 
 ## 采集管线
@@ -346,4 +346,4 @@ public/sw.js         Web Push Service Worker
 
 ## 合规
 
-线报以「摘要 + 来源标注 + 跳转原文」呈现，不整篇搬运；采集遵守 robots 与平台协议，控制频率；不使用非商用许可的爬虫库；转链只走官方联盟；上线前完成 ICP 备案并补齐备案号。
+线报以「摘要 + 来源标注 + 跳转原文」呈现，不整篇搬运；采集遵守 robots 与平台协议，控制频率；不使用非商用许可的爬虫库；转链只走官方联盟；ICP 备案已通过（闽ICP备2026049182号-1，2026-12-04 用户提供），备案号展示由本轮代码补齐；HTTPS/443 与域名 webblock 仍需单独决策，当前不接联盟投放。

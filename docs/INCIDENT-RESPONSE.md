@@ -1,7 +1,7 @@
 # 应急预案（崩溃自愈 / 篡改检测 / 密钥 / 数据）
 
 > 适用：生产 `43.143.21.3`，`/srv/xianbaoju`，nginx 反代 + docker compose。
-> **约束：ICP 备案进行中**（`docs/INDEX.md` §7 #1）：备案期间不做公网推广、不接联盟投放；只开 80，HSTS 无效。
+> **约束：ICP 备案已通过**（闽ICP备2026049182号-1，2026-12-04 用户提供）：备案前置已满足，但 HTTPS/443 与 DNSPod webblock 仍需单独决策；当前只开 80、443 未监听，HSTS 无效；联盟投放仍需官方资质/授权确认，当前不接联盟投放。
 > 原则：**自动只做「进程崩溃恢复」，其他一律只报告、由人执行**。破坏性动作默认 dry-run（`docs/BUG经验录.md` 17.12）。
 
 ## 0. 能力边界（先看，避免误判）
@@ -78,7 +78,7 @@ sudo tail -40 /var/log/xianbaoju-integrity.log
 ## 5. DDoS / XSS 现状与应急
 
 - 现有：nginx 分层 zone（`deploy/nginx-limits.conf`：page 30r/s、static 100r/s、img 20r/s、worker 6r/m、SSE 2r/s），应用层 `src/lib/ratelimit.ts` 滑动窗口 + 登录/发码/出图/评论多层限流，CSP nonce + strict-dynamic，`src/lib/allowlist.ts` + DNS 复查防 SSRF，`deploy/egress-guard.sh` 封元数据与 RFC1918。
-- 边界：单实例进程内计数，重启清零、多副本各算各的；L3/L4 洪泛与伪造 IP 挡不住，**需 CDN/WAF**（备案后接入并设 `TRUST_PROXY=cloudflare`）；HTTPS/HSTS 等备案下号。
+- 边界：单实例进程内计数，重启清零、多副本各算各的；L3/L4 洪泛与伪造 IP 挡不住，**需 CDN/WAF**（ICP 前置已满足，但接入尚未执行、需单独批准，届时设 `TRUST_PROXY=cloudflare`）；HTTPS/HSTS 仍需证书与 443 放行决策，当前未启用。
 - 应急：先在 nginx 临时下调对应 zone、确认 `nginx -t` 再 reload；被刷接口可在 `check-prod-config.mjs` 口径内加只读断言；不要临时关 CSP 或 TT 开关（生产已 `CSP_TRUSTED_TYPES=off` 且被硬校验）。
 
 ## 6. 启用清单（**需人确认 + 维护窗口**，本轮未在生产启用）
@@ -105,10 +105,10 @@ sudo test -x /srv/xianbaoju/deploy/self-heal.sh && echo EXEC_OK
 ## 8. 未覆盖 / 需人提供
 
 1. 异地备份存储（对象存储或第二台机）与恢复演练窗口。
-2. CDN / WAF / 443 证书（等 ICP 备案下号）。
+2. CDN / WAF / 443 证书（ICP 前置已满足，但尚未执行，需单独批准；当前 443 未监听、域名 webblock 未解除）。
 3. 外部拨测节点（DNS 劫持本机拨测看不出）。
 4. 生产启用自愈 cron、`init` 基线的维护窗口与书面确认。
-5. 三家电商官方活动同步的授权 API 与备案期口径（本轮不抓取、不接联盟投放）。
+5. 三家电商官方活动同步的授权 API 与合规口径（联盟投放仍需官方资质/授权确认，当前不接联盟投放）。
 
 ## 9. 本轮已知缺口（如实披露，不宣称完成）
 
@@ -118,7 +118,7 @@ sudo test -x /srv/xianbaoju/deploy/self-heal.sh && echo EXEC_OK
 4. **`scripts/check-emergency.mjs` 未接放行判定**：`.github/workflows/emergency.yml` 已把它作为独立门禁运行（2026-11-20 现场核对），但它不在 `scripts/verify.mjs` 的 STEPS 里，结果不能替代 `verify --full` 与 Docker 双绿的放行证据；接入放行判定需人逐次批准（见 `docs/ci-suggestions.md` #23）。
 5. **本机未跑 `npm run verify -- --full`**：dev 常驻 3000 与 `next build` 共用 `.next`（`no-dev-build-conflict`）；构建/冒烟/契约结论以干净 runner CI 为准。
 6. **CSP 头丢失只告警不重启**：备案拦截页接管或 nginx 漂移都会让 CSP 检查失败，但重启修不了，故 `self-heal.sh` 只记录 `WARN`，避免耗尽冷却；真正的劫持处置走第 2 节人动作。
-7. **certbot 会改写 nginx 基线**：签发/续期后 `integrity-baseline.sh check` 必然报 `NGINX_CONFIG_CHANGED`，需在每次可信变更后重跑 `init`；备案期暂不涉及。
+7. **certbot 会改写 nginx 基线**：签发/续期后 `integrity-baseline.sh check` 必然报 `NGINX_CONFIG_CHANGED`，需在每次可信变更后重跑 `init`；ICP 已通过但尚未启动证书签发/443 放行，故暂不涉及。
 8. **本轮证据文件**：`artifacts/verify-20261114-003832.json`（quick 9/9）、`_task2_verify.txt`（护栏 30+/负向 5、format/lint/typecheck/262 单测、活动 dry-run）、`_task2_e2e.txt`（契约 + 全量 E2E）、`artifacts/activities-prune-*.json`（导出）。提交后以干净 runner 证据包为准。
 9. **已发布过期活动自动清理（2026-11-20 落地，已纳入部署模板）**：
    - `scripts/auto-prune-activities.mjs`：只删 `is_active=1 AND end_at < now-保留期`（默认 90 天，可用 `--retention-days` 或 `.env.local` 的 `ACTIVITIES_PRUNE_RETENTION_DAYS` 调整）；**不写 `is_active`**。默认 dry-run，`--apply` 才写；WAL 在线备份（保留 7 天）+ 导出 JSON 到 `artifacts/`（保留 30 天）+ `busy_timeout=10000`，可在 web 运行时执行，无需停站。2026-11-23 起 `/huodong` 只查进行中活动，已结束的不展示（与自然过期的 30s 缓存延迟由查询层二次过滤兜住）。
