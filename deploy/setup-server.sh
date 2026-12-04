@@ -200,6 +200,8 @@ echo "  1. SMTP_USER / SMTP_PASS（QQ 邮箱授权码），不配则用户邮箱
 echo "  2. VAPID_SUBJECT 改成真实邮箱；NTFY_TOPIC 填随机串开启异常告警"
 echo "  3. NEXT_PUBLIC_LEGAL_ENTITY / CONTACT_EMAIL / ICP_NUMBER：填了才显示主体与备案号"
 echo "  4. NEXT_PUBLIC_OG_IMAGE_URL（1200x630 分享图）、GROUP_NUMBER / GROUP_QR_URL、FRIEND_LINKS"
+echo "  客服渠道请填 NEXT_PUBLIC_CONTACT_EMAIL / NEXT_PUBLIC_GROUP_NUMBER / NEXT_PUBLIC_GROUP_QR_URL；留空时页脚与免责声明隐藏对应项"
+echo "  改 NEXT_PUBLIC_* 后必须重新执行 docker compose --env-file .env.local up -d --build"
 echo "  5. 联盟三家键（可选，只影响变现）；Sentry DSN 或外部每分钟 /api/health 拨测"
 echo "  6. 采集源授权与图片版权确认；首次备份恢复到测试目录演练一次"
 echo "改运行时变量：cd $APP_DIR && docker compose --env-file .env.local up -d"

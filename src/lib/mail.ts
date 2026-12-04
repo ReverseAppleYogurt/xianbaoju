@@ -1,9 +1,42 @@
 import nodemailer from "nodemailer";
 import { escapeHtml } from "./html.ts";
 
+type Env = Record<string, string | undefined>;
+
+const PLACEHOLDER_DOMAINS = ["example.com", "example.org", "example.net", "test.com"];
+const PLACEHOLDER_MAILBOXES = ["you", "test", "example"];
+// 收紧到可用于 mailto 的字符：? # % 等会拼出带 BCC/片段的异常链接
+const EMAIL_RE = /^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/;
+
+/** 邮件对外可见配置：绝不把 SMTP 主机/账号/口令带进返回值 */
+export function mailConfig(env: Env = process.env): {
+  configured: boolean;
+  replyTo: string | null;
+} {
+  const configured = Boolean(env.SMTP_HOST?.trim());
+  const email = (env.NEXT_PUBLIC_CONTACT_EMAIL ?? "").trim();
+  const at = email.indexOf("@");
+  const mailbox = at > 0 ? email.slice(0, at).toLowerCase() : "";
+  const domain = at > 0 ? email.slice(at + 1).toLowerCase() : "";
+  const usable =
+    EMAIL_RE.test(email) &&
+    !PLACEHOLDER_MAILBOXES.includes(mailbox) &&
+    !PLACEHOLDER_DOMAINS.some((d) => domain === d || domain.endsWith(`.${d}`));
+  return { configured, replyTo: usable ? email : null };
+}
+
 /** SMTP 是否已配置（只有配了才真正发信，否则由调用方决定如何降级） */
-export function mailConfigured(): boolean {
-  return Boolean(process.env.SMTP_HOST?.trim());
+export function mailConfigured(env: Env = process.env): boolean {
+  return mailConfig(env).configured;
+}
+
+function contactHint(): { text: string; html: string } {
+  const replyTo = mailConfig().replyTo;
+  if (!replyTo) return { text: "", html: "" };
+  return {
+    text: `\n如需核实，可联系 ${replyTo}。`,
+    html: `<p style="color:#888">如需核实，可联系 ${escapeHtml(replyTo)}。</p>`,
+  };
 }
 
 /**
@@ -15,14 +48,15 @@ export function mailConfigured(): boolean {
  */
 export async function sendLoginCode(email: string, code: string): Promise<void> {
   const transport = createTransport();
+  const hint = contactHint();
   await transport.sendMail({
     ...sender(),
     to: email,
     subject: "线报局登录验证码",
-    text: `你的登录验证码是 ${code}，10 分钟内有效。\n\n如非本人操作，请忽略本邮件。`,
+    text: `你的登录验证码是 ${code}，10 分钟内有效。\n\n如非本人操作，请忽略本邮件。${hint.text}`,
     html:
       `<p>你的登录验证码是 <b style="font-size:18px;letter-spacing:2px">${escapeHtml(code)}</b>，` +
-      `10 分钟内有效。</p><p style="color:#888">如非本人操作，请忽略本邮件。</p>`,
+      `10 分钟内有效。</p><p style="color:#888">如非本人操作，请忽略本邮件。</p>${hint.html}`,
   });
 }
 
@@ -47,11 +81,12 @@ function createTransport() {
   });
 }
 
-function sender() {
-  const host = process.env.SMTP_HOST?.trim() || "localhost";
-  const user = process.env.SMTP_USER?.trim();
-  const from = process.env.SMTP_FROM?.trim() || user || `no-reply@${host}`;
-  return { from };
+export function sender(env: Env = process.env) {
+  const host = env.SMTP_HOST?.trim() || "localhost";
+  const user = env.SMTP_USER?.trim();
+  const from = env.SMTP_FROM?.trim() || user || `no-reply@${host}`;
+  const replyTo = mailConfig(env).replyTo;
+  return replyTo ? { from, replyTo } : { from };
 }
 
 /**
@@ -64,16 +99,17 @@ export async function sendSubscribeConfirm(
   unsubscribeUrl: string
 ): Promise<void> {
   const transport = createTransport();
+  const hint = contactHint();
   await transport.sendMail({
     ...sender(),
     to: email,
     subject: "确认订阅线报局每日精选",
-    text: `请点击下面的链接确认订阅：\n${confirmUrl}\n\n确认后每天会收到一封「今日精选」（最多 8 条线报）。\n如非本人操作，请忽略本邮件，不会有任何影响。\n\n退订：${unsubscribeUrl}`,
+    text: `请点击下面的链接确认订阅：\n${confirmUrl}\n\n确认后每天会收到一封「今日精选」（最多 8 条线报）。\n如非本人操作，请忽略本邮件，不会有任何影响。\n\n退订：${unsubscribeUrl}${hint.text}`,
     html:
       `<p>请点击下面的按钮确认订阅：</p>` +
       `<p><a href="${escapeHtml(confirmUrl)}" style="display:inline-block;padding:10px 20px;background:#1a6ee0;color:#fff;border-radius:6px;text-decoration:none">确认订阅</a></p>` +
       `<p style="color:#888;font-size:13px">确认后每天会收到一封「今日精选」（最多 8 条线报），随时可退订。</p>` +
-      `<p style="color:#888;font-size:13px">如非本人操作，请忽略本邮件，不会有任何影响。</p>`,
+      `<p style="color:#888;font-size:13px">如非本人操作，请忽略本邮件，不会有任何影响。</p>${hint.html}`,
     headers: {
       // RFC 2369 / RFC 8058：一键退订（邮箱客户端据此显示退订按钮）
       "List-Unsubscribe": `<${unsubscribeUrl}>`,

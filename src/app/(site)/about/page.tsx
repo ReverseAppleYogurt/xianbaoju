@@ -5,7 +5,14 @@ import type { Metadata } from "next";
 import Link from "next/link";
 
 import { parseChangelog, type ChangelogEntry } from "../../../lib/changelog";
-import { CONTACT_EMAIL, ICP_NUMBER, LEGAL_ENTITY } from "@/lib/site-config";
+import { contactChannels } from "@/lib/contact-channels";
+import {
+  CONTACT_EMAIL,
+  GROUP_NUMBER,
+  GROUP_QR_URL,
+  ICP_NUMBER,
+  LEGAL_ENTITY,
+} from "@/lib/site-config";
 
 export const metadata: Metadata = {
   title: "关于本站",
@@ -25,6 +32,14 @@ function readChangelog(): ChangelogEntry[] {
 }
 
 export default function AboutPage() {
+  const channels = contactChannels({
+    email: CONTACT_EMAIL,
+    groupNumber: GROUP_NUMBER,
+    groupUrl: GROUP_QR_URL,
+  });
+  const emailChannel = channels.find((channel) => channel.kind === "email");
+  const extraChannels = channels.filter((channel) => channel.kind !== "email");
+
   return (
     <>
       <div className="section-title" style={{ marginTop: 0 }}>
@@ -73,13 +88,13 @@ export default function AboutPage() {
               <br />
             </>
           ) : null}
-          {CONTACT_EMAIL ? (
+          {emailChannel ? (
             <>
-              联系邮箱：{CONTACT_EMAIL}
+              联系邮箱：{emailChannel.value}
               <br />
             </>
           ) : null}
-          {!LEGAL_ENTITY && !ICP_NUMBER && !CONTACT_EMAIL ? (
+          {!LEGAL_ENTITY && !ICP_NUMBER && !emailChannel ? (
             <>
               本站为个人运营的信息聚合站点，目前通过纯 IP
               方式提供访问；备案主体信息将在主管部门审核通过后公示。如需核实运营方或提出投诉，请通过
@@ -99,6 +114,27 @@ export default function AboutPage() {
           <br />
           友链交换：请先在站内上线本站链接，再提交申请。
         </p>
+        {extraChannels.length ? (
+          <p>
+            {extraChannels.map((channel, index) => (
+              <span key={channel.kind}>
+                {index > 0 ? <br /> : null}
+                {channel.label}：
+                {channel.href ? (
+                  <a
+                    href={channel.href}
+                    target={channel.kind === "groupLink" ? "_blank" : undefined}
+                    rel={channel.kind === "groupLink" ? "nofollow noopener noreferrer" : undefined}
+                  >
+                    {channel.value}
+                  </a>
+                ) : (
+                  channel.value
+                )}
+              </span>
+            ))}
+          </p>
+        ) : null}
 
         <h2 id="tech" style={{ fontSize: 15, margin: "22px 0 8px" }}>
           技术说明

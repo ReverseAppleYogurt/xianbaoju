@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { safeExternalHref } from "@/lib/safe-url";
-import { GROUP_NUMBER, GROUP_QR_URL } from "@/lib/site-config";
+import { contactChannels } from "@/lib/contact-channels";
+import { CONTACT_EMAIL, GROUP_NUMBER, GROUP_QR_URL } from "@/lib/site-config";
 
 export const metadata: Metadata = {
   title: "线报交流群",
@@ -11,8 +11,16 @@ export const metadata: Metadata = {
 };
 
 export default function AboutGroupPage() {
-  const qrHref = safeExternalHref(GROUP_QR_URL);
-  const hasGroup = Boolean(GROUP_NUMBER || qrHref);
+  const channels = contactChannels({
+    email: CONTACT_EMAIL,
+    groupNumber: GROUP_NUMBER,
+    groupUrl: GROUP_QR_URL,
+  });
+  const groupNumberChannel = channels.find((channel) => channel.kind === "group");
+  const groupLinkChannel = channels.find((channel) => channel.kind === "groupLink");
+  const groupLinkHref = groupLinkChannel?.href;
+  const emailChannel = channels.find((channel) => channel.kind === "email");
+  const hasGroup = Boolean(groupNumberChannel || groupLinkHref);
 
   return (
     <>
@@ -33,13 +41,13 @@ export default function AboutGroupPage() {
           className="panel"
           style={{ padding: "16px 18px", marginBottom: 18, textAlign: "center" }}
         >
-          {GROUP_NUMBER ? (
-            <div style={{ fontSize: 13, marginBottom: 12 }}>群号：{GROUP_NUMBER}</div>
+          {groupNumberChannel ? (
+            <div style={{ fontSize: 13, marginBottom: 12 }}>QQ群号：{groupNumberChannel.value}</div>
           ) : null}
-          {qrHref ? (
+          {groupLinkHref ? (
             <p style={{ fontSize: 13 }}>
               <a
-                href={qrHref}
+                href={groupLinkHref}
                 target="_blank"
                 rel="nofollow noopener noreferrer"
                 style={{ color: "var(--color-primary)" }}
@@ -66,6 +74,15 @@ export default function AboutGroupPage() {
           联系我们。
         </div>
       )}
+
+      {emailChannel?.href ? (
+        <p style={{ fontSize: 13, marginBottom: 18 }}>
+          联系邮箱：
+          <a href={emailChannel.href} style={{ color: "var(--color-primary)" }}>
+            {emailChannel.value}
+          </a>
+        </p>
+      ) : null}
 
       <div className="panel" style={{ padding: "16px 18px" }}>
         <h2 style={{ fontSize: 14, margin: "0 0 8px" }}>加群须知</h2>

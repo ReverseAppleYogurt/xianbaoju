@@ -40,6 +40,8 @@ const content = [
   "",
   "# ===== 站点展示信息（可选；留空时页面隐藏该字段，绝不显示【待填】占位）=====",
   "# 备案号下号后填 NEXT_PUBLIC_ICP_NUMBER，主体与邮箱建议由法务确认后填写",
+  "# 客服渠道：NEXT_PUBLIC_CONTACT_EMAIL / NEXT_PUBLIC_GROUP_NUMBER / NEXT_PUBLIC_GROUP_QR_URL 留空即隐藏；",
+  "# 改 NEXT_PUBLIC_* 后必须重新执行 docker compose up -d --build。",
   "NEXT_PUBLIC_SITE_NAME=线报局",
   "NEXT_PUBLIC_LEGAL_ENTITY=",
   "NEXT_PUBLIC_CONTACT_EMAIL=",

@@ -1,7 +1,21 @@
 import Link from "next/link";
-import { ICP_NUMBER, LEGAL_ENTITY, SITE_NAME } from "@/lib/site-config";
+import { contactChannels } from "@/lib/contact-channels";
+import {
+  CONTACT_EMAIL,
+  GROUP_NUMBER,
+  GROUP_QR_URL,
+  ICP_NUMBER,
+  LEGAL_ENTITY,
+  SITE_NAME,
+} from "@/lib/site-config";
 
 export default function Footer() {
+  const channels = contactChannels({
+    email: CONTACT_EMAIL,
+    groupNumber: GROUP_NUMBER,
+    groupUrl: GROUP_QR_URL,
+  });
+
   return (
     <footer className="footer">
       <div className="footer-inner">
@@ -10,6 +24,29 @@ export default function Footer() {
             <strong style={{ letterSpacing: 2 }}>{SITE_NAME}</strong>
             <span className="dim"> · 全网线报，一局掌握</span>
           </div>
+          {channels.length ? (
+            <div style={{ color: "var(--color-text-secondary)", marginBottom: 6 }}>
+              {channels.map((channel, index) => (
+                <span key={channel.kind}>
+                  {index > 0 ? " · " : ""}
+                  {channel.label}：
+                  {channel.href ? (
+                    <a
+                      href={channel.href}
+                      target={channel.kind === "groupLink" ? "_blank" : undefined}
+                      rel={
+                        channel.kind === "groupLink" ? "nofollow noopener noreferrer" : undefined
+                      }
+                    >
+                      {channel.value}
+                    </a>
+                  ) : (
+                    channel.value
+                  )}
+                </span>
+              ))}
+            </div>
+          ) : null}
           本站线报由程序采集与人工整理，价格与库存随时间变化，请以下单页为准。
           <br />
           {ICP_NUMBER ? `ICP 备案：${ICP_NUMBER} · ` : ""}

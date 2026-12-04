@@ -1,5 +1,14 @@
 # 变更记录
 
+## v0.9.37（2026-12-04）
+
+客服渠道与邮件可达性：邮箱 / QQ 群配置驱动上屏，发信链路统一 Reply-To。
+
+1. **客服渠道**：页脚与 `/about` 免责声明/联系区按 `NEXT_PUBLIC_CONTACT_EMAIL` / `NEXT_PUBLIC_GROUP_NUMBER` / `NEXT_PUBLIC_GROUP_QR_URL` 条件渲染；`/about/group` 改用同一清洗入口，留空或占位值不显示，外链强制 https + `nofollow noopener noreferrer`。
+2. **邮箱系统**：登录验证码、订阅确认信与每日精选在联系邮箱合法且非占位时附带 `replyTo` 与核实提示；SMTP 未配置的拒绝/降级行为不变，日志不再打印完整错误对象。
+3. **测试与护栏**：新增 `tests/contact-channels.test.ts` 与 `tests/mail.test.ts`（共 11 例），覆盖 mailto 注入、占位邮箱、QQ 群号、外链协议、Reply-To 与凭据不泄漏；`smoke.mjs` 补 `/about/group` 200。
+4. **证据**：本地 format / lint / typecheck / `npm test` 619/619 / `verify:constraints` / `check-docker` 全绿；独立评审复核无 blocking / major 问题。
+
 ## v0.9.36（2026-11-26）
 
 用户数据权利、机器可读副本与安全收口：把“能导出/能删除/能被 AI 正确引用/能自证”补齐。

@@ -140,7 +140,9 @@ export async function sendCodeAction(formData: FormData) {
     try {
       await sendLoginCode(email, code);
     } catch (err) {
-      console.error("[login] 验证码邮件发送失败", err);
+      console.error("[login] 验证码邮件发送失败", {
+        errorType: err instanceof Error ? err.name : "unknown",
+      });
       redirect(withNext(backTo(mode, email, "&error=send"), next));
     }
     redirect(sentPath(""));

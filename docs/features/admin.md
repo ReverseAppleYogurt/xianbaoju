@@ -74,6 +74,7 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 
 - **为什么是邮件**：Web Push 与 PWA 安装都被浏览器强制要求 HTTPS，本站备案前是纯 HTTP，技术上不可用；邮件是当前唯一能主动触达用户的渠道。
 - **双 opt-in**：`email_subscribers`（email/token/confirmed_at/unsubscribed_at，**不存 IP/UA**）。提交后只发确认信，**点确认链接才进发送列表**；防止「替他人订阅」把投诉率推高、拖垮发信域。未确认记录 30 天后由 daily 脚本清理（隐私政策已披露）。
+- **联系邮箱作 Reply-To**：`NEXT_PUBLIC_CONTACT_EMAIL` 配成合法且非占位邮箱时，登录验证码、订阅确认信与每日精选都以它作 `replyTo`，验证码/确认信正文附一行核实提示；未配置或命中占位规则时不加该字段，发送与未配置 SMTP 时的降级行为均保持原样，SMTP 凭据不进邮件内容与日志。
 - **退订必须 POST**：`/api/unsubscribe` 的 GET 只渲染确认页，POST 才落库。原因：Outlook Safe Links / Proofpoint / Mimecast 会在投递时预取正文链接，GET 即退订会让用户毫不知情被退订（评审抓过的阻断项）。邮件同时带 `List-Unsubscribe` + `List-Unsubscribe-Post: List-Unsubscribe=One-Click`（RFC 8058，Gmail/Yahoo 2024 起对批量发信的硬要求）。
 - **选品**：1.2 万帖/天绝不逐帖推送，只发「过去 24h 最值得点的 8 条」（优先 `link_clicks` 热度，不足用最新补齐）。
 - **单一实现**：模板/选品在 `deploy/digest/digest-core.mjs`（纯 `.mjs`，不 import 任何 `.ts`）。cron 由 `deploy/digest-cron.sh` 在 active 容器内执行 `digest/send-digest.mjs`（Dockerfile runner 用 `COPY --from=builder /app/deploy/digest/ ./digest/`），单测 import 同一份 `digest-core.mjs`。宿主 `/srv/xianbaoju/node_modules` 不完整，禁止在宿主直接跑——历史故障：旧脚本 import `src/lib` 的 `.ts` 依赖链触发 `Cannot find package 'ip2region'`（见 BUG经验录 33.3/33.4）。

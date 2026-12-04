@@ -32,6 +32,7 @@ const ROUTES = [
   ["/push", 200],
   ["/subscribe", 200],
   ["/about", 200],
+  ["/about/group", 200],
   ["/huodong", 200],
   ["/about/privacy", 200],
   ["/about/terms", 200],

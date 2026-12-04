@@ -57,6 +57,18 @@ const clock = siteClock(parseTzOffset(process.env.TZ_OFFSET));
 const today = clock.now().slice(0, 10);
 const unsubscribeUrl = (token) => `${SITE}/api/unsubscribe?t=${encodeURIComponent(token)}`;
 
+const contactEmail = (process.env.NEXT_PUBLIC_CONTACT_EMAIL || "").trim();
+const contactAt = contactEmail.indexOf("@");
+const contactMailbox = contactAt > 0 ? contactEmail.slice(0, contactAt).toLowerCase() : "";
+const contactDomain = contactAt > 0 ? contactEmail.slice(contactAt + 1).toLowerCase() : "";
+const placeholderDomains = ["example.com", "example.org", "example.net", "test.com"];
+const replyTo =
+  /^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/.test(contactEmail) &&
+  !["you", "test", "example"].includes(contactMailbox) &&
+  !placeholderDomains.some((d) => contactDomain === d || contactDomain.endsWith(`.${d}`))
+    ? contactEmail
+    : "";
+
 async function run(db) {
   // 1) 当日幂等
   const already = digestRunOf(db, today);
@@ -162,6 +174,7 @@ async function run(db) {
     try {
       await transport.sendMail({
         from: process.env.SMTP_FROM || process.env.SMTP_USER || `no-reply@${host}`,
+        ...(replyTo ? { replyTo } : {}),
         to: sub.email,
         subject: `线报局 · 今日精选（${today}）`,
         text: digestText(items, SITE, unsub),
