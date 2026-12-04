@@ -2387,7 +2387,7 @@
 
 ## 五十、HTTPS 上线后的当前态同步：证书可达性、内部探针例外与验证四件套（2026-12-04）
 
-> 用户明确授权 HTTPS 上线、`root.txt` 暂缓。执行 agent：`https-exec`；独立评审 `https-reviewer`、独立监督 `https-supervisor` 并行；`https-docs` 只同步当前态文档。历史带日期章节与历史报告不改，本章只记当前态。共 5 条加一句话。
+> 用户明确授权 HTTPS 上线、`root.txt` 暂缓。执行 agent：`https-exec`；独立评审 `https-reviewer`、独立监督 `https-supervisor` 并行；`https-docs` 只同步当前态文档。历史带日期章节与历史报告不改，本章只记当前态。共 6 条加一句话。
 
 ### 50.1 证书签发 ≠ 公网可达（安全组是另一道门）
 
@@ -2419,9 +2419,15 @@
 - **教训**：没拿到的内容不编造路径，没观察到的续期不写成已验证；域名与 www 的解析/拦截状态要持续看，而不是一次通过就封档。
 - **落地证据 / 建议**：① `root.txt`：用户选择「先只上 HTTPS」、未提供内容与路径；执行中曾在 `/var/www/verification/root.txt` 误建一个 32 字节文件，但没有 nginx location，`https://xianbaoju.com/root.txt` 与 `/verification/root.txt` 均实测 404、未公开；2026-12-04T07:53:22Z 已移出 webroot 到 `/srv/xianbaoju/.deploy-backup/roottxt-quarantine-20261204T075322Z/root.txt` 并 chmod 600，需用户确认内容后再决定是否上线；② 证书续期：到期 2027-03-04 05:41:03 UTC，续期后复核 `nginx -t` 并重跑 `integrity-baseline.sh init`（certbot 会改写 nginx 基线）；③ www 与 DNSPod：`https://www.xianbaoju.com/` 本轮实测 200，解析与 webblock 状态仍需持续观察，异常再单独决策；④ 最终 commit SHA 由主 agent 在汇总提交后补写，本章不虚构版本号或 SHA。
 
-### 50.6 一句话
+### 50.6 HTTPS 跳转 server 放最前会让 prod-config 门禁误判
 
-> 证书签发不等于公网可达，安全组是另一道门；301 按 host 分流，`127.0.0.1` 的 80 必须留作内部探针；模板与实例是两层且会覆盖 22；验收走 301 / HSTS / CSP / Cookie Secure + 内部探针；`root.txt` 暂缓、证书续期与 www / DNSPod 继续观察。
+- **现象**：`9b2db8e` 把公网 80 的 301 server 放在模板最前；`check-prod-config.mjs` 只取第一个 `location / { ... }` 块，抓到的是只有 `return 301` 的跳转块，报「没有使用 xbj_page」，CI run `47293867618` step#10 FAIL（同 SHA 的 Docker/E2E 绿）。
+- **教训**：单块文本匹配型门禁对配置顺序敏感。新增 server 块时先确认门禁匹配的是哪个块；修复应调整模板顺序或让校验覆盖所有同类块，而不是给跳转块加无意义的 `limit_req`，也不是放宽断言。
+- **落地证据**：公网 80 跳转 server 移到模板末尾；内部 80 是显式 `default_server`，顺序不影响跳转与探针行为。本机 `node scripts/check-prod-config.mjs` 由 FAIL 转 PASS（11 项），`format:check` / `verify:constraints` / `check-docker` / `check-emergency` 64/64 / `check-test-imports` / `check-diff-scope` 10/10 全绿。
+
+### 50.7 一句话
+
+> 证书签发不等于公网可达，安全组是另一道门；301 按 host 分流，`127.0.0.1` 的 80 必须留作内部探针；模板与实例是两层且会覆盖 22；验收走 301 / HSTS / CSP / Cookie Secure + 内部探针；新增 server 块要照顾单块门禁的匹配顺序；`root.txt` 暂缓、证书续期与 www / DNSPod 继续观察。
 
 ## 五十一、备案验证文件与工具链静默拦截（2026-12-04）
 
