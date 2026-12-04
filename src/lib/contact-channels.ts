@@ -56,18 +56,44 @@ export function isGroupUrl(raw?: string): boolean {
 const QR_IMAGE_RE = /\.(?:png|jpe?g|webp|avif)$/i;
 
 /**
- * 群二维码图片直链：必须 https、通过安全 URL 结构校验、带图片后缀，
- * 并且必须与 /api/img 代理的 isStorableImage 口径一致——否则页面放行了图片，
- * 代理却以 403 拒绝（gif / 非 443 端口 / logo 路径都会被代理侧拒），用户看到破图。
- * 页面再经 imgProxyUrl 签名代理加载，让 CSP img-src 'self' 不必放通任意图床。
+ * 站内同源图片路径判定。反斜杠必须拒绝：浏览器按 WHATWG URL 把 `/\/evil.com/a.png`
+ * 解析成协议相对外链 https://evil.com/a.png，会绕过 /api/img 签名代理；
+ * 生产 CSP img-src 'self' 会把它拦成破图，dev（CSP 关闭）则真实外带访客 IP/Referer。
+ */
+function isSameOriginQrPath(value: string): boolean {
+  return (
+    value.startsWith("/") &&
+    !value.startsWith("//") &&
+    !value.includes("\\") &&
+    value.length <= 2048 &&
+    !/[\u0000-\u001f\u007f\s]/.test(value)
+  );
+}
+
+/**
+ * 群二维码图片：两种来源。
+ * - 站内同源绝对路径（/group-qr.png，文件放 public/）：CSP img-src 'self' 直接放行，
+ *   不经代理，零外链依赖；拒绝 //、反斜杠、控制字符与伪装后缀。
+ * - 公网 https 直链：必须过 safeGroupUrl + isStorableImage（与 /api/img 代理同口径），
+ *   否则页面放行、代理 403（gif / 非 443 端口 / logo 路径）会变成破图；页面再经
+ *   imgProxyUrl 签名代理加载，CSP 不必放通任意图床。
  * 不配或非法时返回 null，页面不渲染图片。
  */
 export function groupQrImageSrc(raw?: string): string | null {
   const value = normalized(raw);
   if (!value) return null;
+  if (value.startsWith("/")) {
+    if (!isSameOriginQrPath(value)) return null;
+    return QR_IMAGE_RE.test(value.split(/[?#]/, 1)[0]) ? value : null;
+  }
   const safe = safeGroupUrl(value);
   if (!safe || !isStorableImage(safe)) return null;
   return QR_IMAGE_RE.test(new URL(safe).pathname) ? safe : null;
+}
+
+/** 同源图直接渲染，只有外链才需要 /api/img 签名代理；与放行分支共用同一判定 */
+export function isSameOriginGroupQr(src: string): boolean {
+  return isSameOriginQrPath(src);
 }
 
 /** 配置驱动地生成可展示客服渠道；没配或值像占位符时不返回任何渠道。 */

@@ -1,6 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { contactChannels, groupQrImageSrc } from "@/lib/contact-channels";
+import { contactChannels, groupQrImageSrc, isSameOriginGroupQr } from "@/lib/contact-channels";
 import { imgProxyUrl } from "@/lib/img-proxy";
 import { CONTACT_EMAIL, GROUP_NUMBER, GROUP_QR_IMAGE, GROUP_QR_URL } from "@/lib/site-config";
 
@@ -26,7 +26,7 @@ export default function AboutGroupPage() {
   const groupLinkHref = groupLinkChannel?.href;
   const emailChannel = channels.find((channel) => channel.kind === "email");
   const qrSource = groupQrImageSrc(GROUP_QR_IMAGE);
-  const qrSrc = qrSource ? imgProxyUrl(qrSource) : null;
+  const qrSrc = !qrSource ? null : isSameOriginGroupQr(qrSource) ? qrSource : imgProxyUrl(qrSource);
   const hasGroup = Boolean(groupNumberChannel || groupLinkHref || qrSrc);
 
   return (

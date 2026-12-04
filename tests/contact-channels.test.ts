@@ -7,6 +7,7 @@ import {
   contactChannels,
   groupQrImageSrc,
   isContactEmail,
+  isSameOriginGroupQr,
   isGroupNumber,
   isGroupUrl,
 } from "../src/lib/contact-channels.ts";
@@ -131,6 +132,31 @@ test("群二维码图片：https + 图片后缀放行，http/IP/非图片/危险
   }
 });
 
+test("群二维码支持站内同源路径，直接渲染不走代理；协议相对与伪装后缀拒绝", () => {
+  for (const src of ["/group-qr.png", "/img/qr.jpeg?v=2", "/qr.webp", "/a/b/q.avif#x"]) {
+    assert.equal(groupQrImageSrc(src), src, src);
+    assert.equal(isSameOriginGroupQr(src), true, src);
+  }
+  for (const src of [
+    "//evil.com/qr.png",
+    "/qr.gif",
+    "/qr.svg",
+    "/page.html?q=qr.png",
+    "/qr.png\u0000",
+    "/qr png.png",
+  ]) {
+    assert.equal(groupQrImageSrc(src), null, src);
+  }
+  // 反斜杠会被浏览器当协议相对外链解析，绕过 /api/img 代理
+  for (const src of ["/\\/evil.com/qr.png", "/\\evil.com/qr.png"]) {
+    assert.equal(groupQrImageSrc(src), null, src);
+    assert.equal(isSameOriginGroupQr(src), false, src);
+  }
+  assert.equal(isSameOriginGroupQr("https://qun.qq.com/qr.png"), false);
+  assert.equal(isSameOriginGroupQr("//evil.com/qr.png"), false);
+  assert.equal(isSameOriginGroupQr("/a".repeat(1025)), false);
+});
+
 test("页面放行的二维码 URL 必须能被 /api/img 代理接受，杜绝放行后破图", () => {
   const candidates = [
     "https://qun.qq.com/qr.png",
@@ -152,6 +178,7 @@ test("群二维码图片经同源代理展示，站点配置键与页面渲染�
   const page = readSource("src/app/(site)/about/group/page.tsx");
   assert.match(page, /groupQrImageSrc\(GROUP_QR_IMAGE\)/);
   assert.match(page, /imgProxyUrl\(qrSource\)/);
+  assert.match(page, /isSameOriginGroupQr\(qrSource\)/);
   assert.match(page, /export const dynamic = "force-dynamic"/);
   assert.match(page, /src=\{qrSrc\}/);
   assert.match(page, /eslint-disable-next-line @next\/next\/no-img-element/);
