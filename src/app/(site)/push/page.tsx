@@ -8,6 +8,9 @@ export const metadata: Metadata = {
   alternates: { canonical: "/push" },
 };
 
+const SUPPORT_QQ_GROUP = "1070858812";
+const CONTACT_QQ = "2045739951";
+
 type Channel = {
   id: string;
   name: string;
@@ -186,6 +189,33 @@ export default function PushPage() {
           </li>
           <li style={{ listStyle: "disc" }}>
             只有 Web Push 是你能自己开通的；其余五种属于站长级通道，需要联系站长配置（见下方说明）。
+          </li>
+        </ul>
+      </div>
+
+      <div className="panel" style={{ padding: "16px 18px", marginBottom: 18 }}>
+        <h2 style={{ fontSize: 14, marginBottom: 10 }}>
+          联系我们
+          <span className="dim" style={{ marginLeft: 8, fontSize: 12, fontWeight: "normal" }}>
+            配置通道、反馈问题、商务合作
+          </span>
+        </h2>
+        <ul
+          style={{
+            paddingLeft: 18,
+            margin: 0,
+            color: "var(--color-text-secondary)",
+            fontSize: 13,
+            lineHeight: 1.9,
+          }}
+        >
+          <li style={{ listStyle: "disc" }}>
+            QQ 群：<strong style={{ color: "var(--color-text)" }}>{SUPPORT_QQ_GROUP}</strong>
+            ——加群咨询推送配置、交流线报。
+          </li>
+          <li style={{ listStyle: "disc" }}>
+            问题反馈与商业合作：QQ{" "}
+            <strong style={{ color: "var(--color-text)" }}>{CONTACT_QQ}</strong>。
           </li>
         </ul>
       </div>
