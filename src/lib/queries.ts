@@ -20,6 +20,7 @@ import { stamp, stampMinutesAgo } from "./format";
 import { isStorableImage } from "./post-images";
 import { isAllowedUrl } from "./allowlist.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
+import { rankByDiscount, type DiscountCandidate, type RankedDeal } from "./discount";
 import { linkLabel } from "./shop-link.ts";
 import { EMPTY_FILTERS, MAX_PLATFORM, postFilterCacheKey, type PostFilters } from "./post-filters";
 import { LIST_POSTS_MAX_PAGE } from "./paging.ts";
@@ -1787,4 +1788,28 @@ export async function listRecentAutoReviewedIds(
     [since, limit]
   );
   return new Set(rows.map((r) => Number(r.post_id)));
+}
+
+export async function rankDeals(limit = 20): Promise<RankedDeal[]> {
+  // 候选要读整段正文，先夹住返回条数并给 SQL 设上限，避免大库一次请求把内存打满。
+  const clamped = Math.min(Math.max(1, Math.floor(Number(limit) || 0)), 50);
+  const since = stampMinutesAgo(1440);
+  const bucket = since.slice(0, 16);
+  const rows = await cached(`deals:24h:${bucket}`, 60_000, () =>
+    all<
+      DiscountCandidate & { channel_prefix: string; channel_color: string; channel_name: string }
+    >(
+      `SELECT p.id, p.title, p.content, p.coupon, p.price, p.price_flag, p.published_at,
+              c.prefix AS channel_prefix, c.color AS channel_color, c.name AS channel_name
+       FROM posts p JOIN channels c ON c.id = p.channel_id
+       WHERE p.status = 'published'
+         AND p.published_at >= ?
+         AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)
+         AND p.invalid_score < ?
+       ORDER BY p.published_at DESC
+       LIMIT 20000`,
+      [since, stamp(), INVALID_HIDE_SCORE]
+    )
+  );
+  return rankByDiscount(rows, clamped);
 }

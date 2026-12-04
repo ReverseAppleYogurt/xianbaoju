@@ -15,6 +15,7 @@ const STATIC_ASSET_RE = /\.(?:js|css|png|jpg|svg|ico|txt|xml|webmanifest|map)$/i
 const STATIC_PAGE_ROUTES = new Set([
   "/",
   "/app",
+  "/deal-rank",
   "/favorites",
   "/feedback",
   "/friend",

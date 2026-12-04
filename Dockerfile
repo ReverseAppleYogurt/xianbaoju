@@ -101,6 +101,10 @@ COPY --from=builder /app/scripts/backup.mjs ./scripts/backup.mjs
 # 这两个是纯 JS（只依赖镜像里已有的 better-sqlite3 / nodemailer），放在 deploy/digest/
 # 而非 runner 的 scripts/ 白名单目录——它们是 cron 运维脚本，不是应用运行期脚本。
 COPY --from=builder /app/deploy/digest/ ./digest/
+# QQ 群 17:00 日报同样在容器内由 cron exec 执行；漏拷会让 cron 因模块不存在失败。
+COPY --from=builder /app/deploy/discount-digest/ ./discount-digest/
+# 日报脚本直接 import src/lib 下的纯函数（standalone 构建不含 src/），必须一并带进镜像。
+COPY --from=builder /app/src/lib/ ./src/lib/
 
 # 入口脚本：以 root 启动 → chown 数据卷 → gosu 降权。原因见脚本头部注释
 # （bind mount ./data:/app/data 会覆盖镜像里 chown 好的属主，不修就是 EACCES）

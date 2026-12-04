@@ -27,6 +27,8 @@ const ROUTES = [
   ["/p/1", 200],
   ["/c/yaya", 200],
   ["/rank/1h", 200],
+  ["/deal-rank", 200],
+  ["/api/deal-rank", 200],
   ["/search?q=%E7%BA%B8%E5%B7%BE", 200],
   ["/nav", 200],
   ["/push", 200],
