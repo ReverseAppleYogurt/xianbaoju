@@ -4,7 +4,7 @@
  *
  * 只读校验 .github/workflows/cd.yml，不执行任何部署动作、不读 .env*。
  * 检查面：触发器 / 同 SHA 双绿门禁 / concurrency / 打包排除 / Secrets 与明文禁令 /
- *         部署与验收脚本 / uses 白名单。纯文本正则判定，不引入第三方依赖。
+ *         部署与验收脚本 / 证据回传与 artifact 上传 / uses 白名单。纯文本正则判定，不引入第三方依赖。
  *
  * 用法：
  *   node scripts/check-cd.mjs
@@ -232,16 +232,73 @@ function runChecks(raw) {
     "验收脚本失败必须令步骤 fail（exit 1 / set -e 等）"
   );
 
-  const uses = [...text.matchAll(/^\s*-\s*uses\s*:\s*(\S+)/gim)].map((m) =>
+  const uses = [...text.matchAll(/^\s*(?:-\s*)?uses\s*:\s*(\S+)/gim)].map((m) =>
     m[1].replace(/^["']|["']$/g, "")
   );
-  const badUses = uses.filter((u) => !/^actions\/checkout@/.test(u) && !/^\.\//.test(u));
+  const uploadUses = uses.filter((u) => /^actions\/upload-artifact@/.test(u));
+  check(
+    "artifact-upload-step",
+    uploadUses.length > 0,
+    uploadUses.length
+      ? `检测到 artifact 上传 action：${uploadUses.join(", ")}`
+      : "缺少 actions/upload-artifact 上传步骤"
+  );
+
+  const uploadWindow = uploadUses.length
+    ? windows(
+        lines,
+        (line) => /^\s*(?:-\s*)?uses\s*:\s*actions\/upload-artifact@/.test(line),
+        6
+      )[0] || ""
+    : "";
+  const uploadPath = mappingValue(uploadWindow, "path");
+  check(
+    "artifact-path-sha",
+    /\$\{\{\s*steps\.target\.outputs\.sha\s*\}\}/i.test(uploadPath) && /\bcd-/i.test(uploadPath),
+    `上传路径=${uploadPath.replace(/\s+/g, " ").trim() || "缺失"}，需包含目标 SHA`
+  );
+
+  const evidencePaths = [
+    "/var/log/xianbaoju-scheduled-deploy.log",
+    "/var/lib/xianbaoju/scheduled-deploy.last",
+    "/tmp/xbj-deploy/done/xianbaoju-$SHA.manifest",
+  ];
+  const missingEvidence = evidencePaths.filter((p) => !text.includes(p));
+  const hasVerifyOutput = /\btee\s+["']?artifacts\/cd-/i.test(text) && /PASS/i.test(text);
+  check(
+    "evidence-fetch",
+    /\bscp\s+/i.test(text) && missingEvidence.length === 0 && hasVerifyOutput,
+    missingEvidence.length
+      ? `缺少回传路径：${missingEvidence.join(", ")}`
+      : hasVerifyOutput
+        ? "已回传 deploy 日志/状态/manifest 与 verify PASS 输出"
+        : "verify-deployment.sh 的 PASS 输出未落盘归档"
+  );
+
+  const alwaysUpload = /if\s*:\s*\$\{\{\s*always\(\)/i.test(text);
+  const failureCapture = /\|\|\s*deploy_rc=\$\?/.test(text);
+  const finalFail = /deploy_rc[^\n]*-ne\s*0[\s\S]{0,200}\bexit\s+1\b/.test(text);
+  check(
+    "failure-evidence-fail",
+    alwaysUpload && failureCapture && finalFail,
+    !alwaysUpload
+      ? "上传步骤需 always()，失败路径也要上传证据"
+      : !failureCapture
+        ? "部署/验收失败需被捕获为 deploy_rc 而非立即退出"
+        : !finalFail
+          ? "回传证据后仍需以非零退出码令 job 失败"
+          : "失败路径仍回传证据，且最终 exit 1"
+  );
+
+  const badUses = uses.filter(
+    (u) => !/^actions\/(?:checkout|upload-artifact)@/.test(u) && !/^\.\//.test(u)
+  );
   check(
     "no-third-party-actions",
     badUses.length === 0,
     badUses.length
       ? `非白名单 action：${badUses.join(", ")}`
-      : `uses 共 ${uses.length} 项，均为 checkout/本地`
+      : `uses 共 ${uses.length} 项，均为 checkout/upload-artifact/本地`
   );
 
   return rows;
@@ -292,8 +349,26 @@ const GOOD = [
   "          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}",
   "          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}",
   "        run: |",
+  '          SHA="${{ github.sha }}"',
   "          bash scripts/scheduled-deploy.sh",
   "          bash scripts/verify-deployment.sh || exit 1",
+  '          EVIDENCE_DIR="artifacts/cd-$SHA"',
+  '          mkdir -p "$EVIDENCE_DIR"',
+  "          deploy_rc=0",
+  "          ( bash scripts/scheduled-deploy.sh ) || deploy_rc=$?",
+  '          scp /var/log/xianbaoju-scheduled-deploy.log "$EVIDENCE_DIR/scheduled-deploy.log"',
+  '          scp /var/lib/xianbaoju/scheduled-deploy.last "$EVIDENCE_DIR/scheduled-deploy.last"',
+  '          scp /tmp/xbj-deploy/done/xianbaoju-$SHA.manifest "$EVIDENCE_DIR/xianbaoju-$SHA.manifest"',
+  '          bash scripts/verify-deployment.sh | tee "artifacts/cd-$SHA/verify-deployment-$SHA.log"',
+  '          echo "PASS sha=$SHA verify=deploy/verify-deployment.sh"',
+  "          collect_rc=0",
+  '          if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then exit 1; fi',
+  "      - name: 归档证据",
+  "        if: ${{ always() }}",
+  "        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4",
+  "        with:",
+  "          name: cd-${{ steps.target.outputs.sha }}",
+  "          path: artifacts/cd-${{ steps.target.outputs.sha }}/",
 ].join("\n");
 
 const BAD_CASES = [
@@ -331,13 +406,43 @@ const BAD_CASES = [
   ["no-hardcoded-key", (s) => `${s}\n          KEY: '-----BEGIN OPENSSH PRIVATE KEY-----'\n`],
   ["no-hardcoded-ip", (s) => `${s}\n          HOST: 43.143.21.3\n`],
   ["no-hardcoded-password", (s) => `${s}\n          PASSWORD: hunter2\n`],
-  ["call-scheduled-deploy", (s) => s.replace("scheduled-deploy.sh", "deploy.sh")],
-  ["call-verify-deployment", (s) => s.replace("verify-deployment.sh", "check.sh")],
+  ["call-scheduled-deploy", (s) => s.replaceAll("scheduled-deploy.sh", "deploy.sh")],
+  ["call-verify-deployment", (s) => s.replaceAll("verify-deployment.sh", "check.sh")],
   [
     "verify-failure-fails",
-    (s) => s.replace("verify-deployment.sh || exit 1", "verify-deployment.sh || true"),
+    (s) =>
+      s
+        .replaceAll("verify-deployment.sh || exit 1", "verify-deployment.sh || true")
+        .replace("then exit 1; fi", "then exit 0; fi"),
   ],
   ["no-third-party-actions", (s) => `${s}\n      - uses: evilorg/action@v1\n`],
+  [
+    "artifact-upload-step",
+    (s) => s.replace("uses: actions/upload-artifact@", "uses: actions/checkout@"),
+  ],
+  [
+    "artifact-path-sha",
+    (s) =>
+      s.replace(
+        "path: artifacts/cd-${{ steps.target.outputs.sha }}/",
+        "path: artifacts/cd-latest/"
+      ),
+  ],
+  [
+    "evidence-fetch",
+    (s) => s.replace("/var/lib/xianbaoju/scheduled-deploy.last", "/var/lib/xianbaoju/other.last"),
+  ],
+  ["evidence-fetch", (s) => s.replace(/tee "artifacts\/cd-/u, "cat >/dev/null #")],
+  ["failure-evidence-fail", (s) => s.replace("if: ${{ always() }}", "if: ${{ success() }}")],
+  ["failure-evidence-fail", (s) => s.replace("|| deploy_rc=$?", "&& deploy_rc=$?")],
+  [
+    "failure-evidence-fail",
+    (s) =>
+      s.replace(
+        'if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then exit 1; fi',
+        'if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then exit 0; fi'
+      ),
+  ],
 ];
 
 function runSelfTest() {

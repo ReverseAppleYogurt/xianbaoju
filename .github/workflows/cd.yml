@@ -10,6 +10,9 @@
 #   DEPLOY_USER          SSH 用户名
 #   DEPLOY_KNOWN_HOSTS   可选：known_hosts 行；配置后 StrictHostKeyChecking=yes，未配置用 accept-new
 # GITHUB_TOKEN 由 github.token 注入，仅用于查询 Actions API（actions: read）。
+#
+# 证据归档：部署/验收无论成败都回传服务器日志、状态、manifest 与 verify PASS 输出，
+#           以 artifacts/cd-<sha>/ 上传；目录名、文件名与内容均带目标 SHA。
 name: CD
 
 on:
@@ -187,7 +190,7 @@ jobs:
           } >> "$MANIFEST"
           echo "::notice::package=$PKG manifest=$MANIFEST"
 
-      - name: 上传队列 → 蓝绿部署 → 验收
+      - name: 上传队列 → 蓝绿部署 → 验收 → 回传证据
         if: steps.docs.outputs.skip != 'true'
         timeout-minutes: 25
         env:
@@ -197,7 +200,17 @@ jobs:
           DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
           SHA: ${{ steps.target.outputs.sha }}
         run: |
-          set -euo pipefail
+          set -uo pipefail
+          evidence_dir="artifacts/cd-$SHA"
+          server_dir="$evidence_dir/server"
+          mkdir -p "$server_dir"
+          cp "$RUNNER_TEMP/cd-manifest.txt" "$evidence_dir/runner-cd-manifest.txt"
+          {
+            echo "target_sha=$SHA"
+            echo "ci_git_commit=$SHA"
+            echo "captured_at=$(date -u +%FT%TZ)"
+          } > "$evidence_dir/cd-meta.txt"
+
           : "${DEPLOY_SSH_KEY:?DEPLOY_SSH_KEY 未配置}"
           : "${DEPLOY_HOST:?DEPLOY_HOST 未配置}"
           : "${DEPLOY_USER:?DEPLOY_USER 未配置}"
@@ -219,32 +232,82 @@ jobs:
           manifest="xianbaoju-$SHA.manifest"
           queue="/tmp/xbj-deploy/queue"
           done_dir="/tmp/xbj-deploy/done"
+          remote_stage="/tmp/xbj-deploy/evidence-$SHA"
 
-          ssh "${ssh_opts[@]}" "$remote" "mkdir -p '$queue'"
-          scp "${ssh_opts[@]}" "$pkg" "$manifest" "${remote}:${queue}/"
+          deploy_rc=0
+          (
+            set -euo pipefail
+            ssh "${ssh_opts[@]}" "$remote" "mkdir -p '$queue'"
+            scp "${ssh_opts[@]}" "$pkg" "$manifest" "${remote}:${queue}/"
 
-          # scheduled-deploy.sh 自带 fail()/rollback()（deploy/scheduled-deploy.sh:119-152）；
-          # 失败时切回旧 upstream、停 standby、还原代码与 rollback 镜像 tag。
-          ssh "${ssh_opts[@]}" "$remote" \
-            "sudo -n bash /srv/xianbaoju/deploy/scheduled-deploy.sh --now '$queue/$pkg'"
+            # scheduled-deploy.sh 自带 fail()/rollback()（deploy/scheduled-deploy.sh:119-152）；
+            # 失败时切回旧 upstream、停 standby、还原代码与 rollback 镜像 tag。
+            ssh "${ssh_opts[@]}" "$remote" \
+              "sudo -n bash /srv/xianbaoju/deploy/scheduled-deploy.sh --now '$queue/$pkg'"
 
-          # flock 被占用时脚本 SKIP 却 exit 0（:44-48），必须确认包已被 --now 消费，避免假绿。
-          ssh "${ssh_opts[@]}" "$remote" \
-            "test ! -e '$queue/$pkg' && test -f '$done_dir/$pkg' && grep -q 'sha=$SHA ok=1' /var/lib/xianbaoju/scheduled-deploy.last || { echo 'deploy did not complete'; exit 1; }"
+            # flock 被占用时脚本 SKIP 却 exit 0（:44-48），必须确认包已被 --now 消费。
+            ssh "${ssh_opts[@]}" "$remote" \
+              "test ! -e '$queue/$pkg' && test -f '$done_dir/$pkg' && grep -q 'sha=$SHA ok=1' /var/lib/xianbaoju/scheduled-deploy.last || { echo 'deploy did not complete'; exit 1; }"
 
-          # docs/INDEX.md:195-198：读 active 指针取端口探活，不写死 3000。
-          ssh "${ssh_opts[@]}" "$remote" 'set -euo pipefail
-            active=$(cat /var/lib/xianbaoju/bluegreen.active)
-            port=${active##*|}
-            [ -n "$port" ] || { echo "empty active port"; exit 1; }
-            echo "active=$active port=$port"
-            code=000
-            for i in $(seq 1 12); do
-              code=$(curl -s -o /dev/null -m 5 -w "%{http_code}" "http://localhost:$port/api/health" || true)
-              [ "$code" = "200" ] && break
-              sleep 2
+            # docs/INDEX.md:195-198：读 active 指针取端口探活，不写死 3000。
+            # tee 把验收输出（含 PASS 行）落到 runner，供失败路径一并归档。
+            ssh "${ssh_opts[@]}" "$remote" "SHA='$SHA' bash -s" <<'REMOTE' | tee "artifacts/cd-$SHA/verify-deployment-$SHA.log"
+              set -euo pipefail
+              active=$(cat /var/lib/xianbaoju/bluegreen.active)
+              port=${active##*|}
+              [ -n "$port" ] || { echo "empty active port"; exit 1; }
+              echo "active=$active port=$port"
+              code=000
+              for i in $(seq 1 12); do
+                code=$(curl -s -o /dev/null -m 5 -w "%{http_code}" "http://localhost:$port/api/health" || true)
+                [ "$code" = "200" ] && break
+                sleep 2
+              done
+              [ "$code" = "200" ] || { echo "health=$code"; exit 1; }
+              cd /srv/xianbaoju
+              sudo -n env DOMAIN=xianbaoju.com bash deploy/verify-deployment.sh
+              echo "PASS sha=$SHA verify=deploy/verify-deployment.sh"
+            REMOTE
+          ) || deploy_rc=$?
+
+          # 部署/验收失败也回传证据：只取白名单文件，不碰私钥或 .env*。
+          collect_rc=0
+          (
+            set -euo pipefail
+            ssh "${ssh_opts[@]}" "$remote" "sudo -n install -d -m 755 '$remote_stage'"
+            for spec in \
+              "/var/log/xianbaoju-scheduled-deploy.log:scheduled-deploy.log" \
+              "/var/lib/xianbaoju/scheduled-deploy.last:scheduled-deploy.last" \
+              "/tmp/xbj-deploy/done/xianbaoju-$SHA.manifest:xianbaoju-$SHA.manifest"; do
+              src="${spec%%:*}"
+              name="${spec#*:}"
+              if ssh "${ssh_opts[@]}" "$remote" \
+                "sudo -n test -f '$src' && sudo -n install -m 644 '$src' '$remote_stage/$name'"; then
+                echo "captured=$src" >> "$evidence_dir/evidence-index.txt"
+              else
+                echo "missing=$src" >> "$evidence_dir/evidence-index.txt"
+                printf 'missing remote file: %s\n' "$src" > "$server_dir/$name.missing"
+              fi
             done
-            [ "$code" = "200" ] || { echo "health=$code"; exit 1; }
-            cd /srv/xianbaoju
-            sudo -n env DOMAIN=xianbaoju.com bash deploy/verify-deployment.sh || exit 1
-          '
+            scp "${ssh_opts[@]}" -r "${remote}:${remote_stage}/." "$server_dir/"
+          ) || collect_rc=$?
+          ssh "${ssh_opts[@]}" "$remote" "sudo -n rm -rf '$remote_stage'" >/dev/null 2>&1 || true
+
+          {
+            echo "deploy_rc=$deploy_rc"
+            echo "collect_rc=$collect_rc"
+            echo "cd_manifest_commit=$(sed -n 's/^commit=//p' "$evidence_dir/runner-cd-manifest.txt" | head -n 1)"
+          } >> "$evidence_dir/cd-meta.txt"
+          if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then
+            echo "::error::部署/验收或证据回传失败 deploy_rc=$deploy_rc collect_rc=$collect_rc"
+            exit 1
+          fi
+
+      - name: 归档部署证据
+        if: ${{ always() && steps.docs.outputs.skip != 'true' && steps.target.outputs.sha != '' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4（已核对 tag v4 指向该 commit）
+        with:
+          name: cd-${{ steps.target.outputs.sha }}
+          path: artifacts/cd-${{ steps.target.outputs.sha }}/
+          if-no-files-found: error
+          retention-days: 14

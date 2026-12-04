@@ -10,13 +10,21 @@
  *   2. nginx 模板给页面路由继承 server 级 10r/s，而 App Router 首屏会并发几十个
  *      RSC prefetch（实测 58 个 ?_rsc=），一半以上 429，导航随即失败。
  *
+ *  3) 2026-12-04 #47：实例靠手工补的 /root.txt（阿里妈妈验证）不在模板里，
+ *     setup-server.sh 重跑会覆盖；三个 server 块都要精确 location 直出 verification。
+ *
  * 这个脚本把「生产必须怎么配」变成 fail-fast：配置写错时 verify 直接红，
  * 不再依赖「记得改」「线上碰运气」。
+ *
+ * 用法：node scripts/check-prod-config.mjs [--self-test]
  */
 import fs from "node:fs";
 import path from "node:path";
 
 const ROOT = process.cwd();
+const selfTest = process.argv.includes("--self-test");
+const SERVER_LABELS = ["内部 80 default_server", "443", "公网 80 主域"];
+const VERIFICATION_ROOT = "/var/www/verification";
 const issues = [];
 const passes = [];
 
@@ -30,6 +38,86 @@ function envValue(text, key) {
   const m = new RegExp(`^${key}=(.*)$`, "m").exec(text);
   return m ? m[1].trim() : null;
 }
+
+function serverBlocks(text) {
+  return text.match(/^server\s*\{[\s\S]*?^\}/gm) ?? [];
+}
+
+function rootTxtOkay(block) {
+  const loc = /location\s*=\s*\/root\.txt\s*\{([\s\S]*?)\n {4}\}/.exec(block);
+  if (!loc) return false;
+  return new RegExp(`^\\s*root\\s+${VERIFICATION_ROOT}\\s*;`, "m").test(loc[1]);
+}
+
+// #47：三个 server 块都必须有 /root.txt 精确 location，root 指向 verification。
+// 旧 .negative.mjs 的夹具只有裸 location /，既无 server 块也无 __DOMAIN__ 占位符；
+// 只在真实模板形态下断言，避免把合成夹具误判为模板漂移。
+function checkRootTxtLocations(text) {
+  const result = { issues: [], passes: [] };
+  if (!/__DOMAIN__/.test(text) && !/^server\s*\{/m.test(text)) return result;
+
+  const blocks = serverBlocks(text);
+  if (blocks.length !== SERVER_LABELS.length) {
+    result.issues.push(
+      `deploy/nginx.conf 应有 3 个 server 块，当前 ${blocks.length} 个；` +
+        `/root.txt 必须覆盖内部 80、443 与公网 80。`
+    );
+    return result;
+  }
+
+  blocks.forEach((block, idx) => {
+    const label = SERVER_LABELS[idx];
+    if (rootTxtOkay(block)) {
+      result.passes.push(`deploy/nginx.conf ${label}: /root.txt 直出 ${VERIFICATION_ROOT}`);
+    } else {
+      result.issues.push(
+        `deploy/nginx.conf ${label} 缺少 location = /root.txt（root ${VERIFICATION_ROOT}）；` +
+          `重跑 setup-server.sh 会让 /root.txt 回到 301/404，阿里妈妈验证回归。`
+      );
+    }
+  });
+  return result;
+}
+
+function runSelfTest() {
+  const one = [
+    "server {",
+    "    location = /root.txt {",
+    `        root ${VERIFICATION_ROOT};`,
+    '        default_type "text/plain";',
+    "        access_log off;",
+    "    }",
+    "    location / {",
+    "        return 301 https://$host$request_uri;",
+    "    }",
+    "}",
+  ].join("\n");
+  const good = Array.from({ length: SERVER_LABELS.length }, () => one).join("\n");
+  const total = SERVER_LABELS.length;
+  const baseline = checkRootTxtLocations(good);
+  if (baseline.issues.length > 0) {
+    console.log("✘ 内存夹具基线未通过，负测无效");
+    for (const i of baseline.issues) console.log(`  ✘ ${i}`);
+    console.log(`\n负向用例：0/${total} 被正确捕获`);
+    process.exit(1);
+  }
+
+  let pass = 0;
+  for (let idx = 0; idx < total; idx++) {
+    const blocks = serverBlocks(good);
+    blocks[idx] = blocks[idx].replace(/location\s*=\s*\/root\.txt\s*\{[\s\S]*?\n {4}\}\n?/, "");
+    const bad = checkRootTxtLocations(blocks.join("\n"));
+    const caught = bad.issues.some((i) => i.includes(SERVER_LABELS[idx]));
+    console.log(
+      `${caught ? "✔" : "✘"} 删除${SERVER_LABELS[idx]}的 /root.txt ${caught ? "被抓" : "未抓"}`
+    );
+    if (caught) pass++;
+  }
+  console.log(`\n负向用例：${pass}/${total} 被正确捕获`);
+  process.exit(pass === total ? 0 : 1);
+}
+
+if (selfTest) runSelfTest();
 
 function expectOff(rel, required) {
   const text = read(rel);
@@ -121,6 +209,10 @@ if (nginx === null) {
   } else {
     passes.push("deploy/nginx.conf: location / 使用 xbj_page");
   }
+
+  const rootTxt = checkRootTxtLocations(nginx);
+  issues.push(...rootTxt.issues);
+  passes.push(...rootTxt.passes);
 }
 
 // 3) 反向检查：E2E 与生产不能继续各说各话

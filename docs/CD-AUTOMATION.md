@@ -11,7 +11,7 @@
 | 批准原文 | 「同意你全自动流程多agent加速完成」 |
 | 资产 | 新增 `.github/workflows/cd.yml`（外循环资产） |
 | 理由 | 把 CI 双绿后的部署从人工 scp / `--now` 闭环为全自动，且锚定同一 SHA；减少人工盯守与重复打包 |
-| 影响面 | 仅新增一个 workflow：CI 工作流在 master push 成功时以 `workflow_run` 触发，另有 `workflow_dispatch`；工作流校验 CI+Docker 同 SHA 双绿后自动打包、scp 到服务器队列、触发 `scheduled-deploy.sh --now` 并验收，生产会被自动更新；纯文档/空提交跳过。失败走既有 `rollback()`，但切流属外部可见动作。不改 `ci.yml`/`docker.yml`/`scripts`/`verify` 判定链/`tests`/`docs`/`package.json`，不碰并发会话的 content-guard 改动 |
+| 影响面 | 仅新增一个 workflow：CI 工作流在 master push 成功时以 `workflow_run` 触发，另有 `workflow_dispatch`；工作流校验 CI+Docker 同 SHA 双绿后自动打包、scp 到服务器队列、触发 `scheduled-deploy.sh --now` 并验收，生产会被自动更新；纯文档/空提交跳过。失败走既有 `rollback()`，但切流属外部可见动作。不改 `ci.yml`/`docker.yml`/`scripts/verify.mjs`/`scripts/check-constraints.mjs` 判定链/`tests`/`package.json`；后续按人类「其余按推荐执行」批准，另新增 `scripts/check-cd.mjs`（静态门禁）与 `scripts/check-prod-config.mjs` 的 `/root.txt` 断言（见 #47），只增检查不放宽既有断言；不碰并发会话的 content-guard 改动 |
 | 未覆盖的批准 | 本次批准**只**覆盖新增 `cd.yml` 及其凭据注入；不等同于批准改 `constraints.json` 的 `rules` 数组、`tests/**` 既有断言、`ci.yml` / `docker.yml` 的判定逻辑、`scripts/verify.mjs` / `scripts/check-constraints.mjs` 的判定逻辑。这些仍按 `AGENTS.md:126` 逐次人类批准 |
 
 **请求修改外循环资产 + 理由 + 影响面（按 `AGENTS.md:132` 单列）**
@@ -59,6 +59,11 @@ sudo -n bash deploy/verify-deployment.sh（在服务器 /srv/xianbaoju 下执行
 成功：DEPLOY_OK sha/window/active=ciying-web(-g):3000|3001 + 包归档 /tmp/xbj-deploy/done + 本步绿
 失败：scheduled-deploy.sh 的 fail() → rollback() 自动执行；
       人工按第 5 节复核 active 指针与 ciying-xianbao:rollback tag，必要时手工完成整包回滚
+  ↓
+全自动归档（无需人工 scp）：工作流从服务器回传 /var/log/xianbaoju-scheduled-deploy.log、
+      /var/lib/xianbaoju/scheduled-deploy.last、done 目录的 xianbaoju-<sha>.manifest
+      与 verify-deployment.sh 的 RESULT: PASS 输出到 runner 的 artifacts/cd-<sha>/，
+      再由 actions/upload-artifact 以 cd-<sha> 为名上传；失败也回传，但 job 仍 fail
 ```
 
 注：CD 自身的 active 探针只断言 HTTP 200（不解析 body 的 `"ok":true`）；前门 200 + CSP 头由 `scheduled-deploy.sh:196-206` 在切流前断言，`verify-deployment.sh` 再做整体验收。单次探针异常先复测再回滚（BUG经验录 20.4）。
@@ -89,7 +94,7 @@ sudo -n bash deploy/verify-deployment.sh（在服务器 /srv/xianbaoju 下执行
 
 | 编号 | 缺口 | 对 CD 的影响 | 状态 |
 | --- | --- | --- | --- |
-| #47 | 第三方验证文件靠手工 nginx location；模板 `deploy/nginx.conf` 无 `/root.txt`，重跑 `setup-server.sh` 会漂移 | CD 本身不改 nginx，但模板重跑会让验证文件公网 404；建议先补模板 + 断言，否则「上线成功」不等于验证可用 | 待落地，需人批准改模板 |
+| #47 | 第三方验证文件靠手工 nginx location；模板 `deploy/nginx.conf` 无 `/root.txt`，重跑 `setup-server.sh` 会漂移 | CD 本身不改 nginx，但模板重跑会让验证文件公网 404；建议先补模板 + 断言，否则「上线成功」不等于验证可用 | 模板已补 `/root.txt` 三个 server 块 + `check-prod-config` 断言，待现场复核（详见 `docs/ci-suggestions.md` #47） |
 | #44 | 带 `--prefix` 的部署包 + 陈旧 `xianbaoju-*` 目录污染构建上下文 | CD 打包必须输出**根级条目**且失败后清理新目录；否则 build 会因双份源码失败 | 待落地（CD 打包侧必须自行规避） |
 | #45 | backup-drill 按文件名倒序误选旧备份 | 回滚演练证据可能假红；CD 回滚后验收不要依赖文件名顺序选备份 | 2026-12-02 已关闭（mtime 排序 + 正则过滤 + 负测），回滚演练仍需现场确认 |
 
@@ -111,10 +116,11 @@ sudo -n bash deploy/verify-deployment.sh（在服务器 /srv/xianbaoju 下执行
 
 ## 6. 验收证据
 
-**先说清楚边界：`cd.yml` 本身没有上传 `artifacts/` 的步骤。** 证据分三处：CI 上传的 Actions artifact、CD workflow 日志、生产机现场文件。
+**证据分三处：CD 全自动归档上传的 Actions artifact（`artifacts/cd-<sha>/`）、CI 上传的 Actions artifact、CD workflow 日志与生产机现场文件。** CD 成功后由工作流把服务器证据回传到 runner 的 `artifacts/cd-<sha>/` 并用 `actions/upload-artifact` 上传；失败也回传，但 job 仍 fail。不再需要人工 `scp` 回证据。
 
 1. **CI 证据（artifact）**：在 CD manifest 给出的 CI run（run_id/url）里下载 `verify-evidence` artifact，解压后的 `artifacts/*.json`（如 `verify-ci-<sha>.json`）必须满足 `mode=full`、`ok=true`、`failed=0`、`skipped=0`、步骤齐全、`gitCommit == <sha>`。CI 用 `scripts/check-evidence.mjs` 做机器校验；只上传 `*.json`，完整日志留在 runner。Docker 证据：manifest 里 docker.yml 的 run_id/url，`head_sha` 与 CI 同一 SHA 且 conclusion=success。
 2. **CD 证据（Actions 日志）**：双绿门禁 `gate sha=<sha> ci.yml=success docker.yml=success`；`cd-manifest.txt` 的 `commit` / `gate` / 两个 run_id/url / `package` / `sha256` / `generatedAt` / `trigger`；消费校验通过；`active=... port=...` 与 `health=200`；`verify-deployment.sh` 的 `RESULT: PASS`（`check` 项全绿、`todo` 项如实列出）。
 3. **生产机现场证据**：`/var/log/xianbaoju-scheduled-deploy.log` 中 `DEPLOY_START sha=...` → `DISK_PREFLY` → `EVIDENCE ...` → `DEPLOY_OK sha=<sha> window=<s>s active=ciying-web(-g):3000|3001`；`/var/lib/xianbaoju/scheduled-deploy.last` 的 `... sha=<sha> ok=1 window=...s active=...`；`/tmp/xbj-deploy/queue/` 无该包、`/tmp/xbj-deploy/done/` 有该包与同名 `.manifest`。失败时日志必须有 `FAIL ...` + `ROLLBACK begin/done`，并留 active 指针与 tag 复核记录。
+4. **CD 全自动归档（Actions artifact）**：`artifacts/cd-<sha>/` 由工作流从服务器回传后通过 `actions/upload-artifact` 以 `cd-<sha>` 为名上传（14 天保留，`if-no-files-found: error`），包含 `server/scheduled-deploy.log`（源 `/var/log/xianbaoju-scheduled-deploy.log`）、`server/scheduled-deploy.last`（源 `/var/lib/xianbaoju/scheduled-deploy.last`）、`server/xianbaoju-<sha>.manifest`（源 done 目录）、`verify-deployment-<sha>.log`（含 `RESULT: PASS` 与 `PASS sha=<sha>` 行）、`runner-cd-manifest.txt`、`cd-meta.txt`、`evidence-index.txt`。失败时归档步骤以 `always()` 同样回传日志与状态供排障，但 job 仍 fail。
 
-**核对方法**：把 CI 证据 `gitCommit`、CD manifest `commit`、包 `.manifest` 的 `commit`、`scheduled-deploy.last` 的 `sha`、`DEPLOY_OK sha` **五处对齐到同一 commit**；任一为 `null`、指向父提交，或 `ok=false` / `failed>0` / `mode=only`，都**不得**宣布 CD 成功。若要把验收结果落盘，人工 `scp` 回 `artifacts/deploy-verify-<sha>.txt`（工作流不会自动写本仓库 `artifacts/`）。证据缺口如实写进交付物，不用口头结论替代。
+**核对方法**：把 CI 证据 `gitCommit`、CD manifest `commit`、包 `.manifest` 的 `commit`、`scheduled-deploy.last` 的 `sha`、`DEPLOY_OK sha` **五处对齐到同一 commit**；任一为 `null`、指向父提交，或 `ok=false` / `failed>0` / `mode=only`，都**不得**宣布 CD 成功。归档证据以 `artifacts/cd-<sha>/` 为准：核对 `scheduled-deploy.last` 的 `sha=<sha> ok=1`、done 目录 `.manifest` 的 `commit` 与 `DEPLOY_OK sha` 一致，以及 `verify-deployment.sh` 的 `RESULT: PASS` 输出无失败项；不再需要人工 `scp`。证据缺口如实写进交付物，不用口头结论替代。
