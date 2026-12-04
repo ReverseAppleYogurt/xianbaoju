@@ -2776,3 +2776,51 @@
 ### 57.6 一句话
 
 > 任务没完成也可以记经验——记的是可迁移的排查路径而不是代码；后台「已获得」不等于网关可用，先对 scopeId 再做差集；并发文件提交用「备份 → HEAD 重建 → 提交 → 还原」，提交后用 numstat 证明没混别人的活；密钥/PID 全程脱敏，聊天暴露的密钥要轮换。
+
+---
+
+## 五十八、新站「上线即搜不到」的正确归因与验证文件落盘：先证技术无故障，再谈收录（2026-12-04）
+
+> 本轮没有改 SEO/GEO 代码、没有改 sitemap、没有改 robots——这些早已就绪。用户反馈「各大搜索引擎搜 xianbaoju / 线报局都搜不到本站」，经排查根因是「从未向搜索引擎提交站点 + 新站考察期」，不是实现缺陷。过程中落地了百度验证文件，并踩到 `.html` 文件被 Next.js 当页面路由的坑，最终用 nginx 精确 location 解决。
+
+### 58.1 现象：SEO/GEO 主体已上线，但搜索引擎零收录
+
+- **现象**：`site:xianbaoju.com` 在 WebSearch 与 cn.bing.com 实测零命中；搜「线报局」被「卡哥线报局」等公众号占位。线上 `robots.txt`、sitemap、JSON-LD、canonical、ICP 备案号全部正确。
+- **教训**：**「上线了」不等于「被收录了」**。收录有三个独立阶段：①技术可被抓取（robots/meta/SSR/sitemap）→ ②搜索引擎知道这个站（站长平台验证 + 主动提交）→ ③搜索引擎愿意收录（新站考察期 + 内容质量 + 外链）。第一阶段就绪不代表第二、三阶段自动发生，不要回头改已经正确 SEO 代码。
+- **落地证据**：`docs/SEO-GEO管理手册.md:6` 已记录放行锚点 `eec6451` + `7841640`；本轮实测 `site:` 零命中，两者并不矛盾。
+
+### 58.2 排查顺序：先用四条命令排除技术故障，再下「未提交」结论
+
+- **现象**：用户直觉是「SEO 没做好」，但代码侧已经过 L1 放行，盲目改代码会引入回归。
+- **教训**：遇到「搜不到」按此顺序证伪技术原因——①**模拟爬虫 UA 抓首页**：`curl -A <Baiduspider|Googlebot|bingbot|Sogou>` 全部应 200 且返回完整 SSR（245KB），证明无 UA 封禁；②**查 `X-Robots-Tag`**：首页/详情/sitemap/llms 全部应为 `none`，无 `noindex`；③**解析 sitemap-index 全分片探活**：38/38 全部 200 `application/xml`，声明 39 个子 sitemap；④**查 DNS TXT 与验证 meta**：TXT 为空、首页无 `google-site-verification`/`msvalidate.01`，直接坐实「从未验证提交」。四条都过 → 结论就是未提交，不是代码问题。
+- **落地证据**：Baiduspider/Googlebot/bingbot/Sogou 四种 UA 全部 `HTTP 200 ~245KB`；`X-Robots-Tag: none` 全站一致；sitemap.xml 5038 URL 全 HTTPS、无 localhost；sitemap-index 39 条声明全可访问。
+
+### 58.3 坑：`.html` 验证文件放 `public/` 返回 404，真正生效的是 nginx 精确 location
+
+- **现象**：把百度验证文件 `baidu_verify_*.html` 放进 `/srv/xianbaoju/public/` 后，线上仍返回 Next.js 404 页面（带 `noindex`）；对照实验把同样内容存为 `.txt` 放同目录，也是 404。
+- **教训**：**不要假设 Next.js 会 serve `public/` 下所有文件**——`.html` 被当页面路由匹配，`.txt` 在同目录也不生效，真正让既有 `jd_root.txt`/`xianbaoju.txt` 可访问的是 nginx 的 `location = /文件名 { root /var/www/verification; }` 精确规则。遇到验证文件落盘，先 `grep -n 'location = ' /etc/nginx/sites-available/xianbaoju` 看既有模式，照抄而不是发明新路径。改 nginx 前必须备份 + `nginx -t` 通过才 reload，失败立即回滚。
+- **落地证据**：`/srv/xianbaoju/public/` 下 `.html` 与 `.txt` 均 404，而 `/var/www/verification/` 下既有文件全部 200；备份 `/srv/xianbaoju/.deploy-backup/20261204-205211/xianbaoju.nginx.conf.bak`，3 个 server 块各插入一条精确 location，`nginx -t` PASS 后 reload，www 与裸域双入口均 200/32 字节/内容精确匹配。
+
+### 58.4 坑：把三家搜索引擎的验证方式混为一谈
+
+- **现象**：告诉用户「百度搜索资源平台选 DNS TXT 验证」，用户在百度后台找不到该选项。
+- **教训**：**百度只有「文件验证」和「HTML 标签验证」两种**（旧文档提过 CNAME 已下线），DNS TXT 是 Bing Webmaster Tools / Google Search Console 的方式。给操作指引前必须确认平台当前支持的验证方式，不要凭印象把三家混说。另外大陆网络无法访问 Google 时，Bing 的正确路径不是「Google 账号一键导入」，而是单独用 DNS TXT 验证。
+- **落地证据**：百度官方帮助中心（ziyuan.baidu.com/college/articleinfo?id=267）明确列出两种验证方式；用户实测百度后台无 DNS TXT 选项，已更正指引。
+
+### 58.5 坑：并发会话给验证文件加尾部换行，线上与仓库字节不一致
+
+- **现象**：线上验证文件 32 字节（与百度原始文件逐字节一致），仓库 HEAD 的文件却是 33 字节（多一个 `0a` 换行）——并发会话提交 `6b670f6` "add trailing newline to Baidu verification file"。
+- **教训**：**验证文件是「字节敏感」资产，不是普通源码**——尾部换行看起来无害，但百度给的原始 token 就是 32 字节，任何差异都是复检风险。遇到并发会话改动验证文件，不要假设「新版本更好」，以平台原始文件为准覆盖服务器两处落点（`/var/www/verification/` 与 `public/`），并用 `stat -c '%s'` + 逐字节比对确认。
+- **落地证据**：仓库文件 hex 末尾 `...75 39 0a`（33 字节），服务器 reinstall 后两处均 32 字节，`curl` 实测 `exact_match=True`。
+
+### 58.6 未覆盖项与建议
+
+- **现象**：百度已验证并提交普通收录，但收录结果未出现；Bing / Google / 搜狗 / 360 / 神马均未验证；sitemap 尚未在任何平台提交。
+- **建议 1（推荐）**：在百度「普通收录 → sitemap」提交 `https://xianbaoju.com/sitemap-index.xml`（覆盖 5000 条之外的历史帖，比主表更全）。
+- **建议 2**：Bing 用 DNS TXT 单独验证（大陆可直连，不要走 Google 导入路径），验证后提交同一 sitemap；Bing 收录会同步喂给 Copilot / ChatGPT 搜索，是 GEO 关键入口。
+- **建议 3**：搜狗 / 360 用文件或 meta 标签验证，神马依赖百度验证后可导入；优先级低于百度与 Bing。
+- **建议 4**：把「本次 nginx 精确 location」补进仓库 `deploy/nginx.conf` 模板，防止重跑 `setup-server.sh` 覆盖导致验证失效——这是服务器侧漂移与仓库模板不一致的已知风险。
+
+### 58.7 一句话
+
+> 「上线即搜不到」先证技术无故障（爬虫 UA / X-Robots-Tag / sitemap 全探活 / DNS TXT 为空），再下「未提交」结论；验证文件落盘照抄 nginx 既有精确 location 模式，不要假设 Next.js 会 serve `public/`；百度只有文件/HTML 标签两种验证，DNS TXT 是 Bing/Google 的；验证文件字节敏感，并发会话加的换行也要以原始文件为准覆盖。
