@@ -44,6 +44,11 @@ jobs:
           node scripts/check-guards.mjs
           node scripts/check-guards.negative.mjs
 
+      # 2026-12-04：CD here-doc 缩进事故后新增。cd.yml 生成的 shell 在解析阶段
+      # exit 2，所有既有门禁全绿；这里对 workflows 的 run: | 块跑 bash -n。
+      - name: Workflow shell 语法门禁
+        run: node scripts/check-workflow-shell.mjs
+
       # 2026-11-22 约束下沉：改动路径必须落在 constraints.json 的
       # agentPathScope.writeAllow 内。独立前置门禁，不进 verify 的 14 步。
       # 基线取 push.before / PR base.sha；全 0 SHA 由脚本回退根提交（fail-closed）。

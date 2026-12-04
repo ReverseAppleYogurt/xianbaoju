@@ -231,6 +231,9 @@ function trustRootViolations(base, config, writable, forbidden) {
     // 并放宽 check-evidence 判定仍全绿」的信任根盲区（用户 2026-11-28 批准）。
     "scripts/verify.mjs",
     "scripts/check-evidence.mjs",
+    // 2026-12-04：workflow shell 语法门禁属放行判定链，同样纳入逐字比对。
+    "scripts/check-workflow-shell.mjs",
+    "scripts/check-workflow-shell.negative.mjs",
     ".github/workflows/ci.yml",
   ];
   for (const file of trustFiles) {
