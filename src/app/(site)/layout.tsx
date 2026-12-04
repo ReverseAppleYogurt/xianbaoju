@@ -1,3 +1,4 @@
+import BackToTop from "@/components/back-to-top";
 import ClickTracker from "@/components/click-tracker";
 import Footer from "@/components/footer";
 import Masthead from "@/components/masthead";
@@ -33,6 +34,7 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
       </div>
       <Footer />
       <ClickTracker />
+      <BackToTop />
     </>
   );
 }

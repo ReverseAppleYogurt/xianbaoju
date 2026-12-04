@@ -93,3 +93,36 @@ test("站内软导航：点频道链接不会落到错误页", async ({ page, er
   await expect(page.locator("text=页面渲染失败")).toHaveCount(0);
   expect(errors).toEqual([]);
 });
+
+test("回到顶部：滚动后固定显示，点击回到页面顶部", async ({ page, errors }) => {
+  await page.goto("/");
+  const button = page.locator(".back-to-top");
+  await expect(button).toHaveCount(1);
+  await expect(button).toHaveAttribute("aria-label", "回到顶部");
+  await expect(button).toBeHidden();
+
+  // hydration 完成时机在不同构建模式下不同：反复滚动直到组件响应，避免测到 SSR 空壳
+  await expect
+    .poll(
+      async () => {
+        await page.evaluate(() => {
+          window.scrollTo(0, 0);
+          window.scrollTo(0, 1200);
+        });
+        return button.getAttribute("data-visible");
+      },
+      { timeout: 15_000 }
+    )
+    .toBe("1");
+  await expect(button).toBeVisible();
+  await expect(button).toHaveCSS("position", "fixed");
+  await expect(button).toHaveCSS("right", "18px");
+  await expect(button).toHaveCSS("bottom", "18px");
+
+  await button.click();
+  await expect
+    .poll(() => page.evaluate(() => window.scrollY), { timeout: 10_000 })
+    .toBeLessThan(100);
+  await expect(button).toBeHidden();
+  expect(errors).toEqual([]);
+});

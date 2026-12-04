@@ -1242,6 +1242,67 @@ ol {
   color: #fdf8ee;
 }
 
+/* 回到顶部：滚过一屏后固定在右下角。z-index 低于灯箱(90)，打开图片时不压在上面；
+   上班模式右下角已有「退出」返回条，主题下直接让位。 */
+.back-to-top {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 80;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  min-width: 44px;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--bg-btn);
+  color: var(--color-text-secondary);
+  font-size: 12px;
+  letter-spacing: 1px;
+  cursor: pointer;
+  box-shadow: 0 6px 18px -8px rgba(28, 26, 23, 0.45);
+  transition:
+    color var(--transition-fast),
+    transform var(--transition-fast);
+}
+
+.back-to-top[data-visible="0"] {
+  display: none;
+}
+
+.back-to-top:hover {
+  color: var(--color-primary);
+  transform: translateY(-2px);
+}
+
+/* 不重复旧版 html/body 双选择器回退：check-theme-guard 要求该回退全站恰好一次 */
+:is(html[data-theme="work-theme"], body.work-theme) .back-to-top {
+  display: none;
+}
+
+@media (max-width: 720px) {
+  .back-to-top {
+    right: 12px;
+    bottom: 12px;
+    min-width: 40px;
+    height: 40px;
+    padding: 0;
+  }
+
+  .back-to-top-label {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .back-to-top {
+    transition: none;
+  }
+}
+
 /* ============================================================
    Post detail —— 卷宗正文
    ============================================================ */

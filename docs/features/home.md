@@ -3,7 +3,7 @@
 ## 入口
 
 - 路由：`src/app/(site)/page.tsx`（`export const dynamic = "force-dynamic"`，`page.tsx:12`）
-- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位 + 每行「感兴趣」星标）、`pagination.tsx`（数字分页）、`star-button.tsx`（游客 localStorage 标记）
+- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位 + 每行「感兴趣」星标）、`pagination.tsx`（数字分页）、`star-button.tsx`（游客 localStorage 标记）、`back-to-top.tsx`（站点 layout 挂载：滚动超过 400px 后在右下角固定显示，点击平滑回顶）
 - 数据层：`src/lib/queries.ts` → `listPosts`（`:101`，未缓存实现 `:116`）、`getChannels`（`:67`）、`getPlatforms`（`:89`）、`getActiveAds`（`:1005`）
 - 行转换：`src/lib/feed-items.ts` 的 `toFeedItems`；URL 解析/拼装：`src/lib/post-filters.ts`
 
