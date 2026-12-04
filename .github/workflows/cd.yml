@@ -267,7 +267,7 @@ jobs:
               cd /srv/xianbaoju
               sudo -n env DOMAIN=xianbaoju.com bash deploy/verify-deployment.sh
               echo "PASS sha=$SHA verify=deploy/verify-deployment.sh"
-            REMOTE
+          REMOTE
           ) || deploy_rc=$?
 
           # 部署/验收失败也回传证据：只取白名单文件，不碰私钥或 .env*。
