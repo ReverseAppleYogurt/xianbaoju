@@ -1,4 +1,5 @@
 import { safeExternalHref } from "./safe-url.ts";
+import { isStorableImage } from "./post-images.ts";
 
 export type ContactChannel = {
   kind: "email" | "group" | "groupLink";
@@ -48,6 +49,25 @@ function safeGroupUrl(raw?: string): string | null {
 
 export function isGroupUrl(raw?: string): boolean {
   return safeGroupUrl(raw) !== null;
+}
+
+// 群二维码只收静态图片后缀；svg/document 等即使 content-type 声明为图片也不展示。
+// 后缀在 pathname 上校验，避免 ?q=x.png 这类把查询参数伪装成图片。
+const QR_IMAGE_RE = /\.(?:png|jpe?g|webp|avif)$/i;
+
+/**
+ * 群二维码图片直链：必须 https、通过安全 URL 结构校验、带图片后缀，
+ * 并且必须与 /api/img 代理的 isStorableImage 口径一致——否则页面放行了图片，
+ * 代理却以 403 拒绝（gif / 非 443 端口 / logo 路径都会被代理侧拒），用户看到破图。
+ * 页面再经 imgProxyUrl 签名代理加载，让 CSP img-src 'self' 不必放通任意图床。
+ * 不配或非法时返回 null，页面不渲染图片。
+ */
+export function groupQrImageSrc(raw?: string): string | null {
+  const value = normalized(raw);
+  if (!value) return null;
+  const safe = safeGroupUrl(value);
+  if (!safe || !isStorableImage(safe)) return null;
+  return QR_IMAGE_RE.test(new URL(safe).pathname) ? safe : null;
 }
 
 /** 配置驱动地生成可展示客服渠道；没配或值像占位符时不返回任何渠道。 */

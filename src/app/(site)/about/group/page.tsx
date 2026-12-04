@@ -1,7 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { contactChannels } from "@/lib/contact-channels";
-import { CONTACT_EMAIL, GROUP_NUMBER, GROUP_QR_URL } from "@/lib/site-config";
+import { contactChannels, groupQrImageSrc } from "@/lib/contact-channels";
+import { imgProxyUrl } from "@/lib/img-proxy";
+import { CONTACT_EMAIL, GROUP_NUMBER, GROUP_QR_IMAGE, GROUP_QR_URL } from "@/lib/site-config";
+
+// 二维码走 /api/img 签名代理：签名必须在请求期用运行时密钥生成，
+// 若被静态化会在 build 期固化，重启换密钥后图片 403 破图（与详情页同口径）。
+export const dynamic = "force-dynamic";
 
 export const metadata: Metadata = {
   title: "线报交流群",
@@ -20,7 +25,9 @@ export default function AboutGroupPage() {
   const groupLinkChannel = channels.find((channel) => channel.kind === "groupLink");
   const groupLinkHref = groupLinkChannel?.href;
   const emailChannel = channels.find((channel) => channel.kind === "email");
-  const hasGroup = Boolean(groupNumberChannel || groupLinkHref);
+  const qrSource = groupQrImageSrc(GROUP_QR_IMAGE);
+  const qrSrc = qrSource ? imgProxyUrl(qrSource) : null;
+  const hasGroup = Boolean(groupNumberChannel || groupLinkHref || qrSrc);
 
   return (
     <>
@@ -41,6 +48,29 @@ export default function AboutGroupPage() {
           className="panel"
           style={{ padding: "16px 18px", marginBottom: 18, textAlign: "center" }}
         >
+          {qrSrc ? (
+            <div style={{ marginBottom: 14 }}>
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img
+                src={qrSrc}
+                alt="线报局 QQ 群加群二维码"
+                width={240}
+                height={240}
+                style={{
+                  display: "block",
+                  width: 240,
+                  height: 240,
+                  maxWidth: "100%",
+                  margin: "0 auto",
+                  objectFit: "contain",
+                  borderRadius: 8,
+                }}
+              />
+              <div style={{ fontSize: 12, color: "var(--color-text-secondary)", marginTop: 8 }}>
+                用手机 QQ 扫一扫加群
+              </div>
+            </div>
+          ) : null}
           {groupNumberChannel ? (
             <div style={{ fontSize: 13, marginBottom: 12 }}>QQ群号：{groupNumberChannel.value}</div>
           ) : null}
