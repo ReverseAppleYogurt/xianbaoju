@@ -69,16 +69,23 @@ function createTransport() {
   const secure = port === 465;
   const user = process.env.SMTP_USER?.trim();
   const pass = process.env.SMTP_PASS ?? "";
-  return nodemailer.createTransport({
+  // 容器内 DNS 对 smtp.qq.com 优先返回 AAAA，而容器无 IPv6 外网路由；
+  // 不锁 IPv4 时 nodemailer 会先连 IPv6 并卡到超时，验证码邮件永远发不出去。
+  // tls.family 在运行时由 tls.connect 透传，但 nodemailer 的类型定义未收录，
+  // 故用变量承载选项（避开字面量的 excess property check），并保留 rejectUnauthorized
+  // 作为 tls.ConnectionOptions 的已知字段满足弱类型兼容。
+  const options = {
     host,
     port,
     secure,
+    tls: { family: 4, rejectUnauthorized: true },
     auth: user ? { user, pass } : undefined,
     // 不设超时的话 SMTP 服务器不响应会把整个调用挂住
     connectionTimeout: 10_000,
     greetingTimeout: 10_000,
     socketTimeout: 15_000,
-  });
+  };
+  return nodemailer.createTransport(options);
 }
 
 export function sender(env: Env = process.env) {
