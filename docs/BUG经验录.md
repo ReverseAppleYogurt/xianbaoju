@@ -2268,7 +2268,7 @@
 
 ## 四十七、部署磁盘预检与 sitemap 分片上限收口（2026-12-04）
 
-> 用户「继续」授权推进 SEO/GEO 发布后的两条遗留：ci-suggestions #46（蓝绿构建 ENOSPC）与 sitemap 分片上限 999 对不上 `listPosts` 页上限 200。两项均已改代码并补负测，发布前仍按 L1 核对 CI / Docker / E2E 与证据锚点。
+> 用户「继续」授权推进 SEO/GEO 发布后的两条遗留：ci-suggestions #46（蓝绿构建 ENOSPC）与 sitemap 分片上限 999 对不上 `listPosts` 页上限 200。两项均已改代码、补负测并按 L1 证据放行，发布记录见 47.4。
 
 ### 47.1 磁盘「够用」要按构建最坏增量算，不是按当下能启动容器算
 
@@ -2288,3 +2288,10 @@
 - **修法**：`src/lib/paging.ts` 导出唯一常量 `LIST_POSTS_MAX_PAGE=200`；`src/lib/seo-geo.ts` 用 `SITEMAP_MAX_EXTRA_PAGES = LIST_POSTS_MAX_PAGE - 1`，`src/lib/queries.ts` 的 `page`、`pages`（含搜索分支）三处封顶全部改引用该常量。主表已占 `listPosts` 第 1 页、第 N 片取第 N+1 页，所以 199 片 + 主表正好覆盖 100 万条；独立评审抓出「直接相等会多声明一片重复内容」后才补上这个减一。再增长应改游标分片，不是放宽页码上限。
 - **护栏与证据**：`tests/seo-geo.test.ts` 断言 `SITEMAP_MAX_EXTRA_PAGES = LIST_POSTS_MAX_PAGE - 1` 且 1e9 条时仍为 199（17/17）；`scripts/seo-geo-audit.mjs` 新增 `sitemap.page-cap-shared` 源码守卫并断言 `queries.ts` 不再出现 `Math.min(200, Math.max(1, Math.ceil(`（27/27）；`tests/paging.test.ts` 5/5。`artifacts/seo-geo-audit-page-cap.json` 为本轮自检证据。
 - **规则**：协议上限（sitemapindex 5 万文件）、业务上限（单文件 5000 URL）与查询上限（200 页）是三种不同语义；写注释解释不算收口，必须用同一个导出常量或机器守卫绑定。
+
+### 47.4 发布记录与生效边界（2026-12-04）
+
+- **放行证据**：代码提交 `7841640` 的 CI / Docker / E2E 全绿（run `47251968600` / `47251968611` / `47251968592`）；`artifacts/verify-ci-7841640.json` 为 `mode=full / ok=true / failed=0 / gitCommit=7841640 / 15/15 步 exit=0`，同包 `artifacts/guards-meta-ci-7841640.json` 为 `ok=true / failed=0 / guards=15`，其中 `check-deploy-preflight.mjs` 负测 15/15 全捕获。本地 `npm test` 607/607、typecheck / lint / format:check / verify:constraints 全 0；独立评审与监督复核后无阻断。
+- **上线结果**：蓝绿 `DEPLOY_OK sha=7841640 window=74s active=ciying-web-g:3001`；`artifacts/deploy-verify-7841640.txt` 为 `RESULT: PASS`，8 个 SEO 端点全部返回预期状态码与内容类型（含 `/subscribe` 200、`/p/999999999` 真 404），公网首页 200。tag `2026-12-04T02-36-09` 已推送，`.deploy-anchor` 从旧 `fa50de3` 同步为 `7841640`。
+- **生效边界（必须写清）**：本次部署由**旧版** `scheduled-deploy.sh` 执行——脚本自身在包解包时才被替换，因此 `DISK_PREFLY` / `DISK_LOW` 日志本次不会出现。远端核对线上脚本 SHA256 `e2941928...` 与本地完全一致，`MIN_FREE_GB` 护栏自**下一次**部署起生效；本次构建前 root 仅剩 10G、Build Cache 可回收 8.269GB，属于旧脚本仍能放行但新脚本会先清理的场景。
+- **未覆盖项与建议**：① 新护栏的真实清理路径尚未在生产触发，建议下次部署前观察 `DISK_PREFLY` → `DISK_LOW` → `DISK_AFTER_PRUNE`，若空间仍不足应主动 FAIL 而不是继续 build；② sitemap 199 片上限基于 100 万条规模，超过后应改游标分片，不要放宽 `LIST_POSTS_MAX_PAGE`；③ 域名 `xianbaoju.com` 仍受 DNSPod webblock 影响，线上审计走 IP 直连，域名侧解除需 ICP / 域名决策，不在本轮范围。
