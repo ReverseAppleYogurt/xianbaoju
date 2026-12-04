@@ -477,7 +477,7 @@ function runSelfTest() {
   console.log("CD 门禁自测（内存 _BAD_ 样本，不写盘）");
   for (const row of checks)
     console.log(`${row.ok ? "PASS" : "FAIL"} ${row.id.padEnd(24)} ${row.detail}`);
-  console.log(`结果：${ok ? "PASS" : "FAIL"}（反例 ${caught}/${BAD_CASES.length} 被抓）`);
+  console.log(`结果：${ok ? "PASS" : "FAIL"}（反例 ${caught}/${BAD_CASES.length} 被正确捕获）`);
   return { mode: "self-test", ok, failed, checks };
 }
 
