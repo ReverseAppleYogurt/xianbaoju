@@ -852,3 +852,13 @@
 - **建议约束**：① 把 `location = /root.txt`（以及 `jd_root.txt` 等已上线验证文件）补进 `deploy/nginx.conf` 的三个 server 块，让模板与实例一致；② 在 `scripts/check-prod-config.mjs` 加断言，检查每个 server 块都包含验证文件精确 location，缺任一块即 FAIL，并配负测（删掉一处必须红）；③ 若希望长期脱离手工，改为把验证文件纳入 `public/` 并在部署脚本里 `install -D -m 644` 到 `/var/www/verification/`，同时把该路径列入部署验收 curl 清单。
 - **豁免风险**：模板改动属外循环资产，需人批准后再改；不同备案/联盟系统的文件名与内容随时间变化，断言应检查「路径存在且直出 text/plain」，不要写死某一次的验证串；验证文件是公开可取的校验串，记录进文档不构成密钥泄露，但仍不得臆造内容。
 - **当前状态**：本轮只改实例 nginx 配置与文档，未改模板/CI/门禁；用户侧校验已通过。交人落地，落地后关闭本单。
+
+---
+
+## #48 请求修改外循环资产：新增全自动 CD 工作流 `.github/workflows/cd.yml`（2026-12-04，用户已批准；落地与前置项交人）
+
+- **审批留痕**：用户 2026-12-04 明确「同意你全自动流程多agent加速完成」，按 `AGENTS.md:121,126,132` 视为对**新增 `.github/workflows/cd.yml`** 的人类批准；完整「请求修改外循环资产 + 理由 + 影响面」与凭据清单见 `docs/CD-AUTOMATION.md`。批准范围仅限该新增工作流，不含 `constraints.json` 的 `rules`、`tests/**` 既有断言、`ci.yml` / `docker.yml` 判定逻辑或 `verify.mjs` / `check-constraints.mjs` 判定逻辑。
+- **理由与影响面**：把 CI 双绿后的部署从人工 scp / `--now` 闭环为全自动且锚定同一 SHA。实际实现仅新增 `.github/workflows/cd.yml`：`workflow_run` 只接 CI（master push success）+ `workflow_dispatch` 指定 40 位 SHA；API 校验 ci.yml/docker.yml 同 SHA 双绿→纯文档/空提交跳过→git archive 打包（排除 `.env*`/data/artifacts/.git/.deploy-backup）→scp 到 `/tmp/xbj-deploy/queue`→`sudo -n scheduled-deploy.sh --now`→消费校验→按 active 端口探活→`verify-deployment.sh`（显式 `sudo -n env DOMAIN=xianbaoju.com ...`，并因 docker.yml 30 分钟构建上限把双绿门禁等待放宽到 35 分钟）。不改 `ci.yml`/`docker.yml`/`scripts`/`verify` 判定链/`tests`/`docs`/`package.json`，不碰并发会话的 content-guard 改动。需用户提供 `DEPLOY_HOST`(43.143.21.3) / `DEPLOY_USER`(ubuntu) / `DEPLOY_SSH_KEY`（**无口令**私钥，写入 0600 临时文件不回显；推荐专用部署密钥）/ 可选 `DEPLOY_KNOWN_HOSTS`（配置后 `StrictHostKeyChecking=yes`，否则 `accept-new`）；`GITHUB_TOKEN` 由 `github.token` 注入，权限 `actions: read` + `contents: read`，仅查 Actions API，无需用户填写。
+- **落地前置项（需人决定先补哪些）**：#44 打包必须根级条目、不得带 `--prefix`，并清理陈旧 `xianbaoju-*` 目录（建议 CD 打包侧先规避）；#47 nginx 模板缺 `/root.txt`，重跑 `setup-server.sh` 会漂移，建议先补模板 + `check-prod-config.mjs` 断言；#45 已于 2026-12-02 关闭，回滚演练仍要现场确认默认参数选中最新备份。服务器还需确认脚本可执行、队列目录、`ubuntu` 免密 sudo、`verify-deployment.sh` 存在与 `MIN_FREE_GB=12` 磁盘护栏（#46）。
+- **回滚边界**：按 `docs/BUG经验录.md` 22.4，不能只 `cp` 回代码再 rebuild（三个服务共用 `latest`，旧镜像可能已被 prune）；必须同时恢复 `ciying-xianbao:rollback` tag 与 `bluegreen.active` 指针，并核对前门 200/CSP 头；单次探针失败先复测（20.4）。
+- **验收**：CI artifact `verify-evidence` 里 `artifacts/*.json` 的 `mode=full/ok=true/failed=0/skipped=0/gitCommit==<sha>`、Docker 同一 SHA 双绿、CD 日志的 `gate`/`cd-manifest.txt`/消费校验/active 端口 `health=200`/`verify-deployment.sh` 的 `RESULT: PASS`、生产机 `DEPLOY_OK sha=<sha>` 与 `/var/lib/xianbaoju/scheduled-deploy.last` 的 `sha=<sha> ok=1`、done 目录包与 `.manifest`。五处 SHA（CI gitCommit、CD manifest commit、包 manifest commit、last sha、DEPLOY_OK sha）对齐；任一缺口不得宣布 CD 成功。**注意 `cd.yml` 不上传本仓库 `artifacts/`**，落盘需人工 scp。

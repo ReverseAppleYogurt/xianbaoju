@@ -1,0 +1,250 @@
+# 线报局全自动 CD：master push 上的 CI 跑绿后，只部署「同一个 SHA」。
+#
+# 触发与锚点：
+#   workflow_run 只接 CI（master push / conclusion=success）；workflow_dispatch
+#   可显式指定 sha。两条路径都强制 40 位 SHA，绝不取「此刻 HEAD」（BUG经验录 32.3）。
+#
+# Secrets（仓库 Settings > Secrets and variables > Actions）：
+#   DEPLOY_SSH_KEY       SSH 私钥（无口令），仅用于登录部署机；写 0600 临时文件，绝不回显
+#   DEPLOY_HOST          部署机地址
+#   DEPLOY_USER          SSH 用户名
+#   DEPLOY_KNOWN_HOSTS   可选：known_hosts 行；配置后 StrictHostKeyChecking=yes，未配置用 accept-new
+# GITHUB_TOKEN 由 github.token 注入，仅用于查询 Actions API（actions: read）。
+name: CD
+
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: 要部署的 40 位 commit SHA（必须已有同 SHA 的 CI/Docker 双绿）
+        required: false
+        type: string
+
+# 全局单锁：部署中途取消会留下半切流状态，所以排队而不是 cancel。
+concurrency:
+  group: cd-xianbaoju-deploy
+  cancel-in-progress: false
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  deploy:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_branch == 'master')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      # 所有外部输入先经 env 再校验，不把 ${{ }} 直接拼进 run（防脚本注入）。
+      - name: 锁定目标 SHA
+        id: target
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          DISPATCH_SHA: ${{ inputs.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            SHA="$DISPATCH_SHA"
+          elif [ "$EVENT_NAME" = "workflow_run" ]; then
+            SHA="$RUN_SHA"
+          else
+            echo "::error::unsupported event"; exit 1
+          fi
+          printf '%s' "$SHA" | grep -Eq '^[0-9a-f]{40}$' || {
+            echo "::error::目标 SHA 必须是 40 位小写十六进制"; exit 1
+          }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+
+      # 仅 checkout 这一个 action；固定 SHA + 全历史（纯文档判定要 diff 父提交）。
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.target.outputs.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 双绿门禁（同一 SHA 的 ci.yml + docker.yml 均 success）
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          set -euo pipefail
+          API="repos/$GITHUB_REPOSITORY/actions/workflows"
+
+          wf_state() {
+            local wf="$1" body state
+            if ! body=$(gh api "$API/$wf/runs?head_sha=$SHA&per_page=100" 2>/dev/null); then
+              printf 'api-error\n'; return 0
+            fi
+            state=$(printf '%s' "$body" | jq -r --arg sha "$SHA" '
+              [ .workflow_runs[]? | select(.head_sha == $sha) ] as $runs
+              | if ($runs | length) == 0 then "missing"
+                elif ($runs | any(.status == "completed" and .conclusion == "success")) then "success"
+                elif ($runs | any(.status == "in_progress" or .status == "queued" or
+                                  .status == "waiting" or .status == "requested" or
+                                  .status == "pending")) then "running"
+                else "failed" end' 2>/dev/null) || { printf 'api-error\n'; return 0; }
+            printf '%s\n' "$state"
+          }
+
+          # Docker 可能排在 CI 之后，缺 run 给有界等待；已判 failed 立即 fail。
+          deadline=$(( $(date +%s) + 2100 ))
+          while :; do
+            ci=$(wf_state ci.yml)
+            docker=$(wf_state docker.yml)
+            echo "gate sha=$SHA ci.yml=$ci docker.yml=$docker"
+            if [ "$ci" = "success" ] && [ "$docker" = "success" ]; then break; fi
+            for s in "$ci" "$docker"; do
+              case "$s" in
+                failed|api-error) echo "::error::双绿门禁失败 state=$s"; exit 1 ;;
+              esac
+            done
+            if [ "$(date +%s)" -ge "$deadline" ]; then
+              echo "::error::双绿门禁超时 35min ci=$ci docker=$docker"; exit 1
+            fi
+            sleep 30
+          done
+
+          # manifest 证据写盘：命名/内容沿用 docs/BUG经验录.md 32.3 的约定。
+          : > "$RUNNER_TEMP/cd-manifest.txt"
+          echo "commit=$SHA" >> "$RUNNER_TEMP/cd-manifest.txt"
+          echo "gate=ci.yml+docker.yml success head_sha=$SHA" >> "$RUNNER_TEMP/cd-manifest.txt"
+          for wf in ci.yml docker.yml; do
+            gh api "$API/$wf/runs?head_sha=$SHA&per_page=100" \
+              | jq -r --arg sha "$SHA" --arg wf "$wf" \
+                  '[.workflow_runs[] | select(.head_sha == $sha and .status == "completed" and .conclusion == "success")][0]
+                   | "\($wf)=\(.conclusion) run_id=\(.id) url=\(.html_url)"' \
+              >> "$RUNNER_TEMP/cd-manifest.txt"
+          done
+          cat "$RUNNER_TEMP/cd-manifest.txt"
+
+      - name: 纯文档 / 空提交判定
+        id: docs
+        env:
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          set -euo pipefail
+          parent=$(git rev-parse "${SHA}^" 2>/dev/null || true)
+          if [ -z "$parent" ]; then
+            echo "::notice::根提交无父提交，按非纯文档处理"
+            exit 0
+          fi
+          # core.quotepath=false：docs/BUG经验录.md 这类中文路径不能被八进制转义误判。
+          changed=$(git -c core.quotepath=false diff --name-only "$parent" "$SHA")
+          if [ -z "$changed" ]; then
+            echo "::notice::空提交，跳过部署"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          non_doc=$(printf '%s\n' "$changed" | grep -Ev '^(docs/|[^/]+\.md$)' || true)
+          if [ -z "$non_doc" ]; then
+            echo "::notice::纯文档提交，跳过部署："
+            printf '%s\n' "$changed"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "部署提交，改动文件数：$(printf '%s\n' "$changed" | wc -l)"
+          fi
+
+      - name: 跳过部署
+        if: steps.docs.outputs.skip == 'true'
+        run: echo "::notice::CD skipped：纯文档或空提交，无运行时改动"
+
+      - name: 打包（git archive，排除 .env* / data / artifacts / .git）
+        if: steps.docs.outputs.skip != 'true'
+        env:
+          SHA: ${{ steps.target.outputs.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+        run: |
+          set -euo pipefail
+          # checkout 已把 HEAD 固定在目标 SHA，archive HEAD 即精确提交。
+          test "$(git rev-parse HEAD)" = "$SHA" || { echo "::error::HEAD != 目标 SHA"; exit 1; }
+          PKG="xianbaoju-$SHA.tar.gz"
+          MANIFEST="xianbaoju-$SHA.manifest"
+          git -c core.autocrlf=false archive --format=tar.gz --output="$PKG" HEAD -- . \
+            ':(exclude).env*' \
+            ':(exclude)data/' \
+            ':(exclude)artifacts/' \
+            ':(exclude).git' \
+            ':(exclude).deploy-backup/'
+          # 与 scheduled-deploy.sh:70 的禁令同口径，服务端再查一遍。
+          if tar -tzf "$PKG" | grep -Eq '(^|/)(data|artifacts|\.deploy-backup|\.git)(/|$)|(^|/)\.env'; then
+            echo "::error::包内含禁用路径"; exit 1
+          fi
+          cp "$RUNNER_TEMP/cd-manifest.txt" "$MANIFEST"
+          {
+            echo "generatedAt=$(date -u +%FT%TZ)"
+            echo "trigger=$EVENT_NAME"
+            echo "package=$PKG"
+            echo "sha256=$(sha256sum "$PKG" | cut -d' ' -f1)"
+          } >> "$MANIFEST"
+          echo "::notice::package=$PKG manifest=$MANIFEST"
+
+      - name: 上传队列 → 蓝绿部署 → 验收
+        if: steps.docs.outputs.skip != 'true'
+        timeout-minutes: 25
+        env:
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: |
+          set -euo pipefail
+          : "${DEPLOY_SSH_KEY:?DEPLOY_SSH_KEY 未配置}"
+          : "${DEPLOY_HOST:?DEPLOY_HOST 未配置}"
+          : "${DEPLOY_USER:?DEPLOY_USER 未配置}"
+          key="$RUNNER_TEMP/xbj-deploy-key"
+          kh="$RUNNER_TEMP/xbj-known-hosts"
+          (umask 077; printf '%s\n' "$DEPLOY_SSH_KEY" > "$key")
+          chmod 600 "$key"
+          trap 'rm -f "$key" "$kh"' EXIT
+          ssh_opts=(-i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15)
+          if [ -n "${DEPLOY_KNOWN_HOSTS:-}" ]; then
+            (umask 077; printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$kh")
+            chmod 600 "$kh"
+            ssh_opts+=(-o UserKnownHostsFile="$kh" -o StrictHostKeyChecking=yes)
+          else
+            ssh_opts+=(-o StrictHostKeyChecking=accept-new)
+          fi
+          remote="${DEPLOY_USER}@${DEPLOY_HOST}"
+          pkg="xianbaoju-$SHA.tar.gz"
+          manifest="xianbaoju-$SHA.manifest"
+          queue="/tmp/xbj-deploy/queue"
+          done_dir="/tmp/xbj-deploy/done"
+
+          ssh "${ssh_opts[@]}" "$remote" "mkdir -p '$queue'"
+          scp "${ssh_opts[@]}" "$pkg" "$manifest" "${remote}:${queue}/"
+
+          # scheduled-deploy.sh 自带 fail()/rollback()（deploy/scheduled-deploy.sh:119-152）；
+          # 失败时切回旧 upstream、停 standby、还原代码与 rollback 镜像 tag。
+          ssh "${ssh_opts[@]}" "$remote" \
+            "sudo -n bash /srv/xianbaoju/deploy/scheduled-deploy.sh --now '$queue/$pkg'"
+
+          # flock 被占用时脚本 SKIP 却 exit 0（:44-48），必须确认包已被 --now 消费，避免假绿。
+          ssh "${ssh_opts[@]}" "$remote" \
+            "test ! -e '$queue/$pkg' && test -f '$done_dir/$pkg' && grep -q 'sha=$SHA ok=1' /var/lib/xianbaoju/scheduled-deploy.last || { echo 'deploy did not complete'; exit 1; }"
+
+          # docs/INDEX.md:195-198：读 active 指针取端口探活，不写死 3000。
+          ssh "${ssh_opts[@]}" "$remote" 'set -euo pipefail
+            active=$(cat /var/lib/xianbaoju/bluegreen.active)
+            port=${active##*|}
+            [ -n "$port" ] || { echo "empty active port"; exit 1; }
+            echo "active=$active port=$port"
+            code=000
+            for i in $(seq 1 12); do
+              code=$(curl -s -o /dev/null -m 5 -w "%{http_code}" "http://localhost:$port/api/health" || true)
+              [ "$code" = "200" ] && break
+              sleep 2
+            done
+            [ "$code" = "200" ] || { echo "health=$code"; exit 1; }
+            cd /srv/xianbaoju
+            sudo -n env DOMAIN=xianbaoju.com bash deploy/verify-deployment.sh || exit 1
+          '

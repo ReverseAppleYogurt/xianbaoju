@@ -1,0 +1,431 @@
+#!/usr/bin/env node
+/**
+ * 全自动 CD 静态门禁（2026-12-04）。
+ *
+ * 只读校验 .github/workflows/cd.yml，不执行任何部署动作、不读 .env*。
+ * 检查面：触发器 / 同 SHA 双绿门禁 / concurrency / 打包排除 / Secrets 与明文禁令 /
+ *         部署与验收脚本 / uses 白名单。纯文本正则判定，不引入第三方依赖。
+ *
+ * 用法：
+ *   node scripts/check-cd.mjs
+ *   node scripts/check-cd.mjs --json
+ *   node scripts/check-cd.mjs --out artifacts/cd-check.json
+ *   node scripts/check-cd.mjs --self-test          # 内存 _BAD_ 反例，不写临时文件
+ *
+ * 退出码：0 = PASS；1 = 断言失败或自测漏检；2 = cd.yml 缺失/不可读。
+ */
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const CD_PATH = join(ROOT, ".github", "workflows", "cd.yml");
+const argv = process.argv.slice(2);
+const selfTest = argv.includes("--self-test");
+const asJson = argv.includes("--json");
+const outEq = argv.find((a) => a.startsWith("--out="));
+const outIdx = argv.indexOf("--out");
+const outArg = outEq ? outEq.slice("--out=".length) : outIdx >= 0 ? argv[outIdx + 1] : "";
+const outPath = outArg && !outArg.startsWith("--") ? resolve(ROOT, outArg) : null;
+
+/** 去 YAML/-shell 注释，避免文档或注释里的关键字造成假绿；保留引号内内容。 */
+function stripComments(src) {
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < src.length; i += 1) {
+    const ch = src[i];
+    if (quote) {
+      out += ch;
+      if (ch === quote && src[i - 1] !== "\\") quote = null;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+    if (ch === "#") {
+      while (i < src.length && src[i] !== "\n") i += 1;
+      if (i < src.length) out += "\n";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function indentOf(line) {
+  const m = /^\s*/.exec(line);
+  return m ? m[0].length : 0;
+}
+
+/** 取某个顶层/嵌套键的缩进块，用于把 workflow_run / concurrency 的断言限制在块内。 */
+function getBlock(lines, headerRe) {
+  const idx = lines.findIndex((line) => headerRe.test(line));
+  if (idx < 0) return { header: -1, text: "" };
+  const base = indentOf(lines[idx]);
+  const buf = [lines[idx]];
+  for (let i = idx + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line.trim()) {
+      buf.push(line);
+      continue;
+    }
+    if (indentOf(line) <= base) break;
+    buf.push(line);
+  }
+  return { header: idx, text: buf.join("\n") };
+}
+
+function mappingValue(block, key) {
+  const lines = block.split(/\r?\n/);
+  const re = new RegExp(`^\\s*${key}\\s*:\\s*(.*)$`);
+  const idx = lines.findIndex((line) => re.test(line));
+  if (idx < 0) return "";
+  const m = re.exec(lines[idx]);
+  const base = indentOf(lines[idx]);
+  let value = m[1] || "";
+  for (let i = idx + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    if (indentOf(line) <= base) break;
+    value += `\n${line.trim()}`;
+  }
+  return value;
+}
+
+function windows(lines, predicate, radius = 6) {
+  const result = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (predicate(lines[i])) {
+      result.push(lines.slice(Math.max(0, i - radius), i + radius + 1).join("\n"));
+    }
+  }
+  return result;
+}
+
+const API_BASE_RE = /actions\/workflows/i;
+const API_LIB_RE = /listWorkflowRunsForRepo|getWorkflowRun|github\.rest\.actions|octokit/i;
+// 兼容两种写法：API 路径内联在 gh api 行，或先定义 API base 再在 gh api 行拼 $API/$wf/runs。
+const RUNS_CALL_RE = /gh\s+api[^\n]*(?:\/runs|listWorkflowRunsForRepo|getWorkflowRun)/i;
+
+/** 纯函数：输入 cd.yml 文本，输出逐项证据；自测与实检共用同一判定器。 */
+function runChecks(raw) {
+  const text = stripComments(raw);
+  const lines = text.split(/\r?\n/);
+  const rows = [];
+  const check = (id, ok, detail) => rows.push({ id, ok: Boolean(ok), detail });
+
+  const wr = getBlock(lines, /^\s*workflow_run\s*:\s*$/);
+  check(
+    "trigger-workflow-run",
+    wr.header >= 0,
+    wr.header >= 0 ? "存在 workflow_run 触发器" : "缺少 workflow_run 触发器"
+  );
+  const wfValue = mappingValue(wr.text, "workflows");
+  check(
+    "trigger-ci-workflow",
+    /\bCI\b|ci\.yml/i.test(wfValue),
+    `workflow_run 限定工作流=${wfValue.replace(/\s+/g, " ").trim() || "缺失"}`
+  );
+  check(
+    "trigger-ci-success",
+    /conclusion\s*={2,3}\s*['"]?success/i.test(text),
+    "需显式断言 workflow_run.conclusion == 'success'"
+  );
+  check(
+    "trigger-workflow-dispatch",
+    /^\s*workflow_dispatch\s*:/m.test(text),
+    "需保留 workflow_dispatch 手动触发"
+  );
+
+  const apiIdx = lines.flatMap((line, i) =>
+    RUNS_CALL_RE.test(line) || API_LIB_RE.test(line) ? [i] : []
+  );
+  check(
+    "gate-api-trace",
+    apiIdx.length > 0 && (API_BASE_RE.test(text) || API_LIB_RE.test(text)),
+    `检测到 ${apiIdx.length} 处 CI/Docker runs API 查询痕迹`
+  );
+  check(
+    "gate-same-sha",
+    apiIdx.some((i) => /head_sha/i.test(lines[i])),
+    "API 查询必须按 head_sha 过滤，确保同一 SHA"
+  );
+  const gateWindows = windows(lines, (line) => RUNS_CALL_RE.test(line) || API_LIB_RE.test(line), 8);
+  check(
+    "gate-ci-docker-green",
+    gateWindows.some(
+      (w) =>
+        /conclusion/i.test(w) &&
+        /\bci(?:\.yml)?\b/i.test(w) &&
+        /\bdocker(?:\.yml)?\b/i.test(w) &&
+        /success/i.test(w)
+    ),
+    "需在同 SHA 上同时校验 CI 与 Docker 的 conclusion=success"
+  );
+
+  const concurrency = getBlock(lines, /^\s*concurrency\s*:/);
+  check(
+    "concurrency",
+    concurrency.header >= 0 && /\bgroup\s*:/.test(concurrency.text),
+    "需顶层 concurrency.group 防止并发部署"
+  );
+
+  check(
+    "archive-autocrlf",
+    /core\.autocrlf=false["']?\s+archive/i.test(text),
+    "打包需使用 core.autocrlf=false archive"
+  );
+  const hasExclude = (pattern) =>
+    new RegExp(`(?::\\(exclude\\)|--exclude[= ]+)[^\\n]{0,40}${pattern}`, "i").test(text);
+  check("exclude-env", hasExclude("\\.env(?:\\*|\\.\\*)?"), "打包需排除 .env*");
+  check("exclude-data", hasExclude("data\\/?"), "打包需排除 data/");
+  check("exclude-artifacts", hasExclude("artifacts\\/?"), "打包需排除 artifacts/");
+  check("exclude-git", hasExclude("\\.git(?![\\w-])"), "打包需排除 .git");
+
+  const needSecrets = ["DEPLOY_SSH_KEY", "DEPLOY_HOST", "DEPLOY_USER"];
+  const missingSecrets = needSecrets.filter(
+    (name) => !new RegExp(`secrets\\.${name}\\b`).test(text)
+  );
+  check(
+    "secrets-deploy",
+    missingSecrets.length === 0,
+    missingSecrets.length
+      ? `缺少 Secrets：${missingSecrets.join(", ")}`
+      : "三项部署 Secrets 均来自 secrets 上下文"
+  );
+
+  const hasPem = /-----BEGIN (?:RSA |OPENSSH |DSA |EC )?PRIVATE KEY-----/i.test(text);
+  const hasSshKey = /\bssh-(?:rsa|ed25519)\s+AAAA[A-Za-z0-9+/=]{40,}/i.test(text);
+  check(
+    "no-hardcoded-key",
+    !hasPem && !hasSshKey,
+    hasPem || hasSshKey ? "疑似硬编码私钥" : "未发现硬编码私钥"
+  );
+  const ips = [...text.matchAll(/\b(?:\d{1,3}\.){3}\d{1,3}\b/g)].map((m) => m[0]);
+  const deployIps = ips.filter((ip) => ip !== "127.0.0.1"); // 回环探活不是部署目标主机
+  check(
+    "no-hardcoded-ip",
+    deployIps.length === 0,
+    deployIps.length
+      ? `明文主机/IP：${deployIps.join(", ")}`
+      : "无部署机明文 IP（回环 127.0.0.1 除外）"
+  );
+  const hasPwd =
+    /^\s*password\s*[:=]\s*(?!\$\{\{)[^\n]+/im.test(text) ||
+    /\bsshpass\s+-p\s+(?!\$\{)['"]?[^\s'"']+/i.test(text);
+  check("no-hardcoded-password", !hasPwd, hasPwd ? "疑似硬编码口令" : "未发现硬编码口令");
+
+  check("call-scheduled-deploy", /scheduled-deploy\.sh/.test(text), "需调用 scheduled-deploy.sh");
+  check(
+    "call-verify-deployment",
+    /verify-deployment\.sh/.test(text),
+    "需调用 verify-deployment.sh"
+  );
+  const verifyWindows = windows(lines, (line) => /verify-deployment\.sh/.test(line), 6);
+  check(
+    "verify-failure-fails",
+    verifyWindows.some((w) =>
+      /(?:\|\|\s*exit\s+[12]|&&|set\s+-e|if\s+!|exit\s+1|\bdie\b)/i.test(w)
+    ),
+    "验收脚本失败必须令步骤 fail（exit 1 / set -e 等）"
+  );
+
+  const uses = [...text.matchAll(/^\s*-\s*uses\s*:\s*(\S+)/gim)].map((m) =>
+    m[1].replace(/^["']|["']$/g, "")
+  );
+  const badUses = uses.filter((u) => !/^actions\/checkout@/.test(u) && !/^\.\//.test(u));
+  check(
+    "no-third-party-actions",
+    badUses.length === 0,
+    badUses.length
+      ? `非白名单 action：${badUses.join(", ")}`
+      : `uses 共 ${uses.length} 项，均为 checkout/本地`
+  );
+
+  return rows;
+}
+
+// 正例：满足全部断言的最小 cd.yml 形态；反例只改一处，逐项confirm检测器不漏检。
+const GOOD = [
+  "name: CD",
+  "",
+  "on:",
+  "  workflow_run:",
+  "    workflows: [CI]",
+  "    types: [completed]",
+  "  workflow_dispatch:",
+  "",
+  "concurrency:",
+  "  group: cd-${{ github.ref }}",
+  "  cancel-in-progress: false",
+  "",
+  "permissions:",
+  "  contents: read",
+  "  actions: read",
+  "",
+  "jobs:",
+  "  deploy:",
+  "    if: github.event_name == 'workflow_dispatch' || github.event.workflow_run.conclusion == 'success'",
+  "    runs-on: ubuntu-latest",
+  "    steps:",
+  "      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4",
+  "        with:",
+  "          fetch-depth: 0",
+  "      - name: 双绿门禁",
+  "        env:",
+  "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+  "        run: |",
+  '          SHA="${{ github.event.workflow_run.head_sha || github.sha }}"',
+  "          for WF in ci.yml docker.yml; do",
+  "            RESULT=$(gh api \"repos/$GITHUB_REPOSITORY/actions/workflows/$WF/runs?head_sha=$SHA\" --jq '.workflow_runs[0].conclusion')",
+  '            [ "$RESULT" = "success" ] || exit 1',
+  "          done",
+  "      - name: 打包",
+  "        run: |",
+  "          mkdir -p release",
+  "          git -c core.autocrlf=false archive HEAD -- . ':(exclude).env*' ':(exclude)data/' ':(exclude)artifacts/' ':(exclude).git' | tar -x -C release",
+  "      - name: 部署与验收",
+  "        env:",
+  "          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}",
+  "          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}",
+  "          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}",
+  "        run: |",
+  "          bash scripts/scheduled-deploy.sh",
+  "          bash scripts/verify-deployment.sh || exit 1",
+].join("\n");
+
+const BAD_CASES = [
+  ["trigger-workflow-run", (s) => s.replace("  workflow_run:", "  workflow_never:")],
+  ["trigger-ci-workflow", (s) => s.replace("workflows: [CI]", "workflows: [Docker]")],
+  [
+    "trigger-ci-success",
+    (s) =>
+      s.replace(
+        "github.event.workflow_run.conclusion == 'success'",
+        "github.event.workflow_run.conclusion == 'failure'"
+      ),
+  ],
+  ["trigger-workflow-dispatch", (s) => s.replace("  workflow_dispatch:\n", "")],
+  ["gate-api-trace", (s) => s.replace("gh api ", "gh nope ")],
+  ["gate-same-sha", (s) => s.replace("?head_sha=$SHA", "?per_page=1")],
+  [
+    "gate-ci-docker-green",
+    (s) => s.replace("for WF in ci.yml docker.yml; do", "for WF in ci.yml other.yml; do"),
+  ],
+  [
+    "concurrency",
+    (s) =>
+      s.replace("concurrency:\n  group: cd-${{ github.ref }}\n  cancel-in-progress: false\n", ""),
+  ],
+  ["archive-autocrlf", (s) => s.replace("core.autocrlf=false", "core.autocrlf=true")],
+  ["exclude-env", (s) => s.replace(":(exclude).env*", ":(exclude)README.md")],
+  ["exclude-data", (s) => s.replace(":(exclude)data/", ":(exclude)cache/")],
+  ["exclude-artifacts", (s) => s.replace(":(exclude)artifacts/", ":(exclude)tmp/")],
+  ["exclude-git", (s) => s.replace(":(exclude).git", ":(exclude).vscode")],
+  [
+    "secrets-deploy",
+    (s) => s.replace("DEPLOY_USER: ${{ secrets.DEPLOY_USER }}", "DEPLOY_USER: deploy"),
+  ],
+  ["no-hardcoded-key", (s) => `${s}\n          KEY: '-----BEGIN OPENSSH PRIVATE KEY-----'\n`],
+  ["no-hardcoded-ip", (s) => `${s}\n          HOST: 43.143.21.3\n`],
+  ["no-hardcoded-password", (s) => `${s}\n          PASSWORD: hunter2\n`],
+  ["call-scheduled-deploy", (s) => s.replace("scheduled-deploy.sh", "deploy.sh")],
+  ["call-verify-deployment", (s) => s.replace("verify-deployment.sh", "check.sh")],
+  [
+    "verify-failure-fails",
+    (s) => s.replace("verify-deployment.sh || exit 1", "verify-deployment.sh || true"),
+  ],
+  ["no-third-party-actions", (s) => `${s}\n      - uses: evilorg/action@v1\n`],
+];
+
+function runSelfTest() {
+  const baseline = runChecks(GOOD);
+  const baselineOk = baseline.every((row) => row.ok);
+  const checks = [
+    {
+      id: "baseline-good",
+      ok: baselineOk,
+      detail: baselineOk ? "正例全绿" : "正例自身有 FAIL，自测无效",
+    },
+  ];
+  const loopback = runChecks(
+    `${GOOD}\n          curl -fsS http://127.0.0.1:3000/api/health\n`
+  ).find((r) => r.id === "no-hardcoded-ip");
+  const loopbackOk = Boolean(loopback && loopback.ok);
+  checks.push({
+    id: "loopback-exempt",
+    ok: loopbackOk,
+    detail: loopbackOk ? "回环探活未被误判" : "回环探活被误判为明文 IP",
+  });
+  let caught = 0;
+  for (const [id, mutate] of BAD_CASES) {
+    const bad = mutate(GOOD);
+    const row = runChecks(bad).find((r) => r.id === id);
+    const hit = Boolean(row && !row.ok);
+    checks.push({ id, ok: hit, detail: hit ? "_BAD_ 反例被抓" : "_BAD_ 反例漏检" });
+    if (hit) caught += 1;
+  }
+  const ok = baselineOk && loopbackOk && caught === BAD_CASES.length;
+  const failed = checks.filter((row) => !row.ok).length;
+  console.log("CD 门禁自测（内存 _BAD_ 样本，不写盘）");
+  for (const row of checks)
+    console.log(`${row.ok ? "PASS" : "FAIL"} ${row.id.padEnd(24)} ${row.detail}`);
+  console.log(`结果：${ok ? "PASS" : "FAIL"}（反例 ${caught}/${BAD_CASES.length} 被抓）`);
+  return { mode: "self-test", ok, failed, checks };
+}
+
+function persist(evidence) {
+  if (!outPath) return;
+  mkdirSync(dirname(outPath), { recursive: true });
+  writeFileSync(outPath, `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
+  console.log(`证据已写入：${relative(ROOT, outPath)}`);
+}
+
+function main() {
+  if (selfTest) {
+    const evidence = runSelfTest();
+    if (asJson) console.log(JSON.stringify(evidence, null, 2));
+    persist(evidence);
+    process.exit(evidence.ok ? 0 : 1);
+  }
+
+  let src = "";
+  let readError = "";
+  try {
+    src = readFileSync(CD_PATH, "utf8");
+  } catch (err) {
+    readError = String(err?.message || err);
+  }
+  if (readError) {
+    const evidence = {
+      mode: "full",
+      ok: false,
+      failed: 1,
+      checks: [{ id: "cd-file", ok: false, detail: `${relative(ROOT, CD_PATH)}：${readError}` }],
+    };
+    console.error(`[cd] FAIL 无法读取 ${relative(ROOT, CD_PATH)}：${readError}`);
+    if (asJson) console.log(JSON.stringify(evidence, null, 2));
+    persist(evidence);
+    process.exit(2);
+  }
+
+  const checks = [{ id: "cd-file", ok: true, detail: relative(ROOT, CD_PATH) }, ...runChecks(src)];
+  const failedRows = checks.filter((row) => !row.ok);
+  const evidence = { mode: "full", ok: failedRows.length === 0, failed: failedRows.length, checks };
+  if (!asJson) {
+    console.log(`CD 静态门禁  ${relative(ROOT, CD_PATH)}`);
+    for (const row of checks)
+      console.log(`${row.ok ? "OK  " : "FAIL"} ${row.id.padEnd(24)} ${row.detail}`);
+    console.log(
+      `结果：${evidence.ok ? "PASS" : "FAIL"}（${checks.length - failedRows.length}/${checks.length}）`
+    );
+  } else {
+    console.log(JSON.stringify(evidence, null, 2));
+  }
+  persist(evidence);
+  process.exit(evidence.ok ? 0 : 1);
+}
+
+main();
