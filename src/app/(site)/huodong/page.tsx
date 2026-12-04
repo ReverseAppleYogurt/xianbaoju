@@ -1,7 +1,6 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import CopyButton from "@/components/copy-button";
-import OutboundLink from "@/components/outbound-link";
 import { dateOnly } from "@/lib/format";
 import { renderContent } from "@/lib/html";
 import { getActivitiesWithState } from "@/lib/queries";
@@ -116,14 +115,15 @@ function ActivityCard({ activity }: { activity: Activity }) {
       ) : null}
 
       {href ? (
-        <OutboundLink
+        <a
           className="btn btn-primary"
           href={href}
+          target="_blank"
           rel="nofollow sponsored noopener noreferrer"
           title="点击后将跳转到第三方活动页，请核对域名与活动规则"
         >
-          去参与（离开本站提示）
-        </OutboundLink>
+          去参与
+        </a>
       ) : null}
     </article>
   );

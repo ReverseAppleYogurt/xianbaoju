@@ -4,7 +4,6 @@ import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import CopyButton from "@/components/copy-button";
-import OutboundLink from "@/components/outbound-link";
 import PostGallery from "@/components/post-gallery";
 import PostDwellTracker from "@/components/post-dwell-tracker";
 import ShareButton from "@/components/share-button";
@@ -272,9 +271,14 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
             {post.author ? <span className="dim">作者：{post.author}</span> : null}
             {post.source_name ? <span className="dim">来源：{post.source_name}</span> : null}
             {originalHref ? (
-              <OutboundLink className="dim" href={originalHref} rel="nofollow noopener noreferrer">
+              <a
+                className="dim"
+                href={originalHref}
+                target="_blank"
+                rel="nofollow noopener noreferrer"
+              >
                 原文 ↗
-              </OutboundLink>
+              </a>
             ) : null}
           </div>
         </header>
@@ -291,34 +295,37 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           {link ? (
             <>
               {link.is_broken ? <span className="tag tag-red">链接可能已失效</span> : null}
-              <OutboundLink
+              <a
                 className={`btn ${link.is_broken ? "btn-ghost" : "btn-primary"}`}
                 href={`/go/${link.id}`}
+                target="_blank"
                 rel="nofollow sponsored noopener noreferrer"
               >
                 <IconExternal /> {link.is_broken ? "仍要打开" : link.label || "打开活动页"}
-              </OutboundLink>
+              </a>
               {expand?.truncated && !link.is_broken ? (
-                <OutboundLink
+                <a
                   className="btn btn-ghost"
                   href={expand.href}
+                  target="_blank"
                   rel="nofollow noopener noreferrer"
                 >
                   <IconExternal /> 展开全文 · 查看完整内容
-                </OutboundLink>
+                </a>
               ) : null}
               <span className="tag">推广</span>
             </>
           ) : null}
           {links.slice(1).map((extra) => (
-            <OutboundLink
+            <a
               key={extra.id}
               className="btn btn-ghost"
               href={`/go/${extra.id}`}
+              target="_blank"
               rel="nofollow noopener noreferrer"
             >
               <IconExternal /> {extra.label || "打开活动页"}
-            </OutboundLink>
+            </a>
           ))}
           <CopyButton text={post.title} label="复制标题" />
           {link ? <CopyButton text={link.target_url} label="复制链接" /> : null}
