@@ -37,11 +37,17 @@ FORCE=1 /srv/xianbaoju/deploy/low-price-digest-cron.sh
 curl -sS http://127.0.0.1:5700/get_status
 # 开启鉴权时：curl -sS -H "Authorization: Bearer <access_token>" http://127.0.0.1:5700/get_status
 
-# 容器内可达性（先取 ACTIVE）：
+# 容器内可达性（先取 ACTIVE）：容器内没有 curl，用 Node 做 TCP 探针
 ACTIVE=$(cut -d'|' -f1 /var/lib/xianbaoju/bluegreen.active)
-docker exec "$ACTIVE" sh -c 'getent hosts host.docker.internal && curl -sfS http://host.docker.internal:5700/get_status'
-# 开启鉴权时（ONEBOT_TOKEN 来自容器 env_file，不经 docker exec -e 传）：
-docker exec "$ACTIVE" sh -c 'curl -sfS -H "Authorization: Bearer ${ONEBOT_TOKEN}" http://host.docker.internal:5700/get_status'
+sudo docker exec -i "$ACTIVE" node - <<'EOF'
+const net = require('net');
+const s = net.connect(5700, 'host.docker.internal');
+s.setTimeout(3000);
+s.on('connect', () => { console.log('ONEBOT_5700_OPEN'); s.end(); });
+s.on('timeout', () => { console.log('ONEBOT_5700_TIMEOUT'); s.destroy(); });
+s.on('error', (e) => { console.log('ONEBOT_5700_ERROR=' + e.code); });
+EOF
+# 探针只证明 TCP 可达；status/retcode/message_id 仍由下面的 --force 真发验收。
 
 sudo tail -n 50 /var/log/xianbaoju-low-price-digest.log
 ```
