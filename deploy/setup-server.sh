@@ -132,6 +132,8 @@ echo "==> 7/7 安装免费 cron（采集 + 健康拨测 + 自愈 + 完整性 + �
 # 2026-11-16 扫描 H1：cjx8 HTML 列表源与回填脚本/ cron 已下线，不再创建 backfill 日志。
 touch /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-self-heal.log /var/log/xianbaoju-integrity.log /var/log/xianbaoju-activities-prune.log /var/log/xianbaoju-captcha-prune.log /var/log/xianbaoju-discount-digest.log
 chmod 600 /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/xianbaoju-self-heal.log /var/log/xianbaoju-integrity.log /var/log/xianbaoju-activities-prune.log /var/log/xianbaoju-captcha-prune.log /var/log/xianbaoju-discount-digest.log
+touch /var/log/xianbaoju-low-price-digest.log
+chmod 600 /var/log/xianbaoju-low-price-digest.log
 chmod +x "$APP_DIR"/deploy/*.sh
 cat > /etc/cron.d/xianbaoju <<EOF
 SHELL=/bin/bash
@@ -179,6 +181,15 @@ CRON_TZ=Asia/Shanghai
 0 17 * * * root $APP_DIR/deploy/discount-digest-cron.sh >> /var/log/xianbaoju-discount-digest.log 2>&1
 EOF_CRON
 chmod 644 /etc/cron.d/xianbaoju-discount-digest
+# QQ 群最低价推送独立 cron.d：北京时间 19:00；OneBot token 由容器 env_file 注入，
+# 不写进 crontab，也不通过 docker exec -e 暴露给 ps。
+cat > /etc/cron.d/xianbaoju-low-price-digest <<EOF_CRON
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+CRON_TZ=Asia/Shanghai
+0 19 * * * root $APP_DIR/deploy/low-price-digest-cron.sh >> /var/log/xianbaoju-low-price-digest.log 2>&1
+EOF_CRON
+chmod 644 /etc/cron.d/xianbaoju-low-price-digest
 # 出站闸门的 @reboot 持久化：egress-guard.sh check 把 cron.d 的 PATH/SHELL/@reboot
 # 三项列为必检。历史上靠手工安装，重装新机必然缺这项导致部署验收 FAIL（2026-11-17 扫描 H3）。
 # cron 不继承 /etc/crontab 的 PATH，必须显式写全 /usr/sbin（ip/docker/iptables 在此）。

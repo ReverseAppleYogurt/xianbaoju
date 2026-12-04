@@ -107,6 +107,8 @@ COPY --from=builder /app/scripts/backup.mjs ./scripts/backup.mjs
 COPY --from=builder /app/deploy/digest/ ./digest/
 # QQ 群 17:00 日报同样在容器内由 cron exec 执行；漏拷会让 cron 因模块不存在失败。
 COPY --from=builder /app/deploy/discount-digest/ ./discount-digest/
+# 19:00 最低价日报：发标题+站内链接，走容器内可达的 OneBot HTTP API。
+COPY --from=builder /app/deploy/low-price-digest/ ./low-price-digest/
 # 日报脚本直接 import src/lib 下的纯函数（standalone 构建不含 src/），必须一并带进镜像。
 COPY --from=builder /app/src/lib/ ./src/lib/
 

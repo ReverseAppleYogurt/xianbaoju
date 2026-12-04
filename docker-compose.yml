@@ -29,6 +29,10 @@ services:
     # 用 tini 当 PID 1：entrypoint 里 exec gosu app node 之后，SIGTERM 能正确转发到 node，
     # 让 SQLite/WAL 在退出前正常关闭连接，收不到 SIGTERM 可能留下未 checkpoint 的 WAL。
     init: true
+    # 19:00 日报在容器内调用宿主上的 OneBot HTTP API（默认 host.docker.internal:5700）；
+    # Linux 默认不解析该域名，必须显式映射 host-gateway。web-g 经 YAML anchor 继承。
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     # 只监听本机：外部流量一律走 Nginx 反代，别把 3000 直接暴露到公网
     ports:
       - "127.0.0.1:3000:3000"

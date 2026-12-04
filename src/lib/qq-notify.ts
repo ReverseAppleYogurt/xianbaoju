@@ -93,3 +93,129 @@ export async function sendQmsgGroup(
     };
   }
 }
+
+/**
+ * OneBot v11 HTTP API：最低价日报专用；凭证只在服务端读取，日志不得出现 token 或完整 URL。
+ * 下面的函数只追加，不改动上方 Qmsg 3.0 的任何逻辑（17:00 旧日报仍需保持不变）。
+ */
+
+/** 返回规范化后的 apiBase；不合法返回 null。http 仅允许本机/容器网关，其他域名必须 https。 */
+function normalizeOnebotApiBase(raw: string): string | null {
+  const value = String(raw ?? "").trim();
+  if (!value) return null;
+
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+
+  const hostname = url.hostname.replace(/^\[/, "").replace(/\]$/, "").toLowerCase();
+  if (!hostname || url.username || url.password || url.search || url.hash) return null;
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+
+  const localHosts = new Set(["localhost", "127.0.0.1", "::1", "host.docker.internal"]);
+  if (url.protocol === "http:" && !localHosts.has(hostname)) return null;
+
+  // 支持反向代理挂在子路径；去掉尾斜杠后由调用方拼 /send_group_msg。
+  const path = url.pathname === "/" ? "" : url.pathname.replace(/\/+$/, "");
+  return `${url.origin}${path}`;
+}
+
+export function resolveOnebotConfig(
+  env: Record<string, string | undefined> = process.env
+): { apiBase: string; token: string; groupId: string } | null {
+  const groupId = (env.ONEBOT_GROUP_ID ?? "").trim();
+  // 群号沿用 Qmsg 的口径：5–12 位、非 0 开头，避免把日报发错群。
+  if (!/^[1-9]\d{4,11}$/.test(groupId)) return null;
+
+  const apiBase = normalizeOnebotApiBase(
+    (env.ONEBOT_API_BASE ?? "").trim() || "http://host.docker.internal:5700"
+  );
+  if (!apiBase) return null;
+
+  // access_token 可为空；空串表示机器人未开启鉴权。
+  const token = (env.ONEBOT_TOKEN ?? "").trim();
+  return { apiBase, token, groupId };
+}
+
+export function buildLowPriceMessage(title: string, siteUrl: string, id: number): string {
+  const cleaned = String(title ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  // 按码点截断，避免把 emoji 代理对切成乱码；截完再 trim 去掉边界空白。
+  const safeTitle = Array.from(cleaned).slice(0, 200).join("").trim();
+  if (!safeTitle) return "";
+
+  const rawSite = String(siteUrl ?? "").trim();
+  // 只做原样拼接，不做 encodeURIComponent：站点链接一旦被编码就会变成死链。
+  if (!/^https?:\/\/[^\s/?#]+/i.test(rawSite) || /[\s\u0000-\u001f\u007f-\u009f?#]/.test(rawSite)) {
+    return "";
+  }
+  const site = rawSite.replace(/\/+$/, "");
+  const postId = Number(id);
+  if (!site || !Number.isSafeInteger(postId) || postId <= 0) return "";
+
+  return `线报局今日最低价：${safeTitle}\n${site}/p/${postId}`;
+}
+
+export async function sendOnebotGroup(
+  message: string,
+  cfg: { apiBase: string; token: string; groupId: string },
+  signal?: AbortSignal
+): Promise<{ ok: boolean; messageId?: number; error?: string }> {
+  try {
+    const base = normalizeOnebotApiBase(cfg.apiBase);
+    if (!base) return { ok: false, error: "apiBase 不合法" };
+    if (!/^[1-9]\d{4,11}$/.test(cfg.groupId)) return { ok: false, error: "群号不合法" };
+
+    const timeout = AbortSignal.timeout(10_000);
+    const activeSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    const token = String(cfg.token ?? "");
+    if (token) headers.Authorization = `Bearer ${token}`;
+
+    const res = await fetch(`${base}/send_group_msg`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        group_id: Number(cfg.groupId),
+        message,
+        auto_escape: true,
+      }),
+      signal: activeSignal,
+    });
+    // OneBot 的 HTTP 200 也不一定成功；status/retcode/message_id 必须逐项验。
+    if (res.status !== 200) return { ok: false, error: `HTTP ${res.status}` };
+
+    let payload: {
+      status?: unknown;
+      retcode?: unknown;
+      data?: { message_id?: unknown } | null;
+    } | null;
+    try {
+      payload = (await res.json()) as typeof payload;
+    } catch {
+      return { ok: false, error: "响应不是 JSON" };
+    }
+
+    const retcode = typeof payload?.retcode === "number" ? payload.retcode : -1;
+    if (!payload || payload.status !== "ok" || retcode !== 0) {
+      return { ok: false, error: `OneBot 返回失败（retcode=${retcode}）` };
+    }
+
+    const messageId = payload.data?.message_id;
+    if (typeof messageId !== "number" || !Number.isInteger(messageId) || messageId <= 0) {
+      return { ok: false, error: "OneBot 返回缺少有效 message_id" };
+    }
+    return { ok: true, messageId };
+  } catch (err) {
+    // fetch 的错误对象可能带完整 URL 或 Authorization 头，只返回固定脱敏文案。
+    return {
+      ok: false,
+      error: err instanceof Error && err.name === "AbortError" ? "请求超时或已取消" : "发送异常",
+    };
+  }
+}

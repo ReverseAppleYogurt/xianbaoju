@@ -20,6 +20,7 @@
 | 后台 | `admin.md` | Server Action + requireAdmin、IP 闸门、会话 epoch 吊销 |
 | 用户内容围栏 | `content-guard.md` | 保留名只卡名称；违法违规内容在服务端入口统一拦截 |
 | 最划算榜与 QQ 日报 | `deal-rank.md` | 24h 优惠比例降序；17:00 只把榜首标题经 Qmsg 推到 QQ 群 |
+| 最低价榜与 QQ 日报 | `low-price.md` | 24h 券后价升序；19:00 把榜首标题+链接经自建 OneBot 推到 QQ 群 |
 
 不在本目录的内容：跨功能的工程规则（`docs/工程规范.md`）、踩坑记录（`docs/BUG经验录.md`）、交接索引（`docs/INDEX.md`）。机器可执行约束在 `constraints.json`，不要在这里重复抄写规则。
 

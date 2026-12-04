@@ -1,0 +1,142 @@
+#!/usr/bin/env node
+/**
+ * 每天北京时间 19:00 把近 24h 最低价榜第一名的「标题 + 站内链接」推到 QQ 群。
+ *
+ * 在 web 容器内跑：宿主 node_modules 不完整，且 .env.local 由 compose env_file 注入容器；
+ * 宿主只注入 DB_PATH/SITE_URL，不通过 docker exec -e 传 ONEBOT_TOKEN（避免密钥出现在 ps 参数里）。
+ * 用法：node --experimental-strip-types low-price-digest/send-low-price-digest.mjs [--dry-run|--force]
+ * 默认真实发送（cron 依赖此行为）；--dry-run 只看候选与待发文本、不发送不写标记；
+ * --force 才忽略当日幂等标记重发。
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+import { createRequire } from "node:module";
+
+const require = createRequire(import.meta.url);
+const Database = require("better-sqlite3");
+
+const root = process.cwd();
+const argv = new Set(process.argv.slice(2));
+const force = argv.has("--force");
+const dryRun = argv.has("--dry-run");
+
+const log = (line) => console.log(`[low-price-digest] ${line}`);
+const errorText = (err) => (err instanceof Error ? err.message : String(err));
+
+async function main() {
+  let db;
+  try {
+    // 排序与文案都复用 src/lib 纯函数，脚本内不复制一套价格解析/清洗逻辑。
+    const [priceRank, qmsg, formatMod, validity] = await Promise.all([
+      import(pathToFileURL(path.join(root, "src/lib/price-rank.ts")).href),
+      import(pathToFileURL(path.join(root, "src/lib/qq-notify.ts")).href),
+      import(pathToFileURL(path.join(root, "src/lib/format.ts")).href),
+      import(pathToFileURL(path.join(root, "src/lib/post-validity.ts")).href),
+    ]);
+    const { rankLowestPrices, lowPriceCandidatePredicate } = priceRank;
+    const { resolveOnebotConfig, buildLowPriceMessage, sendOnebotGroup } = qmsg;
+    const { stampMinutesAgo } = formatMod;
+    const { INVALID_HIDE_SCORE } = validity;
+
+    const cfg = resolveOnebotConfig(process.env);
+    // dry-run 允许在没有凭证时验证选品与文本；真实发送必须拿到合法配置。
+    if (!cfg && !dryRun) {
+      log(
+        "ONEBOT_API_BASE / ONEBOT_GROUP_ID 未配置或格式不合法，本次不发送；" +
+          "请在 /srv/xianbaoju/.env.local 配置后 docker compose --env-file .env.local up -d 重启" +
+          "（ONEBOT_TOKEN 可为空）"
+      );
+      // 配置遗漏必须让 cron 日志显示失败，否则每天「成功但不发消息」没人发现。
+      return 2;
+    }
+
+    const dbPath = path.resolve(root, process.env.DB_PATH ?? "data/zhxb.db");
+    if (!fs.existsSync(dbPath)) {
+      log(`数据库不存在：${dbPath}`);
+      return 1;
+    }
+    db = new Database(dbPath);
+    db.pragma("busy_timeout = 5000");
+
+    // 北京时间取日界：cron 的 CRON_TZ 与这里的幂等键必须同口径，否则跨零点会重发。
+    const shanghaiDate = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+    const sentKey = `low_price_digest:sent:${shanghaiDate}`;
+    const sentRow = db.prepare("SELECT v FROM channels_meta WHERE k = ?").get(sentKey);
+    if (sentRow && !force && !dryRun) {
+      log(`北京时间 ${shanghaiDate} 今日已发送，跳过（--force 可重发）`);
+      return 0;
+    }
+
+    const since = stampMinutesAgo(60 * 24);
+    const now = stampMinutesAgo(0);
+    // 与页面同口径：JOIN channels 排除孤儿帖，候选集不设 LIMIT，
+    // 否则库内价低但发布时间早的行会被截掉，真正券后价第一名就丢了。
+    const rows = db
+      .prepare(
+        `SELECT p.id, p.title, p.content, p.coupon, p.price, p.price_flag, p.published_at
+           FROM posts p JOIN channels c ON c.id = p.channel_id
+          WHERE ${lowPriceCandidatePredicate("p")}
+          ORDER BY p.id DESC`
+      )
+      .all(since, now, INVALID_HIDE_SCORE);
+
+    const first = rankLowestPrices(rows, 1)?.[0];
+    if (!first) {
+      log(`近 24h 候选 ${rows.length} 条，但没有可解析到手价的第一名，跳过`);
+      return 0;
+    }
+
+    const siteUrl = process.env.SITE_URL ?? "https://xianbaoju.com";
+    const title = String(first.title ?? "");
+    const message = buildLowPriceMessage(title, siteUrl, Number(first.id));
+    if (!message) {
+      log(`第一名 #${first.id} 标题清洗后为空或 SITE_URL 不合法，跳过`);
+      return 0;
+    }
+
+    if (dryRun) {
+      log(`mode=DRY-RUN 候选=${rows.length} 第一名=#${first.id} 到手价=${first.finalPrice}`);
+      log(`将发送：${message.replace(/\n/g, "\\n")}`);
+      log("未发送，未写幂等标记（去掉 --dry-run 即真实发送；--force 可覆盖当日标记）");
+      return 0;
+    }
+
+    const result = await sendOnebotGroup(message, cfg);
+    if (!result.ok) {
+      log(`发送失败：${result.error ?? "未知错误"}`);
+      return 1;
+    }
+
+    const stamp = stampMinutesAgo(0);
+    db.prepare("INSERT OR REPLACE INTO channels_meta (k, v) VALUES (?, ?)").run(
+      sentKey,
+      JSON.stringify({
+        messageId: result.messageId,
+        title,
+        finalPrice: first.finalPrice,
+        stamp,
+      })
+    );
+    log(`发送成功 messageId=${result.messageId}；已写幂等标记 ${sentKey}`);
+    return 0;
+  } catch (err) {
+    log(`数据/运行错误：${errorText(err)}`);
+    return 1;
+  } finally {
+    try {
+      db?.close();
+    } catch (err) {
+      log(`关闭数据库失败：${errorText(err)}`);
+    }
+  }
+}
+
+main()
+  .then((code) => {
+    process.exitCode = code;
+  })
+  .catch((err) => {
+    log(`未捕获错误：${errorText(err)}`);
+    process.exitCode = 1;
+  });

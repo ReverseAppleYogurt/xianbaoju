@@ -21,6 +21,12 @@ import { isStorableImage } from "./post-images";
 import { isAllowedUrl } from "./allowlist.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
 import { rankByDiscount, type DiscountCandidate, type RankedDeal } from "./discount";
+import {
+  lowPriceCandidatePredicate,
+  rankLowestPrices as rankLowestPricesPure,
+  type LowPriceCandidate,
+  type RankedLowPrice,
+} from "./price-rank";
 import { linkLabel } from "./shop-link.ts";
 import { EMPTY_FILTERS, MAX_PLATFORM, postFilterCacheKey, type PostFilters } from "./post-filters";
 import { LIST_POSTS_MAX_PAGE } from "./paging.ts";
@@ -1812,4 +1818,25 @@ export async function rankDeals(limit = 20): Promise<RankedDeal[]> {
     )
   );
   return rankByDiscount(rows, clamped);
+}
+
+export async function rankLowestPrices(limit = 20): Promise<RankedLowPrice[]> {
+  // 只夹住返回条数；候选集不能设 SQL LIMIT，否则按库内价或 id 截断会漏掉真正最低价。
+  // 筛选条件来自 lowPriceCandidatePredicate，cron 与页面共用，避免两处榜单漂移。
+  const clamped = Math.min(Math.max(1, Math.floor(Number(limit) || 0)), 50);
+  const since = stampMinutesAgo(1440);
+  const bucket = since.slice(0, 16);
+  const rows = await cached(`low-price:24h:${bucket}`, 60_000, () =>
+    all<
+      LowPriceCandidate & { channel_prefix: string; channel_color: string; channel_name: string }
+    >(
+      `SELECT p.id, p.title, p.content, p.coupon, p.price, p.price_flag, p.published_at,
+              c.prefix AS channel_prefix, c.color AS channel_color, c.name AS channel_name
+       FROM posts p JOIN channels c ON c.id = p.channel_id
+       WHERE ${lowPriceCandidatePredicate("p")}
+       ORDER BY p.id DESC`,
+      [since, stamp(), INVALID_HIDE_SCORE]
+    )
+  );
+  return rankLowestPricesPure(rows, clamped);
 }

@@ -1,0 +1,70 @@
+# 最低价榜与 OneBot QQ 群日报
+
+## 入口
+
+- 排序逻辑：`src/lib/price-rank.ts` 的 `rankLowestPrices(rows, limit?)`；推送脚本只调用 `rankLowestPrices(rows, 1)`，不重写价格解析。
+- cron：北京时间每天 19:00，由 `/etc/cron.d/xianbaoju-low-price-digest`（`CRON_TZ=Asia/Shanghai`）调 `deploy/low-price-digest-cron.sh`，在 web 容器内执行 `deploy/low-price-digest/send-low-price-digest.mjs`。
+- 通道：用户自建 OneBot v11 HTTP 机器人（NapCat / go-cqhttp），POST `/send_group_msg`，`auto_escape=true`；默认 `ONEBOT_API_BASE=http://host.docker.internal:5700`，群号由 `ONEBOT_GROUP_ID` 指定（线报局 QQ 群 `1070858812`），`ONEBOT_TOKEN` 可为空。
+- 幂等键：`low_price_digest:sent:<Asia/Shanghai 的 YYYY-MM-DD>`，写在 `channels_meta`；只有 OneBot 明确成功才写。
+- 日志：`/var/log/xianbaoju-low-price-digest.log`，前缀 `[low-price-digest]`；任何情况下都不打印 `ONEBOT_TOKEN`。
+
+## 命令
+
+```bash
+# 本地静态检查
+bash -n deploy/low-price-digest-cron.sh deploy/setup-server.sh
+node --check deploy/low-price-digest/send-low-price-digest.mjs
+npm run typecheck
+npm run lint
+
+# 容器内 dry-run：只看候选与待发文本，不发送、不写幂等标记
+cd /srv/xianbaoju
+ACTIVE=$(cut -d'|' -f1 /var/lib/xianbaoju/bluegreen.active)
+docker exec -w /app -e DB_PATH=/app/data/zhxb.db -e SITE_URL=https://xianbaoju.com "$ACTIVE" \
+  node --experimental-strip-types low-price-digest/send-low-price-digest.mjs --dry-run
+
+# 真实发送并覆盖当日幂等标记（仅配置完成后手动验收或排障用）
+docker exec -w /app -e DB_PATH=/app/data/zhxb.db -e SITE_URL=https://xianbaoju.com "$ACTIVE" \
+  node --experimental-strip-types low-price-digest/send-low-price-digest.mjs --force
+
+# 宿主侧脚本同样支持 DRY_RUN=1 / FORCE=1
+DRY_RUN=1 /srv/xianbaoju/deploy/low-price-digest-cron.sh
+FORCE=1 /srv/xianbaoju/deploy/low-price-digest-cron.sh
+
+# 机器人侧：HTTP API 必须监听 0.0.0.0:5700（或只在 docker 网关地址上做反代），
+# 容器内走 host.docker.internal；只监听 127.0.0.1:5700 时容器访问不到。
+# 若监听 0.0.0.0，务必启用 access token 并用防火墙限制来源为宿主/docker 网关。
+curl -sS http://127.0.0.1:5700/get_status
+# 开启鉴权时：curl -sS -H "Authorization: Bearer <access_token>" http://127.0.0.1:5700/get_status
+
+# 容器内可达性（先取 ACTIVE）：
+ACTIVE=$(cut -d'|' -f1 /var/lib/xianbaoju/bluegreen.active)
+docker exec "$ACTIVE" sh -c 'getent hosts host.docker.internal && curl -sfS http://host.docker.internal:5700/get_status'
+# 开启鉴权时（ONEBOT_TOKEN 来自容器 env_file，不经 docker exec -e 传）：
+docker exec "$ACTIVE" sh -c 'curl -sfS -H "Authorization: Bearer ${ONEBOT_TOKEN}" http://host.docker.internal:5700/get_status'
+
+sudo tail -n 50 /var/log/xianbaoju-low-price-digest.log
+```
+
+容器内默认真实发送（cron 依赖此行为），只有显式 `--dry-run` 才空跑；`--force` 忽略当日幂等。缺配置真实发送返回退出码 2，dry-run 无凭证仍可验证选品与文案。
+
+## 不变量（改动前必读）
+
+1. **正文固定两段**：`线报局今日最低价：${清洗后的标题}\n${站点}/p/${id}`。标题去控制字符、折叠空白、按码点截 200 字；站点必须 `http(s)://` 开头且无空白/控制字符，链接原样拼接，不做 URL 编码；标题清洗后为空或站点不合法则跳过。
+2. **必须 `auto_escape=true`**：标题里的 CQ 码按纯文本发送，防止群消息注入。`src/lib/qq-notify.ts` 只在末尾追加 OneBot 函数，17:00 的 Qmsg 3.0 函数保持原样，不得顺手改动。
+3. **候选口径固定**：近 24h、`status='published'`、未高置信过期、`invalid_score < INVALID_HIDE_SCORE`、`price > 0`、`price_flag <> 'suspect'`，并 `JOIN channels` 排除孤儿帖；页面与 cron 共用 `lowPriceCandidatePredicate()`，**候选集不设 SQL LIMIT**，第一名只由完整候选集上的 `rankLowestPrices(rows, 1)` 决定。
+4. **成功判定严格**：HTTP 200 且 JSON `status === "ok"` 且 `retcode === 0` 且 `data.message_id` 为正整数；401/403 等非 200 直接失败。10 秒超时，错误文案只给固定脱敏串，绝不含 token 或完整 URL。
+5. **配置校验**：群号沿用 Qmsg 正则 `^[1-9]\d{4,11}$`；`ONEBOT_API_BASE` 默认 `http://host.docker.internal:5700`，明文 http 只允许 `localhost` / `127.0.0.1` / `::1` / `host.docker.internal`，其他域名必须 https；禁止 userinfo / query / hash，并去掉尾斜杠。`ONEBOT_TOKEN` 可为空。
+6. **当日只发一次**：北京时间日界与 cron 的 `CRON_TZ` 同口径；已有标记且非 `--force` 必跳过，只有发送成功才写 `channels_meta`，值含 `messageId/title/finalPrice/stamp`。
+7. **锁独立**：`flock /var/lock/xianbaoju-low-price-digest.lock`，不与 17:00 的 `xianbaoju-discount-digest.lock` 共用；拿不到锁退出 0。
+
+## 已知坑
+
+- Qmsg 3.0 禁 URL，已不再用于本任务；旧 Qmsg 函数仍服务 17:00 最划算日报，不要删除或改造。最低价日报依赖用户自建 OneBot，机器人必须先入群 `1070858812` 并启用 HTTP API。
+- `host.docker.internal:5700` 是容器侧地址，需要 compose 的 `extra_hosts: ["host.docker.internal:host-gateway"]`（由部署编排负责）；机器人只监听 `127.0.0.1:5700` 时容器访问不到，必须监听 `0.0.0.0:5700` / docker 网关地址或在宿主做反代，并启用 token + 防火墙限制来源。若机器人跑在别的机器，必须走 https 域名，不能写明文 http 公网地址。
+- `.env.example` 在本次 writeAllow 之外，不能写；`ONEBOT_API_BASE` / `ONEBOT_TOKEN` / `ONEBOT_GROUP_ID` 只写进生产 `/srv/xianbaoju/.env.local`。`ONEBOT_TOKEN` 不通过 `docker exec -e` 传，避免出现在 `ps` 参数里。
+- `/etc/cron.d/xianbaoju-low-price-digest` 由 `deploy/setup-server.sh` 生成；手工改过会被下次重跑 setup-server.sh 覆盖，要改脚本本体或 setup-server.sh 的 cron 块。日志 touch/chmod 也在 setup-server.sh 里。
+- 镜像必须复制 `deploy/low-price-digest/` 与 `src/lib/`（含 `price-rank.ts`）；`deploy/low-price-digest-cron.sh` 由宿主 cron 直接执行，不需要进镜像。脚本用 `node --experimental-strip-types` 动态 import 带 `.ts` 后缀的纯函数，本地静态检查不覆盖容器内路径，必须在容器内跑一次 `--dry-run` 才算验收。
+- `--force` 会真实发送并覆盖当日幂等标记；排障时确认群消息条数，不要连续执行。未配置时退出码 2 是故意的，不能改成静默成功。
+- `SITE_URL` 若带 query/hash/空白会生成空消息并跳过，不会发出坏链接；日志不打印完整 URL，只说「SITE_URL 不合法」。
+- `src/lib/price-rank.ts` 是已落地的共用纯函数（`rankLowestPrices(rows, limit?)` 与 `lowPriceCandidatePredicate(alias?)`）；容器内若报找不到模块/导出，优先查 Dockerfile 是否漏拷 `src/lib/`，不要再按「依赖未就位」放过。

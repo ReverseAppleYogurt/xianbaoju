@@ -22,6 +22,7 @@ const STATIC_PAGE_ROUTES = new Set([
   "/huodong",
   "/interest",
   "/login",
+  "/low-price",
   "/nav",
   "/push",
   "/search",

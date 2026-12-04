@@ -1,7 +1,14 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { resolveQmsgConfig, formatQmsgTitle, sendQmsgGroup } from "../src/lib/qq-notify.ts";
+import {
+  resolveQmsgConfig,
+  formatQmsgTitle,
+  sendQmsgGroup,
+  resolveOnebotConfig,
+  buildLowPriceMessage,
+  sendOnebotGroup,
+} from "../src/lib/qq-notify.ts";
 
 type SentBody = { msg?: string; group?: string };
 type FetchCall = { url: string; method?: string; body: SentBody };
@@ -129,6 +136,117 @@ test("发送异常：错误信息脱敏，绝不回传含 key 的 URL", async ()
     });
     assert.equal(result.ok, false);
     assert.ok(!(result.error ?? "").includes("SECRET_KEY"));
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("OneBot 配置：默认宿主网关、群号校验与 http 白名单", () => {
+  assert.deepEqual(resolveOnebotConfig({ ONEBOT_GROUP_ID: "1070858812" }), {
+    apiBase: "http://host.docker.internal:5700",
+    token: "",
+    groupId: "1070858812",
+  });
+  assert.deepEqual(
+    resolveOnebotConfig({
+      ONEBOT_GROUP_ID: "1070858812",
+      ONEBOT_TOKEN: "  secret  ",
+      ONEBOT_API_BASE: "https://bot.example.com/onebot/",
+    }),
+    { apiBase: "https://bot.example.com/onebot", token: "secret", groupId: "1070858812" }
+  );
+  assert.equal(resolveOnebotConfig({ ONEBOT_GROUP_ID: "0123456789" }), null);
+  assert.equal(resolveOnebotConfig({ ONEBOT_GROUP_ID: "1234" }), null);
+  assert.equal(
+    resolveOnebotConfig({
+      ONEBOT_GROUP_ID: "1070858812",
+      ONEBOT_API_BASE: "http://evil.example.com",
+    }),
+    null
+  );
+  assert.equal(
+    resolveOnebotConfig({
+      ONEBOT_GROUP_ID: "1070858812",
+      ONEBOT_API_BASE: "https://u:p@bot.example.com",
+    }),
+    null
+  );
+  assert.equal(
+    resolveOnebotConfig({ ONEBOT_GROUP_ID: "1070858812", ONEBOT_API_BASE: "http://127.0.0.1:5700" })
+      ?.apiBase,
+    "http://127.0.0.1:5700"
+  );
+});
+
+test("最低价消息：标题清洗 + 原样站内链接，绝不 URL 编码破坏链接", () => {
+  const msg = buildLowPriceMessage("  好货\n 限时 ", "https://xianbaoju.com", 297458);
+  assert.equal(msg, "线报局今日最低价：好货 限时\nhttps://xianbaoju.com/p/297458");
+  assert.equal(buildLowPriceMessage("好货", "https://xianbaoju.com/", 1).endsWith("/p/1"), true);
+  assert.equal(buildLowPriceMessage("   ", "https://xianbaoju.com", 1), "");
+  assert.equal(buildLowPriceMessage("好货", "javascript:alert(1)", 1), "");
+  assert.equal(buildLowPriceMessage("好货", "https://xianbaoju.com", 0), "");
+  assert.ok(
+    !buildLowPriceMessage("好".repeat(300), "https://xianbaoju.com", 1).includes("好".repeat(201))
+  );
+});
+
+test("OneBot 发送：POST 形状、auto_escape、Bearer 与成功判定", async () => {
+  const original = globalThis.fetch;
+  let url = "";
+  let init: { method?: string; headers?: Record<string, string>; body?: string } = {};
+  globalThis.fetch = (async (input: unknown, options?: unknown) => {
+    url = String(input);
+    init = (options ?? {}) as typeof init;
+    return jsonResponse({ status: "ok", retcode: 0, data: { message_id: 77 } });
+  }) as unknown as typeof fetch;
+  try {
+    const cfg = { apiBase: "https://bot.example.com", token: "TOP_SECRET", groupId: "1070858812" };
+    const result = await sendOnebotGroup("线报局今日最低价：好货\nhttps://xianbaoju.com/p/1", cfg);
+    assert.deepEqual(result, { ok: true, messageId: 77 });
+    assert.equal(url, "https://bot.example.com/send_group_msg");
+    assert.equal(init.method, "POST");
+    assert.equal(init.headers?.Authorization, "Bearer TOP_SECRET");
+    assert.deepEqual(JSON.parse(init.body ?? "{}"), {
+      group_id: 1070858812,
+      message: "线报局今日最低价：好货\nhttps://xianbaoju.com/p/1",
+      auto_escape: true,
+    });
+  } finally {
+    globalThis.fetch = original;
+  }
+});
+
+test("OneBot 发送失败：retcode/status/msgId/网络错误都脱敏", async () => {
+  const cfg = {
+    apiBase: "http://host.docker.internal:5700",
+    token: "TOP_SECRET",
+    groupId: "1070858812",
+  };
+  const cases: Array<[() => Response, RegExp]> = [
+    [() => jsonResponse({ status: "failed", retcode: 100, data: null }), /retcode=100/],
+    [() => jsonResponse({ status: "ok", retcode: 0, data: { message_id: 0 } }), /message_id/],
+    [() => jsonResponse({ status: "ok", retcode: 0, data: null }, 500), /HTTP 500/],
+    [() => new Response("x", { status: 200 }), /JSON/],
+  ];
+  for (const [respond, expected] of cases) {
+    const { restore } = stubFetch(respond);
+    try {
+      const result = await sendOnebotGroup("好货", cfg);
+      assert.equal(result.ok, false);
+      assert.match(result.error ?? "", expected);
+      assert.ok(!(result.error ?? "").includes("TOP_SECRET"));
+    } finally {
+      restore();
+    }
+  }
+  const original = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    throw new Error("failed https://bot.example.com/send_group_msg?token=TOP_SECRET");
+  }) as unknown as typeof fetch;
+  try {
+    const result = await sendOnebotGroup("好货", cfg);
+    assert.equal(result.ok, false);
+    assert.ok(!(result.error ?? "").includes("TOP_SECRET"));
   } finally {
     globalThis.fetch = original;
   }
