@@ -842,3 +842,13 @@
 - **豁免风险**：小盘机器会被默认 12GB 阈值阻断，需允许人类显式覆盖 `MIN_FREE_GB` 并留审计；保守清理不会删除 `ciying-xianbao:latest` / `:rollback`，但若将来有其他 tagged 无用镜像需人工单独清理。
 - **当前状态**：本次未改门禁；已安全清理回收 9.288GB（可用升至 18GB），用同一验证包重试成功（`DEPLOY_OK sha=eec6451 window=150s active=ciying-web:3000`）。交人落地。
 - **落地记录（2026-12-04，用户「继续」授权）**：`deploy/scheduled-deploy.sh` 阈值改为 `MIN_FREE_GB="${MIN_FREE_GB:-12}"`；可用空间按 `df -BM` 向下折算 GB（避免 `df -BG` 向上取整假绿），低于阈值时先 `docker builder prune -af` + `docker image prune -f`，复测仍不足才 FAIL。`image prune` 不带 `-a/--all`，不碰 tagged/active/rollback 镜像；日志留 `DISK_PREFLY` / `DISK_LOW` / `DISK_AFTER_PRUNE`。新增 `scripts/check-deploy-preflight.mjs` + `.negative.mjs`：正检 11/11、负测 15/15（覆盖阈值回退、写死 3GB、危险 `-a`、删清理、清理放到 build 后、GB 折算改向上取整、删复测），由 `ci.yml` 的「护栏负测门禁」经 `check-guards.mjs` 自动执行。未改 `constraints.json` rules、`verify.mjs` 判定或 `tests/**` 既有断言。**已发布（2026-12-04）**：代码提交 `7841640` 的 CI / Docker / E2E 三绿（run `47251968600` / `47251968611` / `47251968592`），证据 `artifacts/verify-ci-7841640.json`（mode=full / ok=true / failed=0 / gitCommit=7841640 / 15/15）与 `artifacts/guards-meta-ci-7841640.json`（guards=15 / ok=true / deploy-preflight 15/15）；蓝绿 `DEPLOY_OK sha=7841640 window=74s active=ciying-web-g:3001`，验收 `artifacts/deploy-verify-7841640.txt` RESULT: PASS。本次部署仍由旧版脚本执行（新版在解包时落盘），线上脚本 SHA256 已与本地核对一致，`MIN_FREE_GB` 护栏自下一次部署起生效。
+
+---
+
+## #47 CI 建议单：第三方验证文件靠手工 nginx location，模板重跑即回归（2026-12-04，AI 提；交人落地）
+
+- **复发问题**：同一类「验证文件已放进 webroot 但公网取不到」第 2 次出现。第 1 次是 ICP 的 `root.txt`（BUG经验录 51.4：文件写入成功但 location 补丁失败）；本次是阿里妈妈 `self_web_site` 的 `root.txt`，全站 80→HTTPS 301 下没有精确 location，点「完成验证」报「获取验证文件失败或文件错误」，而 JD/PDD 因已有白名单文件直出 200 而通过。根因层级：流程/配置漂移——实例配置靠手工补丁，模板 `deploy/nginx.conf` 三处 server 块只有 `/xianbaoju.txt`，重跑 `deploy/setup-server.sh` 会覆盖掉 `/root.txt` 例外。
+- **现场证据**：`curl http://xianbaoju.com/root.txt` = 301、`https` = 404；`grep` 线上配置只有 `jd_root.txt` / `698D1ADD84561144.txt` / `xianbaoju.txt` 三个 location。按三处锚点各插入 `location = /root.txt { root /var/www/verification; default_type "text/plain"; access_log off; }` 后 `ANCHOR_COUNT=3`、`nginx -t` 0、reload 0；写入 32 字节验证串后 http/https/www 四路均 200 且 body 一致，用户确认校验通过。备份 `/etc/nginx/sites-available/xianbaoju.bak-roottxt-20261204-2`。
+- **建议约束**：① 把 `location = /root.txt`（以及 `jd_root.txt` 等已上线验证文件）补进 `deploy/nginx.conf` 的三个 server 块，让模板与实例一致；② 在 `scripts/check-prod-config.mjs` 加断言，检查每个 server 块都包含验证文件精确 location，缺任一块即 FAIL，并配负测（删掉一处必须红）；③ 若希望长期脱离手工，改为把验证文件纳入 `public/` 并在部署脚本里 `install -D -m 644` 到 `/var/www/verification/`，同时把该路径列入部署验收 curl 清单。
+- **豁免风险**：模板改动属外循环资产，需人批准后再改；不同备案/联盟系统的文件名与内容随时间变化，断言应检查「路径存在且直出 text/plain」，不要写死某一次的验证串；验证文件是公开可取的校验串，记录进文档不构成密钥泄露，但仍不得臆造内容。
+- **当前状态**：本轮只改实例 nginx 配置与文档，未改模板/CI/门禁；用户侧校验已通过。交人落地，落地后关闭本单。
