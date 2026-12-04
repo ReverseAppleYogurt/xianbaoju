@@ -2295,3 +2295,48 @@
 - **上线结果**：蓝绿 `DEPLOY_OK sha=7841640 window=74s active=ciying-web-g:3001`；`artifacts/deploy-verify-7841640.txt` 为 `RESULT: PASS`，8 个 SEO 端点全部返回预期状态码与内容类型（含 `/subscribe` 200、`/p/999999999` 真 404），公网首页 200。tag `2026-12-04T02-36-09` 已推送，`.deploy-anchor` 从旧 `fa50de3` 同步为 `7841640`。
 - **生效边界（必须写清）**：本次部署由**旧版** `scheduled-deploy.sh` 执行——脚本自身在包解包时才被替换，因此 `DISK_PREFLY` / `DISK_LOW` 日志本次不会出现。远端核对线上脚本 SHA256 `e2941928...` 与本地完全一致，`MIN_FREE_GB` 护栏自**下一次**部署起生效；本次构建前 root 仅剩 10G、Build Cache 可回收 8.269GB，属于旧脚本仍能放行但新脚本会先清理的场景。
 - **未覆盖项与建议**：① 新护栏的真实清理路径尚未在生产触发，建议下次部署前观察 `DISK_PREFLY` → `DISK_LOW` → `DISK_AFTER_PRUNE`，若空间仍不足应主动 FAIL 而不是继续 build；② sitemap 199 片上限基于 100 万条规模，超过后应改游标分片，不要放宽 `LIST_POSTS_MAX_PAGE`；③ 域名 `xianbaoju.com` 仍受 DNSPod webblock 影响，线上审计走 IP 直连，域名侧解除需 ICP / 域名决策，不在本轮范围。
+
+## 四十八、客服渠道与邮件 Reply-To：配置复用、CI 墙钟超时与部署护栏实测（2026-12-04）
+
+> 用户「能继续的先继续，邮箱系统、qq、qq群设置」授权推进客服渠道与邮件可达性。提交链 `5e5c7c5`（功能）→ `5489b42`（CI 超时）→ `7e6a424`（交接锚点），tag `2026-12-04T04-34-00` 指向 `5489b42`。共 6 条。
+
+### 48.1 先找已有配置键，别急着新增 NEXT_PUBLIC_*
+
+- **现象**：代码里已有 `NEXT_PUBLIC_CONTACT_EMAIL` / `NEXT_PUBLIC_GROUP_NUMBER` / `NEXT_PUBLIC_GROUP_QR_URL`（`src/lib/site-config.ts:13-16`），`about/group` 与 `about/privacy` / `about/terms` 已有条件展示；缺口只是页脚与免责声明没有统一入口，而不是「没有客服渠道系统」。
+- **教训**：新增配置前先 `grep` 全仓现有键与页面消费点。新增一个看似更直观的键（如 `NEXT_PUBLIC_QQ_NUMBER`）会要求同步 Dockerfile / compose / generate-secrets / setup-server / 文档，且产生新旧两套口径。
+- **落地**：复用三个现有键，新增纯函数 `src/lib/contact-channels.ts` 统一清洗；页脚、`/about`、`/about/group` 共用同一入口。空配置不新增 DOM、不显示「待填」。
+
+### 48.2 展示型配置也要按不可信输入处理：mailto 注入与占位值
+
+- **风险**：宽泛正则 `^[^\s@]+@[^\s@]+\.[^\s@]+$` 会让 `a@x.com?bcc=evil%40evil.com` 通过，拼成带 BCC 的 `mailto:`。
+- **修法**：邮箱正则收紧到 `/^[A-Za-z0-9._+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}$/`，拒绝 `? # %` 等可污染 href 的字符；拒绝 `example.com/.org/.net/test.com` 及子域，拒绝 `you@/test@/example@`，但真实运营常用的 `admin@` / `contact@` 在真实域名下放行。QQ 群号要求 5–12 位数字并拒绝递增/全同数字占位；群链接必须 https 且经 `safeExternalHref()`，外链带 `nofollow noopener noreferrer`。
+- **证据**：`tests/contact-channels.test.ts` 6 例覆盖有效值、邮箱占位、群号占位、危险 URL、空输入与页面/smoke 接线；`tests/mail.test.ts` 另断言 BCC 注入串被拒。
+
+### 48.3 邮件 Reply-To 只能来自公开联系邮箱，错误日志不能带 PII
+
+- **做法**：`src/lib/mail.ts` 新增 env 可注入的 `mailConfig(env)`，只返回 `{configured, replyTo}`，永不返回 host/user/pass；`sender(env)` 在有合法联系邮箱时附加 `replyTo`，登录验证码/订阅确认信正文加转义后的核实提示；`deploy/digest/send-digest.mjs` 因是 `.mjs` 不 import `.ts`，用同规则内联计算 `replyTo`。
+- **日志**：登录发信失败从 `console.error(..., err)` 改为只打 `errorType`，避免 Nodemailer 错误对象带出邮箱或邮件内容；这对齐订阅链路既有「只记错误分类」口径。
+- **证据**：`tests/mail.test.ts` 5 例（后与联系渠道共 11 例）断言空白 `SMTP_HOST`、`SMTP_PASS` 不泄漏、合法/占位邮箱、注入 env 与 `sender()` 的精确 header；生产未配置 SMTP 时的拒绝/降级行为未改。
+
+### 48.4 CI 被 20 分钟墙钟取消时，先看 step 耗时，不要改代码找不存在的失败
+
+- **现象**：`5e5c7c5` 的 CI 被 `cancelled`，但 Docker / E2E success。job log 显示 `npx playwright install --with-deps chromium` 从 04:07:31 跑到 04:26:08（约 18.5 分钟），`verify --full` 04:26 才开始，20 分钟 job 上限在 [14/15] 步把作业取消；证据包只上传了 guard 元数据，没有 verify JSON。
+- **修法**：只把 `ci.yml` 的 `verify` job `timeout-minutes` 从 20 调到 30，并加注释说明原因；不动步骤、证据门禁、pin 或严格度。该外循环资产改动已在 `CHANGELOG.md` 单列「请求修改外循环资产 + 理由 + 影响面」。`check-diff-scope.mjs --base 5e5c7c5` 本地 2/2 pass，证明信任根未越界。
+- **规则**：墙钟 cancelled ≠ 代码失败。先查 API 的 step 状态与时间戳，确认是基础设施/耗时问题再动 timeout；调 timeout 是放宽墙钟而不是放宽判据，必须在交付里写清边界。
+- **证据**：run `47264151394`（cancelled）→ `47266952794`（success），后者 `mode=full / ok=true / failed=0 / gitCommit=5489b42 / 15/15 exit=0`。
+
+### 48.5 新磁盘护栏第一次真实触发：8GB → prune → 16GB → 部署成功
+
+- **现象**：部署前 root 可用 8.8GB，低于 `MIN_FREE_GB=12`；日志依次出现 `DISK_PREFLY free=8GB`、`DISK_LOW conservative prune before build`、`DISK_AFTER_PRUNE free=16GB`，随后 `DEPLOY_OK sha=5489b42 window=143s active=ciying-web:3000`。这验证了 47.1 的护栏确实生效，而非只靠静态负测。
+- **验收**：`deploy/verify-deployment.sh` 为 `RESULT: PASS`（21/21）；`/`、`/about`、`/about/group`、`/about/privacy`、`/about/terms`、`/login`、`/subscribe`、`/api/health`、`/robots.txt`、`/sitemap.xml` 全 200；active 端口 health `{"ok":true}`；`.deploy-anchor` 从 `7841640` 备份后同步为 `5489b42`。
+- **证据**：`artifacts/deploy-verify-5489b42.txt`、`artifacts/verify-ci-5489b42.json`、`artifacts/guards-meta-ci-5489b42.json`、`artifacts/verify-ci-7e6a424.json`；tag `2026-12-04T04-34-00^{commit}=5489b42`。
+
+### 48.6 不要从代码推断线上配置：渲染结果才是配置是否存在的证据
+
+- **现象**：代码里三个联系键都留空，曾准备在交接文档写「真实邮箱仍待提供」；线上首页却已经渲染出 `mailto:show968@qq.com`。现场 grep 渲染 HTML 后确认生产 `.env.local` 早已配置真实联系邮箱，只是本次代码此前没有把它放进页脚。
+- **教训**：「源码未硬编码」不等于「线上未配置」；涉及生产可见配置，先看渲染页面或 health 暴露的非敏感到底有没有值，再决定待办内容。QQ 群号/链接现场检查确实未配置，页面正确走 `/feedback` 空态，因此待办只保留这两项。
+- **收尾**：`docs/人工待办.md` #17 改为「邮箱已上屏、QQ 群值待提供」；`docs/INDEX.md` 同步发布锚点、证据与最终 HEAD。最终 HEAD `7e6a424` 是 docs-only 提交，CI / Docker / E2E 仍全绿；`git ls-remote` 网络 reset 时用 GitHub API `/commits/master` 复核远端 SHA，不把网络错误误报为漂移。
+
+### 48.7 一句话
+
+> 先复用已有配置键再新增；展示型配置按不可信输入清洗，尤其 mailto 与外链；Reply-To 只放公开联系邮箱，错误日志只留分类；CI 被墙钟取消先看 step 耗时，别改代码；磁盘护栏第一次真实触发 8GB→16GB 并成功部署；线上配置是否存在看渲染结果，不从源码猜。证据：`artifacts/verify-ci-5489b42.json`、`artifacts/deploy-verify-5489b42.txt`、`artifacts/verify-ci-7e6a424.json`、`docs/人工待办.md` #17。
