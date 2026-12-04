@@ -192,13 +192,13 @@ test("群二维码图片经同源代理展示，站点配置键与页面渲染�
   assert.ok(qr.length > 10000, "二维码图片不能是空文件/占位图");
 });
 
-test("推广佣金说明已从公开页移除，footer 不再挂 CPS 链接", () => {
+test("推广佣金说明与最近更新已从公开页移除，footer 不再挂 CPS 链接", () => {
   const about = readSource("src/app/(site)/about/page.tsx");
   const footer = readSource("src/components/footer.tsx");
   assert.doesNotMatch(about, /推广链接与佣金说明|cps-disclosure/);
   assert.doesNotMatch(footer, /cps-disclosure|CPS 披露/);
-  // 版本日志仍保留在公开页（用户只要求移除佣金说明）
-  assert.match(about, /最近更新/);
+  // 用户要求两块内容都不在公开页展示：佣金说明与版本日志（最近更新）
+  assert.doesNotMatch(about, /最近更新|readChangelog|parseChangelog/);
 });
 
 test("空配置不产出任何渠道或占位文案", () => {

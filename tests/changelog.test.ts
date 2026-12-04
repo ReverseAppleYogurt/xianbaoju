@@ -1,6 +1,6 @@
 /**
- * CHANGELOG「最近更新」解析回归：线上 /about 依赖它自动生成简介，
- * 格式一漂移就会退化成空区域，必须锁死。
+ * CHANGELOG 解析器回归：/about 如今不再展示「最近更新」，但 parseChangelog
+ * 仍是仓库内可复用工具，解析格式必须锁死，避免日后重新启用时静默退化。
  */
 import test from "node:test";
 import assert from "node:assert/strict";
