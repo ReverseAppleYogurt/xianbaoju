@@ -184,8 +184,21 @@ test("群二维码图片经同源代理展示，站点配置键与页面渲染�
   assert.match(page, /eslint-disable-next-line @next\/next\/no-img-element/);
   assert.match(
     readSource("src/lib/site-config.ts"),
-    /GROUP_QR_IMAGE = read\(process\.env\.NEXT_PUBLIC_GROUP_QR_IMAGE\)/
+    /read\(process\.env\.NEXT_PUBLIC_GROUP_QR_IMAGE\) \|\| "\/group-qr\.jpg"/
   );
+  // 内置图片必须真实存在且是 JPEG（源文件扩展名是 png，实际字节为 JPEG，按真实魔数落盘）
+  const qr = fs.readFileSync(path.join(ROOT, "public/group-qr.jpg"));
+  assert.equal(qr.subarray(0, 3).toString("hex"), "ffd8ff", "二维码必须是 JPEG 魔数");
+  assert.ok(qr.length > 10000, "二维码图片不能是空文件/占位图");
+});
+
+test("推广佣金说明已从公开页移除，footer 不再挂 CPS 链接", () => {
+  const about = readSource("src/app/(site)/about/page.tsx");
+  const footer = readSource("src/components/footer.tsx");
+  assert.doesNotMatch(about, /推广链接与佣金说明|cps-disclosure/);
+  assert.doesNotMatch(footer, /cps-disclosure|CPS 披露/);
+  // 版本日志仍保留在公开页（用户只要求移除佣金说明）
+  assert.match(about, /最近更新/);
 });
 
 test("空配置不产出任何渠道或占位文案", () => {

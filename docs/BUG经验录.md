@@ -2876,3 +2876,47 @@
 ### 59.7 一句话
 
 > 「上线即搜不到」先证技术无故障（爬虫 UA / X-Robots-Tag / sitemap 全探活 / DNS TXT 为空），再下「未提交」结论；验证文件落盘照抄 nginx 既有精确 location 模式，不要假设 Next.js 会 serve `public/`；百度只有文件/HTML 标签两种验证，DNS TXT 是 Bing/Google 的；验证文件字节敏感，并发会话加的换行也要以原始文件为准覆盖。
+
+---
+
+## 六十一、SMTP 发信链路的「构建绿但模块不存在」、CD 假绿与蓝绿锚点同步（2026-12-04/05）
+
+### 61.1 现象：真实发信自测暴露干净镜像里没有 nodemailer
+
+- **现象**：用户给了发件/收件邮箱与自测正文，要求做真实发信验收。生产 `.env.local` 五个 SMTP 键齐全、active 容器也拿到了全部变量，但容器内加载 nodemailer 返回 MODULE_NOT_FOUND。
+- **教训**：只被 cron 脚本 require 的纯 JS 依赖不会进 Next standalone bundle。判断「镜像里有没有某依赖」不能看 package.json 声明、不能看构建是否成功、也不能看应用是否 healthy——必须用 `docker create --entrypoint /bin/true` 建一个不启动的容器，再 `docker cp <cid>:/app/node_modules/<pkg>` 直接验证文件系统。
+- **落地证据**：干净镜像 `HAS_NM=NO`；`next.config.ts` 的 serverExternalPackages 只有 better-sqlite3 / ip2region。根因是 Dockerfile 的 runner 阶段只 COPY 了 sql.js 与 ip2region，没带 nodemailer；登录验证码 / 订阅确认 / 每日精选 / QQ 群日报都靠它，但构建、启动、健康检查全绿，只有第一次真发信才炸。
+
+### 61.2 教训：临时装依赖只能救急，修复必须落在镜像与静态门禁上
+
+- **现象**：临时 `npm install nodemailer` 进运行容器后能发出自测邮件，但该副本在重建镜像后必然丢失；且 npm 因 rename 冲突报 ENOTEMPTY、退出码非 0，包其实已装上。
+- **教训**：看「包是否存在」要看目标目录，不要只看 npm 退出码；发信链路的验收标准是「重建后的干净容器再发一封成功」，不是「临时装完能发」。
+- **落地证据**：`Dockerfile:87` 增加 `COPY --from=builder /app/node_modules/nodemailer ./node_modules/nodemailer`；`scripts/check-build-context.mjs` 加静态断言、`.negative.mjs` 基线模板补同一行并新增「漏 COPY 被抓」负例，负测 6/6 pass。
+
+### 61.3 落地证据：修复 + 全量回归 + 生产重建
+
+- 回归：build-context gate PASS、verify:constraints PASS（4 条既有 warn）、typecheck / lint / format:check 全 0、全量单测 655/655 pass。
+- 提交 `8081ae3` 推送，verify / docker-verify / playwright / deploy 四个 check run 全 success。
+- 生产：三个文件先备份到 `/srv/xianbaoju/.deploy-backup/nodemailer-fix-20261204T232702Z/` 再 install，后台 rebuild 后三个容器 healthy，干净镜像 `HAS_NM=YES`，重建后的容器再发一封自测成功（messageId `<9b2432cb-8aab-fb34-dfc8-c8e3ab5b1e4c@qq.com>`）。临时副本与日志已清理。
+
+### 61.4 现象：CD 的 deploy check 连续两次 success，但服务器代码与锚点没动
+
+- **现象**：`a76b3f3` 与 `8081ae3` 的 deploy 都是 success，可服务器上 Dockerfile 的 nodemailer COPY 计数仍为 0、干净镜像 `HAS_NM=NO`、`.deploy-anchor` 仍是 682d282。
+- **教训**：`.github/workflows/cd.yml:250` 只查 `grep -q 'sha=<sha> ok=1' scheduled-deploy.last`，而该文件是追加日志——历史行里恰好有目标 sha 就会假通过；且没有把 `.deploy-anchor` 与触发 commit 对齐。CD 成功必须在生产侧留下「一次性、可对齐」的发布证据：last 的最后一行 sha、锚点 HEAD、cd-manifest 三者与触发 SHA 逐字对齐。
+- **落地证据**：已写入 `docs/ci-suggestions.md` #49，建议把三者对齐并配三类负测；本次只提建议，未改 CD 门禁。
+
+### 61.5 落地证据：把 HEAD 真正蓝绿上线并同步锚点
+
+- 以 HEAD `dc48645` 用 CD 同款 `git -c core.autocrlf=false archive` 打包（排除 `.env*` / data / artifacts / .git / .deploy-backup），本地 SHA256 `e68c5273…` 与服务器逐字一致，包内禁用路径计数 0。
+- `scheduled-deploy.sh --now`：DISK_PREFLY free=11GB min=12GB → 保守清理 → DISK_AFTER_PRUNE free=16GB → DEPLOY_OK sha=dc48645… window=159s active=ciying-web-g:3001 → 旧容器 drain。
+- scheduled-deploy.last 末行 `sha=dc48645… ok=1`，`.deploy-anchor` 备份为 `.bak-anchor-sync-20261204T1600Z` 后同步为 `HEAD=dc48645… SOURCE=blue-green-sync`。
+- 线上首页与 /about/group 均 200、群链接 6 处命中；蓝绿后的 active 容器再发一封自测成功（messageId `<17bc431a-a8de-c248-7aec-c38424f6d52c@qq.com>`）。蓝绿脚本只写 last 与 bluegreen.active，不会写 .deploy-anchor——后者是手工维护的发布锚点，蓝绿后必须单独备份同步。
+
+### 61.6 坑：Windows 侧远程命令的三类解析陷阱
+
+- **现象**：PowerShell 里 curl 的 `%{http_code}` 被安全策略误判为 cmd 变量语法；`$()` 嵌套会让脚本解析失败；含中文/特殊字符的 here-string 会被吃掉引号。
+- **教训**：可靠姿势是把远程脚本 base64 编码后 `echo <b64> | base64 -d | sudo bash`，或拆成多条极短命令；不要把 curl 的 `-w '%{http_code}'` 与 PowerShell 变量写在同一个命令里。
+
+### 61.7 一句话
+
+> 构建绿、启动绿、健康检查绿都不等于「发信能用」——只被 cron require 的依赖必须进 Dockerfile COPY 并被静态门禁守住；CD 的 success 必须用生产侧最后一次发布的 SHA + 锚点逐字对齐来证明，蓝绿脚本不写锚点就得手工备份同步。

@@ -25,8 +25,12 @@ export const CONTACT_EMAIL = read(process.env.NEXT_PUBLIC_CONTACT_EMAIL);
 export const ICP_NUMBER = resolveIcpNumber(process.env.NEXT_PUBLIC_ICP_NUMBER);
 export const GROUP_NUMBER = read(process.env.NEXT_PUBLIC_GROUP_NUMBER);
 export const GROUP_QR_URL = read(process.env.NEXT_PUBLIC_GROUP_QR_URL);
-/** 群二维码图片直链（https 图片）；页面经 /api/img 同源代理展示，没配则只显示群号与文字链接 */
-export const GROUP_QR_IMAGE = read(process.env.NEXT_PUBLIC_GROUP_QR_IMAGE);
+/**
+ * 群二维码图片：默认指向 public/group-qr.jpg（同源，构建即带上，无需 build-arg 注入）；
+ * 也允许用 NEXT_PUBLIC_GROUP_QR_IMAGE 覆盖为其他同源路径或 https 图片直链。
+ * 页面经 groupQrImageSrc 校验后渲染，外链走 /api/img 签名代理。
+ */
+export const GROUP_QR_IMAGE = read(process.env.NEXT_PUBLIC_GROUP_QR_IMAGE) || "/group-qr.jpg";
 export const OG_IMAGE_URL = read(process.env.NEXT_PUBLIC_OG_IMAGE_URL);
 
 export type FriendLink = { name: string; url: string; desc: string };
