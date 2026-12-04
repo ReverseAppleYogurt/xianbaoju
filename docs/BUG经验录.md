@@ -2521,3 +2521,51 @@
 - **落地证据**：五列数据由用户直接提供，非 AI 抓取或推断；本轮未登录账号后台、未读取或改动 `.env*`、未改线上配置、未部署。
 - **建议 1（推荐）**：把上述 `TB_UNION_*` 写入服务端 `.env.local` 并重启服务，随后跑 `npm run affiliate:check` 真实转链一次，再跑 `npm run affiliate:backfill -- --limit 5` 看 dry-run。
 - **建议 2**：若暂不接入淘宝联盟，保持 `TB_UNION_ENABLED` 关闭；备案结果仅留档，不触发任何构建/部署。
+
+---
+
+## 五十四、淘宝联盟权限与转链探测：后台「已获得」不等于网关可用（2026-12-04）
+
+> 用户完成备案、媒体审核、提供 AppKey/Secret 与推广位后，转链仍未启用。本轮真实探测确认卡点是权限包版本而非凭据或代码；密钥只进生产环境，公开仓库只留脱敏信息。共 6 条加一句话。
+
+### 54.1 现象：备案、审核、凭据、权限包都齐了，网关仍拒绝
+
+- **现象**：媒体备案审核通过（媒体 ID 3455150097）、用户提供 AppKey/Secret 与 PID（推广位尾段即 adzone_id），后台 19 个权限包含 16516/16518 均显示「已获得」；但真实调用 `taobao.tbk.dg.material.optional` / `taobao.tbk.dg.optimus.material` / `taobao.tbk.dg.material.optional.upgrade` 全部返回 `code=11 isv.permission-api-package-limit`，报错 scope 列表里虽含 16516/16518 却仍判无权限。
+- **教训**：**后台功能场景显示「已获得」，只说明账号层面拿到包，不等于该 AppKey 在 TOP 网关可调用对应 API**。以网关 error_response 里的 scope ids 为准：它列出的是应用实际关联的包；接口所属 scope 不在其中就是权限不足。不要凭后台截图宣布「链路已通」。
+- **落地证据**：三次探测的 sub_msg 均为 `scope ids is 381 11680 11687 11741 11773 12340 14474 15029 16188 16189 16516 16518 17873 18294 21226 23374 25256 32409`；request_id 分别为 16khg5ifz8urf / 16l3mckzwly45 / 16l8apvxxmrlr。
+
+### 54.2 教训：长链转短链不是商品转推广链，万能转链有门槛
+
+- **现象**：最初按包名直觉推荐 `taobao.tbk.spread.get`（12340 长链转短链），查官方文档后发现它只接受已是淘客推广链（uland/s.click/ai.taobao/temai 域）的输入，缩成 s.click 短链，**不能把普通商品链接变成带 PID 的推广链**。真正做「商品链接 → 推广链接」的是 `taobao.tbk.dg.general.link.convert`（万能转链）与 `taobao.tbk.item.convert`，均为邀约制，公开门槛是扣分<18 + 近 30 天日均点击≥5 万 + 日均付款≥10 万，新站拿不到。
+- **教训**：给方案前必须读 API 文档的输入域与权限归属，不能凭包名望文生义；错误推荐会让用户白申请一个包。可申请路径里能产出推广链接的是物料类接口（返回 `url`/`coupon_share_url`），而它们按关键词而非商品 ID 入参，需要代码适配。
+- **落地证据**：官方页面 `open.alimama.com/#/ability?id=40&url=21` 写明 spread.get 只转 uland/s.click/ai.taobao/temai 域；官方公告载明万能转链门槛与答疑中心工单入口。
+
+### 54.3 教训：现行物料接口的 scope 是 27939，旧包 16516/16518 已被网关取代
+
+- **现象**：16516/16518 显示已获得却调用失败；官方最新公告显示 `taobao.tbk.dg.material.optional.upgrade`、`taobao.tbk.dg.material.recommend` 的文档均为 `scopeId=27939`（淘宝客【推广者】商品物料获取）。
+- **教训**：淘宝客权限包随接口迭代换 scope，后台 UI 与网关鉴权可能不同步。定位「已获得却调不通」时，先拿 error 里的 scope ids 对照官方文档底部的 scopeId，缺哪个申请哪个；同组旧包不要反复申请。
+- **落地证据**：用户后台 27939 从「可申请」变为「申请中」；重跑探测后 scope 列表新增 12340/11655 等 8 个包，说明网关同步正常，但物料接口仍 code=11 且列表里始终没有 27939；`tpwd.create`(11655) 同期从 code=11 变为业务错误「链接不符合规范」，证明权限生效的判据是 code 从 11 变成 15/业务码。
+
+### 54.4 落地：真实探测的判据与密钥边界
+
+- **现象**：本轮未改代码、未启用开关、未部署，只做只读 API 探测。
+- **教训**：① 区分权限错误与业务错误：`code=11` 是权限，`code=15`/业务码说明签名、网关、权限都通；② 用同应用已授权接口做对照（`16189` 的 item.info.get/coupon.get、`11655` 的 tpwd.create）证明签名正确，避免误判为密钥错；③ 明文密钥只写生产 `.env.local`（备份 `.bak-tbcreds-*`），验证输出必须掩码，绝不写入仓库/文档/artifacts；④ 完整 PID 不写公开仓库，只留脱敏后的 adzone_id；⑤ 聊天里出现过的明文密钥建议轮换。
+- **落地证据**：临时探测脚本用 MD5 签名与 UTC+8 时间戳，打印前把 appKey/secret 替换成 `***`；生产 `.env.local` 写入后 grep 验证只显示 `<set>`；`docs/人工待办.md` #11 只保留 `adzone_id=116355150401` 并注明「PID 已脱敏」。
+
+### 54.5 坑：并发会话下 push 被插队，用 rebase --autostash 不丢别人的工作
+
+- **现象**：提交推送时远端 master 从 5545ac8 被并发会话推进到 6acb905，直接 push 被拒；工作树还有并发会话的未提交改动（content-guard、CD workflow 等）。
+- **教训**：并发仓库里 push 失败不能只当「网络抖动」重推，先 `ls-remote` 对比；若远端前进，确认新提交没碰自己的文件后用 `git rebase --autostash origin/master`，它会自动 stash/恢复工作树改动。本次自己的提交已在新提交之上，rebase 显示「up to date」。提交只 `git add` 明确路径，绝不 `add -A`。
+- **落地证据**：`ls-remote origin refs/heads/master` = 6acb905e…；`git show --stat 6acb905` 只含 .github/workflows/cd.yml、docs/CD-AUTOMATION.md、docs/ci-suggestions.md、scripts/check-cd.mjs；`git rebase --autostash origin/master` 输出「Created autostash: f9f1256 / Applied autostash」；最终本地与远端同为 175b0391…。
+
+### 54.6 未覆盖项与建议
+
+- **现象**：27939 仍在申请中；转链开关仍关闭；从未真实转出过推广链接，不能宣称佣金链路已通。
+- **建议 1（推荐）**：27939 批准后重跑探测，确认能取到 `url`/`coupon_share_url`；再按商品 ID 匹配结果改造 `src/lib/tb-union.ts`（避免串到别的商品），填 `TB_UNION_ENABLED=1`、`TB_UNION_METHOD=<实际方法名>` 与配套 `TB_UNION_ITEM_PARAM`，走蓝绿部署与真实转链验收。
+- **建议 2**：若 27939 被驳回，向开放平台答疑中心（基建类 API）提工单，附 scope ids 与 request_id，请官方确认当前 AppKey 是否需要换成淘宝客类型应用。
+- **建议 3**：明文密钥已在聊天出现，建议在阿里妈妈后台轮换一次，把新值直接写入生产 `.env.local`，不在任何仓库文件留痕。
+- **建议 4**：把「权限包是否生效」加进 `npm run affiliate:check`——对淘宝也做一次真实最小调用并打印掩码后的 code/msg，而不只是报配置状态；凭据到位后一条命令即可判定，不用再手写临时探测脚本。
+
+### 54.7 一句话
+
+> 备案通过、后台「已获得」、凭据齐全都不等于能转链：以网关 code 为准（11 是权限、15 是业务）；长链转短链不是商品转推广链，万能转链是邀约制，现行物料接口认 27939 不认旧包；密钥只进生产 env 且验证掩码，PID 要脱敏；并发仓库 push 先看远端再 rebase --autostash。
