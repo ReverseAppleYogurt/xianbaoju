@@ -169,6 +169,20 @@
         "expiresAt": "2026-12-31",
         "reason": "#41 第 2/3 项：verify.mjs 证据包增加 startedHead/endedHead 双锚（证明步骤跑的是同一 commit），check-evidence.mjs 校验双锚一致；emergency.yml 增加 if: always() 的 artifact 上传审计留痕。均为增强，不放宽任何既有断言与门禁判定。对应 docs/ci-suggestions.md #41 第 2/3 条。",
         "source": "用户 2026-11-29「批准，继续」明确批准 #41 第 2/3 项外循环资产改动；审批条目先单独合并，被保护的 verify.mjs/check-evidence.mjs 改动后合并，禁止同一提交自批。"
+      },
+      {
+        "files": [
+          ".github/workflows/ci.yml",
+          "scripts/check-diff-scope.mjs",
+          "scripts/check-diff-scope.negative.mjs",
+          "scripts/check-workflow-shell.mjs",
+          "scripts/check-workflow-shell.negative.mjs"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2026-12-04",
+        "expiresAt": "2026-12-31",
+        "reason": "CD run 47337018594 因 cd.yml:270 here-doc 结束标记多缩进 2 空格，生成的 bash 脚本解析失败（exit 2），既有门禁无一发现。批准新增 scripts/check-workflow-shell.mjs（提取 .github/workflows/*.yml 的 run: | 块，按 YAML 块标量规则去重缩进后跑 bash -n）与配套负测，并接入 ci.yml；同时把新判定器纳入 check-diff-scope 的 trustFiles 逐字比对，堵住「改 checker 让它永远返回绿」的盲区。只新增/加强检查，不放宽任何既有门禁、严格度或 rules 数组。",
+        "source": "用户 2026-12-04 对「新增 check-workflow-shell.mjs + 接入 CI，需先批准 trustRootApprovals 条目」回复「批准」；审批条目单独提交并推送后，判定器与 ci.yml 改动再提交，禁止同提交自批。"
       }
     ],
     "mustExist": [
