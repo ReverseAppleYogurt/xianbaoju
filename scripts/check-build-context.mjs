@@ -5,7 +5,8 @@
  * 只检查规则是否存在与被 git 跟踪的文件清单，绝不读取或打印任何密钥值：
  * 1. .dockerignore 必须排除所有 .env* 与隧道地址；
  * 2. runner 段只允许 COPY scripts/backup.mjs，不得整体复制 scripts/；
- * 3. 仓库里不得有被跟踪的非样例 .env* 文件。
+ * 3. runner 段必须显式带上 cron 发信所需的 nodemailer（standalone 不会打包它）；
+ * 4. 仓库里不得有被跟踪的非样例 .env* 文件。
  */
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
@@ -38,6 +39,15 @@ if (scriptCopies.some((line) => !line.includes("backup.mjs"))) {
 }
 if (!scriptCopies.some((line) => line.includes("backup.mjs"))) {
   failures.push("runner 未带上运行期必需的 backup.mjs");
+}
+// digest cron 用 require("nodemailer")，该包不进 Next standalone bundle；
+// 漏 COPY 时构建/启动都绿，只有真发信才报 MODULE_NOT_FOUND（2026-12-04 实测）。
+if (
+  !runner.match(
+    /^COPY\s+--from=builder\s+\/app\/node_modules\/nodemailer\s+\.\/node_modules\/nodemailer\s*$/im
+  )
+) {
+  failures.push("runner 未显式 COPY node_modules/nodemailer，cron 发信会 MODULE_NOT_FOUND");
 }
 
 try {

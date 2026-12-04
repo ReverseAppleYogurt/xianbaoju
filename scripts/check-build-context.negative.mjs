@@ -22,7 +22,10 @@ const env = portableGitCmd
   : process.env;
 
 const RULES = ["**/.env.*", "**/.env", ".env", "deploy/tunnel-url.txt"];
-const DOCKERFILE = "FROM node:22 AS runner\nCOPY scripts/backup.mjs /app/scripts/backup.mjs\n";
+const DOCKERFILE =
+  "FROM node:22 AS runner\n" +
+  "COPY scripts/backup.mjs /app/scripts/backup.mjs\n" +
+  "COPY --from=builder /app/node_modules/nodemailer ./node_modules/nodemailer\n";
 
 function runCase(label, mutate, wantExit, hint) {
   total++;
@@ -77,6 +80,18 @@ runCase(
   (d) => rewrite(d, "Dockerfile", "COPY scripts/backup.mjs /app/scripts/backup.mjs\n", ""),
   1,
   "未带上运行期必需的 backup.mjs"
+);
+runCase(
+  "runner 丢 nodemailer 被抓",
+  (d) =>
+    rewrite(
+      d,
+      "Dockerfile",
+      "COPY --from=builder /app/node_modules/nodemailer ./node_modules/nodemailer\n",
+      ""
+    ),
+  1,
+  "未显式 COPY node_modules/nodemailer"
 );
 runCase(
   "被 git 跟踪的 .env.local 被抓",

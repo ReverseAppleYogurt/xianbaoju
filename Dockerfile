@@ -83,6 +83,10 @@ COPY --from=builder /app/public ./public
 # 兼容遗留依赖：v0.9.10 起实际数据层是 better-sqlite3（已在 serverExternalPackages 声明，
 # standalone 会带上原生模块）；sql.js 仍留在 package.json 里，这行只为兼容旧脚本。
 COPY --from=builder /app/node_modules/sql.js ./node_modules/sql.js
+# nodemailer 是纯 JS 但只被 digest cron 的 require("nodemailer") 使用，不经过 Next 的
+# server bundle 打包；standalone 输出不含它，必须显式带上，否则登录验证码/订阅/日报发信
+# 在容器里首次 require 就抛 MODULE_NOT_FOUND（构建与启动都不报错，只有真发信才暴露）。
+COPY --from=builder /app/node_modules/nodemailer ./node_modules/nodemailer
 
 # 精确地域：双栈 xdb 都进镜像（v4 约 10.6MB / v6 约 35.5MB），国内 IPv4+IPv6 精确到省|市，
 # 境外显示中文国家名。与 geoip.ts 默认路径 process.cwd()/node_modules/ip2region/data/... 一致；
