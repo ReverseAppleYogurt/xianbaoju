@@ -2423,7 +2423,7 @@
 
 - **现象**：`9b2db8e` 把公网 80 的 301 server 放在模板最前；`check-prod-config.mjs` 只取第一个 `location / { ... }` 块，抓到的是只有 `return 301` 的跳转块，报「没有使用 xbj_page」，CI run `47293867618` step#10 FAIL（同 SHA 的 Docker/E2E 绿）。
 - **教训**：单块文本匹配型门禁对配置顺序敏感。新增 server 块时先确认门禁匹配的是哪个块；修复应调整模板顺序或让校验覆盖所有同类块，而不是给跳转块加无意义的 `limit_req`，也不是放宽断言。
-- **落地证据**：公网 80 跳转 server 移到模板末尾；内部 80 是显式 `default_server`，顺序不影响跳转与探针行为。本机 `node scripts/check-prod-config.mjs` 由 FAIL 转 PASS（11 项），`format:check` / `verify:constraints` / `check-docker` / `check-emergency` 64/64 / `check-test-imports` / `check-diff-scope` 10/10 全绿。
+- **落地证据**：公网 80 跳转 server 移到模板末尾；内部 80 是显式 `default_server`，顺序不影响跳转与探针行为。本机 `node scripts/check-prod-config.mjs` 由 FAIL 转 PASS（11 项），`format:check` / `verify:constraints` / `check-docker` / `check-emergency` 64/64 / `check-test-imports` / `check-diff-scope` 10/10 全绿。最终修复提交 `3d1efdc`，tag `2026-12-04-HTTPS-3d1efdc`；CI run `47295046359` / Docker `47295046323` / E2E `47295046506` 同 SHA 全 success，证据 `artifacts/verify-ci-3d1efdc.json`（mode=full / ok=true / failed=0 / gitCommit=3d1efdc / 15 步 exit 0，prod-config exit=0）。
 
 ### 50.7 一句话
 
