@@ -285,3 +285,92 @@ test("用户：图形验证码负向断言（错误码 / 空码 / 重放已消�
 
   expect(errors).toEqual([]);
 });
+
+test("用户：注册回跳不丢真实邮箱；图形码输错后已填内容不清空", async ({ page, errors }) => {
+  const email = `mask${Date.now()}@example.com`;
+  const password = "Passw0rd-MASK-9";
+
+  // 真实链路：发码后服务端只回跳带掩码邮箱的 URL（旧 e2e 手动塞全邮箱，漏掉了这个 bug）
+  await page.goto("/login?mode=register");
+  await page.fill("#email", email);
+  await page.getByRole("button", { name: "获取验证码" }).click();
+  await page.waitForURL(/sent=1|error=smtp|error=send/);
+
+  let mailCode = "";
+  for (let i = 0; i < 20 && !mailCode; i++) {
+    mailCode = readLoginCode(email) ?? "";
+    if (!mailCode) await page.waitForTimeout(250);
+  }
+  expect(mailCode).toMatch(/^\d{6}$/);
+
+  const sentUrl = new URL(page.url());
+  expect(sentUrl.searchParams.get("email")).toContain("***@");
+  sentUrl.searchParams.delete("error");
+  sentUrl.searchParams.set("sent", "1");
+
+  const firstImage = page.waitForResponse((r) => r.url().includes("/api/captcha"), {
+    timeout: 20_000,
+  });
+  await page.goto(sentUrl.toString());
+  await firstImage;
+  const firstTicket = await readCaptchaTicket(page);
+  const firstCode = readCaptchaCode(firstTicket);
+  expect(firstCode).toMatch(/^[A-Z2-9]{4}$/);
+
+  await page.fill("#code", mailCode);
+  await page.fill("#reg-password", password);
+  await page.fill("#reg-confirm", password);
+  const wrongCode = (firstCode![0] === "A" ? "B" : "A") + firstCode!.slice(1);
+  await page.fill("#captcha", wrongCode);
+
+  const refreshed = page.waitForResponse((r) => r.url().includes("/api/captcha"), {
+    timeout: 20_000,
+  });
+  await page.getByRole("button", { name: "注册并登录" }).click();
+  await refreshed;
+
+  await expect(page.locator(".notice.warn")).toContainText("图形验证码");
+  expect(await page.locator("#code").inputValue()).toBe(mailCode);
+  expect(await page.locator("#reg-password").inputValue()).toBe(password);
+  expect(await page.locator("#reg-confirm").inputValue()).toBe(password);
+  await expect(page.locator("#captcha")).toHaveValue("");
+
+  const secondTicket = await readCaptchaTicket(page);
+  const secondCode = readCaptchaCode(secondTicket);
+  expect(secondCode).toMatch(/^[A-Z2-9]{4}$/);
+  await page.fill("#captcha", secondCode!);
+  await page.getByRole("button", { name: "注册并登录" }).click();
+  await page.waitForURL((url) => !url.pathname.startsWith("/login"));
+  await expect(page.locator(".masthead")).toContainText(email.split("@")[0].slice(0, 16));
+
+  expect(errors).toEqual([]);
+});
+
+test("用户：邮箱验证码登录在掩码回跳下仍能完成", async ({ page, errors }) => {
+  const email = `codec${Date.now()}@example.com`;
+
+  await page.goto("/login?mode=code");
+  await page.fill("#email", email);
+  await page.getByRole("button", { name: "获取验证码" }).click();
+  await page.waitForURL(/sent=1|error=smtp|error=send/);
+
+  let mailCode = "";
+  for (let i = 0; i < 20 && !mailCode; i++) {
+    mailCode = readLoginCode(email) ?? "";
+    if (!mailCode) await page.waitForTimeout(250);
+  }
+  expect(mailCode).toMatch(/^\d{6}$/);
+
+  const sentUrl = new URL(page.url());
+  expect(sentUrl.searchParams.get("email")).toContain("***@");
+  sentUrl.searchParams.delete("error");
+  sentUrl.searchParams.set("sent", "1");
+  await page.goto(sentUrl.toString());
+
+  await page.fill("#code", mailCode);
+  await page.getByRole("button", { name: "登录", exact: true }).click();
+  await page.waitForURL((url) => !url.pathname.startsWith("/login"));
+  await expect(page.locator(".masthead")).toContainText(email.split("@")[0].slice(0, 16));
+
+  expect(errors).toEqual([]);
+});

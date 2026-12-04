@@ -1,7 +1,7 @@
 "use server";
 
 import { randomInt } from "node:crypto";
-import { headers } from "next/headers";
+import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { recordLoginStat } from "@/lib/stat";
 import {
@@ -35,6 +35,14 @@ import {
 } from "@/lib/captcha-backoff";
 import { DUMMY_HASH, hashPassword, passwordProblem, verifyPassword } from "@/lib/password";
 import { findNameProblem } from "@/lib/content-guard";
+import { resolveCookieSecure } from "@/lib/cookie-secure";
+import {
+  PENDING_EMAIL_COOKIE,
+  PENDING_EMAIL_TTL_MS,
+  decodePendingEmail,
+  encodePendingEmail,
+  isMaskedEmail,
+} from "@/lib/pending-email";
 
 /** 控制字符不属于 \s，必须显式排除，否则等价地址变体可绕开按邮箱计数的桶 */
 const EMAIL_RE =
@@ -71,6 +79,39 @@ function backTo(mode: Mode, email: string, extra = ""): string {
   const base = `/login?mode=${mode}`;
   const mail = email ? `&email=${encodeURIComponent(maskEmail(email))}` : "";
   return `${base}${mail}${extra}`;
+}
+
+/**
+ * 取回发码时的真实邮箱。
+ *
+ * 回跳 URL 只带掩码（PII 不进历史/日志），因此必须优先读签名 cookie；
+ * cookie 缺失时兼容旧链接与 e2e 直接带全邮箱的 URL，但绝不接受掩码值。
+ */
+async function resolvePendingEmail(raw: FormDataEntryValue | null): Promise<string> {
+  const jar = await cookies();
+  const fromCookie = decodePendingEmail(jar.get(PENDING_EMAIL_COOKIE)?.value);
+  if (fromCookie) return fromCookie;
+  const fromForm = normalizeEmail(raw);
+  return fromForm && !isMaskedEmail(fromForm) ? fromForm : "";
+}
+
+async function setPendingEmail(email: string) {
+  const h = await headers();
+  const secure = resolveCookieSecure(h.get("x-forwarded-proto"), process.env.NODE_ENV);
+  const jar = await cookies();
+  jar.set(PENDING_EMAIL_COOKIE, encodePendingEmail(email, Date.now() + PENDING_EMAIL_TTL_MS), {
+    httpOnly: true,
+    sameSite: "lax",
+    secure,
+    path: "/login",
+    maxAge: Math.floor(PENDING_EMAIL_TTL_MS / 1000),
+  });
+}
+
+async function clearPendingEmail() {
+  const jar = await cookies();
+  // 设置时限定 path=/login，删除必须带同一 path；只传 name 会删掉 path=/ 的同名 cookie
+  jar.delete({ name: PENDING_EMAIL_COOKIE, path: "/login" });
 }
 
 /** 登录/注册成功统计（fire-and-forget）；UA 只读 header，绝不记邮箱或用户 id。 */
@@ -131,6 +172,7 @@ export async function sendCodeAction(formData: FormData) {
   // CSPRNG：Math.random() 不是密码学安全的随机源，6 位验证码不该由它生成
   const code = String(randomInt(100000, 1000000));
   await saveLoginCode(email, code);
+  await setPendingEmail(email);
 
   const sentPath = (query: string) => withNext(`${backTo(mode, email, `&sent=1${query}`)}`, next);
 
@@ -171,7 +213,7 @@ export async function verifyCodeAction(formData: FormData) {
     redirect(withNext("/login?mode=code&error=rate", next));
   }
 
-  const email = normalizeEmail(formData.get("email"));
+  const email = await resolvePendingEmail(formData.get("email"));
   const code = String(formData.get("code") ?? "").trim();
 
   if (!EMAIL_RE.test(email) || !/^\d{6}$/.test(code)) {
@@ -199,6 +241,7 @@ export async function verifyCodeAction(formData: FormData) {
 
   await noteLogin(ip);
   await setUserCookie(user.id);
+  await clearPendingEmail();
   redirect(safeNext(next));
 }
 
@@ -257,80 +300,81 @@ export async function loginPasswordAction(formData: FormData) {
  * 想用验证码登录时会直接登进这个「被别人设过密码」的账号。
  * 已有账号但没设密码（历史验证码用户）走同一条路径补设密码，不重复建号。
  */
-export async function registerAction(formData: FormData) {
-  const email = normalizeEmail(formData.get("email"));
+
+/** 注册失败上下文：原生 form action 用它拼 URL 错误码，客户端 action 只取 error */
+type RegisterFailure = { error: string; email: string; next: string; sent: boolean };
+
+async function handleRegister(formData: FormData): Promise<RegisterFailure> {
+  const email = await resolvePendingEmail(formData.get("email"));
   const password = String(formData.get("password") ?? "");
   const confirm = String(formData.get("confirm") ?? "");
   const code = String(formData.get("code") ?? "").trim();
   const next = safeNext(String(formData.get("next") ?? "/"));
+  const fail = (error: string, sent = true): RegisterFailure => ({ error, email, next, sent });
 
-  if (!EMAIL_RE.test(email)) {
-    redirect(withNext(backTo("register", email, "&error=email"), next));
-  }
+  if (!EMAIL_RE.test(email)) return fail("email", false);
 
   const ip = await clientIp();
-  if (!checkRegisterLimit(ip)) {
-    redirect(withNext("/login?mode=register&error=rate", next));
-  }
-  if (await captchaRejected(formData, ip, email)) {
-    redirect(withNext(backTo("register", email, "&sent=1&error=captcha"), next));
-  }
+  if (!checkRegisterLimit(ip)) return fail("rate", false);
+  if (await captchaRejected(formData, ip, email)) return fail("captcha");
 
   const problem = passwordProblem(password);
-  if (problem) {
-    redirect(withNext(backTo("register", email, `&sent=1&error=pwd-${problem}`), next));
-  }
-  if (password !== confirm) {
-    redirect(withNext(backTo("register", email, "&sent=1&error=confirm"), next));
-  }
-  if (!/^\d{6}$/.test(code)) {
-    redirect(withNext(backTo("register", email, "&sent=1&error=code"), next));
-  }
+  if (problem) return fail(`pwd-${problem}`);
+  if (password !== confirm) return fail("confirm");
+  if (!/^\d{6}$/.test(code)) return fail("code");
 
   // 邮箱验证码先消费：没通过邮箱验证就不该落密码（否则等同于无条件注册）；
   // 也不能在读库/判重之前提前返回，否则「该邮箱有没有账号」可被无码枚举。
   if (!(await consumeLoginCode(email, code))) {
-    if (!rateLimit(`login-verify:email:${email}`, 10, 10 * 60_000).ok) {
-      redirect(withNext("/login?mode=register&error=rate", next));
-    }
-    redirect(withNext(backTo("register", email, "&sent=1&error=invalid"), next));
+    if (!rateLimit(`login-verify:email:${email}`, 10, 10 * 60_000).ok) return fail("rate", false);
+    return fail("invalid");
   }
 
   const existing = await findUserByEmail(email);
   // 已设过密码 / 并发抢占失败统一走同一个提示，不暴露账号当前是哪种状态。
-  if (existing?.password_hash) {
-    redirect(withNext(backTo("register", email, "&sent=1&error=exists"), next));
-  }
+  if (existing?.password_hash) return fail("exists");
 
   const hash = await hashPassword(password);
   const nickname = email.split("@")[0].slice(0, 16);
-  if (!existing && findNameProblem(nickname)) {
-    redirect(withNext(backTo("register", email, "&sent=1&error=name"), next));
-  }
+  if (!existing && findNameProblem(nickname)) return fail("name");
 
   let userId = existing?.id ?? 0;
   if (existing) {
     // CAS 只允许给「无密码」账号补写；返回 false 说明并发者已写入密码，绝不签会话。
-    if (!(await setUserPassword(existing.id, hash))) {
-      redirect(withNext(backTo("register", email, "&sent=1&error=exists"), next));
-    }
+    if (!(await setUserPassword(existing.id, hash))) return fail("exists");
   } else {
     // 只有本次 INSERT 真的落行才允许签会话：OR IGNORE 命中说明并发者先注册了。
-    if (!(await createUserWithPassword(email, nickname, hash))) {
-      redirect(withNext(backTo("register", email, "&sent=1&error=exists"), next));
-    }
+    if (!(await createUserWithPassword(email, nickname, hash))) return fail("exists");
     const created = await findUserByEmail(email);
     // 回查还要确认 hash 就是本次写入的那份，否则同样不签会话。
-    if (!created || created.password_hash !== hash) {
-      redirect(withNext(backTo("register", email, "&sent=1&error=exists"), next));
-    }
+    if (!created || created.password_hash !== hash) return fail("exists");
     userId = created.id;
   }
 
-  if (!userId) redirect(withNext(backTo("register", email, "&sent=1&error=exists"), next));
+  if (!userId) return fail("exists");
   await noteLogin(ip);
   await setUserCookie(userId);
+  await clearPendingEmail();
   redirect(safeNext(next));
+}
+
+/** 兼容入口：保留原 registerAction 的 URL 错误码回跳语义；页面当前使用下面的 useActionState 版本 */
+export async function registerAction(formData: FormData) {
+  const f = await handleRegister(formData);
+  redirect(
+    withNext(backTo("register", f.email, `${f.sent ? "&sent=1" : ""}&error=${f.error}`), f.next)
+  );
+}
+
+export type RegisterFormState = { error: string; nonce: number };
+
+/** useActionState 路径：错误不导航，客户端表单保留已填内容，只换验证码 */
+export async function registerFormAction(
+  prev: RegisterFormState,
+  formData: FormData
+): Promise<RegisterFormState> {
+  const f = await handleRegister(formData);
+  return { error: f.error, nonce: prev.nonce + 1 };
 }
 
 export async function logoutAction() {

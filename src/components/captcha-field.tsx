@@ -22,10 +22,10 @@ export function CaptchaField({
   label?: string;
   refreshKey?: string;
 }) {
-  return <CaptchaFieldInner key={refreshKey} label={label} />;
+  return <CaptchaFieldInner key={refreshKey} label={label} seed={refreshKey} />;
 }
 
-function CaptchaFieldInner({ label }: { label: string }) {
+function CaptchaFieldInner({ label, seed }: { label: string; seed: string }) {
   const [mode, setMode] = useState<CaptchaKind>("graphic");
   const [version, setVersion] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -43,11 +43,11 @@ function CaptchaFieldInner({ label }: { label: string }) {
     setVersion((v) => v + 1);
   };
 
-  const src =
-    mode === "math"
-      ? `/api/captcha/math${version ? `?v=${version}` : ""}`
-      : `/api/captcha${version ? `?v=${version}` : ""}`;
-  const challengeKey = `${mode}:${version}`;
+  // refreshKey 一并进 query：光靠重挂载时版本归零，URL 与上一张完全相同，
+  // 浏览器可能直接复用旧图（旧票已作废），用户就算抄对也永远 error=captcha。
+  const query = `v=${version}${seed ? `-${encodeURIComponent(seed)}` : ""}`;
+  const src = mode === "math" ? `/api/captcha/math?${query}` : `/api/captcha?${query}`;
+  const challengeKey = `${mode}:${query}`;
 
   const refresh = () => startLoad(mode);
   const toggle = () => startLoad(mode === "graphic" ? "math" : "graphic");

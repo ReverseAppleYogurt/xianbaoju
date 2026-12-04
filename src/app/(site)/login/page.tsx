@@ -3,7 +3,8 @@ import type { Metadata } from "next";
 import { redirect } from "next/navigation";
 import { currentUser } from "@/lib/user-auth";
 import { CaptchaField } from "@/components/captcha-field";
-import { loginPasswordAction, registerAction, sendCodeAction, verifyCodeAction } from "./actions";
+import { loginPasswordAction, sendCodeAction, verifyCodeAction } from "./actions";
+import RegisterForm from "./register-form";
 import { safeNext } from "@/lib/safe-url";
 
 export const metadata: Metadata = { title: "登录", robots: { index: false } };
@@ -225,61 +226,13 @@ export default async function LoginPage({
         ) : null}
 
         {mode === "register" && sent ? (
-          <form action={registerAction}>
-            <input type="hidden" name="email" value={email} />
-            <input type="hidden" name="next" value={next} />
-            <div className="field">
-              <label htmlFor="reg-email">邮箱</label>
-              <input id="reg-email" value={email} readOnly disabled />
-            </div>
-            <div className="field">
-              <label htmlFor="code">邮箱验证码</label>
-              <input
-                id="code"
-                name="code"
-                inputMode="numeric"
-                pattern="\d{6}"
-                maxLength={6}
-                placeholder="6 位数字"
-                required
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="reg-password">设置密码</label>
-              <input
-                id="reg-password"
-                name="password"
-                type="password"
-                autoComplete="new-password"
-                minLength={8}
-                maxLength={128}
-                placeholder="至少 8 位"
-                required
-              />
-            </div>
-            <div className="field">
-              <label htmlFor="reg-confirm">确认密码</label>
-              <input
-                id="reg-confirm"
-                name="confirm"
-                type="password"
-                autoComplete="new-password"
-                minLength={8}
-                maxLength={128}
-                placeholder="再输一次"
-                required
-              />
-            </div>
-            <CaptchaField refreshKey={captchaRefreshKey} />
-            <button className="btn btn-primary" type="submit" style={{ width: "100%" }}>
-              注册并登录
-            </button>
-            <p className="login-foot">
-              <a href={link("register")}>换个邮箱</a>
-              <span className="sep">·</span>
-              <a href={link("password")}>已有账号？去登录</a>
-            </p>
-          </form>
+          <RegisterForm
+            email={email}
+            next={next}
+            errors={ERRORS}
+            restartHref={link("register")}
+            passwordHref={link("password")}
+          />
         ) : null}
       </div>
     </div>

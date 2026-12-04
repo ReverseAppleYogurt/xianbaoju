@@ -6,6 +6,7 @@ import {
   resolveCookieSecure,
   sessionTtlMs,
 } from "../src/lib/cookie-secure.ts";
+import { decodePendingEmail, encodePendingEmail, isMaskedEmail } from "../src/lib/pending-email.ts";
 
 /**
  * 会话 Cookie 的 Secure 判定（2026-11-24）。
@@ -53,4 +54,33 @@ test("会话寿命随协议变化：https 14 天，http 降到 12 小时", () =>
   assert.ok(INSECURE_SESSION_TTL_MS < SESSION_TTL_MS);
   assert.ok(INSECURE_SESSION_TTL_MS <= 24 * 60 * 60 * 1000);
   assert.ok(INSECURE_SESSION_TTL_MS >= 60 * 60 * 1000, "过短会让用户频繁重新登录");
+});
+
+/**
+ * 发码后掩码邮箱回跳的回归（2026-12-04）：
+ * 掩码只用于展示，真实邮箱必须经签名 cookie 取回，否则注册永远 error=invalid。
+ */
+test("暂存邮箱：签名值可还原，篡改/过期/格式错误一律拒绝", () => {
+  const now = Date.now();
+  const email = "sh.968@qq.com";
+  const raw = encodePendingEmail(email, now + 600_000);
+  assert.equal(decodePendingEmail(raw, now), email);
+  assert.equal(
+    decodePendingEmail(raw.split("|")[0] + "|" + raw.split("|")[1] + "|deadbeef", now),
+    ""
+  );
+  assert.equal(decodePendingEmail(raw, now + 600_001), "");
+  assert.equal(decodePendingEmail("garbage", now), "");
+  assert.equal(decodePendingEmail(undefined, now), "");
+});
+
+test("暂存邮箱：掩码值不得被当作真实邮箱回填", () => {
+  assert.equal(isMaskedEmail("sh***@qq.com"), true);
+  assert.equal(isMaskedEmail("s***@qq.com"), true);
+  assert.equal(isMaskedEmail("abc***@example.com"), false);
+  assert.equal(isMaskedEmail("sh.968@qq.com"), false);
+  const now = Date.now();
+  const masked = encodePendingEmail("sh***@qq.com", now + 600_000);
+  // 即使签名合法，掩码邮箱也不能用来消费验证码：调用方会用 isMaskedEmail 再拦一次
+  assert.equal(isMaskedEmail(decodePendingEmail(masked, now)), true);
 });
