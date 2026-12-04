@@ -13,7 +13,8 @@ concurrency:
 jobs:
   verify:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # 干净 runner 上 playwright install --with-deps 实测占 ~18.5min，20min 会截断 verify --full
+    timeout-minutes: 30
     # 最小权限：验证作业只需要读代码
     permissions:
       contents: read

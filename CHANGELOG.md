@@ -7,7 +7,8 @@
 1. **客服渠道**：页脚与 `/about` 免责声明/联系区按 `NEXT_PUBLIC_CONTACT_EMAIL` / `NEXT_PUBLIC_GROUP_NUMBER` / `NEXT_PUBLIC_GROUP_QR_URL` 条件渲染；`/about/group` 改用同一清洗入口，留空或占位值不显示，外链强制 https + `nofollow noopener noreferrer`。
 2. **邮箱系统**：登录验证码、订阅确认信与每日精选在联系邮箱合法且非占位时附带 `replyTo` 与核实提示；SMTP 未配置的拒绝/降级行为不变，日志不再打印完整错误对象。
 3. **测试与护栏**：新增 `tests/contact-channels.test.ts` 与 `tests/mail.test.ts`（共 11 例），覆盖 mailto 注入、占位邮箱、QQ 群号、外链协议、Reply-To 与凭据不泄漏；`smoke.mjs` 补 `/about/group` 200。
-4. **证据**：本地 format / lint / typecheck / `npm test` 619/619 / `verify:constraints` / `check-docker` 全绿；独立评审复核无 blocking / major 问题。
+4. **CI 外循环资产（请求修改已单列）**：`ci.yml` 的 `verify` 作业 `timeout-minutes` 由 20 调到 30。理由：干净 runner 上 `npx playwright install --with-deps chromium` 实测占约 18.5 分钟，20 分钟上限在 `verify --full` 第 14/15 步取消作业；影响面仅放宽墙钟上限，检查项、证据门禁与 pin 均不变。
+5. **证据**：本地 format / lint / typecheck / `npm test` 619/619 / `verify:constraints` / `check-docker` 全绿；独立评审复核无 blocking / major 问题。
 
 ## v0.9.36（2026-11-26）
 
