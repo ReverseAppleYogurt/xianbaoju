@@ -2405,7 +2405,7 @@
 
 - **现象**：云平台「防火墙模板 / 应用模板」的规则不会自动应用到已存在的轻量实例；即使模板写全，实例仍按自己的规则过滤。期间应用模板曾覆盖 22，登录来源被收紧。
 - **教训**：模板与实例是两层，改完模板还要核对实例实际规则；22 的来源限制必须写回当前登录 IP，并保留回滚路径，别把管理通道一起关掉。
-- **落地证据**：实例侧最终同时放行 22 / 80 / 443（IPv4+IPv6），22 来源限定当前登录 IP，80/443 全部 IPv4/IPv6；被模板覆盖的 22 已补回。nginx 中 ACME challenge 与 `/xianbaoju.txt` 入口保留，证书签发/续期不依赖临时关站。
+- **落地证据**：实例侧最终同时放行 22 / 80 / 443（IPv4+IPv6），22 来源限定当前登录 IP，80/443 全部 IPv4/IPv6；被模板覆盖的 22 已补回。nginx 中 ACME challenge 与 `/xianbaoju.txt` 入口保留，证书签发/续期不依赖临时关站。独立监督复核确认仓库 `deploy/nginx.conf` 在公网 80（`:40`）、内部 80（`:131`）、443（`:235`）三个 server 块都有 `location = /xianbaoju.txt`，与线上 live 配置一致，`setup-server.sh` 重跑不会漂移丢备案验证入口。
 
 ### 50.4 HTTPS 验证四件套：301 / HSTS / CSP / Cookie Secure + 内部探针
 
@@ -2416,8 +2416,8 @@
 ### 50.5 未覆盖项与建议（root.txt / 续期 / www 与 DNSPod）
 
 - **现象**：HTTPS 只覆盖传输层，`root.txt`、证书生命周期与 DNS 状态是另外三条线；把它们写成「已完成」会制造假证据。
-- **教训**：没拿到的内容不编造路径，没观察到的续期不写成已验证；域名与 www 的解析/拦截状态要持续看，而不是一次通过就封档。
-- **落地证据 / 建议**：① `root.txt`：用户选择「先只上 HTTPS」、未提供内容与路径；执行中曾在 `/var/www/verification/root.txt` 误建一个 32 字节文件，但没有 nginx location，`https://xianbaoju.com/root.txt` 与 `/verification/root.txt` 均实测 404、未公开；2026-12-04T07:53:22Z 已移出 webroot 到 `/srv/xianbaoju/.deploy-backup/roottxt-quarantine-20261204T075322Z/root.txt` 并 chmod 600，需用户确认内容后再决定是否上线；② 证书续期：到期 2027-03-04 05:41:03 UTC，续期后复核 `nginx -t` 并重跑 `integrity-baseline.sh init`（certbot 会改写 nginx 基线）；③ www 与 DNSPod：`https://www.xianbaoju.com/` 本轮实测 200，解析与 webblock 状态仍需持续观察，异常再单独决策；④ 最终 commit SHA 由主 agent 在汇总提交后补写，本章不虚构版本号或 SHA。
+- **教训**：没拿到的内容不编造路径，没观察到的续期不写成已验证；域名与 www 的解析/拦截状态要持续看，而不是一次通过就封档。并发会话动过同一验证文件后，隔离结论必须由独立只读复核落地，不能由执行者自证或沿用旧结论。
+- **落地证据 / 建议**：① `root.txt`：用户选择「先只上 HTTPS」、未提供内容与路径；执行中曾在 `/var/www/verification/root.txt` 误建一个 32 字节文件，但没有 nginx location，`https://xianbaoju.com/root.txt` 与 `/verification/root.txt` 均实测 404、未公开；2026-12-04T07:53:22Z 已移出 webroot 到 `/srv/xianbaoju/.deploy-backup/roottxt-quarantine-20261204T075322Z/root.txt` 并 chmod 600，需用户确认内容后再决定是否上线。独立监督 `https-supervisor` 聚焦只读复核 PASS：webroot 仅剩 `xianbaoju.txt`（32B），隔离副本 `Access: 0600`、Modify/Birth 仍为 15:44:12，全机 `find / -xdev -iname 'root.txt'` 仅剩该副本，两 URL 仍 404、`/xianbaoju.txt` 200/32B，监督未读取隔离文件内容；② 证书续期：到期 2027-03-04 05:41:03 UTC，续期后复核 `nginx -t` 并重跑 `integrity-baseline.sh init`（certbot 会改写 nginx 基线）；③ www 与 DNSPod：`https://www.xianbaoju.com/` 本轮实测 200，解析与 webblock 状态仍需持续观察，异常再单独决策；④ 发布锚点 `3d1efdc` 与 tag `2026-12-04-HTTPS-3d1efdc`、同 SHA 三绿证据见 50.6 与 `docs/INDEX.md`，本章不重复虚构版本号或 SHA。
 
 ### 50.6 HTTPS 跳转 server 放最前会让 prod-config 门禁误判
 
@@ -2461,11 +2461,11 @@
 
 - **现象**：第五十章 50.5 记录另一次会话在 `2026-12-04T07:53:22Z` 把 `root.txt` 移出 webroot 到 `/srv/xianbaoju/.deploy-backup/roottxt-quarantine-20261204T075322Z/root.txt` 并 `chmod 600`；本章这次写入发生在 `07:44:13Z`，早于该隔离动作。
 - **教训**：验证文件属于「会被并发会话按自己口径处理」的共享状态；每次操作前后都要现场 `ls` + `curl`，并在交接文档里写清时间戳与最终位置，避免 A 会话以为已上线、B 会话以为已隔离。
-- **落地证据**：本地证据时间戳 `Date: Fri, 04 Dec 2026 07:44:13 GMT`；隔离路径与时间戳见第五十章 50.5。当前线上状态被并发会话改变，**需现场复核，不可沿用本章结论**。
+- **落地证据**：本地证据时间戳 `Date: Fri, 04 Dec 2026 07:44:13 GMT`；隔离路径与时间戳见第五十章 50.5。当前线上状态被并发会话改变，**需现场复核，不可沿用本章结论**。后续独立监督已按该口径现场复核并给 PASS（webroot 仅 `xianbaoju.txt`、隔离副本 0600、`find` 仅一条、两 URL 404 / `/xianbaoju.txt` 200），证据见第五十章 50.5；本章不再作为当前状态依据。
 
 ### 51.6 未覆盖项与建议
 
-- **现象**：`/root.txt` 公网仍 404，nginx location 未加；用户提供的内容与既有 `/xianbaoju.txt` 相同，但备案系统实际校验哪个路径尚未确认。
+- **现象**：`/root.txt` 公网仍 404，nginx location 未加；用户提供的内容与既有 `/xianbaoju.txt` 相同，但备案系统实际校验哪个路径尚未确认。独立监督复核确认该状态，并额外核实：仓库模板三个 server 块均有 `/xianbaoju.txt` location、旧口径「不创建不公开」已全仓清除、`node scripts/check-emergency.mjs` 默认只读运行 64/64 且前后 `git status` 不变。
 - **建议 1（推荐）**：先现场读线上真实配置 `sudo grep -n -C 3 -E 'xianbaoju\.txt|verification' /etc/nginx/sites-available/xianbaoju`，按真实缩进/写法重做补丁；不要依赖本地缓存快照的精确文本。补丁后必须 `set -e` + `nginx -t` + reload + `curl http(s)://xianbaoju.com/root.txt` 验 200 与 body。
 - **建议 2**：向备案控制台确认校验路径究竟是 `/root.txt` 还是 `/xianbaoju.txt`；若是后者则线上已通过，无需再改 nginx，避免为了模板文件名引入不必要的配置变更。
 - **建议 3**：若需在代码库固化，优先把文件放进 `public/` 走既有蓝绿部署，而不是长期依赖 nginx 手工 location——后者不在 verify 门禁内、也不随部署重现。
@@ -2473,3 +2473,43 @@
 ### 51.7 一句话
 
 > 校验串是唯一真值、文件名只是模板；工具链拦截与 SSH 超时都要重试而非改语义；补丁 exit 1 时 `nginx -t` 的绿是假绿，按路径 curl 验 body 才是真证据；验证文件是并发共享状态，动手前后都现场复核。
+
+## 五十二、阿里妈妈站点验证：全站 301 下的 `root.txt` 直出（2026-12-04）
+
+> 用户在阿里妈妈媒体备案页点「完成验证」得到「获取验证文件失败或文件错误」，同批京东/拼多多已成功。用户提供页面步骤与下载文件 `D:/Downloads/&_tb_token_=55e75e337a5e6`（32 字节）。共 5 条加一句话。
+
+### 52.1 现象：报错不是账号问题，是 HTTP 侧拿不到 `root.txt`
+
+- **现象**：失败页是 `pub.alimama.com/...step=2&sencecode=self_web_site...`，页面要求下载 `root.txt` 放到域名根目录。现场 `curl http://xianbaoju.com/root.txt` 返回 301、`https` 返回 404；nginx 公网 80 只有 `jd_root.txt`、`698D1ADD84561144.txt`、`xianbaoju.txt` 三个精确 location，其余路径 `return 301 https://$host$request_uri`。
+- **教训**：先查第三方验证器实际取回的字节，再怀疑账号/资质。JD/PDD 能过正是因为它们的验证文件已在白名单里直出 200，淘宝失败只是它要的路径没有对应例外。
+- **落地证据**：nginx access log `GET /root.txt ... 301 162`；curl 实测 http=301 / https=404；同期 `/jd_root.txt` http 与 https 均 200、48 字节。公开资料亦确认阿里妈妈 `self_web_site` 流程要求根目录 `root.txt`，全站强制 HTTPS 跳转是该报错高频原因。
+
+### 52.2 教训：下载文件名与校验路径分离，跨平台的串不可复用
+
+- **现象**：用户下载到的文件名是 `&_tb_token_=55e75e337a5e6`（浏览器把下载 URL 的 query 当成了文件名），内容 `bdecc085ebcc84be94627daf72868895`；线上已有的 `xianbaoju.txt` 是 ICP 验证串 `4cc0985a14c11c610d59abeded8a837f`，两者逐字不同。
+- **教训**：文件名是浏览器/平台模板产物，路径按后台要求固定写成 `root.txt`；内容串才是唯一真值，不同平台之间不能互借。没拿到下载文件的原文就不要猜，更不能拿另一个平台的串顶上。
+- **落地证据**：本地 `Get-Item` 为 32 字节、无换行；两串对比不同；阿里妈妈页面原文「步骤一：下载验证文件 root.txt / 步骤二：放置于域名根目录 / 步骤三：点击下一步，备案完成」。
+
+### 52.3 教训：全站 301 之后，第三方文件验证必须在 80 开精确例外
+
+- **现象**：改配置前 `/root.txt` 走通用 `location /`，拿到的是 301 响应体而不是 32 字节验证串；即使文件放进 `public/` 由蓝绿部署发布，HTTP 侧仍会被跳转吃掉。
+- **教训**：HTTPS 全站跳转落地后，任何「按固定路径取文件」的第三方验证（联盟、备案、搜索引擎）都必须在公网 80 的 server 块加 `location = /<文件>` 精确例外，并同步覆盖 default_server 与 443 三块，保证主域/www、HTTP/HTTPS 四条组合都返回同一份字节。
+- **落地证据**：补丁后 `sudo grep -n 'location = /root.txt'` 命中第 38 / 113 / 280 行（三块齐全）；`curl -i` 四路组合全部 `200`、`Content-Type: text/plain`、`Content-Length: 32`、body 为 `bdecc085ebcc84be94627daf72868895`。
+
+### 52.4 落地：锚点计数 + 失败回滚 + 逐路径 curl 才是证据
+
+- **现象**：第五十一章的教训在本轮复用了：不依赖本地配置快照，现场 `grep` 取真实缩进写法；补丁脚本先备份再按锚点计数断言，锚点不是 3 就直接退出不改文件；随后 `nginx -t` 失败要从备份回滚，成功才 reload。
+- **教训**：`nginx -t` 与 reload 的绿只说明语法正确，不等于本次改动生效；必须按目标路径 curl 状态码与 body。文件写入用 base64 传原文，避免 PowerShell 引号/换行把 32 字节串改成 33 字节。
+- **落地证据**：`ANCHOR_COUNT=3` / `NGINX_T_RC=0` / `RELOAD_RC=0` / `PATCH_OK`；备份 `/etc/nginx/sites-available/xianbaoju.bak-roottxt-20261204-2`；文件 `sudo wc -c` = 32；空文件阶段 `http://xianbaoju.com/root.txt` = 404（证明 location 已生效、只差文件），写入后 http/https/www 均 200 且 body 逐字一致；用户确认「好了」，校验通过。
+
+### 52.5 未覆盖项与建议
+
+- **现象**：本轮修的是实例配置，`deploy/nginx.conf` 模板里三个 server 块只有 `/xianbaoju.txt`，没有 `/root.txt`；验证文件本身也在 `/var/www/verification`，不在 `public/`、不随蓝绿部署重现。
+- **建议 1（推荐）**：把 `location = /root.txt` 补进 `deploy/nginx.conf` 的三个对应 server 块，并在 `scripts/check-prod-config.mjs` 加断言，防止重跑 `deploy/setup-server.sh` 用旧模板覆盖掉实例配置。属外循环资产，交人批准落地；已开 `docs/ci-suggestions.md` #47。
+- **建议 2**：若阿里妈妈后台同时提供 DNS 验证，优先走 TXT 记录，可彻底绕开 HTTP 跳转与文件时效问题；本轮按页面提供的文件验证路径完成。
+- **建议 3**：验证文件是并发共享状态（见 51.5），后续任何部署/模板覆盖后都要按本轮方式重新 `curl` 四路组合；不要把「曾经 200」当成永久状态。
+- **建议 4**：文件有 30 分钟时效，拿到内容后立刻写入并通知用户点按钮；过期必须重新下载，不要复用旧串。
+
+### 52.6 一句话
+
+> 第三方验证失败先看它取回的字节；文件名是模板、内容串是真值，跨平台不可复用；全站 301 后要给验证文件开 80/443 精确例外；补丁看锚点计数与逐路径 curl，别把 `nginx -t` 的绿当成生效；实例改完还要同步模板，否则下次覆盖回归。
