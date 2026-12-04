@@ -2375,6 +2375,12 @@
 - **外循环边界**：`icp-logs\verify.log` 只是 `verify:constraints`，不是 15 步全量验证；放行以本轮提交同 SHA 的 CI / Docker / E2E 与 `artifacts/verify-ci-*.json` 为准，不能拿局部日志宣布放行。
 - **未覆盖项与建议**：① HTTPS/443/证书与 DNSPod webblock 未处理——建议用户先确认证书方案与 443 安全组放行，再走 nginx 443 + http→https + cookie Secure + 真机验收，最后才决定 `NEXT_PUBLIC_SITE_URL` 是否切换；不确认前维持现状。② QQ 群号与 HTTPS 加群链接仍缺真实值——建议直接给 `NEXT_PUBLIC_GROUP_NUMBER` / `NEXT_PUBLIC_GROUP_QR_URL` 的真实值，代码已支持空态回退 `/feedback`，不要编造。③ 真实 SMTP 未外发验收——建议提供 SMTP 主机/端口/账号/授权码与测试收件人，再做一次真实验证码投递，密钥只进生产环境文件。
 
-### 49.6 一句话
+### 49.6 发布记录与生效边界（2026-12-04）
+
+- **放行证据**：提交 `e6e710c` 的 CI / Docker / E2E 均为 success（run `47275764080` / `47275764075` / `47275764081`）；`artifacts/verify-ci-e6e710c.json` 为 `mode=full / ok=true / failed=0 / gitCommit=e6e710c / 15 步 exit=0`，同包 `artifacts/guards-meta-ci-e6e710c.json` 与 `artifacts/diff-scope-ci-e6e710c.json` 均落盘；提交后本地 `check-diff-scope.mjs --base aebe647` 15/15 pass。
+- **上线结果**：蓝绿 `DEPLOY_OK sha=e6e710c window=137s active=ciying-web-g:3001`；磁盘护栏再次真实触发 `DISK_PREFLY free=8GB` → `DISK_LOW conservative prune` → `DISK_AFTER_PRUNE free=16GB`。`deploy/verify-deployment.sh` 为 `RESULT: PASS`；10 个路由全 200；线上首页 `2026049182=2 / beian.miit.gov.cn=2`，`/about` 为 `icp=6 / link=4`，`/about/privacy` 为 `icp=4 / link=4`，`qm.qq.com=0 / example.com=0`。`.deploy-anchor` 备份后从 `5489b42` 同步为 `e6e710c`。证据 `artifacts/deploy-verify-e6e710c.txt` / `artifacts/deploy-content-e6e710c.txt`。
+- **生效边界**：本次只让备案号展示与文档口径生效；443 未开、证书未申请、DNSPod webblock 未解除、`NEXT_PUBLIC_SITE_URL` 未改；QQ 群与 SMTP 仍需用户提供真实值（见 49.5）。
+
+### 49.7 一句话
 
 > ICP 下号只解锁前置条件，不自动等于 HTTPS；备案号沿用已有键但把唯一真值写进代码，env 只允许同号；公示外链固定指向工信部且带安全 rel；多 agent 文件独占加独立评审/监督，抓出了测试注册与「合法异号覆盖」两个真问题。内循环证据：5/5 ICP 测试、624/624 全量、应急护栏 64/64；外循环放行以同 SHA 的 CI/Docker/E2E 为准。
