@@ -7,6 +7,7 @@ import { addFeedback, getPost, recentFeedbackExists } from "@/lib/queries";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { requireHumanVerification } from "@/lib/human-guard";
+import { findContentProblem } from "@/lib/content-guard";
 
 const MAX_CONTENT = 500;
 const MAX_CONTACT = 60;
@@ -44,6 +45,9 @@ export async function submitFeedbackAction(formData: FormData) {
 
   const ip = await clientIp();
   const contact = text(formData, "contact").replace(/\s+/g, " ").trim().slice(0, MAX_CONTACT);
+  if (findContentProblem(content) || findContentProblem(contact)) {
+    redirect("/feedback?error=content");
+  }
   // 未配 TRUST_PROXY 时 per-IP 桶会变成全站 3 条/10 分钟：跳过它，只留全站兜底。
   const perIpOk = ip === "local" || rateLimit(`feedback:${ip}`, 3, 10 * 60_000).ok;
   if (!perIpOk || !rateLimit("feedback:__global", 60, 10 * 60_000).ok) {

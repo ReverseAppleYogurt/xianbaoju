@@ -6,6 +6,8 @@ import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { isWorkerAuthorized, unauthorized } from "@/lib/worker-auth";
 import { isSafeSlug, safeExternalHref } from "@/lib/safe-url";
+import { findContentProblem } from "@/lib/content-guard";
+import { stripTags } from "@/lib/html";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -65,26 +67,42 @@ export async function POST(req: NextRequest) {
 
   // sourceUrl 的 host 会进入转链动态白名单，先过同一套结构闸门
   const sourceUrl = safeExternalHref(body.sourceUrl ?? "") ?? "";
+  const platform = String(body.platform ?? "").slice(0, 20);
+  if (findContentProblem(sourceName) || findContentProblem(platform)) {
+    return NextResponse.json({ error: "内容不符合规范" }, { status: 400 });
+  }
 
+  // 围栏必须在 stripTags 之后：先过滤再去掉 HTML 标签，<a> 这类标签就能把命中词拆开绕过。
   const items = body.items
     .slice(0, 40)
     .filter((i) => i && typeof i.title === "string" && i.title.trim())
     .map((i) => ({
-      title: String(i.title).trim().slice(0, 200),
+      title: stripTags(String(i.title)).trim().slice(0, 200),
       url: i.url ? safeExternalHref(String(i.url))?.slice(0, 800) : undefined,
-      description: i.description ? String(i.description).slice(0, 4000) : undefined,
+      description: i.description ? stripTags(String(i.description)).slice(0, 4000) : undefined,
       category: i.category ? String(i.category).slice(0, 30) : undefined,
       platform: i.platform ? String(i.platform).slice(0, 20) : undefined,
       price: typeof i.price === "number" && Number.isFinite(i.price) ? i.price : null,
     }));
+
+  // 导入项同样会对外发布：命中围栏的单条跳过并记录计数，不让一条脏数据拖垮整批采集。
+  const acceptedItems = items.filter((item) => {
+    const problem = findContentProblem(
+      [item.title, item.description, item.category, item.platform, item.url]
+        .filter(Boolean)
+        .join("\n")
+    );
+    if (problem) console.warn("[import] 内容围栏拦截一条导入项");
+    return !problem;
+  });
 
   const result = await ingestItems({
     sourceId: externalSourceId(sourceName),
     sourceName,
     sourceUrl,
     channelId: channel.id,
-    platform: String(body.platform ?? "").slice(0, 20),
-    items,
+    platform,
+    items: acceptedItems,
   });
 
   await flushNow();
@@ -92,7 +110,7 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({
     ok: true,
     received: body.items.length,
-    accepted: items.length,
+    accepted: acceptedItems.length,
     added: result.added,
     skipped: result.skipped,
     pushed: result.pushed,

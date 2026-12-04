@@ -162,8 +162,12 @@ function sourceHealth(source: Source, recent: SourceRun[], now: number): HealthB
   };
 }
 
-export default async function AdminSources() {
-  const [sources, runs, channels, brokenCount, brokenLinks] = await Promise.all([
+export default async function AdminSources({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const [sources, runs, channels, brokenCount, brokenLinks, sp] = await Promise.all([
     getSources(),
     // 多取一些运行明细，够 31 个源每源至少覆盖一轮，健康判定才有数据可看；
     // 「最近运行」表只展示前 12 条（见下面的 shownRuns），表格长度不变。
@@ -171,6 +175,7 @@ export default async function AdminSources() {
     getChannels(),
     brokenLinkCount(),
     listBrokenLinks(8),
+    searchParams,
   ]);
 
   // 每次请求取一次当前时刻，传给健康判定，避免模块级常量在服务长期运行时固化「距今多久」。
@@ -191,6 +196,9 @@ export default async function AdminSources() {
 
   return (
     <>
+      {sp.error === "content" ? (
+        <div className="notice warn">来源名称包含保留字或不符合规范的内容，请更换后再提交。</div>
+      ) : null}
       <div className="section-title" style={{ marginTop: 0 }}>
         采集源
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>

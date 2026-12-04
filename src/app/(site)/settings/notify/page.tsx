@@ -13,6 +13,7 @@ const ERRORS: Record<string, string> = {
   kind: "规则类型不正确",
   channel: "频道不存在",
   keyword: "关键词不能为空",
+  content: "内容包含违法违规或不符合社区规范的信息，请修改后提交",
   limit: "最多 20 条规则，请先删除不用的",
   rate: "操作太频繁，请稍后再试",
   id: "参数错误，请刷新页面后重试",

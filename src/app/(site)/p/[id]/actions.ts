@@ -9,6 +9,7 @@ import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { one } from "@/lib/db";
 import { requireHumanVerification } from "@/lib/human-guard";
+import { findContentProblem, findNameProblem } from "@/lib/content-guard";
 import type { CommentFormState } from "@/lib/types";
 
 type Fields = NonNullable<CommentFormState["fields"]>;
@@ -70,6 +71,10 @@ export async function addCommentAction(
     .trim()
     .slice(0, 200);
   if (!content) return fail("评论内容不能只有链接，请补充文字。", fields);
+  const authorProblem = findNameProblem(author);
+  if (authorProblem) return fail(authorProblem, fields);
+  const contentProblem = findContentProblem(content);
+  if (contentProblem) return fail(contentProblem, fields);
   if (await commentExistsRecent(postId, content, 10)) {
     return fail("10 分钟内已发表过相同评论。", fields);
   }

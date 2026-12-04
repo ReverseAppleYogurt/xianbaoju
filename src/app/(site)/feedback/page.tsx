@@ -16,6 +16,7 @@ export const metadata: Metadata = {
 
 const ERRORS: Record<string, string> = {
   empty: "反馈内容不能为空，请写下具体是哪条线报、遇到了什么问题。",
+  content: "内容包含违法违规或不符合社区规范的信息，请修改后提交。",
   rate: "提交太频繁了，请 10 分钟后再试。",
   dup: "这条内容刚刚已经提交过，请勿重复提交。",
   captcha: "验证码未通过，请重新输入后再提交。",

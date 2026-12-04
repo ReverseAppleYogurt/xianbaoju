@@ -26,7 +26,12 @@ import {
 
 export const dynamic = "force-dynamic";
 
-export default async function AdminHome() {
+export default async function AdminHome({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const sp = await searchParams;
   const scheduler = schedulerState();
   const warns = securityWarnings();
   const reviewCfg = autoReviewConfig();
@@ -40,6 +45,9 @@ export default async function AdminHome() {
 
   return (
     <>
+      {sp.error === "content" ? (
+        <div className="notice warn">标题、正文或平台包含不符合规范的内容，请修改后再提交。</div>
+      ) : null}
       <div className="admin-grid">
         <div className="stat">
           <b>{stats.posts}</b>

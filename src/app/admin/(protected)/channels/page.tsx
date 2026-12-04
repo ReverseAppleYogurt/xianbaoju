@@ -6,11 +6,18 @@ export const dynamic = "force-dynamic";
 
 const GROUPS = ["精选频道", "豆瓣小组", "微博线报", "其他线报"];
 
-export default async function AdminChannels() {
-  const channels = await getChannels();
+export default async function AdminChannels({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const [channels, sp] = await Promise.all([getChannels(), searchParams]);
 
   return (
     <>
+      {sp.error === "content" ? (
+        <div className="notice warn">名称包含保留字或不符合规范的内容，请更换后再提交。</div>
+      ) : null}
       <div className="section-title" style={{ marginTop: 0 }}>
         频道管理
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>

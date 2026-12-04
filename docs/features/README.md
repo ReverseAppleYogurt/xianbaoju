@@ -18,6 +18,7 @@
 | 采集入库 | `ingest.md` | 指纹去重、ensureDefaults 覆盖 config、cjx8 详情页已熔断 |
 | 联盟转链 | `affiliate.md` | 三平台并行、provider 优先排序、/go 归因拦截 |
 | 后台 | `admin.md` | Server Action + requireAdmin、IP 闸门、会话 epoch 吊销 |
+| 用户内容围栏 | `content-guard.md` | 保留名只卡名称；违法违规内容在服务端入口统一拦截 |
 
 不在本目录的内容：跨功能的工程规则（`docs/工程规范.md`）、踩坑记录（`docs/BUG经验录.md`）、交接索引（`docs/INDEX.md`）。机器可执行约束在 `constraints.json`，不要在这里重复抄写规则。
 

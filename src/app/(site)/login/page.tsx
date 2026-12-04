@@ -23,6 +23,7 @@ const ERRORS: Record<string, string> = {
   password: "请填写密码",
   confirm: "两次输入的密码不一致",
   exists: "该邮箱已注册，请直接登录",
+  name: "该用户名包含平台保留字或不合规内容，请更换邮箱后重试",
   "pwd-blank": "请填写密码",
   "pwd-short": "密码至少 8 位",
   "pwd-long": "密码最多 128 位",

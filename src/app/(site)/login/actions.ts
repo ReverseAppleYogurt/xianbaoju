@@ -34,6 +34,7 @@ import {
   recordCaptchaSubjectFailure,
 } from "@/lib/captcha-backoff";
 import { DUMMY_HASH, hashPassword, passwordProblem, verifyPassword } from "@/lib/password";
+import { findNameProblem } from "@/lib/content-guard";
 
 /** 控制字符不属于 \s，必须显式排除，否则等价地址变体可绕开按邮箱计数的桶 */
 const EMAIL_RE =
@@ -189,6 +190,8 @@ export async function verifyCodeAction(formData: FormData) {
   let user = await findUserByEmail(email);
   if (!user) {
     const nickname = email.split("@")[0].slice(0, 16);
+    // 老账号（围栏上线前建的）仍可登录；只拦新建账号，避免把存量用户锁在门外。
+    if (findNameProblem(nickname)) redirect(withNext("/login?mode=code&error=name", next));
     const id = await createUser(email, nickname);
     user = await findUserByEmail(email);
     if (!id || !user) redirect(withNext("/login?mode=code&error=create", next));
@@ -301,6 +304,9 @@ export async function registerAction(formData: FormData) {
 
   const hash = await hashPassword(password);
   const nickname = email.split("@")[0].slice(0, 16);
+  if (!existing && findNameProblem(nickname)) {
+    redirect(withNext(backTo("register", email, "&sent=1&error=name"), next));
+  }
 
   let userId = existing?.id ?? 0;
   if (existing) {

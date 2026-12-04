@@ -4,11 +4,18 @@ import { addAdAction, toggleAdAction } from "../../actions";
 
 export const dynamic = "force-dynamic";
 
-export default async function AdminAds() {
-  const ads = await listAds();
+export default async function AdminAds({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>;
+}) {
+  const [ads, sp] = await Promise.all([listAds(), searchParams]);
 
   return (
     <>
+      {sp.error === "content" ? (
+        <div className="notice warn">广告标题或描述不符合规范，请修改后再提交。</div>
+      ) : null}
       <div className="section-title" style={{ marginTop: 0 }}>
         广告位
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>

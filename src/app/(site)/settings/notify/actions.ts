@@ -11,6 +11,7 @@ import {
   togglePushRule,
 } from "@/lib/queries";
 import { isPushRuleKind, normalizeKeyword } from "@/lib/push-rules";
+import { findContentProblem } from "@/lib/content-guard";
 import { parsePostFilters, postFilterQuery } from "@/lib/post-filters";
 import { invalidatePushRulesCache } from "@/lib/push";
 import { isSafeSlug } from "@/lib/safe-url";
@@ -63,6 +64,7 @@ export async function addPushRuleAction(formData: FormData) {
   } else if (kind === "keyword") {
     value = normalizeKeyword(text(formData, "value"));
     if (!value) redirect("/settings/notify?error=keyword");
+    if (findContentProblem(value)) redirect("/settings/notify?error=content");
   }
 
   // 重复添加同一条走 upsert，不新增行数，因此不该被 20 条上限挡住

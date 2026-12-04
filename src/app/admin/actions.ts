@@ -40,6 +40,7 @@ import { runActiveSources, runSource } from "@/lib/ingest";
 import { assertPushChannelConfig, testChannel } from "@/lib/push";
 import { checkLinks } from "@/lib/linkcheck";
 import { isSafeColor, isSafeSlug, safeExternalHref } from "@/lib/safe-url";
+import { findContentProblem, findNameProblem } from "@/lib/content-guard";
 
 function refreshAll() {
   revalidatePath("/");
@@ -220,6 +221,10 @@ export async function createPostAction(formData: FormData) {
   const status = String(formData.get("status") ?? "draft");
 
   if (!channelId || !title) return;
+  // 线报正文里「线报」是正常词，这里只做违法违规内容围栏，不套保留名规则。
+  if (findContentProblem(title) || findContentProblem(content) || findContentProblem(platform)) {
+    redirect("/admin?error=content");
+  }
   // 归一化后入库；写入闸门与 /go 运行时闸门必须一致，否则合法外链会变成点击 403 的死链
   const href = safeExternalHref(linkUrl);
   if (linkUrl && !href) return;
@@ -260,6 +265,9 @@ export async function createChannelAction(formData: FormData) {
   // slug 会进 URL / sitemap / RSS，color 会进内联样式；两者都在写入层卡格式
   if (!isSafeSlug(slug) || !name || !prefix || !isSafeColor(color)) {
     redirect("/admin/channels?error=invalid");
+  }
+  if (findNameProblem(name) || findContentProblem(grp)) {
+    redirect("/admin/channels?error=content");
   }
   if (await getChannelBySlug(slug)) redirect("/admin/channels?error=duplicate");
   const nameTaken = await one<{ taken: number }>(
@@ -372,6 +380,7 @@ export async function addSourceAction(formData: FormData) {
   ) {
     redirect("/admin/sources?error=invalid");
   }
+  if (findNameProblem(name)) redirect("/admin/sources?error=content");
   try {
     JSON.parse(config);
   } catch {
@@ -463,6 +472,9 @@ export async function addAdAction(formData: FormData) {
   const adHref = safeExternalHref(url);
   if (!title || !adHref || !Number.isFinite(position)) {
     redirect("/admin/ads?error=invalid");
+  }
+  if (findNameProblem(title) || findContentProblem(description)) {
+    redirect("/admin/ads?error=content");
   }
   try {
     await createAd({ title, description, url: adHref, position });
