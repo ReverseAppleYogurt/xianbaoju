@@ -9,6 +9,10 @@
  * - 没给模板就按常见约定在域名后加序号：`https://site/category-x/` → `https://site/category-x/2/`；
  * - 第 1 页永远用源自己的 url（避免模板写错把首页也改掉）。
  */
+
+/** listPosts 的页码封顶；sitemap 分片上限也复用此值，避免索引声明取不到的分片 */
+export const LIST_POSTS_MAX_PAGE = 200;
+
 export function buildPageUrls(
   sourceUrl: string,
   opts: { pages?: number; pageUrl?: string } = {}

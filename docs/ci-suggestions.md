@@ -5,7 +5,7 @@
 
 ---
 
-## #1  把「仓库没有 git」变成硬故障（2026-11-06，AI 提）
+## #1 把「仓库没有 git」变成硬故障（2026-11-06，AI 提）
 
 - **复发问题**：`.github/workflows/ci.yml` 写得很完整，但仓库从未 `git init`，CI 一次都没在干净 runner 上跑过；所有「CI 绿」实际都是写码者在本机自跑。
 - **根因层级**：流程（不是代码）。
@@ -19,7 +19,7 @@
 
 ---
 
-## #2  cjx8 抓取源的退场计划（2026-11-06，AI 提）
+## #2 cjx8 抓取源的退场计划（2026-11-06，AI 提）
 
 - **复发问题**：cjx8 详情页有 WAF、robots 明令封禁 AI 爬虫，当前 3 个 html 源仍依赖它取量，属于随时会失效且带法律风险的上游。
 - **根因层级**：数据源依赖。
@@ -29,7 +29,7 @@
 
 ---
 
-## #3  契约/冒烟测试必须自带 env，不能依赖调用壳（2026-11-07，AI 提）
+## #3 契约/冒烟测试必须自带 env，不能依赖调用壳（2026-11-07，AI 提）
 
 - **复发问题**：`npm run verify -- --full` 的 `contract` 步骤会**假红**。`tests/api-contract.test.ts:11` 取 `process.env.WORKER_TOKEN || "zhxb-dev-secret"`，而它 spawn 的 `next start` 会自动加载 `.env.local`；`.env.local` 里 `WORKER_TOKEN` 是 43 位随机串（不是默认值）时，带 token 的 `/api/scheduler` 用例必得 401。本次全量验证因此红过一轮（7/8），同一命令在 shell 里先导出 `WORKER_TOKEN` 后立刻 8/8。
 - **根因层级**：测试环境依赖（不是代码缺陷）。同类问题还会出现在 `ADMIN_SECRET`、`SMTP_*`、`TRUST_PROXY` 上。
@@ -39,7 +39,7 @@
 
 ---
 
-## #4  并发会话 / 端口占位导致 full 假红与证据锚点缺失（2026-11-07，AI 提）
+## #4 并发会话 / 端口占位导致 full 假红与证据锚点缺失（2026-11-07，AI 提）
 
 - **复发问题**：多个会话并行动手时，A 会话跑 `verify -- --full` / `next build`，B 会话的 `guard-stub.mjs` 占住 3000，`contract` 因「契约测试服务未就绪」15/15 假红；同时 `1d362b5` 把 hydration 修复并入 affiliate 提交，`artifacts/verify-20261107-022008.json` 是 quick 且 `gitCommit=null`，无法把证据锚到当前 HEAD。
 - **根因层级**：流程 / 环境。
@@ -53,7 +53,7 @@
 
 ---
 
-## #5  dev 刚停就 build 会假失败（2026-11-08，AI 提）
+## #5 dev 刚停就 build 会假失败（2026-11-08，AI 提）
 
 - **复发问题**：`scripts/dev-stop.ps1` 之后立刻 `npm run build`，进程 1.5s 内 `exit=1` 且 stdout/stderr 全空；等 5 秒后同一条命令 `exit=0`。`verify --full` 因此连续两轮红在 build（`artifacts/verify-20261108-135542.json`、`…143709.json`）。
 - **复发次数 / 涉及文件**：2 次；`scripts/verify.mjs`、`scripts/dev-stop.ps1`。
@@ -66,7 +66,7 @@
 
 ---
 
-## #6  图床白名单耦合导致丢图（2026-11-09，AI 提；同类第 2 次）
+## #6 图床白名单耦合导致丢图（2026-11-09，AI 提；同类第 2 次）
 
 - **复发问题**：第 1 次是 `next/image` 白名单外图床让整页渲染中断（`docs/BUG经验记录.md` §5.1），修法是 `canOptimize()` + 原生 img 回退；第 2 次是采集侧继续用同一份白名单硬过滤，前端却已不用 optimizer，新图床的证据图**入库时即被永久丢弃**（`docs/项目分析报告-20261109.md` §3.1 P1）。本轮已用「宽松采集/展示 + 严格 optimizer」双通道修掉，并补了端到端用例。
 - **复发次数 / 涉及文件**：2 次；`src/lib/image-hosts.ts`、`src/lib/post-images.ts`、`src/lib/ingest.ts`、`src/lib/queries.ts`。
@@ -79,7 +79,7 @@
 
 ---
 
-## #7  认证链路「静默失败 / 假成功」（2026-11-09，AI 提；同类第 2 次）
+## #7 认证链路「静默失败 / 假成功」（2026-11-09，AI 提；同类第 2 次）
 
 - **复发问题**：第 1 次是配了 SMTP 只打日志不发信却跳 `?sent=1`；第 2 次是评论表单四个失败分支直接 `return`、`sendCodeAction` 把 `redirect()` 放在 `try` 内被自己的 `catch` 吞掉（邮件已发出却提示失败）、以及限流桶可被攻击者借来锁死受害者邮箱。本轮已改为 `useActionState` 回执、redirect 出 try、限流「先预检再统一扣」。
 - **复发次数 / 涉及文件**：2 次；`src/app/(site)/p/[id]/actions.ts`、`src/app/(site)/login/actions.ts`、`src/lib/login-limits.ts`。
@@ -92,7 +92,7 @@
 
 ---
 
-## #8  证据与 CI 锚点仍未闭环（2026-11-09，AI 提；交人）
+## #8 证据与 CI 锚点仍未闭环（2026-11-09，AI 提；交人）
 
 - **事实**：`.github/workflows/{ci,codeql,e2e}.yml` 的 `branches: [main]` 与实际分支 `master` 不一致，push 不会触发工作流；`constraints.json` 的 L0 rationale「仓库尚未 git init」已过期（已有多次提交）；#3/#4/#5 建议尚未落地；提交前生成的 `artifacts/verify-*.json` 的 `gitCommit` 指向父提交。
 - **建议做法（人类改，属于外循环资产）**：工作流分支统一为 `master`；由人更新 `constraints.json` 的 rationale 与信任阶梯评定（AI 无权改 rules）；把「提交后重跑 `verify --full` 且 `environment.gitCommit == HEAD`」写成提交前检查。
@@ -101,20 +101,20 @@
 
 ---
 
-## #9  本轮扫描发现、未在代码层修的架构级项（2026-11-09，AI 提；交人评估）
+## #9 本轮扫描发现、未在代码层修的架构级项（2026-11-09，AI 提；交人评估）
 
-| 项 | 证据 | 为什么本轮不修 |
-|---|---|---|
-| SSRF 校验与实际连接之间 DNS TOCTOU | `src/lib/ssrf.ts` 的 `lookup` 与 `fetchers.ts` 的 undici `fetch` 各自解析 | 需自定义 undici Dispatcher 把已校验 IP pin 到连接，属架构改造 |
-| 反代模板信任 `CF-Connecting-IP` 且未剥离 | `src/lib/req.ts`、`deploy/nginx.conf` | 涉及部署配置与信任边界，需人确认反代拓扑 |
-| 多进程启动并发补列 / 索引未纳入版本化迁移 | `src/lib/defaults.ts`、`src/lib/migrations.ts`、`src/lib/schema.ts` | 需停机维护窗口、备份与回滚脚本（对应报告 P0 #5 外键迁移） |
-| 限流与会话状态为单实例内存态 | `src/lib/ratelimit.ts`、`src/lib/lock.ts` | 多副本前必须上 Redis/PG，属架构级 |
-| `scripts/prune.mjs` 用本地时区拼 cutoff，与运行时口径不一致 | `scripts/prune.mjs` | 脚本为独立 .mjs，不注册 TS 解析钩子，需单独改造 |
-| 验证码明文入库、会话不可吊销 | `src/lib/queries.ts`、`src/lib/auth.ts` | 需数据迁移与密钥方案，属报告第三梯队 |
+| 项                                                          | 证据                                                                      | 为什么本轮不修                                                |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------- |
+| SSRF 校验与实际连接之间 DNS TOCTOU                          | `src/lib/ssrf.ts` 的 `lookup` 与 `fetchers.ts` 的 undici `fetch` 各自解析 | 需自定义 undici Dispatcher 把已校验 IP pin 到连接，属架构改造 |
+| 反代模板信任 `CF-Connecting-IP` 且未剥离                    | `src/lib/req.ts`、`deploy/nginx.conf`                                     | 涉及部署配置与信任边界，需人确认反代拓扑                      |
+| 多进程启动并发补列 / 索引未纳入版本化迁移                   | `src/lib/defaults.ts`、`src/lib/migrations.ts`、`src/lib/schema.ts`       | 需停机维护窗口、备份与回滚脚本（对应报告 P0 #5 外键迁移）     |
+| 限流与会话状态为单实例内存态                                | `src/lib/ratelimit.ts`、`src/lib/lock.ts`                                 | 多副本前必须上 Redis/PG，属架构级                             |
+| `scripts/prune.mjs` 用本地时区拼 cutoff，与运行时口径不一致 | `scripts/prune.mjs`                                                       | 脚本为独立 .mjs，不注册 TS 解析钩子，需单独改造               |
+| 验证码明文入库、会话不可吊销                                | `src/lib/queries.ts`、`src/lib/auth.ts`                                   | 需数据迁移与密钥方案，属报告第三梯队                          |
 
 ---
 
-## #10  CI 建议单：图床白名单第三次被复用到浏览器加载边界（2026-11-09，AI 提；交人落地）
+## #10 CI 建议单：图床白名单第三次被复用到浏览器加载边界（2026-11-09，AI 提；交人落地）
 
 - **复发问题**：同一份 `src/lib/image-hosts.ts` 的 `IMAGE_HOSTS` 被同时当作「next/image optimizer 的服务端 SSRF 边界」「采集/展示的宽松入库边界」与「CSP `img-src` 的浏览器加载边界」。本轮曾把 CSP `img-src` 收到该白名单，会确定性拦掉所有未登记图床（`post-gallery.tsx` 用原生 `<img>` 直连），已撤回。
 - **已复发次数 / 涉及文件**：3 次（#6 已记 2 次）；`src/lib/image-hosts.ts`、`src/lib/post-images.ts`、`src/components/post-gallery.tsx`、`src/lib/csp.ts`、`next.config.ts`、`tests/post-images.test.ts:59-83`。
@@ -125,42 +125,42 @@
 
 以下为未覆盖项清单（非建议单，交人评估，不作为本轮交付结论）：
 
-| 项 | 证据 | 未覆盖原因 |
-|---|---|---|
-| 管理员会话对「同源 XSS 提权」无二次校验 | `src/lib/guard.ts:9`、`src/app/admin/actions.ts` 共 23 个 action | `HttpOnly` 只挡读 cookie；要防需给全部后台动作加 CSRF token / 二次口令，属产品与交互决策 |
-| `trusted-types` 强制 | `src/lib/csp.ts` | Next 16 的 bootstrap / RSC flight 内联脚本兼容性未验证，贸然启用会整站白屏 |
-| `stripTags` 反转义语义易被误用 | `src/lib/html.ts:44-46` | 改行为会改变存量正文显示效果，需一次数据回归 |
-| `sources.url` 可扩张 `/go` 动态跳转白名单的域名策略 | `src/app/admin/actions.ts:234-268`、`src/lib/queries.ts:617-628` | 需人先定允许哪些公网采集源域名；本轮只补了协议校验 |
-| 反代之后的 CSP 响应头无断言 | `deploy/nginx.conf`、`tests/api-contract.test.ts` 直连 3301 | 需部署环境或反代容器化测试，涉及外循环资产 |
-| E2E 曾未纳入 `verify --full` | `scripts/verify.mjs` | 当前 `STEPS` 含 `e2e-security` 步骤；该资产改动需人批准，见下方「请求修改外循环资产」 |
+| 项                                                  | 证据                                                             | 未覆盖原因                                                                               |
+| --------------------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| 管理员会话对「同源 XSS 提权」无二次校验             | `src/lib/guard.ts:9`、`src/app/admin/actions.ts` 共 23 个 action | `HttpOnly` 只挡读 cookie；要防需给全部后台动作加 CSRF token / 二次口令，属产品与交互决策 |
+| `trusted-types` 强制                                | `src/lib/csp.ts`                                                 | Next 16 的 bootstrap / RSC flight 内联脚本兼容性未验证，贸然启用会整站白屏               |
+| `stripTags` 反转义语义易被误用                      | `src/lib/html.ts:44-46`                                          | 改行为会改变存量正文显示效果，需一次数据回归                                             |
+| `sources.url` 可扩张 `/go` 动态跳转白名单的域名策略 | `src/app/admin/actions.ts:234-268`、`src/lib/queries.ts:617-628` | 需人先定允许哪些公网采集源域名；本轮只补了协议校验                                       |
+| 反代之后的 CSP 响应头无断言                         | `deploy/nginx.conf`、`tests/api-contract.test.ts` 直连 3301      | 需部署环境或反代容器化测试，涉及外循环资产                                               |
+| E2E 曾未纳入 `verify --full`                        | `scripts/verify.mjs`                                             | 当前 `STEPS` 含 `e2e-security` 步骤；该资产改动需人批准，见下方「请求修改外循环资产」    |
 
 ---
 
-## #11  本轮 bug 扫描结果与剩余边界（记录，非建议单；2026-11-09）
+## #11 本轮 bug 扫描结果与剩余边界（记录，非建议单；2026-11-09）
 
 以下为现场复核记录，不作为交付结论。改动记录（命令输出见 `artifacts/`）：契约缺 `WORKER_TOKEN`、伪造 `CF-Connecting-IP`、契约依赖宿主 DB、后台写入 URL 与 `/go` 口径、颜色白名单误拒、URL 未归一化、限流桶混合窗口、`csp-report` 单桶，以及图片代理的限流单桶与漏配密钥破图。未处置项如下，均为框架或物理条件限制，交人评估：
 
-| 项 | 证据 | 边界 |
-|---|---|---|
-| `/p/999999`（格式合法但不存在）实测仍返回 200 软 404 | `src/proxy.ts:13,38`、`src/app/(site)/p/[id]/page.tsx:91-94`、`curl -s -o NUL -w "%{http_code}" http://127.0.0.1:3000/p/999999` → 200 | proxy 运行在 Edge 边界，不能直接 import `better-sqlite3` 查库；切换到 Node runtime 或改路由结构需框架级验证 |
-| `style-src` 完全去掉 `'unsafe-inline'` | 全站 200+ 处 React `style={{...}}` 动态属性 | 需把所有动态样式改成 CSS 变量 + class，属大范围重构；旧浏览器可用 `CSP_STYLE_COMPAT=1` 临时兼容（旧文档写的 `NEXT_PUBLIC_CSP_TRUSTED_TYPES` 键名不存在，已修正） |
-| Trusted Types 强制 | `src/lib/csp.ts` 的 `buildCsp(opts.trustedTypes)` | 当前**默认强制**。首屏 SSR / innerHTML 路径已由本机安全 E2E 4/4 验证详情页正常渲染（范围见 `docs/BUG经验录.md` 10.2 订正）。软导航懒加载 chunk **相反**：A/B 同构建实证默认强制下会触发 `TrustedScriptURL` 拦截（`artifacts/tt-ab-20261113-061528-rerun/summary.txt` 的 `VERDICT=REPRODUCED`、on 组 4 failed；适用与禁外推范围见同目录 `conclusion-scope.txt`）；`e2e/home.spec.ts`「站内软导航」用例（带 `errors` fixture）是复现该拦截的哨兵，不代表安全。回退开关是 `CSP_TRUSTED_TYPES=off`（端到端二选一仍待人类签字，见 #19）；上线前仍建议先 `CSP_REPORT_ONLY=1` 灰度观测 |
-| 图片代理多实例密钥一致、DNS TOCTOU | `src/lib/img-proxy.ts`、`src/lib/ssrf.ts` | 单实例用进程内临时密钥；多实例必须显式配 `IMG_PROXY_SECRET`；DNS 复查与实际连接之间需 pin IP，属架构改造 |
-| GitHub 托管 runner 上的干净外循环证据 | `.github/workflows/ci.yml`（现场复核：三个工作流 branches 字段为 `master`） | 本机无干净 runner 与 secrets，不能代跑；需人 push 后以 Actions 记录为准 |
-| 工作树未提交 / 并发会话在制品 / L0 逐行签字 | `git status --porcelain`、`constraints.json:8` | 外部进程状态与人工评审，代码层无法消除；当前只产出证据包，不代签 |
+| 项                                                   | 证据                                                                                                                                  | 边界                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ---------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `/p/999999`（格式合法但不存在）实测仍返回 200 软 404 | `src/proxy.ts:13,38`、`src/app/(site)/p/[id]/page.tsx:91-94`、`curl -s -o NUL -w "%{http_code}" http://127.0.0.1:3000/p/999999` → 200 | proxy 运行在 Edge 边界，不能直接 import `better-sqlite3` 查库；切换到 Node runtime 或改路由结构需框架级验证                                                                                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `style-src` 完全去掉 `'unsafe-inline'`               | 全站 200+ 处 React `style={{...}}` 动态属性                                                                                           | 需把所有动态样式改成 CSS 变量 + class，属大范围重构；旧浏览器可用 `CSP_STYLE_COMPAT=1` 临时兼容（旧文档写的 `NEXT_PUBLIC_CSP_TRUSTED_TYPES` 键名不存在，已修正）                                                                                                                                                                                                                                                                                                                                                                                                                |
+| Trusted Types 强制                                   | `src/lib/csp.ts` 的 `buildCsp(opts.trustedTypes)`                                                                                     | 当前**默认强制**。首屏 SSR / innerHTML 路径已由本机安全 E2E 4/4 验证详情页正常渲染（范围见 `docs/BUG经验录.md` 10.2 订正）。软导航懒加载 chunk **相反**：A/B 同构建实证默认强制下会触发 `TrustedScriptURL` 拦截（`artifacts/tt-ab-20261113-061528-rerun/summary.txt` 的 `VERDICT=REPRODUCED`、on 组 4 failed；适用与禁外推范围见同目录 `conclusion-scope.txt`）；`e2e/home.spec.ts`「站内软导航」用例（带 `errors` fixture）是复现该拦截的哨兵，不代表安全。回退开关是 `CSP_TRUSTED_TYPES=off`（端到端二选一仍待人类签字，见 #19）；上线前仍建议先 `CSP_REPORT_ONLY=1` 灰度观测 |
+| 图片代理多实例密钥一致、DNS TOCTOU                   | `src/lib/img-proxy.ts`、`src/lib/ssrf.ts`                                                                                             | 单实例用进程内临时密钥；多实例必须显式配 `IMG_PROXY_SECRET`；DNS 复查与实际连接之间需 pin IP，属架构改造                                                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| GitHub 托管 runner 上的干净外循环证据                | `.github/workflows/ci.yml`（现场复核：三个工作流 branches 字段为 `master`）                                                           | 本机无干净 runner 与 secrets，不能代跑；需人 push 后以 Actions 记录为准                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| 工作树未提交 / 并发会话在制品 / L0 逐行签字          | `git status --porcelain`、`constraints.json:8`                                                                                        | 外部进程状态与人工评审，代码层无法消除；当前只产出证据包，不代签                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 ---
 
-## #12  请求修改外循环资产（交人批准）
+## #12 请求修改外循环资产（交人批准）
 
 按 `AGENTS.md` 第 6 节，以下资产改动需人在逐行审时批准；AI 未改 `constraints.json` 的 `rules`、未放宽任何判定：
 
-| 资产 | 理由 | 影响面 |
-|---|---|---|
-| `scripts/verify.mjs` 新增 `e2e-security` 步骤 | 让浏览器层 XSS 回归进入唯一外循环入口 | full 步骤 8→9；`artifacts/verify-*.json` 的 `steps`/`summary` 结构变化；依赖 build；超时预算 420s；runner 需 Chromium |
-| `scripts/verify.mjs` 的 `contract` step 注入固定 `WORKER_TOKEN` / `ADMIN_SECRET` | 干净 runner 上 `/api/scheduler` 不再恒 401，存量 token 相关 skip 从跳过变执行 | 契约用例数变化；`/api/img` 的拒绝路径统一为 403 |
-| `.github/workflows/ci.yml` 增 `playwright install --with-deps chromium` | 配合上述 e2e 步骤 | CI 需下载浏览器，时长增加；步骤名已同步为 9 项 |
-| `.github/workflows/{ci,codeql,e2e}.yml` 的 `branches: [master]` | 现场复核时已是 `master`（并发会话改动），修 #8 记录的 push 不触发 | 首次 push 会触发三条工作流；`e2e.yml` 全量 Playwright 与 verify 内安全 E2E 会重复执行，需人决定是否去重 |
+| 资产                                                                             | 理由                                                                          | 影响面                                                                                                                |
+| -------------------------------------------------------------------------------- | ----------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| `scripts/verify.mjs` 新增 `e2e-security` 步骤                                    | 让浏览器层 XSS 回归进入唯一外循环入口                                         | full 步骤 8→9；`artifacts/verify-*.json` 的 `steps`/`summary` 结构变化；依赖 build；超时预算 420s；runner 需 Chromium |
+| `scripts/verify.mjs` 的 `contract` step 注入固定 `WORKER_TOKEN` / `ADMIN_SECRET` | 干净 runner 上 `/api/scheduler` 不再恒 401，存量 token 相关 skip 从跳过变执行 | 契约用例数变化；`/api/img` 的拒绝路径统一为 403                                                                       |
+| `.github/workflows/ci.yml` 增 `playwright install --with-deps chromium`          | 配合上述 e2e 步骤                                                             | CI 需下载浏览器，时长增加；步骤名已同步为 9 项                                                                        |
+| `.github/workflows/{ci,codeql,e2e}.yml` 的 `branches: [master]`                  | 现场复核时已是 `master`（并发会话改动），修 #8 记录的 push 不触发             | 首次 push 会触发三条工作流；`e2e.yml` 全量 Playwright 与 verify 内安全 E2E 会重复执行，需人决定是否去重               |
 
 **批准记录（2026-11-09）**：用户回复「都批准」，上述 4 组外循环资产改动（`scripts/verify.mjs` 的 9 步与 contract env、`ci.yml` 的 Chromium 安装、三条工作流 `branches: [master]`）已获人类批准。`constraints.json` 的 `rules` 与 `trustLadder` 仍由人类维护，本次未改；`e2e.yml` 与 verify 内安全 E2E 的重复执行暂保留（前者全量、后者安全子集），如需去重请人类指示。
 
@@ -176,7 +176,7 @@
 
 ---
 
-## #13  CSP 默认值变更留下互斥断言，`npm test` 恒 1 红（2026-11-10，AI 提；交人批准）
+## #13 CSP 默认值变更留下互斥断言，`npm test` 恒 1 红（2026-11-10，AI 提；交人批准）
 
 - **事实**：`a2c9afe`「默认强制 Trusted Types」把 `src/lib/csp.ts:28` 改成 `opts.trustedTypes ?? true`，同时更新了 `tests/security.test.ts:61,80-82`（断言 `buildCsp("abc123")` **含** TT），但漏了 `tests/security-hardening.test.ts:11,16`（断言 `buildCsp("abc")` **不含** TT）。两条既有断言对同一个无参调用给出相反期望，**改实现无法同时满足**：默认值 true 则后者红，默认值 false 则前者红。
 - **影响**：`npm test` 恒为 178/179，`npm run verify -- --full` 恒 FAIL；本次 `artifacts/verify-20261110-114033.json` 是 9 步中 8 步绿、仅 `test` 红。`build 745.7s / smoke 6.7s / contract 6.1s / e2e-security 12.8s` 均通过，与本次「用户级推送规则」改动无关（该提交与两个测试文件均未被本轮修改，`git show HEAD:` 已复核）。
@@ -192,7 +192,7 @@
 
 ---
 
-## #14  多 agent 防黑客评审遗留项（2026-11-10，AI 提；交人决定，AI 未落地）
+## #14 多 agent 防黑客评审遗留项（2026-11-10，AI 提；交人决定，AI 未落地）
 
 - **背景**：5 个只读子代理分别评审认证/接口（A）、数据/注入/SSRF（B）、基础设施/响应头（C）、测试证据覆盖（D）与竞品防护情报（E）；竞品仅用本地存档，未发起网络抓取（cjx8 robots.txt 封 AI 爬虫）。完整评审输出与本次改动清单/证据见交付包。
 - **本轮已落地（内循环可改文件）**：`isAllowedUrl` 结构闸门 + `/go` 归一化跳转、IPv6 展开写法与逐跳端口校验、`x-real-ip` 信任收窄、`safeNext` 统一（针对 cjx8 WAF `redirect` 未白名单）、`/api/import` 输入夹取、采集响应体 2MB 上限、413 分支补 CSP 头、`/api` chunked 拒绝、`.dockerignore` 排除真实密钥、runner 只带 `backup.mjs`、nginx 全 location 限流、备份文件 0600、样例去弱口令 + `SECURITY_STRICT=1`、运维日志 0600。
@@ -210,7 +210,7 @@
 
 ---
 
-## #15  多 agent 上线评审：订阅推送规则的复核与收口（2026-11-10）
+## #15 多 agent 上线评审：订阅推送规则的复核与收口（2026-11-10）
 
 - **团队**：1 独立评审 agent（只读代码评审）+ 2 只读探查 agent（未覆盖项 / 合规证据链）+ 1 监督 agent（复核其它 agent 的结论、越权与漏报）。4 个 agent 均未修改文件、未输出 `.env.local` 任何密钥值。
 - **监督复核纠正了两条结论**：① 评审 agent 的「A1 暂停规则反而收全站」为**误报**——工作树已由并发会话新增 `getAllPushRules()`（含已暂停规则）并接入分发，`getEnabledPushRules()` 只剩统计用途；② 合规 agent 的「guard 引用两个不存在的日志」为**误报**——`verify-output.log` / `dev-restore.log` 真实存在（列目录时被工具过滤）。合规 agent 的 B1（缺文件级 diff）、B2（证据只锚 HEAD 不锚工作树）成立。
@@ -223,23 +223,23 @@
 
 ---
 
-## #16  「都按推荐的选项批准」落地记录（2026-11-10）
+## #16 「都按推荐的选项批准」落地记录（2026-11-10）
 
 - **批准依据**：用户回复「都按推荐的选项批准，读经验规则继续」。按 #12「都批准」先例与 `AGENTS.md:12,105-113`：外循环资产（`.github/**`、`scripts/verify.mjs`、`tests/**` 既有断言）本次可改；`constraints.json` 的 `rules` / `trustLadder` 仍只能由人类维护，AI 只给文本；信任阶梯仍为 **L0**，本次批准不构成升级（#12 签字先例、#13 方案 1 先例）。
 - **开工自检**：重读 `AGENTS.md` / `constraints.json` / `BUG经验录.md` 速查 6 条 / `工程规范.md`，`npm run verify:constraints` → PASS（196 文件），现场 `HEAD=3ebea1a`、`porcelain=0`。按经验录第 1、6 条先做调用点 grep 再改，且本轮改动文件不与并发会话重叠。
 
 ### 已落地（按批准的推荐选项）
 
-| 项 | 文件 | 说明 |
-|---|---|---|
-| NODE_ENV 单点降级 | `src/lib/security-config.ts`、`auth.ts`、`worker-auth.ts`、`csp.ts`、`instrumentation.ts`（仅保留 production 阻断）、`.env.example` | 新增唯一豁免点 `insecureDevAllowed()`（`NODE_ENV=development` **且** `ALLOW_INSECURE_DEV=1`）；其余态一律按生产口径（公开口令/固定令牌不再自动出现、CSP 不再静默关闭、非生产也报 critical 但不阻断） |
-| 既有断言同步 | `tests/security-config.test.ts:42-49`、`tests/security.test.ts:108-114`、`tests/security-hardening.test.ts:14` | 按批准改为「误配仍告警 / 空 env 也强制 CSP」，并追加双条件豁免回归 |
-| 本地采集脚本口径 | `scripts/run-source.mjs:37-45` | `dev-local-only` 兜底改为同样双条件；`.env.local` 的 `WORKER_TOKEN` 仍由 `tokenFromFile()` 读取，`npm run worker:run` 不断 |
-| 安全配置探针鉴权 | `src/app/api/security-status/route.ts`、`tests/api-contract.test.ts:309-317` | 生产匿名 401、带 `x-worker-token` 200；非生产仍 404。`x-csp-disabled` 因 CSP 默认强制后只可能在 `development` 下发，匿名泄露面自然收窄 |
-| CI 供应链 | `.github/workflows/ci.yml` | 三个 actions pin 到 `git ls-remote` 实测 SHA（`checkout 11d5960a…` / `setup-node 49933ea5…` / `upload-artifact ea165f8d…`）；`permissions: contents: read` 原有保留；`audit-level` 降到 moderate 并补全量审计；artifact 只上传 `*.json`、排除 `*.log`、retention 7 天、`if-no-files-found: error` |
-| 构建上下文门禁 | `scripts/check-build-context.mjs`（新增）+ ci.yml 新 step | 静态校验 `.dockerignore` 排除规则、runner scripts 白名单、`git ls-files` 中非样例 `.env*`；不读取任何密钥值 |
-| 固定测试凭据 | `scripts/verify.mjs` | 顶层 `randomBytes(24)` 生成 `CI_TOKEN` / `CI_SECRET`，contract 与 e2e-security 共享；`tests/api-contract.test.ts` 的 spawn 注入闭环不变 |
-| 部署 | `docker-compose.yml`、`deploy/setup-server.sh` | backup sidecar `user: "999:999"`；宿主预置 `chown 999 + chmod 700 data backups`；certbot 或 `nginx -t` 失败即 `exit 1`，不再宣称 https |
+| 项                | 文件                                                                                                                                | 说明                                                                                                                                                                                                                                                                                              |
+| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| NODE_ENV 单点降级 | `src/lib/security-config.ts`、`auth.ts`、`worker-auth.ts`、`csp.ts`、`instrumentation.ts`（仅保留 production 阻断）、`.env.example` | 新增唯一豁免点 `insecureDevAllowed()`（`NODE_ENV=development` **且** `ALLOW_INSECURE_DEV=1`）；其余态一律按生产口径（公开口令/固定令牌不再自动出现、CSP 不再静默关闭、非生产也报 critical 但不阻断）                                                                                              |
+| 既有断言同步      | `tests/security-config.test.ts:42-49`、`tests/security.test.ts:108-114`、`tests/security-hardening.test.ts:14`                      | 按批准改为「误配仍告警 / 空 env 也强制 CSP」，并追加双条件豁免回归                                                                                                                                                                                                                                |
+| 本地采集脚本口径  | `scripts/run-source.mjs:37-45`                                                                                                      | `dev-local-only` 兜底改为同样双条件；`.env.local` 的 `WORKER_TOKEN` 仍由 `tokenFromFile()` 读取，`npm run worker:run` 不断                                                                                                                                                                        |
+| 安全配置探针鉴权  | `src/app/api/security-status/route.ts`、`tests/api-contract.test.ts:309-317`                                                        | 生产匿名 401、带 `x-worker-token` 200；非生产仍 404。`x-csp-disabled` 因 CSP 默认强制后只可能在 `development` 下发，匿名泄露面自然收窄                                                                                                                                                            |
+| CI 供应链         | `.github/workflows/ci.yml`                                                                                                          | 三个 actions pin 到 `git ls-remote` 实测 SHA（`checkout 11d5960a…` / `setup-node 49933ea5…` / `upload-artifact ea165f8d…`）；`permissions: contents: read` 原有保留；`audit-level` 降到 moderate 并补全量审计；artifact 只上传 `*.json`、排除 `*.log`、retention 7 天、`if-no-files-found: error` |
+| 构建上下文门禁    | `scripts/check-build-context.mjs`（新增）+ ci.yml 新 step                                                                           | 静态校验 `.dockerignore` 排除规则、runner scripts 白名单、`git ls-files` 中非样例 `.env*`；不读取任何密钥值                                                                                                                                                                                       |
+| 固定测试凭据      | `scripts/verify.mjs`                                                                                                                | 顶层 `randomBytes(24)` 生成 `CI_TOKEN` / `CI_SECRET`，contract 与 e2e-security 共享；`tests/api-contract.test.ts` 的 spawn 注入闭环不变                                                                                                                                                           |
+| 部署              | `docker-compose.yml`、`deploy/setup-server.sh`                                                                                      | backup sidecar `user: "999:999"`；宿主预置 `chown 999 + chmod 700 data backups`；certbot 或 `nginx -t` 失败即 `exit 1`，不再宣称 https                                                                                                                                                            |
 
 ### 批准但受环境限制未落地（如实列出，交人）
 
@@ -254,28 +254,46 @@
 > 前置：现有 `scan.include` 只有 `src/scripts/tests/tools`、`extensions` 只有 `.ts/.tsx/.mjs/.js`，下面 3 条即使粘贴也扫不到 `deploy/**`、`.env.example`；需人同步扩展，或改走「建议脚本」路线（`tests/proxy-headers.test.ts` 已有等价断言）。
 
 ```json
-{ "id": "nginx-location-rate-limit", "severity": "block", "enforcement": "manual",
+{
+  "id": "nginx-location-rate-limit",
+  "severity": "block",
+  "enforcement": "manual",
   "title": "每个 nginx location 必须显式挂限流闸门",
   "why": "SSE 与 /api/worker/ 曾裸奔，server 级 limit_req 会被子级覆盖",
   "instead": "每个 location 内显式写 limit_req zone=... 与 limit_conn xbj_conn N",
-  "files": ["deploy/**/*.conf"], "allowFiles": [] }
+  "files": ["deploy/**/*.conf"],
+  "allowFiles": []
+}
 ```
+
 ```json
-{ "id": "no-weak-secret-literal", "severity": "block", "enforcement": "scan",
+{
+  "id": "no-weak-secret-literal",
+  "severity": "block",
+  "enforcement": "scan",
   "title": "样例环境文件不得出现非空密钥或弱口令字面量",
   "why": "照抄样例上线等于公开后台口令",
   "instead": "密钥键一律留空；测试凭据改运行时 randomBytes",
-  "files": [".env.example", "scripts/**/*.mjs"], "allowFiles": [],
+  "files": [".env.example", "scripts/**/*.mjs"],
+  "allowFiles": [],
   "pattern": "(?:ADMIN_PASSWORD|ADMIN_SECRET|USER_SECRET|WORKER_TOKEN|IMG_PROXY_SECRET|VAPID_PRIVATE_KEY|SMTP_PASS|AI_API_KEY|.*_APP_SECRET|.*OPENAPI_TOKEN)\\s*=\\s*[^\\s#][^\\s]*",
-  "flags": "i" }
+  "flags": "i"
+}
 ```
+
 ```json
-{ "id": "no-fixed-ci-credentials", "severity": "warn", "enforcement": "scan",
+{
+  "id": "no-fixed-ci-credentials",
+  "severity": "warn",
+  "enforcement": "scan",
   "title": "禁止仓库内固定测试凭据",
   "why": "固定口令被误抄进生产 .env 即成后门",
   "instead": "运行时 randomBytes(24).toString('hex')，见 scripts/verify.mjs",
-  "files": ["scripts/**/*.mjs"], "allowFiles": [],
-  "pattern": "ci-contract-(token|secret)|e2e-(admin-secret|worker-token)|zihai2026", "flags": "i" }
+  "files": ["scripts/**/*.mjs"],
+  "allowFiles": [],
+  "pattern": "ci-contract-(token|secret)|e2e-(admin-secret|worker-token)|zihai2026",
+  "flags": "i"
+}
 ```
 
 ### 真机验收清单（人）
@@ -289,7 +307,7 @@
 
 ---
 
-## #17  全批准放行后：未覆盖项与交人事项收口（2026-11-10 / 11）
+## #17 全批准放行后：未覆盖项与交人事项收口（2026-11-10 / 11）
 
 - **批准与阶段**：用户「全批准放行，能推的都推了，读经验规则继续未覆盖项与交人事项」。开工重读 `AGENTS.md` / `constraints.json` / 工作区 `AGENTS.md` / `GIT_PUSH_PLAYBOOK.md`，`verify:constraints` PASS。**人工评定已把 `constraints.json` 的 `trustLadder.stage` 从 L0 升为 L1**（提交 `0292ddb chore(governance): promote trust ladder to L1 and add docker CI verification`，`updatedAt=2026-11-10`），`rules` 仍为 8 条、`scan.include` 仍 4 目录；`AGENTS.md:35` 与 `:39-41` 仍写 L0，属文档漂移，需人同步（AI 不改阶段）。guard manifest 的 `constraintsFileModified=true` / `hashSame=false` 即来自这次人的提交，不是 AI 绕过铁律 7。
 - **本轮落地（运行时）**：`src/lib/worker-auth.ts` 去掉 `WORKER_TOKEN || ADMIN_SECRET` 回退；`src/app/api/health/route.ts` 删除自建 `isTrusted` 并复用 `isWorkerAuthorized`；`scripts/run-source.mjs` / `scripts/loadtest.mjs` 同步只认 WORKER_TOKEN；`src/lib/security-config.ts` 的 `worker-token-missing` 文案改为「一律 401、不再复用」，新增 `csp-report-only` **warn**（critical 会让 `SECURITY_STRICT=1` 拒绝灰度启动），`securityFlags.csp` 在 `CSP_REPORT_ONLY=1` 时报 false；`tests/api-contract.test.ts` 的 `TOKEN` 与 `HAS_TOKEN` 改为与服务端注入的 `CONTRACT_TOKEN` 同源、固定回退常量改 `randomBytes`；`tests/security-config.test.ts` 新增灰度探针断言。
@@ -305,7 +323,7 @@
 
 ---
 
-## #18  L0→L1 多 agent 评审：三道门未齐，按最快合法路径上线（2026-11-10，AI 提；交人评定）
+## #18 L0→L1 多 agent 评审：三道门未齐，按最快合法路径上线（2026-11-10，AI 提；交人评定）
 
 - **团队**：3 个只读核查 agent（gate1/gate3、gate2 证据可复现性、L1 合规边界）+ 1 个监督 agent（复核其它 agent 的误报/夸大/越权）。全部未修改文件、未输出任何凭据值。
 - **总判定**：三道 gate **全未齐，本轮不能由人评定 L1**。`AGENTS.md:18,35,43`（阶段由人评定、三道门缺一不可、判定须基于事实）、`constraints.json:16-23`；用户「L0 提到 L1」按 #16 同款措辞先例属于**升级意向 + 沿用推荐选项授权**，不构成评定，也不豁免任一 gate。**AI 未改 `trustLadder.stage` / `rules`，未代签，未自升。**
@@ -325,12 +343,9 @@
 - **必须人做（AI 绝对不代做）**：① L0 逐行审签本轮 diff；② push **3 个真实、有内容、不同**的提交并在 Actions 页确认连续 3 次绿（AI 造提交刷 CI = gaming，禁止）；③ 批准并落地 `verify.mjs` 证据模型补齐（`reproduceCommands` / `startedHead`+`endedHead` 完整 SHA / `gitPorcelainLines` / `changedFiles`+`diffSha256` / 双锚硬校验，见 #15 S6），并让第三人在干净冻结窗口复现 9/9 后书面签字；④ 逐提交出具「连续 10 次未手改 `rules`」的 diff 审计，订正 `rationale` / `assessedAt`；⑤ 三 gates 齐备后由人修改 `stage` / `stageName` 并评定 L1；⑥ 外部资源：域名/ICP/服务器/SMTP/VAPID/联盟资质、真机 Docker / `nginx -t` / HTTPS。
 - **本轮未触碰的禁区**：`constraints.json` 的 `stage` / `rules` / `trustLadder`、L0 签字、`scripts/verify.mjs` 证据模型、`.github/**` 的上传口径（`.log` 排除、7 天保留与 `AGENTS.md:84` 的 14 天不一致，交人）。
 
-
-
-
 ---
 
-## #19  默认强制 TT 下，App Router 软导航懒加载 chunk 触发 TrustedScriptURL 拦截（2026-11-11，AI 提；2026-11-12 订正；需人类决策）
+## #19 默认强制 TT 下，App Router 软导航懒加载 chunk 触发 TrustedScriptURL 拦截（2026-11-11，AI 提；2026-11-12 订正；需人类决策）
 
 - **现象（2026-11-13 A/B 复测已复现；限本机单次、9 用例）**：`npm run build` 后以默认 CSP 启动，登录成功跳转（App Router 客户端导航）时页面曾落到 error boundary「线报局暂时不可用」，浏览器控制台出现
   `This document requires 'TrustedScriptURL' assignment` / `Failed to set the 'src' property on 'HTMLScriptElement'`。
@@ -349,11 +364,10 @@
 - **建议新增检查**：一条「生产构建 + 浏览器首访 → 登录 → 站内导航不得落 error boundary」的 E2E；现有断言只覆盖首屏 SSR，抓不到客户端导航。
 - **请求修改外循环资产（`AGENTS.md:129` 单列：AI 已改，交人补批 / 追认）**
 
-  | 资产 | 理由 | 影响面 |
-  |---|---|---|
+  | 资产                                                                                                    | 理由                                                                                                                               | 影响面                                                                                                                                                                                                                                                                                                                |
+  | ------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
   | `playwright.config.ts` 的 `webServer.env` 增 `CSP_TRUSTED_TYPES: "off"`（`playwright.config.ts:56-66`） | 默认强制 TT 下软导航懒加载 chunk 触发 `TrustedScriptURL` 拦截，E2E 会测到 error boundary 而不是业务页面；项目自带回退开关，只关 TT | 仅影响 `webServer` 拉起的 E2E 进程（3200 端口），不改生产响应头、不改 `src/lib/csp.ts` / `src/proxy.ts`、不改 `tests/**` 既有断言；`scripts/check-prod-config.mjs` 的 `prod-config` 步骤会校验 E2E 与生产模板「都是 off」口径一致；代价是 **E2E 不再覆盖「默认强制 TT + 软导航」路径**，须由上面 A/B 对照实验单独补证 |
-  | （监督 agent 另指出）`scripts/verify.mjs:92-94` 的 `prod-config` 判定步骤 | 把「生产必须 off」变成 hard gate | `verify --full` 步骤数变化；属 `AGENTS.md:125` 明列「未获批准、仍需人类逐次点头」的判定逻辑改动，需人补逐次批准记录 |
-
+  | （监督 agent 另指出）`scripts/verify.mjs:92-94` 的 `prod-config` 判定步骤                               | 把「生产必须 off」变成 hard gate                                                                                                   | `verify --full` 步骤数变化；属 `AGENTS.md:125` 明列「未获批准、仍需人类逐次点头」的判定逻辑改动，需人补逐次批准记录                                                                                                                                                                                                   |
   - 说明：本表是**补办**记录，不是「AI 未擅自改」。`webServer.env` 按 `AGENTS.md:122` 字面属运行时环境变量注入而非「检查严格度」，但 `:129` 要求其余情况也单列，故补列交人追认；决策状态仍为「未收到人类答复 / 无闭环签字」。
 
 ## CI 建议单（2026-11-11：Docker 干净 runner 构建失败复发）
@@ -368,7 +382,7 @@
 
 ---
 
-## #20  full verify 前置环境自检：磁盘空间与 NODE_OPTIONS（2026-11-12，AI 提；交人落地）
+## #20 full verify 前置环境自检：磁盘空间与 NODE_OPTIONS（2026-11-12，AI 提；交人落地）
 
 - 复发问题：`npm run verify -- --full` 连续 2 次因环境假红 —— 09:51 轮 build/contract 失败（`artifacts/verify-20261112-095144.json`）、10:43 轮 e2e 失败（`verify-20261112-104329.json`，9/10 绿）。两次 typecheck / lint / unit / build 本身都全绿，若按 tail 去改代码会白改一轮。
 - 已复发次数 / 涉及文件：2 次；`scripts/verify.mjs`（STEPS 前置）、工作区 `guard-verify.ps1`（precheck）、`scripts/e2e-server.mjs:19`（把 495MB `data/zhxb.db` 复制到 C 盘 `data/e2e.db`）。
@@ -383,7 +397,7 @@
 
 ---
 
-## #21  CI 建议单：客户端导航缺 E2E 覆盖 + TT 结论冲突（2026-11-12，AI 提；交人落地）
+## #21 CI 建议单：客户端导航缺 E2E 覆盖 + TT 结论冲突（2026-11-12，AI 提；交人落地）
 
 - 复发问题：「首屏 SSR 用例绿」被外推成「默认强制 TT 全路径安全」，而 App Router 软导航懒加载 chunk 从未进 E2E；本文件 #19 与 `docs/BUG经验录.md` 10.2 对同一配置给出相反结论，且两边引用的落盘证据都不存在。
   > **订正（2026-11-13）**：#19 已于本日补齐 A/B 同构建落盘证据 `artifacts/tt-ab-20261113-061528-rerun/`（`summary.txt` / `strong-verdict.txt` / `conclusion-scope.txt`），10.2 也已写明适用范围；「两边证据都不存在」不再准确。本条「复发 2 次」计数与「证据门槛」建议仍成立，故保留原文不删。
@@ -392,6 +406,7 @@
 - 建议约束（交人粘贴到 `constraints.json`，AI 不改 `rules` 数组）：`{ "id": "tt-nav-e2e-evidence", "severity": "warn", "enforcement": "manual", "title": "Trusted Types 结论必须挂落盘证据并声明导航路径", "pattern": "(默认强制 TT 安全|TT 兼容性|Trusted Types.*(安全|正常渲染))", "instead": "结论须写成「默认强制 TT 下，<导航路径> 触发/不触发 TrustedScriptURL 拦截」，并给出 artifacts/ 内 A/B 日志路径；只有 page.goto 首屏 SSR 的用例不得外推到软导航懒加载 chunk", "files": ["docs/**/*.md"], "allowFiles": [] }`。
 - 或建议脚本（推荐，交人）：`scripts/check-tt-nav-evidence.mjs`，接在 `scripts/verify.mjs` 的 `prod-config` 步骤之后（该步骤落地需人按 `AGENTS.md:125` 批准），做三件只读检查：① 扫 `e2e/` 是否存在「站内点击 / 登录后跳转」且声明了 `errors` fixture 的用例，缺则 FAIL；② 扫 `docs/BUG经验录.md`、`docs/ci-suggestions.md` 里带「安全 / 正常渲染 / 通过」的 TT 结论，必须同时出现 `artifacts/` 路径与「首屏 SSR / 软导航」适用范围字样；③ 校验 `artifacts/tt-ab-*/` 存在 `HEAD.txt` + `tt-off.log` + `tt-on.log` 且两次锚定的 HEAD 一致。脚本不产出放行结论。
 - 豁免风险：低。`warn` 级 + 只读脚本只约束文档措辞与 E2E 覆盖矩阵，不改 CSP 响应头、不放宽任何 `tests/**` 既有断言、不改 `playwright.config.ts`；唯一误伤是已写明适用范围与证据路径的历史结论被误判，可用 `allowFiles` 对 `docs/会话交接.md` 等历史文档豁免。另：现有 `scan.include` 只含 `src/scripts/tests/tools`、扩展名不含 `.md`，该 rule 即使粘贴也扫不到 `docs/**`，需人同步扩展，或改走上面的建议脚本。
+
 ---
 
 ## TT 证据门槛落地记录（2026-11-22，用户「继续」授权，对应 #21）
@@ -432,10 +447,10 @@
   按 `AGENTS.md:125`「`scripts/verify.mjs` 判定逻辑仍需人类逐次点头」，AI 未擅自改。
 - **建议约束（交人粘贴到 `constraints.json`，AI 不改 `rules` 数组）**：
   `{ "id": "theme-exit-needs-server-fallback", "severity": "warn", "enforcement": "manual",
-  "title": "全屏伪装/沉浸模式必须有不依赖 hydration 的退出路径",
-  "pattern": "work-curtain|work-theme",
-  "instead": "退出控件用带 href 的真实链接指向服务端 Route Handler；客户端只做 preventDefault 增强；CSS 真值放 html[data-theme]；E2E 必须含 javaScriptEnabled:false 用例",
-  "files": ["src/components/**/*.tsx", "src/app/**/*.css"], "allowFiles": [] }`。
+"title": "全屏伪装/沉浸模式必须有不依赖 hydration 的退出路径",
+"pattern": "work-curtain|work-theme",
+"instead": "退出控件用带 href 的真实链接指向服务端 Route Handler；客户端只做 preventDefault 增强；CSS 真值放 html[data-theme]；E2E 必须含 javaScriptEnabled:false 用例",
+"files": ["src/components/**/*.tsx", "src/app/**/*.css"], "allowFiles": [] }`。
   注意现有 `scan.include` 不含 `.css` / `.tsx` 的 docs 路径规则，若真要扫 CSS 需人同步扩展 `scan.extensions`。
 - **建议 C（最小）**：不改脚本，把「跑主题 E2E 前先确认构建产物已 rebuild、浏览器强刷清掉 immutable 静态缓存」
   写进 `docs/上线清单.md` 的发版 checklist，并在 `deploy/verify-deployment.sh` 加一条只读检查：首页 HTML 是否含
@@ -456,11 +471,11 @@
   - **C（规则）**：`constraints.json` 的 `rules` 数组**未改**。按 `AGENTS.md:13` 与第 6 节，rules 数组只允许人类修改、AI 不得自行放宽或新增；且 A 已把护栏变成每次 verify 必跑的硬检查（比 `warn` 规则更强），新增 `warn` 规则属重复。若仍要落规则，粘贴稿保留在本建议单原文，交人自行粘贴。
 - **请求修改外循环资产（`AGENTS.md:129` 单列，2026-11-13 人类批复）**
 
-  | 资产 | 理由 | 影响面 |
-  |---|---|---|
-  | `scripts/verify.mjs` STEPS 新增 `theme-guard` | 把复发两次的主题护栏变成机器强制 | 快循环 + `--full` 各多 1 步（约 0.1s）；只读检查，不改判定逻辑 |
-  | `scripts/verify.mjs` STEPS 新增 `e2e-theme` | 堵住「CI 全绿但用户点上班模式出不来」的覆盖缺口 | `--full` 多 1 步（约 +25s，独立 3200 端口串行）；不改 `tests/**` 既有断言、不放宽严格度、不改 `playwright.config.ts` |
-  | `scripts/check-theme-guard.mjs`（新增判定脚本） | 只读巡检，不产出放行结论 | 属 2026-11-10 授权范围「新增判定脚本」；任一条 FAIL 即非零退出 |
+  | 资产                                            | 理由                                            | 影响面                                                                                                               |
+  | ----------------------------------------------- | ----------------------------------------------- | -------------------------------------------------------------------------------------------------------------------- |
+  | `scripts/verify.mjs` STEPS 新增 `theme-guard`   | 把复发两次的主题护栏变成机器强制                | 快循环 + `--full` 各多 1 步（约 0.1s）；只读检查，不改判定逻辑                                                       |
+  | `scripts/verify.mjs` STEPS 新增 `e2e-theme`     | 堵住「CI 全绿但用户点上班模式出不来」的覆盖缺口 | `--full` 多 1 步（约 +25s，独立 3200 端口串行）；不改 `tests/**` 既有断言、不放宽严格度、不改 `playwright.config.ts` |
+  | `scripts/check-theme-guard.mjs`（新增判定脚本） | 只读巡检，不产出放行结论                        | 属 2026-11-10 授权范围「新增判定脚本」；任一条 FAIL 即非零退出                                                       |
 
 - **同批落地的其它批复项**：暗黑主题真值接到 `html.className`（`src/app/layout.tsx` / `src/lib/theme.ts`，CSS 变量块无需改选择器）、`/admin/*` 挂 `ThemeSwitcher`、退出控件空格键等价 click、`/api/theme` 登记 `docs/openapi.json` + 2 条契约断言、`e2e/theme-robustness.spec.ts` 补暗黑配色回归；见 `docs/BUG经验录.md` 17.8 与 `CHANGELOG.md` v0.9.26。
 - **部署**：用户批复后按 `deploy-final` 流程（tar 备份 + SQLite online backup + `git archive HEAD` 覆盖 + `up -d --build` + `deploy/verify-deployment.sh`）上线，证据在 `artifacts/deploy-*.log`。
@@ -689,7 +704,6 @@
 - **当前状态**：AI 未改判定器、未改 ci.yml。此缺口在 `0d4e443` 已放行的证据链里不影响本次结论——本次 CI 的 `mode=full / 14 步 / gitCommit 锚点` 均已逐项核对，且四 workflow 全绿。本单仅作后续加固待办。
 - **已修复并放行（2026-11-24，提交链 `138ec8b`→`0448972`→`9b627bf`→`b8bf107`）**：用户「按建议继续，批准按建议放行」批准本单。审批条目先单独提交（`138ec8b`，`reason` 限定 ci.yml 安全锚点、`approvedBy=human`、到期 2026-12-31；首次因 prettier 红，`0448972` 修格式转绿），判定器改动随后提交（`9b627bf`，首次又因负测格式红，`b8bf107` 修格式转绿），严格「先审批、后改动、不自批」。`check-diff-scope.mjs` 新增 `namedBlock()` + `CI_ANCHORS` 五安全锚点（concurrency / permissions / checkout pin+fetch-depth / `verify --full` / `check-evidence`）整块逐字比对，ci.yml 不走文件级审批放行；gate step 保留整块比对 + 安全模板。负测补 7 条（5 锚点篡改被抓 + 非锚点注释放行 + 门禁注入 `--base` 被抓），本地 21/21 pass。终审 `b8bf107`：四 workflow 全绿，证据包 `MODE=full / PASSED=14 / FAILED=0 / gitCommit=b8bf107`，`diff-scope.json` `base=9b627bf..head=b8bf107`、`violations: [] / ok: true`。**本单关闭，严格度只增不减。** 证据：`20261012125003/_artifact_b8bf107.txt`、`_diffscope_b8bf107.txt`、`_neg_evidence.txt`、`_scope_evidence.txt`。
 
-
 ## #36 CI 建议单（已关闭 · 2026-11-24）：gateBlock 安全模板 --base 正则从未生效
 
 - **发现**：补「无 before 安全模板」负测时抓出——`check-diff-scope.mjs` 的 `ciAnchorViolations()` 用 `/\b--base\b/` 检测门禁接线里的 `--base`，但 `-` 是非单词字符，左侧 `\b` 在 `--base` 前永不成立，导致该检测从未生效：基线无门禁 step 时注入 `--base HEAD` 不会被拒。此前「门禁 step 注入 --base 被抓」用例因基线已有 gate step、走的是整块比对分支，一直掩盖了这个缺陷。复现证据：`20261012125003/_debug_nb.txt`（`CUR_has_base=false`）。
@@ -729,7 +743,6 @@
 - **需要用户提供**：选 1/2/3；若选 1，确认是否接受一次四 workflow 全绿窗口专门做接线（当前 `f9ae419` 四 workflow 因平台 steps=0 全红，无法验证接线后的 CI 绿）。
 - **落地（2026-11-26）：用户「按建议继续」批准建议 1（#39 方案1）与 #32 落地**。#31 判定器+负测在 `3298c0b`、CI 接线在 `49cbdc1` 已提交推送（接线用独立 step + step-local `DIFF_BASE_SHA`，不动 verify-full 锚点，check-diff-scope 2/2 pass）；#32 的 `check-ps1.mjs`/`.negative.mjs` + `dev-restart.ps1` 注释英文化在同一批准下提交。本机证据：#31 负测 17/17、#32 负测 8/8、check-guards 13/13。远端 CI 平台 steps=0 全红属调度层故障（审批提交 `9d4c749` 同样红），待平台恢复复核。
 
-
 ---
 
 ## #39 CI 建议单：#31 判定器已落地但 CI 未接线（死代码）+ 4 个绕过缺陷已在本机修复（2026-11-26，AI 提；交人批准接线）
@@ -757,7 +770,10 @@
   ```ts
   const last = ticket.at(-1);
   const flipped = last === "0" ? "1" : "0";
-  assert.equal(verifyHumanTicket(`${ticket.slice(0, -1)}${flipped}`, "43.143.21.3", ua, vid, now), false);
+  assert.equal(
+    verifyHumanTicket(`${ticket.slice(0, -1)}${flipped}`, "43.143.21.3", ua, vid, now),
+    false
+  );
   ```
   这样末位必然改变，签名校验必然失败，断言恒成立，不放宽任何既有断言。
 - **为何交人**：`constraints.json` 的 `trustLadder.authorization` 明确 `tests/**` 既有断言只能人类改；本次只出建议单，未动任何测试文件。
@@ -825,3 +841,4 @@
 - **建议约束**：把 `scheduled-deploy.sh` 的可用空间阈值从 3GB 提到可配置 `MIN_FREE_GB`（默认 12），并在 `docker compose build` 前先做保守清理 `docker builder prune -af` + `docker image prune -f`（只清 build cache 与 dangling images，不动 tagged/active/rollback 镜像）。配套 CI 加部署预检脚本负测：模拟可用空间低于阈值必须 FAIL，且验证清理命令不含 `-a` 的 image prune。
 - **豁免风险**：小盘机器会被默认 12GB 阈值阻断，需允许人类显式覆盖 `MIN_FREE_GB` 并留审计；保守清理不会删除 `ciying-xianbao:latest` / `:rollback`，但若将来有其他 tagged 无用镜像需人工单独清理。
 - **当前状态**：本次未改门禁；已安全清理回收 9.288GB（可用升至 18GB），用同一验证包重试成功（`DEPLOY_OK sha=eec6451 window=150s active=ciying-web:3000`）。交人落地。
+- **落地记录（2026-12-04，用户「继续」授权）**：`deploy/scheduled-deploy.sh` 阈值改为 `MIN_FREE_GB="${MIN_FREE_GB:-12}"`；可用空间按 `df -BM` 向下折算 GB（避免 `df -BG` 向上取整假绿），低于阈值时先 `docker builder prune -af` + `docker image prune -f`，复测仍不足才 FAIL。`image prune` 不带 `-a/--all`，不碰 tagged/active/rollback 镜像；日志留 `DISK_PREFLY` / `DISK_LOW` / `DISK_AFTER_PRUNE`。新增 `scripts/check-deploy-preflight.mjs` + `.negative.mjs`：正检 11/11、负测 15/15（覆盖阈值回退、写死 3GB、危险 `-a`、删清理、清理放到 build 后、GB 折算改向上取整、删复测），由 `ci.yml` 的「护栏负测门禁」经 `check-guards.mjs` 自动执行。未改 `constraints.json` rules、`verify.mjs` 判定或 `tests/**` 既有断言。**待发布**：提交后核对 CI / Docker / E2E；蓝绿脚本本体需下一次真实部署才生效。

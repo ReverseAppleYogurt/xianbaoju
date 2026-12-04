@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
+import { LIST_POSTS_MAX_PAGE } from "../src/lib/paging.ts";
 import {
   AI_SEARCH_CRAWLERS,
   AI_TRAINING_CRAWLERS,
@@ -104,8 +105,10 @@ test("sitemap 分片：边界、偏移与上限", () => {
   assert.equal(sitemapExtraPages(SITEMAP_PAGE_SIZE), 0);
   assert.equal(sitemapExtraPages(SITEMAP_PAGE_SIZE + 1), 1);
   assert.equal(sitemapExtraPages(29329), 5);
-  // 单文件 50000 URL 与 sitemapindex 50000 个 sitemap 是两个不同上限，不再把 9 片当全站上限
+  // 分片上限与 listPosts 页码封顶同源：索引不能声明分片查询取不到的页
+  assert.equal(SITEMAP_MAX_EXTRA_PAGES, LIST_POSTS_MAX_PAGE - 1);
   assert.equal(sitemapExtraPages(1e9), SITEMAP_MAX_EXTRA_PAGES);
+  assert.equal(sitemapExtraPages(1e9), 199);
   assert.ok(SITEMAP_MAX_EXTRA_PAGES > 9);
   assert.equal(sitemapPostPageOffset(1), SITEMAP_PAGE_SIZE);
   assert.equal(sitemapPostPageOffset(2), SITEMAP_PAGE_SIZE * 2);

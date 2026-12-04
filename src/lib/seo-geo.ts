@@ -11,6 +11,8 @@
  * - 不写死任何外部图床 URL（constraints.json no-hardcoded-image-host）。
  */
 
+import { LIST_POSTS_MAX_PAGE } from "./paging.ts";
+
 export const SITE_FALLBACK = "http://localhost:3000";
 export const SITE_NAME = "线报局";
 export const SITE_URL = process.env.NEXT_PUBLIC_SITE_URL || SITE_FALLBACK;
@@ -82,10 +84,10 @@ export const ALLOWED_API_PATHS = ["/api/img", "/api/feed", "/api/rank", "/api/su
 export const SITEMAP_PAGE_SIZE = 5000;
 /**
  * sitemapindex 自身最多可列 50000 个 sitemap 文件，与「单文件 50000 URL」是两个不同上限。
- * 999 片 = 约 500 万条线报，远超实际规模；保留上限只为防异常统计值生成无限分片，
- * 并让巡检脚本在接近上限时告警，而不是静默丢弃 URL。
+ * 主表已占 listPosts 第 1 页，第 N 片取第 N+1 页，因此分片上限 = 页码封顶 - 1。
+ * 199 片 + 主表 = 100 万条线报，已远超实际规模；再增长应改游标分片，而不是放宽页码上限。
  */
-export const SITEMAP_MAX_EXTRA_PAGES = 999;
+export const SITEMAP_MAX_EXTRA_PAGES = LIST_POSTS_MAX_PAGE - 1;
 
 /** 主 sitemap 之外还需要多少分片（0 表示不需要分片） */
 export function sitemapExtraPages(totalPosts: number): number {

@@ -16,6 +16,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { LIST_POSTS_MAX_PAGE } from "../src/lib/paging.ts";
 import {
   AI_SEARCH_CRAWLERS,
   AI_TRAINING_CRAWLERS,
@@ -163,8 +164,9 @@ function behaviorChecks() {
       sitemapExtraPages(SITEMAP_PAGE_SIZE) === 0 &&
       sitemapExtraPages(SITEMAP_PAGE_SIZE + 1) === 1 &&
       sitemapExtraPages(29329) === 5 &&
+      SITEMAP_MAX_EXTRA_PAGES === LIST_POSTS_MAX_PAGE - 1 &&
       SITEMAP_MAX_EXTRA_PAGES > 9,
-    "分片边界正确，且不再把单文件 50000 URL 上限误当成全站上限"
+    "分片边界正确，分片上限=页码封顶-1（主表已占第 1 页）"
   );
   const indexXml = buildSitemapIndex(SITE, 29329);
   check(
@@ -252,7 +254,7 @@ function behaviorChecks() {
 
 /* ---------------- 结构断言（源码接线，无法行为化的部分） ---------------- */
 async function wiringChecks() {
-  const [layout, smoke, pkg, detailPage, constraints, sitemapIndexRoute, sitemapRoute] =
+  const [layout, smoke, pkg, detailPage, constraints, sitemapIndexRoute, sitemapRoute, queries] =
     await Promise.all([
       source("src/app/layout.tsx"),
       source("scripts/smoke.mjs"),
@@ -261,6 +263,7 @@ async function wiringChecks() {
       source("constraints.json"),
       source("src/app/sitemap-index.xml/route.ts"),
       source("src/app/sitemap.xml/route.ts"),
+      source("src/lib/queries.ts"),
     ]);
 
   check(
@@ -286,6 +289,12 @@ async function wiringChecks() {
       /buildSitemapIndex\(SITE_URL, total\)/.test(sitemapIndexRoute) &&
       !/getStats/.test(sitemapIndexRoute),
     "索引分片数按 listPosts 可见条目算，不再用裸 published 计数"
+  );
+  check(
+    "sitemap.page-cap-shared",
+    queries.includes("Math.floor(opts.page ?? 1)), LIST_POSTS_MAX_PAGE)") &&
+      !queries.includes("Math.min(200, Math.max(1, Math.ceil("),
+    "listPosts 页码封顶与 sitemap 分片上限共用 LIST_POSTS_MAX_PAGE"
   );
   check(
     "sitemap.subscribe-listed",

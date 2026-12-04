@@ -22,6 +22,7 @@ import { isAllowedUrl } from "./allowlist.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
 import { linkLabel } from "./shop-link.ts";
 import { EMPTY_FILTERS, MAX_PLATFORM, postFilterCacheKey, type PostFilters } from "./post-filters";
+import { LIST_POSTS_MAX_PAGE } from "./paging.ts";
 import type { PushRule } from "./push-rules";
 import type {
   Activity,
@@ -154,7 +155,7 @@ async function listPostsUncached(opts: {
   const filters = opts.filters ?? EMPTY_FILTERS;
   // 页码封顶 + 取整：`?page=999999` 会产生巨大 OFFSET 并让 COUNT(*) 白跑；
   // `page=2.5` 会让 OFFSET 变成小数，SQLite 截断后与相邻页重叠（页面层虽已 floor，这里再防一层）
-  const page = Math.min(Math.max(1, Math.floor(opts.page ?? 1)), 200);
+  const page = Math.min(Math.max(1, Math.floor(opts.page ?? 1)), LIST_POSTS_MAX_PAGE);
   const where: string[] = ["p.status = 'published'"];
   const params: unknown[] = [];
   // 已过期不默认展示（方案 §8.2）：只隐藏「高置信过期」，低置信（confidence=1）不写时间也不隐藏。
@@ -208,7 +209,7 @@ async function listPostsUncached(opts: {
           page,
           // pages 必须与封顶后的 page 同一口径：否则 total>10000 时分页器按未夹取的
           // pages 渲染出 201+ 页，点击后又被 page 夹回 200，深页永远不可达（2026-11-17 扫描 H1）。
-          pages: Math.min(200, Math.max(1, Math.ceil(hit.total / pageSize))),
+          pages: Math.min(LIST_POSTS_MAX_PAGE, Math.max(1, Math.ceil(hit.total / pageSize))),
         };
       } catch (err) {
         console.error("[search] 全文检索失败，回退 LIKE：", err);
@@ -262,7 +263,7 @@ async function listPostsUncached(opts: {
   );
   const total = Number(totalRow?.c ?? 0);
   // 与封顶后的 page（上限 200）同口径，避免分页器渲染不可达的 201+ 页（2026-11-17 扫描 H1）
-  const pages = Math.min(200, Math.max(1, Math.ceil(total / pageSize)));
+  const pages = Math.min(LIST_POSTS_MAX_PAGE, Math.max(1, Math.ceil(total / pageSize)));
 
   const items = await all<FeedPost>(
     `${FEED_SELECT} ${whereSql}

@@ -300,7 +300,6 @@
 - 本次五个角色（盈利模式分析 / 测试缺口 / 代码评审 / 约束监督 / 终审复核）共提出 3 个阻断级、8 个建议级问题，其中「转链结果不可见」「/go 拦掉自家收益」「商品直链不参与转链」都是**单测和 typecheck 全绿也发现不了**的逻辑断点。
 - **规则**：功能"跑通"后必须再跑一次独立评审，且评审必须带 file:line 证据；终审要在修复后重跑，防止"改了一半"。
 
-
 ---
 
 ## 十、CSP 加固与 Trusted Types 实测（2026-11-09）
@@ -641,7 +640,6 @@
 - **结论**：可采字段基本采完。真正的增量是「回源链接 + 楼主标记（本轮已上前端，零迁移）+ 生产环境跑评论导入」，不是抓更多字段。
 - **对比结论**：cjx8 图片覆盖 82%、成功率 100%、标题 27 字；线报酷 48%、56%（口径问题）、21 字但 1 小时可爆发 644 条。跨源重复标题 0，双通道并行未造成双写。
 
-
 ---
 
 ## 十七、主题 / 上班模式：状态分叉与「脱困路径不能只靠客户端 JS」（2026-11-12）
@@ -657,11 +655,11 @@
 
 改前用 `e2e/theme-robustness.spec.ts` 三条用例精确复现（`_theme_before.txt:19-25` 全红）：
 
-| 场景 | 改前实测（`_theme_before.txt`） | 对应用户描述 |
-|---|---|---|
-| `javaScriptEnabled: false` + SSR `theme=work-theme` | 点退出后 `body` 仍是 `work-theme`（`:30-35`），23 次轮询不变 | 切不回来 |
-| JS 正常，但把 `body.className` 改回 SSR 值 | `.work-curtain` 收到 `hidden`（`:69-80`） | 上班主题就是正常主题 |
-| 点菜单「上 班」后检查 `html[data-theme]` | 收到 `""`（`:108-119`） | 无单一真值，状态随时分叉 |
+| 场景                                                | 改前实测（`_theme_before.txt`）                              | 对应用户描述             |
+| --------------------------------------------------- | ------------------------------------------------------------ | ------------------------ |
+| `javaScriptEnabled: false` + SSR `theme=work-theme` | 点退出后 `body` 仍是 `work-theme`（`:30-35`），23 次轮询不变 | 切不回来                 |
+| JS 正常，但把 `body.className` 改回 SSR 值          | `.work-curtain` 收到 `hidden`（`:69-80`）                    | 上班主题就是正常主题     |
+| 点菜单「上 班」后检查 `html[data-theme]`            | 收到 `""`（`:108-119`）                                      | 无单一真值，状态随时分叉 |
 
 ### 17.2 两个根因
 
@@ -723,14 +721,14 @@
 
 ### 17.6 证据清单（全部 exit code + 日志落盘）
 
-| 证据 | 文件 |
-|---|---|
-| 改前 3 红（同命令） | `artifacts/theme-workmode-before.txt` |
-| 中间态：表单 1 红 + CSP 拦截原文 | `artifacts/theme-workmode-after-form-csp.txt`、`artifacts/theme-workmode-csp-form-debug.txt` |
-| 改后 5 + 5 全绿 | `artifacts/theme-workmode-final.txt`（`EXIT_robustness=0` / `EXIT_theme=0`） |
-| 质量门（262 单测 / typecheck / lint / format / constraints） | `artifacts/theme-workmode-quality.txt` |
-| 生产构建（dev 停、stub 占 3000） | `artifacts/theme-workmode-build.txt`（`EXIT_build=0`） |
-| 现场 git 状态（改前 / 提交前） | `20261012125003/_ctx_git.txt`、`_ctx_git2.txt` |
+| 证据                                                         | 文件                                                                                         |
+| ------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
+| 改前 3 红（同命令）                                          | `artifacts/theme-workmode-before.txt`                                                        |
+| 中间态：表单 1 红 + CSP 拦截原文                             | `artifacts/theme-workmode-after-form-csp.txt`、`artifacts/theme-workmode-csp-form-debug.txt` |
+| 改后 5 + 5 全绿                                              | `artifacts/theme-workmode-final.txt`（`EXIT_robustness=0` / `EXIT_theme=0`）                 |
+| 质量门（262 单测 / typecheck / lint / format / constraints） | `artifacts/theme-workmode-quality.txt`                                                       |
+| 生产构建（dev 停、stub 占 3000）                             | `artifacts/theme-workmode-build.txt`（`EXIT_build=0`）                                       |
+| 现场 git 状态（改前 / 提交前）                               | `20261012125003/_ctx_git.txt`、`_ctx_git2.txt`                                               |
 
 ### 17.7 未覆盖项（每条紧跟建议）
 
@@ -1215,14 +1213,14 @@
 
 在 `src/`、`scripts/`、`deploy/` 全量 grep 后得到的真实清单：
 
-| 来源 | UA |
-|---|---|
-| `deploy/self-heal.sh`、`verify-deployment.sh`、`scheduled-deploy.sh` | `curl/x.y.z` |
-| `scripts/smoke.mjs` | `xianbaoju-smoke/1.0` |
-| `scripts/loadtest.mjs` | `zhxb-loadtest/1.0` |
-| `scripts/seo-geo-audit.mjs` | `xianbaoju-seo-audit/1.0` |
-| `scripts/soak.mjs`、`check-security-headers.mjs` | Node 原生 fetch → `undici` / `node` |
-| 验收脚本 | `Python-urllib/3.11` |
+| 来源                                                                 | UA                                  |
+| -------------------------------------------------------------------- | ----------------------------------- |
+| `deploy/self-heal.sh`、`verify-deployment.sh`、`scheduled-deploy.sh` | `curl/x.y.z`                        |
+| `scripts/smoke.mjs`                                                  | `xianbaoju-smoke/1.0`               |
+| `scripts/loadtest.mjs`                                               | `zhxb-loadtest/1.0`                 |
+| `scripts/seo-geo-audit.mjs`                                          | `xianbaoju-seo-audit/1.0`           |
+| `scripts/soak.mjs`、`check-security-headers.mjs`                     | Node 原生 fetch → `undici` / `node` |
+| 验收脚本                                                             | `Python-urllib/3.11`                |
 
 - **正则**：`^(curl|wget|python-requests|python-urllib|go-http-client|undici|node-fetch|node|xianbaoju-*|zhxb-*)(/|$)`，`i` 标志。
 - **必须有用例证明不误伤**：`nodejs-client/1.0`、`my-xianbaoju/1.0`、`Mozilla/5.0 (compatible; MyBot curl/7.88.1)`、`Googlebot/2.1` 全部为 false。
@@ -1426,7 +1424,6 @@
 ### 28.7 一句话
 
 > 线上版本标记按真实代码指纹回填而非发版 SHA；并发漂移用祖先链判成功；授权修 CI 先核对是否已修好；蓝绿探针动态读 active；PS→ssh 去 CRLF、变量加花括号、输出写 UTF-8；定时任务跨夜核实且日志轮转不算丢失。
-
 
 ## 二十九、统计污染画像、启动期复检反噬与终审三连击（2026-11-22）
 
@@ -1790,7 +1787,6 @@
 ### 36.5 一句话
 
 > 信任根要按"安全锚点"而非"出问题的那个点"保护；审批先单独合并并过一次全绿才能改判定器，reason 限定用途、禁止自批；本地 prettier 假绿要用 cmd 重定向拿真输出；块比对别在 next 参数里多带换行；重构后老负测整组重跑、新增用例必须写在汇总之前。
-
 
 ## 三十七、正则里 \b 遇到连字符：一个从未生效的安全检测（2026-11-24）
 
@@ -2221,6 +2217,7 @@
 - 定向证据（主 agent 亲自复跑，非 agent 转述）：`tests/geo-map.test.ts` 5/5、`tests/stat-collect.test.ts` 39/39、`tests/stat.test.ts` 24/24，`tsc --noEmit` exit 0。
 - 遗留（按处理顺序）：① 10 文件未提交，未跑全量 `npm test` / `format:check` / `lint` / `verify:constraints`；② 未派独立评审与独立监督；③ 未提交/推送、未取 CI + Docker 双绿证据包；④ 未蓝绿部署；⑤ `docs/features/admin.md:30-38` 未补记排除口径与转链标注的独立口径。
 - 规则：定向测试全绿只证明「改的这三点对」，不能替代全量门禁与外循环；交接时把未跑的门禁逐条列清，不写「基本完成」。
+
 ### 46.8 收尾复盘：定向绿掩盖全量红，约定必须下沉成机器检查（2026-12-03）
 
 - **现象**：第 46 章定向测试（geo-map 5/5、stat-collect 39/39、stat 24/24）全绿，但全量 `npm test` 574 例里 `post-facts.test.ts` 报 ERR_MODULE_NOT_FOUND。根因是新增的 `stat-collect.ts` 用了无后缀相对 import `./admin-gate`：该文件被测试直连，而定向测试注册了 `tests/support/loader.mjs` 能补 `.ts`，`post-facts.test.ts` 没注册就炸。同一条约定在两个测试文件里被「一半遵守」，定向绿把问题藏了起来。
@@ -2266,3 +2263,28 @@
 - **修法**：`src/lib/migrations.ts` 追加三条单列 guard 迁移，**不写进 `SCHEMA_SQL` 的 CREATE TABLE**（避免 duplicate column）；`trackClick()` 早退后同时写旧列与 clean 列；`FEED_SELECT` / `getPost` 保留 `clicks` 并新增 `clicks_clean`；`getStats()` 保留 `clicks` 明细存量、`clicksClean` 改为 `SUM(post_links.clicks_clean)`，避免把 30 天清理误当“累计下降”；`rankPostsUncached()` 新增 `window_clicks_clean` 并用 `window_clicks_clean*3 + p.hot*2 + p.pv_clean*0.02` 计分；后台卡/详情页/`rank` 页/`components/ranking.tsx` 主展示切干净值。独立评审指出 seed 演示数据未写 clean 列，已同步修正。`package.json` 的 test 清单补入 `tests/migrations-clean-clicks.test.ts`。
 - **落地证据**：本地 `npm test` 606/606，typecheck/lint/format/verify:constraints 全 0；独立评审无阻断，独立监督确认未改受保护判定器/规则/tests 既有断言。`9dc0395` CI/Docker/E2E 三绿，蓝绿 `DEPLOY_OK window=122s active=ciying-web-g:3001`；`55c31eb` CI/Docker/E2E 再绿，CI `artifacts/verify-ci-55c31eb.json` mode=full/ok=true/failed=0/gitCommit=55c31eb/15/15 步 exit 0；CI 因 Playwright 浏览器下载慢耗时约 15 分钟，但结论仍为 success。远端 E2E `artifacts/e2e-55c31eb/e2e-commit.txt` 的 `github_sha` 与 `head` 均等于 `55c31eb`，三张截图与线上视觉复核一致。最终蓝绿 `DEPLOY_OK window=102s active=ciying-web:3000`，验收 `artifacts/deploy-verify-55c31eb.txt` RESULT: PASS + ACCEPT_FAIL=0 + 四探针 200/200/404/404，锚点 `HEAD=55c31eb SOURCE=ci-55c31eb`。线上只读 DB 核对：v34/v35/v36 均已应用、三列均存在；旧计数 `link_rows=127 / sum(clicks)=127 / sum(pv)=127` 均 ≥ 快照 125（未回退），干净列当时为 0（从迁移启用时起算，符合设计）。
 - **遗留与建议**：① 干净列从 v34-v36 迁移启用时起算，15:03 UTC 至部署间的点击未回填；因该窗口与排除生效部署有重叠、且 `stat_events` 老行无 `ip_full`，不能安全逐条剔除 admin 公网来源。若需要更早干净基线，建议按 nginx 访问日志时间+路径关联做一次人工审计迁移，或由用户明确接受“从迁移时起算”。② `e2e.yml` 现在每次 master push 都跑桌面+移动全量，Actions 分钟消耗上升；若额度紧张，建议把触发改为 paths 过滤（仅 e2e/playwright/workflow/相关 src），但需作为外循环资产变更单独留痕。③ 本轮 CI step#8「安装 Playwright 浏览器」曾卡约 15 分钟；若再次出现，建议查 runner 下载源/缓存，而不是放宽任何 E2E 断言。④ 临时脚本 `poll-ci-a90cb87.ps1` / `gh-e2e-artifact.ps1` / `deploy-9dc0395.ps1` / `deploy-55c31eb.ps1` 仍在临时脚本区；删除被安全 shim/工具策略拦截，请用户手动清理。
+
+---
+
+## 四十七、部署磁盘预检与 sitemap 分片上限收口（2026-12-04）
+
+> 用户「继续」授权推进 SEO/GEO 发布后的两条遗留：ci-suggestions #46（蓝绿构建 ENOSPC）与 sitemap 分片上限 999 对不上 `listPosts` 页上限 200。两项均已改代码并补负测，发布前仍按 L1 核对 CI / Docker / E2E 与证据锚点。
+
+### 47.1 磁盘「够用」要按构建最坏增量算，不是按当下能启动容器算
+
+- **现象**：生产 root 分区剩 4.8GB 时 `scheduled-deploy.sh` 的 3GB 闸门放行，`docker compose build` 在第三个镜像解包阶段写 overlayfs 报 `no space left on device`，日志同时出现 `tee: /var/log/xianbaoju-scheduled-deploy.log: No space left on device`。当时 `docker system df` 显示 Images 11.04GB（可回收 9.483GB）、Build Cache 5.205GB（可回收 1.44GB）——空间不是没有，是没在构建前释放。
+- **修法**：阈值改为 `MIN_FREE_GB="${MIN_FREE_GB:-12}"`；可用空间按 `df -BM` 读数向下折算 GB（独立评审指出 `df -BG` 会把 11.x GB 报成 12G 而假绿），低于阈值才做保守清理 `docker builder prune -af` + `docker image prune -f`，清理后重新测量并由同一 `MIN_FREE_GB` 闸门判定。`image prune` 明确不带 `-a/--all`，不使用 `docker system prune`，`ciying-xianbao:latest` / `:rollback` 与 active 容器不受影响。日志留 `DISK_PREFLY` / `DISK_LOW` / `DISK_AFTER_PRUNE` 三段。
+- **取舍**：不在每次部署都无条件清 build cache——那会把 150s 级蓝绿窗口变成全量重建；只在低于阈值时清理，是对 #46 原建议的保守实现。
+
+### 47.2 护栏必须可证伪：写死阈值与危险删除命令都要被抓
+
+- **落地**：新增 `scripts/check-deploy-preflight.mjs`（11 项静态断言，含 `df -BM` 向下折算守卫）与 `scripts/check-deploy-preflight.negative.mjs`（15/15 负测），覆盖「默认值回退 3GB」「最终闸门写死 3GB」「`image prune -af`」「删 builder prune」「清理放到 build 之后」「GB 折算改向上取整」「删清理后复测」。
+- **接线**：`ci.yml` 已有「护栏负测门禁」执行 `check-guards.mjs` + `check-guards.negative.mjs`；前者枚举 `scripts/check-*.mjs` 并要求同名负测，所以新护栏无需改 workflow 就进入每次 push/PR。未改 `constraints.json` rules、`scripts/verify.mjs` 判定或 `tests/**` 既有断言。
+- **证据**：`check-deploy-preflight.mjs` → `11/11 pass`，负测 → `15/15 pass`（`artifacts/precommit-deploy-preflight*.txt`）；`check-constraints.negative.mjs` 17/17、`check-diff-scope.negative.mjs` 27/27 已单独落盘（`artifacts/check-constraints-negative-20261204.txt`、`artifacts/check-diff-scope-negative-20261204.txt`）。本机全量 `check-guards.mjs` 受 git PATH 工具回传影响未取到可信 stdout，改用隔离镜像复核新护栏接线：`artifacts/guards-meta-deploy-preflight-isolated.json` 为 `ok=true / failed=0 / cases=15/15`；CI 干净 runner 为最终判据。
+
+### 47.3 sitemap 的「上限」必须等于查询能力，不能等于协议上限
+
+- **现象**：`SITEMAP_MAX_EXTRA_PAGES=999`（约 500 万条）来自 sitemapindex 可列 5 万文件的协议口径，但 `listPosts()` 把页码封顶在 200；超过约 100 万条时索引会声明第 201～999 片，分片查询却永远拿第 200 页，声明与可达性脱节。
+- **修法**：`src/lib/paging.ts` 导出唯一常量 `LIST_POSTS_MAX_PAGE=200`；`src/lib/seo-geo.ts` 用 `SITEMAP_MAX_EXTRA_PAGES = LIST_POSTS_MAX_PAGE - 1`，`src/lib/queries.ts` 的 `page`、`pages`（含搜索分支）三处封顶全部改引用该常量。主表已占 `listPosts` 第 1 页、第 N 片取第 N+1 页，所以 199 片 + 主表正好覆盖 100 万条；独立评审抓出「直接相等会多声明一片重复内容」后才补上这个减一。再增长应改游标分片，不是放宽页码上限。
+- **护栏与证据**：`tests/seo-geo.test.ts` 断言 `SITEMAP_MAX_EXTRA_PAGES = LIST_POSTS_MAX_PAGE - 1` 且 1e9 条时仍为 199（17/17）；`scripts/seo-geo-audit.mjs` 新增 `sitemap.page-cap-shared` 源码守卫并断言 `queries.ts` 不再出现 `Math.min(200, Math.max(1, Math.ceil(`（27/27）；`tests/paging.test.ts` 5/5。`artifacts/seo-geo-audit-page-cap.json` 为本轮自检证据。
+- **规则**：协议上限（sitemapindex 5 万文件）、业务上限（单文件 5000 URL）与查询上限（200 页）是三种不同语义；写注释解释不算收口，必须用同一个导出常量或机器守卫绑定。

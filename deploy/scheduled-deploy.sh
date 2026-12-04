@@ -13,7 +13,8 @@
 # Safety:
 #   - queue package must have a sidecar .manifest with CI/commit evidence
 #   - package must not contain data/, .env*, artifacts/ or .git/
-#   - disk >= 3GB, nginx must already be migrated to `proxy_pass http://xbj_backend`
+#   - disk >= MIN_FREE_GB (default 12GB), nginx must already be migrated to `proxy_pass http://xbj_backend`
+#   - if disk is low: conservative prune (build cache + dangling images) before build, then recheck
 #   - maintenance marker makes self-heal.sh skip probes during the switch
 #   - on any failure: switch upstream back, stop standby, restore code + image tag
 set -euo pipefail
@@ -32,6 +33,7 @@ UPSTREAM_CONF="${UPSTREAM_CONF:-/etc/nginx/conf.d/xianbaoju-upstream.conf}"
 UPSTREAM_TMP="$STATE_DIR/xianbaoju-upstream.tmp"
 NGINX_SITE="${NGINX_SITE:-/etc/nginx/sites-available/xianbaoju}"
 DRAIN_SEC="${DRAIN_SEC:-30}"
+MIN_FREE_GB="${MIN_FREE_GB:-12}"
 LOG="${LOG:-/var/log/xianbaoju-scheduled-deploy.log}"
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" | tee -a "$LOG"; }
@@ -69,8 +71,21 @@ if tar -tzf "$PKG" | grep -Eq '(^|/)(data|artifacts|\.deploy-backup|\.git)(/|$)|
   log "FAIL package contains forbidden paths (data/.env/artifacts/.git)"
   exit 2
 fi
-free_gb=$(df -BG / | awk 'NR == 2 { gsub("G", "", $4); print $4 }')
-[ "${free_gb:-0}" -ge 3 ] || { log "FAIL disk free ${free_gb}GB < 3GB"; exit 2; }
+free_mb=$(df -BM / | awk 'NR == 2 { gsub("M", "", $4); print $4 }')
+free_gb=$(( ${free_mb:-0} / 1024 ))
+log "DISK_PREFLY free=${free_gb}GB min=${MIN_FREE_GB}GB"
+if [ "${free_gb:-0}" -lt "$MIN_FREE_GB" ]; then
+  # Only when space is short: drop build cache and dangling images, never tagged
+  # images (ciying-xianbao:latest / :rollback must survive for rollback).
+  log "DISK_LOW conservative prune before build"
+  docker builder prune -af >>"$LOG" 2>&1 || { log "FAIL docker builder prune"; exit 2; }
+  docker image prune -f >>"$LOG" 2>&1 || { log "FAIL docker image prune"; exit 2; }
+  free_mb=$(df -BM / | awk 'NR == 2 { gsub("M", "", $4); print $4 }')
+  free_gb=$(( ${free_mb:-0} / 1024 ))
+  log "DISK_AFTER_PRUNE free=${free_gb}GB"
+fi
+[ "${free_gb:-0}" -ge "$MIN_FREE_GB" ] ||
+  { log "FAIL disk free ${free_gb}GB < ${MIN_FREE_GB}GB after conservative prune"; exit 2; }
 grep -q 'proxy_pass http://xbj_backend;' "$NGINX_SITE" ||
   { log "FAIL nginx site not migrated to xbj_backend upstream"; exit 2; }
 
