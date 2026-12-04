@@ -66,13 +66,13 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 
 - `stat_events` 新增 `device_model`（clip 32）/ `device_os`（clip 24）/ `device_browser`（clip 24）三列，各列独立单迁移单 guard（v12 终审定下的规矩）；仅 pageview 与 login 有意义，crawler/sec 留空。
 - 解析在 `stat-dimensions.ts` 的 `parseDeviceDetail(ua)`（纯函数自写正则，零新依赖——ua-parser-js 有供应链前科且 constraints 反对加运行时依赖）：浏览器壳优先（微信/QQ/UC/夸克/百度/华为/小米/OPPO/vivo 先于 Chrome 兜底）、浏览器只留主版本、OS 只到大版本、Android 型号逐段过滤语言段（zh-CN）/冻结占位 K/WebView 标记 wv。
-- **client hints 合并**（`mergeClientHints`，UA-CH 预埋）：next.config.ts 声明 `Accept-CH: Sec-CH-UA-Model, Sec-CH-UA-Platform-Version`，浏览器记住后在 **HTTPS** 的后续同源请求带高熵头，采集侧按优先级合并——model 非空即覆盖（补安卓冻结 UA 的真实型号，含括号/Mozilla/Build 特征的伪造值整体拒绝）；os 仅 Windows 按 platform-version 拆 10/11（≥13 → 11，1-12 → 10，其余平台一律不用避免口径翻新）；browser 故意不读 sec-ch-ua（低熵品牌表会把微信/QQ 全显示成 Chromium，反而劣化壳优先结果）。**纯 HTTP 部署下 ch 头为空，函数等价恒等**——预埋零成本；ICP 已通过（闽ICP备2026049182号-1），但 HTTPS/443 与 webblock 仍需单独决策，若将来切 HTTPS 则高熵头自动参与（当前未启用）。
+- **client hints 合并**（`mergeClientHints`，UA-CH 预埋）：next.config.ts 声明 `Accept-CH: Sec-CH-UA-Model, Sec-CH-UA-Platform-Version`，浏览器记住后在 **HTTPS** 的后续同源请求带高熵头，采集侧按优先级合并——model 非空即覆盖（补安卓冻结 UA 的真实型号，含括号/Mozilla/Build 特征的伪造值整体拒绝）；os 仅 Windows 按 platform-version 拆 10/11（≥13 → 11，1-12 → 10，其余平台一律不用避免口径翻新）；browser 故意不读 sec-ch-ua（低熵品牌表会把微信/QQ 全显示成 Chromium，反而劣化壳优先结果）。**纯 HTTP 部署下 ch 头为空，函数等价恒等**——预埋零成本；ICP 已通过（闽ICP备2026049182号-1），HTTPS 已于 2026-12-04 启用，HTTPS 后续同源请求会自动带高熵头并参与合并；应用代码未改。
 - `/admin/analytics` 设备面板三榜（今日口径）：设备型号 / 系统版本 / 浏览器版本 TOP10；类目 >10 时 TOP10 之外自动合并成「其他 N 类」一行（statDeviceDetail 的 totals 聚合查出总数与去重类目数，展示层拼接）；无明细 PV 计数在面板说明里展示。
 - 隐私基线不变：完整 UA 绝不落库；三列都是粗粒度文本；ch 是客户端可控输入，与 UA 同款清洗（去引号/截断/伪造特征拒绝——含括号/分号/Mozilla/Build/AppleWebKit/Gecko 的值整体拒绝保留 base），10 样本 × 特征循环断言守护。注意 `device_model` 在 HTTPS + ch 生效后是**设备级精确机型字符串**（如 "HUAWEI P60 Pro"），但它只是设备属性、非用户身份，且不与完整 UA 原文关联落库（同行 `ip_full` 仅用于后台安全审计、仅后台可见、保留 180 天）。
 
 ## 邮件订阅与每日精选（2026-11-23，v0.9.35）
 
-- **为什么是邮件**：Web Push 与 PWA 安装都被浏览器强制要求 HTTPS；本站当前仍是纯 HTTP（ICP 已通过，闽ICP备2026049182号-1，但 HTTPS/443 与 webblock 仍需单独决策），技术上不可用；邮件是当前唯一能主动触达用户的渠道。
+- **为什么是邮件**：Web Push 与 PWA 安装都被浏览器强制要求 HTTPS；2026-11-23 立项时本站仍是纯 HTTP，技术上不可用；HTTPS 已于 2026-12-04 上线（ICP 已通过，闽ICP备2026049182号-1，证书含 www、443 实测 200），能力前置已满足，但浏览器订阅授权与 VAPID 真实值仍待用户侧完成；邮件继续保留为主动触达渠道。
 - **双 opt-in**：`email_subscribers`（email/token/confirmed_at/unsubscribed_at，**不存 IP/UA**）。提交后只发确认信，**点确认链接才进发送列表**；防止「替他人订阅」把投诉率推高、拖垮发信域。未确认记录 30 天后由 daily 脚本清理（隐私政策已披露）。
 - **联系邮箱作 Reply-To**：`NEXT_PUBLIC_CONTACT_EMAIL` 配成合法且非占位邮箱时，登录验证码、订阅确认信与每日精选都以它作 `replyTo`，验证码/确认信正文附一行核实提示；未配置或命中占位规则时不加该字段，发送与未配置 SMTP 时的降级行为均保持原样，SMTP 凭据不进邮件内容与日志。
 - **退订必须 POST**：`/api/unsubscribe` 的 GET 只渲染确认页，POST 才落库。原因：Outlook Safe Links / Proofpoint / Mimecast 会在投递时预取正文链接，GET 即退订会让用户毫不知情被退订（评审抓过的阻断项）。邮件同时带 `List-Unsubscribe` + `List-Unsubscribe-Post: List-Unsubscribe=One-Click`（RFC 8058，Gmail/Yahoo 2024 起对批量发信的硬要求）。
@@ -88,4 +88,4 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - `analytics` 页只读，没有任何写 Action；想加导出就在 `actions.ts` 新增并挂 `requireAdminAction`。
 - 后台登录页本身也走限流桶，压测/自动化连续登录会把自己锁住 10 分钟。
 - `proxy.ts` 里的 IP 闸门用 `$remote_addr`（nginx 覆盖 `X-Real-IP`），本地直连 3000 时 IP 判定会与线上不同，测 IP 白名单必须在近似线上的链路跑。
-- 生产只开了 80 端口（ICP 已通过但 443 未放行），会话 Cookie 的 Secure 靠 `X-Forwarded-Proto` 判断；nginx 配置漂移会让后台反复掉登录。
+- 生产 443 已放行、公网域名 80→301（2026-12-04）；会话 Cookie 的 Secure 仍靠 `X-Forwarded-Proto=$scheme` 判断，HTTPS 后自动恢复 Secure，`127.0.0.1`/`localhost` 的 80 完整反代保留为内部探针例外；nginx 配置漂移会让后台反复掉登录。

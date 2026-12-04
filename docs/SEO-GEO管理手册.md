@@ -4,7 +4,7 @@
 > 适用范围：`xianbaoju.com` 线上的搜索引擎收录（SEO）与生成式引擎可引用性（GEO）
 > 权威顺序：`constraints.json` → `AGENTS.md` → 本手册 → CHANGELOG。冲突时以前者为准。
 > **放行状态（2026-12-04）**：SEO/GEO 主体 `eec6451` 与后续护栏 `7841640` 均已按 L1 证据放行并蓝绿上线；`7841640` 的 CI / Docker / E2E 三绿、15/15 步证据与真机验收见 `docs/BUG经验录.md` 47.4。第 6 节 #2 保留为历史记录，不再代表当前状态。
-> **ICP 状态（2026-12-04）**：ICP 已通过（闽ICP备2026049182号-1，2026-12-04 用户提供）；HTTPS/443 与 DNSPod webblock 仍需单独决策，当前公网仍是 80 可用、443 未监听，`NEXT_PUBLIC_SITE_URL` 维持现值不改。第 6 节 #1 已按此状态更新；第 2、5、10 节中带日期的历史记录不改。
+> **ICP / HTTPS 状态（2026-12-04）**：ICP 已通过（闽ICP备2026049182号-1，2026-12-04 用户提供）；HTTPS 本轮已上线，证书含 `xianbaoju.com` + `www.xianbaoju.com`，公网域名 80→301、443 200，HSTS/CSP 生效，公网域名入口实测可达；线上 `NEXT_PUBLIC_SITE_URL` 原本已是 `https://xianbaoju.com`，本轮未改。第 6 节 #1 已按当前态改写（历史建议保留为历史口径）；第 2、5、10 节中带日期的历史记录不改。
 
 ---
 
@@ -119,7 +119,7 @@ node --experimental-strip-types scripts/seo-geo-audit.mjs --url http://127.0.0.1
 
 ### 4.3 上线前 6 步（运营 SOP）
 
-1. 确认线上 `NEXT_PUBLIC_SITE_URL` 与协议一致：当前公网只有 80、443 未监听（ICP 已通过不等于 HTTPS 已启用；证书与 443 放行仍需单独决策），若写 `https://…` 而证书未签发，canonical/sitemap 会指向不可达地址；现状下 `NEXT_PUBLIC_SITE_URL` 不改。
+1. 确认线上 `NEXT_PUBLIC_SITE_URL` 与协议一致（2026-12-04 HTTPS 上线后）：线上原本已是 `https://xianbaoju.com`，证书含 www、443 实测 200、80→301，canonical/sitemap 的 `https://` 基座现已可达；本轮未改该值，仓库默认 `http://localhost:3000` 仅 build 兜底。
 2. `npm run seo:audit -- --url <线上地址>`，确认 7 个端点全 200、无 localhost 绝对地址、生产 CSP 下所有 script 的 nonce 一致。
 3. 在站长平台完成域名所有权验证（meta 或 DNS TXT），提交 `/sitemap-index.xml`（索引内部已列主表与分片，无需重复提交）。
 4. 抽样核对：详情页 canonical 自引用、`Article` JSON-LD、首页 `WebSite` JSON-LD、`<title>` 唯一。
@@ -167,12 +167,12 @@ node --experimental-strip-types scripts/seo-geo-audit.mjs --url http://127.0.0.1
 
 ## 6. 未覆盖项（如实列出）与一一对应的可执行建议
 
-**#1 线上仍是纯 HTTP、443 未监听，域名 webblock 与站点协议待决策，站长平台账号未接入（ICP 已通过：闽ICP备2026049182号-1，2026-12-04 用户提供）**
+**#1 ~~线上仍是纯 HTTP、公网 HTTPS 不可达，域名站点协议待决策~~ → 已闭环：HTTPS 已启用（2026-12-04），站长平台账号仍未接入（ICP 已通过：闽ICP备2026049182号-1）**
 
-- 建议 A（推荐，成本最低）：先按当前 HTTP 现状把 `NEXT_PUBLIC_SITE_URL` 设成 `http://<域名或IP>` 并 rebuild，保证 canonical/sitemap 指向可达地址；命令：`cd /srv/xianbaoju && sudo docker compose --env-file .env.local up -d --build`。如暂不执行，`NEXT_PUBLIC_SITE_URL` 维持现值不改。
-- 建议 B（根治，需单独批准）：ICP 前置已满足，但证书与 443 放行尚未执行；获批后用 `sudo certbot --nginx --redirect` 开 443，`deploy/verify-deployment.sh` 验收 301/HSTS/200，再把 `NEXT_PUBLIC_SITE_URL` 改 `https://` 并 rebuild。代价：当前公网仍只有 80、443 未监听，域名 webblock 也未解除。
-- 建议 C（只做监控，不改网络）：注册 Google Search Console / 百度站长 / Bing Webmaster，用 DNS TXT 验证，先拿到索引量与抓取统计，再决定 A 或 B。
-- 需要用户提供：证书/443 放行与 DNSPod webblock 解除决定（ICP 已通过，备案号 闽ICP备2026049182号-1）、三个站长平台账号的验证串或 DNS 编辑权限。
+- **当前态（已实测）**：Let's Encrypt 证书签发（Serial `53b68639eeb2c94f55200df8bad52a4b28f`，`xianbaoju.com` + `www.xianbaoju.com`，到期 2027-03-04 05:41:03 UTC）；防火墙放行 22/80/443；nginx 公网域名 80→301、443 200，`127.0.0.1`/`localhost` 80 保留内部探针例外，`nginx -t` PASS；`http://xianbaoju.com/` = 301、`https://xianbaoju.com/` = 200、`https://www.xianbaoju.com/` = 200，本机 `/` 与 `/api/health` = 200，HTTPS 响应头含 HSTS `max-age=63072000; includeSubDomains` 与 CSP `upgrade-insecure-requests`。线上 `NEXT_PUBLIC_SITE_URL` 原本已是 https，本轮未改，canonical/sitemap 已指向可达地址；应用代码、CSP 策略、HSTS 逻辑、Cookie Secure 逻辑均未改（HTTPS 后 `X-Forwarded-Proto=$scheme` 自动恢复 Secure）。
+- **历史建议（2026-11-18 口径，仅留档，已被上段取代）**：曾建议 A 把 `NEXT_PUBLIC_SITE_URL` 临时改 `http://` 并 rebuild、建议 B 获批后开 443 并切回 `https://`、建议 C 只做站长平台监控；A/B 均已不再需要执行。
+- **仍需人工**：注册 Google Search Console / 百度站长 / Bing Webmaster，用 DNS TXT 验证并提交 `/sitemap-index.xml`；持续观察 www 解析与 DNSPod 状态；证书续期（到期 2027-03-04 05:41:03 UTC）后复核 `nginx -t` 并重跑 `integrity-baseline.sh init`（certbot 会改写 nginx 基线）。
+- 需要用户提供：三个站长平台账号的验证串或 DNS 编辑权限；www/DNSPod 若出现异常再单独决策。
 
 **#2 本轮未跑外循环 `verify -- --full`、未跑 E2E、未做线上部署验证，也未跑部署后 HTTP 探活；新增根布局 JSON-LD 尚未经真实响应验证 nonce**（2026-11-12 已完成本地 full 11/11 与远端 CI / Docker / E2E 三绿，见第 10 节；**部署后 HTTP 探活仍未跑**，见 #1）
 
@@ -325,7 +325,7 @@ CI 建议单
 | 项                           | 对应建议    | 具体到什么程度                                                           |
 | ---------------------------- | ----------- | ------------------------------------------------------------------------ |
 | 端口与提交授权               | #2          | 是否可占用 3000/3100/3301、是否授权本轮 commit + push 触发 CI            |
-| 站点地址与协议决定           | #1          | `NEXT_PUBLIC_SITE_URL` 的最终值、`http` 还是 `https`；ICP 已通过（闽ICP备2026049182号-1），仍需你决定证书/443 与 webblock |
+| 站点地址与协议决定           | #1          | 已闭环：线上 `NEXT_PUBLIC_SITE_URL=https://xianbaoju.com` 本轮未改，HTTPS 已启用且实测可达；仅需在站长平台提交 sitemap、持续观察 www/DNSPod 与证书续期 |
 | 站长平台验证串或 DNS 权限    | #1          | Google / 百度 / Bing 的验证 token，或可加 TXT 记录的权限                 |
 | CI 与 verify 改动批准        | #6、第 7 节 | 是否批准改 `scripts/verify.mjs` 与 `.github/workflows/ci.yml`            |
 | nginx 线上改动许可与备份窗口 | #7、#13     | 是否允许改 `/etc/nginx/sites-available/xianbaoju`、日志留存空间          |
@@ -361,4 +361,4 @@ CI 建议单
 
 **环境备注（非代码问题）**：首轮 full verify 失败于 C 盘仅剩 9MB 的 `ENOSPC`，以及 `NODE_OPTIONS` 注入的 safe-delete shim 拦截 build 的 `unlink`；清理空间 + 临时目录指向 D 盘 + 清空 `NODE_OPTIONS` 后 11/11。工作树仅剩 `docs/ci-suggestions.md`（其它会话改动，未纳入本轮提交）。
 
-**仍未闭环**（见第 6 节）：线上 HTTP/443 与 `NEXT_PUBLIC_SITE_URL`（#1，ICP 已通过但证书/443 与 webblock 待决策）、部署后 `seo:audit --url` 探活（#1/#2）、`seo:audit` 接入 CI（#6）、sitemap 发现性取舍（#15）、`CCBot`/`Bytespider` 口径（#8）、数据层轻量化（#9/#10/#12）。
+**仍未闭环**（见第 6 节）：~~线上 HTTP/443 与 `NEXT_PUBLIC_SITE_URL`~~（#1 已于 2026-12-04 随 HTTPS 上线闭环；剩余为站长平台接入、www/DNSPod 与证书续期观察）、部署后 `seo:audit --url` 探活（#1/#2）、`seo:audit` 接入 CI（#6）、sitemap 发现性取舍（#15）、`CCBot`/`Bytespider` 口径（#8）、数据层轻量化（#9/#10/#12）。

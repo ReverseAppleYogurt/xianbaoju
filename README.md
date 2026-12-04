@@ -105,7 +105,8 @@ npm run loadtest     # 压测，报告写 docs/
 
 - 安全：登录/评论/接口限流、Cookie HttpOnly+Secure、转链白名单、安全响应头、错误边界
 - 数据：后台「清理演示数据」、首轮真实源抓取、`npm run db:backup` 验证
-- 外部：域名备案已通过（闽ICP备2026049182号-1，2026-12-04 用户提供）；HTTPS/443 与 DNSPod webblock 仍需单独决策，Web Push / PWA 依赖 HTTPS，前置尚未执行、需单独批准；环境变量（ADMIN_PASSWORD/ADMIN_SECRET/WORKER_TOKEN/VAPID）、监控拨测
+- 外部：域名备案已通过（闽ICP备2026049182号-1，2026-12-04 用户提供）；HTTPS 已于 2026-12-04 上线（证书含 www、公网域名 80→301、443 200、HSTS/CSP 生效），Web Push / PWA 的 HTTPS 前置已满足，VAPID 真实值与浏览器订阅授权仍需人工；环境变量（ADMIN_PASSWORD/ADMIN_SECRET/WORKER_TOKEN/VAPID）、监控拨测；www/DNSPod 与证书续期继续观察
+- HTTPS 当前态（2026-12-04 实测）：`http://xianbaoju.com/` → 301；`https://xianbaoju.com/`、`https://www.xianbaoju.com/` → 200；服务器本机 `http://127.0.0.1/`、`/api/health` → 200（内部探针例外）；HSTS `max-age=63072000; includeSubDomains` 与 CSP `upgrade-insecure-requests` 已生效。线上 `NEXT_PUBLIC_SITE_URL` 原本已是 https，本轮未改。
 - 完整清单见 `docs/上线清单.md`，压测结论也在里面
 
 ## 采集管线
@@ -346,4 +347,4 @@ public/sw.js         Web Push Service Worker
 
 ## 合规
 
-线报以「摘要 + 来源标注 + 跳转原文」呈现，不整篇搬运；采集遵守 robots 与平台协议，控制频率；不使用非商用许可的爬虫库；转链只走官方联盟；ICP 备案已通过（闽ICP备2026049182号-1，2026-12-04 用户提供），备案号展示由本轮代码补齐；HTTPS/443 与域名 webblock 仍需单独决策，当前不接联盟投放。
+线报以「摘要 + 来源标注 + 跳转原文」呈现，不整篇搬运；采集遵守 robots 与平台协议，控制频率；不使用非商用许可的爬虫库；转链只走官方联盟；ICP 备案已通过（闽ICP备2026049182号-1，2026-12-04 用户提供），备案号展示由本轮代码补齐；HTTPS 已上线（2026-12-04，证书含 www、公网域名入口实测可达），当前不接联盟投放。
