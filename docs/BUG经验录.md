@@ -3060,3 +3060,48 @@
 ### 63.5 一句话
 
 > CD success 不等于部署发生；日志里出现 `SKIP` 就是假绿，必须用锚点 SHA 加线上真实页面双验收，锁冲突要手动重放并把 `SKIP` 判红。
+
+---
+
+## 六十四、注册失败的根因是掩码邮箱回传：一次性票据、表单状态与线上探针（2026-12-05）
+
+> 用户反馈「图形验证码和算数验证码一直输都不对，注册不了。输错验证码不要清空已经填好的内容。」实际根因不在验证码生成器或答案比较，而在发信后把掩码邮箱（`re***@example.com`）回传并当作邮箱验证码查询主键，导致正确的邮箱验证码也永远匹配不上；用户把最终失败误读成图形/算数验证码错误。
+
+### 64.1 现象：错误提示指向验证码，但改验证码无效
+
+- **现象**：注册页填写邮箱、获取验证码、填写图形/算数答案后提交，返回「验证码错误或已过期」；反复刷新重输两类验证码都不成功。另有一个体验问题：图形验证码输错后，已填的邮箱验证码、密码、确认密码被清空。
+- **教训**：**同一错误文案可能覆盖多个不同失败点，不要被文案带跑**。先把链路拆成「邮箱验证码校验 → 图形/算数票据校验 → 表单回显」三段分别证伪，再决定改哪一段。本轮实测前两段里只有第一段是根因，图形/算数生成器与比较器都没有错。
+- **落地证据**：历史线上/本地失败均表现为 `验证码错误或已过期`；根因定位后，同一套图形/算数代码未改也能注册成功。
+
+### 64.2 根因：掩码邮箱被当作查询主键
+
+- **现象**：发信后跳回注册页时，URL/表单带回的是给用户看的脱敏值（如 `sh***@qq.com` / `re***@example.com`），注册 action 用这个掩码值查邮箱验证码；数据库里存的是真实邮箱，二者永远不相等。
+- **教训**：**脱敏展示值只能用于展示，不能回流成业务主键**。需要跨跳转保留真实值时，用服务端签发、httpOnly、短 TTL 的 Cookie 承载，并保留 URL 里的掩码显示以兼顾 PII；不要为了「方便」把真实邮箱塞进 query，也不要反过来拿掩码值查库。
+- **落地证据**：修复前以掩码值查验证码必然 miss；改为从签名 Cookie 解析真实邮箱后，邮箱验证码校验即通过。
+
+### 64.3 修复：真实邮箱进签名 Cookie，错误票据消费后保留表单值
+
+- `src/lib/pending-email.ts`：新增 `zh_pending_mail` 签名 Cookie（10 分钟 TTL），提供 `encodePendingEmail` / `decodePendingEmail` / `isMaskedEmail`；只接受本项目签发的载荷，掩码值不会被误认成真实邮箱。
+- `src/app/(site)/login/actions.ts`：新增 `setPendingEmail` / `resolvePendingEmail` / `clearPendingEmail`（path `/login`），`handleRegister`、`registerFormAction` 与兼容入口 `registerAction` 统一从 Cookie 取真实邮箱；`verifyCodeAction` 同样复用该解析，避免两条路径口径分叉。
+- `src/app/(site)/login/register-form.tsx`：改用 `useActionState`，并对 `#code` / `#reg-password` / `#reg-confirm` 做受控值；验证码输错时保留已填内容。
+- `src/components/captcha-field.tsx`：把 `refreshKey` 种子带进验证码图片 query，确保被消费的一次性票据不会因浏览器缓存被复用；输错仍拒绝并强制刷新新图，不放行。
+- `src/lib/login-errors.ts`：只抽类型 helper；字面错误文案表保留在 `page.tsx`，因为 `tests/content-guard.test.ts` 断言的是源码字面量。**内容守卫盯住字面量时，别顺手把表搬走。**
+- 测试：`tests/cookie-secure.test.ts` 覆盖 Cookie 安全属性；`e2e/auth.spec.ts` 覆盖真实注册链路。
+
+### 64.4 证据：内循环、外循环与生产真注册三层都过
+
+- 本地：`npm run verify:constraints`、`npm run typecheck`、`npm run lint`、`npm run format:check` 全 exit 0；`npm test` 688/688 pass；`NODE_OPTIONS='' E2E_FORCE_DEV=1 npm run e2e -- e2e/auth.spec.ts` 5/5 pass。注意先确认没有并发 `next dev/build` 占用 `.next`，否则 `waitForURL` 会假红。
+- 代码锚点：运行代码 `fdceac0804c455fa76b9f96ae35190c3ed759637`（`fdceac0`）；远端同批提交 `abd18f0db0478e2134f9310b99f0df8c88766fd1`。CI / Docker / E2E run `47382209740` / `47382209815` / `47382209738` 同 SHA success。
+- 部署坑：自动 CD `47382674513` 虽 success，但 `abd18f0` 被判为 docs-only 而跳过部署；线上旧锚点不会自己变成新代码。手动包 `xianbaoju-abd18f0db0478e2134f9310b99f0df8c88766fd1.tar.gz` 的 manifest 显式记录 `runtime_code_commit=fdceac0`，蓝绿重部署 `DEPLOY_OK ... window=194s active=ciying-web-g:3001`，`deploy/verify-deployment.sh` RESULT: PASS，活动容器含 `zh_pending_mail` 与 `registerFormAction` 标记。
+- 线上真注册：`LIVE_REGISTER_OK email=regprobe1796404527903@example.com masked=re***@example.com url=https://xianbaoju.com/`，随后 `CLEANUP_DONE` 清理测试账号；日志 `C:\Users\Administrator\CodeBuddy\20261012125003\_live_register_probe.log`。
+- 证据文件：`artifacts/register-captcha-evidence-fdceac0.md` 与 `artifacts/register-captcha-{constraints,typecheck,lint,format,unit,e2e}-final.log`。
+
+### 64.5 未覆盖项与建议
+
+- 本轮无未覆盖项；以下是可选加固，不是阻断项。
+- **建议 1（推荐）**：把真实注册探针做成部署后验收的可选步骤 `deploy/verify-deployment.sh --with-register <email>`，流程内自动清理测试账号；这样以后「页面 200 但注册链路坏」能在部署阶段被抓出。代价是会写库并依赖 SMTP，执行前先备份 DB。
+- **建议 2**：把「URL 只出现掩码值、真实邮箱只在签名 httpOnly Cookie」写成注册页契约断言，防止后续有人为了调试把真实邮箱塞回 query；代价是新增一条单测，收益是 PII 泄露回归可被机器拦住。
+
+### 64.6 一句话
+
+> 用户说「验证码不对」时先拆链路：本轮根因是掩码邮箱被拿去查邮箱验证码，不是图形/算数题；真实邮箱走短 TTL 签名 httpOnly Cookie、URL 保留掩码，错误票据消费后仍保留已填表单值，最后必须用线上真实注册探针而不是页面 200 收口。
