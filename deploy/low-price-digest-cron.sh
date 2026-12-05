@@ -16,6 +16,7 @@ STATE_DIR="${STATE_DIR:-/var/lib/xianbaoju}"
 LOCK=/var/lock/xianbaoju-low-price-digest.lock
 ACTIVE_FILE="$STATE_DIR/bluegreen.active"
 SITE_URL="${LOW_PRICE_DIGEST_SITE_URL:-https://xianbaoju.com}"
+DIGEST_SOURCE="${DIGEST_SOURCE:-cron}"
 
 if ! exec 9>"$LOCK"; then
   echo "$(date -Is) 无法创建推送锁文件 $LOCK，本轮中止" >&2
@@ -41,6 +42,7 @@ fi
 docker exec -w /app \
   -e DB_PATH=/app/data/zhxb.db \
   -e SITE_URL="$SITE_URL" \
+  -e DIGEST_SOURCE="$DIGEST_SOURCE" \
   "$CONTAINER" \
   node --experimental-strip-types low-price-digest/send-low-price-digest.mjs "${ARGS[@]}" 2>&1 \
   | sed "s/^/$(date -Is) /"

@@ -4,9 +4,9 @@
  *
  * 在 web 容器内跑：宿主 node_modules 不完整，且 .env.local 由 compose env_file 注入容器；
  * 宿主只注入 DB_PATH/SITE_URL，不通过 docker exec -e 传 ONEBOT_TOKEN（避免密钥出现在 ps 参数里）。
- * 用法：node --experimental-strip-types low-price-digest/send-low-price-digest.mjs [--dry-run|--force]
+ * 用法：node --experimental-strip-types low-price-digest/send-low-price-digest.mjs [--dry-run|--force] [--source=cron|manual]
  * 默认真实发送（cron 依赖此行为）；--dry-run 只看候选与待发文本、不发送不写标记；
- * --force 才忽略当日幂等标记重发。
+ * --force 只忽略当前 source 的当日幂等标记，manual 真发不会占用 cron 的 19:00 名额。
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -17,9 +17,13 @@ const require = createRequire(import.meta.url);
 const Database = require("better-sqlite3");
 
 const root = process.cwd();
-const argv = new Set(process.argv.slice(2));
-const force = argv.has("--force");
-const dryRun = argv.has("--dry-run");
+const argv = process.argv.slice(2);
+const force = argv.includes("--force");
+const dryRun = argv.includes("--dry-run");
+const sourceArg = argv.find((arg) => arg.startsWith("--source="));
+const source = sourceArg
+  ? sourceArg.slice("--source=".length)
+  : (process.env.DIGEST_SOURCE ?? "cron").trim();
 
 const log = (line) => console.log(`[low-price-digest] ${line}`);
 const errorText = (err) => (err instanceof Error ? err.message : String(err));
@@ -27,6 +31,11 @@ const errorText = (err) => (err instanceof Error ? err.message : String(err));
 async function main() {
   let db;
   try {
+    if (source !== "cron" && source !== "manual") {
+      log(`source 只支持 cron 或 manual，收到：${source}`);
+      return 2;
+    }
+
     // 排序与文案都复用 src/lib 纯函数，脚本内不复制一套价格解析/清洗逻辑。
     const [priceRank, qmsg, formatMod, validity] = await Promise.all([
       import(pathToFileURL(path.join(root, "src/lib/price-rank.ts")).href),
@@ -35,7 +44,8 @@ async function main() {
       import(pathToFileURL(path.join(root, "src/lib/post-validity.ts")).href),
     ]);
     const { rankLowestPrices, lowPriceCandidatePredicate } = priceRank;
-    const { resolveOnebotConfig, buildLowPriceMessage, sendOnebotGroup } = qmsg;
+    const { resolveOnebotConfig, buildLowPriceMessage, sendOnebotGroup, lowPriceDigestSentKey } =
+      qmsg;
     const { stampMinutesAgo } = formatMod;
     const { INVALID_HIDE_SCORE } = validity;
 
@@ -61,10 +71,10 @@ async function main() {
 
     // 北京时间取日界：cron 的 CRON_TZ 与这里的幂等键必须同口径，否则跨零点会重发。
     const shanghaiDate = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
-    const sentKey = `low_price_digest:sent:${shanghaiDate}`;
+    const sentKey = lowPriceDigestSentKey(shanghaiDate, source);
     const sentRow = db.prepare("SELECT v FROM channels_meta WHERE k = ?").get(sentKey);
     if (sentRow && !force && !dryRun) {
-      log(`北京时间 ${shanghaiDate} 今日已发送，跳过（--force 可重发）`);
+      log(`北京时间 ${shanghaiDate} source=${source} 今日已发送，跳过（--force 可重发）`);
       return 0;
     }
 
@@ -118,7 +128,7 @@ async function main() {
         stamp,
       })
     );
-    log(`发送成功 messageId=${result.messageId}；已写幂等标记 ${sentKey}`);
+    log(`发送成功 source=${source} messageId=${result.messageId}；已写幂等标记 ${sentKey}`);
     return 0;
   } catch (err) {
     log(`数据/运行错误：${errorText(err)}`);

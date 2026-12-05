@@ -1,5 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import Database from "better-sqlite3";
 
 import {
   resolveQmsgConfig,
@@ -8,7 +15,9 @@ import {
   resolveOnebotConfig,
   buildLowPriceMessage,
   sendOnebotGroup,
+  lowPriceDigestSentKey,
 } from "../src/lib/qq-notify.ts";
+import { stampMinutesAgo } from "../src/lib/format.ts";
 
 type SentBody = { msg?: string; group?: string };
 type FetchCall = { url: string; method?: string; body: SentBody };
@@ -249,5 +258,118 @@ test("OneBot 发送失败：retcode/status/msgId/网络错误都脱敏", async (
     assert.ok(!(result.error ?? "").includes("TOP_SECRET"));
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+test("最低价幂等键按触发源隔离，避免手动真发吞掉定时任务", () => {
+  const date = "2026-12-05";
+  const cronKey = lowPriceDigestSentKey(date);
+  const manualKey = lowPriceDigestSentKey(date, "manual");
+  assert.equal(cronKey, "low_price_digest:sent:cron:2026-12-05");
+  assert.equal(manualKey, "low_price_digest:sent:manual:2026-12-05");
+  assert.notEqual(cronKey, manualKey);
+});
+
+test("最低价日报：手动真发不占用 cron 当日幂等键", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "xbj-low-price-"));
+  const dbPath = join(tmp, "zhxb.db");
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE channels (id INTEGER PRIMARY KEY);
+    CREATE TABLE posts (
+      id INTEGER PRIMARY KEY,
+      channel_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      content TEXT NOT NULL DEFAULT '',
+      coupon TEXT NOT NULL DEFAULT '',
+      price REAL NOT NULL,
+      price_flag TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL,
+      published_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL DEFAULT '',
+      expiry_confidence INTEGER NOT NULL DEFAULT 0,
+      invalid_score INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE channels_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+  `);
+  db.prepare("INSERT INTO channels (id) VALUES (1)").run();
+  db.prepare(
+    `INSERT INTO posts
+       (id, channel_id, title, price, status, published_at)
+     VALUES (319370, 1, '测试好货', 0.01, 'published', ?)`
+  ).run(stampMinutesAgo(5));
+
+  const date = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+  const cronKey = lowPriceDigestSentKey(date, "cron");
+  const manualKey = lowPriceDigestSentKey(date, "manual");
+  const legacyKey = `low_price_digest:sent:${date}`;
+  let sendCount = 0;
+  const server = createServer((_req, res) => {
+    sendCount += 1;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ status: "ok", retcode: 0, data: { message_id: 1000 + sendCount } }));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("本地 OneBot stub 未拿到端口");
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const runDigest = (digestSource: string) =>
+    new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ["--experimental-strip-types", "deploy/low-price-digest/send-low-price-digest.mjs"],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            NODE_OPTIONS: "",
+            DB_PATH: dbPath,
+            SITE_URL: "https://xianbaoju.com",
+            ONEBOT_API_BASE: `http://127.0.0.1:${address.port}`,
+            ONEBOT_GROUP_ID: "1070858812",
+            ONEBOT_TOKEN: "TOP_SECRET",
+            DIGEST_SOURCE: digestSource,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        }
+      );
+      let out = "";
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => (out += chunk));
+      child.stderr?.on("data", (chunk: string) => (out += chunk));
+      child.on("error", reject);
+      child.on("close", (code) => resolve({ code, out }));
+    });
+  const hasKey = (key: string) =>
+    db.prepare("SELECT v FROM channels_meta WHERE k = ?").get(key) !== undefined;
+
+  try {
+    const manual = await runDigest("manual");
+    assert.equal(manual.code, 0, manual.out);
+    assert.match(manual.out, /source=manual/);
+    assert.equal(sendCount, 1);
+    assert.equal(hasKey(manualKey), true);
+    assert.equal(hasKey(cronKey), false);
+    assert.equal(hasKey(legacyKey), false);
+
+    const cron = await runDigest("cron");
+    assert.equal(cron.code, 0, cron.out);
+    assert.match(cron.out, /source=cron/);
+    assert.equal(sendCount, 2);
+    assert.equal(hasKey(cronKey), true);
+
+    const repeated = await runDigest("cron");
+    assert.equal(repeated.code, 0, repeated.out);
+    assert.match(repeated.out, /今日已发送/);
+    assert.equal(sendCount, 2);
+    assert.ok(!`${manual.out}${cron.out}${repeated.out}`.includes("TOP_SECRET"));
+  } finally {
+    db.close();
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

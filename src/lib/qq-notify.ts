@@ -161,6 +161,16 @@ export function buildLowPriceMessage(title: string, siteUrl: string, id: number)
   return `线报局今日最低价：${safeTitle}\n${site}/p/${postId}`;
 }
 
+export type LowPriceDigestSource = "cron" | "manual";
+
+/**
+ * 最低价日报幂等键按触发源隔离：19:00 cron 与手动真发各占一条。
+ * 否则部署验收的手动真发会吞掉当天定时任务，群里只收到验收那条。
+ */
+export function lowPriceDigestSentKey(date: string, source: LowPriceDigestSource = "cron"): string {
+  return `low_price_digest:sent:${source}:${date}`;
+}
+
 export async function sendOnebotGroup(
   message: string,
   cfg: { apiBase: string; token: string; groupId: string },
