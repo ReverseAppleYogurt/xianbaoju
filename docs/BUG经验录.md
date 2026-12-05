@@ -3309,7 +3309,7 @@
 
 ## 六十九、游客「感兴趣」并入服务端收藏：重复判定、删除连带面与验证环境三坑（2026-12-05）
 
-> 用户问「感兴趣和收藏是不是重复了？如果是，合并成收藏」。判定为重复并保留服务端 `favorites`，删除游客 localStorage 星标整条链。本轮未提交、未推送、未部署；证据见 `artifacts/verify-20261205-195031.json`。
+> 用户问「感兴趣和收藏是不是重复了？如果是，合并成收藏」。判定为重复并保留服务端 `favorites`，删除游客 localStorage 星标整条链。修复提交 `4fe4de8` 已 CI/Docker/E2E/CD 四绿并上线；证据见 `artifacts/verify-ci-4fe4de8.json`（`mode=full / ok=true / failed=0 / gitCommit=4fe4de8`）与 `artifacts/verify-20261205-195031.json`。部署后发现旧路由仍存活，根因与二次部署见第七十二章。
 
 ### 69.1 现象：同一个目的，两套同屏入口
 
@@ -3411,5 +3411,97 @@
 ### 70.7 一句话
 
 > 幂等键不是「今天发过没」的布尔值，而是「谁在今天发过」的身份记录；手动验收一旦和定时任务共用同一个键，定时任务的静默跳过就会被误读成机器人故障——按 source 隔离、用真实发送路径做测试、上线后再用 dry-run 证明没写键，才算闭环。
+
+---
+
+## 七十一、同帖双人举报才下架：匿名身份去重、阈值落库与生产探针（2026-12-05）
+
+> 用户要求「单帖有 2 个人及以上的反馈失效直接下架到人工审核」。实现为提交 `3964420`：1 人举报只留反馈记录，2 个不同人举报才转入 `draft` / `feedback-pending` 人工队列；已 CI/Docker/E2E/CD 四绿并上线。
+
+### 71.1 口径：把「一人误伤」和「多人确认」分开
+
+- **现象**：上一版反馈闭环是任何带合法 `postId` 的反馈都立刻调用 `returnPostToManualReview()`，单人误点或恶意连点就能让已发布帖下架；用户要的是 2 人及以上共同确认。
+- **教训**：**审核动作的阈值要和产品语义一一对应**。「有人反馈」是信号，「多人反馈」才是处置依据；阈值判定必须在写路径上执行，不能只靠后台人工看出重复。
+- **落地证据**：`FEEDBACK_TAKE_DOWN_THRESHOLD = 2` 定义在 `src/lib/queries.ts:690`；`tests/queries.test.ts` 新增用例断言 1 人保持 `published`、同人重复仍计 1、第二人后变 `draft` 且 `reviewed_at='feedback-pending'`。
+
+### 71.2 身份口径：匿名系统只能用不可逆 HMAC 判「不同人」
+
+- **现象**：反馈表单没有登录身份，只有 IP / UA / 联系方式；直接存 IP 或 UA 原文会引入隐私面，按周轮换的访客键又会让同人隔天重新计数。
+- **教训**：用**固定标识**的不可逆摘要做去重键：`makeFeedbackReporterKey()` 生成 `HMAC(ip|ua|feedback-reporter)`，复用 `STAT_VISITOR_SALT` / `ADMIN_SECRET` 盐且不按天轮换；库里只存摘要，不存原始 IP / UA。盐轮换会让历史去重失效，但不会泄露身份。
+- **落地证据**：`src/lib/stat.ts:173`；生产探针断言同输入两次生成相同 key、不同 IP/UA 生成不同 key，且摘要不含 `203.0.113` 与 `probe-ua` 字面量。
+
+### 71.3 落点：独立表 + 唯一约束 + 只在阈值到达时下架
+
+- **现象**：不能把身份字段塞进公开反馈表 `feedback`（那里的内容会展示），也不能只在内存里计数；同一人连点需要数据库层幂等。
+- **教训**：新建 `feedback_reports(post_id, reporter_key, feedback_id, created_at)` 并加 `UNIQUE(post_id, reporter_key)`；`applyFeedbackReport()` 先 `INSERT OR IGNORE` 再 `COUNT(*)`，仅当 `count >= 2` 才调用既有 `returnPostToManualReview()`，复用它的原子 WHERE 条件与 `feedback-pending` 哨兵。后台用相关子查询展示「N 人反馈」。
+- **落地证据**：迁移 v37 `feedback_reports_dedupe`、schema 同表定义、后台列表 `reporter_count`；`artifacts/feedback-threshold-fulltest-20261205-194025.log` 全量 695/695 PASS。
+
+### 71.4 并发工作树下的验证与提交隔离
+
+- **现象**：全量测试第一次 693/695，两条失败来自并发 `/interest`→收藏合并：测试要求 `interest/page.tsx` 与 `star-button.tsx` 必须删除，但当时文件还在；随后并发会话删除了 `/api/starred` 等文件，`.next/types` 仍指向旧路由，本地全量 `tsc` 也红。
+- **教训**：① 不要为别人的未完成改动改源码或放宽断言；② 本机 `npm-cli.js` 在 Node 安装目录而非项目 `node_modules`，`check-diff-scope` 又要求 `git` 在 PATH，缺任一都会「工具红」而非代码红；③ 本需求 TS 文件用隔离 tsconfig 验证，干净 runner 的 CI typecheck 才是权威；④ 提交用 `git commit --only -- <8 个显式路径>`，保留并发会话已暂存的 3 个删除，不用 `git add -A`。
+- **落地证据**：`artifacts/feedback-threshold-lint-full-20261205-194119.log`、`artifacts/feedback-threshold-diffscope-20261205-194115.log`（19/19）、`artifacts/feedback-threshold-typecheck-targeted-20261205-194009.log`；CI `47515841570` 的 typecheck 步骤 exit=0。
+
+### 71.5 生产探针：直接调用线上函数，并证明测试数据已清掉
+
+- **现象**：容器里 `docker cp` 返回 0 却看不到文件；镜像没有 `tests/support/loader.mjs`；Node 22 的 `--experimental-strip-types` 对源码中的 extensionless import 仍需解析钩子。
+- **教训**：① 用 `docker exec -i ... sh -lc 'node --input-type=module' < script.mjs` 走 stdin，不依赖 `docker cp` 的假成功；② 解析钩子用 data URL 内嵌，避免依赖镜像里不存在的测试文件；③ 探针必须 `try/finally` 清理测试帖、反馈行与 `feedback_reports`，再用只读脚本二次核对，不能只打印「下架成功」就结束。
+- **落地证据**：`artifacts/feedback-threshold-prod-probe-r3-20261205.log`：`migration v37`、唯一索引存在；1 人 `published`、同人重复仍 1、第二人 `takenDown=true` 且 `draft/feedback-pending`、后台 `reporter_count=2`。`artifacts/feedback-threshold-prod-cleanup-check-20261205.log`：测试帖/反馈/reporter 均为 0，迁移 v37 仍为 1。远端 CI `47515841570` / Docker `47515841536` / E2E `47515841587` / CD `47516066263` 全 success，`artifacts/verify-ci-3964420.json` 为 `mode=full / ok=true / failed=0 / gitCommit=3964420`，CD 对齐文件五处 SHA 均为 `3964420`。
+
+### 71.6 未覆盖项与建议
+
+- **未覆盖 1**：身份口径是 `HMAC(ip|ua)`，同人换网络或换设备可能被算成两人。
+  - **建议 1（推荐）**：保持当前匿名口径，代价是极端场景可能误计，收益是不新增账号绑定与隐私面。
+  - **建议 2**：若后续要求更严格，在登录态可用时另建 `user_id` 维度并优先匹配，匿名 HMAC 作回退；需单独走隐私评审。
+- **未覆盖 2**：阈值硬编码为 2。
+  - **建议 3（推荐）**：保持常量，产品口径就是 2 人，避免运行期配置漂移。
+  - **建议 4**：若运营需要可调，改为带范围校验的环境变量并补负测，不能直接裸改常量了事。
+- **未覆盖 3**：本地全量 `tsc` 受并发 `/interest` 改动遗留的 `.next` 旧生成类型影响。
+  - **建议 5（推荐）**：并发改动收尾后重跑 `node node_modules/typescript/bin/tsc --noEmit`；当前以隔离 typecheck 与 CI 干净 runner 证据放行。
+  - **建议 6**：删路由后先处理 `.next/types` 与 `.next/dev/types` 残留，不要改源码迁就旧类型（呼应 69.5）。
+- **未覆盖 4**：生产探针是函数级调用，不是浏览器表单端到端提交。
+  - **建议 7（推荐）**：保留 CI E2E + 函数级生产探针的组合，避免为探针额外暴露验证码后门。
+  - **建议 8**：若必须端到端，在受控环境用两封真实账号反馈走 `/feedback` 完整表单，并核验 HMAC 与下架结果；代价是需要人机验证环境与真实账号。
+
+### 71.7 一句话
+
+> 匿名反馈的「几个人」不能靠猜，要把身份摘要和阈值一起落到库里：固定 HMAC 防绕日、唯一约束防连点、达到阈值才复用下架动作，最后用会自我清理的生产探针证明不是只在单测里对。
+
+---
+
+## 七十二、蓝绿部署只覆盖不删除：已移除路由残留导致修复「假上线」（2026-12-05）
+
+> 用户截图反馈「已登录，`/interest` 仍显示『本机保存 · 不跨设备 · 请登录收藏』」。合并修复 `4fe4de8` 四绿并部署成功、锚点对齐，但线上 `/interest` 仍返回旧页；根因是蓝绿部署覆盖式解包，旧源码残留继续参与构建。手动清理残留后用同包二次部署才真正生效。
+
+### 72.1 现象：四绿 + 锚点对齐，但用户看到的还是旧页
+
+- **现象**：CD `47533151639` success，`.deploy-anchor` HEAD=`4fe4de8`，`scheduled-deploy.last` 末行 ok=1；线上首页侧栏已是「我的收藏」，但 `https://xianbaoju.com/interest` 仍返回 200 与「本机保存 · 最多 100 条 · 不跨设备」完整旧文案。
+- **教训**：**删除类改动不能只用「测试绿 + 四绿 + 锚点对齐」宣布完成**。锚点证明包版本正确，不证明旧文件已从服务器消失；必须有「已删路由真 404」的线上断言。
+- **落地证据**：`artifacts/verify-ci-4fe4de8.json`（`mode=full / ok=true / failed=0 / gitCommit=4fe4de8`，15 步 exit=0）；部署前线上 `/interest` 200 且页面含 `本机保存`/`不跨设备`。
+
+### 72.2 根因：`tar -xzf` 覆盖式解包，git archive 不含删除项
+
+- **现象**：服务器 `/srv/xianbaoju/src/app/(site)/interest/page.tsx`、`src/components/star-button.tsx`、`src/app/api/starred/route.ts` 三个文件在部署后依然存在，时间戳为上一版；`deploy/scheduled-deploy.sh:164` 只做 `tar -xzf "$PKG" -C "$APP_DIR"`，没有按包清单清理陈旧文件。
+- **教训**：**增量覆盖式发布天然保留已删除文件**。`git archive` 按 HEAD 打包，自然不含删除项，tar 解包又不会删除目标里多出来的文件，于是 Next 构建仍把旧路由编译进产物，前端导航改了、旧页面却还能直接访问。
+- **落地证据**：SSH 现场 `ls -l` 三个残留文件均存在；`git archive` 包内 `tar -tzf` 不含这三条路径。
+
+### 72.3 修复动作：删残留 + 同包二次部署
+
+- **现象**：直接 `sudo rm -f` 三个残留文件后，把 `/tmp/xbj-deploy/done/` 里的同 SHA 包复制回 queue，再跑 `scheduled-deploy.sh --now`。
+- **教训**：二次部署用**同一个包与同一个 SHA**，锚点与证据链不变；不能靠改源码或重新提交来「碰运气」让旧文件消失。包若已在 done 目录，必须复制回 queue 再跑 `--now`，否则脚本末尾 `mv "$PKG" "$DONE_DIR/"` 会因同文件移动而 `set -e` 失败。
+- **落地证据**：`DEPLOY_OK sha=4fe4de8 window=70s active=ciying-web:3000`，`DRAINED old=ciying-web-g`；随后线上 `/interest`=404、`/api/starred`=404、`/favorites`=200、`/`=200、`/api/health`=200 `{"ok":true}`。
+
+### 72.4 未覆盖项与建议
+
+- **未覆盖 1**：部署脚本仍未自动清理陈旧源码，下次删路由会复发。
+  - **建议 1（推荐）**：在 `deploy/scheduled-deploy.sh` 备份后、解包前，按 `tar -tzf "$PKG"` 生成包内路径白名单，删除 `APP_DIR` 中不在白名单且不在保护目录（`data/`、`artifacts/`、`node_modules/`、`.next/`、`backups/`、`.deploy-backup/`、`.env*`）的文件；配套负测证明白名单外文件必删、保护目录必留。属删除类改动，须先备份并验证回滚。
+  - **建议 2**：过渡期每次含删除的发版后，用 `git diff --diff-filter=D --name-only <prev>..<sha>` 列出删除路径，逐条在服务器 `test -e` 断言不存在。
+- **未覆盖 2**：CD 验收没有「已删路由 404」通用断言。
+  - **建议 3（推荐）**：把上一条的删除清单接入 `deploy/verify-deployment.sh` 或 CD 验收步骤，对路由类删除逐条 curl 断言 404；代价是每次发版多几次 HTTP 请求。
+  - **建议 4**：若暂不改部署脚本，至少在含删除的提交说明与验收清单里写死「线上路径 404」检查项，防止只看锚点就宣布完成。
+
+### 72.5 一句话
+
+> 覆盖式发布只会带来新文件，不会带走旧文件；删路由的修复必须把「线上 404」作为最后一道断言，否则四绿和锚点全对齐，用户看到的仍是昨天那个页面。
 
 ---
