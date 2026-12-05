@@ -3307,6 +3307,58 @@
 
 ---
 
+## 七十、手动真发吞掉 19 点日报：幂等键必须按触发源隔离（2026-12-05）
+
+> 用户反馈 17:57 群里收到最低价日报，19:00 却没收到。现场证明 cron 正常触发、OneBot 正常，根因是部署验收的手动真发写了「当天唯一」幂等键。修复为按 source 隔离，并用本地 HTTP stub 集成测试证明手动真发不再占用 cron 名额。修复提交 `3f8f75e` 已 CI/Docker/E2E/CD 四绿并上线；按用户选择今天不补发。
+
+### 70.1 现象：17:57 有一条，19:00 静默消失
+
+- **现象**：用户在群 `1070858812` 收到 17:57 的「霸王茶姬 BINGO 活动 / `https://xianbaoju.com/p/319370`」；19:00 没有新消息。生产 cron 记录 `Dec 5 19:00:01 ... CMD (/srv/xianbaoju/deploy/low-price-digest-cron.sh ...)`，日志只有一行 `北京时间 2026-12-05 今日已发送，跳过（--force 可重发）`。
+- **教训**：**「定时任务没发」先读它自己的日志，不要先猜机器人掉线**。cron 启动、脚本进入幂等分支、OneBot 根本没被调用，是三种完全不同的故障；这次属于第二种。
+- **落地证据**：`sudo tail /var/log/xianbaoju-low-price-digest.log` 显示 19:00:01 的 `今日已发送`；`systemctl is-active xianbaoju-onebot-nat.service` 为 `active`，`sudo docker ps` 中 `napcat` 运行、`ciying-web` / `ciying-web-g` 健康。
+
+### 70.2 根因：验收动作与生产任务共用「当天一个」幂等键
+
+- **现象**：数据库 `channels_meta` 里只有 `low_price_digest:sent:2026-12-05`，值含 `messageId=1169451714`、`stamp=2026-12-05 17:57:28`、标题正是用户看到那条。原脚本的键是 `low_price_digest:sent:<Asia/Shanghai 日期>`，手动 `--force` 真发与 19:00 cron 共用。
+- **教训**：**验收动作只要写生产状态，就等于占用生产名额**。幂等键必须带触发源身份，`--force` 的语义只能是「忽略当前 source 的标记」，不能是「把当天总名额记在我头上」。
+- **落地证据**：`deploy/low-price-digest/send-low-price-digest.mjs` 原 64–69 行；19:00:01 cron 因同一键命中而 `return 0`，所以 CI/CD 与页面都看不出异常。
+
+### 70.3 修复：source 隔离 + wrapper 显式传源
+
+- **现象**：修复后在 `src/lib/qq-notify.ts` 新增 `lowPriceDigestSentKey(date, source)`，键形如 `low_price_digest:sent:cron:2026-12-05` 与 `low_price_digest:sent:manual:2026-12-05`；脚本支持 `--source=cron|manual` 与 `DIGEST_SOURCE`，默认 `cron`，非法值返回 2。`deploy/low-price-digest-cron.sh` 显式把 `DIGEST_SOURCE` 传进容器。
+- **教训**：**把「谁触发的」编码进幂等键，而不是只靠调用说明**。老键不再读取，保留作审计；文档 `docs/features/low-price.md` 同步改为手动验收必须 `--source=manual`，避免下次又只写 `--force`。
+- **落地证据**：提交 `3f8f75e` 改 5 个文件（脚本、wrapper、lib、测试、功能地图）；生产容器内 `/app/low-price-digest/send-low-price-digest.mjs` 已出现 `lowPriceDigestSentKey` 与 `DIGEST_SOURCE` 标记。
+
+### 70.4 测试：本地 HTTP stub 比静态断言更能抓「谁占了名额」
+
+- **现象**：新增两级测试：纯函数断言 cron/manual 键不同；集成测试起本地 OneBot stub，子进程分别以 `manual`、`cron`、`cron` 三次运行真实脚本，断言 `sendCount` 依次为 1、2、2，且手动发送后 cron 键仍不存在、日志不含 `TOP_SECRET`。
+- **教训**：第一次集成测试用 `spawnSync` 把父进程事件循环堵住，本地 stub 无法响应，脚本报「发送异常」；改成异步 `spawn` 后立即通过。**测试夹具里阻塞式 spawn 会让同进程 HTTP server 假死**，这类假红要先看 stub 是否活得下来，不要改生产代码。
+- **落地证据**：`tests/qq-notify.test.ts` 定向 12/12；全量 `npm test` 693/693；`typecheck` / `lint` / `format:check` / `verify:constraints` / `node --check` / `check-diff-scope --base 40d1baf` 全绿。
+
+### 70.5 上线与验收：四绿、锚点、dry-run 三件事缺一不可
+
+- **现象**：`3f8f75e` 推送后 CI `47514946308`、Docker、E2E、CD 均 success；CI artifact `15929798866` 落盘为 `artifacts/verify-ci-3f8f75e.json`（`mode=full / ok=true / failed=0 / gitCommit=3f8f75e`，15 步 exit 0）。生产 `.deploy-anchor` 为 `HEAD=3f8f75e... SOURCE=cd-3f8f75e...`，active=`ciying-web-g|3001`，`/api/health`=200。
+- **教训**：修复类改动不能只验「测试绿」；必须同时证明**代码已到生产容器、锚点已对齐、dry-run 不写幂等键**，才能说「明天 19:00 会正常」。
+- **落地证据**：19:43 生产 dry-run 输出 `候选=10181 第一名=#320490 到手价=0.01`，并明确 `未发送，未写幂等标记`；执行前后 `channels_meta` 仍只有旧键 `low_price_digest:sent:2026-12-05`，没有 `...:cron:2026-12-05`。
+
+### 70.6 未覆盖项与建议
+
+- **未覆盖 1**：今天没有补发 19:00 那条，群里仍只有 17:57 消息；且 19:43 的当前候选已变成 `#320490`，不再是 17:57 的 `#319370`。
+  - **建议 1（推荐）**：按用户选择不补发，保留「当天一次真实发送」的干净事实；明天 19:00 自动用新 cron 键发送。
+  - **建议 2**：若用户改主意要补发，显式用 `DIGEST_SOURCE=manual FORCE=1 /srv/xianbaoju/deploy/low-price-digest-cron.sh`，并记录新的 messageId；不要用旧 `--force` 写法，否则又占 cron 名额。
+- **未覆盖 2**：旧键 `low_price_digest:sent:2026-12-05` 仍留在生产库。
+  - **建议 3（推荐）**：保留不删，它是本次事故的可审计证据；新代码已不读取，不会造成行为影响。
+  - **建议 4**：若要求库内无历史歧义，另做一次带备份的清理，先导出该行再删，不允许顺手 `DELETE` 了事。
+- **未覆盖 3**：并发会话在本轮之后把远端 HEAD 推进到 `3964420`，生产锚点核对时仍是 `3f8f75e`。
+  - **建议 5（推荐）**：现场用 `git merge-base --is-ancestor 3f8f75e HEAD` 确认修复仍在祖先链，再以 `.deploy-anchor` 判断实际运行版本；不要拿记忆中的 HEAD 当事实。
+  - **建议 6**：后续任何「已上线」结论都同时附 workflow 结论、证据包字段、锚点文件与容器标记四项，缺一不可。
+
+### 70.7 一句话
+
+> 幂等键不是「今天发过没」的布尔值，而是「谁在今天发过」的身份记录；手动验收一旦和定时任务共用同一个键，定时任务的静默跳过就会被误读成机器人故障——按 source 隔离、用真实发送路径做测试、上线后再用 dry-run 证明没写键，才算闭环。
+
+---
+
 ## 七十一、同帖双人举报才下架：匿名身份去重、阈值落库与生产探针（2026-12-05）
 
 > 用户要求「单帖有 2 个人及以上的反馈失效直接下架到人工审核」。实现为提交 `3964420`：1 人举报只留反馈记录，2 个不同人举报才转入 `draft` / `feedback-pending` 人工队列；已 CI/Docker/E2E/CD 四绿并上线。
