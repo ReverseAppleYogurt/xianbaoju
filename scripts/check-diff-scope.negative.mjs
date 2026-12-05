@@ -30,6 +30,17 @@ function scaffold(name, opts = {}) {
     path.join(here, "check-evidence.mjs"),
     path.join(d, "scripts", "check-evidence.mjs")
   );
+  // #49/#50：check-cd 与其负测、cd.yml 也进了 trustFiles，夹具必须有这三份，
+  // 否则 gitShow(base:file) 返回 null 会被判定器 continue 跳过，负测形同虚设。
+  fs.copyFileSync(path.join(here, "check-cd.mjs"), path.join(d, "scripts", "check-cd.mjs"));
+  fs.copyFileSync(
+    path.join(here, "check-cd.negative.mjs"),
+    path.join(d, "scripts", "check-cd.negative.mjs")
+  );
+  fs.copyFileSync(
+    path.join(here, "..", ".github", "workflows", "cd.yml"),
+    path.join(d, ".github", "workflows", "cd.yml")
+  );
   // 审批条目来自真实 constraints.json。需要构造「基线无审批」场景时在此裁掉，
   // 用来验证防自批：同一次提交里加审批不能让判定器改动放行。
   const cfg = JSON.parse(fs.readFileSync(CONFIG, "utf8"));
@@ -483,6 +494,42 @@ runCase(
   },
   1,
   "scripts/check-evidence.mjs",
+  { noApproval: true }
+);
+// #49/#50：CD 成功断言、负测与 cd.yml 接线纳入 trustFiles 后，改动必须有审批。
+runCase(
+  "CD 门禁正向：check-cd.mjs 未改动放行",
+  (d) => {
+    fs.mkdirSync(path.join(d, "src"), { recursive: true });
+    fs.writeFileSync(path.join(d, "src", "b.ts"), "export const b = 2;\n", "utf8");
+  },
+  0
+);
+runCase(
+  "CD 门禁负向：改 check-cd.mjs 无审批被抓",
+  (d) => {
+    fs.appendFileSync(path.join(d, "scripts", "check-cd.mjs"), "\n// injected\n", "utf8");
+  },
+  1,
+  "scripts/check-cd.mjs",
+  { noApproval: true }
+);
+runCase(
+  "CD 门禁负向：改 check-cd.negative.mjs 无审批被抓",
+  (d) => {
+    fs.appendFileSync(path.join(d, "scripts", "check-cd.negative.mjs"), "\n// injected\n", "utf8");
+  },
+  1,
+  "scripts/check-cd.negative.mjs",
+  { noApproval: true }
+);
+runCase(
+  "CD 门禁负向：改 cd.yml 无审批被抓",
+  (d) => {
+    fs.appendFileSync(path.join(d, ".github", "workflows", "cd.yml"), "\n# injected\n", "utf8");
+  },
+  1,
+  ".github/workflows/cd.yml",
   { noApproval: true }
 );
 

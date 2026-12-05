@@ -234,7 +234,11 @@ function trustRootViolations(base, config, writable, forbidden) {
     // 2026-12-04：workflow shell 语法门禁属放行判定链，同样纳入逐字比对。
     "scripts/check-workflow-shell.mjs",
     "scripts/check-workflow-shell.negative.mjs",
+    // #49/#50：CD 成功断言与它的负测、以及接线本体 cd.yml 也纳入逐字比对。
+    "scripts/check-cd.mjs",
+    "scripts/check-cd.negative.mjs",
     ".github/workflows/ci.yml",
+    ".github/workflows/cd.yml",
   ];
   for (const file of trustFiles) {
     const before = gitShow(`${base}:${file}`);

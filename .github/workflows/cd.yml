@@ -268,7 +268,7 @@ jobs:
               sudo -n env DOMAIN=xianbaoju.com bash deploy/verify-deployment.sh
               echo "PASS sha=$SHA verify=deploy/verify-deployment.sh"
           REMOTE
-          ) || deploy_rc=$?
+          ) 2>&1 | tee "$evidence_dir/deploy-console.log" || deploy_rc=$?
 
           # 部署/验收失败也回传证据：只取白名单文件，不碰私钥或 .env*。
           collect_rc=0
@@ -278,6 +278,7 @@ jobs:
             for spec in \
               "/var/log/xianbaoju-scheduled-deploy.log:scheduled-deploy.log" \
               "/var/lib/xianbaoju/scheduled-deploy.last:scheduled-deploy.last" \
+              "/srv/xianbaoju/.deploy-anchor:deploy-anchor" \
               "/tmp/xbj-deploy/done/xianbaoju-$SHA.manifest:xianbaoju-$SHA.manifest"; do
               src="${spec%%:*}"
               name="${spec#*:}"
@@ -292,6 +293,36 @@ jobs:
             scp "${ssh_opts[@]}" -r "${remote}:${remote_stage}/." "$server_dir/"
           ) || collect_rc=$?
           ssh "${ssh_opts[@]}" "$remote" "sudo -n rm -rf '$remote_stage'" >/dev/null 2>&1 || true
+
+          # #49/#50：workflow 绿不等于生产真更新。锁冲突 SKIP 与未完成必须硬失败。
+          # 服务器日志与 runner 控制台都查：SKIP 写服务器日志，未完成句子由 runner 侧 ssh 输出。
+          if grep -q 'SKIP another scheduled deploy holds the lock' "$server_dir/scheduled-deploy.log" ||
+             grep -q 'SKIP another scheduled deploy holds the lock' "$evidence_dir/deploy-console.log"; then
+            echo "::error::部署因持锁被 SKIP，未真正更新生产 sha=$SHA"
+            exit 1
+          fi
+          if grep -q 'deploy did not complete' "$server_dir/scheduled-deploy.log" ||
+             grep -q 'deploy did not complete' "$evidence_dir/deploy-console.log"; then
+            echo "::error::部署包未被消费 sha=$SHA"
+            exit 1
+          fi
+
+          # 触发 SHA 与 last 末行、锚点、包 manifest、runner manifest 逐字对齐。
+          last_sha=$(grep -Eo 'sha=[0-9a-f]{40} ok=1' "$server_dir/scheduled-deploy.last" | tail -n 1 | sed 's/^sha=//;s/ ok=1$//')
+          anchor_sha=$(sed -n 's/^HEAD=\([0-9a-f]\{40\}\).*/\1/p' "$server_dir/deploy-anchor" | head -n 1)
+          manifest_sha=$(sed -n 's/^commit=//p' "$server_dir/xianbaoju-$SHA.manifest" | head -n 1)
+          runner_sha=$(sed -n 's/^commit=//p' "$evidence_dir/runner-cd-manifest.txt" | head -n 1)
+          if [ "$last_sha" != "$SHA" ] || [ "$anchor_sha" != "$SHA" ] || [ "$manifest_sha" != "$SHA" ] || [ "$runner_sha" != "$SHA" ]; then
+            echo "::error::部署 SHA 未对齐 target=$SHA last=$last_sha anchor=$anchor_sha manifest=$manifest_sha runner=$runner_sha"
+            exit 1
+          fi
+          {
+            echo "target_sha=$SHA"
+            echo "last_sha=$last_sha"
+            echo "anchor_sha=$anchor_sha"
+            echo "manifest_sha=$manifest_sha"
+            echo "runner_sha=$runner_sha"
+          } > "$evidence_dir/deploy-sha-alignment-$SHA.txt"
 
           {
             echo "deploy_rc=$deploy_rc"

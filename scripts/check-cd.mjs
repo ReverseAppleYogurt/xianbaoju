@@ -223,13 +223,18 @@ function runChecks(raw) {
     /verify-deployment\.sh/.test(text),
     "需调用 verify-deployment.sh"
   );
-  const verifyWindows = windows(lines, (line) => /verify-deployment\.sh/.test(line), 6);
+  // 真实 cd.yml 把验收放进远程 here-doc，set -e 在 verify 行上方十几行；窗口要覆盖整段。
+  const verifyWindows = windows(lines, (line) => /verify-deployment\.sh/.test(line), 30);
   check(
     "verify-failure-fails",
-    verifyWindows.some((w) =>
-      /(?:\|\|\s*exit\s+[12]|&&|set\s+-e|if\s+!|exit\s+1|\bdie\b)/i.test(w)
+    verifyWindows.some(
+      (w) =>
+        /verify-deployment\.sh[^\n]*\|\|\s*exit\s+[12]/i.test(w) ||
+        /verify-deployment\.sh[^\n]*&&/.test(w) ||
+        /set\s+-e/.test(w) ||
+        /if\s+!/.test(w)
     ),
-    "验收脚本失败必须令步骤 fail（exit 1 / set -e 等）"
+    "验收脚本失败必须令步骤 fail（与脚本同窗口的 exit 1 / set -e 等）"
   );
 
   const uses = [...text.matchAll(/^\s*(?:-\s*)?uses\s*:\s*(\S+)/gim)].map((m) =>
@@ -288,6 +293,49 @@ function runChecks(raw) {
         : !finalFail
           ? "回传证据后仍需以非零退出码令 job 失败"
           : "失败路径仍回传证据，且最终 exit 1"
+  );
+
+  // #49/#50：CD 绿必须等于生产真更新。静态检查以下运行期硬断言仍在 cd.yml 接线里。
+  check(
+    "evidence-anchor",
+    text.includes("/srv/xianbaoju/.deploy-anchor:deploy-anchor"),
+    "需回传 .deploy-anchor 作为 SHA 对齐证据"
+  );
+  check(
+    "deploy-console-captured",
+    /tee\s+["']?\$?(?:evidence_dir|EVIDENCE_DIR)\/deploy-console\.log/i.test(text),
+    "部署 stdout/stderr 必须落盘 deploy-console.log，供 runner 侧硬失败匹配"
+  );
+  const skipGreps =
+    text.match(/grep\s+-q\s+['"]SKIP another scheduled deploy holds the lock['"]/g) || [];
+  const hasSkipFail = skipGreps.length >= 2 && /\bexit\s+1\b/.test(text);
+  check(
+    "skip-fail",
+    hasSkipFail,
+    "锁冲突 SKIP 必须在服务器日志与 runner 控制台都被硬匹配并令 job FAIL"
+  );
+  const incompleteGreps = text.match(/grep\s+-q\s+['"]deploy did not complete['"]/g) || [];
+  const hasIncompleteFail = incompleteGreps.length >= 2 && /\bexit\s+1\b/.test(text);
+  check(
+    "incomplete-fail",
+    hasIncompleteFail,
+    "deploy did not complete 必须在服务器日志与 runner 控制台都被硬匹配并令 job FAIL"
+  );
+  const hasShaSources =
+    /last_sha\s*=/.test(text) &&
+    /anchor_sha\s*=/.test(text) &&
+    /manifest_sha\s*=/.test(text) &&
+    /runner_sha\s*=/.test(text);
+  const hasShaGuard = text.includes('!= "$SHA"') && /\bexit\s+1\b/.test(text);
+  check(
+    "sha-alignment",
+    hasShaSources && hasShaGuard,
+    "last/anchor/manifest/runner 四个 SHA 必须与触发 SHA 逐字相等，否则 exit 1"
+  );
+  check(
+    "sha-alignment-evidence",
+    /deploy-sha-alignment-/.test(text),
+    "需落盘四个 SHA 的对齐证据供 artifact 归档"
   );
 
   const badUses = uses.filter(
@@ -355,10 +403,21 @@ const GOOD = [
   '          EVIDENCE_DIR="artifacts/cd-$SHA"',
   '          mkdir -p "$EVIDENCE_DIR"',
   "          deploy_rc=0",
-  "          ( bash scripts/scheduled-deploy.sh ) || deploy_rc=$?",
+  '          ( bash scripts/scheduled-deploy.sh ) 2>&1 | tee "$EVIDENCE_DIR/deploy-console.log" || deploy_rc=$?',
   '          scp /var/log/xianbaoju-scheduled-deploy.log "$EVIDENCE_DIR/scheduled-deploy.log"',
   '          scp /var/lib/xianbaoju/scheduled-deploy.last "$EVIDENCE_DIR/scheduled-deploy.last"',
   '          scp /tmp/xbj-deploy/done/xianbaoju-$SHA.manifest "$EVIDENCE_DIR/xianbaoju-$SHA.manifest"',
+  '          ANCHOR_SPEC="/srv/xianbaoju/.deploy-anchor:deploy-anchor"',
+  `          grep -q 'SKIP another scheduled deploy holds the lock' "$EVIDENCE_DIR/scheduled-deploy.log" && exit 1`,
+  `          grep -q 'SKIP another scheduled deploy holds the lock' "$EVIDENCE_DIR/deploy-console.log" && exit 1`,
+  `          grep -q 'deploy did not complete' "$EVIDENCE_DIR/scheduled-deploy.log" && exit 1`,
+  `          grep -q 'deploy did not complete' "$EVIDENCE_DIR/deploy-console.log" && exit 1`,
+  "          last_sha=$(grep -Eo 'sha=[0-9a-f]{40} ok=1' \"$EVIDENCE_DIR/scheduled-deploy.last\" | tail -n 1 | sed 's/^sha=//;s/ ok=1$//')",
+  "          anchor_sha=$(sed -n 's/^HEAD=\\([0-9a-f]\\{40\\}\\).*/\\1/p' \"$EVIDENCE_DIR/deploy-anchor\" | head -n 1)",
+  "          manifest_sha=$(sed -n 's/^commit=//p' \"$EVIDENCE_DIR/xianbaoju-$SHA.manifest\" | head -n 1)",
+  "          runner_sha=$(sed -n 's/^commit=//p' \"$EVIDENCE_DIR/runner-cd-manifest.txt\" | head -n 1)",
+  '          if [ "$last_sha" != "$SHA" ] || [ "$anchor_sha" != "$SHA" ] || [ "$manifest_sha" != "$SHA" ] || [ "$runner_sha" != "$SHA" ]; then exit 1; fi',
+  '          { echo "target_sha=$SHA"; echo "last_sha=$last_sha"; echo "anchor_sha=$anchor_sha"; echo "manifest_sha=$manifest_sha"; echo "runner_sha=$runner_sha"; } > "$EVIDENCE_DIR/deploy-sha-alignment-$SHA.txt"',
   '          bash scripts/verify-deployment.sh | tee "artifacts/cd-$SHA/verify-deployment-$SHA.log"',
   '          echo "PASS sha=$SHA verify=deploy/verify-deployment.sh"',
   "          collect_rc=0",
@@ -413,7 +472,10 @@ const BAD_CASES = [
     (s) =>
       s
         .replaceAll("verify-deployment.sh || exit 1", "verify-deployment.sh || true")
-        .replace("then exit 1; fi", "then exit 0; fi"),
+        .replace(
+          'if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then exit 1; fi',
+          'if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then exit 0; fi'
+        ),
   ],
   ["no-third-party-actions", (s) => `${s}\n      - uses: evilorg/action@v1\n`],
   [
@@ -442,6 +504,31 @@ const BAD_CASES = [
         'if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then exit 1; fi',
         'if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then exit 0; fi'
       ),
+  ],
+  [
+    "evidence-anchor",
+    (s) => s.replace("/srv/xianbaoju/.deploy-anchor:deploy-anchor", "/srv/xianbaoju/other:anchor"),
+  ],
+  [
+    "deploy-console-captured",
+    (s) => s.replace('tee "$EVIDENCE_DIR/deploy-console.log"', "cat >/dev/null"),
+  ],
+  [
+    "skip-fail",
+    (s) => s.replace("grep -q 'SKIP another scheduled deploy holds the lock'", "grep -q 'never'"),
+  ],
+  ["incomplete-fail", (s) => s.replace("grep -q 'deploy did not complete'", "grep -q 'never'")],
+  [
+    "sha-alignment",
+    (s) =>
+      s.replace(
+        'if [ "$last_sha" != "$SHA" ] || [ "$anchor_sha" != "$SHA" ] || [ "$manifest_sha" != "$SHA" ] || [ "$runner_sha" != "$SHA" ]; then exit 1; fi',
+        "if false; then exit 1; fi"
+      ),
+  ],
+  [
+    "sha-alignment-evidence",
+    (s) => s.replace("deploy-sha-alignment-$SHA.txt", "alignment-$SHA.txt"),
   ],
 ];
 
@@ -478,7 +565,7 @@ function runSelfTest() {
   for (const row of checks)
     console.log(`${row.ok ? "PASS" : "FAIL"} ${row.id.padEnd(24)} ${row.detail}`);
   console.log(`结果：${ok ? "PASS" : "FAIL"}（反例 ${caught}/${BAD_CASES.length} 被正确捕获）`);
-  return { mode: "self-test", ok, failed, checks };
+  return { mode: "self-test", ok, failed, checks, baseline };
 }
 
 function persist(evidence) {
