@@ -3,7 +3,7 @@
 ## 入口
 
 - 路由：`src/app/(site)/page.tsx`（`export const dynamic = "force-dynamic"`，`page.tsx:12`）
-- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位 + 每行「感兴趣」星标）、`pagination.tsx`（数字分页）、`star-button.tsx`（游客 localStorage 标记）、`back-to-top.tsx`（站点 layout 挂载：滚动超过 400px 后在右下角固定显示，点击平滑回顶）
+- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位 + 行尾操作菜单）、`pagination.tsx`（数字分页）、`back-to-top.tsx`（站点 layout 挂载：滚动超过 400px 后在右下角固定显示，点击平滑回顶）
 - 数据层：`src/lib/queries.ts` → `listPosts`（`:101`，未缓存实现 `:116`）、`getChannels`（`:67`）、`getPlatforms`（`:89`）、`getActiveAds`（`:1005`）
 - 行转换：`src/lib/feed-items.ts` 的 `toFeedItems`；URL 解析/拼装：`src/lib/post-filters.ts`
 
@@ -25,7 +25,7 @@ npm run seo:audit          # 首页元信息、sitemap、robots、JSON-LD 结构
 6. **JSON-LD 必须带 nonce**（`page.tsx:87-102`），序列化只走 `jsonLdSafe`。手写 `<script type="application/ld+json">` 会被 CSP 拦掉。
 7. 页面无 `export const revalidate`；缓存只来自 `queries.ts` 的短 TTL `cached()`：listPosts 5s / channels 10s / platforms 30s / ads 30s。
 8. **品类筛选是关键词 OR LIKE**（`post-categories.ts` 白名单：食品/母婴/家电/数码/家居/美妆），无 DB 字段、无需回填；品类生效时 `ftsUnsupportedFilter` 强制搜索回退 LIKE，否则 FTS 分支会静默丢条件。
-9. **「感兴趣」是游客本地标记**：`star-button.tsx` 写 `zh_star_ids`（上限 100，与 `/api/starred` 和 `getPostsByIds` 一致），`/interest` 页读本地 id 经只读接口解析标题；与需登录的 `/favorites` 分工不同，跨设备不同步。
+9. **收藏只有服务端一条链路**：列表与详情页不再渲染游客 localStorage 星标；点「收藏」走 `toggleFavoriteAction` 写 `favorites` 表并刷新 `/favorites` 的数据（未登录先跳登录），`/interest` 与 `/api/starred` 已删除。旧的浏览器本机星标**不会**自动迁移到收藏。`getPostsByIds` 保留给后台统计/反馈页使用，不是收藏接口。
 
 ## 已知坑
 

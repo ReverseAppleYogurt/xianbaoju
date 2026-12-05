@@ -4,7 +4,7 @@
 
 - 路由：`src/app/(site)/p/[id]/page.tsx`（`dynamic = "force-dynamic"`，`:24`）
 - 同目录：`actions.ts`（点赞/收藏等 Server Action）、`comment-form.tsx`、`loading.tsx`
-- 详情页操作区同时提供：登录态服务端收藏（`toggleFavoriteAction`）、游客可用的「标记兴趣」（`star-button.tsx`，写 localStorage）；外链直接用 `<a target="_blank" rel="nofollow ...">` 打开，已移除「即将离开本站」确认弹层。
+- 详情页操作区只保留登录态服务端收藏（`toggleFavoriteAction` → `/favorites`），未登录点击跳转登录；原来的游客「标记兴趣」（`star-button.tsx`，写 localStorage）已移除，旧的本机星标不会自动迁移到收藏；外链直接用 `<a target="_blank" rel="nofollow ...">` 打开，已移除「即将离开本站」确认弹层。
 - 数据：`src/lib/queries.ts` 的 `getPost`（`:226-258`）、`getComments`（`:260-268`）、`getRelated`、`isFavorited`
 - 渲染：正文 `src/lib/html.ts` 的 `renderContent`（`:78-86`）；图集 `src/components/post-gallery.tsx`（客户端灯箱）
 

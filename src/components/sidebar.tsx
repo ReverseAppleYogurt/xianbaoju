@@ -74,8 +74,8 @@ export default function Sidebar({
         <SideLink href="/rank/1h" className="side-link">
           热门排行
         </SideLink>
-        <SideLink href="/interest" className="side-link">
-          感兴趣
+        <SideLink href="/favorites" className="side-link">
+          我的收藏
         </SideLink>
         <SideLink href="/nav" className="side-link">
           全部频道

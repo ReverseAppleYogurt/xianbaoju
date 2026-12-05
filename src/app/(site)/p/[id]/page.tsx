@@ -7,7 +7,6 @@ import CopyButton from "@/components/copy-button";
 import PostGallery from "@/components/post-gallery";
 import PostDwellTracker from "@/components/post-dwell-tracker";
 import ShareButton from "@/components/share-button";
-import StarButton from "@/components/star-button";
 import {
   CLICK_COUNTER_CLEAN_NOTE,
   getComments,
@@ -330,7 +329,6 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           <CopyButton text={post.title} label="复制标题" />
           {link ? <CopyButton text={link.target_url} label="复制链接" /> : null}
           <ShareButton title={post.title} url={postUrl} utmSource="share" utmMedium="post" />
-          <StarButton postId={post.id} />
           <form action={toggleFavoriteAction}>
             <input type="hidden" name="postId" value={post.id} />
             <button className={`btn${favorited ? " btn-brand" : ""}`} type="submit">

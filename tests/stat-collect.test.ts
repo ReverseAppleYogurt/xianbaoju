@@ -344,6 +344,39 @@ test("白名单与 src/app 路由双向一致：新增页面漏登记与 404 僵
   }
 });
 
+test("收藏唯一入口：已删除的 /interest 与 localStorage 星标不得复活", () => {
+  const srcRoot = new URL("../src/", import.meta.url);
+  for (const rel of [
+    "components/star-button.tsx",
+    "app/(site)/interest/page.tsx",
+    "app/api/starred/route.ts",
+  ]) {
+    assert.equal(
+      fs.existsSync(new URL(rel, srcRoot)),
+      false,
+      `${rel} 应已随「感兴趣」并入收藏而删除`
+    );
+  }
+  const banned = ["/interest", "/api/starred", "star-button", "StarButton", "zh_star_ids"];
+  const hits: string[] = [];
+  const walk = (dir: URL): void => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        walk(new URL(`${entry.name}/`, dir));
+        continue;
+      }
+      if (!/\.(ts|tsx)$/.test(entry.name)) continue;
+      const file = new URL(entry.name, dir);
+      const text = fs.readFileSync(file, "utf8");
+      if (banned.some((term) => text.includes(term))) hits.push(file.pathname);
+    }
+  };
+  walk(srcRoot);
+  assert.deepEqual(hits, [], `src 内仍残留游客「感兴趣」实现：${hits.join(", ")}`);
+  const sidebar = fs.readFileSync(new URL("components/sidebar.tsx", srcRoot), "utf8");
+  assert.ok(sidebar.includes('href="/favorites"'), "侧栏应保留收藏入口");
+});
+
 test("规则单点：POST_ID_RE 只在 stat-collect 定义，src 内无字面量副本", () => {
   const literal = /\/\^\[1-9\]\\d\{0,9\}\$\//;
   const hits: string[] = [];

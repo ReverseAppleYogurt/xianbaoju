@@ -3307,6 +3307,61 @@
 
 ---
 
+## 六十九、游客「感兴趣」并入服务端收藏：重复判定、删除连带面与验证环境三坑（2026-12-05）
+
+> 用户问「感兴趣和收藏是不是重复了？如果是，合并成收藏」。判定为重复并保留服务端 `favorites`，删除游客 localStorage 星标整条链。本轮未提交、未推送、未部署；证据见 `artifacts/verify-20261205-195031.json`。
+
+### 69.1 现象：同一个目的，两套同屏入口
+
+- **现象**：详情页操作区同时渲染 `StarButton`（「☆ 标记兴趣」，写 `zh_star_ids` 到 localStorage）与 `toggleFavoriteAction` 表单（「☆ 收藏」，写 `favorites` 表）；列表每行还有星标，导航同时有 `/interest` 与 `/favorites`/登录入口。代码注释强调二者「分工不同」，但用户看到的是两个同目的按钮。
+- **教训**：**判定功能重复看用户目的与入口数量，不看存储层差异**。游客本机与服务端跨设备只是实现区别；同屏出现两个「收藏 / 稍后看」动作就是重复。动手前仍要确认底层写入口是否同一处：本例不是同一处（localStorage vs Server Action），因此不能只删一个调用点。
+- **落地证据**：合并前 `src/app/(site)/p/[id]/page.tsx`、`src/components/feed.tsx`、`src/components/star-button.tsx` 三处并存；合并后 `docs/features/home.md:28` 收敛为「收藏只有服务端一条链路」。
+
+### 69.2 合并方向：保留有账号治理链路的那套
+
+- **现象**：可选方案是「把服务端收藏降级成本机星标并改名收藏」，或「删掉游客星标，统一走服务端收藏」。后者会失去游客免登录标记能力。
+- **教训**：**同类功能合并优先保留有服务端数据治理的那套**（账号导出 / 删除、跨设备同步、限流与审计都已围绕 `favorites` 建好），不要把账号资产降级成浏览器 key。`toggleFavoriteAction` 原本已对未登录用户跳登录，天然就是合并后的单一入口。
+- **落地证据**：`src/app/(site)/p/[id]/actions.ts` 的未登录跳转与 `revalidatePath("/favorites")` 保持不变；`src/app/(site)/settings/account/page.tsx`、`scripts/export-user-data.mjs`、`scripts/delete-user-data.mjs` 无需改动即继续覆盖收藏数据。
+
+### 69.3 删除不是只删组件：按七层收口
+
+- **现象**：星标链涉及组件、列表 / 详情调用点、两个路由、导航、PV 白名单、功能文档与 Next 生成类型。任一漏删都会留下死链、404 僵尸条目或类型错误。
+- **教训**：删除类改动按「组件 → 调用点 → 页面 → 接口 → 导航 → 统计白名单 → 文档 / 生成物」逐层收口；**共享函数不能顺手删**——`getPostsByIds` 虽被 `/api/starred` 使用，但后台统计与反馈页同样调用，必须保留（呼应速查第 1 条）。本机删除被 IDE safe-delete 批量守卫拦下（单文件也拦），经用户明确授权改用 `git rm` 完成；不换 shell 绕过。
+- **落地证据**：`tests/stat-collect.test.ts:347` 新增护栏递归扫 `src/`，禁止 `/interest`、`/api/starred`、`star-button`、`StarButton`、`zh_star_ids` 复活；定向测试 18/18，全量 15/15。
+
+### 69.4 文档措辞：「合并」不等于「迁移」
+
+- **现象**：初稿写「旧标记已并入收藏」，独立评审指出 localStorage 的 `zh_star_ids` 没有任何迁移代码，旧星标不会出现在 `/favorites`；措辞会造成假承诺。
+- **教训**：**删除客户端存储功能时必须显式写明旧数据不迁移**。若要真正迁移，需要新增登录成功后的批量导入（读旧 key → 调收藏写入 → 去重失效 id → 清除 key），属于另一个功能，不能靠文案兑现。
+- **落地证据**：`docs/features/home.md:28` 与 `docs/features/post-detail.md:7` 最终均明确「旧的浏览器本机星标不会自动迁移到收藏」。
+
+### 69.5 验证环境三坑：git PATH、NODE_OPTIONS shim、生成类型
+
+- **现象**：第一次全量验证 `[1/15] build-context` exit=1（本机 `git` 不在 PATH），`[10/15] build` exit=1（`NODE_OPTIONS` 注入的 shim 让 `genie-trash` `spawnSync` 超时）；删路由后 `typecheck` 还报 `.next/dev/types/validator.ts` 找不到已删除的页面 / 接口。
+- **教训**：① 本机跑 `verify --full` 前必须把 node 与 git 的绝对路径同时前置进 PATH；② build 前清空 `NODE_OPTIONS`（与 14.7 同因，属第二次复发，`docs/ci-suggestions.md` #20 已提单，仍待人类落地，不重复开单）；③ 删路由后类型检查红先查 `.next/types` 与 `.next/dev/types` 的生成物——`next typegen` 只刷新前者，dev 侧需重启 dev 或移除残留条目，不要改源码迁就旧类型。
+- **落地证据**：失败日志 `artifacts/merge-favorite-verify-full.log`；修正环境后 `artifacts/merge-favorite-verify-full-2.log` 15/15 exit=0，`artifacts/verify-20261205-195031.json` 为 `mode=full / ok=true / failed=0 / environment.gitCommit=3964420`。
+
+### 69.6 未覆盖项与建议
+
+- **未覆盖 1**：改动未提交、未推送，无针对本次改动的 CI/Docker 双绿，也未部署。
+  - **建议 1（推荐）**：按显式路径提交并推送，再核对 `ci.yml` / `docker.yml` 同 SHA 绿；命令见本轮交付报告，禁止 `git add -A`。
+  - **建议 2**：若打算做旧星标迁移，先决定再提交，避免文档与行为二次变更。
+- **未覆盖 2**：游客免登录的「稍后看」能力消失。
+  - **建议 3（推荐）**：在页面 / 公告明确「收藏需登录」；这是合并的既定代价。
+  - **建议 4**：若确需游客场景，另做独立命名的本地清单，不要再复用「感兴趣 / 收藏」两套同义入口（代价是入口增加）。
+- **未覆盖 3**：旧 `zh_star_ids` 成为孤儿数据。
+  - **建议 5（推荐）**：保持文档披露即可，不做迁移（收益是零新增接口与风控面）。
+  - **建议 6**：若产品要求迁移，新增一次性导入 API + 登录钩子，并给失效 / 重复 id 明确处理；代价是一次额外发布与回归。
+- **未覆盖 4**：safe-delete 守卫与 `NODE_OPTIONS` shim 仍靠人工绕行。
+  - **建议 7（推荐）**：落地 `docs/ci-suggestions.md` #20 的前置自检（磁盘 + 清空 shim），本次为复发，优先级应提高。
+  - **建议 8**：受版本控制的死文件删除统一走 `git rm` 并先取得授权，不尝试 `cmd /c del` 等绕过方式。
+
+### 69.7 一句话
+
+> 功能重复要按用户入口判定，合并要保留有账号治理链路的那套；删除要一路收口到导航、统计与生成类型，并把「旧数据不迁移」写进文档——否则功能删干净了，承诺却留错了。
+
+---
+
 ## 七十、手动真发吞掉 19 点日报：幂等键必须按触发源隔离（2026-12-05）
 
 > 用户反馈 17:57 群里收到最低价日报，19:00 却没收到。现场证明 cron 正常触发、OneBot 正常，根因是部署验收的手动真发写了「当天唯一」幂等键。修复为按 source 隔离，并用本地 HTTP stub 集成测试证明手动真发不再占用 cron 名额。修复提交 `3f8f75e` 已 CI/Docker/E2E/CD 四绿并上线；按用户选择今天不补发。
@@ -3356,60 +3411,5 @@
 ### 70.7 一句话
 
 > 幂等键不是「今天发过没」的布尔值，而是「谁在今天发过」的身份记录；手动验收一旦和定时任务共用同一个键，定时任务的静默跳过就会被误读成机器人故障——按 source 隔离、用真实发送路径做测试、上线后再用 dry-run 证明没写键，才算闭环。
-
----
-
-## 七十一、同帖双人举报才下架：匿名身份去重、阈值落库与生产探针（2026-12-05）
-
-> 用户要求「单帖有 2 个人及以上的反馈失效直接下架到人工审核」。实现为提交 `3964420`：1 人举报只留反馈记录，2 个不同人举报才转入 `draft` / `feedback-pending` 人工队列；已 CI/Docker/E2E/CD 四绿并上线。
-
-### 71.1 口径：把「一人误伤」和「多人确认」分开
-
-- **现象**：上一版反馈闭环是任何带合法 `postId` 的反馈都立刻调用 `returnPostToManualReview()`，单人误点或恶意连点就能让已发布帖下架；用户要的是 2 人及以上共同确认。
-- **教训**：**审核动作的阈值要和产品语义一一对应**。「有人反馈」是信号，「多人反馈」才是处置依据；阈值判定必须在写路径上执行，不能只靠后台人工看出重复。
-- **落地证据**：`FEEDBACK_TAKE_DOWN_THRESHOLD = 2` 定义在 `src/lib/queries.ts:690`；`tests/queries.test.ts` 新增用例断言 1 人保持 `published`、同人重复仍计 1、第二人后变 `draft` 且 `reviewed_at='feedback-pending'`。
-
-### 71.2 身份口径：匿名系统只能用不可逆 HMAC 判「不同人」
-
-- **现象**：反馈表单没有登录身份，只有 IP / UA / 联系方式；直接存 IP 或 UA 原文会引入隐私面，按周轮换的访客键又会让同人隔天重新计数。
-- **教训**：用**固定标识**的不可逆摘要做去重键：`makeFeedbackReporterKey()` 生成 `HMAC(ip|ua|feedback-reporter)`，复用 `STAT_VISITOR_SALT` / `ADMIN_SECRET` 盐且不按天轮换；库里只存摘要，不存原始 IP / UA。盐轮换会让历史去重失效，但不会泄露身份。
-- **落地证据**：`src/lib/stat.ts:173`；生产探针断言同输入两次生成相同 key、不同 IP/UA 生成不同 key，且摘要不含 `203.0.113` 与 `probe-ua` 字面量。
-
-### 71.3 落点：独立表 + 唯一约束 + 只在阈值到达时下架
-
-- **现象**：不能把身份字段塞进公开反馈表 `feedback`（那里的内容会展示），也不能只在内存里计数；同一人连点需要数据库层幂等。
-- **教训**：新建 `feedback_reports(post_id, reporter_key, feedback_id, created_at)` 并加 `UNIQUE(post_id, reporter_key)`；`applyFeedbackReport()` 先 `INSERT OR IGNORE` 再 `COUNT(*)`，仅当 `count >= 2` 才调用既有 `returnPostToManualReview()`，复用它的原子 WHERE 条件与 `feedback-pending` 哨兵。后台用相关子查询展示「N 人反馈」。
-- **落地证据**：迁移 v37 `feedback_reports_dedupe`、schema 同表定义、后台列表 `reporter_count`；`artifacts/feedback-threshold-fulltest-20261205-194025.log` 全量 695/695 PASS。
-
-### 71.4 并发工作树下的验证与提交隔离
-
-- **现象**：全量测试第一次 693/695，两条失败来自并发 `/interest`→收藏合并：测试要求 `interest/page.tsx` 与 `star-button.tsx` 必须删除，但当时文件还在；随后并发会话删除了 `/api/starred` 等文件，`.next/types` 仍指向旧路由，本地全量 `tsc` 也红。
-- **教训**：① 不要为别人的未完成改动改源码或放宽断言；② 本机 `npm-cli.js` 在 Node 安装目录而非项目 `node_modules`，`check-diff-scope` 又要求 `git` 在 PATH，缺任一都会「工具红」而非代码红；③ 本需求 TS 文件用隔离 tsconfig 验证，干净 runner 的 CI typecheck 才是权威；④ 提交用 `git commit --only -- <8 个显式路径>`，保留并发会话已暂存的 3 个删除，不用 `git add -A`。
-- **落地证据**：`artifacts/feedback-threshold-lint-full-20261205-194119.log`、`artifacts/feedback-threshold-diffscope-20261205-194115.log`（19/19）、`artifacts/feedback-threshold-typecheck-targeted-20261205-194009.log`；CI `47515841570` 的 typecheck 步骤 exit=0。
-
-### 71.5 生产探针：直接调用线上函数，并证明测试数据已清掉
-
-- **现象**：容器里 `docker cp` 返回 0 却看不到文件；镜像没有 `tests/support/loader.mjs`；Node 22 的 `--experimental-strip-types` 对源码中的 extensionless import 仍需解析钩子。
-- **教训**：① 用 `docker exec -i ... sh -lc 'node --input-type=module' < script.mjs` 走 stdin，不依赖 `docker cp` 的假成功；② 解析钩子用 data URL 内嵌，避免依赖镜像里不存在的测试文件；③ 探针必须 `try/finally` 清理测试帖、反馈行与 `feedback_reports`，再用只读脚本二次核对，不能只打印「下架成功」就结束。
-- **落地证据**：`artifacts/feedback-threshold-prod-probe-r3-20261205.log`：`migration v37`、唯一索引存在；1 人 `published`、同人重复仍 1、第二人 `takenDown=true` 且 `draft/feedback-pending`、后台 `reporter_count=2`。`artifacts/feedback-threshold-prod-cleanup-check-20261205.log`：测试帖/反馈/reporter 均为 0，迁移 v37 仍为 1。远端 CI `47515841570` / Docker `47515841536` / E2E `47515841587` / CD `47516066263` 全 success，`artifacts/verify-ci-3964420.json` 为 `mode=full / ok=true / failed=0 / gitCommit=3964420`，CD 对齐文件五处 SHA 均为 `3964420`。
-
-### 71.6 未覆盖项与建议
-
-- **未覆盖 1**：身份口径是 `HMAC(ip|ua)`，同人换网络或换设备可能被算成两人。
-  - **建议 1（推荐）**：保持当前匿名口径，代价是极端场景可能误计，收益是不新增账号绑定与隐私面。
-  - **建议 2**：若后续要求更严格，在登录态可用时另建 `user_id` 维度并优先匹配，匿名 HMAC 作回退；需单独走隐私评审。
-- **未覆盖 2**：阈值硬编码为 2。
-  - **建议 3（推荐）**：保持常量，产品口径就是 2 人，避免运行期配置漂移。
-  - **建议 4**：若运营需要可调，改为带范围校验的环境变量并补负测，不能直接裸改常量了事。
-- **未覆盖 3**：本地全量 `tsc` 受并发 `/interest` 改动遗留的 `.next` 旧生成类型影响。
-  - **建议 5（推荐）**：并发改动收尾后重跑 `node node_modules/typescript/bin/tsc --noEmit`；当前以隔离 typecheck 与 CI 干净 runner 证据放行。
-  - **建议 6**：删路由后先处理 `.next/types` 与 `.next/dev/types` 残留，不要改源码迁就旧类型（呼应 69.5）。
-- **未覆盖 4**：生产探针是函数级调用，不是浏览器表单端到端提交。
-  - **建议 7（推荐）**：保留 CI E2E + 函数级生产探针的组合，避免为探针额外暴露验证码后门。
-  - **建议 8**：若必须端到端，在受控环境用两封真实账号反馈走 `/feedback` 完整表单，并核验 HMAC 与下架结果；代价是需要人机验证环境与真实账号。
-
-### 71.7 一句话
-
-> 匿名反馈的「几个人」不能靠猜，要把身份摘要和阈值一起落到库里：固定 HMAC 防绕日、唯一约束防连点、达到阈值才复用下架动作，最后用会自我清理的生产探针证明不是只在单测里对。
 
 ---
