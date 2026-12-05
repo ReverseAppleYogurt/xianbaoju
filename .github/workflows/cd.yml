@@ -305,23 +305,6 @@ jobs:
             exit 1
           fi
 
-          # 触发 SHA 与 last 末行、锚点、包 manifest、runner manifest 逐字对齐。
-          last_sha=$(grep -Eo 'sha=[0-9a-f]{40} ok=1' "$server_dir/scheduled-deploy.last" | tail -n 1 | sed 's/^sha=//;s/ ok=1$//')
-          anchor_sha=$(sed -n 's/^HEAD=\([0-9a-f]\{40\}\).*/\1/p' "$server_dir/deploy-anchor" | head -n 1)
-          manifest_sha=$(sed -n 's/^commit=//p' "$server_dir/xianbaoju-$SHA.manifest" | head -n 1)
-          runner_sha=$(sed -n 's/^commit=//p' "$evidence_dir/runner-cd-manifest.txt" | head -n 1)
-          if [ "$last_sha" != "$SHA" ] || [ "$anchor_sha" != "$SHA" ] || [ "$manifest_sha" != "$SHA" ] || [ "$runner_sha" != "$SHA" ]; then
-            echo "::error::部署 SHA 未对齐 target=$SHA last=$last_sha anchor=$anchor_sha manifest=$manifest_sha runner=$runner_sha"
-            exit 1
-          fi
-          {
-            echo "target_sha=$SHA"
-            echo "last_sha=$last_sha"
-            echo "anchor_sha=$anchor_sha"
-            echo "manifest_sha=$manifest_sha"
-            echo "runner_sha=$runner_sha"
-          } > "$evidence_dir/deploy-sha-alignment-$SHA.txt"
-
           {
             echo "deploy_rc=$deploy_rc"
             echo "collect_rc=$collect_rc"
@@ -331,6 +314,43 @@ jobs:
             echo "::error::部署/验收或证据回传失败 deploy_rc=$deploy_rc collect_rc=$collect_rc"
             exit 1
           fi
+
+          # 先核对自动写入的三处证据；只有部署真成功才允许改线上锚点。
+          last_sha=$(grep -Eo 'sha=[0-9a-f]{40} ok=1' "$server_dir/scheduled-deploy.last" | tail -n 1 | sed 's/^sha=//;s/ ok=1$//')
+          manifest_sha=$(sed -n 's/^commit=//p' "$server_dir/xianbaoju-$SHA.manifest" | head -n 1)
+          runner_sha=$(sed -n 's/^commit=//p' "$evidence_dir/runner-cd-manifest.txt" | head -n 1)
+          if [ "$last_sha" != "$SHA" ] || [ "$manifest_sha" != "$SHA" ] || [ "$runner_sha" != "$SHA" ]; then
+            echo "::error::部署证据未对齐 target=$SHA last=$last_sha manifest=$manifest_sha runner=$runner_sha"
+            exit 1
+          fi
+
+          # scheduled-deploy.sh 只写 last/bluegreen.active，不写 .deploy-anchor（经验录 42.8）。
+          # CD 成功部署后先备份再同步锚点，随后做四 SHA 对齐断言，避免锚点天然滞后导致假红。
+          ssh "${ssh_opts[@]}" "$remote" "sudo -n env SHA='$SHA' bash -s" <<'ANCHOR_SYNC'
+            set -euo pipefail
+            anchor=/srv/xianbaoju/.deploy-anchor
+            if [ -f "$anchor" ]; then
+              cp -p "$anchor" "$anchor.bak-cd-$SHA-$(date -u +%Y%m%dT%H%M%SZ)"
+            fi
+            {
+              echo "HEAD=$SHA TAG=none DEPLOYED_AT_UTC=$(date -u +%FT%TZ) SOURCE=cd-$SHA"
+            } > "$anchor"
+            chmod 644 "$anchor"
+          ANCHOR_SYNC
+          scp "${ssh_opts[@]}" "${remote}:/srv/xianbaoju/.deploy-anchor" "$server_dir/deploy-anchor"
+
+          anchor_sha=$(sed -n 's/^HEAD=\([0-9a-f]\{40\}\).*/\1/p' "$server_dir/deploy-anchor" | head -n 1)
+          if [ "$anchor_sha" != "$SHA" ]; then
+            echo "::error::部署锚点未对齐 target=$SHA anchor=$anchor_sha"
+            exit 1
+          fi
+          {
+            echo "target_sha=$SHA"
+            echo "last_sha=$last_sha"
+            echo "anchor_sha=$anchor_sha"
+            echo "manifest_sha=$manifest_sha"
+            echo "runner_sha=$runner_sha"
+          } > "$evidence_dir/deploy-sha-alignment-$SHA.txt"
 
       - name: 归档部署证据
         if: ${{ always() && steps.docs.outputs.skip != 'true' && steps.target.outputs.sha != '' }}

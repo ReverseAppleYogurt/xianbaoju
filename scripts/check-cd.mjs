@@ -306,6 +306,16 @@ function runChecks(raw) {
     /tee\s+["']?\$?(?:evidence_dir|EVIDENCE_DIR)\/deploy-console\.log/i.test(text),
     "部署 stdout/stderr 必须落盘 deploy-console.log，供 runner 侧硬失败匹配"
   );
+  const hasAnchorSync =
+    /ANCHOR_SYNC/.test(text) &&
+    /\.bak-cd-\$SHA/.test(text) &&
+    /SOURCE=cd-\$SHA/.test(text) &&
+    /scp[^\n]*\.deploy-anchor[^\n]*deploy-anchor/.test(text);
+  check(
+    "anchor-sync",
+    hasAnchorSync,
+    "成功部署后必须备份并同步 .deploy-anchor，再回传锚点为对齐证据"
+  );
   const skipFail =
     /grep\s+-q\s+['"]SKIP another scheduled deploy holds the lock['"][^\n]*deploy-console\.log/.test(
       text
@@ -324,7 +334,12 @@ function runChecks(raw) {
     /anchor_sha\s*=/.test(text) &&
     /manifest_sha\s*=/.test(text) &&
     /runner_sha\s*=/.test(text);
-  const hasShaGuard = text.includes('!= "$SHA"') && /\bexit\s+1\b/.test(text);
+  const hasShaGuard =
+    text.includes(
+      'if [ "$last_sha" != "$SHA" ] || [ "$manifest_sha" != "$SHA" ] || [ "$runner_sha" != "$SHA" ]'
+    ) &&
+    text.includes('if [ "$anchor_sha" != "$SHA" ]') &&
+    /\bexit\s+1\b/.test(text);
   check(
     "sha-alignment",
     hasShaSources && hasShaGuard,
@@ -409,10 +424,15 @@ const GOOD = [
   `          grep -q 'SKIP another scheduled deploy holds the lock' "$EVIDENCE_DIR/deploy-console.log" && exit 1`,
   `          grep -q 'deploy did not complete' "$EVIDENCE_DIR/deploy-console.log" && exit 1`,
   "          last_sha=$(grep -Eo 'sha=[0-9a-f]{40} ok=1' \"$EVIDENCE_DIR/scheduled-deploy.last\" | tail -n 1 | sed 's/^sha=//;s/ ok=1$//')",
-  "          anchor_sha=$(sed -n 's/^HEAD=\\([0-9a-f]\\{40\\}\\).*/\\1/p' \"$EVIDENCE_DIR/deploy-anchor\" | head -n 1)",
   "          manifest_sha=$(sed -n 's/^commit=//p' \"$EVIDENCE_DIR/xianbaoju-$SHA.manifest\" | head -n 1)",
   "          runner_sha=$(sed -n 's/^commit=//p' \"$EVIDENCE_DIR/runner-cd-manifest.txt\" | head -n 1)",
-  '          if [ "$last_sha" != "$SHA" ] || [ "$anchor_sha" != "$SHA" ] || [ "$manifest_sha" != "$SHA" ] || [ "$runner_sha" != "$SHA" ]; then exit 1; fi',
+  '          if [ "$last_sha" != "$SHA" ] || [ "$manifest_sha" != "$SHA" ] || [ "$runner_sha" != "$SHA" ]; then exit 1; fi',
+  "          ANCHOR_SYNC=1",
+  '          cp -p "$anchor" "$anchor.bak-cd-$SHA-$(date -u +%Y%m%dT%H%M%SZ)"',
+  '          echo "HEAD=$SHA TAG=none DEPLOYED_AT_UTC=$(date -u +%FT%TZ) SOURCE=cd-$SHA" > "$anchor"',
+  '          scp /srv/xianbaoju/.deploy-anchor "$EVIDENCE_DIR/deploy-anchor"',
+  "          anchor_sha=$(sed -n 's/^HEAD=\\([0-9a-f]\\{40\\}\\).*/\\1/p' \"$EVIDENCE_DIR/deploy-anchor\" | head -n 1)",
+  '          if [ "$anchor_sha" != "$SHA" ]; then exit 1; fi',
   '          { echo "target_sha=$SHA"; echo "last_sha=$last_sha"; echo "anchor_sha=$anchor_sha"; echo "manifest_sha=$manifest_sha"; echo "runner_sha=$runner_sha"; } > "$EVIDENCE_DIR/deploy-sha-alignment-$SHA.txt"',
   '          bash scripts/verify-deployment.sh | tee "artifacts/cd-$SHA/verify-deployment-$SHA.log"',
   '          echo "PASS sha=$SHA verify=deploy/verify-deployment.sh"',
@@ -522,11 +542,12 @@ const BAD_CASES = [
         '"$EVIDENCE_DIR/scheduled-deploy.log" && exit 1'
       ),
   ],
+  ["anchor-sync", (s) => s.replace(".bak-cd-$SHA-$(date", ".bak-$SHA-$(date")],
   [
     "sha-alignment",
     (s) =>
       s.replace(
-        'if [ "$last_sha" != "$SHA" ] || [ "$anchor_sha" != "$SHA" ] || [ "$manifest_sha" != "$SHA" ] || [ "$runner_sha" != "$SHA" ]; then exit 1; fi',
+        'if [ "$last_sha" != "$SHA" ] || [ "$manifest_sha" != "$SHA" ] || [ "$runner_sha" != "$SHA" ]; then exit 1; fi',
         "if false; then exit 1; fi"
       ),
   ],
