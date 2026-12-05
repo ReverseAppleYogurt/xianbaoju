@@ -295,15 +295,13 @@ jobs:
           ssh "${ssh_opts[@]}" "$remote" "sudo -n rm -rf '$remote_stage'" >/dev/null 2>&1 || true
 
           # #49/#50：workflow 绿不等于生产真更新。锁冲突 SKIP 与未完成必须硬失败。
-          # 服务器日志与 runner 控制台都查：SKIP 写服务器日志，未完成句子由 runner 侧 ssh 输出。
-          if grep -q 'SKIP another scheduled deploy holds the lock' "$server_dir/scheduled-deploy.log" ||
-             grep -q 'SKIP another scheduled deploy holds the lock' "$evidence_dir/deploy-console.log"; then
-            echo "::error::部署因持锁被 SKIP，未真正更新生产 sha=$SHA"
+          # 只查本次 CD 新落盘的 deploy-console.log：服务器日志含历史 SKIP，全量 grep 会误伤后续成功部署。
+          if grep -q 'SKIP another scheduled deploy holds the lock' "$evidence_dir/deploy-console.log"; then
+            echo "::error::本次部署因持锁被 SKIP，未真正更新生产 sha=$SHA"
             exit 1
           fi
-          if grep -q 'deploy did not complete' "$server_dir/scheduled-deploy.log" ||
-             grep -q 'deploy did not complete' "$evidence_dir/deploy-console.log"; then
-            echo "::error::部署包未被消费 sha=$SHA"
+          if grep -q 'deploy did not complete' "$evidence_dir/deploy-console.log"; then
+            echo "::error::本次部署包未被消费 sha=$SHA"
             exit 1
           fi
 

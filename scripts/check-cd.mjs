@@ -306,20 +306,18 @@ function runChecks(raw) {
     /tee\s+["']?\$?(?:evidence_dir|EVIDENCE_DIR)\/deploy-console\.log/i.test(text),
     "部署 stdout/stderr 必须落盘 deploy-console.log，供 runner 侧硬失败匹配"
   );
-  const skipGreps =
-    text.match(/grep\s+-q\s+['"]SKIP another scheduled deploy holds the lock['"]/g) || [];
-  const hasSkipFail = skipGreps.length >= 2 && /\bexit\s+1\b/.test(text);
-  check(
-    "skip-fail",
-    hasSkipFail,
-    "锁冲突 SKIP 必须在服务器日志与 runner 控制台都被硬匹配并令 job FAIL"
-  );
-  const incompleteGreps = text.match(/grep\s+-q\s+['"]deploy did not complete['"]/g) || [];
-  const hasIncompleteFail = incompleteGreps.length >= 2 && /\bexit\s+1\b/.test(text);
+  const skipFail =
+    /grep\s+-q\s+['"]SKIP another scheduled deploy holds the lock['"][^\n]*deploy-console\.log/.test(
+      text
+    ) && /\bexit\s+1\b/.test(text);
+  check("skip-fail", skipFail, "本次部署的 SKIP 必须在 deploy-console.log 中被硬匹配并令 job FAIL");
+  const incompleteFail =
+    /grep\s+-q\s+['"]deploy did not complete['"][^\n]*deploy-console\.log/.test(text) &&
+    /\bexit\s+1\b/.test(text);
   check(
     "incomplete-fail",
-    hasIncompleteFail,
-    "deploy did not complete 必须在服务器日志与 runner 控制台都被硬匹配并令 job FAIL"
+    incompleteFail,
+    "本次部署的 deploy did not complete 必须在 deploy-console.log 中被硬匹配并令 job FAIL"
   );
   const hasShaSources =
     /last_sha\s*=/.test(text) &&
@@ -408,9 +406,7 @@ const GOOD = [
   '          scp /var/lib/xianbaoju/scheduled-deploy.last "$EVIDENCE_DIR/scheduled-deploy.last"',
   '          scp /tmp/xbj-deploy/done/xianbaoju-$SHA.manifest "$EVIDENCE_DIR/xianbaoju-$SHA.manifest"',
   '          ANCHOR_SPEC="/srv/xianbaoju/.deploy-anchor:deploy-anchor"',
-  `          grep -q 'SKIP another scheduled deploy holds the lock' "$EVIDENCE_DIR/scheduled-deploy.log" && exit 1`,
   `          grep -q 'SKIP another scheduled deploy holds the lock' "$EVIDENCE_DIR/deploy-console.log" && exit 1`,
-  `          grep -q 'deploy did not complete' "$EVIDENCE_DIR/scheduled-deploy.log" && exit 1`,
   `          grep -q 'deploy did not complete' "$EVIDENCE_DIR/deploy-console.log" && exit 1`,
   "          last_sha=$(grep -Eo 'sha=[0-9a-f]{40} ok=1' \"$EVIDENCE_DIR/scheduled-deploy.last\" | tail -n 1 | sed 's/^sha=//;s/ ok=1$//')",
   "          anchor_sha=$(sed -n 's/^HEAD=\\([0-9a-f]\\{40\\}\\).*/\\1/p' \"$EVIDENCE_DIR/deploy-anchor\" | head -n 1)",
@@ -518,6 +514,14 @@ const BAD_CASES = [
     (s) => s.replace("grep -q 'SKIP another scheduled deploy holds the lock'", "grep -q 'never'"),
   ],
   ["incomplete-fail", (s) => s.replace("grep -q 'deploy did not complete'", "grep -q 'never'")],
+  [
+    "skip-fail",
+    (s) =>
+      s.replaceAll(
+        '"$EVIDENCE_DIR/deploy-console.log" && exit 1',
+        '"$EVIDENCE_DIR/scheduled-deploy.log" && exit 1'
+      ),
+  ],
   [
     "sha-alignment",
     (s) =>
