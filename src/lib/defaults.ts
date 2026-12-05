@@ -3,6 +3,15 @@ import { cleanDetailText, looksPolluted } from "./detail-text";
 import { purgeDemoOnce } from "./demo-purge";
 import { stamp, stampMinutesAgo } from "./format";
 
+/**
+ * 2026-12-05 运营策略：默认不设前置人工审核。
+ * 只有明确设为 0 时才关闭旧的「启动期质量复检把新采集帖打回 draft」闸门；
+ * 默认保留旧分支以兼容既有回归测试与迁移回滚，生产通过 .env.local 显式切到新策略。
+ */
+export function prePublishManualReview(): boolean {
+  return process.env.PREPUBLISH_MANUAL_REVIEW !== "0";
+}
+
 type ChannelSeed = {
   slug: string;
   name: string;
@@ -645,27 +654,26 @@ export function ensureDefaults(db: Database) {
   // 品牌改名：历史手发线报的来源名同步
   db.run(`UPDATE posts SET source_name = '线报局' WHERE source_name IN ('自嗨线报', '辞盈线报')`);
 
-  // 早期用「红包」关键词抓到的抽奖/助力内容噪音太大：源下线，内容转草稿
+  // 早期用「红包」关键词抓到的抽奖/助力内容噪音太大：源下线（与新审核策略无关，始终执行）
   db.run(`DELETE FROM sources WHERE name = '微博搜索 · 红包'`);
-  db.run(`UPDATE posts SET status = 'draft' WHERE source_name = '微博搜索 · 红包'`);
 
-  // 微博搜索的条目按当前规则复检：有价格/优惠信号的发布，没有的转草稿（幂等）。
-  // reviewed_at <> '' 的是人工 approve/reject 过的帖：跳过，避免每次冷启动/蓝绿切流
-  // 把人工成果重新判级打回 draft（2026-11-22 草稿堆积根因）。
-  // 新采集帖（入库即 published、reviewed_at='')仍会被复检降级，质量闸门不失效。
-  const strongDeal =
-    /([¥￥]\s*\d+|\d+(?:\.\d+)?\s*元|券|折|立减|满\s*\d+|到手|补贴|津贴|秒杀|特价|直降|清仓|免单|口令|密令|红包|优惠|免配送费|半价|便宜|拍\s*\d+\s*件)/;
-  const junk = /(\/\/@|抽奖|抽中|抽到|好运来袭|洗洗眼|复活|助力|接龙|互粉|帮我|蹲|我猜对)/;
-  const weiboRows =
-    db.exec(
-      "SELECT id, title FROM posts WHERE source_name LIKE '微博搜索%' AND reviewed_at = ''"
-    )[0]?.values ?? [];
-  for (const row of weiboRows) {
-    const id = Number(row[0]);
-    const title = String(row[1] ?? "");
-    const keep =
-      strongDeal.test(title) && !junk.test(title) && title.replace(/\s+/g, "").length >= 12;
-    db.run("UPDATE posts SET status = ? WHERE id = ?", [keep ? "published" : "draft", id]);
+  if (prePublishManualReview()) {
+    // 旧策略：启动期按标题规则复检并降级。新策略默认跳过，避免把已发布的采集帖重新塞回人工队列。
+    // reviewed_at <> '' 的是人工 approve/reject 过的帖，旧策略也跳过。
+    const strongDeal =
+      /([¥￥]\s*\d+|\d+(?:\.\d+)?\s*元|券|折|立减|满\s*\d+|到手|补贴|津贴|秒杀|特价|直降|清仓|免单|口令|密令|红包|优惠|免配送费|半价|便宜|拍\s*\d+\s*件)/;
+    const junk = /(\/\/@|抽奖|抽中|抽到|好运来袭|洗洗眼|复活|助力|接龙|互粉|帮我|蹲|我猜对)/;
+    const weiboRows =
+      db.exec(
+        "SELECT id, title FROM posts WHERE source_name LIKE '微博搜索%' AND reviewed_at = ''"
+      )[0]?.values ?? [];
+    for (const row of weiboRows) {
+      const id = Number(row[0]);
+      const title = String(row[1] ?? "");
+      const keep =
+        strongDeal.test(title) && !junk.test(title) && title.replace(/\s+/g, "").length >= 12;
+      db.run("UPDATE posts SET status = ? WHERE id = ?", [keep ? "published" : "draft", id]);
+    }
   }
 
   // 旧版正文兜底把整页模板（面包屑/举报/版权声明/评论区/内联脚本）抓进了 content：清洗一遍（幂等）
@@ -685,17 +693,20 @@ export function ensureDefaults(db: Database) {
     }
   }
 
-  // 论坛栏目（赚客吧/小嘀咕）初版把闲聊帖也收了：无价格/优惠信号或过短的转草稿（幂等）
-  // 同样跳过人工审核过的帖（reviewed_at <> ''）。
-  const forumRows =
-    db.exec(
-      "SELECT id, title FROM posts WHERE source_name IN ('线报酷 · 赚客吧', '线报酷 · 小嘀咕') AND reviewed_at = ''"
-    )[0]?.values ?? [];
-  for (const row of forumRows) {
-    const id = Number(row[0]);
-    const title = String(row[1] ?? "");
-    const keep = strongDeal.test(title) && title.replace(/\s+/g, "").length >= 8;
-    db.run("UPDATE posts SET status = ? WHERE id = ?", [keep ? "published" : "draft", id]);
+  if (prePublishManualReview()) {
+    // 旧策略的论坛源复检；新策略默认跳过。
+    const forumStrongDeal =
+      /([¥￥]\s*\d+|\d+(?:\.\d+)?\s*元|券|折|立减|满\s*\d+|到手|补贴|津贴|秒杀|特价|直降|清仓|免单|口令|密令|红包|优惠|免配送费|半价|便宜|拍\s*\d+\s*件)/;
+    const forumRows =
+      db.exec(
+        "SELECT id, title FROM posts WHERE source_name IN ('线报酷 · 赚客吧', '线报酷 · 小嘀咕') AND reviewed_at = ''"
+      )[0]?.values ?? [];
+    for (const row of forumRows) {
+      const id = Number(row[0]);
+      const title = String(row[1] ?? "");
+      const keep = forumStrongDeal.test(title) && title.replace(/\s+/g, "").length >= 8;
+      db.run("UPDATE posts SET status = ? WHERE id = ?", [keep ? "published" : "draft", id]);
+    }
   }
 
   // 清理早期版本遗留的「示例源」（从未运行过才删，避免误删有人配过的）

@@ -9,7 +9,12 @@ export const metadata = { robots: { index: false, follow: false } };
 export default async function AdminFeedback() {
   const reports = await listPendingFeedbackReports(100);
   const titles = new Map(
-    (await getPostsByIds(reports.map((r) => r.post_id))).map((p) => [p.id, p.title])
+    (
+      await getPostsByIds(
+        reports.map((r) => r.post_id),
+        ["published", "draft"]
+      )
+    ).map((p) => [p.id, p.title])
   );
   const rows = reports.map((report) => ({ report, title: titles.get(report.post_id) ?? "" }));
 
@@ -18,7 +23,8 @@ export default async function AdminFeedback() {
       <div className="section-title" style={{ marginTop: 0 }}>
         失效举报
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0, marginLeft: 10 }}>
-          用户从线报详情页提交的「举报失效 / 反馈」，一键撤下后帖子进回收站
+          用户从线报详情页提交的「举报失效 /
+          反馈」会自动让该帖回到后台待审核队列；可在此一键撤下，或到帖子管理中复核后通过
         </span>
       </div>
 
@@ -56,13 +62,8 @@ export default async function AdminFeedback() {
                     确认失效并撤下
                   </button>
                 </form>
-                <a
-                  className="mini-btn"
-                  href={`/p/${report.post_id}`}
-                  target="_blank"
-                  rel="noreferrer"
-                >
-                  查看线报 ↗
+                <a className="mini-btn" href="/admin" target="_blank" rel="noreferrer">
+                  去人工审核 ↗
                 </a>
               </div>
             </div>

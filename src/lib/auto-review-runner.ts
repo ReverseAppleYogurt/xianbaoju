@@ -11,7 +11,12 @@
  */
 import { applyAutoReviewAtomic } from "./db";
 import { judgePost, type AiJudge, type ReviewVerdict } from "./auto-review.ts";
-import { getPostStatusForReview, listAdminPosts, listRecentAutoReviewedIds } from "./queries";
+import { prePublishManualReview } from "./defaults";
+import {
+  getPostStatusForReview,
+  listAutoReviewCandidates,
+  listRecentAutoReviewedIds,
+} from "./queries";
 import { stamp } from "./format";
 
 const AI_TIMEOUT_MS = 8_000;
@@ -102,10 +107,11 @@ export async function runAutoReviewOnce(force = false): Promise<AutoReviewRunRes
   };
   if (!cfg.enabled && !force) return base;
 
-  // 多取一些候选再过滤冷却，避免一批 keep 草稿长期霸占 limit 名额造成「草稿饥饿」
+  // 多取一些候选再过滤冷却，避免一批 keep 草稿长期霸占 limit 名额造成「草稿饥饿」。
+  // 只取 reviewed_at='' 的帖：用户反馈转入人工的帖带 feedback-pending 标记，禁止自动审核抢先放行。
   const cooldownMinutes = 720; // 12 小时内已判定（含 shadow/keep）的帖子跳过，杜绝重复烧 AI / 重复写日志
   const [pool, cooled] = await Promise.all([
-    listAdminPosts("draft", Math.min(cfg.limit * 4, 200)),
+    listAutoReviewCandidates(Math.min(cfg.limit * 4, 200)),
     listRecentAutoReviewedIds(cooldownMinutes, 500),
   ]);
   const drafts = pool.filter((p) => !cooled.has(p.id)).slice(0, cfg.limit);
@@ -128,18 +134,26 @@ export async function runAutoReviewOnce(force = false): Promise<AutoReviewRunRes
     }
     base.scanned++;
 
-    const apply = cfg.mode === "enforce" && verdict.action !== "keep";
+    // 2026-12-05 新策略：不再前置转人工。模糊/软信号/AI 失败都直接发布，
+    // 只有事后用户反馈或投诉才把帖子转回人工队列。旧策略可通过 PREPUBLISH_MANUAL_REVIEW=1 恢复。
+    const effectiveAction =
+      !prePublishManualReview() && verdict.action === "keep" ? "approve" : verdict.action;
+    const reasons =
+      effectiveAction === verdict.action
+        ? verdict.reasons
+        : [...verdict.reasons, "新策略：不设前置人工审核，直接发布；用户反馈/投诉后再转入人工队列"];
+    const apply = cfg.mode === "enforce" && effectiveAction !== "keep";
 
     // 原子：状态变更 + 审计日志同一事务；applied 由真实 UPDATE 影响行数决定（并发安全）
     const applied = await applyAutoReviewAtomic({
       postId: p.id,
-      nextStatus: apply ? (verdict.action === "approve" ? "published" : "trash") : undefined,
+      nextStatus: apply ? (effectiveAction === "approve" ? "published" : "trash") : undefined,
       log: {
         postTitle: p.title,
         postContent: p.content,
         postSourceUrl: p.source_url,
-        action: verdict.action,
-        reasons: JSON.stringify(verdict.reasons),
+        action: effectiveAction,
+        reasons: JSON.stringify(reasons),
         mode: cfg.mode,
         engine: verdict.engine,
         signal: JSON.stringify(verdict.signal),
@@ -153,7 +167,7 @@ export async function runAutoReviewOnce(force = false): Promise<AutoReviewRunRes
       continue;
     }
 
-    if (applied && verdict.action === "approve") {
+    if (applied && effectiveAction === "approve") {
       // 通过走发布 SSE：与 actions.ts 的 announce 同一口径（trash/keep 不推送）
       const { publish } = await import("./bus");
       const { getPost } = await import("./queries");
@@ -176,8 +190,8 @@ export async function runAutoReviewOnce(force = false): Promise<AutoReviewRunRes
       }
     }
 
-    if (verdict.action === "approve") base.approved++;
-    else if (verdict.action === "delete") base.deleted++;
+    if (effectiveAction === "approve") base.approved++;
+    else if (effectiveAction === "delete") base.deleted++;
     else base.kept++;
   }
 

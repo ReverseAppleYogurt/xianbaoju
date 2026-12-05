@@ -3,7 +3,12 @@
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { addFeedback, getPost, recentFeedbackExists } from "@/lib/queries";
+import {
+  addFeedback,
+  getPost,
+  recentFeedbackExists,
+  returnPostToManualReview,
+} from "@/lib/queries";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { requireHumanVerification } from "@/lib/human-guard";
@@ -71,6 +76,9 @@ export async function submitFeedbackAction(formData: FormData) {
   const targetPost = postId ? await getPost(postId) : undefined;
 
   await addFeedback({ content, contact, pageUrl, postId: targetPost ? postId : 0 });
+  // 2026-12-05 策略：前置不再人工审核；只有用户反馈/投诉才把对应已发布帖转回人工队列。
+  // getPost 只返回 published，returnPostToManualReview 再带条件写一次，防并发重复转入。
+  if (targetPost) await returnPostToManualReview(postId);
 
   revalidatePath("/feedback");
   redirect("/feedback?ok=1");

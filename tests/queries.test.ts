@@ -516,6 +516,42 @@ test("人工审核标记：setPostStatus reviewed=true 写 reviewed_at，默认�
   assert.ok(reviewedAt && reviewedAt.length > 0, "人工审核应写 reviewed_at 时间戳");
 });
 
+test("用户反馈把已发布帖转回人工队列，并打上 feedback-pending 标记", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "被举报线报", status: "published" });
+  assert.equal(await queries.returnPostToManualReview(id), true);
+  const row = await db.one<{ status: string; reviewed_at: string }>(
+    "SELECT status, reviewed_at FROM posts WHERE id = ?",
+    [id]
+  );
+  assert.equal(row?.status, "draft");
+  assert.equal(row?.reviewed_at, "feedback-pending");
+  assert.equal(await queries.returnPostToManualReview(id), false, "重复反馈不应重复转入");
+  const candidates = await queries.listAutoReviewCandidates(50);
+  assert.equal(
+    candidates.some((p) => p.id === id),
+    false,
+    "反馈转入的人工队列不能被自动审核候选捞走"
+  );
+});
+
+test("已转入人工队列的举报帖仍可一键撤下", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "举报后进人工队列", status: "published" });
+  await queries.returnPostToManualReview(id);
+  const fid = await queries.addFeedback({
+    content: "券已失效",
+    contact: "",
+    pageUrl: "",
+    postId: id,
+  });
+  assert.equal(await queries.resolveFeedbackReport(fid, id), true);
+  assert.equal(
+    (await db.one<{ status: string }>("SELECT status FROM posts WHERE id = ?", [id]))?.status,
+    "trash"
+  );
+});
+
 test("人工审核标记：posts.reviewed_at 列存在且默认空串", async () => {
   await freshDb();
   const cols = await db.all<{ name: string }>("PRAGMA table_info(posts)");

@@ -95,6 +95,29 @@ test("启动复检：论坛源路径同样免疫人工审核帖", async () => {
   db.close();
 });
 
+test("新策略：PREPUBLISH_MANUAL_REVIEW=0 时启动复检不再把已发布帖打回 draft", async () => {
+  const previous = process.env.PREPUBLISH_MANUAL_REVIEW;
+  process.env.PREPUBLISH_MANUAL_REVIEW = "0";
+  try {
+    const db = await freshDb();
+    const rawPublished = addPost(db, { title: JUNK, status: "published", reviewedAt: "" });
+    const feedbackDraft = addPost(db, {
+      title: DEAL,
+      status: "draft",
+      reviewedAt: "feedback-pending",
+    });
+
+    ensureDefaults(db);
+
+    assert.equal(statusOf(db, rawPublished), "published", "新策略不再前置转人工");
+    assert.equal(statusOf(db, feedbackDraft), "draft", "反馈转入的人工队列不因启动复检被自动发布");
+    db.close();
+  } finally {
+    if (previous === undefined) delete process.env.PREPUBLISH_MANUAL_REVIEW;
+    else process.env.PREPUBLISH_MANUAL_REVIEW = previous;
+  }
+});
+
 test("启动复检：人工 reject 的草稿（reviewed_at 非空）保持 draft 不被强标题规则复活", async () => {
   const db = await freshDb();
   const rejected = addPost(db, { title: DEAL, status: "draft", reviewedAt: "2026-11-22 11:00:00" });

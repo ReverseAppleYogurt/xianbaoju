@@ -304,16 +304,18 @@ export async function listNewer(since: number, slug?: string, limit = PAGE_SIZE)
 
 /** 按 id 批量取已发布帖的展示字段（后台统计页按 target_id 拼标题，避免逐条 getPost 的 N+1） */
 export async function getPostsByIds(
-  ids: number[]
+  ids: number[],
+  statuses: string[] = ["published"]
 ): Promise<{ id: number; title: string; channelSlug: string }[]> {
   const unique = [...new Set(ids.filter((n) => Number.isSafeInteger(n) && n > 0))].slice(0, 100);
-  if (!unique.length) return [];
+  if (!unique.length || !statuses.length) return [];
   const marks = unique.map(() => "?").join(",");
+  const statusMarks = statuses.map(() => "?").join(",");
   const rows = await all<{ id: number; title: string; channelSlug: string }>(
     `SELECT p.id, p.title, c.slug AS channelSlug
        FROM posts p LEFT JOIN channels c ON c.id = p.channel_id
-      WHERE p.id IN (${marks}) AND p.status = 'published'`,
-    unique
+      WHERE p.id IN (${marks}) AND p.status IN (${statusMarks})`,
+    [...unique, ...statuses]
   );
   return rows.map((r) => ({
     id: Number(r.id),
@@ -706,12 +708,12 @@ export async function listFeedback(limit = 100): Promise<FeedbackRow[]> {
   );
 }
 
-/** 后台反馈列表：只显示未处理且带有效 post_id 的举报，避免运营处理已撤下的线报 */
+/** 后台反馈列表：未处理且带有效 post_id 的举报；帖子已因举报转入 draft 时也要继续可见 */
 export async function listPendingFeedbackReports(limit = 100): Promise<FeedbackRow[]> {
   return all<FeedbackRow>(
     `SELECT f.id, f.content, f.contact, f.page_url, f.post_id, f.status, f.created_at
      FROM feedback f JOIN posts p ON p.id = f.post_id
-     WHERE f.status = 'open' AND f.post_id > 0 AND p.status = 'published'
+     WHERE f.status = 'open' AND f.post_id > 0 AND p.status IN ('published', 'draft')
      ORDER BY f.created_at DESC, f.id DESC LIMIT ?`,
     [limit]
   );
@@ -722,7 +724,23 @@ export async function setFeedbackStatus(id: number, status: string) {
 }
 
 /**
- * 原子处理失效举报：一条 SQL 同时校验「反馈未处理 + 反馈指向该帖 + 帖仍是 published」，
+ * 用户反馈/投诉后把已发布帖原子转回人工审核队列。
+ * reviewed_at 用 feedback-pending 哨兵而非时间戳：启动复检和自动审核都会跳过它，
+ * 后台人工通过/驳回时会改写成正常时间戳。WHERE status='published' 保证同一帖只触发一次。
+ */
+export async function returnPostToManualReview(postId: number): Promise<boolean> {
+  if (!Number.isSafeInteger(postId) || postId <= 0) return false;
+  return (
+    (await runWithChanges(
+      `UPDATE posts SET status = 'draft', reviewed_at = 'feedback-pending'
+        WHERE id = ? AND status = 'published'`,
+      [postId]
+    )) > 0
+  );
+}
+
+/**
+ * 原子处理失效举报：一条 SQL 同时校验「反馈未处理 + 反馈指向该帖 + 帖仍是 published/draft」，
  * 两个 UPDATE 都带 WHERE 条件，避免检查与写入之间被并发撤下/重复点击造成越权或重复关单。
  * 返回 true 表示确实撤下了一条，false 表示已被处理或帖子状态已变。
  */
@@ -742,10 +760,10 @@ export async function resolveFeedbackReport(feedbackId: number, postId: number):
     const postChanged = db
       .prepare(
         `UPDATE posts SET status = 'trash', reviewed_at = ?
-         WHERE id = ? AND status = 'published'`
+         WHERE id = ? AND status IN ('published', 'draft')`
       )
       .run(stamp(), postId).changes;
-    if (!postChanged) throw new Error("反馈指向的帖子已不在 published，回滚关单");
+    if (!postChanged) throw new Error("反馈指向的帖子已不在 published/draft，回滚关单");
     return true;
   })();
 }
@@ -779,6 +797,27 @@ export async function listAdminPosts(status?: string, limit = 60) {
     ...params,
     limit,
   ]);
+}
+
+/**
+ * 自动审核候选：只取尚未人工处理过的 draft。
+ * 用户反馈转入人工的帖带 reviewed_at='feedback-pending'，必须排除，
+ * 否则自动审核会在 enforce 模式下把尚未人工复核的举报帖重新自动放行。
+ */
+export async function listAutoReviewCandidates(limit: number) {
+  return all<{
+    id: number;
+    title: string;
+    content: string;
+    source_url: string;
+    platform: string;
+    price: number | null;
+  }>(
+    `SELECT id, title, content, source_url, platform, price
+       FROM posts WHERE status = 'draft' AND reviewed_at = ''
+      ORDER BY published_at DESC, id DESC LIMIT ?`,
+    [limit]
+  );
 }
 
 export async function createPost(input: {
