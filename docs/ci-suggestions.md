@@ -873,3 +873,13 @@
 - **建议约束**：在 `scripts/check-cd.mjs` / `.github/workflows/cd.yml` 的部署后阶段增加硬断言：从服务器读取 `/var/lib/xianbaoju/scheduled-deploy.last` 的 `sha=` 与 `/srv/xianbaoju/.deploy-anchor` 的 `HEAD=`，二者及 `cd-manifest.txt` 的 commit 必须与触发 SHA 逐字相等，任一不等即 job FAIL 并把三份原始文本上传为 `artifacts/cd-<sha>/` 证据；对 `scheduled-deploy.last` 的写入加有限等待/重试（队列可能积压），但不得用「探活 200」替代 SHA 对齐。配套负测：模拟 last sha 不一致、锚点缺失、manifest 与触发 SHA 不一致三种情况必须红。
 - **豁免风险**：并发会话可能在同一次部署窗口内推进 HEAD 并写入更高 SHA，导致 deploy job 因 SHA 不匹配误判；应固定「本次触发 SHA」作为唯一比对目标，并在日志里同时打印当前 HEAD 供人工判断，不自动改判为成功。纯文档/空提交跳过的分支仍沿用现有逻辑，不纳入本断言。
 - **当前状态**：本次未改任何 CD 门禁脚本；已人工修复nodemailer 缺失并验证发信链路持久可用，锚点同步另行处理。交人落地。
+
+---
+
+## #50 CI 建议单：CD 锁冲突 `SKIP` 仍报 success，部署器需要显式 skipped 状态（2026-12-05，AI 提；交人落地）
+
+- **复发问题**：同类「CD 显示成功但生产未更新」再次出现。61.4 是追加日志历史行命中，62.6 是线上判据太弱，本次是 scheduled-deploy 因另一部署持锁而 `SKIP`，根本没执行，CD 仍 `success`。根因层级：外循环可观测性缺口——CD 只检查 workflow 退出码，未把部署器的 `SKIP` 状态当成失败，也未做 SHA 对齐。
+- **现场证据**：`5622fbb` 的 CD run `47383590737` 结论 `success`，日志含 `SKIP another scheduled deploy holds the lock`；线上 `/about` 仍含「最近更新 / v0.9.37」。手动从 `/tmp/xbj-deploy/done/xianbaoju-5622fbb...tar.gz` 执行 `scheduled-deploy.sh --now` 后，`DEPLOY_OK`、磁盘护栏 8GB→prune→16GB、active 最终 `ciying-web-g:3001`，锚点同步为 `HEAD=5622fbb… SOURCE=manual-deploy-5622fbb-sync`，线上页面旧文案清零。
+- **建议约束**：在 `.github/workflows/cd.yml` 的日志消费阶段对 `SKIP` / `holds the lock` 硬匹配即 FAIL，并回传原始日志为 `artifacts/cd-<sha>/`；同时落地 #49 的 SHA 对齐断言（last 末行、`.deploy-anchor`、`cd-manifest.txt` 与触发 SHA 逐字相等）。配套负测：模拟持锁跳过、last 末行 SHA 不一致、锚点缺失三种情况必须红。
+- **豁免风险**：并发部署窗口内可能出现合法的「同 SHA 已由另一次部署完成」；应固定触发 SHA 比对，并要求 last 末行确有该 SHA 的 `ok=1` 才算成功，不能用 active 探活 200 替代。
+- **当前状态**：本次仅记录经验，未改 `cd.yml` 或 scheduled-deploy；人工重放与页面验收已完成。交人落地。

@@ -3025,3 +3025,38 @@
 ### 62.9 一句话
 
 > 删弹层要连组件文件、全部调用点和文档一起收口，删组件时把 `target` / `rel` / `key` 逐项搬回原生标签；本机 safe-delete 拦 `Remove-Item` 且 cmd.exe 被禁时用 .NET `File.Delete` 精确删；CD 显示 success 不算上线，线上判据要选「旧标签不存在」而不是「新标签存在」。
+
+---
+
+## 六十三、CD success 里的 `SKIP`：锁冲突静默跳过与「锚点+页面」双验收（2026-12-05）
+
+> 提交 `5622fbb` 的 CD run `47383590737` 显示 `success`，但日志含 `SKIP another scheduled deploy holds the lock`，线上仍是旧版；手动从 done 包重部署并核对锚点与页面内容才真正生效。这是继 61.4（日志历史行命中）与 62.6（线上判据太弱）之后，同类「CD 假绿」的又一种形态：部署器根本没执行，却报了成功。
+
+### 63.1 现象：success 但包被跳过
+
+- **现象**：CD run `47383590737` 结论 `success`，但 scheduled-deploy 日志出现 `SKIP another scheduled deploy holds the lock`；线上 `https://xianbaoju.com/about` 仍含「最近更新 / v0.9.37」，说明 `5622fbb` 没有真正上线。
+- **教训**：**CD conclusion 只证明 workflow 自身退出码 0，不证明部署发生**。日志里出现 `SKIP` / `holds the lock` 必须视为「本次未部署」，按失败或未完成处理，不能因为 job 绿就宣布发布。
+- **落地证据**：CI / Docker / E2E 在 `5622fbb` 全 success，`artifacts/verify-ci-5622fbb.json` 为 `mode=full/ok=true/failed=0/gitCommit=5622fbb`；但 CD 日志的 `SKIP` 行与线上旧页面同时存在。
+
+### 63.2 教训：锁冲突不会自动补跑，必须现场重放
+
+- **现象**：并发部署占用锁时，scheduled-deploy 选择跳过而不是排队等待；CD 没有把跳过转成失败，也没有后续补偿。
+- **教训**：**看到 `SKIP` 就人工重放目标包，并先确认队列里没有其他 scheduled-deploy 在跑**。重放要用 done 目录里对应 SHA 的 tar 包显式 `--now`，不要只依赖 cron 队列；重放期间磁盘护栏可能真实触发，属预期行为。
+- **落地证据**：从 `/tmp/xbj-deploy/done/xianbaoju-5622fbb...tar.gz` 执行 `sudo nohup scheduled-deploy.sh --now <pkg>`；`DISK_PREFLY free=8GB` 低于 12GB 阈值 → 保守清理 → `DISK_AFTER_PRUNE free=16GB` → `DEPLOY_OK`，active 先切 `ciying-web|3000`；随后 cron 又从队列触发同一 SHA 二次部署，最终 active=`ciying-web-g|3001`。日志末尾 `mv: ... same file` 是 done→done 自移动的无害报错。
+
+### 63.3 落地证据：锚点与页面双验收
+
+- `.deploy-anchor` 先备份，再同步为 `HEAD=5622fbb… SOURCE=manual-deploy-5622fbb-sync`。
+- 线上 `https://xianbaoju.com/about` 对「最近更新」与 `v0.9.37` 的 grep 均为 0；首页 200；`/group-qr.jpg` 仍 200 `image/jpeg`。
+- 四个 workflow 全绿是代码质量证据，不是部署证据；部署结论只能由 `DEPLOY_OK`、锚点 SHA 与线上页面三者共同给出。
+
+### 63.4 未覆盖项与建议
+
+- **现象**：当前 CD 仍可能在锁冲突时输出 success，人工不查日志就会漏掉未发布的提交。
+- **建议 1（推荐）**：在 `.github/workflows/cd.yml` 的部署日志消费阶段对 `SKIP` / `holds the lock` 做硬匹配，命中即 job FAIL，并把原始日志回传为 `artifacts/cd-<sha>/`；与 #49 的 SHA 对齐断言合并落地。
+- **建议 2**：让 scheduled-deploy 把跳过写成结构化结果（如 `status=skipped reason=lock sha=<sha>`）写入 last/manifest，CD 只认 `status=deployed`；代价是改部署器，需单独回归与审批。
+- **建议 3**：在人工重放前先看 `/var/lib/xianbaoju/bluegreen.active` 与队列状态，确认没有并发部署再执行；代价是多一次人工检查，收益是避免双跑互相打断。
+
+### 63.5 一句话
+
+> CD success 不等于部署发生；日志里出现 `SKIP` 就是假绿，必须用锚点 SHA 加线上真实页面双验收，锁冲突要手动重放并把 `SKIP` 判红。
