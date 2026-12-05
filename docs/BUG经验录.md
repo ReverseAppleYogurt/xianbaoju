@@ -3145,3 +3145,54 @@
 ### 65.6 一句话
 
 > 当前态文档只写下一步动作：联盟资质等商务合规确认后再启用推广位，SMTP 已配好不再提，HTTPS 已上线不再等决策，群二维码只在 `/about/group`，公开关于页只删 CPS/更新块且不新增后台；历史过程放经验录，凭据不进公开文档。
+
+---
+
+## 六十六、CD 假绿的根治：本次部署日志、成功后再同步锚点与四 SHA 对齐（2026-12-05）
+
+> 第六十三章只提出「`SKIP` 必须判红」的建议；本章记录真正落地的完整闭环。用户 2026-12-05 对「先写审批条目，再改 CD 与配套负测」回复「按建议走」，先由人类审批提交 `a7f48f5` 登记信任根，再在 `6a4c69d` / `22dd47b` / `2629c8b` 三个提交里改判定器与接线，未自批、未放宽任何 `rules`、既有断言或检查严格度。最终锚点 `2629c8b`，CD 真实部署并四 SHA 对齐。
+
+### 66.1 现象：修假绿时先被两类「反向假红」拦住
+
+- **现象 1（历史日志污染）**：首版 `6a4c69d` 对服务器 `/var/log/xianbaoju-scheduled-deploy.log` 全量 `grep -q 'SKIP another scheduled deploy holds the lock'`。实测该日志第 3000 行是 2026-12-04 的历史 SKIP，而本次 `6a4c69d` 明明 `DEPLOY_OK sha=6a4c69d... window=150s` 且 `deploy/verify-deployment.sh` 为 `RESULT: PASS`，CD 仍被判 FAIL。
+- **教训 1**：**追加型日志必须先切片再判断**。历史事件只能作上下文，不能当作本次运行结果；「日志里出现过」不等于「本次发生」。全局 grep 用在 append-only 日志上，必然把老事故算到新部署头上。
+- **现象 2（锚点天然滞后）**：`22dd47b` 修掉历史 SKIP 误报后，生产 `scheduled-deploy.last` 末行已是 `sha=22dd47b... ok=1`、包 manifest 与 runner manifest 也对，但 `.deploy-anchor` 仍是 12-04 手工同步的 `5622fbb`，CD 又被判 FAIL。
+- **教训 2**：**先问「这个证据谁负责写」再对齐**。蓝绿脚本只写 `scheduled-deploy.last` 与 `bluegreen.active`，按 42.8 不会写 `.deploy-anchor`；如果一个断言要求锚点等于目标 SHA，却没有让流程写锚点，等于设计了一条必然失败的门禁。
+- **落地证据**：`6a4c69d` CD run `47476825129` 日志含 `DEPLOY_OK` 与 `RESULT: PASS`，随后仅因历史 SKIP 报 `::error::部署因持锁被 SKIP`；`22dd47b` CD run `47478447548` 则因锚点未对齐失败。两次失败都是修复路径上的真实验证，不是代码功能缺陷。
+
+### 66.2 审批先于判定器：trust root 先合并，判定器后合并
+
+- **现象**：本轮要改 `.github/workflows/cd.yml`、`scripts/check-cd.mjs`、`scripts/check-cd.negative.mjs`、`scripts/check-diff-scope.mjs`、`scripts/check-diff-scope.negative.mjs`。其中 `check-cd.mjs` / `check-diff-scope.mjs` 是判定器本体，`cd.yml` 是接线本体，已有「先审批、后改动，禁止同一提交自批」规则。
+- **教训**：**审批条目与被批准的代码必须分两个提交**。本轮审批提交 `a7f48f5` 单独推送后，才提交主体修复；`check-diff-scope.mjs` 的 `trustFiles` 同步纳入三份新资产，并补「改 `check-cd.mjs` / `check-cd.negative.mjs` / `cd.yml` 无审批必须被抓」的正负向用例。
+- **落地证据**：`check-diff-scope.mjs --base a7f48f5` 对最终 HEAD 为 `8/8 pass`；`check-diff-scope.negative.mjs` 为 `31/31 pass`；`check-cd.mjs --self-test` 最终为 `36/36` 反例全捕获；`check-guards.mjs` 17 护栏全过。审批内容见 `constraints.json` 的 `agentPathScope.trustRootApprovals` 2026-12-05 条目。
+
+### 66.3 修法一：只查本次新建的 `deploy-console.log`
+
+- **现象**：`SKIP another scheduled deploy holds the lock` 由 `deploy/scheduled-deploy.sh:46` 写入服务器日志，同时因 `log()` 内 `tee -a`，也会出现在 CD 部署命令的 stdout；`deploy did not complete` 是 runner 侧 ssh 命令在包未被消费时输出。二者都不应拿 append-only 服务器日志做全量匹配。
+- **教训**：**把本次运行的 stdout/stderr 落成一个新文件，再对这个文件做硬失败匹配**。部署子 shell 改为 `2>&1 | tee "$evidence_dir/deploy-console.log" || deploy_rc=$?`，随后只在 `deploy-console.log` 中匹配 `SKIP` 与 `deploy did not complete`，命中即 `exit 1`。服务器日志仍回传为证据，但不再参与这两个句子的判定。
+- **落地证据**：`check-cd.mjs` 增加 `deploy-console-captured` 静态断言，并要求两个句子必须与 `deploy-console.log` 同处一行；负测覆盖「删掉 tee」「把 grep 指回服务器日志」「替换句子」三类。最终 `scripts/check-cd.mjs` 静态检查 `33/33`、自测 `36/36`。
+
+### 66.4 修法二：成功部署后先同步锚点，再做四 SHA 对齐
+
+- **现象**：CD 需要比较 target、`scheduled-deploy.last` 末行、`/srv/xianbaoju/.deploy-anchor` HEAD、包 manifest `commit=`、runner manifest `commit=` 五处；但前四处中只有 last 与 manifest 由部署流程自动产生，锚点是人工维护的发布标记。
+- **教训**：**对齐断言必须在被断言对象已由本流程写入之后执行，并且写入前要先证明部署真成功**。最终顺序是：硬匹配 SKIP/未完成 → 核对 `deploy_rc` / `collect_rc` 为 0 → 核对 last/manifest/runner 三处等于触发 SHA → 才在远端备份旧锚点、写入 `HEAD=$SHA ... SOURCE=cd-$SHA` → 回传新锚点 → 核对 anchor_sha → 写 `deploy-sha-alignment-$SHA.txt`。任一步失败即 job FAIL，绝不在失败路径上写锚点。
+- **落地证据**：生产备份 `/srv/xianbaoju/.deploy-anchor.bak-cd-2629c8b...-20261205T045202Z`；最终锚点 `HEAD=2629c8bd5454a66e156547eeb9bfbd5b50b54767 TAG=none DEPLOYED_AT_UTC=2026-12-05T04:52:02Z SOURCE=cd-2629c8b...`；CD artifact `15915753064` 内 `deploy-sha-alignment-2629c8b....txt` 中 target/last/anchor/manifest/runner 五值全部相等。
+
+### 66.5 落地证据：本地、远端、线上三层都过
+
+- **本地**：`format:check` / `lint` / `typecheck` / `verify:constraints` 全 exit 0；`npm test` 688/688；`check-guards.mjs` 17 护栏全过；`check-cd.mjs` `33/33`、自测 `36/36`；`check-workflow-shell.mjs` 11 个 `run` 块 `bash -n` 通过；`check-diff-scope.negative.mjs` `31/31`；`check-diff-scope.mjs --base a7f48f5` `8/8 pass`。
+- **远端**：锚点 `2629c8b` 上 CI `47480010855` / Docker `47480010969` / E2E `47480010872` / CD `47480282996` 全 success。CI artifact `verify-evidence` id `15916205619`，`artifacts/verify-ci-2629c8b.json` 为 `mode=full / ok=true / failed=0 / gitCommit=2629c8b`，15 步 exit 0；另落盘 `artifacts/guards-meta-ci-2629c8b.json`、`artifacts/diff-scope-ci-2629c8b.json`。
+- **线上**：`DEPLOY_OK sha=2629c8b window=140s active=ciying-web|3000`；`scheduled-deploy.last` 末行 `sha=2629c8b... ok=1`；`https://xianbaoju.com/api/health` 返回 `200 {"ok":true,"status":"ok"}`。对齐证据已复制到 `artifacts/cd-2629c8b/`。上一版 `22dd47b` 的 CD failure 是门禁确实生效的反向证据。
+
+### 66.6 未覆盖项与建议
+
+- 本轮 CD 假绿修复无未覆盖项；以下是可选加固，不是阻断项。
+- **建议 1（推荐）**：让 `scheduled-deploy.sh` 把跳过写成结构化结果（如 `status=skipped reason=lock sha=<sha>`）写入 last/manifest，CD 只认 `status=deployed`，逐步取代文本匹配。代价是改部署器本体，需单独审批与回归；收益是彻底消除「日志句式变化导致门禁失效」。
+- **建议 2**：给 `artifacts/cd-<sha>/` 增加 checksum manifest，把 `deploy-console.log`、锚点、last、manifest 的 SHA256 一起归档，防止事后替换证据。代价是 CD 多一步生成与校验，收益是审计链更硬。
+- **建议 3**：保留每周只读巡检，比较 active 容器镜像 `Created`、`.deploy-anchor`、scheduled-deploy.last 三处，发现人工漂移即告警。代价是一次 cron 与告警通道配置，收益是覆盖「人工重部署后忘记同步锚点」的残余场景。
+
+### 66.7 一句话
+
+> CD success 只证明 workflow 没崩；要让「绿」等于「生产真更新」，必须只看本次部署日志、在成功后再同步锚点，并把 target/last/anchor/manifest/runner 五处逐字对齐，同时把历史 SKIP 与锚点滞后这两类反向假红一并测进负例。
+
+---
