@@ -167,6 +167,14 @@ export function makeStableVisitorKey(input: { ip: string; ua: string }): string 
 }
 
 /**
+ * 反馈者去重键（2026-12-05）：HMAC(ip|ua|固定标识)，不轮换，可跨天判断「同一个人是否举报过同一帖」。
+ * 只存摘要、不存 IP/UA 原文；盐复用 STAT_VISITOR_SALT / ADMIN_SECRET，轮换盐会让历史去重失效但不会泄露身份。
+ */
+export function makeFeedbackReporterKey(input: { ip: string; ua: string }): string {
+  return makeVisitorKey({ ip: input.ip, ua: input.ua, day: "feedback-reporter" });
+}
+
+/**
  * 站点时区墙钟时间。统一委托给 format.ts 的 stamp()：
  * 它按 TZ_OFFSET > SITE_TZ(IANA) > 默认 UTC+8 解析，与 getStats/queries 的
  * stampMinutesAgo 完全同口径，消除只配 SITE_TZ 时「今日」跨零点错位。

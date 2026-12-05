@@ -23,8 +23,8 @@ export default async function AdminFeedback() {
       <div className="section-title" style={{ marginTop: 0 }}>
         失效举报
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0, marginLeft: 10 }}>
-          用户从线报详情页提交的「举报失效 /
-          反馈」会自动让该帖回到后台待审核队列；可在此一键撤下，或到帖子管理中复核后通过
+          同一帖满 2 位不同用户提交「举报失效 /
+          反馈」后自动转入后台待审核队列；可在此一键撤下，或到帖子管理中复核后通过
         </span>
       </div>
 
@@ -52,6 +52,7 @@ export default async function AdminFeedback() {
               </div>
               <div className="dim" style={{ fontSize: 11, marginTop: 4 }}>
                 {shortStamp(report.created_at)}
+                {` · ${report.reporter_count ?? 0} 人反馈`}
                 {report.contact ? ` · 联系：${report.contact}` : ""}
               </div>
               <div className="actions" style={{ marginTop: 8 }}>

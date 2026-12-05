@@ -589,6 +589,31 @@ export const MIGRATIONS: Migration[] = [
     },
     sql: [`ALTER TABLE posts ADD COLUMN pv_clean INTEGER NOT NULL DEFAULT 0`],
   },
+  {
+    // 同帖反馈者去重（2026-12-05）：满 2 个不同 reporter_key 才把帖子转入人工审核。
+    // 只存 HMAC 摘要，不存 IP/UA 原文；建表 IF NOT EXISTS + guard 探表，幂等。
+    version: 37,
+    name: "feedback_reports_dedupe",
+    guard: (db) => {
+      try {
+        db.run("SELECT 1 FROM feedback_reports LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [
+      `CREATE TABLE IF NOT EXISTS feedback_reports (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         post_id INTEGER NOT NULL,
+         reporter_key TEXT NOT NULL,
+         feedback_id INTEGER NOT NULL DEFAULT 0,
+         created_at TEXT NOT NULL,
+         UNIQUE (post_id, reporter_key)
+       )`,
+      `CREATE INDEX IF NOT EXISTS idx_feedback_reports_post ON feedback_reports (post_id)`,
+    ],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

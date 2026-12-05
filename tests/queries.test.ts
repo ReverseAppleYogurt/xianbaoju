@@ -535,6 +535,40 @@ test("用户反馈把已发布帖转回人工队列，并打上 feedback-pending
   );
 });
 
+test("同帖满 2 个不同反馈者才下架；同一人重复举报不累计", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "双人举报测试", status: "published" });
+
+  const first = await queries.applyFeedbackReport({ postId: id, reporterKey: "reporter-a" });
+  assert.equal(first.count, 1, "第一位反馈者应计数");
+  assert.equal(first.reached, false, "1 人不应触发下架");
+  assert.equal(first.takenDown, false);
+  assert.equal(
+    (await db.one<{ status: string }>("SELECT status FROM posts WHERE id = ?", [id]))?.status,
+    "published",
+    "1 人举报时帖子仍应在线"
+  );
+
+  const duplicate = await queries.applyFeedbackReport({ postId: id, reporterKey: "reporter-a" });
+  assert.equal(duplicate.count, 1, "同一反馈者重复举报只算一次");
+  assert.equal(duplicate.takenDown, false);
+
+  const second = await queries.applyFeedbackReport({ postId: id, reporterKey: "reporter-b" });
+  assert.equal(second.count, 2, "第二位不同反馈者应计数");
+  assert.equal(second.reached, true, "2 人达到阈值");
+  assert.equal(second.takenDown, true);
+  const row = await db.one<{ status: string; reviewed_at: string }>(
+    "SELECT status, reviewed_at FROM posts WHERE id = ?",
+    [id]
+  );
+  assert.equal(row?.status, "draft");
+  assert.equal(row?.reviewed_at, "feedback-pending");
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM feedback_reports WHERE post_id = ?", [id]),
+    2
+  );
+});
+
 test("已转入人工队列的举报帖仍可一键撤下", async () => {
   await freshDb();
   const id = await seedPost({ title: "举报后进人工队列", status: "published" });

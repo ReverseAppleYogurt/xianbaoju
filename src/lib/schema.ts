@@ -104,6 +104,18 @@ CREATE TABLE IF NOT EXISTS feedback (
   created_at TEXT NOT NULL
 );
 
+-- 同帖反馈者去重（2026-12-05）：只存 HMAC(ip|ua|固定标识)，不存原始 IP/UA/联系方式。
+-- 每人每帖唯一，满 FEEDBACK_TAKE_DOWN_THRESHOLD 人后才把帖子转入人工审核。
+CREATE TABLE IF NOT EXISTS feedback_reports (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  post_id INTEGER NOT NULL,
+  reporter_key TEXT NOT NULL,
+  feedback_id INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  UNIQUE (post_id, reporter_key)
+);
+CREATE INDEX IF NOT EXISTS idx_feedback_reports_post ON feedback_reports (post_id);
+
 CREATE TABLE IF NOT EXISTS activities (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   key TEXT NOT NULL UNIQUE,

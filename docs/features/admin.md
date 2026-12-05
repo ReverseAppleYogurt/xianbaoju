@@ -84,7 +84,8 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 ## 内容审核策略（2026-12-05 起）
 
 - **前置不再转人工**：采集入库即 `published`，启动期质量复检（`src/lib/defaults.ts` 的微博/论坛标题规则）与自动审核的 `keep/转人工` 判定默认都不再把帖子打回 `draft`。生产通过 `PREPUBLISH_MANUAL_REVIEW=0` 生效；留空/1 保留旧闸门供回归与回滚。
-- **事后反馈才进人工队列**：`/feedback` 表单带合法 `postId` 且通过验证码/限流/去重后，由 `returnPostToManualReview()` 原子把对应 `published` 帖改为 `draft`，`reviewed_at` 写 `feedback-pending` 哨兵。后台 `/admin` 的「待审核」与 `/admin/feedback` 都能看到；人工通过/驳回会改写成正常时间戳。
+- **事后反馈才进人工队列（2026-12-05 起 2 人阈值）**：`/feedback` 表单带合法 `postId` 且通过验证码/限流/去重后，先记录反馈者去重键；同一帖满 **2 个不同人** 才由 `returnPostToManualReview()` 原子把对应 `published` 帖改为 `draft`，`reviewed_at` 写 `feedback-pending` 哨兵。1 人举报只留反馈记录、不撤帖。后台 `/admin` 的「待审核」与 `/admin/feedback` 都能看到，反馈列表显示「N 人反馈」；人工通过/驳回会改写成正常时间戳。
+- **反馈者身份口径**：只存 `makeFeedbackReporterKey()` 生成的 `HMAC(ip|ua|feedback-reporter)` 摘要到 `feedback_reports`（UNIQUE(post_id, reporter_key)），不存原始 IP / UA / 联系方式；同人反复举报只算一次，盐复用 `STAT_VISITOR_SALT` / `ADMIN_SECRET`。`/admin/feedback` 仍可一键撤下到回收站。
 - **自动审核不得抢先放行举报帖**：`listAutoReviewCandidates()` 只捞 `reviewed_at=''` 的草稿，`feedback-pending` 明确排除；`resolveFeedbackReport()` 接受 `published`/`draft`，所以举报帖进人工队列后仍可一键撤下到回收站。
 - 既有 `judgePost()` 的 `keep` 语义与单测断言未改，只在 `runAutoReviewOnce()` 写日志/执行时按策略把 `keep` 映射为 `approve` 并追加理由，保证不放宽 `tests/**` 既有断言。
 

@@ -683,7 +683,11 @@ type FeedbackRow = {
   post_id: number;
   status: string;
   created_at: string;
+  reporter_count?: number;
 };
+
+/** 同一帖满几位不同反馈者才转人工审核（2026-12-05 用户口径：2 人及以上） */
+export const FEEDBACK_TAKE_DOWN_THRESHOLD = 2;
 
 export async function addFeedback(input: {
   content: string;
@@ -711,7 +715,8 @@ export async function listFeedback(limit = 100): Promise<FeedbackRow[]> {
 /** 后台反馈列表：未处理且带有效 post_id 的举报；帖子已因举报转入 draft 时也要继续可见 */
 export async function listPendingFeedbackReports(limit = 100): Promise<FeedbackRow[]> {
   return all<FeedbackRow>(
-    `SELECT f.id, f.content, f.contact, f.page_url, f.post_id, f.status, f.created_at
+    `SELECT f.id, f.content, f.contact, f.page_url, f.post_id, f.status, f.created_at,
+       (SELECT COUNT(*) FROM feedback_reports fr WHERE fr.post_id = f.post_id) AS reporter_count
      FROM feedback f JOIN posts p ON p.id = f.post_id
      WHERE f.status = 'open' AND f.post_id > 0 AND p.status IN ('published', 'draft')
      ORDER BY f.created_at DESC, f.id DESC LIMIT ?`,
@@ -737,6 +742,50 @@ export async function returnPostToManualReview(postId: number): Promise<boolean>
       [postId]
     )) > 0
   );
+}
+
+/** 统计同一帖的不同反馈者（按 reporter_key 去重）。 */
+export async function countFeedbackReporters(postId: number): Promise<number> {
+  if (!Number.isSafeInteger(postId) || postId <= 0) return 0;
+  const row = await one<{ c: number }>(
+    "SELECT COUNT(*) AS c FROM feedback_reports WHERE post_id = ?",
+    [postId]
+  );
+  return Number(row?.c ?? 0);
+}
+
+/**
+ * 记录一次「举报失效」并判断是否达到下架阈值。
+ * INSERT OR IGNORE + UNIQUE(post_id, reporter_key) 保证同一人多次举报只算一次。
+ */
+export async function recordFeedbackReporter(input: {
+  postId: number;
+  reporterKey: string;
+  feedbackId?: number;
+}): Promise<{ count: number; reached: boolean }> {
+  const postId = Number.isSafeInteger(input.postId) && input.postId > 0 ? input.postId : 0;
+  const reporterKey = String(input.reporterKey ?? "").trim();
+  if (!postId || !reporterKey || reporterKey.length > 64) return { count: 0, reached: false };
+  const feedbackId =
+    Number.isSafeInteger(input.feedbackId) && (input.feedbackId ?? 0) > 0 ? input.feedbackId! : 0;
+  await runWithChanges(
+    `INSERT OR IGNORE INTO feedback_reports (post_id, reporter_key, feedback_id, created_at)
+     VALUES (?, ?, ?, ?)`,
+    [postId, reporterKey, feedbackId, stamp()]
+  );
+  const count = await countFeedbackReporters(postId);
+  return { count, reached: count >= FEEDBACK_TAKE_DOWN_THRESHOLD };
+}
+
+/** 反馈提交后的唯一入口：达到 2 人阈值才把帖子转入人工审核。 */
+export async function applyFeedbackReport(input: {
+  postId: number;
+  reporterKey: string;
+  feedbackId?: number;
+}): Promise<{ count: number; reached: boolean; takenDown: boolean }> {
+  const verdict = await recordFeedbackReporter(input);
+  const takenDown = verdict.reached ? await returnPostToManualReview(input.postId) : false;
+  return { ...verdict, takenDown };
 }
 
 /**

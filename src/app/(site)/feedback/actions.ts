@@ -3,14 +3,10 @@
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import {
-  addFeedback,
-  getPost,
-  recentFeedbackExists,
-  returnPostToManualReview,
-} from "@/lib/queries";
+import { addFeedback, applyFeedbackReport, getPost, recentFeedbackExists } from "@/lib/queries";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
+import { makeFeedbackReporterKey } from "@/lib/stat";
 import { requireHumanVerification } from "@/lib/human-guard";
 import { findContentProblem } from "@/lib/content-guard";
 
@@ -75,10 +71,22 @@ export async function submitFeedbackAction(formData: FormData) {
     /^[1-9]\d*$/.test(postRaw) && Number.isSafeInteger(Number(postRaw)) ? Number(postRaw) : 0;
   const targetPost = postId ? await getPost(postId) : undefined;
 
-  await addFeedback({ content, contact, pageUrl, postId: targetPost ? postId : 0 });
-  // 2026-12-05 策略：前置不再人工审核；只有用户反馈/投诉才把对应已发布帖转回人工队列。
-  // getPost 只返回 published，returnPostToManualReview 再带条件写一次，防并发重复转入。
-  if (targetPost) await returnPostToManualReview(postId);
+  const feedbackId = await addFeedback({
+    content,
+    contact,
+    pageUrl,
+    postId: targetPost ? postId : 0,
+  });
+  // 2026-12-05 策略：前置不再人工审核；同一帖满 2 个不同人举报才把对应帖转回人工队列。
+  // 只存 HMAC(ip|ua|固定标识) 摘要，不存原始 IP/UA；同人反复举报只算一次。
+  if (targetPost) {
+    const ua = (await headers()).get("user-agent") ?? "";
+    await applyFeedbackReport({
+      postId,
+      reporterKey: makeFeedbackReporterKey({ ip, ua }),
+      feedbackId,
+    });
+  }
 
   revalidatePath("/feedback");
   redirect("/feedback?ok=1");
