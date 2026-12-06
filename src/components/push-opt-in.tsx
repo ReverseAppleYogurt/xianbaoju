@@ -12,7 +12,9 @@ function urlBase64ToUint8Array(base64: string): Uint8Array {
 }
 
 export default function PushOptIn({ publicKey }: { publicKey: string }) {
-  const [status, setStatus] = useState<"idle" | "ok" | "denied" | "unsupported" | "error">("idle");
+  const [status, setStatus] = useState<"idle" | "ok" | "off" | "denied" | "unsupported" | "error">(
+    "idle"
+  );
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -86,18 +88,63 @@ export default function PushOptIn({ publicKey }: { publicKey: string }) {
     }
   };
 
+  const disable = async () => {
+    setBusy(true);
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      const sub = await reg?.pushManager.getSubscription();
+      if (!sub) {
+        setStatus("idle");
+        setMessage("这台设备当前没有浏览器推送订阅");
+        return;
+      }
+      // 先在本机退订：即使服务端清理失败，也不会再收到通知。
+      // 服务端只删本人/匿名订阅；已登录但订阅归属他人时会返回 403，
+      // 那条记录会在下次推送收到 404/410 时由 sendWebpush 自动清理。
+      const payload = JSON.stringify(sub.toJSON());
+      await sub.unsubscribe();
+      let serverOk = false;
+      try {
+        const res = await fetch("/api/push/subscribe", {
+          method: "DELETE",
+          headers: { "Content-Type": "application/json" },
+          body: payload,
+        });
+        serverOk = res.ok;
+      } catch {
+        // 本机已退订，忽略服务端清理的网络异常
+      }
+      setStatus("off");
+      setMessage(
+        serverOk
+          ? "已关闭浏览器推送，这台设备不会再收到新线报通知"
+          : "已在本机关闭；服务端记录未清除，下次发送失效时会自动清理"
+      );
+    } catch (err) {
+      setStatus("error");
+      setMessage((err as Error).message || "关闭失败");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div>
-      <button className="btn btn-primary" type="button" onClick={enable} disabled={busy}>
-        {busy ? "正在订阅…" : "开启浏览器推送"}
-      </button>
+      <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+        <button className="btn btn-primary" type="button" onClick={enable} disabled={busy}>
+          {busy ? "正在订阅…" : "开启浏览器推送"}
+        </button>
+        <button className="btn btn-ghost" type="button" onClick={disable} disabled={busy}>
+          关闭浏览器推送
+        </button>
+      </div>
       {message && (
         <p
           style={{
             marginTop: 10,
             fontSize: 12,
             color:
-              status === "ok"
+              status === "ok" || status === "off"
                 ? "var(--tag-green-color)"
                 : status === "idle"
                   ? "var(--color-text-tertiary)"

@@ -1370,6 +1370,18 @@ export async function savePushSubscription(input: {
   );
 }
 
+/**
+ * 关闭浏览器推送时删除服务端订阅记录。
+ * user_id=0 的匿名订阅允许删除；已绑定订阅只允许归属本人删除，
+ * 否则拿到 endpoint 的人就能让别人的设备静默掉线。
+ */
+export async function deletePushSubscription(endpoint: string, userId: number) {
+  await run(`DELETE FROM push_subscriptions WHERE endpoint = ? AND (user_id = 0 OR user_id = ?)`, [
+    endpoint,
+    userId,
+  ]);
+}
+
 /* ---------------- user push rules ---------------- */
 
 /**

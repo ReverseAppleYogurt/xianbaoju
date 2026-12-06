@@ -136,3 +136,47 @@ test("删除/停用规则带 user_id 约束，不能操作他人规则", async (
   assert.ok(afterWrongUser, "他人不能删除这条规则");
   assert.equal(afterWrongUser.enabled, 1, "他人不能停用这条规则");
 });
+
+test("关闭浏览器推送：只删匿名或本人订阅，不能删他人订阅", async () => {
+  const own = "https://fcm.googleapis.com/fcm/send/close-own";
+  const other = "https://fcm.googleapis.com/fcm/send/close-other";
+  const anon = "https://fcm.googleapis.com/fcm/send/close-anon";
+  const anonToOwner = "https://fcm.googleapis.com/fcm/send/close-anon-to-owner";
+  for (const [endpoint, userId] of [
+    [own, 61],
+    [other, 62],
+    [anon, 0],
+    [anonToOwner, 0],
+  ] as const) {
+    await queries.savePushSubscription({ endpoint, p256dh: "k", auth: "a", userId });
+  }
+
+  await queries.deletePushSubscription(other, 61);
+  assert.ok(await queries.getPushSubscriptionOwner(other), "他人订阅不能被删除");
+
+  await queries.deletePushSubscription(own, 61);
+  assert.equal(await queries.getPushSubscriptionOwner(own), undefined);
+
+  await queries.deletePushSubscription(anon, 0);
+  assert.equal(await queries.getPushSubscriptionOwner(anon), undefined);
+
+  await queries.deletePushSubscription(anonToOwner, 61);
+  assert.equal(
+    await queries.getPushSubscriptionOwner(anonToOwner),
+    undefined,
+    "登录后应立即清理匿名订阅"
+  );
+});
+
+test("订阅/退订共用 endpoint 白名单：只放行厂商推送域", async () => {
+  // 动态 import：push.ts 会拉起 db.ts，必须在 before() 设置 DB_PATH 之后加载
+  const { isAllowedPushSubscriptionEndpoint: allowed } = await import("../src/lib/push.ts");
+  assert.equal(allowed("https://fcm.googleapis.com/fcm/send/x"), true);
+  assert.equal(allowed("https://push.services.mozilla.com/x"), true);
+  assert.equal(allowed("https://web.push.apple.com/x"), true);
+  assert.equal(allowed("https://evil.example.com/x"), false);
+  assert.equal(allowed("https://sub.push.services.mozilla.com/x"), false);
+  assert.equal(allowed("https://fcm.googleapis.com.evil.com/x"), false);
+  assert.equal(allowed("http://fcm.googleapis.com/x"), false);
+  assert.equal(allowed("not-a-url"), false);
+});

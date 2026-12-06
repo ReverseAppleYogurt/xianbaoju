@@ -71,7 +71,7 @@ export default async function NotifySettings({
       <div className="panel" style={{ padding: 18, marginBottom: 16 }}>
         <h2 style={{ fontSize: 14, marginBottom: 8 }}>推送规则</h2>
         <p style={{ margin: "0 0 12px", fontSize: 13, color: "var(--color-text-secondary)" }}>
-          不建规则就收全站线报；建了规则只收命中的，多条规则是「或」的关系。规则只作用于你自己的浏览器订阅；站长通道的过滤条件会叠加在你的规则之上（两层都命中才推送），不影响站长的外部通道。
+          不建规则就收全站线报；建了规则只收命中的，多条规则是「或」的关系。想暂停请点规则右侧的「暂停」（不要删除——删掉最后一条会恢复全量）；要彻底停止请点上方「关闭浏览器推送」。规则只作用于你自己的浏览器订阅；站长通道的过滤条件会叠加在你的规则之上（两层都命中才推送），不影响站长的外部通道。
         </p>
 
         {!user ? (

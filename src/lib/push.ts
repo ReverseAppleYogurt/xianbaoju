@@ -42,6 +42,31 @@ export async function assertPushChannelConfig(config: Record<string, unknown>): 
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
 /**
+ * 浏览器订阅 endpoint 只接受各厂商推送服务：否则 /api/push/subscribe 就成了
+ * 「让服务器向任意 https 地址发请求」的半盲 SSRF。订阅与退订必须共用同一口径，
+ * 不能出现「订阅时拦得住、取消时放任意 URL」。
+ */
+const PUSH_SUBSCRIBE_HOSTS = [
+  "fcm.googleapis.com",
+  "android.googleapis.com",
+  "push.services.mozilla.com",
+  "updates.push.services.mozilla.com",
+  "web.push.apple.com",
+  ".notify.windows.com",
+];
+
+export function isAllowedPushSubscriptionEndpoint(endpoint: string): boolean {
+  if (!endpoint.startsWith("https://") || endpoint.length > 600) return false;
+  let host: string;
+  try {
+    host = new URL(endpoint).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  return PUSH_SUBSCRIBE_HOSTS.some((h) => (h.startsWith(".") ? host.endsWith(h) : host === h));
+}
+
+/**
  * 推送出站 fetch：关掉底层自动跳转并逐跳做 DNS 复查。
  * 只用 assertPushChannelConfig 在入库时校验配置串是不够的——采集时 dispatchPost 会
  * 重放已落库配置，且源站一个 302 就能把请求导向 169.254.169.254（元数据凭据泄露）。
