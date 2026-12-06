@@ -32,3 +32,4 @@ npm run typecheck && npm run lint && npm run format:check
 - 图形验证码一次性，失败回跳必须用 nonce 重挂载换图；不要复用登录页 `zh_pending_mail`（path=/login）承载重置邮箱。
 - 发信验证不依赖外部容器：`tests/mail.test.ts` 内置最小 SMTP 服务端并广告 `AUTH PLAIN`，覆盖生产 `SMTP_USER` 认证路径下的「真发出主题/验证码、口令不入邮件正文/头、服务端 554 时抛错」；无需 Mailpit/Docker。
 - 滥用监控：防枚举的代价是合法邮箱都会收到验证码信。服务端（bash，非 PowerShell）看 `docker compose logs --since 1h web 2>/dev/null | grep -c '\[reset\] 重置验证码邮件发送失败' || true` 与退信率（`grep -c` 零匹配返回 1，`|| true` 防止 `set -e` 误判）；若短时升高，先查 `reset-send:__global` 桶命中，必要时收紧 `checkResetSendLimit()` 的全局 40/h 或加域名门槛。
+- 生产真机发信（2026-12-06）：在 `web-g` 容器以生产 `.env.local` 注入环境调用 `sendPasswordResetCode()`，SMTP 接受，证据 `artifacts/smtp-live-send-0ed3cfb.log`（收件人掩码）。该测试只发信、不写库；收件人查收主题「线报局重置密码验证码」、验证码 `000000` 的测试信即可确认最终送达。
