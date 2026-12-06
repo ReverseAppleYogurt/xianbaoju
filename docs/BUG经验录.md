@@ -3599,3 +3599,118 @@
 > 转链要做完两半：入口把链接都喂进去，出口把自有推广链真正点出来；放行前比一比证据时间和最后一行代码的时间，代码绿了也可以选择先不上线。
 
 ---
+
+## 七十六、用户足迹：复用已读表、游标分页、并发暂存与 CD 证据抖动（2026-12-06）
+
+> 用户要求「登录后能看以前浏览过的帖子」。实现合并到提交 `3f69502`（基础功能）、`f03b8e3`（INDEX 入口）、`ccd36e9`（游标分页）；三个提交均推送并上线，最终线上锚点 `ccd36e9`。下面记的是这几轮里能复用的判断，不重复功能说明（见 `docs/features/footprints.md`）。
+
+### 76.1 先找现成的用户态表，不要急着建新表
+
+- **现象**：需求听起来像「新建 footprints 表 + 新迁移」，但仓库里已经有 `read_marks(user_id, post_id, created_at)` 与索引 `idx_read_marks_user_time`；它原本服务于信息流「已读变灰」，`/api/read` 批量上报、`getReadIds`、用户数据导出/删除链路都已覆盖这张表。缺的只有「详情页打开时写一条」和「列表展示页」。
+- **教训**：**先盘现成的用户态数据，再决定要不要建表**。复用后本轮零迁移、零 DB 备份窗口，且老用户此前点过的帖子立刻出现在足迹里；若另建表，还要补导出/删除、回填历史、双写一致性，成本远大于收益。
+- **落地证据**：`src/lib/queries.ts` 的 `markRead` 改为 `ON CONFLICT(user_id, post_id) DO UPDATE SET created_at = excluded.created_at`，同一帖重开只刷新时间不插第二行；`tests/footprints.test.ts` 的重开断言验证行数不变、时间刷新、别人的记录不受影响。
+
+### 76.2 Next 流式渲染下 `redirect()` 是 200 + meta refresh，不是 307
+
+- **现象**：线上匿名访问 `/footprints` 用 `curl -D` 看到 `HTTP/1.1 200 OK` 而不是预期的 307；继续看响应体才发现 `http-equiv="refresh" content="1;url=/login?next=/footprints"`。页面确实没渲染任何用户数据，但状态码口径与 Feature Map 初稿写的「307」不一致。
+- **教训**：**App Router 的页面级 `redirect()` 在流式渲染中已经发过响应头，只能退化为客户端 meta refresh**；要断言状态码，必须在路由尚未开始流式输出的位置做，或者接受 meta refresh 并核对响应体不含隐私数据。文档写「未登录跳登录」比写死 307 更准确。
+- **落地证据**：本地 `curl` 响应体解析出 `login?next=/footprints` 与 `http-equiv="refresh"`；文档已改为「未登录跳 `/login?next=/footprints`」；E2E 真实登录后访问足迹页正常。
+
+### 76.3 时间会刷新的数据不能用 offset 翻页，游标要带第二排序键
+
+- **现象**：足迹按「最近一次打开详情页」排序，重开会刷新 `created_at`；若用 `LIMIT/OFFSET` 翻页，翻页期间前面的记录时间变化会让同一条重复或漏掉。`read_marks.created_at` 精度只有秒，同一秒浏览多条时仅靠时间比较同样会漏项。
+- **教训**：**排序键会被写入更新的列表，必须用 keyset 游标，且游标要覆盖完整排序元组**。本轮用 `(viewed_at, post_id)` 二元组、严格向后比较 `(t < cursor.t) OR (t = cursor.t AND id < cursor.id)`；`post_id` 同时做同秒平局的第二排序键。游标编解码下沉到纯函数并做白名单校验（时间格式、正整数、base64url 字符），非法值返回 null 由页面回第一页，绝不把原始输入拼进 SQL。
+- **落地证据**：`src/lib/footprint-cursor.ts`；`src/lib/queries.ts` 的 `listFootprints(userId, limit, after)`；`tests/footprints.test.ts` 的 3 个新增用例覆盖往返编解码、非法输入、逐页不重不漏与同秒平局；Feature Map 不变量第 4 条已改为元组游标口径。
+
+### 76.4 并发会话改同一文件时，按 hunk 暂存而不是整文件 `git add`
+
+- **现象**：分页收尾时 `src/lib/queries.ts` 同时含有我的分页 hunk 和另一个会话未提交的找回密码改动（`auth_epoch`、`resetUserPassword`、`purpose` 参数）。整文件 `git add` 会把别人的半成品带进我的提交；整文件检出 HEAD 又会抹掉别人的工作树改动。
+- **教训**：**并发工作树里，`git add -- <file>` 不等于「只提交我的改动」**。正确做法是从 `git show HEAD:<file>` 取基线，只把我那一段新文本替换进去，用 `git hash-object -w` 生成 blob，再 `git update-index --cacheinfo 100644,<blob>,<path>` 精确入索引；其余文件仍按显式路径 `git add`。提交前用 `git diff --cached` 逐 hunk 复核，并确认 HEAD 未漂移。
+- **落地证据**：本轮提交 `ccd36e9` 的 `src/lib/queries.ts` diff 只有 `listFootprints` 一段；其他会话的找回密码工作留在工作树，随后由对方提交 `23df4e4`。并发会话未提交的 `reset-password` 文件还让本地全量 `format:check` 报红，单独检查我的 6 个文件全绿，没有去格式化别人的文件。
+
+### 76.5 源码守卫测试也会写错：先验证测试假设，再改断言
+
+- **现象**：分页后的专项测试有两条红：一条断言 `listFootprints(user.id)` 仍原样匹配，但调用已变成 `listFootprints(user.id, FOOTPRINT_PAGE_SIZE, cursor ?? undefined)`；另一条以为 `encodeURIComponent(raw)` 会把 base64url 游标改坏，实际上 `A-Za-z0-9_-` 都是 unreserved 字符，编码后原样不变。
+- **教训**：**源码文本断言要锚定语义而不是完整字形**，且新写的「非法输入」用例本身也要先验证前提。把正则放宽到 `listFootprints\(user\.id,`，把非法游标改成 `${raw}%`，两处都是修正测试假设，不是改生产代码迁就测试；这与「不放宽既有断言」并不冲突——既有断言一字未动。
+- **落地证据**：`tests/footprints.test.ts` 由 3 例扩到 5 例，5/5 通过；提交 `ccd36e9` 的 CI `test` 步 exit=0。
+
+### 76.6 部署成功 ≠ CD 绿：证据采集失败与重放同包失败是两件事
+
+- **现象**：`3f69502` 的首次 CD 日志有 `DEPLOY_OK window=137s`，但后续从 runner 到生产机 22 端口连续 `Connection reset by peer`，证据文件 `scheduled-deploy.last` 没取回来，任务判 failure。按同 SHA 手动 `workflow_dispatch` 重放第二次，runner SSH 再次重置，且因为首次已经消费过部署包，门禁硬报「本次部署包未被消费」。
+- **教训**：**先读日志区分「部署没成功」和「成功后证据没采到」**；后者不要盲目重放同 SHA，同包重放会撞到「未被消费」门禁。正确收口是：本地 SSH 能通则先备份并手工同步 `.deploy-anchor`，让线上状态可审计；再通过一次真实的新提交产生全新部署包，让 CD 自然转绿。本轮先用纯文档提交 `f03b8e3` 验证四绿（不重部署），随后 `ccd36e9` 带新包 CD success 并同步锚点。
+- **落地证据**：首次 CD artifact `cd-3f69502...`（日志含 `DEPLOY_OK` 与 SSH reset）；手工备份 `/srv/xianbaoju/.deploy-anchor.bak-manual-3f69502-*`；最终线上 `HEAD=ccd36e9b61f910138e903b55ad158fdc434aafd9`、`active=ciying-web-g:3001`、健康 200；`ccd36e9` 的 CI/Docker/E2E/CD 四 workflow 全 success。
+
+### 76.7 未覆盖项与建议
+
+- **未覆盖 1**：只有「下一页」和「回到最新」，没有逐页后退链。
+  - **建议 1（推荐）**：若需要逐页后退，给 URL 增加游标历史栈参数（只存已访问页的起始游标），查询逻辑不动；当前体量下浏览器后退已够用，本轮按用户决定保持现状。
+- **未覆盖 2**：本地 E2E 五个 auth 用例都卡在既有的「获取验证码」步骤，未跑到足迹断言；干净 runner 的 `e2e-account` 同 SHA 绿。
+  - **建议 2**：本地复跑前先核对 e2e 专用库的验证码/SMTP 环境，不要因为本地卡住就改登录逻辑；放行以 CI 证据为准。
+- **未覆盖 3**：线上只验证了路由存在、匿名跳登录与锚点对齐，没有在生产库造 200+ 条浏览记录去点「下一页」。
+  - **建议 3（推荐）**：翻页正确性以单测的临时库用例为准；如需真机验证，用专用测试账号在读库副本上造数据，不要污染生产用户记录。
+
+### 76.8 一句话
+
+> 用户态功能先在已有表里找落点；排序键会被写更新时游标必须带全元组；并发工作树按 hunk 暂存，CD 红了先分清是部署失败还是证据没采到。
+
+---
+
+## 七十七、推送退订闭环与用户帮助页：删除规则的反向语义、入口可发现性与 CD 偶发重跑（2026-12-06）
+
+> 用户反馈「已经删除频道推送但还在推送，而且前端找不到推送设置按钮」。截图里设置页正显示「暂无规则：当前会收到全部新线报」。本轮交付两个提交：`074ee37`（关闭浏览器推送按钮 + DELETE 接口）与 `512ad48`（`/help` 使用帮助页 + 多入口），CI/Docker/E2E 同 SHA 全绿，CD 重跑成功并五 SHA 对齐。
+
+### 77.1 删除过滤条件不等于停止推送
+
+- **现象**：用户在 `/settings/notify` 删掉频道规则后仍收到浏览器通知；频道页「取消订阅本频道」走的也是 `deletePushRule`（`actions.ts:146-150`）。`src/lib/push-rules.ts:71-73` 的 `shouldNotify()` 在 `rules.length === 0` 时直接 `return true`（兼容从未配置规则的老订阅），删光规则等于恢复全站推送；只有「保留规则但全部暂停」才一条都不命中（`matchesPushRule` 对 `enabled=0` 返回 false）。
+- **教训**：**过滤规则的“删除”是放宽条件，不是关闭开关**。产品文案必须把「暂停＝静默、删除＝恢复全量」写在同一处，否则用户会按直觉删规则，结果适得其反。
+- **落地证据**：`src/app/(site)/settings/notify/page.tsx:74` 新文案；`/help` 常见问题；`tests/push-subscriptions.test.ts:78-93` 锁定「分发必须看到已暂停规则」。
+
+### 77.2 关闭闭环：本机退订 + 服务端删记录 + 归属校验
+
+- **现象**：原前端只有「开启浏览器推送」（`push-opt-in.tsx`），`/api/push/subscribe` 只有 POST，用户只能去浏览器站点设置里盲关，隐私页却写着「可以随时关闭浏览器推送」。
+- **修复**：关闭按钮先 `await sub.unsubscribe()` 停本机，再 `DELETE /api/push/subscribe` 带 endpoint/keys 清服务端记录；服务端限流、校验 endpoint 白名单（与订阅共用 `isAllowedPushSubscriptionEndpoint`，`src/lib/push.ts:58`），只允许删除 `user_id=0` 或本人订阅，他人 endpoint 403。`queries.ts:1378` 的删除带 `user_id` 约束；服务端清理失败也有兜底文案，下次推送遇 404/410 由 `sendWebpush` 自动清行（`push.ts:257-259`）。
+- **教训**：**退订必须同时处理“本机不再显示”和“服务端不再发送”两件事**；只做前者会留下无效订阅记录，只做后者在 404/410 到达前仍会打扰用户。归属校验要复用订阅侧口径，不能让“知道 endpoint”就能让别人掉线。
+- **落地证据**：`tests/push-subscriptions.test.ts:140`（匿名/本人可删、他人不可删）、`:173`（白名单正反例）；`e2e/notify.spec.ts:19-20`；提交 `074ee37`。
+
+### 77.3 帮助页与入口可发现性：功能存在不等于用户找得到
+
+- **现象**：推送设置此前只在 `/app` 页有一个按钮，顶部导航、侧栏、页脚都没有入口；用户只能靠猜 URL。
+- **修复**：新增 `/help` 使用帮助页，覆盖推送设置直达、开关与规则、暂停/删除语义、频道订阅、邮件/RSS、站长通道、收藏足迹、账号隐私、安装桌面、主题/上班模式、反馈与常见问题；入口挂到顶部导航「帮助」、侧栏「推送设置/使用帮助」、页脚「推送设置/使用帮助」和 `/push` 页 CTA。顺手修正 `/push`、`/subscribe` 里「还在备案、暂用 HTTP」的过时表述。
+- **教训**：**新增用户能力必须同时交付“从首页三步内找得到”的路径**；文档页里写 URL 不算入口。帮助页要写清反直觉语义，而不只是罗列按钮。
+- **落地证据**：`src/app/(site)/help/page.tsx`；`e2e/notify.spec.ts:37` 断言顶部帮助入口与 `/settings/notify` 直达；公网 `/help` 200 且含「使用帮助 / 推送设置 / 关闭浏览器推送」。
+
+### 77.4 新页面漏登记 PV 白名单被守卫抓到
+
+- **现象**：加入 `/help` 后全量单测首次 719/720，失败项是 `tests/stat-collect.test.ts:292`「白名单与 src/app 路由双向一致」——磁盘新增了 `help/page.tsx`，但 `src/lib/stat-collect.ts` 的 `STATIC_PAGE_ROUTES` 没有 `/help`。
+- **修复**：在白名单按字典序补 `/help`，不碰测试断言；重跑该项 18/18、全量 720/720。
+- **教训**：**新增页面路由必须同步登记 PV 白名单**；该项目用「磁盘→白名单」和「白名单→磁盘」双向扫描把漏登记和僵尸条目都判红，遇到这种失败先补登记，绝不能改测试放行。
+- **落地证据**：`src/lib/stat-collect.ts:23`；失败日志 `C:\Users\Administrator\CodeBuddy\20261012125003\_help_test.log`；修复后 `verify --full` 15/15。
+
+### 77.5 陈旧 `.next` 让 UI E2E 假红
+
+- **现象**：关闭按钮已写入源码，但 `e2e/notify.spec.ts` 仍报 `getByRole('button', { name: '关闭浏览器推送' })` not found；源码与构建产物不一致。
+- **根因**：`scripts/e2e-server.mjs:24` 只要 `.next/BUILD_ID` 存在就用 `next start`/standalone，不会因源码更新自动重建。
+- **修复**：先 `npm run build` 再跑 E2E，3/3 通过；不是断言写错，也不是组件没渲染。
+- **教训**：**改完 UI 跑 E2E 前先确认构建新鲜度**；本地可用 `E2E_FORCE_DEV=1` 绕过陈旧产物，但正式证据仍以重建后的 `verify --full` 或干净 runner 为准。
+
+### 77.6 CD 偶发 SSH 重置：重跑而非回滚，证据要五 SHA 对齐
+
+- **现象**：`3f69502`、`074ee37`、`512ad48` 的 CD 连续失败在第 8 步，日志为 `kex_exchange_identification: read: Connection reset by peer` / `scp: Connection closed`，随后 `sed` 读不到 manifest；CI/Docker/E2E 同 SHA 全绿，属部署通道偶发故障。
+- **修复**：本机无 `gh` CLI，改调 GitHub API `POST /actions/workflows/cd.yml/dispatches`，带 `inputs.sha=512ad48...`；新 run `47635806574` success。下载 artifact 到 `artifacts/cd-512ad48-remote/`，`deploy-sha-alignment-…txt` 显示 target/last/anchor/manifest/runner 五值全等。公网 `/api/health`、`/help`、`/settings/notify`、`/push` 均 200。并发会话后续提交 `f03b8e3` 也部署成功，`git merge-base --is-ancestor 512ad48 origin/master` 退出码 0，确认功能仍在线上。
+- **教训**：**CI 绿但 CD 因 SSH 失败，不要回滚代码**；先判失败面（部署通道 vs 应用），重跑后必须核对五 SHA + 公网页面，而不是只看 CD 结论。
+- **落地证据**：CD run `47635806574`；`artifacts/cd-512ad48-remote/deploy-sha-alignment-512ad487c95d33eabcac7b052713f8d60d4c065a.txt`；`artifacts/verify-20261206-153015.json`（mode=full/ok=true/failed=0/gitCommit=512ad48）。
+
+### 77.7 未覆盖项与建议
+
+- **未覆盖 1**：浏览器订阅按设备保存，用户在一台设备点「关闭浏览器推送」不会自动关闭其他设备/浏览器。
+  - **建议 1（推荐）**：帮助页已提示「其他设备各点一次」；后续如做跨设备管理，再在账号页展示订阅列表并支持批量退订。
+- **未覆盖 2**：iOS 主屏 Web App 的订阅在容器重建后可能需重新扫码或重新授权，本轮未做真机验证。
+  - **建议 2**：真机回归时把「主屏图标 → 开启 → 关闭 → 再开启」列为固定用例，结果写回本章。
+- **未覆盖 3**：Bark / ntfy / 钉钉 / 飞书 / 企业微信是站长级通道，用户侧关闭按钮管不到。
+  - **建议 3**：若用户反馈的是这些渠道，到 `/admin/push` 停用对应通道；帮助页已写明边界。
+
+### 77.8 一句话
+
+> 规则的“删除”是放开过滤，不是停止打扰；用户功能上线要同时给入口和闭环，CD 偶发失败先看证据再重跑，别把部署故障当成代码回归。
+
+---
