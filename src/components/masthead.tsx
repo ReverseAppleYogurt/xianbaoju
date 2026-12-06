@@ -11,6 +11,7 @@ const NAV = [
   { href: "/rank/1h", label: "排行", key: "rank" },
   { href: "/push", label: "推送", key: "push" },
   { href: "/about", label: "关于", key: "about" },
+  { href: "/help", label: "帮助", key: "help" },
 ];
 
 export default async function Masthead({ active }: { active?: string }) {

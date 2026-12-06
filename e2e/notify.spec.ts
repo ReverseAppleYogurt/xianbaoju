@@ -33,3 +33,15 @@ test("频道页：订阅本频道按钮与频道标识齐全", async ({ page }) 
   // 这里只断言订阅表单里的 hidden page，删掉即视为回归
   await expect(page.locator('input[type="hidden"][name="page"]')).toHaveCount(1);
 });
+
+test("使用帮助页：顶部帮助入口与推送设置直达链接可见", async ({ page }) => {
+  const res = await page.goto("/help");
+  expect(res?.status()).toBe(200);
+  await expect(page.locator(".section-title").first()).toContainText("使用帮助");
+  await expect(page.getByRole("link", { name: "帮助", exact: true })).toBeVisible();
+  const toSettings = page.getByRole("link", { name: "推送设置", exact: true }).first();
+  await expect(toSettings).toBeVisible();
+  await expect(toSettings).toHaveAttribute("href", "/settings/notify");
+  // 删规则会恢复全量是用户最容易踩的坑，帮助页必须写清
+  await expect(page.getByText(/删光最后一条会变成/)).toBeVisible();
+});

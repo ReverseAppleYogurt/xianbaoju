@@ -42,8 +42,8 @@ export default function SubscribePage() {
           }}
         >
           <li style={{ listStyle: "disc", marginBottom: 4 }}>
-            浏览器推送（Web Push）与「添加到主屏幕」都要求 HTTPS，本站当前还在备案流程中， 暂时用纯
-            HTTP 提供访问，所以先用邮件这条最稳的通道。
+            浏览器推送（Web Push）与「添加到主屏幕」都要求 HTTPS；本站已启用 HTTPS，用 https
+            域名打开后即可在推送设置里开启。
           </li>
           <li style={{ listStyle: "disc", marginBottom: 4 }}>
             邮件不依赖浏览器权限，手机 / 电脑 / 换设备都能收；用邮箱规则还能自己归档。

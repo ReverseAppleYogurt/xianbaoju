@@ -71,6 +71,9 @@ export default function Sidebar({
         <SideLink href="/push" className="side-link">
           线报推送
         </SideLink>
+        <SideLink href="/settings/notify" className="side-link">
+          推送设置
+        </SideLink>
         <SideLink href="/rank/1h" className="side-link">
           热门排行
         </SideLink>
@@ -82,6 +85,9 @@ export default function Sidebar({
         </SideLink>
         <SideLink href="/about" className="side-link">
           关于本站
+        </SideLink>
+        <SideLink href="/help" className="side-link">
+          使用帮助
         </SideLink>
         {/*
           后台入口刻意不在前台暴露：任何页面都不渲染指向 /admin 的链接。
