@@ -3542,3 +3542,60 @@
 > 记忆是地图不是领土；说「修好了吗」先现场看一眼，说「采纳建议」先确认建议的前提还在。
 
 ---
+
+## 七十四、全链路佣金转链：转链输入扩到来源与锚点、自有推广链要有消费端（2026-12-06）
+
+> 用户要求「采集、获取的所有内容所有链接都能用上我的佣金转链」。多 agent 并行改造后提交 `3e9e257`：采集/导入/后台建帖/正文回填都进入转链，`/jump` 从 post_links 消费自有推广链，存量回填按链接行归一化判重；本地 `verify --full` 15/15 与 CI/Docker/E2E 三绿。用户决定代码放行但暂不上线，等其申请/开通的商务部分完成后一并部署。
+
+### 74.1 现象：转链只有生产端，没有「所有入口」和「消费端」
+
+- **现象**：改造前全仓 `convertAffiliateLinks` 的运行时调用点只有 `src/lib/ingest.ts:408` 与 `scripts/affiliate-backfill.mjs:117`。转链输入只取正文 `content`：`item.url` / `sourceUrl`、`stripTags` 前的 HTML 锚点 href、后台手建帖的 `linkUrl`、详情页回填后的新正文都不参与；`src/app/jump/route.ts` 只把 `u` 原链 302 出去（`p` 参数仅透传 `X-Jump-Post`），即使库里已有自有推广链也不会被消费。
+- **教训**：**「生成了推广链」不等于「用户点到了推广链」**。必须把「输入侧有哪些入口 / 输出侧有哪些消费点」画成清单逐条核对，只盯生产函数是典型盲区；`/jump` 源码注释里早写着「未来接好凭据只需在本路由替换 u」，但没人接，等于能力从未上线。
+- **落地证据**：调研三路 agent 的 file:line 清单（ingest.ts:408、api/import/route.ts:80-82 的 stripTags、queries.ts:907-915 的 createPost、jump/route.ts:51-70、affiliate-backfill.mjs:63-77 的按帖 NOT EXISTS）；评审 A–J 逐项复核确认四路接线非空壳。
+
+### 74.2 改造：输入侧统一候选，写库侧统一归一化，消费侧只读库
+
+- **现象**：`src/lib/affiliate.ts` 新增 `extractAnchorHrefs()` / `affiliateExtraUrls()`，把来源 URL 与锚点 href 作为 `extraUrls` 追加在正文候选之后；过滤沿用 `isAllowedUrl` + `isUpstreamAffiliateLink` + `isShopHost`，`3.cn`、s.click/uland、m.tb.cn、p.pinduoduo.com、聚合站、微博域一律挡住，`u.jd.com` 7 位以上真短链交给 provider。新增 `src/lib/affiliate-store.ts` 承担归一化写库：`stripTrackingParams` 后先 UPDATE 同帖同行、再 INSERT，无 converted 不发 SELECT；不经 `db.ts` 导入以保持 `affiliate.test.ts` 纯单测不挂 loader。
+- **教训**：**同一份归一化口径必须收口到一个函数**（两侧都用 `stripTrackingParams`），否则「先 UPDATE 再 INSERT」在带 utm 的 rawUrl 上必然退化成插第二行，而详情页按 `provider<>''` 排序只露出第一行，转链结果永远点不到。
+- **落地证据**：`affiliate-store.ts:38-62`；`tests/affiliate.test.ts:711-828`（extraUrls、锚点 href、上游链过滤、未配置零请求）；`tests/ingest.test.ts:545-666`（来源 URL、RSS 锚点、后台建帖、正文回填、归一化幂等）；四类测试均用 mock transport，无需真实凭据。
+
+### 74.3 展示与回填：既有断言锁定处要留边界，不要放宽测试换绿
+
+- **现象**：`tests/lib.test.ts` 锁定「无 postId 时 m.tb.cn / s.click.taobao.com 直连」。因此新渲染只在详情页（有 postId）把 jd 短链/商品直链、tb.cn 系、拼多多、item.jd.com 统一生成 `/jump?u=...&p=...`；活动页等无 postId 上下文保持原样。`src/lib/jump-link.ts` 按「同帖 + 归一化 raw_url + `provider<>''`」查库，命中则跳自有推广链，替换后的目标仍过 `allowedExternalUrl`，查库失败降级跳原链、不 500，跳转期不发任何联盟 API。`affiliate-backfill.mjs` 删除按帖 `NOT EXISTS`（部分已转帖曾被整帖漏掉），改为逐结果归一化判重。
+- **教训**：**既有断言是把尺子，不是障碍物**；当新需求与锁定行为冲突，优先缩小新行为的适用上下文（此处用 postId 作为开关），把未覆盖场景写进交付包，而不是改断言取绿。
+- **落地证据**：`tests/jump.test.ts`（5 例：命中/未命中/白名单/查库失败/源码锁定）、`tests/jump-render.test.ts`（5 例）、`tests/affiliate-backfill-coverage.test.ts`（1 例）；`tests/affiliate.test.ts` `+119/0`、`tests/ingest.test.ts` `+263/0` 纯追加。
+
+### 74.4 多 agent 分工必须配独立评审与监督，监督抓到「证据早于代码」
+
+- **现象**：本轮 2 名执行 agent（采集侧 / 展示侧）并行改文件，1 名独立评审 + 1 名独立监督只读并行。监督在最终核验时发现：`artifacts/verify-20261206-124119.json` 落盘 12:48，而全部改动 mtime 12:56–13:09（3 个新测试与 package.json 更晚），那份 `mode=full/ok=true` 的证据只证明改动前基线绿，**不能证明交付代码绿**；据此判「真实性不通过」阻断放行。lead 在最终代码上重跑 `verify --full`（13:25 起、13:32 落盘，715 测试）才解除阻断。
+- **教训**：**绿证据也有保质期**。放行前必须比对「证据生成时间 vs 最后一个源码/测试改动时间」，并核对证据内 test 数是否包含新增用例；只认 `ok=true` 不看时间戳，等于拿改动前的证明给改动后的代码签字。
+- **落地证据**：`artifacts/verify-20261206-132506.json`（generatedAt 05:32:17Z / 15 步 pass / 715 tests / 三锚 c3e4435）；旧证据作废理由按监督现场复核口径写为「早于全部代码改动」。
+
+### 74.5 PATH 缺 git 会让 build-context 假红，别改判定脚本
+
+- **现象**：第一次 `verify --full` 结果 FAIL，唯一失败步 `build-context` exit=1、`tail=无法执行 git ls-files，构建上下文清单未核验`，且证据 `gitCommit/startedHead/endedHead` 全为 `null`。根因是本机 node/npm/git 都不在 PATH，我运行时只把 node 目录加进 PATH，忘了 git 的 `cmd` 目录；`scripts/check-build-context.mjs:54` 用 `execFileSync("git", ["ls-files"])` 直接调 git。
+- **教训**：**环境假红优先查 PATH，不要动判定器**。同样的坑在本项目多次出现（npm.ps1 被策略拦、node 不在 PATH），这次的表现是「构建上下文门禁失败 + 三锚 null」；把 `C:\Users\Administrator\.workbuddy\binaries\PortableGit\versions\1.3.0\cmd` 加进 PATH 后单跑即 PASS，重跑 `verify --full` 全绿，全程未改任何脚本。
+- **落地证据**：失败证据 `artifacts/verify-20261206-131655.json`（build-context exit=1、锚点 null、其余 14 步绿）；修正 PATH 后单跑 `node scripts/check-build-context.mjs` → `[build-context] PASS` exit=0；重跑证据 `artifacts/verify-20261206-132506.json` 15/15。
+
+### 74.6 放行与部署解耦：代码绿不等于现在上线
+
+- **现象**：提交 `3e9e257` 推送后，CI run `47613632115` / Docker / E2E 同 SHA 全 success，CI 证据包 `verify-evidence` 显示 `mode=full/ok=true/failed=0`、15 步 exit=0、`gitCommit=3e9e257`，已归档 `artifacts/verify-ci-3e9e257.json`。按 L1 四件套 AI 签字放行代码；但用户明确「代码部分先完成，暂不上线，等需要我申请或者开通的部分完成一并上线到服务器」。
+- **教训**：**「代码放行」与「部署放行」是两个决定**。三家联盟凭据本机 `affiliate:check` 全未设置，代码未配置时零请求零写库，线上不会产出佣金链接；此时部署只会换代码不换行为，没必要抢时间。把部署触发条件（商务合规确认 + 凭据到位 + 无并发部署）写进项目记忆，后续会话才不会误判为可立即上线。
+- **落地证据**：`artifacts/verify-ci-3e9e257.json`；`ls-remote origin refs/heads/master` = `3e9e257a053...`；项目记忆「佣金转链全链路代码已推送暂不上线（等用户申请/开通完成后一并部署）」。
+
+### 74.7 未覆盖项与建议
+
+- **未覆盖 1**：无 postId 上下文（活动页 `/huodong` 等）正文链接仍直连。既有 `tests/lib.test.ts` 锁定该行为。
+  - **建议 1（推荐）**：后续给活动页引入独立 id，并让 `/jump` 支持第二种归因参数后再覆盖；不要为了覆盖而改既有断言。
+- **未覆盖 2**：`src/lib/fetchers.ts` 的 HTML 列表源在入库前已把锚点 href 取成纯文本，这类源只能靠 `item.url` / `sourceUrl` 参与转链。
+  - **建议 2**：在该文件的 html/rss 解析处调用 `extractAnchorHrefs()` 写入等价候选字段。
+- **未覆盖 3**：评审一般项——`affiliate-store.ts` 全 failed 时仍发 SELECT（注释与行为不符）；provider `MAX_LINKS=8` 截断 extras；`affiliate-backfill.mjs` 插入未归一化 rawUrl 且有重复查询；`SITE_URL` 缺失时复制链接可能为 localhost。
+  - **建议 3（推荐）**：优先清理「全 failed 仍发 SELECT」与「插入未归一化 rawUrl」两项口径一致性问题；其余随后续迭代处理。
+- **未覆盖 4**：无三家真实凭据，所有转链验证均用 mock transport；从未真实转出推广链接。
+  - **建议 4**：商务合规确认后再启用；凭据只写生产服务端 `.env.local`，跑 `npm run affiliate:check` 与 `npm run affiliate:backfill -- --limit 5 --apply` 真实转链验收，不臆造 PID / AppKey / METHOD。
+
+### 74.8 一句话
+
+> 转链要做完两半：入口把链接都喂进去，出口把自有推广链真正点出来；放行前比一比证据时间和最后一行代码的时间，代码绿了也可以选择先不上线。
+
+---
