@@ -132,6 +132,12 @@ test("源码接线：不把密钥放到 NEXT_PUBLIC_*，回调复用 zh_user，�
   assert.match(callback, /decodeOAuthState/);
   assert.match(login, /isOAuthEnabled\("qq"\)/);
   assert.match(login, /oauth-login/);
+  const start = read("src/app/api/auth/[provider]/start/route.ts");
+  assert.match(start, /path: OAUTH_STATE_COOKIE_PATH/);
+  assert.match(
+    callback,
+    /jar\.delete\(\{ name: OAUTH_STATE_COOKIE, path: OAUTH_STATE_COOKIE_PATH \}\)/
+  );
   assert.match(migrations, /version: 40/);
   assert.match(migrations, /CREATE TABLE IF NOT EXISTS user_oauth/);
   assert.doesNotMatch(migrations, /access_token/);

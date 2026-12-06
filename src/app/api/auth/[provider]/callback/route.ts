@@ -6,7 +6,12 @@ import {
   type OAuthProvider,
   type OAuthProviderConfig,
 } from "@/lib/oauth-config";
-import { decodeOAuthState, oauthStateSecret, OAUTH_STATE_COOKIE } from "@/lib/oauth-state";
+import {
+  decodeOAuthState,
+  oauthStateSecret,
+  OAUTH_STATE_COOKIE,
+  OAUTH_STATE_COOKIE_PATH,
+} from "@/lib/oauth-state";
 import { normalizeOAuthUid, oauthDisplayName, oauthSyntheticEmail } from "@/lib/oauth-identity";
 import {
   displayNameFromProfile,
@@ -95,7 +100,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ prov
 
   const jar = await cookies();
   const rawState = jar.get(OAUTH_STATE_COOKIE)?.value ?? "";
-  jar.delete(OAUTH_STATE_COOKIE);
+  jar.delete({ name: OAUTH_STATE_COOKIE, path: OAUTH_STATE_COOKIE_PATH });
   const state = decodeOAuthState(rawState, oauthStateSecret());
   const next = state?.next ?? "/";
   const fail = (error: string) =>

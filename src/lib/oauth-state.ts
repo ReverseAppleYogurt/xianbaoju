@@ -2,6 +2,8 @@ import crypto from "node:crypto";
 import type { OAuthProvider } from "./oauth-config";
 
 export const OAUTH_STATE_COOKIE = "zh_oauth_state";
+/** 写入与删除必须使用同一 path，否则浏览器不会删除 state cookie。 */
+export const OAUTH_STATE_COOKIE_PATH = "/api/auth";
 export const OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
 export type OAuthState = {

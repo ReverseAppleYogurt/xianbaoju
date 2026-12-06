@@ -6,6 +6,7 @@ import {
   newOAuthNonce,
   oauthStateSecret,
   OAUTH_STATE_COOKIE,
+  OAUTH_STATE_COOKIE_PATH,
   OAUTH_STATE_TTL_MS,
 } from "@/lib/oauth-state";
 import { rateLimit } from "@/lib/ratelimit";
@@ -53,7 +54,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ prov
     httpOnly: true,
     secure: resolveCookieSecure(req.headers.get("x-forwarded-proto"), process.env.NODE_ENV),
     sameSite: "lax",
-    path: "/api/auth",
+    path: OAUTH_STATE_COOKIE_PATH,
     maxAge: Math.floor(OAUTH_STATE_TTL_MS / 1000),
   });
   return res;
