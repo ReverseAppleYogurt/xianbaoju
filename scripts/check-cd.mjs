@@ -2,9 +2,9 @@
 /**
  * 全自动 CD 静态门禁（2026-12-04）。
  *
- * 只读校验 .github/workflows/cd.yml，不执行任何部署动作、不读 .env*。
+ * 只读校验 .github/workflows/cd.yml 与 deploy/scheduled-deploy.sh，不执行任何部署动作、不读 .env*。
  * 检查面：触发器 / 同 SHA 双绿门禁 / concurrency / 打包排除 / Secrets 与明文禁令 /
- *         部署与验收脚本 / 证据回传与 artifact 上传 / uses 白名单。纯文本正则判定，不引入第三方依赖。
+ *         部署与验收脚本 / 精确回滚顺序与兜底 / 证据回传与 artifact 上传 / uses 白名单。纯文本正则判定，不引入第三方依赖。
  *
  * 用法：
  *   node scripts/check-cd.mjs
@@ -20,6 +20,7 @@ import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CD_PATH = join(ROOT, ".github", "workflows", "cd.yml");
+const DEPLOY_PATH = join(ROOT, "deploy", "scheduled-deploy.sh");
 const argv = process.argv.slice(2);
 const selfTest = argv.includes("--self-test");
 const asJson = argv.includes("--json");
@@ -223,12 +224,24 @@ function runChecks(raw) {
     /verify-deployment\.sh/.test(text),
     "需调用 verify-deployment.sh"
   );
-  // 不靠「同窗口出现 set -e」的宽松推断：验收命令行本身必须显式传播失败。
-  const verifyLines = lines.filter((line) => /verify-deployment\.sh/.test(line));
+  // 不靠「同窗口出现 set -e」或诱饵 echo 的宽松推断：每条真实验收调用都必须显式传播失败。
+  const verifyInvokeLines = lines.filter(
+    (line) =>
+      !/^\s*#/.test(line) && !/\becho\b/i.test(line) && /\bverify-deployment\.sh\b/.test(line)
+  );
   check(
     "verify-failure-fails",
-    verifyLines.some((line) => /\|\|\s*exit\s+[12]/i.test(line)),
-    "验收脚本失败必须令步骤 fail（verify-deployment.sh 行必须带 || exit 1）"
+    verifyInvokeLines.length > 0 &&
+      verifyInvokeLines.every((line) => /\|\|\s*exit\s+[12]/i.test(line)),
+    "每条 verify-deployment.sh 调用都必须带 || exit 1（echo 文案不算）"
+  );
+  const deadlineSeconds = Number(
+    text.match(/deadline=\$\(\(\s*\$\(date \+%s\)\s*\+\s*(\d+)\s*\)\)/)?.[1] || 0
+  );
+  check(
+    "double-green-wait-budget",
+    deadlineSeconds >= 2100,
+    `双绿等待窗口须 ≥2100s（35min）覆盖上游 30min workflow，当前=${deadlineSeconds}s`
   );
 
   const uses = [...text.matchAll(/^\s*(?:-\s*)?uses\s*:\s*(\S+)/gim)].map((m) =>
@@ -390,6 +403,7 @@ const GOOD = [
   "          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
   "        run: |",
   '          SHA="${{ github.event.workflow_run.head_sha || github.sha }}"',
+  "          deadline=$(( $(date +%s) + 2100 ))",
   "          for WF in ci.yml docker.yml; do",
   "            RESULT=$(gh api \"repos/$GITHUB_REPOSITORY/actions/workflows/$WF/runs?head_sha=$SHA\" --jq '.workflow_runs[0].conclusion')",
   '            [ "$RESULT" = "success" ] || exit 1',
@@ -428,7 +442,8 @@ const GOOD = [
   "          anchor_sha=$(sed -n 's/^HEAD=\\([0-9a-f]\\{40\\}\\).*/\\1/p' \"$EVIDENCE_DIR/deploy-anchor\" | head -n 1)",
   '          if [ "$anchor_sha" != "$SHA" ]; then exit 1; fi',
   '          { echo "target_sha=$SHA"; echo "last_sha=$last_sha"; echo "anchor_sha=$anchor_sha"; echo "manifest_sha=$manifest_sha"; echo "runner_sha=$runner_sha"; } > "$EVIDENCE_DIR/deploy-sha-alignment-$SHA.txt"',
-  '          bash scripts/verify-deployment.sh | tee "artifacts/cd-$SHA/verify-deployment-$SHA.log"',
+  "          set -o pipefail",
+  '          bash scripts/verify-deployment.sh | tee "artifacts/cd-$SHA/verify-deployment-$SHA.log" || exit 1',
   '          echo "PASS sha=$SHA verify=deploy/verify-deployment.sh"',
   "          collect_rc=0",
   '          if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then exit 1; fi',
@@ -486,6 +501,18 @@ const BAD_CASES = [
           'if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then exit 1; fi',
           'if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then exit 0; fi'
         ),
+  ],
+  [
+    "verify-failure-fails",
+    (s) =>
+      s.replace(
+        '| tee "artifacts/cd-$SHA/verify-deployment-$SHA.log" || exit 1',
+        '| tee "artifacts/cd-$SHA/verify-deployment-$SHA.log" || true'
+      ),
+  ],
+  [
+    "double-green-wait-budget",
+    (s) => s.replace("deadline=$(( $(date +%s) + 2100 ))", "deadline=$(( $(date +%s) + 900 ))"),
   ],
   ["no-third-party-actions", (s) => `${s}\n      - uses: evilorg/action@v1\n`],
   [
@@ -550,6 +577,37 @@ const BAD_CASES = [
     (s) => s.replace("deploy-sha-alignment-$SHA.txt", "alignment-$SHA.txt"),
   ],
 ];
+
+/** 部署脚本回滚路径的静态护栏：先还原旧文件，再清理新版本独有文件，且失败有真实兜底。 */
+function runDeployChecks() {
+  const rows = [];
+  const check = (id, ok, detail) => rows.push({ id, ok: Boolean(ok), detail });
+  let src = "";
+  try {
+    src = readFileSync(DEPLOY_PATH, "utf8");
+  } catch {
+    check("rollback-script-readable", false, "deploy/scheduled-deploy.sh 不可读");
+    return rows;
+  }
+  const restoreIdx = src.indexOf("restore_code_exact() {");
+  const extractIdx =
+    restoreIdx >= 0 ? src.indexOf('tar -xzf "$CODE_BACKUP" -C "$APP_DIR"', restoreIdx) : -1;
+  const cleanIdx = restoreIdx >= 0 ? src.indexOf('find "$APP_DIR"', restoreIdx) : -1;
+  check(
+    "rollback-restore-before-clean",
+    restoreIdx >= 0 && extractIdx > restoreIdx && cleanIdx > extractIdx,
+    "精确回滚必须先解包旧文件，再按备份清单清理新增文件"
+  );
+  const warnIdx = src.indexOf("WARN 精确回滚失败");
+  const fallbackIdx =
+    warnIdx >= 0 ? src.indexOf('tar -xzf "$CODE_BACKUP" -C "$APP_DIR"', warnIdx) : -1;
+  check(
+    "rollback-fallback-exists",
+    warnIdx >= 0 && fallbackIdx > warnIdx,
+    "WARN 分支必须紧随真实 tar 兜底解包，不能只写日志"
+  );
+  return rows;
+}
 
 function runSelfTest() {
   const baseline = runChecks(GOOD);
@@ -622,7 +680,11 @@ function main() {
     process.exit(2);
   }
 
-  const checks = [{ id: "cd-file", ok: true, detail: relative(ROOT, CD_PATH) }, ...runChecks(src)];
+  const checks = [
+    { id: "cd-file", ok: true, detail: relative(ROOT, CD_PATH) },
+    ...runChecks(src),
+    ...runDeployChecks(),
+  ];
   const failedRows = checks.filter((row) => !row.ok);
   const evidence = { mode: "full", ok: failedRows.length === 0, failed: failedRows.length, checks };
   if (!asJson) {

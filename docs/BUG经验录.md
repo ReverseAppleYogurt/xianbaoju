@@ -2687,7 +2687,7 @@
 
 - **现象**：初版 `cd.yml` 双绿等待 15 分钟，而 `docker.yml` 构建上限 30 分钟，慢构建会让 CD 先超时；`verify-deployment.sh:89-95` 未传 `DOMAIN` 时静默跳过 80→301、HSTS、HTTPS 200 三项检查。
 - **教训**：门禁等待时间必须覆盖上游 workflow 的超时上限（本轮 15→35 分钟、job 30→45 分钟）；验收脚本的可选环境变量不是「自动推断」，CD 必须显式传入真实值，否则「PASS」只是少测了三项。
-- **落地证据**：`.github/workflows/cd.yml:44` `timeout-minutes: 45`、`:99` `deadline=$(( $(date +%s) + 2100 ))`、`:249` `sudo -n env DOMAIN=xianbaoju.com bash deploy/verify-deployment.sh`；独立评审据此从 NO-GO 改 GO。
+- **落地证据**：`.github/workflows/cd.yml:47` `timeout-minutes: 70`（含 16 步 verify 预算）、`:102` `deadline=$(( $(date +%s) + 2100 ))`、`:114` 超时文案 `35min`、`:268` `sudo -n env DOMAIN=xianbaoju.com bash deploy/verify-deployment.sh || exit 1`；`scripts/check-cd.mjs` 的 `double-green-wait-budget` 断言等待窗口 ≥2100s，防止再次回退到 15min。
 
 ### 56.3 部署脚本的 SKIP 退出码是假绿陷阱
 

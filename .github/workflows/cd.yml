@@ -99,7 +99,8 @@ jobs:
           }
 
           # Docker 可能排在 CI 之后，缺 run 给有界等待；已判 failed 立即 fail。
-          deadline=$(( $(date +%s) + 900 ))
+          # 等待窗口必须覆盖上游 workflow 的 30min 上限（见 BUG经验录 56.2），不能用 15min。
+          deadline=$(( $(date +%s) + 2100 ))
           while :; do
             ci=$(wf_state ci.yml)
             docker=$(wf_state docker.yml)
@@ -111,7 +112,7 @@ jobs:
               esac
             done
             if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::双绿门禁超时 15min ci=$ci docker=$docker"; exit 1
+              echo "::error::双绿门禁超时 35min ci=$ci docker=$docker"; exit 1
             fi
             sleep 30
           done

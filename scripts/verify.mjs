@@ -44,6 +44,10 @@ const BASE_ENV = { ...process.env, NEXT_TELEMETRY_DISABLED: "1" };
 // 否则图片签名与 worker 令牌在两步之间对不上。不再把固定口令写进仓库或 CI 日志。
 const CI_TOKEN = randomBytes(24).toString("hex");
 const CI_SECRET = randomBytes(24).toString("hex");
+// 找回密码 E2E 会同时启用 USER_SECRET / IMG_PROXY_SECRET；三者复用会触发
+// security_config_incomplete critical，必须各自随机但同一次 verify 进程内共享。
+const CI_USER_SECRET = randomBytes(24).toString("hex");
+const CI_IMG_PROXY_SECRET = randomBytes(24).toString("hex");
 
 // 写盘前抹掉本次凭据与一次性后台口令：artifacts 会被上传/留档，
 // 不能让证据包本身成为长期有效的口令来源。
@@ -52,6 +56,10 @@ function scrub(text) {
     .split(CI_TOKEN)
     .join("[redacted]")
     .split(CI_SECRET)
+    .join("[redacted]")
+    .split(CI_USER_SECRET)
+    .join("[redacted]")
+    .split(CI_IMG_PROXY_SECRET)
     .join("[redacted]")
     .replace(/一次性后台密码：\S+/g, "一次性后台密码：[redacted]");
 }
@@ -169,8 +177,8 @@ const STEPS = [
     env: {
       WORKER_TOKEN: CI_TOKEN,
       ADMIN_SECRET: CI_SECRET,
-      USER_SECRET: CI_SECRET,
-      IMG_PROXY_SECRET: CI_SECRET,
+      USER_SECRET: CI_USER_SECRET,
+      IMG_PROXY_SECRET: CI_IMG_PROXY_SECRET,
       TRUST_PROXY: "nginx",
       E2E_PORT: "3203",
     },

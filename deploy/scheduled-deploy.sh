@@ -121,11 +121,17 @@ rolled_back=0
 # 再覆盖还原，避免新路由/组件残造成「假回滚」。只清代码树，data/backups/.env* 等保留。
 restore_code_exact() {
   [ -s "$CODE_BACKUP" ] || return 1
-  local allowed
-  allowed=$(mktemp)
-  if ! tar -tzf "$CODE_BACKUP" | sed 's#^\./##' | sed '/\/$/d' | sort -u > "$allowed"; then
-    rm -f "$allowed"; return 1
+  local tmp allowed rc
+  tmp=$(mktemp -d) || return 1
+  allowed=$(mktemp) || { rm -rf "$tmp"; return 1; }
+  # 先在临时目录完整解包并生成备份清单：校验失败时不动线上代码树。
+  if ! tar -xzf "$CODE_BACKUP" -C "$tmp" ||
+     ! (cd "$tmp" && find . -type f -printf '%P\n' | sort -u > "$allowed"); then
+    rm -rf "$tmp" "$allowed"; return 1
   fi
+  # 顺序至关重要：先把旧文件全部覆盖回去，再删除新版本独有文件。
+  # 解包中途失败就返回，清理步骤不会先把代码树删成半残。
+  tar -xzf "$CODE_BACKUP" -C "$APP_DIR" || { rm -rf "$tmp" "$allowed"; return 1; }
   find "$APP_DIR" \
     \( -path "$APP_DIR/data" -o -path "$APP_DIR/node_modules" -o -path "$APP_DIR/.next" \
        -o -path "$APP_DIR/backups" -o -path "$APP_DIR/artifacts" \
@@ -135,8 +141,9 @@ restore_code_exact() {
       rel="${f#$APP_DIR/}"
       grep -Fxq -- "$rel" "$allowed" || rm -f -- "$f"
     done
-  tar -xzf "$CODE_BACKUP" -C "$APP_DIR" || { rm -f "$allowed"; return 1; }
-  rm -f "$allowed"
+  rc=$?
+  rm -rf "$tmp" "$allowed"
+  return "$rc"
 }
 
 rollback() {
@@ -152,7 +159,11 @@ rollback() {
   docker stop "$STANDBY_NAME" >/dev/null 2>&1 || true
   docker rm "$STANDBY_NAME" >/dev/null 2>&1 || true
   if [ -s "$CODE_BACKUP" ]; then
-    restore_code_exact || log "WARN 精确回滚失败，仅执行覆盖解包（可能残留新版本文件）"
+    if ! restore_code_exact; then
+      log "WARN 精确回滚失败，执行覆盖解包兜底（可能残留新版本文件）"
+      tar -xzf "$CODE_BACKUP" -C "$APP_DIR" ||
+        log "ERROR 兜底解包失败，需人工从 $CODE_BACKUP 恢复"
+    fi
     chmod +x "$APP_DIR"/deploy/*.sh 2>/dev/null || true
   fi
   # Restore the pointer the next deploy / self-heal will use. An image ID alone is
