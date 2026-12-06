@@ -1648,7 +1648,8 @@
 
 - **现象**：`NEXT_PUBLIC_SITE_URL=https://xianbaoju.com`（为备案后准备），但当前 443 未开、只有 80 可用。确认信/退订链接若按配置拼 `https://`，用户点开**必然失败**（浏览器直接连不上）。
 - **根因**：`siteOrigin()` 优先读配置，把「部署目标态」当成「当前可访问态」。配置项在协议/域名切换期是**未来态**，不是现状。
-- **修复**：`siteOrigin()` 改为优先用当前请求的 `x-forwarded-host` / `x-forwarded-proto`（用户正在用哪个地址访问，就用哪个回信），配置只作「无请求上下文」时的回退；cron 侧显式传 `SITE_URL=http://xianbaoju.com`（80 已验证 200）。
+- **修复（历史）**：`siteOrigin()` 改为优先用当前请求的 `x-forwarded-host` / `x-forwarded-proto`（用户正在用哪个地址访问，就用哪个回信），配置只作「无请求上下文」时的回退；cron 侧显式传 `SITE_URL=http://xianbaoju.com`（80 已验证 200）。
+- **当前态修订（2026-12-07，锚点 `ae0d24b`）**：`x-forwarded-host` 客户端可任意携带，nginx 模板原先未覆盖，等于让邮件确认/退订链接域名由攻击者决定；现已改为 `siteOrigin()` 只信 nginx 显式覆盖的 `host`，并在 `deploy/nginx.conf` 两个反代 server 块加 `proxy_set_header X-Forwarded-Host $host;`。`x-forwarded-proto` 仍由 nginx 覆盖为 `$scheme`，不是信任客户端原值。
 - **规则**：任何发给终端用户的绝对链接（邮件、webhook 回跳、分享卡），来源优先级是**当前请求 > 环境探测 > 配置**。切 HTTPS/CDN/域名前，先全链路 grep `NEXT_PUBLIC_SITE_URL` 之类配置的消费点，逐一确认「当前可访问」。
 - **验证方式**：`curl -s -o /dev/null -w "%{http_code}" https://域名` 与 `http://域名` 各打一次，用结果说话，不要假设备案后才有问题。
 

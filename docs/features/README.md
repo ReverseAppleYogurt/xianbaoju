@@ -23,7 +23,7 @@
 | 最低价榜与 QQ 日报 | `low-price.md` | 24h 券后价升序；19:00 把榜首标题+链接经自建 OneBot 推到 QQ 群 |
 | 用户足迹 | `footprints.md` | 登录后查看最近浏览；复用 `read_marks`、按最近一次打开详情页倒序 |
 | 找回密码 | `password-reset.md` | 邮箱验证码按 purpose 隔离；CAS 改密并递增 epoch 吊销旧会话 |
-| 第三方登录 | `oauth-login.md` | QQ/微博 OAuth 入口；state 一次性校验；只绑平台 uid、复用 zh_user 会话 |
+| 第三方登录 | `oauth-login.md` | QQ/微博 OAuth 入口；state 一次性校验且 cookie path 一致；只绑平台 uid、复用 zh_user 会话 |
 
 不在本目录的内容：跨功能的工程规则（`docs/工程规范.md`）、踩坑记录（`docs/BUG经验录.md`）、交接索引（`docs/INDEX.md`）。机器可执行约束在 `constraints.json`，不要在这里重复抄写规则。
 

@@ -117,6 +117,28 @@ log "DEPLOY_START sha=$SHA pkg=$PKG active=$ACTIVE_NAME:$ACTIVE_PORT standby=$ST
 log "EVIDENCE $(tr '\n' ' ' < "$MANIFEST")"
 
 rolled_back=0
+# 覆盖式 tar 只能带回旧文件、带不走新版本新增的文件；回滚时先按备份清单清理，
+# 再覆盖还原，避免新路由/组件残造成「假回滚」。只清代码树，data/backups/.env* 等保留。
+restore_code_exact() {
+  [ -s "$CODE_BACKUP" ] || return 1
+  local allowed
+  allowed=$(mktemp)
+  if ! tar -tzf "$CODE_BACKUP" | sed 's#^\./##' | sed '/\/$/d' | sort -u > "$allowed"; then
+    rm -f "$allowed"; return 1
+  fi
+  find "$APP_DIR" \
+    \( -path "$APP_DIR/data" -o -path "$APP_DIR/node_modules" -o -path "$APP_DIR/.next" \
+       -o -path "$APP_DIR/backups" -o -path "$APP_DIR/artifacts" \
+       -o -path "$APP_DIR/.deploy-backup" -o -path "$APP_DIR/test-results" \
+       -o -path "$APP_DIR/playwright-report" -o -name '.env*' \) -prune -o \
+    -type f -print0 | while IFS= read -r -d '' f; do
+      rel="${f#$APP_DIR/}"
+      grep -Fxq -- "$rel" "$allowed" || rm -f -- "$f"
+    done
+  tar -xzf "$CODE_BACKUP" -C "$APP_DIR" || { rm -f "$allowed"; return 1; }
+  rm -f "$allowed"
+}
+
 rollback() {
   [ "$rolled_back" -eq 1 ] && return 0
   rolled_back=1
@@ -130,7 +152,7 @@ rollback() {
   docker stop "$STANDBY_NAME" >/dev/null 2>&1 || true
   docker rm "$STANDBY_NAME" >/dev/null 2>&1 || true
   if [ -s "$CODE_BACKUP" ]; then
-    tar -xzf "$CODE_BACKUP" -C "$APP_DIR" || true
+    restore_code_exact || log "WARN 精确回滚失败，仅执行覆盖解包（可能残留新版本文件）"
     chmod +x "$APP_DIR"/deploy/*.sh 2>/dev/null || true
   fi
   # Restore the pointer the next deploy / self-heal will use. An image ID alone is
@@ -214,11 +236,7 @@ bash "$APP_DIR/deploy/integrity-baseline.sh" init >>"$LOG" 2>&1 ||
 rm -f "$MAINTENANCE"
 mv "$PKG" "$DONE_DIR/"
 mv "$MANIFEST" "$DONE_DIR/"
-for old in "$QUEUE_DIR"/xianbaoju-*.tar.gz; do
-  [ -e "$old" ] || continue
-  mv "$old" "$DONE_DIR/" 2>/dev/null || true
-  mv "${old%.tar.gz}.manifest" "$DONE_DIR/" 2>/dev/null || true
-done
+# 只归档本次消费的包：其余排队 SHA 必须留给下一轮调度，不能静默丢弃。
 printf '%s sha=%s ok=1 window=%ss active=%s\n' \
   "$(date -u +%FT%TZ)" "$SHA" "$(( $(date +%s) - start ))" "$STANDBY_NAME" >> "$LAST"
 log "DEPLOY_OK sha=$SHA window=$(( $(date +%s) - start ))s active=$STANDBY_NAME:$STANDBY_PORT"

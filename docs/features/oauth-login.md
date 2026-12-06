@@ -22,7 +22,7 @@ npx playwright test --project=desktop e2e/oauth.spec.ts
 ## 不变量（改动前必读）
 
 1. 任一平台缺 `clientId/clientSecret` 或 `NEXT_PUBLIC_SITE_URL` 非法时，`resolveOAuthConfig` 返回 null：登录页不渲染该入口，`start`/`callback` 直接 404，不暴露半成品。
-2. state 是 `base64url(JSON) + HMAC(USER_SECRET)`，10 分钟有效、回调一次性删除 cookie；`next` 必须站内绝对路径（`safeNext`）。state 失效一律回 `/login?error=oauth_state`。
+2. state 是 `base64url(JSON) + HMAC(USER_SECRET)`，10 分钟有效、回调一次性删除 cookie；`next` 必须站内绝对路径（`safeNext`）。state 失效一律回 `/login?error=oauth_state`。cookie 写入/删除必须共用 `OAUTH_STATE_COOKIE_PATH="/api/auth"`；只传 cookie 名会留下原 path 的 state，造成重放。
 3. 只存 `provider + provider_uid + user_id`，**不存 access_token / 平台密码**；`users.email` 用不可猜测的 `@oauth.local` 合成地址满足 NOT NULL UNIQUE。
 4. 回调成功必须复用 `setUserCookie(userId)`，沿用 `users.auth_epoch` 吊销语义；不得另造会话 cookie。
 5. 回调地址由站点根地址生成 `${SITE_URL}/api/auth/<provider>/callback`，与控制台配置必须逐字一致（含协议头）。
