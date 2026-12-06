@@ -1618,12 +1618,27 @@ export async function markRead(userId: number, postId: number) {
   );
 }
 
-/** 登录用户的浏览足迹：按最近浏览倒序，已下线/草稿帖不出现在列表里。 */
-export async function listFootprints(userId: number, limit = 200) {
+/**
+ * 登录用户的浏览足迹：按 (最近浏览时间, 帖子 id) 倒序，已下线/草稿帖不出现。
+ * after 是上一页末条的游标，用严格元组比较翻页，避免 offset 在时间刷新后重复/漏项。
+ */
+export async function listFootprints(
+  userId: number,
+  limit = 200,
+  after?: { createdAt: string; postId: number }
+) {
+  const params: unknown[] = [userId];
+  let afterSql = "";
+  if (after) {
+    afterSql = `AND (r.created_at < ? OR (r.created_at = ? AND r.post_id < ?))`;
+    params.push(after.createdAt, after.createdAt, after.postId);
+  }
+  params.push(limit);
   return all<FeedPost & { viewed_at: string }>(
     `${feedSelect("\n    r.created_at AS viewed_at,")} JOIN read_marks r ON r.post_id = p.id AND r.user_id = ?
-     WHERE p.status = 'published' ORDER BY r.created_at DESC, p.id DESC LIMIT ?`,
-    [userId, limit]
+     WHERE p.status = 'published' ${afterSql}
+     ORDER BY r.created_at DESC, p.id DESC LIMIT ?`,
+    params
   );
 }
 

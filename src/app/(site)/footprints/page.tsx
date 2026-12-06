@@ -6,15 +6,29 @@ import { currentUser } from "@/lib/user-auth";
 import { relativeTime } from "@/lib/format";
 import { IconComment } from "@/components/icons";
 import { logoutAction } from "../login/actions";
+import { FOOTPRINT_PAGE_SIZE, decodeCursor, encodeCursor } from "@/lib/footprint-cursor";
 
 export const metadata: Metadata = { title: "浏览足迹", robots: { index: false } };
 export const dynamic = "force-dynamic";
 
-export default async function FootprintsPage() {
+export default async function FootprintsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ cursor?: string | string[] }>;
+}) {
   const user = await currentUser();
   if (!user) redirect("/login?next=/footprints");
 
-  const items = await listFootprints(user.id);
+  const params = await searchParams;
+  const cursor = decodeCursor(params.cursor);
+  if (params.cursor !== undefined && !cursor) redirect("/footprints");
+
+  const items = await listFootprints(user.id, FOOTPRINT_PAGE_SIZE, cursor ?? undefined);
+  const last = items[items.length - 1];
+  const nextCursor =
+    items.length === FOOTPRINT_PAGE_SIZE && last
+      ? encodeCursor({ createdAt: last.viewed_at, postId: last.id })
+      : null;
 
   return (
     <>
@@ -22,7 +36,7 @@ export default async function FootprintsPage() {
       <div className="section-title" style={{ marginTop: 0 }}>
         浏览足迹
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
-          {user.nickname} · 最近 {items.length} 条
+          {user.nickname} · {cursor ? "本页" : "最近"} {items.length} 条
         </span>
         <form action={logoutAction} style={{ marginLeft: "auto" }}>
           <button className="mini-btn" type="submit">
@@ -55,11 +69,32 @@ export default async function FootprintsPage() {
         ))}
       </ul>
 
+      <div className="section-title" style={{ marginTop: 16 }}>
+        {cursor ? (
+          <Link href="/footprints" className="mini-btn">
+            回到最新
+          </Link>
+        ) : (
+          <span className="dim" style={{ fontSize: 12 }}>
+            每页 {FOOTPRINT_PAGE_SIZE} 条
+          </span>
+        )}
+        {nextCursor ? (
+          <Link
+            href={`/footprints?cursor=${encodeURIComponent(nextCursor)}`}
+            className="mini-btn"
+            style={{ marginLeft: "auto" }}
+          >
+            下一页
+          </Link>
+        ) : null}
+      </div>
+
       {items.length === 0 && (
         <div className="empty">
-          还没有浏览足迹。
-          <Link href="/" style={{ color: "var(--color-primary)" }}>
-            去线报流逛逛
+          {cursor ? "足迹已经到底了。" : "还没有浏览足迹。"}
+          <Link href={cursor ? "/footprints" : "/"} style={{ color: "var(--color-primary)" }}>
+            {cursor ? "回到最新" : "去线报流逛逛"}
           </Link>
         </div>
       )}
