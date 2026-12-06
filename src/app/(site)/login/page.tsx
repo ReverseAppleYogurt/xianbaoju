@@ -6,6 +6,7 @@ import { CaptchaField } from "@/components/captcha-field";
 import { loginPasswordAction, sendCodeAction, verifyCodeAction } from "./actions";
 import RegisterForm from "./register-form";
 import { safeNext } from "@/lib/safe-url";
+import { isOAuthEnabled } from "@/lib/oauth-config";
 
 export const metadata: Metadata = { title: "登录", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -24,6 +25,9 @@ const ERRORS: Record<string, string> = {
   password: "请填写密码",
   confirm: "两次输入的密码不一致",
   exists: "该邮箱已注册，请直接登录",
+  oauth_state: "第三方登录校验失败，请重新发起",
+  oauth_denied: "已取消第三方授权",
+  oauth_failed: "第三方登录失败，请稍后重试或改用邮箱登录",
   name: "该用户名包含平台保留字或不合规内容，请更换邮箱后重试",
   "pwd-blank": "请填写密码",
   "pwd-short": "密码至少 8 位",
@@ -74,6 +78,8 @@ export default async function LoginPage({
         ? "code"
         : "password";
 
+  // 凭证由服务端 env 注入；缺任一凭证或 SITE_URL 时对应入口不渲染，避免半成品按钮
+  const oauth = { qq: isOAuthEnabled("qq"), weibo: isOAuthEnabled("weibo") };
   const link = (target: Mode) =>
     `/login?mode=${target}${next !== "/" ? `&next=${encodeURIComponent(next)}` : ""}`;
 
@@ -101,6 +107,28 @@ export default async function LoginPage({
             </a>
           ))}
         </nav>
+
+        {oauth.qq || oauth.weibo ? (
+          <div className="oauth-login">
+            <div className="oauth-divider">或使用第三方账号登录</div>
+            {oauth.qq ? (
+              <a
+                className="btn oauth-btn"
+                href={`/api/auth/qq/start?next=${encodeURIComponent(next)}`}
+              >
+                QQ 登录（扫码 / 账号密码）
+              </a>
+            ) : null}
+            {oauth.weibo ? (
+              <a
+                className="btn oauth-btn"
+                href={`/api/auth/weibo/start?next=${encodeURIComponent(next)}`}
+              >
+                微博登录（扫码 / 账号密码）
+              </a>
+            ) : null}
+          </div>
+        ) : null}
 
         {sp.error ? <div className="notice warn">{ERRORS[sp.error] ?? "操作失败"}</div> : null}
         {sp.reset === "1" ? <div className="notice">密码已重置，请用新密码登录</div> : null}

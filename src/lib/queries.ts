@@ -1487,6 +1487,38 @@ export async function createUser(email: string, nickname: string) {
   );
 }
 
+/* ---------------- 第三方登录绑定 ---------------- */
+
+export type OAuthBindingRow = {
+  id: number;
+  user_id: number;
+  provider: string;
+  provider_uid: string;
+  created_at: string;
+};
+
+export async function findOAuthBinding(provider: string, providerUid: string) {
+  return one<OAuthBindingRow>(
+    `SELECT id, user_id, provider, provider_uid, created_at
+     FROM user_oauth WHERE provider = ? AND provider_uid = ?`,
+    [provider, providerUid]
+  );
+}
+
+/** 并发回调时只允许一个请求写下绑定；返回 false 时调用方必须重新查绑定 */
+export async function createOAuthBinding(
+  userId: number,
+  provider: string,
+  providerUid: string
+): Promise<boolean> {
+  const changes = await runWithChanges(
+    `INSERT OR IGNORE INTO user_oauth (user_id, provider, provider_uid, created_at)
+     VALUES (?, ?, ?, ?)`,
+    [userId, provider, providerUid, stampMinutesAgo(0)]
+  );
+  return changes === 1;
+}
+
 /**
  * 注册：建号时就带上密码哈希。
  * OR IGNORE 与 createUser 同理（并发注册同一邮箱只落一行），但返回值必须是

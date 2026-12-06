@@ -1989,6 +1989,36 @@ ol {
   opacity: 0.5;
 }
 
+.oauth-login {
+  margin: 18px 0 4px;
+  display: grid;
+  gap: 8px;
+}
+
+.oauth-divider {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 11px;
+  letter-spacing: 1px;
+  color: var(--color-text-tertiary);
+}
+
+.oauth-divider::before,
+.oauth-divider::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
+}
+
+.oauth-btn {
+  display: block;
+  width: 100%;
+  text-align: center;
+  text-decoration: none;
+}
+
 /* 上班模式：站点保持正常外观（信息流 / 导航 / 侧栏都在），只在右下角留一个
    低调返回条。绝不铺满视口盖住内容——遮住顶栏主题菜单正是「切不回来」的根源。 */
 .work-curtain {

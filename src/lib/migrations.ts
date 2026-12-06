@@ -646,6 +646,30 @@ export const MIGRATIONS: Migration[] = [
     },
     sql: [`ALTER TABLE users ADD COLUMN auth_epoch INTEGER NOT NULL DEFAULT 0`],
   },
+  {
+    // 第三方登录绑定：只存平台 uid 与本站 user_id，不存令牌或平台密码。
+    version: 40,
+    name: "user_oauth_bindings",
+    guard: (db) => {
+      try {
+        db.run("SELECT provider_uid FROM user_oauth LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [
+      `CREATE TABLE IF NOT EXISTS user_oauth (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         user_id INTEGER NOT NULL,
+         provider TEXT NOT NULL,
+         provider_uid TEXT NOT NULL,
+         created_at TEXT NOT NULL,
+         UNIQUE(provider, provider_uid)
+       )`,
+      `CREATE INDEX IF NOT EXISTS idx_user_oauth_user ON user_oauth (user_id)`,
+    ],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `
