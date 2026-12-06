@@ -223,18 +223,12 @@ function runChecks(raw) {
     /verify-deployment\.sh/.test(text),
     "需调用 verify-deployment.sh"
   );
-  // 真实 cd.yml 把验收放进远程 here-doc，set -e 在 verify 行上方十几行；窗口要覆盖整段。
-  const verifyWindows = windows(lines, (line) => /verify-deployment\.sh/.test(line), 30);
+  // 不靠「同窗口出现 set -e」的宽松推断：验收命令行本身必须显式传播失败。
+  const verifyLines = lines.filter((line) => /verify-deployment\.sh/.test(line));
   check(
     "verify-failure-fails",
-    verifyWindows.some(
-      (w) =>
-        /verify-deployment\.sh[^\n]*\|\|\s*exit\s+[12]/i.test(w) ||
-        /verify-deployment\.sh[^\n]*&&/.test(w) ||
-        /set\s+-e/.test(w) ||
-        /if\s+!/.test(w)
-    ),
-    "验收脚本失败必须令步骤 fail（与脚本同窗口的 exit 1 / set -e 等）"
+    verifyLines.some((line) => /\|\|\s*exit\s+[12]/i.test(line)),
+    "验收脚本失败必须令步骤 fail（verify-deployment.sh 行必须带 || exit 1）"
   );
 
   const uses = [...text.matchAll(/^\s*(?:-\s*)?uses\s*:\s*(\S+)/gim)].map((m) =>

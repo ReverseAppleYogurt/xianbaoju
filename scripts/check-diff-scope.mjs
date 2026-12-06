@@ -237,8 +237,17 @@ function trustRootViolations(base, config, writable, forbidden) {
     // #49/#50：CD 成功断言与它的负测、以及接线本体 cd.yml 也纳入逐字比对。
     "scripts/check-cd.mjs",
     "scripts/check-cd.negative.mjs",
+    // 2026-12-07：扫描治理项，把其余放行判定器与 docker 门禁也纳入逐字比对。
+    "scripts/check-constraints.mjs",
+    "scripts/check-constraints.negative.mjs",
+    "scripts/check-guards.mjs",
+    "scripts/check-guards.negative.mjs",
+    "scripts/check-docs-structure.mjs",
+    "scripts/check-docs-structure.negative.mjs",
+    "scripts/check-evidence.negative.mjs",
     ".github/workflows/ci.yml",
     ".github/workflows/cd.yml",
+    ".github/workflows/docker.yml",
   ];
   for (const file of trustFiles) {
     const before = gitShow(`${base}:${file}`);

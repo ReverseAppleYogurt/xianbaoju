@@ -50,6 +50,7 @@ const REQUIRED_STEPS = [
   "e2e-security",
   "e2e-account",
   "e2e-theme",
+  "e2e-reset-password",
 ];
 
 const argv = process.argv.slice(2);

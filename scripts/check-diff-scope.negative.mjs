@@ -41,6 +41,22 @@ function scaffold(name, opts = {}) {
     path.join(here, "..", ".github", "workflows", "cd.yml"),
     path.join(d, ".github", "workflows", "cd.yml")
   );
+  // 2026-12-07：新增信任根必须在夹具中存在，否则 gitShow(base:file) 返回 null 会跳过负测。
+  for (const file of [
+    "check-constraints.mjs",
+    "check-constraints.negative.mjs",
+    "check-guards.mjs",
+    "check-guards.negative.mjs",
+    "check-docs-structure.mjs",
+    "check-docs-structure.negative.mjs",
+    "check-evidence.negative.mjs",
+  ]) {
+    fs.copyFileSync(path.join(here, file), path.join(d, "scripts", file));
+  }
+  fs.copyFileSync(
+    path.join(here, "..", ".github", "workflows", "docker.yml"),
+    path.join(d, ".github", "workflows", "docker.yml")
+  );
   // 审批条目来自真实 constraints.json。需要构造「基线无审批」场景时在此裁掉，
   // 用来验证防自批：同一次提交里加审批不能让判定器改动放行。
   const cfg = JSON.parse(fs.readFileSync(CONFIG, "utf8"));
@@ -530,6 +546,36 @@ runCase(
   },
   1,
   ".github/workflows/cd.yml",
+  { noApproval: true }
+);
+
+// 2026-12-07 扫描治理项：新增 trustFiles 全部要有「无审批篡改被抓」负测。
+for (const file of [
+  "scripts/check-constraints.mjs",
+  "scripts/check-constraints.negative.mjs",
+  "scripts/check-guards.mjs",
+  "scripts/check-guards.negative.mjs",
+  "scripts/check-docs-structure.mjs",
+  "scripts/check-docs-structure.negative.mjs",
+  "scripts/check-evidence.negative.mjs",
+]) {
+  runCase(
+    `信任根负向：改 ${file} 无审批被抓`,
+    (d) => {
+      fs.appendFileSync(path.join(d, file), "\n// injected\n", "utf8");
+    },
+    1,
+    file,
+    { noApproval: true }
+  );
+}
+runCase(
+  "信任根负向：改 docker.yml 无审批被抓",
+  (d) => {
+    fs.appendFileSync(path.join(d, ".github", "workflows", "docker.yml"), "\n# injected\n", "utf8");
+  },
+  1,
+  ".github/workflows/docker.yml",
   { noApproval: true }
 );
 

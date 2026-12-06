@@ -44,7 +44,7 @@ jobs:
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_branch == 'master')
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 70
     steps:
       # 所有外部输入先经 env 再校验，不把 ${{ }} 直接拼进 run（防脚本注入）。
       - name: 锁定目标 SHA
@@ -99,7 +99,7 @@ jobs:
           }
 
           # Docker 可能排在 CI 之后，缺 run 给有界等待；已判 failed 立即 fail。
-          deadline=$(( $(date +%s) + 2100 ))
+          deadline=$(( $(date +%s) + 900 ))
           while :; do
             ci=$(wf_state ci.yml)
             docker=$(wf_state docker.yml)
@@ -111,7 +111,7 @@ jobs:
               esac
             done
             if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::双绿门禁超时 35min ci=$ci docker=$docker"; exit 1
+              echo "::error::双绿门禁超时 15min ci=$ci docker=$docker"; exit 1
             fi
             sleep 30
           done
@@ -265,7 +265,7 @@ jobs:
               done
               [ "$code" = "200" ] || { echo "health=$code"; exit 1; }
               cd /srv/xianbaoju
-              sudo -n env DOMAIN=xianbaoju.com bash deploy/verify-deployment.sh
+              sudo -n env DOMAIN=xianbaoju.com bash deploy/verify-deployment.sh || exit 1
               echo "PASS sha=$SHA verify=deploy/verify-deployment.sh"
           REMOTE
           ) 2>&1 | tee "$evidence_dir/deploy-console.log" || deploy_rc=$?

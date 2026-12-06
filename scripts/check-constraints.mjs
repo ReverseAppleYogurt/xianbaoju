@@ -72,6 +72,15 @@ function loadBaseConfig(base) {
     throw new Error(`无法读取基线 constraints.json (${base}): ${err.message}`);
   }
 }
+/** 测试列表是信任根：基线没有 package.json 时跳过（老仓库/影子夹具兼容）。 */
+function loadBaseTestScript(base) {
+  try {
+    const pkg = JSON.parse(git(["show", `${base}:package.json`]));
+    return typeof pkg.scripts?.test === "string" ? pkg.scripts.test : null;
+  } catch {
+    return null;
+  }
+}
 /** 递归按 key 排序后再序列化：replacer 数组只对顶层有效，对象数组会被退化成 [{},{}]。 */
 function canonical(value) {
   const norm = (v) => {
@@ -86,9 +95,20 @@ function canonical(value) {
   return JSON.stringify(norm(value));
 }
 /** 信任根基线检查：rules 全等、writeAllow 未新增、forbidden 未削弱、mustExist 未删。 */
-function trustRootViolations(baseCfg) {
+function trustRootViolations(baseCfg, baseTestScript) {
   const cur = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
   const errs = [];
+  if (baseTestScript !== null) {
+    let currentTestScript = null;
+    try {
+      currentTestScript = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).scripts
+        ?.test;
+    } catch {
+      currentTestScript = null;
+    }
+    if (currentTestScript !== baseTestScript)
+      errs.push("package.json scripts.test 与基线不一致（测试列表不得删减）");
+  }
   const baseRules = baseCfg.rules ?? [];
   const curRules = cur.rules ?? [];
   if (canonical(baseRules) !== canonical(curRules))
@@ -417,7 +437,11 @@ function main() {
     try {
       const base = resolveBase();
       if (base) {
-        trustRoot = { enabled: true, base, violations: trustRootViolations(loadBaseConfig(base)) };
+        trustRoot = {
+          enabled: true,
+          base,
+          violations: trustRootViolations(loadBaseConfig(base), loadBaseTestScript(base)),
+        };
       }
     } catch (err) {
       console.error(`信任根基线检查失败（fail-closed）：${err.message}`);

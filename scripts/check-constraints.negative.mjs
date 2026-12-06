@@ -144,7 +144,7 @@ const TRUST_BASE_SCOPE = {
   writeAllow: ["src"],
 };
 
-function runTrustRootCase(label, mutate, wantExit, wantRule, baseMode = "sha", wantErr) {
+function runTrustRootCase(label, mutate, wantExit, wantRule, baseMode = "sha", wantErr, mutatePkg) {
   total++;
   const d = path.join(tmp, `trust-${total}`);
   fs.mkdirSync(path.join(d, "scripts"), { recursive: true });
@@ -154,6 +154,11 @@ function runTrustRootCase(label, mutate, wantExit, wantRule, baseMode = "sha", w
   baseCfg.agentPathScope = structuredClone(TRUST_BASE_SCOPE);
   fs.writeFileSync(path.join(d, "constraints.json"), JSON.stringify(baseCfg, null, 2), "utf8");
   fs.writeFileSync(path.join(d, "src/a.ts"), "const x = 1;\n", "utf8");
+  fs.writeFileSync(
+    path.join(d, "package.json"),
+    `${JSON.stringify({ scripts: { test: "node --test tests/a.test.ts" } }, null, 2)}\n`,
+    "utf8"
+  );
   for (const a of [
     ["init", "-q"],
     ["config", "user.email", "t@t"],
@@ -194,6 +199,11 @@ function runTrustRootCase(label, mutate, wantExit, wantRule, baseMode = "sha", w
   const cfg = structuredClone(baseCfg);
   mutate(cfg);
   fs.writeFileSync(path.join(d, "constraints.json"), JSON.stringify(cfg, null, 2), "utf8");
+  if (mutatePkg) {
+    const pkg = JSON.parse(fs.readFileSync(path.join(d, "package.json"), "utf8"));
+    mutatePkg(pkg);
+    fs.writeFileSync(path.join(d, "package.json"), `${JSON.stringify(pkg, null, 2)}\n`, "utf8");
+  }
   const env = { ...CLEAN_ENV, GIT_BIN }; // 不继承外部 DIFF_BASE_SHA，避免污染影子仓库
   const r = spawnSync(
     process.execPath,
@@ -281,6 +291,17 @@ runTrustRootCase(
   },
   1,
   "TRUST_ROOT_BASELINE"
+);
+runTrustRootCase(
+  "信任根：package.json 测试列表删减被抓",
+  () => {},
+  1,
+  "TRUST_ROOT_BASELINE",
+  "sha",
+  undefined,
+  (pkg) => {
+    pkg.scripts.test = "node --test tests/b.test.ts";
+  }
 );
 runTrustRootCase("信任根：base==HEAD fail-closed", () => {}, 2, undefined, "head", "base == HEAD");
 

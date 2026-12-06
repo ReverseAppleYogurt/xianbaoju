@@ -11,7 +11,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "evneg-"));
 let pass = 0;
 let total = 0;
 
-// 与 check-evidence.mjs 的 15 个必需步骤一致。
+// 与 check-evidence.mjs 的 16 个必需步骤一致。
 const STEPS = [
   "build-context",
   "constraints",
@@ -28,6 +28,7 @@ const STEPS = [
   "e2e-security",
   "e2e-account",
   "e2e-theme",
+  "e2e-reset-password",
 ];
 const base = () => ({
   mode: "full",

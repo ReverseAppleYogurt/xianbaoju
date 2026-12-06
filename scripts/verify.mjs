@@ -157,6 +157,24 @@ const STEPS = [
     dependsOn: "build",
     env: { WORKER_TOKEN: CI_TOKEN, ADMIN_SECRET: CI_SECRET, E2E_PORT: "3201" },
   },
+  {
+    // 2026-12-07 用户批准：把找回密码 E2E 纳入 --full。独占 3203 端口，
+    // 与 security(3200)/theme(3201)/account(3202) 彻底隔离。
+    id: "e2e-reset-password",
+    label: "找回密码回归（验证码用途隔离 / 重置后会话吊销）",
+    command: "npm run e2e -- e2e/reset-password.spec.ts",
+    timeoutMs: 420_000,
+    fullOnly: true,
+    dependsOn: "build",
+    env: {
+      WORKER_TOKEN: CI_TOKEN,
+      ADMIN_SECRET: CI_SECRET,
+      USER_SECRET: CI_SECRET,
+      IMG_PROXY_SECRET: CI_SECRET,
+      TRUST_PROXY: "nginx",
+      E2E_PORT: "3203",
+    },
+  },
 ];
 
 function timestamp() {
