@@ -80,7 +80,8 @@ test("state 往返、篡改、过期与非法字段", () => {
   assert.equal(state.provider, "qq");
   assert.equal(state.next, "/favorites");
   assert.equal(decodeOAuthState(raw, "other-secret", now), null);
-  assert.equal(decodeOAuthState(raw.slice(0, -1) + "0", secret, now), null);
+  const tampered = raw.slice(0, -1) + (raw.endsWith("0") ? "1" : "0");
+  assert.equal(decodeOAuthState(tampered, secret, now), null);
   assert.equal(decodeOAuthState(raw, secret, now + OAUTH_STATE_TTL_MS + 1), null);
   assert.equal(decodeOAuthState("", secret, now), null);
 });
