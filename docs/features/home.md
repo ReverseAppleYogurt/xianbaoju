@@ -3,8 +3,8 @@
 ## 入口
 
 - 路由：`src/app/(site)/page.tsx`（`export const dynamic = "force-dynamic"`，`page.tsx:12`）
-- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位 + 行尾操作菜单）、`pagination.tsx`（数字分页）、`back-to-top.tsx`（站点 layout 挂载：滚动超过 400px 后在右下角固定显示，点击平滑回顶）
-- 数据层：`src/lib/queries.ts` → `listPosts`（`:101`，未缓存实现 `:116`）、`getChannels`（`:67`）、`getPlatforms`（`:89`）、`getActiveAds`（`:1005`）
+- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位 + 行尾操作菜单）、`pagination.tsx`（数字分页）、`ranking.tsx`（右侧热门排行，前 10）、`back-to-top.tsx`（站点 layout 挂载：滚动超过 400px 后在右下角固定显示，点击平滑回顶）
+- 数据层：`src/lib/queries.ts` → `listPosts`（`:101`，未缓存实现 `:116`）、`getChannels`（`:67`）、`getPlatforms`（`:89`）、`getActiveAds`（`:1005`）、`rankPosts`（`:385`，15s 缓存）
 - 行转换：`src/lib/feed-items.ts` 的 `toFeedItems`；URL 解析/拼装：`src/lib/post-filters.ts`
 
 ## 命令
@@ -26,11 +26,12 @@ npm run seo:audit          # 首页元信息、sitemap、robots、JSON-LD 结构
 7. 页面无 `export const revalidate`；缓存只来自 `queries.ts` 的短 TTL `cached()`：listPosts 5s / channels 10s / platforms 30s / ads 30s。
 8. **品类筛选是关键词 OR LIKE**（`post-categories.ts` 白名单：食品/母婴/家电/数码/家居/美妆），无 DB 字段、无需回填；品类生效时 `ftsUnsupportedFilter` 强制搜索回退 LIKE，否则 FTS 分支会静默丢条件。
 9. **收藏只有服务端一条链路**：列表与详情页不再渲染游客 localStorage 星标；点「收藏」走 `toggleFavoriteAction` 写 `favorites` 表并刷新 `/favorites` 的数据（未登录先跳登录），`/interest` 与 `/api/starred` 已删除。旧的浏览器本机星标**不会**自动迁移到收藏。`getPostsByIds` 保留给后台统计/反馈页使用，不是收藏接口。
+10. **首页右侧热门排行固定前 10**：`page.tsx` 传 `limit={10}`，`ranking.tsx` 按 `limit` 裁展示；数据源 `rankPosts("1h")`（15s 缓存），查询失败降级为空不拖垮首页。切 1h/3h/6h 走 `/api/rank`，仍只显示前 10。桌面 ≥1061px 贴右 sticky（栏宽 `clamp(260px, 22vw, 300px)`），≤1060px 落到列表下方。
 
 ## 已知坑
 
 - `src/components/quick-grid.tsx` 是**孤儿组件**（全仓无 import），`globals.css` 里还留着 `.quick-grid` 样式。不要因为「看到组件」就以为首页在用它。
-- `Ranking` 只在频道页 `src/app/(site)/c/[slug]/page.tsx` 使用，首页没有。
+- `Ranking` 现在用于首页右栏（前 10）与频道页 `src/app/(site)/c/[slug]/page.tsx`（原有 20 条）；详情页只用 `rankPosts("6h")` 做推荐，不渲染该组件。
 - PWA/serviceWorker 只在 `/settings/notify` 的 `push-opt-in.tsx` 里注册，首页不注册。
 - 首页 `getActiveAds().catch(() => [])` 吞异常：广告表异常时首页仍可打开，但也意味着广告挂掉不会报错，需要看 `/admin/ads` 或日志。
 - 分页超过上限（>200）会被夹住而不是 404，写测试时不要假设越界会 404。

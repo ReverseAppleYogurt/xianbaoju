@@ -1,10 +1,19 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { headers } from "next/headers";
 import ChannelBar from "@/components/channel-bar";
 import Feed from "@/components/feed";
 import FilterBar from "@/components/filter-bar";
 import Pagination from "@/components/pagination";
-import { getActiveAds, getChannels, getPlatforms, listPosts, PAGE_SIZE } from "@/lib/queries";
+import Ranking from "@/components/ranking";
+import {
+  getActiveAds,
+  getChannels,
+  getPlatforms,
+  listPosts,
+  PAGE_SIZE,
+  rankPosts,
+} from "@/lib/queries";
 import { toFeedItems } from "@/lib/feed-items";
 import { hasPostFilters, parsePostFilters, postFilterQuery } from "@/lib/post-filters";
 import { SITE_NAME, SITE_URL, itemListJsonLd, jsonLdSafe } from "@/lib/seo-geo";
@@ -76,13 +85,14 @@ export default async function HomePage({
     sort: sp.sort,
   });
 
-  // 四项查询一次性并行；推广位查询异常降级为空数组，不拖垮信息流
-  const [{ items, total, pages, page: effectivePage }, channels, platforms, ads] =
+  // 五项查询一次性并行；推广位与排行查询异常降级为空，不拖垮信息流
+  const [{ items, total, pages, page: effectivePage }, channels, platforms, ads, rank] =
     await Promise.all([
       listPosts({ page, filters }),
       getChannels(),
       getPlatforms(),
       getActiveAds().catch(() => []),
+      rankPosts("1h").catch(() => []),
     ]);
   const topChannels = channels.filter((c) => c.post_count > 0).slice(0, 16);
   // 列表页 ItemList：放 body 流、带与 CSP 同一 nonce，走唯一 jsonLdSafe 入口
@@ -108,27 +118,38 @@ export default async function HomePage({
           : "线报局 · 全网实时好价与羊毛线报"}
       </h1>
 
-      <ChannelBar
-        channels={topChannels.map(({ slug, name, prefix, color }) => ({
-          slug,
-          name,
-          prefix,
-          color,
-        }))}
-      />
+      <div className="home-grid">
+        <div className="home-stream">
+          <ChannelBar
+            channels={topChannels.map(({ slug, name, prefix, color }) => ({
+              slug,
+              name,
+              prefix,
+              color,
+            }))}
+          />
 
-      <FilterBar base="/" filters={filters} platforms={platforms} total={total} />
+          <FilterBar base="/" filters={filters} platforms={platforms} total={total} />
 
-      <Feed
-        items={toFeedItems(items)}
-        ad={filters.hideAds ? undefined : ads[0]}
-        total={total}
-        pageSize={PAGE_SIZE}
-        page={effectivePage}
-        liveEnabled={!hasPostFilters(filters)}
-      />
+          <Feed
+            items={toFeedItems(items)}
+            ad={filters.hideAds ? undefined : ads[0]}
+            total={total}
+            pageSize={PAGE_SIZE}
+            page={effectivePage}
+            liveEnabled={!hasPostFilters(filters)}
+          />
 
-      <Pagination page={effectivePage} pages={pages} base={`/${postFilterQuery(filters)}`} />
+          <Pagination page={effectivePage} pages={pages} base={`/${postFilterQuery(filters)}`} />
+        </div>
+
+        <aside className="home-rail" aria-label="热门排行侧栏">
+          <Ranking initial={rank.slice(0, 10)} limit={10} />
+          <Link href="/rank/1h" className="rank-more">
+            查看完整排行 →
+          </Link>
+        </aside>
+      </div>
     </>
   );
 }

@@ -500,6 +500,82 @@ ol {
   margin-top: 26px;
 }
 
+/* 首页右侧热门排行：桌面贴右，窄屏按 DOM 顺序落到列表下方 */
+.home-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) clamp(260px, 22vw, 300px);
+  align-items: start;
+  gap: 20px;
+}
+
+.home-stream {
+  grid-column: 1;
+  grid-row: 1;
+  min-width: 0;
+}
+
+.home-rail {
+  grid-column: 2;
+  grid-row: 1;
+  position: sticky;
+  top: calc(var(--header-height) + 20px);
+}
+
+.home-rail .panel-head {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.home-rail .tabs {
+  margin-left: 0;
+}
+
+.home-rail .tab {
+  flex: 1;
+  padding: 5px 2px;
+  text-align: center;
+}
+
+.home-rail .rank-list a {
+  gap: 6px;
+  padding: 7px 10px;
+}
+
+.home-rail .rank-title,
+.home-rail .rank-hot {
+  font-size: 12px;
+}
+
+.rank-more {
+  display: block;
+  margin-top: 10px;
+  text-align: right;
+  font-size: 12px;
+  color: var(--color-text-tertiary);
+}
+
+.rank-more:hover {
+  color: var(--stamp);
+}
+
+@media (max-width: 1060px) {
+  .home-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .home-stream,
+  .home-rail {
+    grid-column: 1;
+    grid-row: auto;
+  }
+
+  .home-rail {
+    position: static;
+    margin-top: 22px;
+  }
+}
+
 /* ============================================================
    Sidebar channel tree —— 目录页式分层
    ============================================================ */

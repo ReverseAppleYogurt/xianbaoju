@@ -21,7 +21,8 @@ const TABS: { key: RankWindow; label: string }[] = [
   { key: "6h", label: "六小时排行" },
 ];
 
-export default function Ranking({ initial }: { initial: RankRow[] }) {
+/** limit 只裁展示条数：频道页沿用原有 20 条，首页右栏传 10。 */
+export default function Ranking({ initial, limit = 20 }: { initial: RankRow[]; limit?: number }) {
   const [tab, setTab] = useState<RankWindow>("1h");
   const [rows, setRows] = useState<RankRow[]>(initial);
   const [loading, setLoading] = useState(false);
@@ -49,6 +50,8 @@ export default function Ranking({ initial }: { initial: RankRow[] }) {
     };
   }, [tab]);
 
+  const visible = rows.slice(0, Math.max(0, limit));
+
   return (
     <section className="panel" aria-label="热门排行">
       <div className="panel-head">
@@ -67,7 +70,7 @@ export default function Ranking({ initial }: { initial: RankRow[] }) {
         </div>
       </div>
       <ul className="rank-list" style={{ opacity: loading ? 0.5 : 1 }}>
-        {rows.map((row, index) => (
+        {visible.map((row, index) => (
           <li key={row.id}>
             <Link href={`/p/${row.id}`} target="_blank" rel="noopener">
               <span className={`rank-no${index < 3 ? ` r${index + 1}` : ""}`}>{index + 1}</span>
@@ -79,7 +82,7 @@ export default function Ranking({ initial }: { initial: RankRow[] }) {
             </Link>
           </li>
         ))}
-        {rows.length === 0 && <li className="empty">窗口内暂无数据</li>}
+        {visible.length === 0 && <li className="empty">窗口内暂无数据</li>}
       </ul>
     </section>
   );

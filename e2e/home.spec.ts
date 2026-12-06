@@ -19,6 +19,26 @@ test("首页：品牌、信息流与极简结构", async ({ page, errors }) => {
   expect(errors).toEqual([]);
 });
 
+test("首页右侧热门排行：前 10 条与窗口切换", async ({ page, errors }) => {
+  await page.goto("/");
+  const rail = page.locator(".home-rail");
+  await expect(rail).toBeVisible();
+  await expect(rail.locator(".panel-title")).toContainText("热门排行");
+  await expect(rail.locator(".tab")).toHaveCount(3);
+
+  // 榜首数量跟随真实数据：库里不足 10 条时按实际条数断言，不写死 10 制造假红
+  const res = await page.request.get("/api/rank?window=1h");
+  expect(res.ok()).toBeTruthy();
+  const { items } = (await res.json()) as { items: unknown[] };
+  await expect(rail.locator(".rank-list > li")).toHaveCount(Math.min(10, items.length));
+
+  const first = rail.locator(".rank-list > li a").first();
+  await expect(first).toHaveAttribute("href", /^\/p\/\d+$/);
+  await rail.getByRole("button", { name: "三小时排行" }).click();
+  await expect(rail.locator(".tab.active")).toContainText("三小时排行");
+  expect(errors).toEqual([]);
+});
+
 test("详情页：标题、正文与操作区", async ({ page }) => {
   // 不能写死 /p/1：演示数据清理后 id=1 已不存在；取首页第一条真实帖子
   await page.goto("/");
