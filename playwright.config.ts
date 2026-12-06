@@ -7,6 +7,10 @@ const creds = {
   ADMIN_PASSWORD: process.env.ADMIN_PASSWORD || randomBytes(18).toString("hex"),
   ADMIN_SECRET: process.env.ADMIN_SECRET || randomBytes(24).toString("hex"),
   WORKER_TOKEN: process.env.WORKER_TOKEN || randomBytes(24).toString("hex"),
+  USER_SECRET: process.env.USER_SECRET || randomBytes(24).toString("hex"),
+  IMG_PROXY_SECRET: process.env.IMG_PROXY_SECRET || randomBytes(24).toString("hex"),
+  // "0" 只消启动自检告警：clientIpFromHeaders 对 "0" 仍返回 local，e2e 限流行为不变。
+  TRUST_PROXY: process.env.TRUST_PROXY || "0",
 };
 Object.assign(process.env, creds);
 
