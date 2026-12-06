@@ -40,6 +40,11 @@ export default async function Masthead({ active }: { active?: string }) {
           <Link href="/favorites" className="nav-link">
             <span className="nav-label">我的收藏</span>
           </Link>
+          {user ? (
+            <Link href="/footprints" className="nav-link">
+              <span className="nav-label">浏览足迹</span>
+            </Link>
+          ) : null}
           <Link href={user ? "/favorites" : "/login"} className="nav-link">
             <IconUser />
             <span className="nav-label">{user ? user.nickname : "登录"}</span>

@@ -49,8 +49,8 @@ import type {
 // 相关子查询在本数据量下比「聚合 JOIN」更快（实测 0.75ms vs 0.95ms / 192 行）：
 // 有 (post_id, status) 索引时每次是 O(1) 回表，而聚合 JOIN 要全表 GROUP BY。
 // 数据量过百万后再改为计数器列（写时更新），而不是每次聚合。
-const FEED_SELECT = `
-  SELECT p.*,
+const feedSelect = (extra = "") => `
+  SELECT p.*,${extra}
     c.name AS channel_name, c.prefix AS channel_prefix,
     c.color AS channel_color, c.slug AS channel_slug,
     (SELECT COUNT(*) FROM comments cm WHERE cm.post_id = p.id AND cm.status = 'published') AS comment_count,
@@ -59,6 +59,7 @@ const FEED_SELECT = `
   FROM posts p
   JOIN channels c ON c.id = p.channel_id
 `;
+const FEED_SELECT = feedSelect();
 
 /**
  * 每页条数对齐对标站（cjx8 首页 50 条）——线报是「扫一眼」场景，
@@ -1593,12 +1594,25 @@ export async function listFavorites(userId: number, limit = 100) {
   );
 }
 
+/**
+ * 浏览足迹落点：同一用户重开帖子时把时间刷到最近一次，`read_marks` 仍按
+ * (user_id, post_id) 幂等去重；既有「已读变灰」只取 id，不受时间刷新影响。
+ */
 export async function markRead(userId: number, postId: number) {
-  await run(`INSERT OR IGNORE INTO read_marks (user_id, post_id, created_at) VALUES (?, ?, ?)`, [
-    userId,
-    postId,
-    stampMinutesAgo(0),
-  ]);
+  await run(
+    `INSERT INTO read_marks (user_id, post_id, created_at) VALUES (?, ?, ?)
+     ON CONFLICT(user_id, post_id) DO UPDATE SET created_at = excluded.created_at`,
+    [userId, postId, stampMinutesAgo(0)]
+  );
+}
+
+/** 登录用户的浏览足迹：按最近浏览倒序，已下线/草稿帖不出现在列表里。 */
+export async function listFootprints(userId: number, limit = 200) {
+  return all<FeedPost & { viewed_at: string }>(
+    `${feedSelect("\n    r.created_at AS viewed_at,")} JOIN read_marks r ON r.post_id = p.id AND r.user_id = ?
+     WHERE p.status = 'published' ORDER BY r.created_at DESC, p.id DESC LIMIT ?`,
+    [userId, limit]
+  );
 }
 
 export async function getReadIds(userId: number, limit = 600) {

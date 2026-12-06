@@ -18,6 +18,7 @@ const STATIC_PAGE_ROUTES = new Set([
   "/deal-rank",
   "/favorites",
   "/feedback",
+  "/footprints",
   "/friend",
   "/huodong",
   "/login",

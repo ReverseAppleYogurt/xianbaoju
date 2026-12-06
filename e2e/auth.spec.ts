@@ -147,8 +147,9 @@ test("用户：邮箱验证码登录 → 收藏 → 收藏页可见", async ({ p
   await page.getByRole("button", { name: "登录" }).click();
   await page.waitForURL((url) => !url.pathname.startsWith("/login"));
 
-  // 顶栏显示昵称（邮箱前缀）
+  // 顶栏显示昵称（邮箱前缀），登录后才出现浏览足迹入口
   await expect(page.locator(".masthead")).toContainText(email.split("@")[0]);
+  await expect(page.locator(".masthead a[href='/footprints']")).toBeVisible();
 
   // 收藏第一条真实线报（不能写死 /p/1：演示数据清理后可能不存在）
   await page.goto("/");
@@ -158,6 +159,11 @@ test("用户：邮箱验证码登录 → 收藏 → 收藏页可见", async ({ p
   const fav = page.getByRole("button", { name: /收藏/ });
   await fav.click();
   await expect(page.getByRole("button", { name: /已收藏/ })).toBeVisible();
+
+  // 刚才打开的详情页应留下足迹（同一用户、同一帖只一条）
+  await page.goto("/footprints");
+  await expect(page.locator(".list > li")).toHaveCount(1);
+  await expect(page.locator(".list > li").first()).toContainText("浏览于");
 
   await page.goto("/favorites");
   await expect(page.locator(".list > li").first()).toBeVisible();

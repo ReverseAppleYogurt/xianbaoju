@@ -13,6 +13,7 @@ import {
   getPost,
   getRelated,
   isFavorited,
+  markRead,
   rankPosts,
 } from "@/lib/queries";
 import { renderContent } from "@/lib/html";
@@ -148,6 +149,10 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
   const hot = ranked.filter((r) => r.id !== post.id).slice(0, 6);
 
   const user = await currentUser();
+  if (user) {
+    // 足迹是附加能力：持久化失败不能让详情页正文 500
+    await markRead(user.id, post.id).catch(() => undefined);
+  }
   const favorited = user ? await isFavorited(user.id, post.id) : false;
   const links = monetizedLinks(post.links);
   const link = links[0];
