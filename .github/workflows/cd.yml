@@ -234,6 +234,18 @@ jobs:
           queue="/tmp/xbj-deploy/queue"
           done_dir="/tmp/xbj-deploy/done"
           remote_stage="/tmp/xbj-deploy/evidence-$SHA"
+          # 证据回传/锚点同步是幂等操作，可对瞬时 SSH reset 重试；部署命令本身不重试，
+          # 避免服务器端已执行而客户端超时导致重复部署。
+          remote_retry() {
+            local rc attempt=1
+            until "$@"; do
+              rc=$?
+              if [ "$attempt" -ge 3 ]; then return "$rc"; fi
+              attempt=$((attempt + 1))
+              echo "REMOTE_RETRY attempt=$attempt after rc=$rc" >&2
+              sleep 5
+            done
+          }
 
           deploy_rc=0
           (
@@ -275,7 +287,7 @@ jobs:
           collect_rc=0
           (
             set -euo pipefail
-            ssh "${ssh_opts[@]}" "$remote" "sudo -n install -d -m 755 '$remote_stage'"
+            remote_retry ssh "${ssh_opts[@]}" "$remote" "sudo -n install -d -m 755 '$remote_stage'"
             for spec in \
               "/var/log/xianbaoju-scheduled-deploy.log:scheduled-deploy.log" \
               "/var/lib/xianbaoju/scheduled-deploy.last:scheduled-deploy.last" \
@@ -283,7 +295,7 @@ jobs:
               "/tmp/xbj-deploy/done/xianbaoju-$SHA.manifest:xianbaoju-$SHA.manifest"; do
               src="${spec%%:*}"
               name="${spec#*:}"
-              if ssh "${ssh_opts[@]}" "$remote" \
+              if remote_retry ssh "${ssh_opts[@]}" "$remote" \
                 "sudo -n test -f '$src' && sudo -n install -m 644 '$src' '$remote_stage/$name'"; then
                 echo "captured=$src" >> "$evidence_dir/evidence-index.txt"
               else
@@ -291,9 +303,9 @@ jobs:
                 printf 'missing remote file: %s\n' "$src" > "$server_dir/$name.missing"
               fi
             done
-            scp "${ssh_opts[@]}" -r "${remote}:${remote_stage}/." "$server_dir/"
+            remote_retry scp "${ssh_opts[@]}" -r "${remote}:${remote_stage}/." "$server_dir/"
           ) || collect_rc=$?
-          ssh "${ssh_opts[@]}" "$remote" "sudo -n rm -rf '$remote_stage'" >/dev/null 2>&1 || true
+          remote_retry ssh "${ssh_opts[@]}" "$remote" "sudo -n rm -rf '$remote_stage'" >/dev/null 2>&1 || true
 
           # #49/#50：workflow 绿不等于生产真更新。锁冲突 SKIP 与未完成必须硬失败。
           # 只查本次 CD 新落盘的 deploy-console.log：服务器日志含历史 SKIP，全量 grep 会误伤后续成功部署。
@@ -327,7 +339,7 @@ jobs:
 
           # scheduled-deploy.sh 只写 last/bluegreen.active，不写 .deploy-anchor（经验录 42.8）。
           # CD 成功部署后先备份再同步锚点，随后做四 SHA 对齐断言，避免锚点天然滞后导致假红。
-          ssh "${ssh_opts[@]}" "$remote" "sudo -n env SHA='$SHA' bash -s" <<'ANCHOR_SYNC'
+          remote_retry ssh "${ssh_opts[@]}" "$remote" "sudo -n env SHA='$SHA' bash -s" <<'ANCHOR_SYNC'
             set -euo pipefail
             anchor=/srv/xianbaoju/.deploy-anchor
             if [ -f "$anchor" ]; then
@@ -338,7 +350,7 @@ jobs:
             } > "$anchor"
             chmod 644 "$anchor"
           ANCHOR_SYNC
-          scp "${ssh_opts[@]}" "${remote}:/srv/xianbaoju/.deploy-anchor" "$server_dir/deploy-anchor"
+          remote_retry scp "${ssh_opts[@]}" "${remote}:/srv/xianbaoju/.deploy-anchor" "$server_dir/deploy-anchor"
 
           anchor_sha=$(sed -n 's/^HEAD=\([0-9a-f]\{40\}\).*/\1/p' "$server_dir/deploy-anchor" | head -n 1)
           if [ "$anchor_sha" != "$SHA" ]; then

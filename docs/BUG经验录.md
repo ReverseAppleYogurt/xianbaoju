@@ -2700,6 +2700,7 @@
 - **现象**：初版 CD 把验收日志留在服务器，手册写「需人工 scp」，与「全自动」目标矛盾。
 - **教训**：归档要在失败时也执行——先 `|| deploy_rc=$?` 捕获失败码，再经 SSH staging + SCP 回传部署日志、`.last`、`.manifest`、验收输出，最后 `always()` 上传 artifact；artifact 名与路径带 SHA，私钥只写 `$RUNNER_TEMP`、绝不进 artifacts。
 - **落地证据**：`cd.yml:193/273/306`；GitHub artifact `cd-6b670f6c99c2ef86b0fec0eb0f2d6234a314ab14`，108983 字节；`docs/CD-AUTOMATION.md` 已删掉「需人工 scp」口径。
+- **补充（2026-12-07）**：证据回传/锚点同步这类幂等 SSH/SCP 必须对瞬时 `Connection reset by peer` 重试；`a97265d` 的 CD 已 `DEPLOY_OK` 且线上验收 `RESULT: PASS`，却因回传阶段两次 SSH reset 使 `collect_rc=255` 而整步失败。现 `cd.yml` 用 `remote_retry`（3 次、间隔 5s）包住证据回传与锚点同步，部署命令本身不重试以免重复部署；`check-cd.mjs` 的 `evidence-remote-retry` 断言 6 处调用并有反例。
 
 ### 56.5 护栏元巡检只认固定计数格式
 

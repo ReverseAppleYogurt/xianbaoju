@@ -243,6 +243,12 @@ function runChecks(raw) {
     deadlineSeconds >= 2100,
     `双绿等待窗口须 ≥2100s（35min）覆盖上游 30min workflow，当前=${deadlineSeconds}s`
   );
+  const retryUses = text.match(/\bremote_retry\s+(?:ssh|scp)\b/g) || [];
+  check(
+    "evidence-remote-retry",
+    /remote_retry\(\)\s*\{/.test(text) && retryUses.length >= 4,
+    `证据回传/锚点同步需对瞬时 SSH reset 重试（当前 ${retryUses.length} 处调用）`
+  );
 
   const uses = [...text.matchAll(/^\s*(?:-\s*)?uses\s*:\s*(\S+)/gim)].map((m) =>
     m[1].replace(/^["']|["']$/g, "")
@@ -419,15 +425,16 @@ const GOOD = [
   "          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}",
   "        run: |",
   '          SHA="${{ github.sha }}"',
+  '          remote_retry() { local rc attempt=1; until "$@"; do rc=$?; [ "$attempt" -ge 3 ] && return "$rc"; attempt=$((attempt + 1)); sleep 5; done; }',
   "          bash scripts/scheduled-deploy.sh",
   "          bash scripts/verify-deployment.sh || exit 1",
   '          EVIDENCE_DIR="artifacts/cd-$SHA"',
   '          mkdir -p "$EVIDENCE_DIR"',
   "          deploy_rc=0",
   '          ( bash scripts/scheduled-deploy.sh ) 2>&1 | tee "$EVIDENCE_DIR/deploy-console.log" || deploy_rc=$?',
-  '          scp /var/log/xianbaoju-scheduled-deploy.log "$EVIDENCE_DIR/scheduled-deploy.log"',
-  '          scp /var/lib/xianbaoju/scheduled-deploy.last "$EVIDENCE_DIR/scheduled-deploy.last"',
-  '          scp /tmp/xbj-deploy/done/xianbaoju-$SHA.manifest "$EVIDENCE_DIR/xianbaoju-$SHA.manifest"',
+  '          remote_retry scp /var/log/xianbaoju-scheduled-deploy.log "$EVIDENCE_DIR/scheduled-deploy.log"',
+  '          remote_retry scp /var/lib/xianbaoju/scheduled-deploy.last "$EVIDENCE_DIR/scheduled-deploy.last"',
+  '          remote_retry scp /tmp/xbj-deploy/done/xianbaoju-$SHA.manifest "$EVIDENCE_DIR/xianbaoju-$SHA.manifest"',
   '          ANCHOR_SPEC="/srv/xianbaoju/.deploy-anchor:deploy-anchor"',
   `          grep -q 'SKIP another scheduled deploy holds the lock' "$EVIDENCE_DIR/deploy-console.log" && exit 1`,
   `          grep -q 'deploy did not complete' "$EVIDENCE_DIR/deploy-console.log" && exit 1`,
@@ -438,7 +445,7 @@ const GOOD = [
   "          ANCHOR_SYNC=1",
   '          cp -p "$anchor" "$anchor.bak-cd-$SHA-$(date -u +%Y%m%dT%H%M%SZ)"',
   '          echo "HEAD=$SHA TAG=none DEPLOYED_AT_UTC=$(date -u +%FT%TZ) SOURCE=cd-$SHA" > "$anchor"',
-  '          scp /srv/xianbaoju/.deploy-anchor "$EVIDENCE_DIR/deploy-anchor"',
+  '          remote_retry scp /srv/xianbaoju/.deploy-anchor "$EVIDENCE_DIR/deploy-anchor"',
   "          anchor_sha=$(sed -n 's/^HEAD=\\([0-9a-f]\\{40\\}\\).*/\\1/p' \"$EVIDENCE_DIR/deploy-anchor\" | head -n 1)",
   '          if [ "$anchor_sha" != "$SHA" ]; then exit 1; fi',
   '          { echo "target_sha=$SHA"; echo "last_sha=$last_sha"; echo "anchor_sha=$anchor_sha"; echo "manifest_sha=$manifest_sha"; echo "runner_sha=$runner_sha"; } > "$EVIDENCE_DIR/deploy-sha-alignment-$SHA.txt"',
@@ -513,6 +520,10 @@ const BAD_CASES = [
   [
     "double-green-wait-budget",
     (s) => s.replace("deadline=$(( $(date +%s) + 2100 ))", "deadline=$(( $(date +%s) + 900 ))"),
+  ],
+  [
+    "evidence-remote-retry",
+    (s) => s.replace(/^ *remote_retry\(\) \{[^\n]*\n/m, "").replaceAll("remote_retry ", ""),
   ],
   ["no-third-party-actions", (s) => `${s}\n      - uses: evilorg/action@v1\n`],
   [
