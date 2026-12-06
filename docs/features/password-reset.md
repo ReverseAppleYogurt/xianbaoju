@@ -30,3 +30,5 @@ npm run typecheck && npm run lint && npm run format:check
 - 旧版 3 段 `zh_user` cookie 在升级后一律拒绝，用户需重新登录一次；这是吊销旧会话的预期代价。
 - 未配 SMTP 时只有 `NODE_ENV=development` 且 `ALLOW_INSECURE_DEV=1` 才把重置码打到控制台，生产必须拒绝。
 - 图形验证码一次性，失败回跳必须用 nonce 重挂载换图；不要复用登录页 `zh_pending_mail`（path=/login）承载重置邮箱。
+- 发信验证不依赖外部容器：`tests/mail.test.ts` 内置最小 SMTP 服务端并广告 `AUTH PLAIN`，覆盖生产 `SMTP_USER` 认证路径下的「真发出主题/验证码、口令不入邮件正文/头、服务端 554 时抛错」；无需 Mailpit/Docker。
+- 滥用监控：防枚举的代价是合法邮箱都会收到验证码信。服务端（bash，非 PowerShell）看 `docker compose logs --since 1h web 2>/dev/null | grep -c '\[reset\] 重置验证码邮件发送失败' || true` 与退信率（`grep -c` 零匹配返回 1，`|| true` 防止 `set -e` 误判）；若短时升高，先查 `reset-send:__global` 桶命中，必要时收紧 `checkResetSendLimit()` 的全局 40/h 或加域名门槛。
