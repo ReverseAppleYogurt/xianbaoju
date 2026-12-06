@@ -60,6 +60,21 @@ export async function sendLoginCode(email: string, code: string): Promise<void> 
   });
 }
 
+/** 找回密码验证码单独成信：主题与免责声明必须区别于登录码，避免用户在邮箱里混淆。 */
+export async function sendPasswordResetCode(email: string, code: string): Promise<void> {
+  const transport = createTransport();
+  const hint = contactHint();
+  await transport.sendMail({
+    ...sender(),
+    to: email,
+    subject: "线报局重置密码验证码",
+    text: `你的重置密码验证码是 ${code}，10 分钟内有效。\n\n如非本人操作，请忽略本邮件，你的密码不会被修改。${hint.text}`,
+    html:
+      `<p>你的重置密码验证码是 <b style="font-size:18px;letter-spacing:2px">${escapeHtml(code)}</b>，` +
+      `10 分钟内有效。</p><p style="color:#888">如非本人操作，请忽略本邮件，你的密码不会被修改。</p>${hint.html}`,
+  });
+}
+
 /** SMTP 传输器（每次新建：邮件频率低，复用连接池反而在 Serverless/长跑进程里难清理）。 */
 function createTransport() {
   const host = process.env.SMTP_HOST?.trim();

@@ -614,6 +614,38 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_feedback_reports_post ON feedback_reports (post_id)`,
     ],
   },
+  {
+    // 找回密码：登录/注册验证码与重置码必须用途隔离，否则知道邮箱即可拿登录码改密码。
+    // 老库补列；新库也由本迁移补（不要写进 schema.ts，避免 duplicate column）。
+    version: 38,
+    name: "login_codes_purpose",
+    guard: (db) => {
+      try {
+        db.run("SELECT purpose FROM login_codes LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [
+      `ALTER TABLE login_codes ADD COLUMN purpose TEXT NOT NULL DEFAULT 'login'`,
+      `CREATE INDEX IF NOT EXISTS idx_login_codes_purpose ON login_codes (email, purpose, used, expires_at)`,
+    ],
+  },
+  {
+    // 重置成功后吊销旧会话：payload 带 epoch，与 users.auth_epoch 逐字比对。
+    version: 39,
+    name: "users_auth_epoch",
+    guard: (db) => {
+      try {
+        db.run("SELECT auth_epoch FROM users LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE users ADD COLUMN auth_epoch INTEGER NOT NULL DEFAULT 0`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

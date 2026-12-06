@@ -22,6 +22,7 @@
 | 最划算榜与 QQ 日报 | `deal-rank.md` | 24h 优惠比例降序；17:00 只把榜首标题经 Qmsg 推到 QQ 群 |
 | 最低价榜与 QQ 日报 | `low-price.md` | 24h 券后价升序；19:00 把榜首标题+链接经自建 OneBot 推到 QQ 群 |
 | 用户足迹 | `footprints.md` | 登录后查看最近浏览；复用 `read_marks`、按最近一次打开详情页倒序 |
+| 找回密码 | `password-reset.md` | 邮箱验证码按 purpose 隔离；CAS 改密并递增 epoch 吊销旧会话 |
 
 不在本目录的内容：跨功能的工程规则（`docs/工程规范.md`）、踩坑记录（`docs/BUG经验录.md`）、交接索引（`docs/INDEX.md`）。机器可执行约束在 `constraints.json`，不要在这里重复抄写规则。
 

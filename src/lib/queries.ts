@@ -1467,6 +1467,8 @@ export type UserRow = {
   created_at: string;
   /** 空串 = 该账号没设过密码（仅验证码登录创建的老账号），不能用它做校验 */
   password_hash?: string;
+  /** 会话版本；密码重置时 +1，旧 cookie 的 epoch 不匹配即失效 */
+  auth_epoch?: number;
 };
 
 export async function findUserByEmail(email: string) {
@@ -1515,6 +1517,31 @@ export async function setUserPassword(userId: number, passwordHash: string): Pro
   return changes === 1;
 }
 
+/**
+ * 找回密码：用旧哈希做 CAS 覆盖，同时递增 auth_epoch 吊销所有旧会话。
+ * expectedHash 允许为空串（历史仅验证码登录的账号）；并发下旧哈希已变则拒绝写入。
+ */
+export async function resetUserPassword(
+  userId: number,
+  passwordHash: string,
+  expectedHash: string
+): Promise<boolean> {
+  const changes = await runWithChanges(
+    `UPDATE users SET password_hash = ?, auth_epoch = auth_epoch + 1
+     WHERE id = ? AND password_hash = ?`,
+    [passwordHash, userId, expectedHash]
+  );
+  return changes === 1;
+}
+
+/** 密码已改：该邮箱其余未消费的重置码全部作废，防止一个邮箱并存多个有效凭据 */
+export async function invalidateResetCodes(email: string): Promise<number> {
+  return runWithChanges(
+    `UPDATE login_codes SET used = 1 WHERE email = ? AND purpose = 'reset' AND used = 0`,
+    [email]
+  );
+}
+
 /* ---------------- captchas（图形验证码票据） ---------------- */
 
 /**
@@ -1547,28 +1574,42 @@ export async function consumeCaptcha(id: string, code: string): Promise<boolean>
   return claimed ? claimed.code === code : false;
 }
 
-export async function saveLoginCode(email: string, code: string, ttlMinutes = 10) {
+/** 验证码用途：login 用于登录/注册，reset 只用于找回密码，互不通用 */
+export type LoginCodePurpose = "login" | "reset";
+
+export async function saveLoginCode(
+  email: string,
+  code: string,
+  ttlMinutes = 10,
+  purpose: LoginCodePurpose = "login"
+) {
   // 发新码不再作废旧码：攻击者只要知道邮箱就能反复发码，把受害者刚收到的码持续置为失效。
   // 只清掉已用 / 已过期的行，避免 login_codes 无限增长、明文验证码长期留库。
   // 顺带清掉其它邮箱的失效码，避免明文验证码长期留库
   await run(`DELETE FROM login_codes WHERE used = 1 OR expires_at < ?`, [stampMinutesAgo(0)]);
   await insert(
-    `INSERT INTO login_codes (email, code, expires_at, used, created_at) VALUES (?, ?, ?, 0, ?)`,
-    [email, code, stampMinutesAgo(-ttlMinutes), stampMinutesAgo(0)]
+    `INSERT INTO login_codes (email, code, purpose, expires_at, used, created_at)
+     VALUES (?, ?, ?, ?, 0, ?)`,
+    [email, code, purpose, stampMinutesAgo(-ttlMinutes), stampMinutesAgo(0)]
   );
 }
 
-export async function consumeLoginCode(email: string, code: string): Promise<boolean> {
+export async function consumeLoginCode(
+  email: string,
+  code: string,
+  purpose: LoginCodePurpose = "login"
+): Promise<boolean> {
   // 「选中 + 置 used」合并成一条 UPDATE，以 changes===1 判定消费成功。
   // 旧写法先 SELECT 再 UPDATE，并发交错下同一个码可以换两次登录。
+  // purpose 进 WHERE：登录码绝不能被拿来重置密码。
   const changes = await runWithChanges(
     `UPDATE login_codes SET used = 1
      WHERE id = (
        SELECT id FROM login_codes
-       WHERE email = ? AND code = ? AND used = 0 AND expires_at >= ?
+       WHERE email = ? AND code = ? AND purpose = ? AND used = 0 AND expires_at >= ?
        ORDER BY id DESC LIMIT 1
      ) AND used = 0`,
-    [email, code, stampMinutesAgo(0)]
+    [email, code, purpose, stampMinutesAgo(0)]
   );
   return changes === 1;
 }

@@ -110,3 +110,27 @@ export function checkSubscribeLimit(ip: string, email: string): boolean {
   buckets.push([`sub:email:${email}`, 3, 60 * 60_000]);
   return consumeAll(buckets);
 }
+
+/**
+ * 找回密码发码限流：与登录码分桶，避免重置请求消耗登录配额（或反过来被借刀杀人）。
+ * 仍然使用 consumeAll 预检，冷却拒绝不误扣邮箱的每小时配额。
+ */
+export function checkResetSendLimit(ip: string, email: string): boolean {
+  const buckets: Bucket[] = [["reset-send:__global", 40, 60 * 60_000]];
+  if (ip !== "local") buckets.push([`reset-send:${ip}`, 5, 10 * 60_000]);
+  buckets.push([`reset-send:email:${email}`, 3, 60 * 60_000]);
+  buckets.push([`reset-send:cool:${email}`, 1, 60_000]);
+  return consumeAll(buckets);
+}
+
+/** 重置提交限流：预检按 IP/全站，失败计数只在验证码错误后由调用方扣。 */
+export function checkResetVerifyLimit(ip: string): boolean {
+  const buckets: Bucket[] = [["reset-verify:__global", 60, 10 * 60_000]];
+  if (ip !== "local") buckets.push([`reset-verify:${ip}`, 10, 10 * 60_000]);
+  return consumeAll(buckets);
+}
+
+/** 记录一次重置码错误；返回 false 表示该邮箱失败次数已超限 */
+export function penalizeResetVerifyFail(email: string): boolean {
+  return rateLimit(`reset-verify:email:${email}`, 10, 10 * 60_000).ok;
+}

@@ -55,6 +55,7 @@ const ROUTES = [
   ["/favicon.ico", 308],
   ["/admin", 307],
   ["/admin/login", 200],
+  ["/reset-password", 200],
   ["/nope", 404],
   ["/c/__missing__", 404],
 ];

@@ -26,6 +26,7 @@ const STATIC_PAGE_ROUTES = new Set([
   "/low-price",
   "/nav",
   "/push",
+  "/reset-password",
   "/search",
   "/settings/account",
   "/settings/notify",

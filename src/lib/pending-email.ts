@@ -7,6 +7,8 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
  * 这里只放纯函数：不引入 next/headers，便于 node:test 直接覆盖篡改/过期/掩码用例。
  */
 export const PENDING_EMAIL_COOKIE = "zh_pending_mail";
+/** 找回密码的邮箱票据单独存放，path 限定 /reset-password，与 /login 的票据互不覆盖 */
+export const RESET_EMAIL_COOKIE = "zh_reset_mail";
 export const PENDING_EMAIL_TTL_MS = 10 * 60 * 1000;
 
 const g = globalThis as unknown as { __zhxbPendingMailSecret?: string };

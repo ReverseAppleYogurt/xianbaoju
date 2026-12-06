@@ -3,6 +3,7 @@ import { cookies, headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { resolveCookieSecure, sessionTtlMs } from "./cookie-secure";
 import { getUser } from "./queries";
+import { decodeUserSession, encodeUserSession } from "./session-token";
 
 const COOKIE = "zh_user";
 
@@ -43,7 +44,10 @@ export async function setUserCookie(userId: number) {
   // 寿命随协议变化：https 14 天；纯 http 12 小时（明文链路下缩短被劫持窗口）
   const secure = await requestIsHttps();
   const ttl = sessionTtlMs(secure);
-  const payload = `${userId}.${Date.now() + ttl}`;
+  // 从库里取当前 epoch 而不是信任调用方：重置密码后新签发的 cookie 必须带上新版本
+  const user = await getUser(userId);
+  if (!user) return;
+  const payload = encodeUserSession(userId, Date.now() + ttl, Number(user.auth_epoch ?? 0));
   const jar = await cookies();
   jar.set(COOKIE, `${payload}.${sign(payload)}`, {
     httpOnly: true,
@@ -64,10 +68,11 @@ export async function currentUser() {
   const raw = jar.get(COOKIE)?.value;
   if (!raw) return null;
 
+  // 4 段 = <userId>.<expiresAt>.<epoch>.<sig>；旧版 3 段 cookie 一律失效
   const parts = raw.split(".");
-  if (parts.length !== 3) return null;
-  const [id, exp, sig] = parts;
-  const payload = `${id}.${exp}`;
+  if (parts.length !== 4) return null;
+  const sig = parts[3];
+  const payload = parts.slice(0, 3).join(".");
   const expected = sign(payload);
   if (sig.length !== expected.length) return null;
   try {
@@ -75,8 +80,12 @@ export async function currentUser() {
   } catch {
     return null;
   }
-  if (Number(exp) < Date.now()) return null;
-  return (await getUser(Number(id))) ?? null;
+  const session = decodeUserSession(payload);
+  if (!session || session.expiresAt < Date.now()) return null;
+  const user = await getUser(session.userId);
+  // 密码重置会 +1；版本不一致即吊销，旧设备上的会话不能继续使用
+  if (!user || Number(user.auth_epoch ?? 0) !== session.epoch) return null;
+  return user;
 }
 
 /** 用户写操作的 CSRF 边界：Server Action 内部必须再鉴权一次，不能只靠页面渲染层 */

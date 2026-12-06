@@ -49,6 +49,7 @@ export default async function LoginPage({
     error?: string;
     next?: string;
     mode?: string;
+    reset?: string;
   }>;
 }) {
   const user = await currentUser();
@@ -102,6 +103,7 @@ export default async function LoginPage({
         </nav>
 
         {sp.error ? <div className="notice warn">{ERRORS[sp.error] ?? "操作失败"}</div> : null}
+        {sp.reset === "1" ? <div className="notice">密码已重置，请用新密码登录</div> : null}
 
         {sent && (mode === "code" || mode === "register") ? (
           <div className="notice">
@@ -145,6 +147,8 @@ export default async function LoginPage({
               还没有账号？<a href={link("register")}>邮箱注册</a>
               <span className="sep">·</span>
               <a href={link("code")}>用验证码登录</a>
+              <span className="sep">·</span>
+              <a href="/reset-password">忘记密码？</a>
             </p>
           </form>
         ) : null}
