@@ -516,6 +516,11 @@ async function withFetchStub<T>(
   fn: (calls: string[]) => Promise<T>
 ): Promise<T> {
   const savedFetch = globalThis.fetch;
+  // 生产默认会做 DNS 复查；离线测试统一 mock 到公网 IP，不发真实 DNS 请求。
+  const lookup = mock.method(dnsPromises, "lookup", ((_host: string) =>
+    Promise.resolve([
+      { address: "93.184.216.34", family: 4 },
+    ])) as unknown as typeof dnsPromises.lookup);
   const calls: string[] = [];
   globalThis.fetch = (async (input: string | URL | Request) => {
     const url =
@@ -527,6 +532,7 @@ async function withFetchStub<T>(
     return await fn(calls);
   } finally {
     globalThis.fetch = savedFetch;
+    lookup.mock.restore();
   }
 }
 

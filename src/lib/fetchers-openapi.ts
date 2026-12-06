@@ -1,7 +1,7 @@
 import type { RawItem } from "./fetchers";
 import type { Source } from "./types";
 import { one, run } from "./db.ts";
-import { assertPublicUrlDeep } from "./ssrf.ts";
+import { allowPrivateSourcesForIngest, assertPublicUrlDeep } from "./ssrf.ts";
 import {
   cnMinute,
   itemToRaw,
@@ -116,7 +116,7 @@ export async function openapiItems(
   }
 
   // 入口只做一次 DNS 复查（此时 URL 不带 token）；避免每补一分钟重复解析
-  await assertPublicUrlDeep(api.toString());
+  await assertPublicUrlDeep(api.toString(), allowPrivateSourcesForIngest());
 
   const out: RawItem[] = [];
   let advanced = "";

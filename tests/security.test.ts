@@ -1,5 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
 import { buildCsp, cspEnabled } from "../src/lib/csp.ts";
 import {
   isSafeColor,
@@ -10,7 +12,11 @@ import {
   safeNext,
 } from "../src/lib/safe-url.ts";
 import { allowedExternalUrl, isAllowedUrl } from "../src/lib/allowlist.ts";
-import { assertPublicUrl } from "../src/lib/ssrf.ts";
+import {
+  allowPrivateSourcesForIngest,
+  assertPublicUrl,
+  assertPublicUrlDeep,
+} from "../src/lib/ssrf.ts";
 
 test("外链协议白名单：只放行结构合法的 http(s) 绝对地址", () => {
   assert.equal(isSafeExternalHref("https://u.jd.com/abc?x=1"), true);
@@ -179,4 +185,45 @@ test("站内跳转目标拒绝协议相对与百分号编码变体", async () =>
   ]) {
     assert.equal(safeNext(bad), "/", `应拒绝：${JSON.stringify(bad)}`);
   }
+});
+
+test("SSRF：采集开关只影响显式采集入口，默认出站始终拒绝内网", async () => {
+  const saved = process.env.ALLOW_PRIVATE_SOURCES;
+  process.env.ALLOW_PRIVATE_SOURCES = "1";
+  try {
+    assert.equal(allowPrivateSourcesForIngest(), true);
+    await assert.rejects(assertPublicUrlDeep("http://127.0.0.1/x"), /内网/);
+    assert.doesNotThrow(() =>
+      assertPublicUrl("http://127.0.0.1/x", allowPrivateSourcesForIngest())
+    );
+  } finally {
+    if (saved === undefined) delete process.env.ALLOW_PRIVATE_SOURCES;
+    else process.env.ALLOW_PRIVATE_SOURCES = saved;
+  }
+});
+
+test("邮件链接与新机初始化：只信被覆盖的 Host，setup 先装 upstream 并用 webroot 签证书", () => {
+  const root = process.cwd();
+  const read = (rel: string) => fs.readFileSync(path.join(root, rel), "utf8");
+  const subscribe = read("src/app/(site)/subscribe/actions.ts");
+  const nginx = read("deploy/nginx.conf");
+  const setup = read("deploy/setup-server.sh");
+
+  assert.doesNotMatch(subscribe, /h\.get\(\s*["']x-forwarded-host["']\s*\)/i);
+  assert.equal(
+    (nginx.match(/proxy_set_header X-Forwarded-Host \$host;/g) ?? []).length,
+    2,
+    "两个反代 server 块都必须覆盖客户端伪造的 X-Forwarded-Host"
+  );
+  assert.match(setup, /install -m 644 "\$APP_DIR\/deploy\/xianbaoju-upstream\.conf"/);
+  assert.match(setup, /certbot certonly --webroot/);
+  assert.doesNotMatch(setup, /^\s*(?:if\s+)?certbot --nginx/m);
+  assert.ok(
+    setup.includes("/etc/letsencrypt/live/$DOMAIN/fullchain.pem"),
+    "已有证书时必须直接装完整 HTTPS 模板，避免重跑把线上降级为 HTTP"
+  );
+  assert.ok(
+    setup.includes("/etc/letsencrypt/renewal-hooks/deploy/xianbaoju-reload"),
+    "webroot 模式必须安装续期 reload hook"
+  );
 });

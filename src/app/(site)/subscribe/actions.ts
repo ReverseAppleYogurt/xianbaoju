@@ -87,12 +87,13 @@ async function sendConfirmMail(email: string, token: string): Promise<void> {
  * 原因（线上实测）：NEXT_PUBLIC_SITE_URL 配的是 https://xianbaoju.com（为备案后准备），
  * 但当前 443 未开、只有 80 可用；若确认信里拼 https 链接，用户点开必然失败。
  * 用户此刻是通过哪个地址访问的，就用哪个地址回信，等价于「一定可达」。
- * 只有在拿不到请求头（极少数场景）时才回退配置。
+ * 只在 nginx 明确覆盖过的 Host 头上取值；X-Forwarded-Host 客户端可任意携带，
+ * 用它拼邮件链接等于把确认/退订地址交给攻击者控制。只有拿不到请求头时才回退配置。
  */
 export async function siteOrigin(): Promise<string> {
   try {
     const h = await headers();
-    const host = (h.get("x-forwarded-host") || h.get("host") || "").trim();
+    const host = (h.get("host") || "").trim();
     if (host && /^[A-Za-z0-9.:-]+$/.test(host)) {
       const proto = (h.get("x-forwarded-proto") || "").trim() === "https" ? "https" : "http";
       return `${proto}://${host}`;

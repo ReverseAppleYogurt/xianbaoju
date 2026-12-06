@@ -1,6 +1,7 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
+import dnsPromises from "node:dns/promises";
 
 import { convertAffiliateLinks } from "../src/lib/affiliate.ts";
 import { convertJdShortLinks, parseJdShortLinks } from "../src/lib/jd-union.ts";
@@ -463,15 +464,16 @@ test("拼多多：buildPddParams 带公共参数与签名，且不含密钥", ()
 
 /* ---------------- 短链解析：注入 fetch 覆盖跳转循环 ---------------- */
 
-/** 离线跑解析循环：放开内网校验，fetch 全部走桩 */
+/** 离线跑解析循环：mock DNS 到公网 IP，避免依赖真实网络；生产默认仍拒绝内网 */
 async function withPrivateAllowed<T>(fn: () => Promise<T>): Promise<T> {
-  const saved = process.env.ALLOW_PRIVATE_SOURCES;
-  process.env.ALLOW_PRIVATE_SOURCES = "1";
+  const lookup = mock.method(dnsPromises, "lookup", ((_host: string) =>
+    Promise.resolve([
+      { address: "93.184.216.34", family: 4 },
+    ])) as unknown as typeof dnsPromises.lookup);
   try {
     return await fn();
   } finally {
-    if (saved === undefined) delete process.env.ALLOW_PRIVATE_SOURCES;
-    else process.env.ALLOW_PRIVATE_SOURCES = saved;
+    lookup.mock.restore();
   }
 }
 

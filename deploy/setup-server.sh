@@ -76,12 +76,68 @@ fi
 # 无条件收紧：手工 scp/cp 上来的 .env.local 常是 644，里面有 ADMIN_PASSWORD/WORKER_TOKEN/SMTP_PASS
 chmod 600 "$APP_DIR/.env.local"
 
-echo "==> 3/7 配置 Nginx 反代（SSE 关缓冲 / 采集接口长超时 / 反代层限流）"
+echo "==> 3/7 配置 Nginx 反代（已有证书装完整模板；新机先用 HTTP 引导）"
 # limit_req_zone 只能定义在 http{}：conf.d/*.conf 会被 nginx.conf 的 http{} include，
 # 必须先安装再生成站点配置，否则 nginx -t 会因未定义 zone 失败。
+# 2026-12-06：完整模板引用正式证书与 xbj_backend；新机上两者都还不存在。
+# 已有证书的机器必须继续装完整 HTTPS 模板，避免重跑时把线上降级成明文 HTTP。
 install -m 644 "$APP_DIR/deploy/nginx-limits.conf" /etc/nginx/conf.d/xianbaoju-limits.conf
-sed "s/__DOMAIN__/$DOMAIN/g" "$APP_DIR/deploy/nginx.conf" \
-  > /etc/nginx/sites-available/xianbaoju
+install -m 644 "$APP_DIR/deploy/xianbaoju-upstream.conf" /etc/nginx/conf.d/xianbaoju-upstream.conf
+mkdir -p /var/www/certbot /etc/letsencrypt/renewal-hooks/deploy
+if [ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]; then
+  echo "检测到已有正式证书，直接安装完整 HTTPS 模板"
+  sed "s/__DOMAIN__/$DOMAIN/g" "$APP_DIR/deploy/nginx.conf" \
+    > /etc/nginx/sites-available/xianbaoju
+else
+  echo "未检测到正式证书，先安装纯 HTTP 引导配置（ACME webroot）"
+  cat > /etc/nginx/sites-available/xianbaoju <<'BOOTSTRAP'
+server {
+    listen 80 default_server;
+    listen [::]:80 default_server;
+    server_name 127.0.0.1 localhost;
+    server_tokens off;
+    client_max_body_size 2m;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type "text/plain";
+        try_files $uri =404;
+        access_log off;
+    }
+
+    location / {
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_pass http://xbj_backend;
+    }
+}
+
+server {
+    listen 80;
+    listen [::]:80;
+    server_name __DOMAIN__ www.__DOMAIN__;
+    server_tokens off;
+    client_max_body_size 2m;
+
+    location /.well-known/acme-challenge/ {
+        root /var/www/certbot;
+        default_type "text/plain";
+        try_files $uri =404;
+        access_log off;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+BOOTSTRAP
+  sed -i "s/__DOMAIN__/$DOMAIN/g" /etc/nginx/sites-available/xianbaoju
+fi
 ln -sf /etc/nginx/sites-available/xianbaoju /etc/nginx/sites-enabled/xianbaoju
 rm -f /etc/nginx/sites-enabled/default
 nginx -t
@@ -106,25 +162,43 @@ if [ "$ok" -ne 1 ]; then
   echo "容器没起来，查看日志：cd $APP_DIR && docker compose logs --tail=100"; exit 1
 fi
 
-echo "==> 6/7 申请免费 HTTPS 证书并开启自动续期"
+echo "==> 6/7 确认/申请 HTTPS 证书并切换完整 HTTPS 模板"
 # 证书失败要中止部署但不能跳过 7/7 的 cron 安装，否则变成「纯 HTTP 在跑却没有采集/拨测」的半部署
+# --webroot 只写证书，不改写 nginx 配置；3-server 结构由 deploy/nginx.conf 单一来源维护。
+# certbot --nginx 原本会在续期后 reload；改为 webroot 后必须由 deploy hook 补上。
+cat > /etc/letsencrypt/renewal-hooks/deploy/xianbaoju-reload <<'HOOK'
+#!/bin/sh
+systemctl reload nginx
+HOOK
+chmod 755 /etc/letsencrypt/renewal-hooks/deploy/xianbaoju-reload
 certbot_ok=1
-if certbot --nginx -d "$DOMAIN" --non-interactive --agree-tos \
-    -m "$EMAIL" --redirect --no-eff-email; then
+if [ -f "/etc/letsencrypt/live/$DOMAIN/fullchain.pem" ]; then
+  echo "正式证书已存在：step3 已启用完整 HTTPS 模板，跳过申请"
   systemctl enable --now certbot.timer >/dev/null 2>&1 || true
   if ! nginx -t; then
-    echo "证书签发后 nginx 配置校验失败，稍后将中止部署"
+    echo "完整 HTTPS 模板校验失败，稍后将中止部署"
     certbot_ok=0
-  else
-    systemctl reload nginx
-    echo "证书已签发，自动续期 timer 已开启"
   fi
 else
-  echo "证书申请失败（域名未解析 / 80 未放行 / 备案未通过都会导致）。"
-  echo "纯 HTTP 下 HSTS 被浏览器忽略、会话 cookie 可被明文劫持，稍后将中止部署。"
-  echo "解析生效后重跑："
-  echo "  sudo certbot --nginx -d $DOMAIN --non-interactive --agree-tos -m $EMAIL --redirect --no-eff-email"
-  certbot_ok=0
+  if certbot certonly --webroot -w /var/www/certbot -d "$DOMAIN" \
+      --non-interactive --agree-tos -m "$EMAIL" --no-eff-email; then
+    systemctl enable --now certbot.timer >/dev/null 2>&1 || true
+    sed "s/__DOMAIN__/$DOMAIN/g" "$APP_DIR/deploy/nginx.conf" \
+      > /etc/nginx/sites-available/xianbaoju
+    if ! nginx -t; then
+      echo "证书签发后完整 HTTPS 模板校验失败，稍后将中止部署"
+      certbot_ok=0
+    else
+      systemctl reload nginx
+      echo "证书已签发，完整 HTTPS 模板已启用，自动续期 timer 已开启"
+    fi
+  else
+    echo "证书申请失败（域名未解析 / 80 未放行 / 备案未通过都会导致）。"
+    echo "纯 HTTP 下 HSTS 被浏览器忽略、会话 cookie 可被明文劫持，稍后将中止部署。"
+    echo "解析生效后重跑："
+    echo "  sudo certbot certonly --webroot -w /var/www/certbot -d $DOMAIN --non-interactive --agree-tos -m $EMAIL --no-eff-email"
+    certbot_ok=0
+  fi
 fi
 
 echo "==> 7/7 安装免费 cron（采集 + 健康拨测 + 自愈 + 完整性 + 过期活动清理；回填已改为按需 API 触发）"

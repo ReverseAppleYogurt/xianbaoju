@@ -88,16 +88,20 @@ function isPrivateIPv6(host: string): boolean {
 }
 
 /**
- * 采集源地址校验：禁止指向内网/本机/元数据服务，防 SSRF。
- * 管理员确实要抓本地测试源时，显式设置 ALLOW_PRIVATE_SOURCES=1。
- *
+ * 仅采集入口可显式读取 ALLOW_PRIVATE_SOURCES=1，用于本地测试源。
+ * 其它出站口（推送、短链、联盟、图片、评论同步）必须保持默认 false：
+ * 一个管理开关不能把整个进程的 SSRF 校验一起关掉。
+ */
+export function allowPrivateSourcesForIngest(): boolean {
+  return process.env.ALLOW_PRIVATE_SOURCES === "1";
+}
+
+/**
+ * 地址校验：默认禁止指向内网/本机/元数据服务，防 SSRF。
  * 注意：这是**字符串层面**的第一道闸。真正的防护还需要在请求时对 DNS 解析结果复查，
  * 并用 `redirect: "manual"` 逐跳校验（见 `assertPublicUrlDeep` 与 fetchers 的用法）。
  */
-export function assertPublicUrl(
-  raw: string,
-  allowPrivate = process.env.ALLOW_PRIVATE_SOURCES === "1"
-): void {
+export function assertPublicUrl(raw: string, allowPrivate = false): void {
   if (allowPrivate) return;
 
   let url: URL;
@@ -132,7 +136,7 @@ export function assertPublicUrl(
  */
 export async function assertPublicUrlDeep(
   raw: string,
-  allowPrivate = process.env.ALLOW_PRIVATE_SOURCES === "1",
+  allowPrivate = false,
   opts: { rejectNonDefaultPort?: boolean } = {}
 ): Promise<void> {
   assertPublicUrl(raw, allowPrivate);

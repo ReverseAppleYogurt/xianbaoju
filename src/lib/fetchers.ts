@@ -7,7 +7,7 @@ import { detailHtmlToText, detailSelectorFor, preferFullerTitle } from "./detail
 import { extractStorableImages, isStorableImage, resolveProxiedImage } from "./post-images";
 import { buildPageUrls } from "./paging";
 import { searchWeibo, searchWeiboAuthor, weiboHotSearch, weiboHotTimeline } from "./weibo";
-import { assertPublicUrlDeep } from "./ssrf";
+import { allowPrivateSourcesForIngest, assertPublicUrlDeep } from "./ssrf";
 import { openapiItems } from "./fetchers-openapi";
 import { readTextLimited } from "./read-text";
 import { parseIxbkComments, type IxbkComment } from "./ixbk-comments";
@@ -55,7 +55,7 @@ export async function fetchText(
   extraHeaders?: Record<string, string>
 ): Promise<string> {
   // 入口 URL 先做 DNS 复查：域名解析到内网地址在字符串校验层是看不出来的
-  await assertPublicUrlDeep(url);
+  await assertPublicUrlDeep(url, allowPrivateSourcesForIngest());
   const origin = hostOrigin(url);
   let current = url;
   for (let hop = 0; hop <= 3; hop++) {
@@ -85,7 +85,9 @@ export async function fetchText(
       if (hop === 3) throw new Error("重定向超过 3 跳，已中止");
       // 每一跳都要做 DNS 复查：入口是公网域名、302 指向 DNS 解析到内网的域名时，
       // 字符串层校验看不出来（DNS rebinding），只看入口就会把 SSRF 放过去。
-      await assertPublicUrlDeep(next, undefined, { rejectNonDefaultPort: true });
+      await assertPublicUrlDeep(next, allowPrivateSourcesForIngest(), {
+        rejectNonDefaultPort: true,
+      });
       current = next;
       continue;
     }
@@ -114,7 +116,7 @@ const cookieInFlight = new Map<string, Promise<string>>();
 
 async function fetchHomeCookie(origin: string): Promise<string> {
   try {
-    await assertPublicUrlDeep(`${origin}/`);
+    await assertPublicUrlDeep(`${origin}/`, allowPrivateSourcesForIngest());
     const res = await fetch(`${origin}/`, {
       headers: { "User-Agent": UA, Accept: "text/html", "Accept-Language": "zh-CN,zh;q=0.9" },
       redirect: "manual",
