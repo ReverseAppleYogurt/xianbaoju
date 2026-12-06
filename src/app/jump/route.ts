@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
-import { allowedExternalUrl } from "@/lib/allowlist";
+import { resolveJumpTarget } from "@/lib/jump-link";
 import { getSourceHosts } from "@/lib/queries";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
@@ -9,16 +9,12 @@ import { POST_ID_RE } from "@/lib/stat-collect";
 export const dynamic = "force-dynamic";
 
 /**
- * 正文里的推广短链（u.jd.com / m.tb.cn 等）统一从这里中转跳转。
+ * 正文里的可转链链接（u.jd.com / m.tb.cn / 拼多多 / item.jd.com 等）统一从这里中转。
  *
- * 为什么不放行 renderContent 直连原始短链：
- * - 短链是上游归因链，直连会把佣金送给上游；走站内中转后，未来接好联盟凭据
- *   只需在本路由把 u 换成 affiliate 生成的自家推广链，正文一个字都不用改。
- * - 中转同时提供白名单 + SSRF 闸门、点击限流，避免正文 URL 变成开放重定向入口。
- *
- * 与 /go/{id} 的区别：/go 依赖 post_links 行（id），而正文短链未必有对应行
- * （线上实测 post_links 的 target_url 大多是聚合站原文，不是正文短链）。
- * 本路由直接从查询参数取原始 URL，只做安全校验后 302。
+ * 与 /go/{id} 的区别：/go 依赖 post_links 行 id，而正文链接未必有对应行。
+ * 本路由从查询参数取原始 URL，按 p（帖子 id）+ 归一化 raw_url 查库里已有的
+ * provider 推广链；命中就跳我方 target_url，没命中才跳原链。
+ * 渲染期与跳转期都不调用联盟 API：转链结果全部来自入库/回填阶段已落库的数据。
  */
 function isSafeRedirectHost(host: string): boolean {
   if (!host || host.length > 253) return false;
@@ -48,10 +44,10 @@ export async function GET(req: NextRequest) {
     return NextResponse.redirect(new URL("/", req.url), 302);
   }
 
-  // p = 帖子 id：正文短链渲染时带上，供未来联盟转链做 post_<id> 归因位。
-  // 现在只做整数校验并透传到 X-Jump-Post 头（不改变跳转行为）；无效值当无归因处理。
+  // p = 帖子 id：正文链接渲染时带上，用来定位同帖已落库的推广链；
+  // 同时透传 X-Jump-Post 响应头。非法值当无归因处理，不查库。
   const rawPost = req.nextUrl.searchParams.get("p") ?? "";
-  const postId = POST_ID_RE.test(rawPost) ? rawPost : "";
+  const postId = POST_ID_RE.test(rawPost) ? Number(rawPost) : null;
 
   let extraHosts: string[] = [];
   try {
@@ -59,7 +55,8 @@ export async function GET(req: NextRequest) {
   } catch {
     /* 读源失败只走静态白名单 */
   }
-  const target = allowedExternalUrl(u, extraHosts);
+  // 归一化匹配 + 白名单二次闸门 + 查库失败降级，全部收在 jump-link 里。
+  const target = await resolveJumpTarget(u, postId, extraHosts);
   if (!target) {
     return new NextResponse("目标域名不在白名单内", { status: 403 });
   }
@@ -67,6 +64,6 @@ export async function GET(req: NextRequest) {
   // noindex：中转页不进搜索引擎，SEO 权重留在详情页
   const res = NextResponse.redirect(target.href, 302);
   res.headers.set("X-Robots-Tag", "noindex, nofollow");
-  if (postId) res.headers.set("X-Jump-Post", postId);
+  if (postId) res.headers.set("X-Jump-Post", String(postId));
   return res;
 }

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { extractAnchorHrefs } from "@/lib/affiliate";
 import { flushNow } from "@/lib/db";
 import { externalSourceId, ingestItems } from "@/lib/ingest";
 import { getChannelBySlug } from "@/lib/queries";
@@ -76,19 +77,32 @@ export async function POST(req: NextRequest) {
   const items = body.items
     .slice(0, 40)
     .filter((i) => i && typeof i.title === "string" && i.title.trim())
-    .map((i) => ({
-      title: stripTags(String(i.title)).trim().slice(0, 200),
-      url: i.url ? safeExternalHref(String(i.url))?.slice(0, 800) : undefined,
-      description: i.description ? stripTags(String(i.description)).slice(0, 4000) : undefined,
-      category: i.category ? String(i.category).slice(0, 30) : undefined,
-      platform: i.platform ? String(i.platform).slice(0, 20) : undefined,
-      price: typeof i.price === "number" && Number.isFinite(i.price) ? i.price : null,
-    }));
+    .map((i) => {
+      // 保留原有 stripTags(String(i.description)) 写法：content-guard 的静态检查锁定了这串字面量，
+      // 围栏必须继续发生在去 HTML 标签之后（<a> 拆词绕过）。
+      const description = i.description
+        ? stripTags(String(i.description)).slice(0, 4000)
+        : undefined;
+      // stripTags 会把 <a href> 连同 URL 一起丢掉；把绝对 http(s) href 单独交给 ingest 转链，
+      // 不拼回 description —— posts.content 的展示/FTS 语义保持原样。
+      const affiliateUrls = i.description
+        ? extractAnchorHrefs(String(i.description)).filter((href) => !description?.includes(href))
+        : [];
+      return {
+        title: stripTags(String(i.title)).trim().slice(0, 200),
+        url: i.url ? safeExternalHref(String(i.url))?.slice(0, 800) : undefined,
+        description,
+        affiliateUrls,
+        category: i.category ? String(i.category).slice(0, 30) : undefined,
+        platform: i.platform ? String(i.platform).slice(0, 20) : undefined,
+        price: typeof i.price === "number" && Number.isFinite(i.price) ? i.price : null,
+      };
+    });
 
   // 导入项同样会对外发布：命中围栏的单条跳过并记录计数，不让一条脏数据拖垮整批采集。
   const acceptedItems = items.filter((item) => {
     const problem = findContentProblem(
-      [item.title, item.description, item.category, item.platform, item.url]
+      [item.title, item.description, item.category, item.platform, item.url, ...item.affiliateUrls]
         .filter(Boolean)
         .join("\n")
     );

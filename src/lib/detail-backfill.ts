@@ -1,4 +1,5 @@
 import * as cheerio from "cheerio";
+import { convertAndStoreAffiliateLinks, INGEST_AFFILIATE_BUDGET_MS } from "./affiliate-store.ts";
 import { all, flushNow, run } from "./db";
 import { fetchText } from "./fetchers";
 import { detailHtmlToText } from "./detail-html";
@@ -147,6 +148,14 @@ export async function backfillIxbkDetails(
         if (body && (opts.force === true || body.length > old.length)) {
           await run(`UPDATE posts SET content = ? WHERE id = ?`, [body, row.id]);
           result.updated += 1;
+          // 正文刚变完整，这里补一次转链（单帖仍是 5s 预算，只跑这一轮）。
+          // 失败只降级：评论与下一条帖不受影响。
+          await convertAndStoreAffiliateLinks({
+            postId: row.id,
+            content: body,
+            extraUrls: [row.source_url],
+            budgetMs: INGEST_AFFILIATE_BUDGET_MS,
+          });
         }
         const comments = parseIxbkComments(html);
         if (comments.length) {

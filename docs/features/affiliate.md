@@ -35,3 +35,11 @@ npm run affiliate:report -- --days 7         # 只读报表
 - `u.jd.com` 抽样约一半链接是 PLUS 积分页/加密券页/直播页，解不出商品 → 转链失败属正常损耗，不要当成 bug 反复重试。
 - `post_links` 无唯一索引，批量回补时要靠 `stripTrackingParams` 归一化判重，否则会堆重复行。
 - 拼多多域名允许 `pinduoduo.com` / `yangkeduo.com`，但库内真实商品链接极少（正文多为聚合站详情页），转链前先确认真实商品链接比例。
+
+## 采集/入库全覆盖（2026-12-06）
+
+- 统一入口 `convertAffiliateLinks(content, opts)` 新增 `extraUrls`：正文 URL 字面量之外，还收 `item.url`、`sourceUrl`、后台手填 `linkUrl` 与导入前剥掉的 `<a href>`。过滤规则在 `affiliateExtraUrls()`：只要白名单商品域与 `u.jd.com` 7 位以上真短链；`3.cn`、`s.click.taobao.com` / `uland.taobao.com` / `m.tb.cn` / `p.pinduoduo.com` 等上游归因链、聚合站详情页（cjx8 / news.ixbk.net / weibo / smzdm）都不进转链输入。短链只交给 provider 跟随解析，不当商品链硬转；`pickShopLink` 优先级完全不变。
+- `extractAnchorHrefs(html)` 在 `stripTags` **之前**提取绝对 http(s) href：`/api/import` 经 `affiliateUrls` 字段传给 ingest，RSS `content:encoded` 里的 HTML 由 ingest 直接从原始 description 提取。href 只喂转链，**不拼回 `posts.content`**，所以正文展示、悬停预览与 FTS 语义零变化；没有拼进正文是刻意选择的「最小增量」方案，无需在详情页额外显示一串 URL。
+- 新增小工具文件 `src/lib/affiliate-store.ts`：`storeAffiliateLinks(postId, links)` 与 `convertAndStoreAffiliateLinks()` 在这里实现，三处写入共用；先 `stripTrackingParams` 归一化匹配同 `(post_id, raw_url)` 行并 UPDATE，找不到再 INSERT；`provider` 只由 converted 结果写入。无 converted 结果时连 SELECT 都不发，未配置 = 零请求零写库。单独成文件的理由：保持 `affiliate.ts` 不 import `db.ts`，让只做纯转链的 `affiliate.test.ts` 无需 `.ts` 解析钩子也能直接 import；写库调用方（ingest / detail-backfill / queries）的测试本来就有 loader。
+- `affiliate-store.ts` 的 `convertAndStoreAffiliateLinks()` 统一采集 / 正文回填 / 后台建帖的单帖预算为 `INGEST_AFFILIATE_BUDGET_MS = 5_000`（不放宽到统一入口默认的 8s），provider 或 DB 异常只降级本次转链。`src/lib/detail-backfill.ts` 只在正文确实更新后补一次；`src/lib/queries.ts:createPost` 在插完原链行后同步补转链，调用方签名不变。
+- 未覆盖：HTML 列表源 `fetchers.ts` 已经把列表项锚文本取成纯文本，href 在进入 ingest 前就丢了；本次不修改 `fetchers.ts`（不在授权范围），这类源仍只能靠 `item.url` / `sourceUrl` 参与转链。需要完整覆盖时，请在 `fetchers.ts` 的 HTML/RSS 解析处同样调用 `extractAnchorHrefs()` 并写入 `RawItem.affiliateUrls` 等价字段。

@@ -19,7 +19,7 @@ import path from "node:path";
 import Database from "better-sqlite3";
 
 import { convertAffiliateLinks } from "../src/lib/affiliate.ts";
-import { parseJdShortLinks } from "../src/lib/jd-union.ts";
+import { parseJdShortLinks, stripTrackingParams } from "../src/lib/jd-union.ts";
 import { isJdLandingPage, resolveShortLink } from "../src/lib/shortlink.ts";
 
 const argv = process.argv.slice(2);
@@ -60,6 +60,9 @@ const enabledProviders = [
   process.env.TB_UNION_ENABLED === "1" ? "tb" : "",
 ].filter(Boolean);
 
+// 候选只按「正文里有可转链形态」筛选，不再按帖 NOT EXISTS 排除：
+// 一条帖子部分链接已转、部分未转时，整帖排除会永久漏掉剩余链接。
+// 是否重复改为在下面逐条结果里按归一化 raw_url 判定（与 ingest.ts:415 同口径）。
 const CANDIDATE_SQL = `
   SELECT id, platform, title, content
     FROM posts
@@ -68,10 +71,6 @@ const CANDIDATE_SQL = `
        OR content LIKE '%item.jd.com%' OR content LIKE '%pro.jd.com%'
        OR content LIKE '%pinduoduo.com%' OR content LIKE '%yangkeduo.com%'
        OR content LIKE '%taobao.com%' OR content LIKE '%tmall.com%' OR content LIKE '%tb.cn%')
-     AND NOT EXISTS (
-       SELECT 1 FROM post_links pl
-        WHERE pl.post_id = posts.id AND ${HAS_PROVIDER ? "pl.provider <> ''" : "pl.label LIKE '去%购买'"}
-     )
    ORDER BY id DESC
    LIMIT ?
 `;
@@ -82,7 +81,14 @@ console.log(
     `${HAS_PROVIDER ? "" : "（老库无 provider 列，按 label 过滤）"}`
 );
 
-const findLink = db.prepare(`SELECT id FROM post_links WHERE post_id = ? AND raw_url = ?`);
+// 取整帖所有链接行，在 JS 里用 stripTrackingParams 归一化判重：
+// post_links 无唯一索引，且落库键与 convertAffiliateLinks 返回的 rawUrl 常有 utm/hash 差异。
+const findLinks = db.prepare(
+  `SELECT id, raw_url, target_url, label${HAS_PROVIDER ? ", provider" : ""}
+     FROM post_links WHERE post_id = ?`
+);
+const isConvertedLink = (link) =>
+  HAS_PROVIDER ? Boolean(link.provider) : /^去.*购买$/.test(String(link.label ?? ""));
 const updateLink = db.prepare(
   `UPDATE post_links SET target_url = ?, label = ?${HAS_PROVIDER ? ", provider = ?" : ""} WHERE id = ?`
 );
@@ -95,6 +101,7 @@ let converted = 0;
 let unresolved = 0;
 let failed = 0;
 let written = 0;
+let duplicate = 0;
 
 for (const row of rows) {
   const title = String(row.title || "").slice(0, 36);
@@ -124,10 +131,19 @@ for (const row of rows) {
   }
   for (const result of results) {
     if (result.status === "converted" && result.targetUrl) {
+      const key = stripTrackingParams(result.rawUrl);
+      const links = findLinks.all(row.id);
+      // 已转链的同链接直接跳过：重复转链既浪费 API，也会把点击拆到多行。
+      if (
+        links.some((link) => isConvertedLink(link) && stripTrackingParams(link.raw_url) === key)
+      ) {
+        duplicate++;
+        continue;
+      }
       converted++;
       if (APPLY) {
-        // 幂等：同 post+raw_url 已有行就原地升级（详情页只渲染 links[0]，不能插第二行）
-        const existing = findLink.get(row.id, result.rawUrl);
+        // 同 post+归一化 raw_url 已有原链行时原地升级（详情页只渲染 links[0]，不能插第二行）
+        const existing = links.find((link) => stripTrackingParams(link.raw_url) === key);
         const info = existing
           ? updateLink.run(
               result.targetUrl,
@@ -156,7 +172,7 @@ for (const row of rows) {
 }
 
 console.log(
-  `\n汇总：converted=${converted} unresolved=${unresolved} failed=${failed}` +
+  `\n汇总：converted=${converted} unresolved=${unresolved} failed=${failed} duplicate=${duplicate}` +
     (APPLY ? ` 写入=${written}` : "（dry-run，未写库）")
 );
 db.close();

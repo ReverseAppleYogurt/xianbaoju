@@ -327,7 +327,8 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
             </a>
           ))}
           <CopyButton text={post.title} label="复制标题" />
-          {link ? <CopyButton text={link.target_url} label="复制链接" /> : null}
+          {/* 复制站内 /go：provider 行已由 getPost 排到 links[0]，走它才能保留我方归因；原链仍只在「原文」入口提供。 */}
+          {link ? <CopyButton text={`${SITE_URL}/go/${link.id}`} label="复制链接" /> : null}
           <ShareButton title={post.title} url={postUrl} utmSource="share" utmMedium="post" />
           <form action={toggleFavoriteAction}>
             <input type="hidden" name="postId" value={post.id} />

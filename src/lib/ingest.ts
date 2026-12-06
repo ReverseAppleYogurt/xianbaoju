@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { all, flushNow, insert, one, run, transaction, withWriteBatch } from "./db";
+import { flushNow, insert, one, run, transaction, withWriteBatch } from "./db";
 import { fetchSource, type RawItem } from "./fetchers";
 import { extractPrice, hasRisk, rewriteTitle, shortenTitle } from "./ai";
 import { findDuplicate } from "./dedupe";
@@ -23,10 +23,10 @@ import {
   recordSourceRun,
 } from "./queries";
 import { stripTags } from "./html";
-import { convertAffiliateLinks } from "./affiliate.ts";
+import { extractAnchorHrefs } from "./affiliate.ts";
+import { convertAndStoreAffiliateLinks, INGEST_AFFILIATE_BUDGET_MS } from "./affiliate-store.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
 import { isNonJdUpstreamAffiliateLink, linkLabel, pickShopLink } from "./shop-link.ts";
-import { stripTrackingParams } from "./jd-union.ts";
 import { tryLock } from "./lock";
 import { pickChannelSlug } from "./routing";
 import { imageHash, isStorableImage } from "./post-images";
@@ -102,13 +102,21 @@ function safeLink(item: RawItem, sourceUrl: string): string | null {
 
 /* 商品落地页识别与按钮文案统一在 src/lib/shop-link.ts（脚本也要复用同一套规则） */
 
+/**
+ * 入库项：RawItem + 转链专用候选 URL。
+ *
+ * /api/import 会先 stripTags，<a href> 在 description 里已经没了；调用方把提取出的 href
+ * 放在这里**只喂转链**，不拼进 posts.content，正文展示与 FTS 语义完全不变。
+ */
+type IngestItem = RawItem & { affiliateUrls?: readonly string[] | undefined };
+
 type IngestInput = {
   sourceId: number;
   sourceName: string;
   sourceUrl: string;
   channelId: number;
   platform?: string;
-  items: RawItem[];
+  items: IngestItem[];
   push?: boolean;
 };
 
@@ -402,40 +410,21 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
 
     // 联盟转链（京东/拼多多/淘宝）：仅 converted 且过白名单才写 post_links。
     // 单帖预算 5s：宁可这帖先不转交给 backfill 补，也不能把整批入库拖到分钟级。
-    // 同一 raw_url 已有原链行时**原地升级**（UPDATE），而不是再插一行：
-    // 详情页只渲染 links[0]，插第二行等于转链结果永远点不到。
-    try {
-      const converted = await convertAffiliateLinks(content, { postId: id, budgetMs: 5_000 });
-      for (const result of converted) {
-        if (result.status !== "converted" || !result.targetUrl) continue;
-        if (!isAllowedUrl(result.targetUrl, [])) continue;
-        // 归一化后比较，不能逐字符比：转链侧返回的 rawUrl 保留 utm/hash/默认端口/大写 host，
-        // 而落库的 raw_url 已经过 stripTrackingParams。原写法在带营销参数时必然匹配不上，
-        // 会给同一商品插第二行（详情页仍按 provider 排序取 links[0]，但行数与点击统计被拆散）。
-        const key = stripTrackingParams(result.rawUrl);
-        const rows = await all<{ id: number; raw_url: string }>(
-          `SELECT id, raw_url FROM post_links WHERE post_id = ?`,
-          [id]
-        );
-        const existing = rows.find((row) => stripTrackingParams(row.raw_url) === key);
-        if (existing) {
-          await run(`UPDATE post_links SET target_url = ?, label = ?, provider = ? WHERE id = ?`, [
-            result.targetUrl,
-            result.label,
-            result.provider,
-            existing.id,
-          ]);
-        } else {
-          await insert(
-            `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks, provider)
-             VALUES (?, ?, ?, ?, 0, ?)`,
-            [id, key, result.targetUrl, result.label, result.provider]
-          );
-        }
-      }
-    } catch {
-      /* 转链失败只跳过链接，不影响帖子入库 */
-    }
+    // 输入 = 正文 URL 字面量 + 来源 URL（item.url / sourceUrl）+ stripTags 前捞出的锚点 href；
+    // 上游归因链、非白名单域、聚合站详情页在 affiliate.ts 里统一剔除，不动 pickShopLink 优先级。
+    // 写库沿用 stripTrackingParams 归一化：同 raw_url 原地 UPDATE，绝不插第二行。
+    await convertAndStoreAffiliateLinks({
+      postId: id,
+      content,
+      budgetMs: INGEST_AFFILIATE_BUDGET_MS,
+      extraUrls: [
+        ...(item.affiliateUrls ?? []),
+        // RSS 的 description 可能还是原始 HTML；导入接口已经 stripTags，这里自然返回空
+        ...extractAnchorHrefs(item.description ?? ""),
+        item.url,
+        sourceUrl,
+      ],
+    });
 
     recent.unshift({ id, title, price: item.price ?? null });
     added++;

@@ -9,6 +9,7 @@ import {
   runReturningOne,
   runWithChanges,
 } from "./db";
+import { convertAndStoreAffiliateLinks, INGEST_AFFILIATE_BUDGET_MS } from "./affiliate-store.ts";
 import { cached, invalidateReadCache } from "./cache";
 import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./stat";
 import { isExcludedStatIp } from "./stat-collect";
@@ -913,6 +914,14 @@ export async function createPost(input: {
       [id, input.linkUrl, input.linkUrl, linkLabel(input.platform, input.linkUrl)]
     );
   }
+  // 后台手建帖 / 演示帖同样要吃自家佣金：正文 URL 与手填链接都进转链，
+  // 写库沿用归一化 UPDATE，已有原链行时原地升级；未配置凭据则零请求零写库。
+  await convertAndStoreAffiliateLinks({
+    postId: id,
+    content: String(input.content ?? ""),
+    extraUrls: [input.linkUrl],
+    budgetMs: INGEST_AFFILIATE_BUDGET_MS,
+  });
   return id;
 }
 

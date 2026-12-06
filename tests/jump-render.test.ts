@@ -1,0 +1,61 @@
+/** 详情页正文的 /jump 渲染覆盖：有 postId 时各平台统一中转，无 postId 时维持原行为。 */
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import { renderContent } from "../src/lib/html.ts";
+
+const POST_ID = 77;
+
+function jumpHref(url: string): string {
+  return `href="/jump?u=${encodeURIComponent(url)}&amp;p=${POST_ID}"`;
+}
+
+test("renderContent：详情页的淘宝 tb.cn / s.click / uland 链接都走 /jump", () => {
+  const urls = [
+    "https://m.tb.cn/h.jQc8iSU",
+    "https://tb.cn/h.short",
+    "https://s.click.taobao.com/t?union_lens=abc123",
+    "https://uland.taobao.com/coupon/edetail?activityId=abc",
+  ];
+  const out = renderContent(urls.join("\n"), POST_ID);
+  for (const url of urls) {
+    assert.ok(out.includes(jumpHref(url)), `未走 /jump：${url}`);
+    assert.ok(!out.includes(`href="${url.replace(/&/g, "&amp;")}"`), `仍直连原链：${url}`);
+  }
+  assert.ok(out.includes('target="_blank"'));
+  assert.ok(out.includes('rel="nofollow noopener noreferrer"'));
+});
+
+test("renderContent：详情页的拼多多 yangkeduo / item.jd.com 直链都走 /jump", () => {
+  const urls = [
+    "https://mobile.yangkeduo.com/goods.html?goods_id=123",
+    "https://www.pinduoduo.com/goods.html?goods_id=456",
+    "https://item.jd.com/100012043978.html",
+  ];
+  const out = renderContent(urls.join("\n"), POST_ID);
+  for (const url of urls) {
+    assert.ok(out.includes(jumpHref(url)), `未走 /jump：${url}`);
+    assert.ok(!out.includes(`href="${url.replace(/&/g, "&amp;")}"`), `仍直连原链：${url}`);
+  }
+});
+
+test("renderContent：长联盟链走 /jump 后仍用平台短标签，完整原链放 title", () => {
+  const longUrl = `https://s.click.taobao.com/t?union_lens=${"a".repeat(200)}`;
+  const out = renderContent(`领券${longUrl}结束`, POST_ID);
+  assert.ok(out.includes(jumpHref(longUrl)));
+  assert.ok(out.includes(`title="${longUrl}"`));
+  assert.ok(out.includes(">前往淘宝 · 打开链接</a>"));
+  assert.ok(!out.includes(`>${longUrl}</a>`));
+});
+
+test("renderContent：非白名单域名即使带 postId 也不生成 <a>", () => {
+  const out = renderContent("https://evil.example.com/x", POST_ID);
+  assert.ok(!out.includes("<a "));
+  assert.ok(out.includes("https://evil.example.com/x"));
+});
+
+test("renderContent：无 postId 的上下文保持原有直连行为（活动页等）", () => {
+  const out = renderContent("https://m.tb.cn/h.jQc8iSU");
+  assert.ok(out.includes('href="https://m.tb.cn/h.jQc8iSU"'));
+  assert.ok(!out.includes("/jump?"));
+});

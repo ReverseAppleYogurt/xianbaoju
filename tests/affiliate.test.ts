@@ -705,3 +705,122 @@ test("归因位：显式传空串表示不下发子归因，参数里不应出�
   ) as { promotionCodeReq: Record<string, string> };
   assert.equal(payload.promotionCodeReq.subUnionId, undefined);
 });
+
+/* ---------------- 来源 URL / 锚点 href 全覆盖（Task #1） ---------------- */
+
+test("来源 URL：extraUrls 参与转链，上游归因链与聚合站详情页被过滤", async () => {
+  const clickResponse = JSON.stringify({
+    jd_union_open_promotion_common_get_response: {
+      result: JSON.stringify({
+        code: "200",
+        data: { clickURL: "https://union.click.jd.com/ours" },
+      }),
+    },
+  });
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: clickResponse }));
+  const results = await convertAffiliateLinks("点此下单", {
+    postId: 1,
+    extraUrls: [
+      "https://item.jd.com/100012043978.html?utm_source=x",
+      "https://s.click.taobao.com/t?e=abcdef",
+      "https://p.pinduoduo.com/AbCdEf",
+      "https://m.tb.cn/h.abc123",
+      "https://3.cn/abc-def",
+      "https://www.cjx8.com/post/123",
+      "https://news.ixbk.net/detail/1",
+      "https://evil.example.org/x?u=https://item.jd.com/1.html",
+    ],
+    jd: {
+      config: JD_CONFIG,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+      // JD provider 对直链也会调 resolver；这里直接回传同一商品页（不触网）
+      resolveShortLink: async () => ({ finalUrl: "https://item.jd.com/100012043978.html" }),
+    },
+    pdd: { config: null },
+    tb: { config: null },
+  });
+
+  assert.equal(results.length, 1, "只有京东商品直链能进入转链");
+  assert.equal(results[0]?.rawUrl, "https://item.jd.com/100012043978.html?utm_source=x");
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, "https://union.click.jd.com/ours");
+  assert.equal(seen.length, 1, "上游归因链不能触发任何网关请求");
+});
+
+test("来源 URL：u.jd.com 真短链交给 provider，短 token 与其它上游链丢弃", async () => {
+  const clickResponse = JSON.stringify({
+    jd_union_open_promotion_common_get_response: {
+      result: JSON.stringify({
+        code: "200",
+        data: { clickURL: "https://union.click.jd.com/ours" },
+      }),
+    },
+  });
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: clickResponse }));
+  const results = await convertAffiliateLinks("", {
+    postId: 2,
+    extraUrls: [
+      "https://u.jd.com/eGeOky3",
+      "https://u.jd.com/abc",
+      "https://s.click.taobao.com/t?e=abcdef",
+    ],
+    jd: {
+      config: JD_CONFIG,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+      resolveShortLink: async () => ({ finalUrl: "https://item.jd.com/100207553379.html" }),
+    },
+    pdd: { config: null },
+    tb: { config: null },
+  });
+
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.rawUrl, "https://u.jd.com/eGeOky3");
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(seen.length, 1);
+});
+
+test("锚点 href：提取绝对 http(s) 并解码实体，转链输入仍过滤上游短链", async () => {
+  const { affiliateExtraUrls, extractAnchorHrefs } = await import("../src/lib/affiliate.ts");
+  const html = [
+    `<a href='https://item.jd.com/100012043978.html?a=1&amp;b=2'>下单</a>`,
+    `<a href="/link/123">站内跳转</a>`,
+    `<a href="javascript:void(0)">无效</a>`,
+    `<a href="https://m.tb.cn/h.abc123">淘宝</a>`,
+  ].join("");
+
+  const hrefs = extractAnchorHrefs(html);
+  assert.deepEqual(hrefs, [
+    "https://item.jd.com/100012043978.html?a=1&b=2",
+    "https://m.tb.cn/h.abc123",
+  ]);
+  assert.deepEqual(
+    affiliateExtraUrls([
+      ...hrefs,
+      "https://www.cjx8.com/post/1",
+      "https://evil.example.org/x",
+      "https://www.weibo.com/u/1",
+      null,
+    ]),
+    ["https://item.jd.com/100012043978.html?a=1&b=2"],
+    "m.tb.cn 是上游归因链，聚合站/微博详情也不是商品落地页"
+  );
+});
+
+test("未配置：extraUrls 带来商品 URL 也不发请求、不产出结果", async () => {
+  await withEnv({}, async () => {
+    const { transport, seen } = recordingTransport(() => ({ status: 200, text: "{}" }));
+    const results = await convertAffiliateLinks("点此下单", {
+      postId: 9,
+      extraUrls: ["https://item.jd.com/100012043978.html"],
+      transport,
+    });
+    assert.deepEqual(results, []);
+    assert.equal(seen.length, 0, "三家未配置时零请求零结果");
+  });
+});

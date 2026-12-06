@@ -442,3 +442,266 @@ test("入库：过期解析 high 写时间+置信度、low 只写置信度（真
   assert.equal(rows[1].expires_at, "", "低置信不得写截止时间");
   assert.equal(rows[1].expiry_confidence, 1);
 });
+
+/* ---------------- 联盟转链全覆盖（Task #1） ---------------- */
+
+const JD_API = "https://api.jd.com/routerjson";
+const JD_CLICK = JSON.stringify({
+  jd_union_open_promotion_common_get_response: {
+    result: JSON.stringify({
+      code: "200",
+      data: { clickURL: "https://union.click.jd.com/ours" },
+    }),
+  },
+});
+
+const AFFILIATE_ENV_KEYS = [
+  "JD_UNION_ENABLED",
+  "JD_UNION_APP_KEY",
+  "JD_UNION_APP_SECRET",
+  "JD_UNION_PID",
+  "JD_UNION_SITE_ID",
+  "JD_UNION_POSITION_ID",
+  "JD_UNION_API_URL",
+  "JD_UNION_MAX_RETRIES",
+  "JD_UNION_QPS",
+  "JD_UNION_CACHE_TTL_MS",
+  "JD_UNION_ACCEPT_SHORT_LINK",
+  "PDD_UNION_ENABLED",
+  "PDD_UNION_CLIENT_ID",
+  "PDD_UNION_CLIENT_SECRET",
+  "PDD_UNION_PID",
+  "TB_UNION_ENABLED",
+  "TB_UNION_APP_KEY",
+  "TB_UNION_APP_SECRET",
+  "TB_UNION_ADZONE_ID",
+  "TB_UNION_METHOD",
+  "ALLOW_PRIVATE_SOURCES",
+];
+
+/** 只开京东、其余平台强制关闭；每个用例结束原样恢复，不读取任何 .env 文件 */
+async function withJdEnv<T>(fn: () => Promise<T>, allowPrivate = false): Promise<T> {
+  const saved = new Map<string, string | undefined>();
+  for (const key of AFFILIATE_ENV_KEYS) {
+    saved.set(key, process.env[key]);
+    delete process.env[key];
+  }
+  Object.assign(process.env, {
+    JD_UNION_ENABLED: "1",
+    JD_UNION_APP_KEY: "test-key",
+    JD_UNION_APP_SECRET: "test-secret-NEVER-LOG",
+    JD_UNION_PID: "1234567",
+    JD_UNION_SITE_ID: "7654321",
+    JD_UNION_POSITION_ID: "99887766",
+    JD_UNION_API_URL: JD_API,
+    JD_UNION_MAX_RETRIES: "0",
+    JD_UNION_QPS: "100",
+    JD_UNION_CACHE_TTL_MS: "1000",
+    ...(allowPrivate ? { ALLOW_PRIVATE_SOURCES: "1" } : {}),
+  });
+  try {
+    return await fn();
+  } finally {
+    for (const key of AFFILIATE_ENV_KEYS) {
+      const value = saved.get(key);
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+/** mock transport：只认京东网关与线报酷详情页，绝不访问真实网络 */
+async function withFetchStub<T>(
+  handler: (url: string) => Response,
+  fn: (calls: string[]) => Promise<T>
+): Promise<T> {
+  const savedFetch = globalThis.fetch;
+  const calls: string[] = [];
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url =
+      typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    calls.push(url);
+    return handler(url);
+  }) as typeof fetch;
+  try {
+    return await fn(calls);
+  } finally {
+    globalThis.fetch = savedFetch;
+  }
+}
+
+function testSku(): string {
+  return `${String(Date.now()).slice(-8)}${String(Math.floor(Math.random() * 100)).padStart(2, "0")}`;
+}
+
+function jdFetchHandler(detailUrl: string, detailHtml: string, sku: string) {
+  return (url: string): Response => {
+    if (url === JD_API) return new Response(JD_CLICK, { status: 200 });
+    if (url === detailUrl) return new Response(detailHtml, { status: 200 });
+    throw new Error(`意外的网络请求：${url}（SKU ${sku}）`);
+  };
+}
+
+test("转链入库：来源商品 URL 参与转链，原链行原地升级且只留一行", async () => {
+  await freshDb();
+  await withJdEnv(async () => {
+    const sku = testSku();
+    const itemUrl = `https://item.jd.com/${sku}.html?utm_source=outer&spm=a`;
+    await withFetchStub(jdFetchHandler("", "", sku), async (calls) => {
+      const batch = await withoutCjx8FetchEnv(() =>
+        ingestBatch([{ title: "京东抽纸整箱 到手29.9元", url: itemUrl, platform: "京东" }])
+      );
+      assert.equal(batch.added, 1);
+      const rows = await db.all<{
+        raw_url: string;
+        target_url: string;
+        provider: string;
+        label: string;
+      }>("SELECT raw_url, target_url, provider, label FROM post_links WHERE post_id = ?", [
+        batch.ids[0],
+      ]);
+      assert.equal(rows.length, 1, "同商品不能因为转链多插一行");
+      assert.equal(rows[0]?.raw_url, itemUrl, "原链行保留，转链只改 target/provider");
+      assert.equal(rows[0]?.target_url, "https://union.click.jd.com/ours");
+      assert.equal(rows[0]?.provider, "jd");
+      assert.equal(rows[0]?.label, "去京东购买");
+      assert.equal(calls.filter((u) => u === JD_API).length, 1, "只打一次自家网关");
+    });
+  });
+});
+
+test("转链入库：RSS 原始 description 的锚点 href 可转链，posts.content 不显示 URL", async () => {
+  await freshDb();
+  await withJdEnv(async () => {
+    const sku = testSku();
+    const productUrl = `https://item.jd.com/${sku}.html?utm_source=rss&amp;spm=x`;
+    const rawDescription = `<p>点此下单 <a href="${productUrl}">下单</a></p>`;
+    await withFetchStub(jdFetchHandler("", "", sku), async () => {
+      const batch = await withoutCjx8FetchEnv(() =>
+        ingestBatch([
+          {
+            title: "京东抽纸 到手9.9元",
+            url: "https://www.cjx8.com/post/123",
+            platform: "京东",
+            description: rawDescription,
+          },
+        ])
+      );
+      assert.equal(batch.added, 1);
+      const post = await queries.getPost(batch.ids[0]);
+      assert.ok(post?.content && !post.content.includes("https://"), "href 只喂转链，不改正文展示");
+      const rows = await db.all<{ target_url: string; provider: string }>(
+        "SELECT target_url, provider FROM post_links WHERE post_id = ?",
+        [batch.ids[0]]
+      );
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0]?.target_url, "https://union.click.jd.com/ours");
+      assert.equal(rows[0]?.provider, "jd");
+    });
+  });
+});
+
+test("后台建帖：手填来源 URL 转链后原地升级，provider=jd 且只留一行", async () => {
+  await freshDb();
+  await withJdEnv(async () => {
+    const sku = testSku();
+    const linkUrl = `https://item.jd.com/${sku}.html?utm_source=admin&spm=y`;
+    await withFetchStub(jdFetchHandler("", "", sku), async () => {
+      const id = await queries.createPost({
+        channelId,
+        title: "后台手建 京东抽纸 9.9元",
+        content: "手动录入的线报正文",
+        platform: "京东",
+        status: "published",
+        linkUrl,
+      });
+      const rows = await db.all<{ raw_url: string; target_url: string; provider: string }>(
+        "SELECT raw_url, target_url, provider FROM post_links WHERE post_id = ?",
+        [id]
+      );
+      assert.equal(rows.length, 1, "createPost 不得给同一链接插第二行");
+      assert.equal(rows[0]?.raw_url, linkUrl);
+      assert.equal(rows[0]?.target_url, "https://union.click.jd.com/ours");
+      assert.equal(rows[0]?.provider, "jd");
+    });
+  });
+});
+
+test("正文回填：补齐正文后补一次转链，单帖只跑一轮预算", async () => {
+  await freshDb();
+  await withJdEnv(async () => {
+    const { backfillIxbkDetails } = await import("../src/lib/detail-backfill.ts");
+    const sku = testSku();
+    const detailUrl = `https://news.ixbk.net/detail/${sku}`;
+    const detailHtml = `<html><body><div class="article-content">
+      <p>好价 https://item.jd.com/${sku}.html?utm_source=detail 速抢</p>
+      <p>叠加券后到手19.9元，限量促销说明文字</p>
+    </div></body></html>`;
+    const id = await queries.createPost({
+      channelId,
+      title: "京东抽纸",
+      content: "京东抽纸",
+      platform: "京东",
+      status: "published",
+    });
+    await db.run("UPDATE posts SET source_url = ? WHERE id = ?", [detailUrl, id]);
+
+    await withFetchStub(jdFetchHandler(detailUrl, detailHtml, sku), async (calls) => {
+      const result = await backfillIxbkDetails({ postId: id, delayMs: 0 });
+      assert.equal(result.updated, 1, "前置条件：正文确实被补齐");
+      const post = await queries.getPost(id);
+      assert.ok(post?.content.includes(sku), "回填后的正文应含商品 URL");
+      const rows = await db.all<{ target_url: string; provider: string }>(
+        "SELECT target_url, provider FROM post_links WHERE post_id = ?",
+        [id]
+      );
+      assert.equal(rows.length, 1);
+      assert.equal(rows[0]?.target_url, "https://union.click.jd.com/ours");
+      assert.equal(rows[0]?.provider, "jd");
+      assert.equal(calls.filter((u) => u === JD_API).length, 1, "单帖只补一次转链");
+    });
+  }, true);
+});
+
+test("归一化幂等：转链 rawUrl 带/不带 utm 都匹配同一行，未配置零请求", async () => {
+  await freshDb();
+  await withJdEnv(async () => {
+    // 本用例只验证写库归一化：显式关掉京东，确保 createPost / store 都不发请求
+    delete process.env.JD_UNION_ENABLED;
+    const affiliate = await import("../src/lib/affiliate-store.ts");
+    const sku = testSku();
+    const rawUrl = `https://item.jd.com/${sku}.html?utm_source=keep&spm=y`;
+    const id = await queries.createPost({
+      channelId,
+      title: "归一化幂等测试",
+      content: "正文没有链接",
+      platform: "京东",
+      status: "published",
+      linkUrl: rawUrl,
+    });
+    await withFetchStub(
+      () => new Response("unexpected", { status: 500 }),
+      async (calls) => {
+        const written = await affiliate.storeAffiliateLinks(id, [
+          {
+            provider: "jd",
+            rawUrl: `https://item.jd.com/${sku}.html`,
+            status: "converted",
+            targetUrl: "https://union.click.jd.com/ours",
+            label: "去京东购买",
+          },
+        ]);
+        assert.equal(written, 1);
+        assert.equal(calls.length, 0, "未配置任何 provider 时不得发请求");
+        const rows = await db.all<{ raw_url: string; target_url: string; provider: string }>(
+          "SELECT raw_url, target_url, provider FROM post_links WHERE post_id = ?",
+          [id]
+        );
+        assert.equal(rows.length, 1, "归一化后必须命中同一行，不能插第二行");
+        assert.equal(rows[0]?.raw_url, rawUrl);
+        assert.equal(rows[0]?.target_url, "https://union.click.jd.com/ours");
+        assert.equal(rows[0]?.provider, "jd");
+      }
+    );
+  });
+});
