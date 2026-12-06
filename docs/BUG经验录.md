@@ -3505,3 +3505,40 @@
 > 覆盖式发布只会带来新文件，不会带走旧文件；删路由的修复必须把「线上 404」作为最后一道断言，否则四绿和锚点全对齐，用户看到的仍是昨天那个页面。
 
 ---
+
+## 七十三、过时记忆给出的假建议：例外状态与上游版本必须现场复核（2026-12-06）
+
+> 用户问「git 上的 CI workflow 问题修复了吗」，AI 依据旧记忆回答「picomatch audit 靠例外放行、例外到期 2026-12-18」，并建议「等上游 4.0.8 发布后升级 picomatch 并移除例外」。用户回复「采纳建议」后现场核实：上游从未发布 4.0.8、例外早在 2026-11-20 注销、CI 严格全量 audit 已绿，建议前提完全不成立，无需任何改动。
+
+### 73.1 现象：记忆快照说「有例外」，代码里例外早已注销
+
+- **现象**：记忆快照停留在 2026-11-18（picomatch dev-only ReDoS 靠人类书面授权例外放行，到期 2026-12-18）；据此给出的状态结论与建议听起来合理，但 `AGENTS.md:128` 与 `constraints.json` 的 `trustLadder.authorization.exceptionRetired` 显示人类已于 2026-11-20 批准注销该例外，恢复「ci.yml 与 docker.yml 双绿」严格基线。
+- **教训**：**记忆里的「当前状态」是带时间戳的历史事实，不是现在的事实**。回答「修好了吗」这类当前态问题时，必须现场读代码 / 配置 / 远端，不能把快照当真值。
+- **落地证据**：`AGENTS.md:128` 注销留痕；`constraints.json` 的 `exceptionRetired[0].retiredAt=2026-11-20`；`.github/workflows/ci.yml:90,94` 是两步全量 `npm audit --audit-level=moderate`，无 SKIP / 条件分支。
+
+### 73.2 根因：上游版本与修复路径都已漂移
+
+- **现象**：建议「升级 picomatch 到 4.0.8」的前提是上游已发修复版；实测 npm registry `picomatch@latest` 仍是 `4.0.7`，从未发布 4.0.8。同时项目已在 2026-12-02 用 `minimatch` override（`^11.0.8`）让全量 audit 归零，picomatch 路径根本不需要走。
+- **教训**：**给「升级到 X 版本」类建议前必须现场查 registry**；advisory 数据库会变化，修复路径会迁移（picomatch → minimatch），旧记忆里的「待升级项」可能已被另一条路径解决。
+- **落地证据**：`https://registry.npmjs.org/picomatch/latest` 返回 `"version":"4.0.7"`；`package.json` 的 `overrides` 只有 `@typescript-eslint/typescript-estree.minimatch=^11.0.8` 与 `cross-spawn=^7.1.2`；`docs/INDEX.md` 记录锚点 `02faef3`（minimatch override 到 11.0.10，dev-only 全量 audit 归零）。
+
+### 73.3 修复动作：用户「采纳建议」时先验证前提，不成立就停手
+
+- **现象**：用户说「采纳建议」后，没有直接改代码，而是先做四件事：查 registry、读 `AGENTS.md` / `constraints.json` / `ci.yml`、查 GitHub Actions 最新 runs、本地实跑 `npm audit`。结论：HEAD=`538dbc6` 的 CI / Docker / E2E / CD 全 success，本地 `npm audit --audit-level=moderate` 退出码 0。
+- **教训**：**「采纳建议」不等于机械执行**；当建议的前提已消失，正确动作是说明实情并给出选项，而不是为了「有交付」制造无意义改动。盲目升级 picomatch 既升不到（无 4.0.8），又可能破坏已归零的 audit 基线。
+- **落地证据**：`gh-ci-status.ps1` 输出最新 runs 四绿；`npm audit --audit-level=moderate --prefix <proj>` 输出 `AUDIT_EXIT=0`；工作树 `## master...origin/master` 干净。
+
+### 73.4 当前残留与建议（未执行）
+
+- **未覆盖 1**：本地 audit 出现 1 个 low 级 advisory `GHSA-3924-r96c-gp9w`（minimatch 11.0.6–11.0.9），当前 override `^11.0.8` 锁在受影响区间；因阈值是 moderate，不阻断 CI。
+  - **建议 1（推荐）**：保持现状，等上游发布修复版再升级；low 级不影响放行，避免为清零而频繁改 override 带来的 lock 抖动。用户 2026-12-06 已选此项。
+  - **建议 2**：若要求 audit 零输出，把 override 提到 `^11.0.10`、更新 lock 并跑全量验证（format / lint / typecheck / test / verify:constraints），确认 CI 仍绿后再提交。
+- **未覆盖 2**：记忆快照没有自动失效机制，后续会话仍可能照抄旧状态。
+  - **建议 3（推荐）**：回答「当前态」问题固定三查——查代码 / 配置原文、查远端实际状态、查上游 registry；涉及「已批准 / 已注销 / 已到期」必须以仓库留痕为准，记忆只用来定位去哪里查。
+  - **建议 4**：过期例外 / 授权写进 `constraints.json` 的 `exceptionRetired`（项目已有该机制），回答前先扫这一段再引用快照。
+
+### 73.5 一句话
+
+> 记忆是地图不是领土；说「修好了吗」先现场看一眼，说「采纳建议」先确认建议的前提还在。
+
+---
