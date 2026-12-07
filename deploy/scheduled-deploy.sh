@@ -59,10 +59,10 @@ if [ "${1:-}" = "--now" ]; then
   # CD 降权（2026-12-07）：sudoers 只放行 queue 下的包；这里再逐字校验参数，
   # 防止调用方传入任意路径让 root 解包攻击者自备的 tar。格式固定为
   # /tmp/xbj-deploy/queue/xianbaoju-<40 位十六进制>.tar.gz。
-  case "$PKG" in
-    /tmp/xbj-deploy/queue/xianbaoju-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].tar.gz) ;;
-    *) log "FAIL --now package path not in queue canonical form: $PKG"; exit 2 ;;
-  esac
+  if ! printf '%s' "$PKG" | grep -Eq '^/tmp/xbj-deploy/queue/xianbaoju-[0-9a-f]{40}\.tar\.gz$'; then
+    log "FAIL --now package path not in queue canonical form: $PKG"
+    exit 2
+  fi
 else
   PKG=$(ls -1t "$QUEUE_DIR"/xianbaoju-*.tar.gz 2>/dev/null | head -1 || true)
   if [ -z "$PKG" ]; then

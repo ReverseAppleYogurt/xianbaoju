@@ -280,7 +280,7 @@ jobs:
               cd /srv/xianbaoju
               # CD 密钥降权（2026-12-07）：绝对路径，避免 sudoers 按路径白名单时
               # 被 cwd 劫持执行同名脚本（相对路径 deploy/verify-deployment.sh 曾可被替换）。
-              sudo -n env DOMAIN=xianbaoju.com bash /srv/xianbaoju/deploy/verify-deployment.sh || exit 1
+              sudo -n /usr/bin/env DOMAIN=xianbaoju.com /usr/bin/bash /srv/xianbaoju/deploy/verify-deployment.sh || exit 1
               echo "PASS sha=$SHA verify=/srv/xianbaoju/deploy/verify-deployment.sh"
           REMOTE
           ) 2>&1 | tee "$evidence_dir/deploy-console.log" || deploy_rc=$?
