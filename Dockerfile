@@ -15,6 +15,9 @@ RUN (sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sour
   && rm -rf /var/lib/apt/lists/*
 # npm 源同样可配置：默认官方源；生产可用 NPM_REGISTRY=https://registry.npmmirror.com 加速
 ARG NPM_REGISTRY=https://registry.npmjs.org
+# node-gyp 编译 better-sqlite3 时下载 Node headers；生产环境 nodejs.org 常不可达，
+# 固定到可达的 npmmirror 镜像，避免构建卡在 epoll 等待 45 分钟。
+ENV npm_config_disturl=https://npmmirror.com/mirrors/node/
 COPY package.json package-lock.json ./
 RUN npm config set registry "$NPM_REGISTRY" && npm ci --omit=dev --no-audit --no-fund
 
@@ -30,6 +33,7 @@ RUN (sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sour
   && apt-get install -y --no-install-recommends python3 make g++ \
   && rm -rf /var/lib/apt/lists/*
 ARG NPM_REGISTRY=https://registry.npmjs.org
+ENV npm_config_disturl=https://npmmirror.com/mirrors/node/
 COPY package.json package-lock.json ./
 RUN npm config set registry "$NPM_REGISTRY" && npm ci --no-audit --no-fund
 COPY . .
