@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { allowedExternalUrl } from "@/lib/allowlist";
 import { verifyAttributedLinkToken } from "@/lib/link-token";
-import { trackMaterialClick } from "@/lib/material-click";
+import { trackMaterialClickFromRequest } from "@/lib/material-click.server";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 
@@ -42,7 +42,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ token: stri
 
     // 站内归因走独立 ui_click 事件；trackMaterialClick 内部吞掉统计异常，
     // 即使写库失败也保持上面的 302 响应。
-    void trackMaterialClick({ category: decoded.category, req }).catch(() => {});
+    void trackMaterialClickFromRequest({ category: decoded.category, req }).catch(() => {});
 
     return res;
   } catch {

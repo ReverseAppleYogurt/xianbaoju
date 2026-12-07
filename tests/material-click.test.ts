@@ -1,9 +1,12 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 
-import { trackMaterialClick } from "../src/lib/material-click.ts";
-import type { MaterialClickDeps } from "../src/lib/material-click.ts";
-import type { StatRecord } from "../src/lib/stat.ts";
+import {
+  materialClickPureDeps,
+  trackMaterialClick,
+  type MaterialClickDeps,
+  type MaterialClickStatRecord,
+} from "../src/lib/material-click.ts";
 
 function makeReq(): { headers: Headers; url: string } {
   const headers = new Headers({
@@ -13,14 +16,15 @@ function makeReq(): { headers: Headers; url: string } {
   return { headers, url: "https://xianbaoju.com/link/abc" };
 }
 
-type StatCall = { event: StatRecord; ip?: string };
+type StatCall = { event: MaterialClickStatRecord; ip?: string };
 
-function makeBaseDeps(calls: StatCall[]): Partial<MaterialClickDeps> {
+function makeBaseDeps(calls: StatCall[]): MaterialClickDeps {
   return {
+    ...materialClickPureDeps,
+    clientIpFromHeaders: () => "203.0.113.10",
     recordStat: async (event, ip) => {
       calls.push({ event, ip });
     },
-    clientIpFromHeaders: () => "203.0.113.10",
     classifyTraffic: () => ({ sourceType: "utm", source: "unit-test" }),
     makeVisitorKey: () => "visitor-key",
     todayStamp: () => "2026-12-07 10:00:00",
@@ -73,7 +77,7 @@ test("excluded IP skips recordStat and never throws", async () => {
 test("recordStat throwing is warned and never propagated to the caller", async () => {
   const warn = mock.method(console, "warn", () => {});
   try {
-    const deps: Partial<MaterialClickDeps> = {
+    const deps: MaterialClickDeps = {
       ...makeBaseDeps([]),
       isExcludedStatIp: () => false,
       recordStat: async () => {
