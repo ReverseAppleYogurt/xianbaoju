@@ -319,15 +319,23 @@ function runChecks(raw) {
     /tee\s+["']?\$?(?:evidence_dir|EVIDENCE_DIR)\/deploy-console\.log/i.test(text),
     "部署 stdout/stderr 必须落盘 deploy-console.log，供 runner 侧硬失败匹配"
   );
-  const hasAnchorSync =
+  // CD 降权（2026-12-07）：锚点同步支持两种形态——旧 heredoc（ANCHOR_SYNC）
+  // 与新 root-owned 固定脚本（anchor-sync.sh）。两种都必须在 cd.yml 中留下
+  // 备份/写入模式的字面证据并回传锚点；新形态额外要求调用绝对路径脚本。
+  const hasLegacyAnchorSync =
     /ANCHOR_SYNC/.test(text) &&
     /\.bak-cd-\$SHA/.test(text) &&
-    /SOURCE=cd-\$SHA/.test(text) &&
+    /SOURCE=cd-\$SHA/.test(text);
+  const hasScriptAnchorSync =
+    /sudo[^\n]*\/srv\/xianbaoju\/deploy\/anchor-sync\.sh/.test(text) &&
+    !/sudo[^\n]*bash[^\n]*-s[^\n]*ANCHOR_SYNC/.test(text);
+  const hasAnchorSync =
+    (hasLegacyAnchorSync || hasScriptAnchorSync) &&
     /scp[^\n]*\.deploy-anchor[^\n]*deploy-anchor/.test(text);
   check(
     "anchor-sync",
     hasAnchorSync,
-    "成功部署后必须备份并同步 .deploy-anchor，再回传锚点为对齐证据"
+    "成功部署后必须备份并同步 .deploy-anchor，再回传锚点为对齐证据（heredoc 或 root-owned 固定脚本）"
   );
   const skipFail =
     /grep\s+-q\s+['"]SKIP another scheduled deploy holds the lock['"][^\n]*deploy-console\.log/.test(
@@ -585,6 +593,10 @@ const BAD_CASES = [
       ),
   ],
   ["anchor-sync", (s) => s.replace(".bak-cd-$SHA-$(date", ".bak-$SHA-$(date")],
+  [
+    "anchor-sync",
+    (s) => s.replace("ANCHOR_SYNC=1", "ANCHOR_MARKER_REMOVED=1"),
+  ],
   [
     "sha-alignment",
     (s) =>

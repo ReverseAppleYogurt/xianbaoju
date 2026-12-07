@@ -278,8 +278,10 @@ jobs:
               done
               [ "$code" = "200" ] || { echo "health=$code"; exit 1; }
               cd /srv/xianbaoju
-              sudo -n env DOMAIN=xianbaoju.com bash deploy/verify-deployment.sh || exit 1
-              echo "PASS sha=$SHA verify=deploy/verify-deployment.sh"
+              # CD 密钥降权（2026-12-07）：绝对路径，避免 sudoers 按路径白名单时
+              # 被 cwd 劫持执行同名脚本（相对路径 deploy/verify-deployment.sh 曾可被替换）。
+              sudo -n env DOMAIN=xianbaoju.com bash /srv/xianbaoju/deploy/verify-deployment.sh || exit 1
+              echo "PASS sha=$SHA verify=/srv/xianbaoju/deploy/verify-deployment.sh"
           REMOTE
           ) 2>&1 | tee "$evidence_dir/deploy-console.log" || deploy_rc=$?
 
@@ -339,17 +341,12 @@ jobs:
 
           # scheduled-deploy.sh 只写 last/bluegreen.active，不写 .deploy-anchor（经验录 42.8）。
           # CD 成功部署后先备份再同步锚点，随后做四 SHA 对齐断言，避免锚点天然滞后导致假红。
-          remote_retry ssh "${ssh_opts[@]}" "$remote" "sudo -n env SHA='$SHA' bash -s" <<'ANCHOR_SYNC'
-            set -euo pipefail
-            anchor=/srv/xianbaoju/.deploy-anchor
-            if [ -f "$anchor" ]; then
-              cp -p "$anchor" "$anchor.bak-cd-$SHA-$(date -u +%Y%m%dT%H%M%SZ)"
-            fi
-            {
-              echo "HEAD=$SHA TAG=none DEPLOYED_AT_UTC=$(date -u +%FT%TZ) SOURCE=cd-$SHA"
-            } > "$anchor"
-            chmod 644 "$anchor"
-          ANCHOR_SYNC
+          # CD 密钥降权（2026-12-07）：原 ANCHOR_SYNC heredoc 走 `sudo bash -s`，stdin 不受
+          # sudoers 约束，等价于把 NOPASSWD:ALL 交给 deploy 用户。改为调用 root-owned 固定
+          # 脚本 /srv/xianbaoju/deploy/anchor-sync.sh（脚本内含 .bak-cd-$SHA 备份与
+          # SOURCE=cd-$SHA 写入），sudoers 只放行这一条绝对路径命令。
+          remote_retry ssh "${ssh_opts[@]}" "$remote" \
+            "sudo -n /srv/xianbaoju/deploy/anchor-sync.sh '$SHA'"
           remote_retry scp "${ssh_opts[@]}" "${remote}:/srv/xianbaoju/.deploy-anchor" "$server_dir/deploy-anchor"
 
           anchor_sha=$(sed -n 's/^HEAD=\([0-9a-f]\{40\}\).*/\1/p' "$server_dir/deploy-anchor" | head -n 1)

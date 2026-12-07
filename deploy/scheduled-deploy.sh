@@ -56,6 +56,13 @@ fi
 if [ "${1:-}" = "--now" ]; then
   PKG="${2:-}"
   [ -n "$PKG" ] || { log "FAIL --now requires a package path"; exit 2; }
+  # CD 降权（2026-12-07）：sudoers 只放行 queue 下的包；这里再逐字校验参数，
+  # 防止调用方传入任意路径让 root 解包攻击者自备的 tar。格式固定为
+  # /tmp/xbj-deploy/queue/xianbaoju-<40 位十六进制>.tar.gz。
+  case "$PKG" in
+    /tmp/xbj-deploy/queue/xianbaoju-[0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f][0-9a-f].tar.gz) ;;
+    *) log "FAIL --now package path not in queue canonical form: $PKG"; exit 2 ;;
+  esac
 else
   PKG=$(ls -1t "$QUEUE_DIR"/xianbaoju-*.tar.gz 2>/dev/null | head -1 || true)
   if [ -z "$PKG" ]; then
@@ -194,7 +201,14 @@ tar -czf "$CODE_BACKUP" \
 docker images --no-trunc --format '{{.ID}}' ciying-xianbao:latest | head -1 > "$OLD_IMAGE"
 [ -s "$OLD_IMAGE" ] || fail "record previous image id"
 
-tar -xzf "$PKG" -C "$APP_DIR" || fail "unpack package"
+# CD 降权（2026-12-07）：拒绝 setuid/setgid 成员；解包时不继承归档里的
+# owner/mode，避免 deploy 用户自备的包以 root 解出 setuid 文件形成提权。
+# tar -tvzf 第一列是 10 位权限串，第 4/7 位为 s/S 即 setuid/setgid。
+if tar -tvzf "$PKG" | awk '{ p = substr($1, 1, 10); if (substr(p,4,1) ~ /[sS]/ || substr(p,7,1) ~ /[sS]/) { print; found = 1 } } END { exit(found ? 0 : 1) }' | grep -q .; then
+  log "FAIL package contains setuid/setgid bits"
+  exit 2
+fi
+tar -xzf "$PKG" -C "$APP_DIR" --no-same-owner --no-same-permissions || fail "unpack package"
 chmod +x "$APP_DIR"/deploy/*.sh
 # Keep a stable tag pointing at the pre-build image. Three services share one
 # `latest` tag, so each build overwrites it and the old image ID may be pruned.
