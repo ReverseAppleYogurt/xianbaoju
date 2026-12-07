@@ -883,3 +883,13 @@
 - **建议约束**：在 `.github/workflows/cd.yml` 的日志消费阶段对 `SKIP` / `holds the lock` 硬匹配即 FAIL，并回传原始日志为 `artifacts/cd-<sha>/`；同时落地 #49 的 SHA 对齐断言（last 末行、`.deploy-anchor`、`cd-manifest.txt` 与触发 SHA 逐字相等）。配套负测：模拟持锁跳过、last 末行 SHA 不一致、锚点缺失三种情况必须红。
 - **豁免风险**：并发部署窗口内可能出现合法的「同 SHA 已由另一次部署完成」；应固定触发 SHA 比对，并要求 last 末行确有该 SHA 的 `ok=1` 才算成功，不能用 active 探活 200 替代。
 - **当前状态**：本次仅记录经验，未改 `cd.yml` 或 scheduled-deploy；人工重放与页面验收已完成。交人落地。
+
+---
+
+## #51 CI 建议单：信任根按 `push.before` 取基线，修复提交自身必然红一轮（2026-12-07，AI 提；交人落地）
+
+- **复发问题**：同一类「`package.json scripts.test` 与基线不一致」在连续两次 push 中触发 CI 信任根基线门禁。第一次是新增单测直接写进 `scripts.test`；第二次已把 `scripts.test` 恢复到原始基线并改用 `pretest`，但 GitHub 把基线设为该次 push 的 `before`（`431bba5`），而 `before` 仍含上一次的违规 `scripts.test`，因此修复提交自身仍失败。
+- **现场证据**：`431bba5` CI run `47819810403` / job `146631116237`，`14c917d` CI run `47820761052` / job `146634360342`，失败步骤均为 #10「约束信任根基线门禁」，`trustRoot.violations` 都是 `package.json scripts.test 与基线不一致（测试列表不得删减）`。随后空提交 `465e448` 以 `14c917d` 为 `before` 重跑，CI / Docker / E2E 全 success，CI artifact `verify-20261207-123453.json` 满足 `mode=full` / `ok=true` / `failed=0` / `gitCommit=465e448`。
+- **建议约束**：信任根基线不应直接等于 `push.before` 的单次提交快照；建议改为取「上一次 CI 绿的提交」或事件链中首个绿基线，并允许修正提交相对一个已红提交回退到更早绿基线。保持 `scripts.test` 仍受保护：任何相对绿基线的删减或改写仍须 block。
+- **豁免风险**：若允许任意跳过基线，可把恶意改动夹在两个红提交中蒙混过关；应限定只在「`before` 对应 CI 失败且当前 `scripts.test` 等于某个绿祖先」时放行，并把采用的绿基线 SHA 写入证据。
+- **当前状态**：本次未改 `check-constraints.mjs` 或 workflow；用空提交 `465e448` 产生正确 push 事件后四 workflow 全绿，CD 判定空提交跳过部署。交人落地。
