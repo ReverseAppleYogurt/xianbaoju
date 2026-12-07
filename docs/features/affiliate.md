@@ -35,6 +35,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 - `u.jd.com` 抽样约一半链接是 PLUS 积分页/加密券页/直播页，解不出商品 → 转链失败属正常损耗，不要当成 bug 反复重试。
 - `post_links` 无唯一索引，批量回补时要靠 `stripTrackingParams` 归一化判重，否则会堆重复行。
 - 拼多多域名允许 `pinduoduo.com` / `yangkeduo.com`，但库内真实商品链接极少（正文多为聚合站详情页），转链前先确认真实商品链接比例。
+- 京东 `promotionCodeReq` 里 `pid` 与 `subUnionId` 互斥（真实网关业务码 `2001214`）：带 `post_<id>` 归因时只发 `siteId+positionId+subUnionId`，无归因位时才发 `pid`；不要把三段 PID 和 `subUnionId` 同时下发。
 
 ## 采集/入库全覆盖（2026-12-06）
 

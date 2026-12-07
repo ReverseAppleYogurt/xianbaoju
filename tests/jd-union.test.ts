@@ -550,6 +550,28 @@ test("buildPromotionParams：字段齐全、签名可注入、不含密钥", () 
   assert.equal(typeof deepAssertPublic, "function");
 });
 
+test("buildPromotionParams：subUnionId 与 pid 互斥，带归因时不下发 pid", () => {
+  const params = buildPromotionParams(CONFIG, FINAL_URL, {
+    timestamp: "2026-01-01 00:00:00",
+    signer: () => "INJECTED",
+    subUnionId: "post_123",
+  });
+  const req = JSON.parse(params["360buy_param_json"] ?? "{}") as {
+    promotionCodeReq: {
+      pid?: string;
+      siteId: string;
+      positionId: string;
+      materialId: string;
+      subUnionId?: string;
+    };
+  };
+  assert.equal(req.promotionCodeReq.pid, undefined);
+  assert.equal(req.promotionCodeReq.siteId, CONFIG.siteId);
+  assert.equal(req.promotionCodeReq.positionId, CONFIG.positionId);
+  assert.equal(req.promotionCodeReq.materialId, FINAL_URL);
+  assert.equal(req.promotionCodeReq.subUnionId, "post_123");
+});
+
 /* 评审补充：重复 utm_medium 参数不得绕过上游归因判定 */
 test("重复 utm_medium 参数不能绕过上游归因判定", () => {
   assert.equal(

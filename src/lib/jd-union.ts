@@ -174,13 +174,14 @@ export function buildPromotionParams(
   } = {}
 ): Record<string, string> {
   const promotionCodeReq: Record<string, string> = {
-    pid: config.pid,
     siteId: config.siteId,
     positionId: config.positionId,
     materialId,
   };
-  // 只有显式传入才下发，避免空串被京东当成非法归因位
+  // 京东规则：pid 与 subUnionId 互斥（实测业务码 2001214）。
+  // 带归因位时用 siteId+positionId+subUnionId；无归因位时才下发 pid。
   if (opts.subUnionId) promotionCodeReq.subUnionId = opts.subUnionId;
+  else promotionCodeReq.pid = config.pid;
   const unsigned: Record<string, string> = {
     method: "jd.union.open.promotion.common.get",
     app_key: config.appKey,
