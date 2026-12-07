@@ -518,6 +518,16 @@ const BAD_CASES = [
       ),
   ],
   [
+    "verify-failure-fails",
+    (s) =>
+      s
+        .replaceAll("verify-deployment.sh || exit 1", "verify-deployment.sh || true")
+        .replace(
+          'echo "PASS sha=$SHA verify=deploy/verify-deployment.sh"',
+          'echo "PASS sha=$SHA verify=deploy/verify-deployment.sh || exit 1"'
+        ),
+  ],
+  [
     "double-green-wait-budget",
     (s) => s.replace("deadline=$(( $(date +%s) + 2100 ))", "deadline=$(( $(date +%s) + 900 ))"),
   ],
@@ -589,16 +599,37 @@ const BAD_CASES = [
   ],
 ];
 
+const DEPLOY_BAD_CASES = [
+  [
+    "rollback-restore-before-clean",
+    (s) =>
+      s.replace(
+        '  tar -xzf "$CODE_BACKUP" -C "$APP_DIR" || { rm -rf "$tmp" "$allowed"; return 1; }',
+        '  find "$APP_DIR" -depth 0 >/dev/null\n  tar -xzf "$CODE_BACKUP" -C "$APP_DIR" || { rm -rf "$tmp" "$allowed"; return 1; }'
+      ),
+  ],
+  [
+    "rollback-fallback-exists",
+    (s) =>
+      s.replace(
+        '      tar -xzf "$CODE_BACKUP" -C "$APP_DIR" ||\n        log "ERROR 兜底解包失败，需人工从 $CODE_BACKUP 恢复"',
+        '      : ||\n        log "ERROR 兜底解包失败，需人工从 $CODE_BACKUP 恢复"'
+      ),
+  ],
+];
+
 /** 部署脚本回滚路径的静态护栏：先还原旧文件，再清理新版本独有文件，且失败有真实兜底。 */
-function runDeployChecks() {
+function runDeployChecks(raw) {
   const rows = [];
   const check = (id, ok, detail) => rows.push({ id, ok: Boolean(ok), detail });
-  let src = "";
-  try {
-    src = readFileSync(DEPLOY_PATH, "utf8");
-  } catch {
-    check("rollback-script-readable", false, "deploy/scheduled-deploy.sh 不可读");
-    return rows;
+  let src = raw;
+  if (src === undefined) {
+    try {
+      src = readFileSync(DEPLOY_PATH, "utf8");
+    } catch {
+      check("rollback-script-readable", false, "deploy/scheduled-deploy.sh 不可读");
+      return rows;
+    }
   }
   const restoreIdx = src.indexOf("restore_code_exact() {");
   const extractIdx =
@@ -647,12 +678,36 @@ function runSelfTest() {
     checks.push({ id, ok: hit, detail: hit ? "_BAD_ 反例被抓" : "_BAD_ 反例漏检" });
     if (hit) caught += 1;
   }
-  const ok = baselineOk && loopbackOk && caught === BAD_CASES.length;
+  const deploySrc = readFileSync(DEPLOY_PATH, "utf8");
+  const deployBaseline = runDeployChecks(deploySrc);
+  const deployBaselineOk = deployBaseline.every((row) => row.ok);
+  checks.push({
+    id: "deploy-baseline",
+    ok: deployBaselineOk,
+    detail: deployBaselineOk ? "回滚护栏正例全绿" : "回滚护栏正例有 FAIL，自测无效",
+  });
+  let deployCaught = 0;
+  for (const [id, mutate] of DEPLOY_BAD_CASES) {
+    const bad = mutate(deploySrc);
+    const row = runDeployChecks(bad).find((r) => r.id === id);
+    const hit = Boolean(row && !row.ok);
+    checks.push({ id, ok: hit, detail: hit ? "_BAD_ 反例被抓" : "_BAD_ 反例漏检" });
+    if (hit) deployCaught += 1;
+  }
+  const totalCases = BAD_CASES.length + DEPLOY_BAD_CASES.length;
+  const ok =
+    baselineOk &&
+    loopbackOk &&
+    deployBaselineOk &&
+    caught === BAD_CASES.length &&
+    deployCaught === DEPLOY_BAD_CASES.length;
   const failed = checks.filter((row) => !row.ok).length;
   console.log("CD 门禁自测（内存 _BAD_ 样本，不写盘）");
   for (const row of checks)
     console.log(`${row.ok ? "PASS" : "FAIL"} ${row.id.padEnd(24)} ${row.detail}`);
-  console.log(`结果：${ok ? "PASS" : "FAIL"}（反例 ${caught}/${BAD_CASES.length} 被正确捕获）`);
+  console.log(
+    `结果：${ok ? "PASS" : "FAIL"}（反例 ${caught + deployCaught}/${totalCases} 被正确捕获）`
+  );
   return { mode: "self-test", ok, failed, checks, baseline };
 }
 
