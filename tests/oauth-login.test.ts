@@ -134,6 +134,10 @@ test("源码接线：不把密钥放到 NEXT_PUBLIC_*，回调复用 zh_user，�
   // 反代下 req.url 可能是 0.0.0.0:3000；所有公开跳转必须基于 redirectUri 推导出的站点根
   assert.match(callback, /new URL\(config\.redirectUri\)\.origin/);
   assert.doesNotMatch(callback, /req\.url/);
+  // QQ 取资料只认 oauth_consumer_key(APPID) + openid；用 client_id/uid 会被忽略，昵称回落默认值
+  assert.match(callback, /searchParams\.set\("oauth_consumer_key", config\.clientId\)/);
+  assert.match(callback, /searchParams\.set\("openid", uid\)/);
+  assert.doesNotMatch(callback, /searchParams\.set\("client_id", config\.clientId\)/);
   assert.match(login, /isOAuthEnabled\("qq"\)/);
   assert.match(login, /oauth-login/);
   const start = read("src/app/api/auth/[provider]/start/route.ts");

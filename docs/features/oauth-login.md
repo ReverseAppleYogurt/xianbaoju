@@ -32,7 +32,7 @@ npx playwright test --project=desktop e2e/oauth.spec.ts
 ## 已知坑
 
 - QQ token 接口返回 **form 串**（`access_token=...`），`/me` 返回 **JSONP**（`callback({...})`）；微博 token 返回 JSON 且自带 `uid`。解析不能共用一套。
-- QQ 取资料还需传 `client_id` 与 `openid`；微博资料接口字段是 `screen_name`，QQ 是 `nickname`。
+- QQ 取资料必须传官方参数 `oauth_consumer_key`（即 APPID）与 `openid`，不能用 OAuth2 通用的 `client_id` / `uid`（平台会忽略，昵称回落默认值）；微博资料接口字段是 `screen_name`，QQ 是 `nickname`。
 - 顶层跳转不受 CSP `connect-src 'self'` 限制，但前端 `fetch` 到平台域名会被拦；换 token 必须走服务端 Route Handler。
 - 反代下 `req.url` 可能是 `http://0.0.0.0:3000`；回调成功/失败跳转都用 `new URL(config.redirectUri).origin` 作为公开站点根，禁止用 `req.url` 拼对外 Location。
 - `users.email` 是 NOT NULL UNIQUE，不能在 schema.ts 里给 users 直接加 `openid` 列；老库靠迁移补列，重复定义会 duplicate column。

@@ -82,10 +82,14 @@ async function exchangeCode(
 
   const profileUrl = new URL(config.userInfoUrl);
   profileUrl.searchParams.set("access_token", accessToken);
-  profileUrl.searchParams.set("uid", uid);
   if (provider === "qq") {
-    profileUrl.searchParams.set("client_id", config.clientId);
+    // QQ get_user_info 的官方参数是 oauth_consumer_key(APPID) + openid；
+    // OAuth2 通用的 client_id / uid 会被忽略，昵称只能回落到默认值。
+    profileUrl.searchParams.set("oauth_consumer_key", config.clientId);
+    profileUrl.searchParams.set("openid", uid);
     profileUrl.searchParams.set("format", "json");
+  } else {
+    profileUrl.searchParams.set("uid", uid);
   }
   const profileText = await fetchText(profileUrl.toString());
   return { uid, nickname: displayNameFromProfile(provider, profileText) };
