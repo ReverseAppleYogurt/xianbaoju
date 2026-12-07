@@ -233,6 +233,22 @@
         "expiresAt": "2026-12-31",
         "reason": "CD 部署密钥降权：把 CD 登录身份从 ubuntu（NOPASSWD:ALL）换成专用 deploy 用户 + 受限 sudoers 白名单。为消除 sudoers 白名单的四条绕过路径，cd.yml 需把 verify-deployment.sh 改绝对路径、把 ANCHOR_SYNC 的 sudo bash -s heredoc 改为 root-owned 固定脚本调用；check-cd.mjs 的 anchor-sync 断言需同步支持固定脚本形态并补负测；部署脚本需约束 --now 参数格式并以安全解包选项处理 tar 包。只加强认证与门禁，不放宽 rules 数组、tests 既有断言、检查严格度或既有 verify 判定。",
         "source": "用户 2026-12-07 在「独立评审+监督判定需改信任根，是否授权」问题中明确选择「授权全套（推荐）」，授权写入本审批条目并单独提交推送，待其进入基线后再改 cd.yml/判定器/部署脚本，禁止同一提交自批。"
+      },
+      {
+        "files": [
+          ".github/workflows/cd.yml",
+          "deploy/scheduled-deploy.sh",
+          "deploy/anchor-sync.sh",
+          "scripts/check-cd.mjs",
+          "scripts/check-cd.negative.mjs",
+          "scripts/check-diff-scope.mjs",
+          "scripts/check-diff-scope.negative.mjs"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2026-12-07",
+        "expiresAt": "2026-12-31",
+        "reason": "补齐 CD 降权审批的机器可读文件清单并固化本轮两处真实失败：① 9c5f92b 审批的 reason 提到部署脚本但 files 未列 deploy/scheduled-deploy.sh 与 deploy/anchor-sync.sh，本次追认已落地的 --now 队列包格式修复与 root-owned 锚点脚本，并纳入 trustFiles；② cd.yml 的 verify-deployment.sh 必须按服务器 sudoers 白名单以 sudo -n /usr/bin/env DOMAIN=xianbaoju.com /usr/bin/bash 绝对路径调用；③ check-cd.mjs 补静态断言与 falsifiable 负测，防 40-hex 退化成 46-hex、防绝对 sudoers 路径退化。只扩大/加强门禁，不改 rules 数组、不放宽 tests 既有断言或检查严格度。",
+        "source": "用户 2026-12-07「授权全套（推荐）」与本次「继续」明确授权补齐审批并加固；审批条目先单独提交并推送，判定器改动后提交，禁止同一提交自批。"
       }
     ],
     "mustExist": [
