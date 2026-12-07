@@ -72,6 +72,8 @@ const latestVerify = () => {
   try {
     const data = JSON.parse(fs.readFileSync(path.join(ARTIFACTS, name), "utf8"));
     const steps = Array.isArray(data.steps) ? data.steps : [];
+    // verify.mjs 把锚点写在 environment 下；兼容历史版本写在顶层的情况
+    const env = data.environment && typeof data.environment === "object" ? data.environment : {};
     const failed = steps
       .filter((step) => typeof step.exitCode === "number" && step.exitCode !== 0)
       .map((step) => `${step.id}(${step.exitCode})`);
@@ -79,9 +81,9 @@ const latestVerify = () => {
       name,
       mode: data.mode ?? null,
       ok: data.ok === true,
-      gitCommit: data.gitCommit ?? null,
-      startedHead: data.startedHead ?? null,
-      endedHead: data.endedHead ?? null,
+      gitCommit: env.gitCommit ?? data.gitCommit ?? null,
+      startedHead: env.startedHead ?? data.startedHead ?? null,
+      endedHead: env.endedHead ?? data.endedHead ?? null,
       failed,
     };
   } catch {
@@ -163,7 +165,7 @@ const toMarkdown = (s) => {
   const lines = [];
   lines.push(`- 采集时间：\`${s.generatedAt}\``);
   lines.push(
-    `- HEAD：\`${s.short}\`（分支 \`${s.branch}\`，上游 \`${s.upstream || "未设置"}\`${
+    `- 采集时 HEAD：\`${s.short}\`（分支 \`${s.branch}\`，上游 \`${s.upstream || "未设置"}\`${
       s.ahead === null ? "" : `，ahead ${s.ahead} / behind ${s.behind}`
     }）`
   );
@@ -175,9 +177,12 @@ const toMarkdown = (s) => {
     }`
   );
   if (s.verify) {
+    const commit = s.verify.gitCommit
+      ? `\`${String(s.verify.gitCommit).slice(0, 7)}\``
+      : "无锚点（环境失败？）";
     const detail = s.verify.error
       ? s.verify.error
-      : `mode=\`${s.verify.mode}\` ok=\`${s.verify.ok}\`${
+      : `mode=\`${s.verify.mode}\` ok=\`${s.verify.ok}\` commit=${commit}${
           s.verify.failed.length ? `；失败步骤：${s.verify.failed.join("、")}` : "；无失败步骤"
         }`;
     lines.push(`- 本地最新验证：\`artifacts/${s.verify.name}\` ${detail}`);
