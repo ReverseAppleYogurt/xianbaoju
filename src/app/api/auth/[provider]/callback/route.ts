@@ -97,6 +97,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ prov
   if (!isOAuthProvider(provider)) return new NextResponse("Not Found", { status: 404 });
   const config = resolveOAuthConfig(provider);
   if (!config) return new NextResponse("Not Found", { status: 404 });
+  // 反代下 Next 的请求 URL 可能是 0.0.0.0:3000，不能拿它拼公开跳转地址；
+  // redirectUri 由 NEXT_PUBLIC_SITE_URL 生成，是本站对外的唯一可信来源。
+  const siteOrigin = new URL(config.redirectUri).origin;
 
   const jar = await cookies();
   const rawState = jar.get(OAUTH_STATE_COOKIE)?.value ?? "";
@@ -105,7 +108,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ prov
   const next = state?.next ?? "/";
   const fail = (error: string) =>
     NextResponse.redirect(
-      new URL(`/login?error=${error}&next=${encodeURIComponent(next)}`, req.url)
+      new URL(`/login?error=${error}&next=${encodeURIComponent(next)}`, siteOrigin)
     );
 
   if (
@@ -145,7 +148,7 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ prov
     }
 
     await setUserCookie(userId);
-    return NextResponse.redirect(new URL(next, req.url));
+    return NextResponse.redirect(new URL(next, siteOrigin));
   } catch (err) {
     // 不记录 code / token / secret，只记平台与错误类别
     console.error(

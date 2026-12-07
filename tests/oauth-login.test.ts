@@ -131,6 +131,9 @@ test("源码接线：不把密钥放到 NEXT_PUBLIC_*，回调复用 zh_user，�
   assert.match(callback, /setUserCookie\(userId\)/);
   assert.doesNotMatch(callback, /zh_user\s*=/);
   assert.match(callback, /decodeOAuthState/);
+  // 反代下 req.url 可能是 0.0.0.0:3000；所有公开跳转必须基于 redirectUri 推导出的站点根
+  assert.match(callback, /new URL\(config\.redirectUri\)\.origin/);
+  assert.doesNotMatch(callback, /req\.url/);
   assert.match(login, /isOAuthEnabled\("qq"\)/);
   assert.match(login, /oauth-login/);
   const start = read("src/app/api/auth/[provider]/start/route.ts");
