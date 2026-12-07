@@ -3758,3 +3758,62 @@
 ### 78.6 一句话
 
 > 海外 IP 只是地理位置，认证方式、公钥指纹和备注才是身份；CD 自己的密钥会持续制造「异常登录」告警，先归因再加固，别把自动化部署当入侵，也别把禁口令当成可以不管 root 入口。
+
+## 七十九、登录页布局微调：用户给的文案就是需求锚点，线上 HTML 顺序是最终验收（2026-12-07）
+
+> 用户只给一句「第三方登录放到登录框下方、忘记密码放到密码输入框下方」，没有给文件路径、没有给截图标注。改的是纯展示顺序，提交 `d563633` 已四 workflow 全绿并上线；经验价值在「怎么把一句 UI 描述翻成精确改动 + 并发工作树里只提交自己的 hunk + 用线上 HTML 顺序而非截图收口」。
+
+### 79.1 先用中文原文定位文件，不要猜组件路径
+
+- **现象**：用户描述里只有「或使用第三方账号登录」「微博登录（扫码 / 账号密码）」「忘记密码？」三个可见文案，没有说哪个项目。工作区同时存在 `xianbaoju`、`线报局`、`20261012125003/cspfailpkg`、`failpkg`、`secure-site` 等多个副本，`secure-site` 里 `Glob **/*login*` 一个文件都没有。
+- **定位**：`Grep「忘记密码|微博登录|第三方账号登录」` 扫 `C:\Users\Administrator\CodeBuddy` 一次，命中主项目 `xianbaoju/src/app/(site)/login/page.tsx`；再对照 `constraints.json` 的 `agentPathScope.writeAllow`（含 `src` / `docs`）确认该文件可改、且不在 `trustRootApprovals` 的受保护脚本里。
+- **教训**：**用户报的是屏幕上的文案，不是代码符号**。第一跳必须按原文 grep，不能按「登录页大概在 components/auth」猜；多个副本并存时，以 `AGENTS.md` + `constraints.json` 齐全且 HEAD 与远端对齐的那份为准。
+
+### 79.2 搬 DOM 块前先看测试怎么选它
+
+- **现象**：要搬走的元素有两处被测试引用：`tests/oauth-login.test.ts:135` 只断言源码含 `oauth-login` 类名（不关心位置）；`e2e/reset-password.spec.ts:102` 用 `getByRole("link", { name: "忘记密码？" })` 按角色文本定位（不关心父容器）。搬位置不会破坏两者，但前提是**全页只有一个同名链接**。
+- **校验**：改前 `Grep` 确认 `忘记密码？` 在登录目录只出现在 `page.tsx` 的那一个 `<a>`；改后重跑两个测试文件 17/17 通过、全量 746/746 通过。
+- **教训**：**DOM 重排的风险不在元素消失，而在选择器唯一性被破坏**。按 role/text 选的断言对层级免疫，但不能容忍重复；改动前用 grep 清点出现次数，比改完靠 E2E 碰运气更稳。
+
+### 79.3 CSS 新增类只改几何、不改配色
+
+- **现象**：「忘记密码？」从底部 `login-foot` 链接行移到密码框内后，需要新的对齐方式（右对齐、紧跟输入框 4px）。
+- **修复**：在 `src/app/globals.css:1992` 新增 `.login-card .login-forgot`，只写 `margin / font-size / text-align` 三条几何属性；颜色继续用 `.login-forgot a { color: var(--color-primary) }`，与 `.login-foot a` 同源。
+- **教训**：**位置调整只改几何、不改配色**；复用既有 CSS 变量能保证深浅主题一致，也避免引入未登记的视觉差异。
+
+### 79.4 并发工作树：同一文件里混着别人的 hunk，用 patch 切片精确暂存
+
+- **现象**：准备提交时 `git status` 除本次两个文件外，还有并发会话的 `docs/features/post-detail.md`、`src/components/post-gallery.tsx`、`e2e/post-gallery.spec.ts`；更关键的是 `src/app/globals.css` 里**同时有我的 `.login-forgot`（+10 行）和别人的 `.lightbox-nav`（+23 行）两个 hunk**。整文件 `git add` 会连带提交别人的半成品。
+- **修复**：`git diff -- <file>` 存成文本 → 按 `@@` 边界只取我方 hunk 生成 patch（本轮 `_login_forgot.patch`，20 行）→ `git apply --cached <patch>` 只把该 hunk 放索引；另一文件 `git add` 整文件。提交后 `git diff --cached --stat` 显示恰好 2 文件 / 35+24 行，`git diff --stat` 里别人的 3 文件 + CSS 23 行原封不动留在工作树。
+- **教训**：**并发下「只 add 显式路径」还不够，同一文件也要按 hunk 切**。与第七十六章 76.4 的 `hash-object + update-index --cacheinfo` 相比，`git diff` 切片 + `git apply --cached` 更直观、不碰 blob 构造；共同铁律是提交前必须 `git diff --cached` 逐 hunk 复核，且 HEAD 漂移后重新确认基线。
+
+### 79.5 PowerShell 5.1 写提交信息文件的两个坑
+
+- **现象**：`[IO.File]::WriteAllText($msg, $body, "utf8")` 报「找不到 WriteAllText 的重载，参数计数为 3」；中文多行提交信息用 `git commit -m "..."` 又容易踩行内 `$` 被外层吞的问题。
+- **修复**：`$enc = New-Object Text.UTF8Encoding($false)` 再 `[IO.File]::WriteAllText($msg, $body, $enc)`；提交用 `git commit -F <msgfile>`，不把中文塞进命令行。
+- **教训**：**Windows 侧中文提交信息一律落文件 + `-F`，编码对象显式构造**；这是第十五章「中文文件名 / 无 BOM .ps1」同族问题在新 API 上的变体。
+
+### 79.6 推送后要三重确认：exit code、远端 SHA、四 workflow 证据包
+
+- **现象**：`git push 2>&1 | Out-File` 的 PowerShell 输出里出现 `git.exe : To https://...` 的 `NativeCommandError` 红字，容易误判失败；随后 `git ls-remote` 连续 3 次 `Connection was reset`，第 4 次才返回 `d563633...`。
+- **确认链**：① `PUSH_EXIT=0` 且日志末行 `77703d3..d563633 master -> master`；② `ls-remote` 重试到 `d563633` 与本地 `rev-parse HEAD` 全等；③ 轮询 GitHub Actions 直到 CI / Docker / E2E / CD 四个 workflow 均 `completed success @ d563633`，CD 比其余三个晚约 3 分钟触发（03:43:51 vs 03:40:45）、耗时约 7 分钟；④ CI 证据包 `artifacts/verify-ci-d563633.json`：`mode=full / ok=true / 16/16 / failed=0 / gitCommit=d563633`，16 步全 exit=0。
+- **教训**：**stderr 红字 ≠ 退出码非 0；push 成功 ≠ 远端就是你那个 SHA；workflow 绿 ≠ 部署了你的代码**。按「退出码 → ls-remote → 四 workflow 同 SHA → 证据包字段」顺序核，缺一不可。
+
+### 79.7 布局类改动的最终验收：读线上 HTML 顺序，不靠肉眼看截图
+
+- **现象**：用户先贴了线上截图问「改好了吗」——截图显示的是**旧版**（OAuth 在 tabs 下方、忘记密码在底部链接行），因为当时只改了本地、尚未提交部署。
+- **验收**：CD success 后 `Invoke-WebRequest https://xianbaoju.com/login?mode=password` 取 HTML，用 `IndexOf` 断言片段顺序：`id="password"...required="" name="password"/><p class="login-forgot"><a href="/reset-password">忘记密码？</a></p></div>` 证明链接紧跟密码框；`</p></form><div class="oauth-login"><div class="oauth-divider">或使用第三方账号登录` 证明 OAuth 整块在 `</form>` 之后。同时 `/api/health` 200 `{"ok":true,"status":"ok"}`。
+- **教训**：**「DOM 顺序对不对」用 HTML 子串位置判定最可靠**：不受浏览器缓存、缩放、主题影响，且能把证据落成可复制的文本；截图只适合向人展示，不适合做放行判据。用户看到旧截图时先解释「本地未部署」，不要急着重改代码。
+
+### 79.8 未覆盖项与建议
+
+- **未覆盖 1**：未用浏览器截图做像素级视觉核对（本机无 dev server，线上页面靠 HTML 结构断言）。
+  - **建议 1（推荐）**：用户刷新 `https://xianbaoju.com/login?mode=password`（必要时 Ctrl+F5）目视确认；若仍为旧样式，先查浏览器缓存再查 `DEPLOY_OK` 锚点，不要直接改代码。
+- **未覆盖 2**：QQ 登录入口本轮未出现，是因为线上只配了微博凭证，`isOAuthEnabled("qq")` 为 false。
+  - **建议 2**：这是配置事实而非缺陷；若需 QQ 入口，补齐 `QQ_APPID` / `QQ_APPKEY` / `NEXT_PUBLIC_SITE_URL` 后入口自动出现，不需要改 `page.tsx`。
+- **未覆盖 3**：并发会话留下的 post-gallery 相关改动未纳入本次提交，其归属与部署由该会话自行负责。
+  - **建议 3**：提交时坚持按 hunk / 显式路径；本轮只 add 登录页两个文件，其余保持工作树原样，待对应会话收口。
+
+### 79.9 一句话
+
+> 一句 UI 文案先 grep 原文定位、再看选择器唯一性；并发同文件按 hunk 切 patch 提交，推送按「退出码→远端 SHA→四 workflow→证据包」逐层核，布局最终以线上 HTML 片段顺序收口，截图只用来沟通。
