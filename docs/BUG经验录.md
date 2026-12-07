@@ -3951,7 +3951,9 @@
 ### 81.7 CD success 是时间点事实：dispatch SHA 与 workflow head SHA 可能不同
 
 - **现象**：run 47756387041 在 `281b500` 上成功，CD artifact 的 `deploy-sha-alignment-281b500...txt` 五处 SHA 全等于 `281b5009c26877bf020c2f1bb12fa06893e90fc8`；但随后 run 47756631395 的 `head_sha` 虽为 `281b500`，artifact 名却是 `cd-266c1c...`，说明 `workflow_dispatch` 的 `sha` 输入才是部署目标。线上锚点随后变成 `266c1c7`，再经第八十章收口到 `2d098e2`。
+- **现象 2（失败通知同样滞后）**：用户贴出「Run failed: CD - master (266c1c7)」通知时，该 SHA 已由 run 47756631395 手动重跑成功（`05:39:55 DEPLOY_OK sha=266c1c7… window=172s active=ciying-web-g:3001`，`05:41:27 ANCHOR_SYNC_OK`）；若照通知再修一次或回滚，反而会把已更新的线上版本退回旧 SHA。
 - **教训**：**CD 的目标以 dispatch 输入和 artifact 名为准，不以 workflow_run.head_sha 为准**；某次 CD 成功只证明“那一刻五处对齐”，要回答“现在线上是什么”仍须现场读 `.deploy-anchor` 与 `scheduled-deploy.last`。
+- **教训 2**：**失败通知与成功结论一样只是时间点事实**。收到 CD 失败邮件先按 SHA 查同一提交的全部 run、dispatch 输入、artifact 名与现场锚点，再决定是否处置；通知里的 SHA 是触发点，不是当前线上版本。
 
 ### 81.8 未覆盖项与建议
 
@@ -3965,3 +3967,65 @@
 ### 81.9 一句话
 
 > CD 降权的最后一公里不是“提交代码”：要把 40 位写对、把 sudoers 原文抄准、把审批文件列全、把包外引导脚本装到服务器、把护栏反例跑通，并记住 dispatch SHA 才能决定线上锚点；四路绿和五 SHA 对齐只属于那一次部署。
+
+## 八十二、微博 Connect 审核驳回 21322：回调页未填写与反代下公开跳转域名漂移（2026-12-07）
+
+> 用户给出微博开放平台驳回截图“微博登陆按钮无法正常使用”，随后真机错误页显示 **21322 / redirect_uri_mismatch（重定向地址不匹配）**。排查证明按钮与凭证都在线，主因是开放平台“高级信息 → OAuth2.0 授权设置”的**授权回调页/取消授权回调页均未填写**；同时发现本站回调成功后用 `req.url` 拼公开跳转，会在 nginx 反代下落到 `0.0.0.0:3000`。前者需用户在控制台填，后者由代码修掉并上线。`39ae871` 四路 workflow 全绿、线上锚点对齐；微博侧仍待用户补填回调页后复测和重新提交审核。
+
+### 82.1 先用线上证据区分“按钮没显示”和“按钮点了报错”
+
+- **现象**：审核驳回理由只说“微博登陆按钮无法正常使用”，这类文案既可能是页面没入口，也可能是点击后平台报错，不能直接改 UI。
+- **探测**：`https://xianbaoju.com/login` 的 SSR HTML 含 `.oauth-login` 与 `微博登录（扫码 / 账号密码）`；`/api/auth/weibo/start` 返回 307 并带 `client_id=1407849970`、`redirect_uri=https%3A%2F%2Fxianbaoju.com%2Fapi%2Fauth%2Fweibo%2Fcallback`；容器内 `WEIBO_APPKEY` / `WEIBO_APPSECRET` / `NEXT_PUBLIC_SITE_URL` 均已设置。
+- **判定**：入口、凭证、OAuth 发起链路都正常；用 `curl -L` 跟随到微博授权页后得到“第三方授权错误 / 错误码：21322 重定向地址不匹配”，故障点在微博侧登记的回调地址。
+- **教训**：**平台审核文案是症状，不是根因**；先分别验证“入口存在 / 发起跳转 / 平台返回码”，再决定改代码还是改控制台。
+
+### 82.2 21322 的唯一硬判据：平台登记值必须逐字等于 `redirect_uri`
+
+- **平台证据**：用户截图“高级信息”显示 **授权回调页：未填写、取消授权回调页：未填写**；微博官方 FAQ 明确 21322 对应 `redirect_uri_mismatch`，填写位置为“我的应用 → 应用信息 → 高级信息 → 授权设置”，且需与授权接口传入值完全一致。
+- **本站实际值**：`https://xianbaoju.com/api/auth/weibo/callback`；代码用 `resolveSiteRoot(NEXT_PUBLIC_SITE_URL)` 生成，已由单测锁定。
+- **填写要求**：在控制台填明文 URL，不要填 `%3A%2F%2F` 编码串；不带 `www`、不改 `http`、不加尾斜杠、不加 `?`/`#`/空格。应用地址另填 `https://xianbaoju.com/login`，让审核员直接看到按钮。
+- **生效延迟**：官方说明应用信息修改后需审核通过并可能有约 1 小时缓存；保存后立刻复测仍见 21322 不能直接判为填错。
+- **教训**：**外部平台的错误码比站长猜测更可信**；控制台字段截图必须看到“授权回调页”本身，基本信息页的“应用地址”不能替代它。
+
+### 82.3 反代下的第二个坑：`req.url` 不是公开域名
+
+- **现象**：直接请求 `https://xianbaoju.com/api/auth/weibo/callback`（无 code/state 的失败分支）得到 `location: https://0.0.0.0:3000/login?error=oauth_state&next=%2F`。若照旧代码，即使回调页登记正确，授权成功也会跳到内网地址。
+- **根因**：Next standalone 在 nginx 反代下构造的 `req.url` 是内部 `0.0.0.0:3000`；成功与失败跳转都用了 `new URL(path, req.url)`。
+- **修复**：在 `src/app/api/auth/[provider]/callback/route.ts` 用 `const siteOrigin = new URL(config.redirectUri).origin`，失败与成功跳转都基于该公开站点根；测试加 `doesNotMatch(callback, /req\.url/)` 与 `match(callback, /new URL\(config\.redirectUri\)\.origin/)` 防退化，并同步 `docs/features/oauth-login.md`。
+- **线上复测**：修复上线后同一探针返回 `location: https://xianbaoju.com/login?error=oauth_state&next=%2F`。
+- **教训**：**反代应用的对外跳转只能信显式配置的 SITE_URL / redirectUri，不能信请求对象里的内部 URL**；源站端口、Host 头与框架默认值都可能与浏览器地址不同。
+
+### 82.4 nginx 模板漂移：补回 `X-Forwarded-Host` 但不要指望它单独修好跳转
+
+- **现象**：仓库 `deploy/nginx.conf` 已有 `proxy_set_header X-Forwarded-Host $host;`，线上 `/etc/nginx/sites-available/xianbaoju` 的 HTTP/HTTPS 两块 server 都没有这一行。
+- **处置**：先备份为 `/etc/nginx/sites-available/xianbaoju.bak-oauth-xfh-0ff616cf2387`，仅在两处 `Host` 头后插入 `X-Forwarded-Host`，`nginx -t` PASS 后 reload；没有整份覆盖线上配置，避免抹掉此前已合并的 `/_next/static/` 与 `/api/img` 专用 location。
+- **验证边界**：补头后 `req.url` 仍是 `0.0.0.0:3000`，因此 82.3 的代码修复不可替代。
+- **教训**：**线上配置漂移要按行补齐，不要拿仓库模板整份覆盖**；代理头修正属于纵深防御，公开跳转仍需代码层使用可信站点根。
+
+### 82.5 证据与放行
+
+- **本地内循环**：`verify:constraints` PASS（4 条既有 warn）；`format:check` PASS；`lint` 0 error / 2 条既有 warning；`typecheck` PASS；全量单测 758/758；`check-diff-scope --base origin/master` 5/5；`check-docs-structure` PASS。
+- **外循环**：提交 `39ae871f397f7b71d9c52ee7806e3ba01170dec5` 上 CI `47817540427`、Docker `47817540423`、E2E `47817540506`、CD `47817987235` 全 success。
+- **生产**：`.deploy-anchor` 为 `HEAD=39ae871... / SOURCE=cd-39ae871...`，active=`ciying-web-g|3001`，`https://xianbaoju.com/api/health` 返回 200；回调失败跳转域名已修正。
+- **待用户侧**：微博控制台补填回调页后再次从 `/login` 点击；本次记录时授权页仍返回 21322，不能声称审核已通过。
+- **教训**：**代码放行 ≠ 第三方平台放行**；两类证据必须分开记录，否则会把“站点已修好”误写成“审核问题已解决”。
+
+### 82.6 密钥暴露的处理
+
+- **现象**：用户为排查连续发送开放平台截图，其中应用基本信息页底部明文显示 App Secret。
+- **处置原则**：任何回复、日志、经验文档都不复述该值；只记录“截图暴露过 App Secret”这一事实与轮换建议。
+- **建议**：审核链路完成后在开放平台“重置 App Secret”，把新值只写入服务器 `/srv/xianbaoju/.env.local` 的 `WEIBO_APPSECRET` 并重启服务；新密钥不要贴聊天、不要写进 `NEXT_PUBLIC_*`、不要进 `artifacts/`。
+- **教训**：**截图也是密钥泄露通道**；排障时只要页面含 Secret，就先提醒脱敏或轮换，再继续讨论业务配置。
+
+### 82.7 未覆盖项与建议
+
+- **未覆盖 1**：微博控制台“授权回调页”尚未由用户填写，21322 尚未在平台侧复验。
+  - **建议 1**：按 82.2 填写两个回调页字段与应用地址，等缓存过期后从 `https://xianbaoju.com/login` 点按钮；仍报错就把“高级信息 → 授权设置”截图发来逐字符比对。
+- **未覆盖 2**：未执行真实微博账号授权成功后的回调，因为没有用户微博登录态。
+  - **建议 2**：用户本人完成一次授权，确认回落到 `https://xianbaoju.com/` 且 `/favorites` 或目标页登录态生效；再提交审核。
+- **未覆盖 3**：截图中暴露的 App Secret 尚未重置。
+  - **建议 3**：审核通过后立即重置并同步 `WEIBO_APPSECRET`，重启容器后重复一次 82.2 的按钮冒烟，避免轮换把登录链路打断。
+
+### 82.8 一句话
+
+> 微博 21322 先看控制台“授权回调页”是否逐字匹配，再看站点跳转是否用可信公开域名；审核文案说按钮坏了，真正原因可能是平台配置没填，而反代下 `req.url` 还会把回调成功后的用户送回 `0.0.0.0`。
