@@ -161,11 +161,12 @@ jobs:
         if: steps.docs.outputs.skip == 'true'
         run: echo "::notice::CD skipped：纯文档或空提交，无运行时改动"
 
-      - name: 打包（git archive，排除 .env* / data / artifacts / .git）
+      - name: 打包（git archive，排除 deploy/ / .env* / data / artifacts / .git）
         if: steps.docs.outputs.skip != 'true'
         env:
           SHA: ${{ steps.target.outputs.sha }}
           EVENT_NAME: ${{ github.event_name }}
+          DEPLOY_PACKAGE_HMAC: ${{ secrets.DEPLOY_PACKAGE_HMAC }}
         run: |
           set -euo pipefail
           # checkout 已把 HEAD 固定在目标 SHA，archive HEAD 即精确提交。
@@ -177,17 +178,26 @@ jobs:
             ':(exclude)data/' \
             ':(exclude)artifacts/' \
             ':(exclude).git' \
-            ':(exclude).deploy-backup/'
-          # 与 scheduled-deploy.sh:70 的禁令同口径，服务端再查一遍。
-          if tar -tzf "$PKG" | grep -Eq '(^|/)(data|artifacts|\.deploy-backup|\.git)(/|$)|(^|/)\.env'; then
+            ':(exclude).deploy-backup/' \
+            ':(exclude)deploy/'
+          # 与 scheduled-deploy.sh 的禁令同口径，服务端解包前再查一遍。
+          if tar -tzf "$PKG" | grep -Eq '(^|/)(deploy|data|artifacts|\.deploy-backup|\.git)(/|$)|(^|/)\.env|(^|/)\.\.(/|$)|^/'; then
             echo "::error::包内含禁用路径"; exit 1
           fi
+          if tar -tvzf "$PKG" | grep -Eq '^[lh]'; then
+            echo "::error::包内含符号链接/硬链接"; exit 1
+          fi
+          # HMAC 绑定 commit 与包内容：密钥只在 GitHub Secret 与服务器 root-only 文件中，
+          # CD 私钥被盗也无法伪造一个能通过服务端验证的任意包。
+          : "${DEPLOY_PACKAGE_HMAC:?DEPLOY_PACKAGE_HMAC 未配置}"
+          pkg_hmac=$( { printf 'commit=%s\n' "$SHA"; cat "$PKG"; } | openssl dgst -sha256 -hmac "$DEPLOY_PACKAGE_HMAC" -hex | awk '{print $NF}' )
           cp "$RUNNER_TEMP/cd-manifest.txt" "$MANIFEST"
           {
             echo "generatedAt=$(date -u +%FT%TZ)"
             echo "trigger=$EVENT_NAME"
             echo "package=$PKG"
             echo "sha256=$(sha256sum "$PKG" | cut -d' ' -f1)"
+            echo "hmac_sha256=$pkg_hmac"
           } >> "$MANIFEST"
           echo "::notice::package=$PKG manifest=$MANIFEST"
 

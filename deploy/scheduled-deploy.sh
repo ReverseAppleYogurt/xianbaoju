@@ -32,6 +32,7 @@ LAST="$STATE_DIR/scheduled-deploy.last"
 UPSTREAM_CONF="${UPSTREAM_CONF:-/etc/nginx/conf.d/xianbaoju-upstream.conf}"
 UPSTREAM_TMP="$STATE_DIR/xianbaoju-upstream.tmp"
 NGINX_SITE="${NGINX_SITE:-/etc/nginx/sites-available/xianbaoju}"
+HMAC_SECRET_FILE="${HMAC_SECRET_FILE:-/etc/xianbaoju/cd-package.hmac}"
 DRAIN_SEC="${DRAIN_SEC:-30}"
 MIN_FREE_GB="${MIN_FREE_GB:-12}"
 LOG="${LOG:-/var/log/xianbaoju-scheduled-deploy.log}"
@@ -74,10 +75,31 @@ fi
 [ -s "$PKG" ] || { log "FAIL package missing or empty: $PKG"; exit 2; }
 MANIFEST="${PKG%.tar.gz}.manifest"
 [ -s "$MANIFEST" ] || { log "FAIL missing evidence manifest: $MANIFEST"; exit 2; }
-if tar -tzf "$PKG" | grep -Eq '(^|/)(data|artifacts|\.deploy-backup|\.git)(/|$)|(^|/)\.env'; then
-  log "FAIL package contains forbidden paths (data/.env/artifacts/.git)"
+# CD 降权 P0：先验证包内容与 commit 绑定 HMAC，再做任何 root 解包/构建。
+# 入口约束：拒绝 deploy/（root cron/sudoers 信任目录）、绝对路径、..、链接条目。
+if tar -tzf "$PKG" | grep -Eq '(^|/)(deploy|data|artifacts|\.deploy-backup|\.git)(/|$)|(^|/)\.env|(^|/)\.\.(/|$)|^/'; then
+  log "FAIL package contains forbidden paths (deploy/data/.env/artifacts/.git/dotdot/absolute)"
   exit 2
 fi
+if tar -tvzf "$PKG" | grep -Eq '^[lh]'; then
+  log "FAIL package contains symlink/hardlink entries"
+  exit 2
+fi
+manifest_value() { sed -n "s/^$1=//p" "$MANIFEST" | tail -n 1; }
+name_sha=$(basename "$PKG" .tar.gz | sed 's/^xianbaoju-//')
+manifest_sha=$(manifest_value commit)
+[ -n "$manifest_sha" ] && [ "$manifest_sha" = "$name_sha" ] ||
+  { log "FAIL manifest commit mismatch name=$name_sha manifest=$manifest_sha"; exit 2; }
+actual_sha=$(sha256sum "$PKG" | awk '{print $1}')
+manifest_digest=$(manifest_value sha256)
+[ -n "$manifest_digest" ] && [ "$actual_sha" = "$manifest_digest" ] ||
+  { log "FAIL package sha256 mismatch"; exit 2; }
+[ -r "$HMAC_SECRET_FILE" ] || { log "FAIL HMAC secret missing: $HMAC_SECRET_FILE"; exit 2; }
+hmac_secret=$(cat "$HMAC_SECRET_FILE")
+expected_hmac=$( { printf 'commit=%s\n' "$manifest_sha"; cat "$PKG"; } | openssl dgst -sha256 -hmac "$hmac_secret" -hex | awk '{print $NF}' )
+manifest_hmac=$(manifest_value hmac_sha256)
+[ -n "$manifest_hmac" ] && [ "$expected_hmac" = "$manifest_hmac" ] ||
+  { log "FAIL package HMAC mismatch"; exit 2; }
 free_mb=$(df -BM / | awk 'NR == 2 { gsub("M", "", $4); print $4 }')
 free_gb=$(( ${free_mb:-0} / 1024 ))
 log "DISK_PREFLY free=${free_gb}GB min=${MIN_FREE_GB}GB"
@@ -208,7 +230,7 @@ if tar -tvzf "$PKG" | awk '{ p = substr($1, 1, 10); if (substr(p,4,1) ~ /[sS]/ |
   log "FAIL package contains setuid/setgid bits"
   exit 2
 fi
-tar -xzf "$PKG" -C "$APP_DIR" --no-same-owner --no-same-permissions || fail "unpack package"
+tar -xzf "$PKG" -C "$APP_DIR" --no-same-owner --no-same-permissions --keep-directory-symlink || fail "unpack package"
 chmod +x "$APP_DIR"/deploy/*.sh
 # Keep a stable tag pointing at the pre-build image. Three services share one
 # `latest` tag, so each build overwrites it and the old image ID may be pruned.

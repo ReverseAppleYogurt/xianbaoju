@@ -25,6 +25,16 @@ const VERIFY_SUDOERS_NEEDLE =
   "sudo -n /usr/bin/env DOMAIN=xianbaoju.com /usr/bin/bash /srv/xianbaoju/deploy/verify-deployment.sh";
 const QUEUE_CANONICAL_NEEDLE =
   "grep -Eq '^/tmp/xbj-deploy/queue/xianbaoju-[0-9a-f]{40}\\.tar\\.gz$'";
+const ARCHIVE_EXCLUDE_DEPLOY_NEEDLE = "':(exclude)deploy/'";
+const PACKAGE_PATH_GUARD_NEEDLE =
+  "'(^|/)(deploy|data|artifacts|\\.deploy-backup|\\.git)(/|$)|(^|/)\\.env|(^|/)\\.\\.(/|$)|^/'";
+const PACKAGE_LINK_GUARD_NEEDLE = "grep -Eq '^[lh]'";
+const HMAC_ENV_NEEDLE = "DEPLOY_PACKAGE_HMAC: ${{ secrets.DEPLOY_PACKAGE_HMAC }}";
+const HMAC_RUNNER_NEEDLE = 'openssl dgst -sha256 -hmac "$DEPLOY_PACKAGE_HMAC" -hex';
+const HMAC_MANIFEST_NEEDLE = "hmac_sha256=$pkg_hmac";
+const HMAC_SECRET_NEEDLE = 'HMAC_SECRET_FILE="${HMAC_SECRET_FILE:-/etc/xianbaoju/cd-package.hmac}"';
+const HMAC_VERIFY_NEEDLE = 'openssl dgst -sha256 -hmac "$hmac_secret" -hex';
+const KEEP_DIR_SYMLINK_NEEDLE = "--keep-directory-symlink";
 const argv = process.argv.slice(2);
 const selfTest = argv.includes("--self-test");
 const asJson = argv.includes("--json");
@@ -380,6 +390,27 @@ function runChecks(raw) {
     "需落盘四个 SHA 的对齐证据供 artifact 归档"
   );
 
+  // CD 降权 P0（2026-12-07）：CD 私钥不得通过上传任意包取得宿主机 root。
+  // runner 侧必须排除并拒绝 deploy/、链接、绝对路径与 ..，且用 GitHub Secret
+  // 中的 HMAC 密钥把 commit 与包内容绑定；服务端有同口径复核。
+  check(
+    "archive-exclude-deploy",
+    text.includes(ARCHIVE_EXCLUDE_DEPLOY_NEEDLE),
+    "git archive 必须排除顶层 deploy/，避免 CD 包覆盖 root/cron 信任脚本"
+  );
+  check(
+    "package-hmac",
+    text.includes(HMAC_ENV_NEEDLE) &&
+      text.includes(HMAC_RUNNER_NEEDLE) &&
+      text.includes(HMAC_MANIFEST_NEEDLE),
+    "CD 包必须由 GitHub Secret 的 HMAC 密钥绑定 commit 与包内容后写入 manifest"
+  );
+  check(
+    "package-entry-guard",
+    text.includes(PACKAGE_PATH_GUARD_NEEDLE) && text.includes(PACKAGE_LINK_GUARD_NEEDLE),
+    "runner 侧必须拒绝 deploy/、绝对路径、.. 与符号/硬链接条目"
+  );
+
   const badUses = uses.filter(
     (u) => !/^actions\/(?:checkout|upload-artifact)@/.test(u) && !/^\.\//.test(u)
   );
@@ -431,9 +462,16 @@ const GOOD = [
   '            [ "$RESULT" = "success" ] || exit 1',
   "          done",
   "      - name: 打包",
+  "        env:",
+  "          DEPLOY_PACKAGE_HMAC: ${{ secrets.DEPLOY_PACKAGE_HMAC }}",
   "        run: |",
   "          mkdir -p release",
-  "          git -c core.autocrlf=false archive HEAD -- . ':(exclude).env*' ':(exclude)data/' ':(exclude)artifacts/' ':(exclude).git' | tar -x -C release",
+  "          PKG=xianbaoju-$SHA.tar.gz",
+  "          git -c core.autocrlf=false archive HEAD -- . ':(exclude).env*' ':(exclude)data/' ':(exclude)artifacts/' ':(exclude).git' ':(exclude)deploy/' | tar -x -C release",
+  `          if tar -tzf "$PKG" | grep -Eq ${PACKAGE_PATH_GUARD_NEEDLE}; then exit 1; fi`,
+  "          if tar -tvzf \"$PKG\" | grep -Eq '^[lh]'; then exit 1; fi",
+  '          pkg_hmac=$( { printf \'commit=%s\\n\' "$SHA"; cat "$PKG"; } | openssl dgst -sha256 -hmac "$DEPLOY_PACKAGE_HMAC" -hex | awk \'{print $NF}\' )',
+  '          echo "hmac_sha256=$pkg_hmac"',
   "      - name: 部署与验收",
   "        env:",
   "          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}",
@@ -638,6 +676,12 @@ const BAD_CASES = [
     "sha-alignment-evidence",
     (s) => s.replace("deploy-sha-alignment-$SHA.txt", "alignment-$SHA.txt"),
   ],
+  ["archive-exclude-deploy", (s) => s.replace(ARCHIVE_EXCLUDE_DEPLOY_NEEDLE, "':(exclude)docs/'")],
+  ["package-hmac", (s) => s.replace(HMAC_ENV_NEEDLE, "DEPLOY_PACKAGE_HMAC: plain-value")],
+  ["package-hmac", (s) => s.replace(HMAC_MANIFEST_NEEDLE, "hmac_digest=$pkg_hmac")],
+  ["package-hmac", (s) => s.replace(HMAC_RUNNER_NEEDLE, 'openssl dgst -sha256 "$PKG"')],
+  ["package-entry-guard", (s) => s.replace(PACKAGE_PATH_GUARD_NEEDLE, "'(^|/)data(/|$)'")],
+  ["package-entry-guard", (s) => s.replace("grep -Eq '^[lh]'", "grep -Eq '^zz'")],
 ];
 
 const DEPLOY_BAD_CASES = [
@@ -681,6 +725,22 @@ const DEPLOY_BAD_CASES = [
         "grep -Eq '^/tmp/xbj-deploy/queue/xianbaoju-[0-9a-fA-F]{40}\\.tar\\.gz$'"
       ),
   ],
+  ["deploy-package-entry-guard", (s) => s.replace(PACKAGE_PATH_GUARD_NEEDLE, "'(^|/)data(/|$)'")],
+  ["deploy-package-entry-guard", (s) => s.replace("grep -Eq '^[lh]'", "grep -Eq '^zz'")],
+  [
+    "deploy-package-hmac",
+    (s) => s.replace(HMAC_SECRET_NEEDLE, 'HMAC_SECRET_FILE="/tmp/xbj-deploy/cd-package.hmac"'),
+  ],
+  ["deploy-package-hmac", (s) => s.replace(HMAC_VERIFY_NEEDLE, 'openssl dgst -sha256 "$PKG"')],
+  [
+    "deploy-package-hmac",
+    (s) =>
+      s.replace(
+        "manifest_hmac=$(manifest_value hmac_sha256)",
+        "manifest_hmac=$(manifest_value sha256)"
+      ),
+  ],
+  ["deploy-tar-keep-dir-symlink", (s) => s.replace(KEEP_DIR_SYMLINK_NEEDLE, "--same-permissions")],
 ];
 
 /** 部署脚本回滚路径的静态护栏：先还原旧文件，再清理新版本独有文件，且失败有真实兜底。 */
@@ -720,6 +780,23 @@ function runDeployChecks(raw) {
     "queue-40-hex-canonical",
     nowIdx >= 0 && canonicalIdx > nowIdx && (elseIdx < 0 || canonicalIdx < elseIdx),
     "--now 分支必须用锚定的 40 位小写十六进制队列包路径校验（禁止 46 位或未锚定）"
+  );
+  check(
+    "deploy-package-entry-guard",
+    src.includes(PACKAGE_PATH_GUARD_NEEDLE) && src.includes(PACKAGE_LINK_GUARD_NEEDLE),
+    "服务端解包前必须拒绝 deploy/、绝对路径、.. 与符号/硬链接条目"
+  );
+  check(
+    "deploy-package-hmac",
+    src.includes(HMAC_SECRET_NEEDLE) &&
+      src.includes(HMAC_VERIFY_NEEDLE) &&
+      src.includes("manifest_hmac=$(manifest_value hmac_sha256)"),
+    "服务端必须用 root-only HMAC 密钥验证 manifest 的 commit 绑定签名后才可解包"
+  );
+  check(
+    "deploy-tar-keep-dir-symlink",
+    src.includes(KEEP_DIR_SYMLINK_NEEDLE),
+    "root 解包必须带 --keep-directory-symlink，防止目录符号链接穿越"
   );
   return rows;
 }
