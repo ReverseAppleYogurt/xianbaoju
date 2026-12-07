@@ -36,6 +36,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 - `post_links` 无唯一索引，批量回补时要靠 `stripTrackingParams` 归一化判重，否则会堆重复行。
 - 拼多多域名允许 `pinduoduo.com` / `yangkeduo.com`，但库内真实商品链接极少（正文多为聚合站详情页），转链前先确认真实商品链接比例。
 - 京东 `promotionCodeReq` 里 `pid` 与 `subUnionId` 互斥（真实网关业务码 `2001214`）：带 `post_<id>` 归因时只发 `siteId+positionId+subUnionId`，无归因位时才发 `pid`；不要把三段 PID 和 `subUnionId` 同时下发。
+- 京东 2024-12 起 `sceneId` 必填：`JD_UNION_SCENE_ID` 默认 `1`（只接受联盟商品 ID / `jingfen.jd.com/detail/<id>.html` 链接）；`2` 才支持主站 SKU，但需单独申请枚举权限，实测未开通时返回业务码 `2001706`。主站数字 SKU 用 `sceneId=1` 会返回 `2001707`。
 
 ## 采集/入库全覆盖（2026-12-06）
 

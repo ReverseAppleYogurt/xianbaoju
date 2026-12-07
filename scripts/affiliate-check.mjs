@@ -32,6 +32,7 @@ const ENV_KEYS = [
   "JD_UNION_SITE_ID",
   "JD_UNION_POSITION_ID",
   "JD_UNION_API_URL",
+  "JD_UNION_SCENE_ID",
 ];
 
 const jd = readJdUnionConfig();
@@ -94,6 +95,7 @@ console.log(`appKey   ${mask(jd.appKey)}`);
 console.log(`pid      ${mask(jd.pid)}`);
 console.log(`siteId   ${jd.siteId}`);
 console.log(`position ${mask(jd.positionId)}`);
+console.log(`sceneId  ${jd.sceneId}`);
 
 const params = buildPromotionParams(jd, material, { subUnionId: "affiliate_check" });
 // 自检必须证明「我们算的 sign 与网关一致」：signParams 会把传入对象的全部 key 拼进去，

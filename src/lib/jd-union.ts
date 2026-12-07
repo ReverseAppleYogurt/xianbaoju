@@ -15,6 +15,8 @@ export type JdUnionConfig = {
   siteId: string;
   positionId: string;
   apiUrl: string;
+  /** 京东 2024-12 起必填：1=联盟商品 ID/链接（默认），2=主站 SKU（需单独申请权限）。 */
+  sceneId: string;
   timeoutMs: number;
   maxRetries: number;
   qps: number;
@@ -108,6 +110,8 @@ export function readJdUnionConfig(): JdUnionConfig | null {
   const siteId = env("JD_UNION_SITE_ID");
   const positionId = env("JD_UNION_POSITION_ID");
   const apiUrl = env("JD_UNION_API_URL");
+  const rawSceneId = env("JD_UNION_SCENE_ID");
+  const sceneId = rawSceneId === "2" ? "2" : "1";
   if (!appKey || !appSecret || !pid || !siteId || !positionId || !apiUrl) return null;
   try {
     const url = new URL(apiUrl);
@@ -124,6 +128,7 @@ export function readJdUnionConfig(): JdUnionConfig | null {
     siteId,
     positionId,
     apiUrl,
+    sceneId,
     timeoutMs: envInt("JD_UNION_TIMEOUT_MS", 3_000, 100, 30_000),
     maxRetries: envInt("JD_UNION_MAX_RETRIES", 1, 0, 3),
     qps: envInt("JD_UNION_QPS", 2, 1, 50),
@@ -173,9 +178,11 @@ export function buildPromotionParams(
     subUnionId?: string | undefined;
   } = {}
 ): Record<string, string> {
-  const promotionCodeReq: Record<string, string> = {
+  const promotionCodeReq: Record<string, string | number> = {
     siteId: config.siteId,
     positionId: config.positionId,
+    // 京东 2024-12 起强制必填；1=联盟商品 ID/链接，2=主站 SKU（需权限）
+    sceneId: Number(config.sceneId),
     materialId,
   };
   // 京东规则：pid 与 subUnionId 互斥（实测业务码 2001214）。

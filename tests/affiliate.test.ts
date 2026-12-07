@@ -33,6 +33,7 @@ const JD_CONFIG: JdUnionConfig = {
   siteId: "7654321",
   positionId: "99887766",
   apiUrl: "https://api.jd.com/routerjson",
+  sceneId: "1",
   timeoutMs: 1_000,
   maxRetries: 0,
   qps: 100,

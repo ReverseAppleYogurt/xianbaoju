@@ -126,6 +126,7 @@ const content = [
   "JD_UNION_APP_KEY=",
   "JD_UNION_APP_SECRET=",
   "JD_UNION_API_URL=https://api.jd.com/routerjson",
+  "JD_UNION_SCENE_ID=1",
   "JD_UNION_PID=",
   "JD_UNION_SITE_ID=",
   "JD_UNION_POSITION_ID=",

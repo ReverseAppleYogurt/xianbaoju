@@ -31,6 +31,7 @@ const CONFIG: JdUnionConfig = {
   siteId: "7654321",
   positionId: "99887766",
   apiUrl: "https://api.jd.com/routerjson",
+  sceneId: "1",
   timeoutMs: 1_000,
   maxRetries: 1,
   qps: 100,
@@ -540,11 +541,18 @@ test("buildPromotionParams：字段齐全、签名可注入、不含密钥", () 
   const asUtcMs = Date.parse(`${auto.timestamp.replace(" ", "T")}Z`) - 8 * 3_600_000;
   assert.ok(Math.abs(asUtcMs - Date.now()) < 120_000, `timestamp 非北京时间: ${auto.timestamp}`);
   const req = JSON.parse(params["360buy_param_json"] ?? "{}") as {
-    promotionCodeReq: { pid: string; siteId: string; positionId: string; materialId: string };
+    promotionCodeReq: {
+      pid: string;
+      siteId: string;
+      positionId: string;
+      sceneId: number;
+      materialId: string;
+    };
   };
   assert.equal(req.promotionCodeReq.pid, CONFIG.pid);
   assert.equal(req.promotionCodeReq.siteId, CONFIG.siteId);
   assert.equal(req.promotionCodeReq.positionId, CONFIG.positionId);
+  assert.equal(req.promotionCodeReq.sceneId, 1);
   assert.equal(req.promotionCodeReq.materialId, FINAL_URL);
   assert.ok(!JSON.stringify(params).includes(CONFIG.appSecret));
   assert.equal(typeof deepAssertPublic, "function");
@@ -561,6 +569,7 @@ test("buildPromotionParams：subUnionId 与 pid 互斥，带归因时不下发 p
       pid?: string;
       siteId: string;
       positionId: string;
+      sceneId: number;
       materialId: string;
       subUnionId?: string;
     };
@@ -568,6 +577,7 @@ test("buildPromotionParams：subUnionId 与 pid 互斥，带归因时不下发 p
   assert.equal(req.promotionCodeReq.pid, undefined);
   assert.equal(req.promotionCodeReq.siteId, CONFIG.siteId);
   assert.equal(req.promotionCodeReq.positionId, CONFIG.positionId);
+  assert.equal(req.promotionCodeReq.sceneId, 1);
   assert.equal(req.promotionCodeReq.materialId, FINAL_URL);
   assert.equal(req.promotionCodeReq.subUnionId, "post_123");
 });
