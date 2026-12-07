@@ -2,7 +2,7 @@
 /**
  * 全自动 CD 静态门禁（2026-12-04）。
  *
- * 只读校验 .github/workflows/cd.yml 与 deploy/scheduled-deploy.sh，不执行任何部署动作、不读 .env*。
+ * 只读校验 .github/workflows/cd.yml、deploy/scheduled-deploy.sh 与 deploy/cd-sudoers.conf，不执行任何部署动作、不读 .env*。
  * 检查面：触发器 / 同 SHA 双绿门禁 / concurrency / 打包排除 / Secrets 与明文禁令 /
  *         部署与验收脚本 / 精确回滚顺序与兜底 / 证据回传与 artifact 上传 / uses 白名单。纯文本正则判定，不引入第三方依赖。
  *
@@ -42,6 +42,14 @@ const TRUSTED_COMPOSE_NEEDLE = "TRUSTED_COMPOSE=/etc/xianbaoju/docker-compose.ym
 const COMPOSE_ARGS_NEEDLE =
   'COMPOSE_ARGS=(-f "$TRUSTED_COMPOSE" --project-directory "$APP_DIR" --env-file "$APP_DIR/.env.local")';
 const KEEP_DIR_SYMLINK_NEEDLE = "--keep-directory-symlink";
+const SUDOERS_PATH = join(ROOT, "deploy", "cd-sudoers.conf");
+const HEX40_PATTERN = "[0-9a-f]".repeat(40);
+const SUDOERS_EVIDENCE_NEEDLE = `/tmp/xbj-deploy/evidence-${HEX40_PATTERN}`;
+const SUDOERS_QUEUE_NEEDLE = `/tmp/xbj-deploy/queue/xianbaoju-${HEX40_PATTERN}.tar.gz`;
+const SUDOERS_MANIFEST_NEEDLE = `/tmp/xbj-deploy/done/xianbaoju-${HEX40_PATTERN}.manifest`;
+const SUDOERS_ANCHOR_NEEDLE = `/srv/xianbaoju/deploy/anchor-sync.sh ${HEX40_PATTERN}`;
+const SUDOERS_VERIFY_NEEDLE =
+  "/usr/bin/env DOMAIN=xianbaoju.com /usr/bin/bash /srv/xianbaoju/deploy/verify-deployment.sh";
 const argv = process.argv.slice(2);
 const selfTest = argv.includes("--self-test");
 const asJson = argv.includes("--json");
@@ -864,6 +872,78 @@ function runDeployChecks(raw) {
   return rows;
 }
 
+/** sudoers 的 * 会匹配 /，所以白名单参数必须是 40 位 hex 精确匹配，不得留任何 *。 */
+function runSudoersChecks(text) {
+  const rows = [];
+  const check = (id, ok, detail) => rows.push({ id, ok, detail });
+  const commandLines = text.split(/\r?\n/u).filter((line) => /^deploy\s+ALL=\(root\)/u.test(line));
+  const count = (needle) => text.split(needle).length - 1;
+  check(
+    "sudoers-no-broad-wildcard",
+    commandLines.length > 0 && commandLines.every((line) => !line.includes("*")),
+    "sudoers 命令行不得含 *（sudoers 的 * 可匹配 /，允许路径穿越写 /etc/sudoers.d）"
+  );
+  check(
+    "sudoers-evidence-exact",
+    count(SUDOERS_EVIDENCE_NEEDLE) >= 6 && !/evidence-\*/u.test(text),
+    `证据暂存目录必须逐处写满 40 位 hex（当前 ${count(SUDOERS_EVIDENCE_NEEDLE)} 处），禁止 evidence-*`
+  );
+  check(
+    "sudoers-queue-exact",
+    text.includes(SUDOERS_QUEUE_NEEDLE) && !/xianbaoju-\*\.tar\.gz/u.test(text),
+    "部署包参数必须是 40 位 hex 精确匹配，禁止 xianbaoju-*.tar.gz"
+  );
+  check(
+    "sudoers-manifest-exact",
+    text.includes(SUDOERS_MANIFEST_NEEDLE) && !/xianbaoju-\*\.manifest/u.test(text),
+    "manifest 参数必须是 40 位 hex 精确匹配，禁止 xianbaoju-*.manifest"
+  );
+  check(
+    "sudoers-anchor-exact",
+    text.includes(SUDOERS_ANCHOR_NEEDLE) && !/anchor-sync\.sh\s+\[0-9a-f\]\*/u.test(text),
+    "锚点同步参数必须是 40 位 hex 精确匹配，禁止 [0-9a-f]*"
+  );
+  check(
+    "sudoers-verify-path",
+    text.includes(SUDOERS_VERIFY_NEEDLE),
+    "验收脚本必须按固定绝对路径调用，避免 sudoers 白名单外的相对路径"
+  );
+  check(
+    "sudoers-defaults",
+    text.includes("Defaults:deploy env_reset") && text.includes("secure_path="),
+    "deploy 的 sudoers 必须重置环境并固定 secure_path"
+  );
+  return rows;
+}
+
+const SUDOERS_BAD_CASES = [
+  [
+    "sudoers-evidence-exact",
+    (s) => s.replaceAll(SUDOERS_EVIDENCE_NEEDLE, "/tmp/xbj-deploy/evidence-*"),
+  ],
+  [
+    "sudoers-queue-exact",
+    (s) => s.replace(SUDOERS_QUEUE_NEEDLE, "/tmp/xbj-deploy/queue/xianbaoju-*.tar.gz"),
+  ],
+  [
+    "sudoers-manifest-exact",
+    (s) => s.replace(SUDOERS_MANIFEST_NEEDLE, "/tmp/xbj-deploy/done/xianbaoju-*.manifest"),
+  ],
+  [
+    "sudoers-anchor-exact",
+    (s) => s.replace(SUDOERS_ANCHOR_NEEDLE, "/srv/xianbaoju/deploy/anchor-sync.sh [0-9a-f]*"),
+  ],
+  [
+    "sudoers-verify-path",
+    (s) => s.replace(SUDOERS_VERIFY_NEEDLE, "bash /srv/xianbaoju/deploy/verify-deployment.sh"),
+  ],
+  [
+    "sudoers-no-broad-wildcard",
+    (s) =>
+      `${s}\ndeploy ALL=(root) NOPASSWD: /usr/bin/install -m 644 /tmp/xbj-deploy/done/xianbaoju-*.manifest /tmp/xbj-deploy/evidence-*\n`,
+  ],
+];
+
 function runSelfTest() {
   const baseline = runChecks(GOOD);
   const baselineOk = baseline.every((row) => row.ok);
@@ -907,19 +987,37 @@ function runSelfTest() {
     checks.push({ id, ok: hit, detail: hit ? "_BAD_ 反例被抓" : "_BAD_ 反例漏检" });
     if (hit) deployCaught += 1;
   }
-  const totalCases = BAD_CASES.length + DEPLOY_BAD_CASES.length;
+  const sudoersSrc = readFileSync(SUDOERS_PATH, "utf8");
+  const sudoersBaseline = runSudoersChecks(sudoersSrc);
+  const sudoersBaselineOk = sudoersBaseline.every((row) => row.ok);
+  checks.push({
+    id: "sudoers-baseline",
+    ok: sudoersBaselineOk,
+    detail: sudoersBaselineOk ? "sudoers 模板正例全绿" : "sudoers 模板正例有 FAIL，自测无效",
+  });
+  let sudoersCaught = 0;
+  for (const [id, mutate] of SUDOERS_BAD_CASES) {
+    const bad = mutate(sudoersSrc);
+    const row = runSudoersChecks(bad).find((r) => r.id === id);
+    const hit = Boolean(row && !row.ok);
+    checks.push({ id, ok: hit, detail: hit ? "_BAD_ 反例被抓" : "_BAD_ 反例漏检" });
+    if (hit) sudoersCaught += 1;
+  }
+  const totalCases = BAD_CASES.length + DEPLOY_BAD_CASES.length + SUDOERS_BAD_CASES.length;
   const ok =
     baselineOk &&
     loopbackOk &&
     deployBaselineOk &&
+    sudoersBaselineOk &&
     caught === BAD_CASES.length &&
-    deployCaught === DEPLOY_BAD_CASES.length;
+    deployCaught === DEPLOY_BAD_CASES.length &&
+    sudoersCaught === SUDOERS_BAD_CASES.length;
   const failed = checks.filter((row) => !row.ok).length;
   console.log("CD 门禁自测（内存 _BAD_ 样本，不写盘）");
   for (const row of checks)
     console.log(`${row.ok ? "PASS" : "FAIL"} ${row.id.padEnd(24)} ${row.detail}`);
   console.log(
-    `结果：${ok ? "PASS" : "FAIL"}（反例 ${caught + deployCaught}/${totalCases} 被正确捕获）`
+    `结果：${ok ? "PASS" : "FAIL"}（反例 ${caught + deployCaught + sudoersCaught}/${totalCases} 被正确捕获）`
   );
   return { mode: "self-test", ok, failed, checks, baseline };
 }
@@ -940,10 +1038,14 @@ function main() {
   }
 
   let src = "";
+  let sudoersSrc = "";
   let readError = "";
+  let readErrorFile = CD_PATH;
   try {
     src = readFileSync(CD_PATH, "utf8");
+    sudoersSrc = readFileSync(SUDOERS_PATH, "utf8");
   } catch (err) {
+    readErrorFile = readErrorFile === CD_PATH && !src ? CD_PATH : SUDOERS_PATH;
     readError = String(err?.message || err);
   }
   if (readError) {
@@ -951,9 +1053,11 @@ function main() {
       mode: "full",
       ok: false,
       failed: 1,
-      checks: [{ id: "cd-file", ok: false, detail: `${relative(ROOT, CD_PATH)}：${readError}` }],
+      checks: [
+        { id: "cd-file", ok: false, detail: `${relative(ROOT, readErrorFile)}：${readError}` },
+      ],
     };
-    console.error(`[cd] FAIL 无法读取 ${relative(ROOT, CD_PATH)}：${readError}`);
+    console.error(`[cd] FAIL 无法读取 ${relative(ROOT, readErrorFile)}：${readError}`);
     if (asJson) console.log(JSON.stringify(evidence, null, 2));
     persist(evidence);
     process.exit(2);
@@ -961,8 +1065,10 @@ function main() {
 
   const checks = [
     { id: "cd-file", ok: true, detail: relative(ROOT, CD_PATH) },
+    { id: "sudoers-file", ok: true, detail: relative(ROOT, SUDOERS_PATH) },
     ...runChecks(src),
     ...runDeployChecks(),
+    ...runSudoersChecks(sudoersSrc),
   ];
   const failedRows = checks.filter((row) => !row.ok);
   const evidence = { mode: "full", ok: failedRows.length === 0, failed: failedRows.length, checks };

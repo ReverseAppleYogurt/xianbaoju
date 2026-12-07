@@ -3820,7 +3820,7 @@
 
 ## 八十、CD 部署密钥降权的真正边界：sudoers 白名单只是入口，包内容与 root 构建输入才是信任根（2026-12-07）
 
-> 海外 IP 登录告警最终归因到 GitHub Actions CD 自己的 ED25519 密钥（`SHA256:asOuOySQvSoxbKWf4/BLJ663g/TB6omHECybwSqlvtI`，备注 `github-cd-xianbaoju`），不是入侵。把登录身份从 `ubuntu` 换成专用 `deploy` 并给固定命令 sudoers 白名单只是第一步；独立评审与监督共同指出：只要 root 执行的脚本仍把 CD 上传的 tar 当可信输入，密钥仍可拿到宿主机 root。最终锚点 `0761b0a` 已四 workflow 全绿并上线，五类恶意包负测全部 exit 2。
+> 海外 IP 登录告警最终归因到 GitHub Actions CD 自己的 ED25519 密钥（`SHA256:asOuOySQvSoxbKWf4/BLJ663g/TB6omHECybwSqlvtI`，备注 `github-cd-xianbaoju`），不是入侵。把登录身份从 `ubuntu` 换成专用 `deploy` 并给固定命令 sudoers 白名单只是第一步；独立评审与监督共同指出：只要 root 执行的脚本仍把 CD 上传的 tar 当可信输入，密钥仍可拿到宿主机 root。最终锚点 `0761b0a` 已四 workflow 全绿并上线，五类恶意包负测全部 exit 2；但随后复核又发现 sudoers 自身的通配符仍可提权，见 80.10。
 
 ### 80.1 先按认证方式和公钥指纹归因，别把自动化当入侵
 
@@ -3884,4 +3884,12 @@
 
 ### 80.9 一句话
 
-> CD 降权不是「换个 SSH 用户 + sudoers 白名单」，而是把 root 会执行的脚本、解包输入、compose/Dockerfile 与验签密钥一起纳入信任根；先审批再改判定器，用 HMAC 绑定 commit、root-only trusted compose、五类恶意包负测与四 SHA 对齐证明，最后才说「密钥拿不到宿主机 root」。
+> CD 降权不是「换个 SSH 用户 + sudoers 白名单」，而是把 root 会执行的脚本、解包输入、compose/Dockerfile、sudoers 白名单参数与验签密钥一起纳入信任根；先审批再改判定器，用 HMAC 绑定 commit、root-only trusted compose、五类恶意包负测、sudoers 精确参数与四 SHA 对齐证明，最后才说「密钥拿不到宿主机 root」。
+
+### 80.10 复核追加：sudoers 的 `*` 会匹配 `/`，白名单参数必须写到 40 位 hex
+
+- **现象**：`0761b0a` 四路全绿之后，独立评审与监督分别复核 `/etc/sudoers.d/90-deploy-cd`，发现 `evidence-*`、`xianbaoju-*.manifest`、`xianbaoju-*.tar.gz` 等白名单里 `*`。sudoers 的 `*` 与 shell glob 不同，**可以匹配 `/`**，所以 `install -m 644 .../xianbaoju-evil.manifest /tmp/xbj-deploy/evidence-/../../../etc/sudoers.d/99-evil` 仍被判允许。
+- **实证**：只读 `sudo -n -U deploy -l` 得到 `RC_TRAV=0`、`RC_RM_TRAV=0`，对照 `RC_CONTROL=1`（`/etc/passwd` 不在白名单）；`deploy` 对 `/tmp/xbj-deploy/done` 可写，故可先放 manifest，再用被放行的 `install` 以 root 写入 `/etc/sudoers.d/99-evil` 取得 root。证据 `artifacts/cd-sudoers-p0-20261207.txt`。
+- **修正**：新增 `deploy/cd-sudoers.conf`，所有参数由 `*` 改成 40 个 `[0-9a-f]` 字符类（如 `xianbaoju-[0-9a-f]…[0-9a-f].manifest`），`*` 个数为 0；`setup-server.sh` 安装该模板并先备份、再 `visudo -c`。`deploy/cd-sudoers.conf` 与 `setup-server.sh` 纳入 `check-diff-scope` 的 `trustFiles`，`check-cd.mjs` 增 7 条可证伪断言与 6 个反例。
+- **验收**：服务器 `visudo -c` 四项 parsed OK；穿越 `install` / `rm` / 包路径全部 `RC=1`，合法 40-hex 路径全部 `RC=0`，41 位 hex `RC=1`，备份 `/etc/sudoers.d/90-deploy-cd.bak-p0-20261207T074249Z` 可回滚。
+- **教训**：**sudoers 白名单的“固定命令”不等于“固定参数”**；只要参数里还能出现 `/`，就必须把参数展开成精确字符类，并在仓库里放同一份模板让 CI 能逐字断言。此前 80.2～80.7 只审到包内容与脚本输入，漏了白名单本身。

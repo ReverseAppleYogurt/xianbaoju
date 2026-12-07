@@ -252,6 +252,9 @@ function trustRootViolations(base, config, writable, forbidden) {
     // 必须和判定器一样受审批 + 逐字比对保护，防止无审批放宽 --now 路径校验。
     "deploy/scheduled-deploy.sh",
     "deploy/anchor-sync.sh",
+    // 2026-12-07 P0：sudoers 模板与安装它的 setup 脚本属权限入口，纳入逐字比对。
+    "deploy/cd-sudoers.conf",
+    "deploy/setup-server.sh",
   ];
   for (const file of trustFiles) {
     const before = gitShow(`${base}:${file}`);

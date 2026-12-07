@@ -67,6 +67,16 @@ function scaffold(name, opts = {}) {
     path.join(here, "..", "deploy", "anchor-sync.sh"),
     path.join(d, "deploy", "anchor-sync.sh")
   );
+  // 2026-12-07 P0：新增 sudoers 模板与安装脚本也必须在夹具中存在，
+  // 否则 gitShow(base:file) 返回 null 会被判定器 continue 跳过，负测形同虚设。
+  fs.copyFileSync(
+    path.join(here, "..", "deploy", "cd-sudoers.conf"),
+    path.join(d, "deploy", "cd-sudoers.conf")
+  );
+  fs.copyFileSync(
+    path.join(here, "..", "deploy", "setup-server.sh"),
+    path.join(d, "deploy", "setup-server.sh")
+  );
   // 审批条目来自真实 constraints.json。需要构造「基线无审批」场景时在此裁掉，
   // 用来验证防自批：同一次提交里加审批不能让判定器改动放行。
   const cfg = JSON.parse(fs.readFileSync(CONFIG, "utf8"));
@@ -254,6 +264,32 @@ runCase(
     ),
   1,
   "deploy/anchor-sync.sh",
+  { noApproval: true }
+);
+
+runCase(
+  "deploy/cd-sudoers.conf 无审批改动被抓",
+  (d) =>
+    fs.appendFileSync(
+      path.join(d, "deploy", "cd-sudoers.conf"),
+      "\n# injected sudoers wildcard\n",
+      "utf8"
+    ),
+  1,
+  "deploy/cd-sudoers.conf",
+  { noApproval: true }
+);
+
+runCase(
+  "deploy/setup-server.sh 无审批改动被抓",
+  (d) =>
+    fs.appendFileSync(
+      path.join(d, "deploy", "setup-server.sh"),
+      "\n# injected sudoers install change\n",
+      "utf8"
+    ),
+  1,
+  "deploy/setup-server.sh",
   { noApproval: true }
 );
 

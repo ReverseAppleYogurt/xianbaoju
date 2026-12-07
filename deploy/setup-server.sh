@@ -217,6 +217,13 @@ if [ ! -e /etc/xianbaoju/cd-package.hmac ]; then
   chown root:root /etc/xianbaoju/cd-package.hmac
   chmod 600 /etc/xianbaoju/cd-package.hmac
 fi
+# CD 降权 P0：sudoers 的 * 可匹配 /，evidence-* 之类通配会让 deploy 用户
+# 把 manifest 以 root 写进 /etc/sudoers.d 提权。模板只用 40 位 hex 精确参数。
+if [ -f /etc/sudoers.d/90-deploy-cd ]; then
+  cp -p /etc/sudoers.d/90-deploy-cd "/etc/sudoers.d/90-deploy-cd.bak-$(date -u +%Y%m%dT%H%M%SZ)"
+fi
+install -o root -g root -m 440 "$APP_DIR/deploy/cd-sudoers.conf" /etc/sudoers.d/90-deploy-cd
+visudo -c
 cat > /etc/cron.d/xianbaoju <<EOF
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
