@@ -278,6 +278,19 @@
         "expiresAt": "2026-12-31",
         "reason": "CD 降权 P0 复核：/etc/sudoers.d/90-deploy-cd 的 evidence-*、xianbaoju-*.manifest 等通配符中 sudoers 的 * 可匹配 /，deploy 用户（CD key）可用 install/rm 目标路径穿越把 manifest 写成 /etc/sudoers.d/99-evil 取得 root，降权目标未达成。批准新增 root-owned 精确 40-hex sudoers 模板并由 setup-server.sh 安装；check-cd.mjs 与负测逐字断言模板不含可穿越通配，check-diff-scope 把模板与判定器纳入 trustFiles。只扩大/加强门禁与权限约束，不改 rules 数组、不放宽 tests 既有断言或检查严格度。",
         "source": "用户 2026-12-07「授权全套（推荐）」明确授权 trust-root、sudoers 与 GitHub Secret 变更；独立评审/监督同日发现 P0 后用户要求继续，审批条目先单独提交并推送，判定器/工作流改动后提交，禁止同一提交自批。"
+      },
+      {
+        "files": [
+          ".github/workflows/cd.yml",
+          "deploy/cd-sudoers.conf",
+          "deploy/setup-server.sh",
+          "scripts/check-cd.mjs"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2026-12-07",
+        "expiresAt": "2026-12-31",
+        "reason": "CD 降权 R1 加固：终审发现 /tmp/xbj-deploy 为 deploy 可写父目录，虽不能取得 root，但可预置 evidence-<40hex> 符号链接劫持 root install，造成 sudo fail-closed 或权限误改。批准把 evidence 暂存父目录迁到 root-owned /var/lib/xianbaoju/cd-evidence，并同步 cd.yml、sudoers 模板、setup-server.sh 与 check-cd.mjs 的可证伪断言。只扩大/加强权限与门禁，不改 rules 数组、不放宽 tests 既有断言或检查严格度。",
+        "source": "用户 2026-12-07「推荐是否影响 github 的使用，不影响就授权按建议多agent完成」明确授权；审批条目先单独提交并推送，判定器/工作流/部署脚本改动后提交，禁止同一提交自批。"
       }
     ],
     "mustExist": [
