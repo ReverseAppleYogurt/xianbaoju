@@ -3903,3 +3903,65 @@
 - **观察 2（已知漂移）**：线上 `/srv/xianbaoju/deploy/setup-server.sh` 与仓库 `2d098e2` 哈希不一致，线上版本不安装 `cd-sudoers.conf`；属主 `root:root`、deploy 不可写，不构成本次提权路径。
   - **建议 3**：重跑 `setup-server.sh` 前，先在维护窗口把仓库版本安装到线上，并核对 `visudo -c`、`sudo -U deploy -l` 仍为 0 个 `*`；否则旧模板可能覆盖已收紧的 sudoers。
 - **教训**：**权限评审要顺着每个 sudo 命令看三层：参数字符类、父目录属主、目标文件名语义**。四路 workflow 绿只证明当前命令路径能跑，不证明攻击者控制父目录后仍安全；不提权的 DoS 面也要记录并给可执行建议。
+
+## 八十一、CD 降权落地的执行层陷阱：46/40 位校验、sudoers 精确命令、审批清单与引导脚本就位（2026-12-07）
+
+> 第八十章解决的是「CD 密钥能否拿到宿主机 root」的信任根；本章记录它前一段修复链里四个更机械、但同样能让 CD 全盘失败的坑：校验器把 40 位 SHA 当 46 位拒绝、sudoers 只认绝对路径、审批 reason 提到部署脚本但 files 没列、仓库修好的引导脚本没有同步到服务器。最终 `281b500` 四 workflow 全绿且 CD 五 SHA 对齐；但随后并发手动 CD 把锚点改到 `266c1c7`，再经第八十章收口到 `2d098e2`。**“CI 绿 / CD success / 仓库修好”都只是时间点事实，执行器、审批清单和线上锚点必须逐项对齐。**
+
+### 81.1 手展开的字符类必须数出来：46 个 `[0-9a-f]` 不是 40 位
+
+- **现象**：CD run 47748222272 在部署阶段输出 `FAIL --now package path not in queue canonical form: /tmp/xbj-deploy/queue/xianbaoju-a76d0fd83b51404aa9cc984c747c5ffa7c7f72af.tar.gz`，随即 `*** did not complete`。证据 `artifacts/cd-failure-2383243.log`。
+- **根因**：`deploy/scheduled-deploy.sh` 的 `--now` 校验用 `case` 手写了字符类，数成了 46 个 `[0-9a-f]`，而真实 SHA 是 40 位；合法包被自己的根脚本拒绝。
+- **修复**：改为锚定正则 `^/tmp/xbj-deploy/queue/xianbaoju-[0-9a-f]{40}\.tar\.gz$`，保留队列目录、前缀、后缀与 lowercase hex 全部约束。
+- **教训**：**手展开固定长度字符类属于“看起来严谨、实际极易数错”的写法**；能用 `{40}` 就别复制 40 次，并在静态门禁里补“46 位必须被拒”的反例，而不是只测正例。
+
+### 81.2 sudoers 是精确命令行：bare `env` / `bash` 会被判成未授权
+
+- **现象**：同一 CD 的验收阶段出现 `sudo: a password is required`；CI/Docker/E2E 都绿，只有 CD 失败。
+- **定位**：现场 `sudo -n -l -U deploy` 只放行 `/usr/bin/env DOMAIN=xianbaoju.com /usr/bin/bash /srv/xianbaoju/deploy/verify-deployment.sh`；`cd.yml` 写的是 `sudo -n env ... bash ...`。sudoers 按解析后的绝对路径与参数逐字匹配，bare 命令不在白名单内。证据 `artifacts/deploy-sudo-diagnose-20261207.txt`。
+- **修复**：`cd.yml` 改为 `sudo -n /usr/bin/env DOMAIN=xianbaoju.com /usr/bin/bash /srv/xianbaoju/deploy/verify-deployment.sh`，并在 `check-cd.mjs` 增加 `verify-sudoers-path` 断言与三个反例。
+- **教训**：**不要从“本机 sudo 能跑”推断 CD 用户能跑**；必须先 `sudo -l -U <deploy-user>` 看精确白名单，再把同一命令原文写进 workflow 与静态断言。
+
+### 81.3 审批 reason 不算 files：机器可读清单必须逐字列出每个路径
+
+- **现象**：独立评审判定 BLOCK：`9c5f92b` 审批的 reason 写了“部署脚本需约束 `--now` 参数格式”，但 `trustRootApprovals[].files` 只列了 `cd.yml` 与 `check-cd` 两个脚本，没有 `deploy/scheduled-deploy.sh`、`deploy/anchor-sync.sh`。
+- **判定依据**：`check-diff-scope.mjs` 的 `approvalCovers()` 只认 `approvedBy=human` + `files.includes(file)` + 未过期日期，且从 **base** 版 `constraints.json` 读审批；reason 里的自然语言不算授权。
+- **修复**：先单独提交并推送 `7fef65a`，把 deploy 脚本、checker 与负测全部列入 `files`；之后才提交 `281b500` 改判定器，未同提交自批。
+- **教训**：**审批条目是机器输入，不是会议纪要**；任何将要改写的信任根路径都必须进 `files` 数组，且与改动分两次推送。
+
+### 81.4 引导脚本在包外：仓库修好不等于服务器修好
+
+- **现象**：仓库 `266c1c7` 已把校验器改成 40 位，但 run 47754862389 / 47755383099 仍报同一个 46 位错误。服务器上的 `/srv/xianbaoju/deploy/scheduled-deploy.sh` 仍是旧版。
+- **根因**：`scheduled-deploy.sh` 是 CD 的解包执行器，位于它要部署的包之外；改仓库不会通过 CD 自动更新它，必须先带外安装。
+- **处置**：按 `docs/INDEX.md` 的 scp → 备份 → `sudo install -D -m 755` → `bash -n`/`grep` 复核流程，把 `scheduled-deploy.sh` 与 `anchor-sync.sh` 安装到服务器（mtime 2026-12-07 13:24），之后再跑的 CD 才真正使用新校验器。
+- **教训**：**先确认“执行器本身在哪”再谈修复生效**；包外引导脚本、sudoers 模板与 root-owned 固定脚本都必须单独核对 mtime、内容与可执行位。
+
+### 81.5 静态护栏必须抓“反向退化”，不能只写一行正确断言
+
+- **实现**：`check-cd.mjs` 增加 `queue-40-hex-canonical`（限定在 `--now` 分支内）与 `verify-sudoers-path`（过滤注释与 echo 诱饵）两类断言；`check-diff-scope.mjs` 把两个 deploy 脚本纳入 `trustFiles`。
+- **可证伪负测**：6 个新反例覆盖 `{40}`→`{46}`、去 `^` 锚点、放宽到 `A-F`，以及 bare `env`/`bash`、去 `sudo -n`、`/usr/bin/bash`→`/bin/bash`。`check-cd --self-test` 49/49 全捕获；`check-diff-scope.negative.mjs` 新增“deploy 脚本无审批改动被抓”与“有审批放行”成对用例，全套 42/42 PASS。
+- **教训**：**护栏的价值在于有人把它改回去时会红**；只断言“当前文件里有正确字符串”无法防退化，必须配 mutate 反例。
+
+### 81.6 本地 full verify 被并发端口占用：环境失败不能当代码失败
+
+- **现象**：本地 `verify --full` 在 `e2e-security` 失败，日志显示 `http://127.0.0.1:3200/api/health is already used`；同时另一个会话的 Next `start-server.js` 正占用 3200。证据 `artifacts/verify-20261207-132640.json`、`artifacts/verify-281b500-console.log`。
+- **判定**：这是本机环境冲突，不是提交回归；未杀掉他人进程，改以干净 runner 的 `artifacts/verify-ci-281b500.json` 为放行证据（`mode=full / ok=true / failed=0 / gitCommit=281b500 / 16 步 exit=0`）。
+- **教训**：**先读 `steps[].tail` 与端口占用，再决定是否改代码**；证据包诚实保留 `failed=1` 比删掉失败步骤更可审计。
+
+### 81.7 CD success 是时间点事实：dispatch SHA 与 workflow head SHA 可能不同
+
+- **现象**：run 47756387041 在 `281b500` 上成功，CD artifact 的 `deploy-sha-alignment-281b500...txt` 五处 SHA 全等于 `281b5009c26877bf020c2f1bb12fa06893e90fc8`；但随后 run 47756631395 的 `head_sha` 虽为 `281b500`，artifact 名却是 `cd-266c1c...`，说明 `workflow_dispatch` 的 `sha` 输入才是部署目标。线上锚点随后变成 `266c1c7`，再经第八十章收口到 `2d098e2`。
+- **教训**：**CD 的目标以 dispatch 输入和 artifact 名为准，不以 workflow_run.head_sha 为准**；某次 CD 成功只证明“那一刻五处对齐”，要回答“现在线上是什么”仍须现场读 `.deploy-anchor` 与 `scheduled-deploy.last`。
+
+### 81.8 未覆盖项与建议
+
+- **未覆盖 1**：回滚演练仍未在生环境执行。
+  - **建议 1**：需在非高峰申请 30 分钟维护窗口，按 `docs/BUG经验录.md` 22.4 的序列演练，演练前备份代码/DB/rollback tag。
+- **未覆盖 2**：本地 full verify 未在空闲端口重跑，原因是并发会话占用 3200。
+  - **建议 2**：待占用进程退出后用绝对路径 node/npm-cli 重跑；若仍失败再按步骤 tail 定位，不要直接改 E2E 断言。
+- **未覆盖 3**：本轮 `281b500` 的锚点已被后续合法 CD 覆盖，不能拿旧对齐文件 claim 当前线上版本。
+  - **建议 3**：需要当前线上版本时现场读 `.deploy-anchor`；若要恢复某个旧 SHA，用 `workflow_dispatch` 显式传 `sha`，部署后再核对五处对齐。
+
+### 81.9 一句话
+
+> CD 降权的最后一公里不是“提交代码”：要把 40 位写对、把 sudoers 原文抄准、把审批文件列全、把包外引导脚本装到服务器、把护栏反例跑通，并记住 dispatch SHA 才能决定线上锚点；四路绿和五 SHA 对齐只属于那一次部署。
