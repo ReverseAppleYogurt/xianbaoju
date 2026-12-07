@@ -26,14 +26,21 @@ const VERIFY_SUDOERS_NEEDLE =
 const QUEUE_CANONICAL_NEEDLE =
   "grep -Eq '^/tmp/xbj-deploy/queue/xianbaoju-[0-9a-f]{40}\\.tar\\.gz$'";
 const ARCHIVE_EXCLUDE_DEPLOY_NEEDLE = "':(exclude)deploy/'";
+const ARCHIVE_EXCLUDE_COMPOSE_NEEDLE = "':(exclude)docker-compose.yml'";
+const ARCHIVE_EXCLUDE_DOCKERFILE_NEEDLE = "':(exclude)Dockerfile'";
 const PACKAGE_PATH_GUARD_NEEDLE =
-  "'(^|/)(deploy|data|artifacts|\\.deploy-backup|\\.git)(/|$)|(^|/)\\.env|(^|/)\\.\\.(/|$)|^/'";
+  "'(^|/)(deploy|data|artifacts|\\.deploy-backup|\\.git)(/|$)|(^|/)\\.env|(^|/)\\.\\.(/|$)|^/|(^|/)docker-compose\\.yml$|(^|/)Dockerfile$'";
 const PACKAGE_LINK_GUARD_NEEDLE = "grep -Eq '^[lh]'";
 const HMAC_ENV_NEEDLE = "DEPLOY_PACKAGE_HMAC: ${{ secrets.DEPLOY_PACKAGE_HMAC }}";
 const HMAC_RUNNER_NEEDLE = 'openssl dgst -sha256 -hmac "$DEPLOY_PACKAGE_HMAC" -hex';
 const HMAC_MANIFEST_NEEDLE = "hmac_sha256=$pkg_hmac";
-const HMAC_SECRET_NEEDLE = 'HMAC_SECRET_FILE="${HMAC_SECRET_FILE:-/etc/xianbaoju/cd-package.hmac}"';
+const HMAC_SECRET_NEEDLE = "HMAC_SECRET_FILE=/etc/xianbaoju/cd-package.hmac";
+const HMAC_OWNER_NEEDLE = "hmac_owner=$(stat -c '%U:%G' \"$HMAC_SECRET_FILE\")";
+const HMAC_MODE_NEEDLE = "hmac_mode=$(stat -c '%a' \"$HMAC_SECRET_FILE\")";
 const HMAC_VERIFY_NEEDLE = 'openssl dgst -sha256 -hmac "$hmac_secret" -hex';
+const TRUSTED_COMPOSE_NEEDLE = "TRUSTED_COMPOSE=/etc/xianbaoju/docker-compose.yml";
+const COMPOSE_ARGS_NEEDLE =
+  'COMPOSE_ARGS=(-f "$TRUSTED_COMPOSE" --project-directory "$APP_DIR" --env-file "$APP_DIR/.env.local")';
 const KEEP_DIR_SYMLINK_NEEDLE = "--keep-directory-symlink";
 const argv = process.argv.slice(2);
 const selfTest = argv.includes("--self-test");
@@ -391,12 +398,22 @@ function runChecks(raw) {
   );
 
   // CD 降权 P0（2026-12-07）：CD 私钥不得通过上传任意包取得宿主机 root。
-  // runner 侧必须排除并拒绝 deploy/、链接、绝对路径与 ..，且用 GitHub Secret
-  // 中的 HMAC 密钥把 commit 与包内容绑定；服务端有同口径复核。
+  // runner 侧必须排除并拒绝 deploy/、compose/Dockerfile、链接、绝对路径与 ..，
+  // 且用 GitHub Secret 中的 HMAC 密钥把 commit 与包内容绑定；服务端有同口径复核。
   check(
     "archive-exclude-deploy",
     text.includes(ARCHIVE_EXCLUDE_DEPLOY_NEEDLE),
     "git archive 必须排除顶层 deploy/，避免 CD 包覆盖 root/cron 信任脚本"
+  );
+  check(
+    "archive-exclude-compose",
+    text.includes(ARCHIVE_EXCLUDE_COMPOSE_NEEDLE),
+    "git archive 必须排除顶层 docker-compose.yml，避免 CD 包控制 root docker 编排"
+  );
+  check(
+    "archive-exclude-dockerfile",
+    text.includes(ARCHIVE_EXCLUDE_DOCKERFILE_NEEDLE),
+    "git archive 必须排除顶层 Dockerfile，避免 CD 包控制 root 构建输入"
   );
   check(
     "package-hmac",
@@ -408,7 +425,7 @@ function runChecks(raw) {
   check(
     "package-entry-guard",
     text.includes(PACKAGE_PATH_GUARD_NEEDLE) && text.includes(PACKAGE_LINK_GUARD_NEEDLE),
-    "runner 侧必须拒绝 deploy/、绝对路径、.. 与符号/硬链接条目"
+    "runner 侧必须拒绝 deploy/、compose/Dockerfile、绝对路径、.. 与符号/硬链接条目"
   );
 
   const badUses = uses.filter(
@@ -467,7 +484,7 @@ const GOOD = [
   "        run: |",
   "          mkdir -p release",
   "          PKG=xianbaoju-$SHA.tar.gz",
-  "          git -c core.autocrlf=false archive HEAD -- . ':(exclude).env*' ':(exclude)data/' ':(exclude)artifacts/' ':(exclude).git' ':(exclude)deploy/' | tar -x -C release",
+  "          git -c core.autocrlf=false archive HEAD -- . ':(exclude).env*' ':(exclude)data/' ':(exclude)artifacts/' ':(exclude).git' ':(exclude)deploy/' ':(exclude)docker-compose.yml' ':(exclude)Dockerfile' | tar -x -C release",
   `          if tar -tzf "$PKG" | grep -Eq ${PACKAGE_PATH_GUARD_NEEDLE}; then exit 1; fi`,
   "          if tar -tvzf \"$PKG\" | grep -Eq '^[lh]'; then exit 1; fi",
   '          pkg_hmac=$( { printf \'commit=%s\\n\' "$SHA"; cat "$PKG"; } | openssl dgst -sha256 -hmac "$DEPLOY_PACKAGE_HMAC" -hex | awk \'{print $NF}\' )',
@@ -677,6 +694,14 @@ const BAD_CASES = [
     (s) => s.replace("deploy-sha-alignment-$SHA.txt", "alignment-$SHA.txt"),
   ],
   ["archive-exclude-deploy", (s) => s.replace(ARCHIVE_EXCLUDE_DEPLOY_NEEDLE, "':(exclude)docs/'")],
+  [
+    "archive-exclude-compose",
+    (s) => s.replace(ARCHIVE_EXCLUDE_COMPOSE_NEEDLE, "':(exclude)README.md'"),
+  ],
+  [
+    "archive-exclude-dockerfile",
+    (s) => s.replace(ARCHIVE_EXCLUDE_DOCKERFILE_NEEDLE, "':(exclude)README.md'"),
+  ],
   ["package-hmac", (s) => s.replace(HMAC_ENV_NEEDLE, "DEPLOY_PACKAGE_HMAC: plain-value")],
   ["package-hmac", (s) => s.replace(HMAC_MANIFEST_NEEDLE, "hmac_digest=$pkg_hmac")],
   ["package-hmac", (s) => s.replace(HMAC_RUNNER_NEEDLE, 'openssl dgst -sha256 "$PKG"')],
@@ -740,7 +765,31 @@ const DEPLOY_BAD_CASES = [
         "manifest_hmac=$(manifest_value sha256)"
       ),
   ],
-  ["deploy-tar-keep-dir-symlink", (s) => s.replace(KEEP_DIR_SYMLINK_NEEDLE, "--same-permissions")],
+  ["deploy-hmac-root-only", (s) => s.replace(HMAC_OWNER_NEEDLE, "hmac_owner=$(id -u)")],
+  [
+    "deploy-hmac-root-only",
+    (s) =>
+      s.replace(
+        '[ "$hmac_owner" = "root:root" ] && [ "$hmac_mode" = "600" ]',
+        '[ "$hmac_owner" = "deploy:deploy" ] && [ "$hmac_mode" = "600" ]'
+      ),
+  ],
+  [
+    "deploy-no-keep-dir-symlink",
+    (s) =>
+      s.replace(
+        'tar -xzf "$PKG" -C "$APP_DIR" --no-same-owner --no-same-permissions',
+        `tar -xzf "$PKG" -C "$APP_DIR" --no-same-owner --no-same-permissions ${KEEP_DIR_SYMLINK_NEEDLE}`
+      ),
+  ],
+  [
+    "deploy-compose-trust-root",
+    (s) => s.replace(TRUSTED_COMPOSE_NEEDLE, "TRUSTED_COMPOSE=/srv/xianbaoju/docker-compose.yml"),
+  ],
+  [
+    "deploy-compose-trust-root",
+    (s) => s.replace(COMPOSE_ARGS_NEEDLE, "COMPOSE_ARGS=(--env-file .env.local)"),
+  ],
 ];
 
 /** 部署脚本回滚路径的静态护栏：先还原旧文件，再清理新版本独有文件，且失败有真实兜底。 */
@@ -781,22 +830,36 @@ function runDeployChecks(raw) {
     nowIdx >= 0 && canonicalIdx > nowIdx && (elseIdx < 0 || canonicalIdx < elseIdx),
     "--now 分支必须用锚定的 40 位小写十六进制队列包路径校验（禁止 46 位或未锚定）"
   );
+  // 注释不能充当证据：服务端断言只看去掉注释后的代码。
+  const text = stripComments(src);
   check(
     "deploy-package-entry-guard",
-    src.includes(PACKAGE_PATH_GUARD_NEEDLE) && src.includes(PACKAGE_LINK_GUARD_NEEDLE),
-    "服务端解包前必须拒绝 deploy/、绝对路径、.. 与符号/硬链接条目"
+    text.includes(PACKAGE_PATH_GUARD_NEEDLE) && text.includes(PACKAGE_LINK_GUARD_NEEDLE),
+    "服务端解包前必须拒绝 deploy/、compose/Dockerfile、绝对路径、.. 与符号/硬链接条目"
   );
   check(
     "deploy-package-hmac",
-    src.includes(HMAC_SECRET_NEEDLE) &&
-      src.includes(HMAC_VERIFY_NEEDLE) &&
-      src.includes("manifest_hmac=$(manifest_value hmac_sha256)"),
-    "服务端必须用 root-only HMAC 密钥验证 manifest 的 commit 绑定签名后才可解包"
+    text.includes(HMAC_SECRET_NEEDLE) &&
+      text.includes(HMAC_VERIFY_NEEDLE) &&
+      text.includes("manifest_hmac=$(manifest_value hmac_sha256)"),
+    "服务端必须用硬编码 root-only HMAC 密钥验证 manifest 的 commit 绑定签名后才可解包"
   );
   check(
-    "deploy-tar-keep-dir-symlink",
-    src.includes(KEEP_DIR_SYMLINK_NEEDLE),
-    "root 解包必须带 --keep-directory-symlink，防止目录符号链接穿越"
+    "deploy-hmac-root-only",
+    text.includes(HMAC_OWNER_NEEDLE) &&
+      text.includes(HMAC_MODE_NEEDLE) &&
+      text.includes('[ "$hmac_owner" = "root:root" ] && [ "$hmac_mode" = "600" ]'),
+    "服务端必须断言 HMAC 密钥 owner=root:root 且 mode=600，否则拒绝部署"
+  );
+  check(
+    "deploy-no-keep-dir-symlink",
+    !text.includes(KEEP_DIR_SYMLINK_NEEDLE),
+    "root 解包不得使用 --keep-directory-symlink（该选项会保留目录链接并允许穿越）"
+  );
+  check(
+    "deploy-compose-trust-root",
+    text.includes(TRUSTED_COMPOSE_NEEDLE) && text.includes(COMPOSE_ARGS_NEEDLE),
+    "build/up 必须读取 root-owned 固定 compose，而不是包内 compose"
   );
   return rows;
 }

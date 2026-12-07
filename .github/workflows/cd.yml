@@ -161,7 +161,7 @@ jobs:
         if: steps.docs.outputs.skip == 'true'
         run: echo "::notice::CD skipped：纯文档或空提交，无运行时改动"
 
-      - name: 打包（git archive，排除 deploy/ / .env* / data / artifacts / .git）
+      - name: 打包（git archive，排除 root 信任路径与 .env* / data / artifacts / .git）
         if: steps.docs.outputs.skip != 'true'
         env:
           SHA: ${{ steps.target.outputs.sha }}
@@ -173,15 +173,19 @@ jobs:
           test "$(git rev-parse HEAD)" = "$SHA" || { echo "::error::HEAD != 目标 SHA"; exit 1; }
           PKG="xianbaoju-$SHA.tar.gz"
           MANIFEST="xianbaoju-$SHA.manifest"
+          # deploy/、docker-compose.yml、Dockerfile 是 root cron/sudoers/docker 信任的输入，
+          # 必须由服务器 root-only 副本单独安装，不能随 CD 包下发。
           git -c core.autocrlf=false archive --format=tar.gz --output="$PKG" HEAD -- . \
             ':(exclude).env*' \
             ':(exclude)data/' \
             ':(exclude)artifacts/' \
             ':(exclude).git' \
             ':(exclude).deploy-backup/' \
-            ':(exclude)deploy/'
+            ':(exclude)deploy/' \
+            ':(exclude)docker-compose.yml' \
+            ':(exclude)Dockerfile'
           # 与 scheduled-deploy.sh 的禁令同口径，服务端解包前再查一遍。
-          if tar -tzf "$PKG" | grep -Eq '(^|/)(deploy|data|artifacts|\.deploy-backup|\.git)(/|$)|(^|/)\.env|(^|/)\.\.(/|$)|^/'; then
+          if tar -tzf "$PKG" | grep -Eq '(^|/)(deploy|data|artifacts|\.deploy-backup|\.git)(/|$)|(^|/)\.env|(^|/)\.\.(/|$)|^/|(^|/)docker-compose\.yml$|(^|/)Dockerfile$'; then
             echo "::error::包内含禁用路径"; exit 1
           fi
           if tar -tvzf "$PKG" | grep -Eq '^[lh]'; then

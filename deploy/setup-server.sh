@@ -209,6 +209,14 @@ chmod 600 /var/log/xianbaoju-worker.log /var/log/xianbaoju-health.log /var/log/x
 touch /var/log/xianbaoju-low-price-digest.log
 chmod 600 /var/log/xianbaoju-low-price-digest.log
 chmod +x "$APP_DIR"/deploy/*.sh
+# CD 降权 P0：root-only 信任根目录与 HMAC 密钥占位。密钥值由 GitHub Secret 对应的
+# 安装流程写入，仓库与脚本都不保存明文；空文件会让 scheduled-deploy.sh fail-closed。
+install -d -o root -g root -m 700 /etc/xianbaoju
+if [ ! -e /etc/xianbaoju/cd-package.hmac ]; then
+  : > /etc/xianbaoju/cd-package.hmac
+  chown root:root /etc/xianbaoju/cd-package.hmac
+  chmod 600 /etc/xianbaoju/cd-package.hmac
+fi
 cat > /etc/cron.d/xianbaoju <<EOF
 SHELL=/bin/bash
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin

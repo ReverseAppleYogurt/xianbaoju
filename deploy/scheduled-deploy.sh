@@ -32,7 +32,9 @@ LAST="$STATE_DIR/scheduled-deploy.last"
 UPSTREAM_CONF="${UPSTREAM_CONF:-/etc/nginx/conf.d/xianbaoju-upstream.conf}"
 UPSTREAM_TMP="$STATE_DIR/xianbaoju-upstream.tmp"
 NGINX_SITE="${NGINX_SITE:-/etc/nginx/sites-available/xianbaoju}"
-HMAC_SECRET_FILE="${HMAC_SECRET_FILE:-/etc/xianbaoju/cd-package.hmac}"
+# 信任根路径硬编码：不允许环境变量把验签密钥重定向到 deploy 可控文件。
+HMAC_SECRET_FILE=/etc/xianbaoju/cd-package.hmac
+TRUSTED_COMPOSE=/etc/xianbaoju/docker-compose.yml
 DRAIN_SEC="${DRAIN_SEC:-30}"
 MIN_FREE_GB="${MIN_FREE_GB:-12}"
 LOG="${LOG:-/var/log/xianbaoju-scheduled-deploy.log}"
@@ -76,9 +78,10 @@ fi
 MANIFEST="${PKG%.tar.gz}.manifest"
 [ -s "$MANIFEST" ] || { log "FAIL missing evidence manifest: $MANIFEST"; exit 2; }
 # CD 降权 P0：先验证包内容与 commit 绑定 HMAC，再做任何 root 解包/构建。
-# 入口约束：拒绝 deploy/（root cron/sudoers 信任目录）、绝对路径、..、链接条目。
-if tar -tzf "$PKG" | grep -Eq '(^|/)(deploy|data|artifacts|\.deploy-backup|\.git)(/|$)|(^|/)\.env|(^|/)\.\.(/|$)|^/'; then
-  log "FAIL package contains forbidden paths (deploy/data/.env/artifacts/.git/dotdot/absolute)"
+# 入口约束：拒绝 deploy/（root cron/sudoers 信任目录）、compose/Dockerfile（root docker 信任输入）、
+# 绝对路径、.. 与链接条目。
+if tar -tzf "$PKG" | grep -Eq '(^|/)(deploy|data|artifacts|\.deploy-backup|\.git)(/|$)|(^|/)\.env|(^|/)\.\.(/|$)|^/|(^|/)docker-compose\.yml$|(^|/)Dockerfile$'; then
+  log "FAIL package contains forbidden paths (deploy/compose/Dockerfile/data/.env/artifacts/.git/dotdot/absolute)"
   exit 2
 fi
 if tar -tvzf "$PKG" | grep -Eq '^[lh]'; then
@@ -95,6 +98,10 @@ manifest_digest=$(manifest_value sha256)
 [ -n "$manifest_digest" ] && [ "$actual_sha" = "$manifest_digest" ] ||
   { log "FAIL package sha256 mismatch"; exit 2; }
 [ -r "$HMAC_SECRET_FILE" ] || { log "FAIL HMAC secret missing: $HMAC_SECRET_FILE"; exit 2; }
+hmac_owner=$(stat -c '%U:%G' "$HMAC_SECRET_FILE")
+hmac_mode=$(stat -c '%a' "$HMAC_SECRET_FILE")
+[ "$hmac_owner" = "root:root" ] && [ "$hmac_mode" = "600" ] ||
+  { log "FAIL HMAC secret not root-only: owner=$hmac_owner mode=$hmac_mode"; exit 2; }
 hmac_secret=$(cat "$HMAC_SECRET_FILE")
 expected_hmac=$( { printf 'commit=%s\n' "$manifest_sha"; cat "$PKG"; } | openssl dgst -sha256 -hmac "$hmac_secret" -hex | awk '{print $NF}' )
 manifest_hmac=$(manifest_value hmac_sha256)
@@ -230,19 +237,24 @@ if tar -tvzf "$PKG" | awk '{ p = substr($1, 1, 10); if (substr(p,4,1) ~ /[sS]/ |
   log "FAIL package contains setuid/setgid bits"
   exit 2
 fi
-tar -xzf "$PKG" -C "$APP_DIR" --no-same-owner --no-same-permissions --keep-directory-symlink || fail "unpack package"
+# 不加 --keep-directory-symlink：tar 默认用真实目录替换既有目录符号链接，
+# 避免 APP_DIR 内遗留链接把 root 解包写出代码树。
+tar -xzf "$PKG" -C "$APP_DIR" --no-same-owner --no-same-permissions || fail "unpack package"
 chmod +x "$APP_DIR"/deploy/*.sh
 # Keep a stable tag pointing at the pre-build image. Three services share one
 # `latest` tag, so each build overwrites it and the old image ID may be pruned.
 docker tag ciying-xianbao:latest ciying-xianbao:rollback 2>/dev/null ||
   log "WARN no previous latest to tag as rollback"
-(cd "$APP_DIR" && docker compose --env-file .env.local build web web-g backup) >>"$LOG" 2>&1 ||
+# root-owned 固定 compose：CD 包不能提供 docker 的信任输入；相对路径仍按 APP_DIR 解析。
+COMPOSE_ARGS=(-f "$TRUSTED_COMPOSE" --project-directory "$APP_DIR" --env-file "$APP_DIR/.env.local")
+[ -f "$TRUSTED_COMPOSE" ] || fail "trusted compose missing: $TRUSTED_COMPOSE"
+(cd "$APP_DIR" && docker compose "${COMPOSE_ARGS[@]}" build web web-g backup) >>"$LOG" 2>&1 ||
   fail "docker compose build"
 
 # start the STANDBY SERVICE on the idle port; the old container keeps serving traffic.
 # Two separate compose services are essential: reusing one service with a changed
 # container_name makes compose Recreate (i.e. stop) the live container first.
-(cd "$APP_DIR" && docker compose --env-file .env.local up -d --no-deps --wait "$STANDBY_SERVICE") >>"$LOG" 2>&1 ||
+(cd "$APP_DIR" && docker compose "${COMPOSE_ARGS[@]}" up -d --no-deps --wait "$STANDBY_SERVICE") >>"$LOG" 2>&1 ||
   fail "start standby service $STANDBY_SERVICE"
 sb=""
 for _ in $(seq 1 12); do
