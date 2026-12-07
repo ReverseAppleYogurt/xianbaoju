@@ -79,6 +79,14 @@ mutant(
 );
 
 mutant(
+  "清理命令放到 trusted compose build 之后被抓",
+  base.replace(
+    "  docker builder prune -af",
+    '  (cd "$APP_DIR" && docker compose "${COMPOSE_ARGS[@]}" build web web-g backup) >>"$LOG" 2>&1 || true\n  docker builder prune -af'
+  )
+);
+
+mutant(
   "GB 折算改为向上取整被抓",
   base.replace(
     "free_gb=$(( ${free_mb:-0} / 1024 ))",

@@ -46,7 +46,10 @@ const LT_RE = /\[\s*"\$\{free_gb:-0\}"\s+-lt\s+"\$MIN_FREE_GB"\s*\]/;
 const HARD_GE3_RE = /\[\s*"\$\{free_gb:-0\}"\s+-ge\s+3\s*\]/;
 const BUILDER_RE = /^\s*docker\s+builder\s+prune\s+-af\b/;
 const IMAGE_RE = /^\s*docker\s+image\s+prune\s+-f\b/;
-const BUILD_RE = /docker compose --env-file \.env\.local build/;
+// 兼容两种 root 构建调用：旧的单行 env-file，与 CD 降权后的 root-owned compose
+// 参数数组。两种都必须满足「清理在 build 之前」，不能因写法变化而放行。
+const BUILD_RE =
+  /docker\s+compose\s+(?:--env-file\s+\.env\.local|"\$\{COMPOSE_ARGS\[@\]\}")\s+build\s/;
 
 check("script-readable", !readError, readError || `读取 ${target}`);
 
