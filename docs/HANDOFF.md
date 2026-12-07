@@ -31,17 +31,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=83c3f02 branch=feat/material-click-attribution generated=2026-12-07T15:18:59.757Z -->
-- 采集时间：`2026-12-07T15:18:59.757Z`
-- HEAD：`83c3f02`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 2 / behind 0）
-- 工作树：14 个改动（M docs/BUG经验录.md、 M docs/INDEX.md、 M docs/ci-suggestions.md、 M scripts/affiliate-backfill.mjs、 M src/lib/affiliate.ts、 M src/lib/ingest.ts、 M src/lib/jd-union-pure.ts、 M src/lib/jd-union.ts …）
+<!-- head=7206007 branch=feat/material-click-attribution generated=2026-12-07T15:19:54.601Z -->
+- 采集时间：`2026-12-07T15:19:54.601Z`
+- HEAD：`7206007`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 3 / behind 0）
+- 工作树：15 个改动（M docs/BUG经验录.md、 M docs/INDEX.md、 M docs/ci-suggestions.md、 M scripts/affiliate-backfill.mjs、 M scripts/handoff-status.mjs、 M src/lib/affiliate.ts、 M src/lib/ingest.ts、 M src/lib/jd-union-pure.ts …）
 - 本地最新验证：`artifacts/verify-20261207-213505.json` mode=`full` ok=`false`；失败步骤：test(1)、build(1)
 - 最近提交：
+  - `7206007` 2026-12-07 23:19:00 +0800 docs(handoff): 刷新提交后的现场状态区块
   - `83c3f02` 2026-12-07 23:18:48 +0800 docs(handoff): 增加可刷新的接手快照与现场校验脚本
   - `0a30d39` 2026-12-07 22:04:19 +0800 fix(affiliate): 隔离 stat 依赖以满足测试导入契约
   - `154c8e1` 2026-12-07 21:48:58 +0800 feat(affiliate): 增加物料广告点击归因并收严 /link 白名单
   - `5de19e2` 2026-12-07 21:47:07 +0800 chore: merge remote R1 evidence dir approval
-  - `b016793` 2026-12-07 21:29:55 +0800 chore(governance): approve R1 evidence dir hardening
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -63,8 +63,8 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 
 - `test` 失败：752 个用例中 1 个失败；`build` 失败：`src/lib/material-click.ts(80,11)` TS2322 —— `MaterialClickDeps.recordStat` 在类型上是必填，注入值却是可选函数。修复方向：把依赖类型改为可选（或在组装处补默认实现），改完先跑 `typecheck` 与目标测试，再跑 `verify --full`。
 - `build` 红会让后续 smoke / contract / e2e 全部跳过（本次 16 步中后 7 步为 `-`），不能据此判断这些阶段通过。
-- 未提交改动共 14 个文件：`docs/BUG经验录.md`、`docs/INDEX.md`、`docs/ci-suggestions.md`、`scripts/affiliate-backfill.mjs`、`src/lib/{affiliate,ingest,jd-union-pure,jd-union,openapi-parse}.ts`、`tests/{affiliate-backfill-coverage,affiliate,jd-union,openapi-parse}.test.ts`、`tests/support/affiliate-backfill-mock.mjs`。外加本轮的 `scripts/handoff-status.mjs`、`docs/HANDOFF.md`。
-- 已提交但**未推送**：`154c8e1`（物料广告点击归因 + 收严 `/link` 白名单）、`0a30d39`（隔离 stat 依赖以满足测试导入契约）；本地领先 `origin/feat/material-click-attribution` 1 个提交。
+- 未提交改动共 14 个文件：`docs/BUG经验录.md`、`docs/INDEX.md`、`docs/ci-suggestions.md`、`scripts/affiliate-backfill.mjs`、`src/lib/{affiliate,ingest,jd-union-pure,jd-union,openapi-parse}.ts`、`tests/{affiliate-backfill-coverage,affiliate,jd-union,openapi-parse}.test.ts`、`tests/support/affiliate-backfill-mock.mjs`。本轮的 `scripts/handoff-status.mjs` 与 `docs/HANDOFF.md` 已随 `83c3f02` / `7206007` 提交，不在上面清单里。
+- 已提交但**未推送**：`0a30d39`（隔离 stat 依赖）、`83c3f02` + `7206007`（接手文档）；`154c8e1`（物料广告点击归因 + 收严 `/link` 白名单）已在远端。本地领先 `origin/feat/material-click-attribution` 3 个提交。
 - 另有一条**已确认但未落地的观察**：`docs/INDEX.md` 头部记录线上锚点是 `2d098e2`，实际服务器 `.deploy-anchor` 是 `b016793`。这正是本文存在的理由——历史锚点段只作审计，不作现状。
 
 ---

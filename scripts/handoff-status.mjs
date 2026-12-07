@@ -129,7 +129,11 @@ const snapshot = () => {
     }
   }
 
-  const dirty = git(["status", "--porcelain=v1"]).out.split(/\r?\n/).filter(Boolean);
+  // 快照载体自身不计入「待接手改动」，否则每次刷新都会把自己算进去，读者无法判断真实待办
+  const dirty = git(["status", "--porcelain=v1"])
+    .out.split(/\r?\n/)
+    .filter(Boolean)
+    .filter((line) => !line.includes("docs/HANDOFF.md"));
   const commits = git(["log", "-5", "--format=%h%x09%ci%x09%s"])
     .out.split(/\r?\n/)
     .filter(Boolean)
