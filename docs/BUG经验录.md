@@ -3875,8 +3875,8 @@
 
 - **未覆盖 1**：`ubuntu` 与 `lighthouse` 仍保留 `NOPASSWD:ALL`，它们是人工管理通道，不是 CD 密钥路径；本轮没有可用口令安全收口。
   - **建议 1（需人类执行）**：在控制台或带外会话确认人工 sudo 新路径后，把这两个账号改为固定命令白名单或要求 TTY 口令；先验证不会影响应急登录再撤销 `NOPASSWD:ALL`。
-- **未覆盖 2**：sudoers 仍用 `xianbaoju-*.tar.gz` 通配，真正约束由 `scheduled-deploy.sh` 的 40-hex 锚定正则承担。
-  - **建议 2（推荐）**：把 sudoers 白名单改成完整 `xianbaoju-[0-9a-f]{40}.tar.gz` 形态（需 sudoers 语法验证），保留脚本内二重校验形成纵深防御。
+- **未覆盖 2（已由 80.10 修复）**： sudoers 仍用 `xianbaoju-*.tar.gz` 通配，真正约束由 `scheduled-deploy.sh` 的 40-hex 锚定正则承担。
+  - **建议 2（已落地）**： sudoers 白名单改成 40 个 `[0-9a-f]` 字符类的完整形态（sudoers 不支持 `{40}` 量词），保留脚本内二重校验形成纵深防御。
 - **未覆盖 3**：HMAC Secret 轮换需要同时更新 GitHub Secret 与服务器 root-only 文件，本轮只做首次建立。
   - **建议 3**：按现有 `gh-set-secret.ps1` + `sudo install -m 600` 流程定期轮换；轮换窗口内旧包会 fail-closed，属于预期行为。
 - **未覆盖 4**：Docker 未启用 `userns-remap`，容器 root 与宿主 root 仍同 uid；本轮靠 trusted compose 消除宿主根挂载，不是内核级隔离。
@@ -3893,3 +3893,13 @@
 - **修正**：新增 `deploy/cd-sudoers.conf`，所有参数由 `*` 改成 40 个 `[0-9a-f]` 字符类（如 `xianbaoju-[0-9a-f]…[0-9a-f].manifest`），`*` 个数为 0；证据回传目标必须写全 `evidence-<40hex>/<固定文件名>`，只写目录会让 CD 的 `install` 被拒。`setup-server.sh` 安装该模板并先备份、再 `visudo -c`。`deploy/cd-sudoers.conf` 与 `setup-server.sh` 纳入 `check-diff-scope` 的 `trustFiles`，`check-cd.mjs` 增 8 条可证伪断言与 10 个反例。
 - **验收**：服务器 `visudo -c` 四项 parsed OK；穿越 `install` / `rm` / 包路径全部 `RC=1`，四个合法证据文件目标、合法 40-hex 包/锚点路径全部 `RC=0`，41 位 hex `RC=1`；首次收紧曾因只写目录导致 CD 在 `DEPLOY_OK` 后回传失败，补文件名后修复。备份 `/etc/sudoers.d/90-deploy-cd.bak-p0-20261207T084939Z` 可回滚。
 - **教训**：**sudoers 白名单的“固定命令”不等于“固定参数”**；只要参数里还能出现 `/`，就必须把参数展开成精确字符类，并在仓库里放同一份模板让 CI 能逐字断言。此前 80.2～80.7 只审到包内容与脚本输入，漏了白名单本身。
+
+### 80.11 终审追加：白名单闭合后还要审父目录属主与目标文件名语义
+
+- **现象**：`2d098e2` 终审确认 CD key 不能取得 root，但 `/tmp/xbj-deploy` 仍是 `deploy:deploy 0775` 可写父目录。`deploy` 可预置 `evidence-<40hex>` 为指向 `/etc/sudoers.d` 的符号链接，再借已放行的 root `install` 写入该目录。
+- **边界**：四个证据目标中有三个文件名含 `.`，sudoers.d 会跳过含 `.` 的文件；唯一无点号的 `deploy-anchor` 源是 root-owned `.deploy-anchor`，deploy 无法注入合法 sudoers 规则。因此该路径**不能提权**，但可写无效规则导致 sudo fail-closed，或用 `install -d` 把 `/etc/sudoers.d` 权限改宽，造成 CD/运维阻断，属非提权残留风险。
+- **建议 1（推荐，需新审批条目）**：把证据暂存父目录迁到 root-owned 且 deploy 不可写的路径（如 `/var/lib/xianbaoju/cd-evidence`，`root:root 0750`），`cd.yml`、`cd-sudoers.conf` 与 `check-cd.mjs` 同步改；或仿 `anchor-sync.sh` 增加 root-owned `evidence-publish.sh <40hex> <type>`，脚本内用 `realpath` 校验前缀并 `test -L` 拒绝链接，sudoers 只放行该脚本。
+- **建议 2（防回归）**：在 `check-cd.mjs` 增加“证据父目录不得 deploy 可写 / install 必须经 root-owned 包装”的可证伪断言与负测；按治理要求先单独提交 `trustRootApprovals` 审批条目，再改判定器与工作流，禁止同一提交自批。
+- **观察 2（已知漂移）**：线上 `/srv/xianbaoju/deploy/setup-server.sh` 与仓库 `2d098e2` 哈希不一致，线上版本不安装 `cd-sudoers.conf`；属主 `root:root`、deploy 不可写，不构成本次提权路径。
+  - **建议 3**：重跑 `setup-server.sh` 前，先在维护窗口把仓库版本安装到线上，并核对 `visudo -c`、`sudo -U deploy -l` 仍为 0 个 `*`；否则旧模板可能覆盖已收紧的 sudoers。
+- **教训**：**权限评审要顺着每个 sudo 命令看三层：参数字符类、父目录属主、目标文件名语义**。四路 workflow 绿只证明当前命令路径能跑，不证明攻击者控制父目录后仍安全；不提权的 DoS 面也要记录并给可执行建议。
