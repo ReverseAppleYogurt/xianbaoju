@@ -221,6 +221,18 @@
         "expiresAt": "2026-12-31",
         "reason": "多 agent 扫描治理项：扩大 check-diff-scope 的 trustFiles 覆盖 docker.yml、check-constraints、check-guards、check-docs-structure 与负测；把 package.json 的测试列表纳入机器基线；收紧 check-cd 验收失败传播断言；把 reset-password E2E 接入 verify 与 check-evidence；修正 cd.yml 超时预算。只扩大/加强门禁与证据判定，不放宽 rules 数组、tests 既有断言、检查严格度或既有 verify 判定。",
         "source": "用户 2026-12-07「授权，按建议走」明确批准推荐批次 R03/R04/R10/R14/R15/R06/R07/R21 与文档当前态同步；审批条目先单独提交并推送，判定器/工作流改动后提交，禁止同一提交自批。"
+      },
+      {
+        "files": [
+          ".github/workflows/cd.yml",
+          "scripts/check-cd.mjs",
+          "scripts/check-cd.negative.mjs"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2026-12-07",
+        "expiresAt": "2026-12-31",
+        "reason": "CD 部署密钥降权：把 CD 登录身份从 ubuntu（NOPASSWD:ALL）换成专用 deploy 用户 + 受限 sudoers 白名单。为消除 sudoers 白名单的四条绕过路径，cd.yml 需把 verify-deployment.sh 改绝对路径、把 ANCHOR_SYNC 的 sudo bash -s heredoc 改为 root-owned 固定脚本调用；check-cd.mjs 的 anchor-sync 断言需同步支持固定脚本形态并补负测；部署脚本需约束 --now 参数格式并以安全解包选项处理 tar 包。只加强认证与门禁，不放宽 rules 数组、tests 既有断言、检查严格度或既有 verify 判定。",
+        "source": "用户 2026-12-07 在「独立评审+监督判定需改信任根，是否授权」问题中明确选择「授权全套（推荐）」，授权写入本审批条目并单独提交推送，待其进入基线后再改 cd.yml/判定器/部署脚本，禁止同一提交自批。"
       }
     ],
     "mustExist": [
