@@ -31,17 +31,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=0a30d39 branch=feat/material-click-attribution generated=2026-12-07T15:18:07.852Z -->
-- 采集时间：`2026-12-07T15:18:07.852Z`
-- HEAD：`0a30d39`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 1 / behind 0）
-- 工作树：18 个改动（M AGENTS.md、 M docs/BUG经验录.md、 M docs/INDEX.md、 M docs/ci-suggestions.md、 M docs/会话交接.md、 M scripts/affiliate-backfill.mjs、 M src/lib/affiliate.ts、 M src/lib/ingest.ts …）
+<!-- head=83c3f02 branch=feat/material-click-attribution generated=2026-12-07T15:18:59.757Z -->
+- 采集时间：`2026-12-07T15:18:59.757Z`
+- HEAD：`83c3f02`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 2 / behind 0）
+- 工作树：14 个改动（M docs/BUG经验录.md、 M docs/INDEX.md、 M docs/ci-suggestions.md、 M scripts/affiliate-backfill.mjs、 M src/lib/affiliate.ts、 M src/lib/ingest.ts、 M src/lib/jd-union-pure.ts、 M src/lib/jd-union.ts …）
 - 本地最新验证：`artifacts/verify-20261207-213505.json` mode=`full` ok=`false`；失败步骤：test(1)、build(1)
 - 最近提交：
+  - `83c3f02` 2026-12-07 23:18:48 +0800 docs(handoff): 增加可刷新的接手快照与现场校验脚本
   - `0a30d39` 2026-12-07 22:04:19 +0800 fix(affiliate): 隔离 stat 依赖以满足测试导入契约
   - `154c8e1` 2026-12-07 21:48:58 +0800 feat(affiliate): 增加物料广告点击归因并收严 /link 白名单
   - `5de19e2` 2026-12-07 21:47:07 +0800 chore: merge remote R1 evidence dir approval
   - `b016793` 2026-12-07 21:29:55 +0800 chore(governance): approve R1 evidence dir hardening
-  - `6395f64` 2026-12-07 21:21:59 +0800 docs: 记录微博 Connect 21322 与反代跳转经验 ch82
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
