@@ -57,6 +57,16 @@ function scaffold(name, opts = {}) {
     path.join(here, "..", ".github", "workflows", "docker.yml"),
     path.join(d, ".github", "workflows", "docker.yml")
   );
+  // 2026-12-07：deploy 脚本进入 trustFiles，夹具必须有，否则 gitShow(base:file) 返回 null 会跳过负测。
+  fs.mkdirSync(path.join(d, "deploy"), { recursive: true });
+  fs.copyFileSync(
+    path.join(here, "..", "deploy", "scheduled-deploy.sh"),
+    path.join(d, "deploy", "scheduled-deploy.sh")
+  );
+  fs.copyFileSync(
+    path.join(here, "..", "deploy", "anchor-sync.sh"),
+    path.join(d, "deploy", "anchor-sync.sh")
+  );
   // 审批条目来自真实 constraints.json。需要构造「基线无审批」场景时在此裁掉，
   // 用来验证防自批：同一次提交里加审批不能让判定器改动放行。
   const cfg = JSON.parse(fs.readFileSync(CONFIG, "utf8"));
@@ -218,6 +228,55 @@ runCase(
   1,
   "scripts/check-diff-scope.mjs",
   { noApproval: true }
+);
+
+// 2026-12-07：deploy 执行脚本进入 trustFiles 后，无审批改动必须被抓；有审批改动必须放行。
+runCase(
+  "deploy/scheduled-deploy.sh 无审批改动被抓",
+  (d) =>
+    fs.appendFileSync(
+      path.join(d, "deploy", "scheduled-deploy.sh"),
+      "\n# injected queue guard change\n",
+      "utf8"
+    ),
+  1,
+  "deploy/scheduled-deploy.sh",
+  { noApproval: true }
+);
+
+runCase(
+  "deploy/anchor-sync.sh 无审批改动被抓",
+  (d) =>
+    fs.appendFileSync(
+      path.join(d, "deploy", "anchor-sync.sh"),
+      "\n# injected anchor change\n",
+      "utf8"
+    ),
+  1,
+  "deploy/anchor-sync.sh",
+  { noApproval: true }
+);
+
+runCase(
+  "受审批覆盖的 deploy 脚本改动放行",
+  (d) =>
+    fs.appendFileSync(
+      path.join(d, "deploy", "scheduled-deploy.sh"),
+      "\n# pre-approved guard change\n",
+      "utf8"
+    ),
+  0,
+  null,
+  {
+    approval: [
+      {
+        files: ["deploy/scheduled-deploy.sh", "deploy/anchor-sync.sh"],
+        approvedBy: "human",
+        approvedAt: "2026-12-07",
+        expiresAt: "2026-12-31",
+      },
+    ],
+  }
 );
 
 // 2026-11-23 quotepath 修复的成对负测：中文名在白名单内放行、不在白名单内仍抓。

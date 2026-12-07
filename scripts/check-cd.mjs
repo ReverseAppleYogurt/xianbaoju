@@ -21,6 +21,10 @@ import { fileURLToPath } from "node:url";
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const CD_PATH = join(ROOT, ".github", "workflows", "cd.yml");
 const DEPLOY_PATH = join(ROOT, "deploy", "scheduled-deploy.sh");
+const VERIFY_SUDOERS_NEEDLE =
+  "sudo -n /usr/bin/env DOMAIN=xianbaoju.com /usr/bin/bash /srv/xianbaoju/deploy/verify-deployment.sh";
+const QUEUE_CANONICAL_NEEDLE =
+  "grep -Eq '^/tmp/xbj-deploy/queue/xianbaoju-[0-9a-f]{40}\\.tar\\.gz$'";
 const argv = process.argv.slice(2);
 const selfTest = argv.includes("--self-test");
 const asJson = argv.includes("--json");
@@ -235,6 +239,12 @@ function runChecks(raw) {
       verifyInvokeLines.every((line) => /\|\|\s*exit\s+[12]/i.test(line)),
     "每条 verify-deployment.sh 调用都必须带 || exit 1（echo 文案不算）"
   );
+  check(
+    "verify-sudoers-path",
+    verifyInvokeLines.length > 0 &&
+      verifyInvokeLines.every((line) => line.includes(VERIFY_SUDOERS_NEEDLE)),
+    "verify-deployment.sh 必须按 sudoers 白名单用 sudo -n /usr/bin/env DOMAIN=... /usr/bin/bash 绝对路径调用（echo 文案不算）"
+  );
   const deadlineSeconds = Number(
     text.match(/deadline=\$\(\(\s*\$\(date \+%s\)\s*\+\s*(\d+)\s*\)\)/)?.[1] || 0
   );
@@ -433,7 +443,7 @@ const GOOD = [
   '          SHA="${{ github.sha }}"',
   '          remote_retry() { local rc attempt=1; until "$@"; do rc=$?; [ "$attempt" -ge 3 ] && return "$rc"; attempt=$((attempt + 1)); sleep 5; done; }',
   "          bash scripts/scheduled-deploy.sh",
-  "          bash scripts/verify-deployment.sh || exit 1",
+  `          ${VERIFY_SUDOERS_NEEDLE} || exit 1`,
   '          EVIDENCE_DIR="artifacts/cd-$SHA"',
   '          mkdir -p "$EVIDENCE_DIR"',
   "          deploy_rc=0",
@@ -456,7 +466,7 @@ const GOOD = [
   '          if [ "$anchor_sha" != "$SHA" ]; then exit 1; fi',
   '          { echo "target_sha=$SHA"; echo "last_sha=$last_sha"; echo "anchor_sha=$anchor_sha"; echo "manifest_sha=$manifest_sha"; echo "runner_sha=$runner_sha"; } > "$EVIDENCE_DIR/deploy-sha-alignment-$SHA.txt"',
   "          set -o pipefail",
-  '          bash scripts/verify-deployment.sh | tee "artifacts/cd-$SHA/verify-deployment-$SHA.log" || exit 1',
+  `          ${VERIFY_SUDOERS_NEEDLE} | tee "artifacts/cd-$SHA/verify-deployment-$SHA.log" || exit 1`,
   '          echo "PASS sha=$SHA verify=deploy/verify-deployment.sh"',
   "          collect_rc=0",
   '          if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then exit 1; fi',
@@ -505,6 +515,30 @@ const BAD_CASES = [
   ["no-hardcoded-password", (s) => `${s}\n          PASSWORD: hunter2\n`],
   ["call-scheduled-deploy", (s) => s.replaceAll("scheduled-deploy.sh", "deploy.sh")],
   ["call-verify-deployment", (s) => s.replaceAll("verify-deployment.sh", "check.sh")],
+  [
+    "verify-sudoers-path",
+    (s) =>
+      s.replaceAll(
+        VERIFY_SUDOERS_NEEDLE,
+        "sudo -n env DOMAIN=xianbaoju.com bash /srv/xianbaoju/deploy/verify-deployment.sh"
+      ),
+  ],
+  [
+    "verify-sudoers-path",
+    (s) =>
+      s.replaceAll(
+        VERIFY_SUDOERS_NEEDLE,
+        "sudo /usr/bin/env DOMAIN=xianbaoju.com /usr/bin/bash /srv/xianbaoju/deploy/verify-deployment.sh"
+      ),
+  ],
+  [
+    "verify-sudoers-path",
+    (s) =>
+      s.replaceAll(
+        "/usr/bin/bash /srv/xianbaoju/deploy/verify-deployment.sh",
+        "/bin/bash /srv/xianbaoju/deploy/verify-deployment.sh"
+      ),
+  ],
   [
     "verify-failure-fails",
     (s) =>
@@ -623,6 +657,30 @@ const DEPLOY_BAD_CASES = [
         '      : ||\n        log "ERROR 兜底解包失败，需人工从 $CODE_BACKUP 恢复"'
       ),
   ],
+  [
+    "queue-40-hex-canonical",
+    (s) =>
+      s.replace(
+        QUEUE_CANONICAL_NEEDLE,
+        "grep -Eq '^/tmp/xbj-deploy/queue/xianbaoju-[0-9a-f]{46}\\.tar\\.gz$'"
+      ),
+  ],
+  [
+    "queue-40-hex-canonical",
+    (s) =>
+      s.replace(
+        QUEUE_CANONICAL_NEEDLE,
+        "grep -Eq '/tmp/xbj-deploy/queue/xianbaoju-[0-9a-f]{40}\\.tar\\.gz$'"
+      ),
+  ],
+  [
+    "queue-40-hex-canonical",
+    (s) =>
+      s.replace(
+        QUEUE_CANONICAL_NEEDLE,
+        "grep -Eq '^/tmp/xbj-deploy/queue/xianbaoju-[0-9a-fA-F]{40}\\.tar\\.gz$'"
+      ),
+  ],
 ];
 
 /** 部署脚本回滚路径的静态护栏：先还原旧文件，再清理新版本独有文件，且失败有真实兜底。 */
@@ -654,6 +712,14 @@ function runDeployChecks(raw) {
     "rollback-fallback-exists",
     warnIdx >= 0 && fallbackIdx > warnIdx,
     "WARN 分支必须紧随真实 tar 兜底解包，不能只写日志"
+  );
+  const nowIdx = src.indexOf('if [ "${1:-}" = "--now" ]; then');
+  const elseIdx = src.indexOf("\nelse\n", nowIdx);
+  const canonicalIdx = src.indexOf(QUEUE_CANONICAL_NEEDLE);
+  check(
+    "queue-40-hex-canonical",
+    nowIdx >= 0 && canonicalIdx > nowIdx && (elseIdx < 0 || canonicalIdx < elseIdx),
+    "--now 分支必须用锚定的 40 位小写十六进制队列包路径校验（禁止 46 位或未锚定）"
   );
   return rows;
 }

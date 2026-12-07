@@ -248,6 +248,10 @@ function trustRootViolations(base, config, writable, forbidden) {
     ".github/workflows/ci.yml",
     ".github/workflows/cd.yml",
     ".github/workflows/docker.yml",
+    // 2026-12-07 CD 降权：root 解包与锚点写入脚本属安全敏感入口，
+    // 必须和判定器一样受审批 + 逐字比对保护，防止无审批放宽 --now 路径校验。
+    "deploy/scheduled-deploy.sh",
+    "deploy/anchor-sync.sh",
   ];
   for (const file of trustFiles) {
     const before = gitShow(`${base}:${file}`);
