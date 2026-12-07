@@ -3716,3 +3716,45 @@
 > 规则的“删除”是放开过滤，不是停止打扰；用户功能上线要同时给入口和闭环，CD 偶发失败先看证据再重跑，别把部署故障当成代码回归。
 
 ---
+
+## 七十八、云主机「海外IP登录」告警的归因与 SSH 加固：CD 密钥指纹识别、扫描噪声与 root 登录收口（2026-12-07）
+
+> 腾讯云主机安全连续提示「海外IP登录 ubuntu」，最初看起来像入侵。现场核对 `auth.log` 后确认：成功登录全部来自两把已授权公钥，其中美国 IP 是 GitHub Actions CD 用 `github-cd-xianbaoju` 从 Azure 出口在部署；其余 `Invalid user` 是互联网扫描失败噪声。已落实 `PermitRootLogin no` 与 fail2ban sshd jail，证据 `artifacts/ssh-harden-20261207.txt`。
+
+### 78.1 告警不能只看「海外」，先看认证方式与公钥指纹
+
+- **现象**：告警列出 172.182.226.20、3.42.157.138、4.236.175.16、135.119.117.209、20.55.8.66 等美国 IP，用户 `ubuntu`，时间集中在 2026-12-06 22:14 到 12-07 10:41；云控制台建议「开启扫码登录」。
+- **核对**：`sshd[...]: Accepted publickey for ubuntu from <IP> ... ED25519 SHA256:asOuOySQvSoxbKWf4/BLJ663g/TB6omHECybwSqlvtI`；另一把是 `ssh-rsa ... SHA256:CsaZFqlQTHe9r/U1NbVHRg2XE4HC9guJg7cNiOHO/Js`，来自国内 IP `125.79.167.169`。没有第三把密钥，也没有 `Failed password` 成功案例。
+- **教训**：**异地登录告警只说明「从陌生地理位置认证成功」，不等于入侵**；第一步必须读 `Accepted publickey` / `Accepted password` 行里的认证方式与指纹，而不是按地域直接定性。
+
+### 78.2 用 `authorized_keys` 备注与时间戳把密钥映射到用途
+
+- **现象**：ED25519 公钥备注是 `github-cd-xianbaoju`，`authorized_keys` 的 mtime 为 2026-12-04 20:15:56 +0800；同一批美国 IP 的 sudo 日志紧接着出现 `bash /srv/xianbaoju/deploy/scheduled-deploy.sh --now ...` 与 `docker compose up -d --force-recreate web/web-g`。
+- **教训**：**公钥 comment 就是资产标签，加入时间就是变更审计线索**。遇到「陌生公钥」先比对部署流水线加入时间与备注，再判断是否应急；20.x/3.x/4.x/135.x/172.x 这类 Azure 出口段与 GitHub Runner 一致，不要误封。
+- **反面**：如果直接删除这把 ED25519 公钥，CD 会立刻断；如果保留但不加识别，每次部署都会继续产生告警噪声。
+
+### 78.3 失败扫描按计数判噪声，不逐条处理
+
+- **现象**：`auth.log` 累计 317 次 `Invalid user invalid_probe_user|blank|test|admin|ubnt`，来源 98.98.148.150、82.102.x、31.173.x、69.172.79.198、211.185.23.242 等；全部止步于无效用户。
+- **配置事实**：`sshd -T` 显示 `passwordauthentication no`、`kbdinteractiveauthentication no`、`pubkeyauthentication yes`，所以口令爆破即使撞对用户名也进不来。
+- **教训**：**禁口令 + 只留公钥时，扫描日志是背景噪声而非事件**；处理方式是计数留证 + fail2ban 限频，不是逐条点「处理」或改防火墙大范围封段。
+
+### 78.4 可执行加固：root 登录收口与 fail2ban
+
+- **`PermitRootLogin no`**：写入 `/etc/ssh/sshd_config.d/99-harden.conf`，`sudo sshd -t && sudo systemctl reload ssh` 后回读 `sshd -T | grep -i permitrootlogin` = `no`。原来虽是 `yes`，但 root 的 `authorized_keys` 为空且口令已禁，实际进不去；仍应收口，避免将来误加 root 密钥后直接放大权限。
+- **fail2ban 0.11.2**：`/etc/fail2ban/jail.local` 设 `[DEFAULT] ignoreip = 127.0.0.1/8 ::1 125.79.167.169`、`bantime=1h`、`findtime=10m`、`maxretry=5`、`backend=systemd`；`[sshd] enabled=true`、`port=ssh`、`filter=sshd[mode=normal]`。`systemctl enable --now fail2ban` 后 `fail2ban-client status sshd` 显示 jail 生效、0 banned。忽略已知国内管理 IP，避免把自己ban掉。
+- **Windows 执行坑**：本机 PowerShell 设 `$ErrorActionPreference='Stop'` 时，ssh stderr 里的 `Synchronizing state of fail2ban.service ...` 会被当终止性错误，导致 `Out-File` 落证那一步被跳过；改成 `Continue`，并用 `.ps1` + `-File`（配合进程级 `Set-ExecutionPolicy -Scope Process Bypass`）执行，证据才完整。
+- **落地证据**：`artifacts/ssh-harden-20261207.txt`（含加固前后 `sshd -T`、jail.local 原文、`fail2ban-client status sshd`）。
+
+### 78.5 不能自动化的部分与对应建议
+
+- **未覆盖 1**：腾讯云控制台的告警条目尚未批量标记，需要人在控制台点「已知/误报」。
+  - **建议 1（推荐）**：批量选中 2026-12-06 22:14 至 12-07 10:41 这批「海外IP登录 ubuntu」，备注「GitHub Actions CD 部署密钥 `github-cd-xianbaoju`，已核对 auth.log 指纹与部署时间，非入侵」；保留 CD 密钥，不要封 Azure 段。
+- **未覆盖 2**：CD 私钥目前可登录 `ubuntu` 并免密 sudo，权限过宽；降权要改 CD 工作流与信任根文件，不能在本轮顺手做。
+  - **建议 2**：单独立项，按 `constraints.json` 的 `trustRootApprovals` 先登记人类审批，再改 `.github/workflows/cd.yml` 与配套判定器；方案是专用 `deploy` 用户 + 受限 sudo + 强制命令，或改用 webhook/本地 runner，避免私钥泄露即等同 root。
+- **未覆盖 3**：控制台登录未开扫码/MFA，与 SSH 无关但属同一账号面。
+  - **建议 3**：在腾讯云控制台为登录账号开启扫码登录或 MFA；SSH 侧继续只认密钥，两条通道分别加固。
+
+### 78.6 一句话
+
+> 海外 IP 只是地理位置，认证方式、公钥指纹和备注才是身份；CD 自己的密钥会持续制造「异常登录」告警，先归因再加固，别把自动化部署当入侵，也别把禁口令当成可以不管 root 入口。
