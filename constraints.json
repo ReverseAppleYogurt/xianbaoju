@@ -249,6 +249,19 @@
         "expiresAt": "2026-12-31",
         "reason": "补齐 CD 降权审批的机器可读文件清单并固化本轮两处真实失败：① 9c5f92b 审批的 reason 提到部署脚本但 files 未列 deploy/scheduled-deploy.sh 与 deploy/anchor-sync.sh，本次追认已落地的 --now 队列包格式修复与 root-owned 锚点脚本，并纳入 trustFiles；② cd.yml 的 verify-deployment.sh 必须按服务器 sudoers 白名单以 sudo -n /usr/bin/env DOMAIN=xianbaoju.com /usr/bin/bash 绝对路径调用；③ check-cd.mjs 补静态断言与 falsifiable 负测，防 40-hex 退化成 46-hex、防绝对 sudoers 路径退化。只扩大/加强门禁，不改 rules 数组、不放宽 tests 既有断言或检查严格度。",
         "source": "用户 2026-12-07「授权全套（推荐）」与本次「继续」明确授权补齐审批并加固；审批条目先单独提交并推送，判定器改动后提交，禁止同一提交自批。"
+      },
+      {
+        "files": [
+          ".github/workflows/cd.yml",
+          "deploy/scheduled-deploy.sh",
+          "scripts/check-cd.mjs",
+          "scripts/check-cd.negative.mjs"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2026-12-07",
+        "expiresAt": "2026-12-31",
+        "reason": "CD 降权 P0 根治：独立评审/监督发现专用 deploy 用户仍可上传任意 tar，让 root 执行的 scheduled-deploy.sh 覆盖 sudoers/cron 信任的 deploy/*.sh，或让 root 构建包内 Dockerfile/compose 取得宿主机 root。批准：归档排除顶层 deploy/ 并在 runner 与服务端双向拒绝 deploy/、符号/硬链接、绝对路径与 ..；增加 root-only HMAC 秘钥与 commit 绑定的包完整性验证，使 CD 私钥单独无法伪造可通过验证的包；check-cd.mjs/负测同步增加可证伪断言。只扩大/加强门禁，不改 rules 数组、不放宽 tests 既有断言或检查严格度。",
+        "source": "用户 2026-12-07「授权全套（推荐）」与本次「继续」明确授权；审批条目先单独提交并推送，判定器/工作流/部署脚本改动后提交，禁止同一提交自批。"
       }
     ],
     "mustExist": [
