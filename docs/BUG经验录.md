@@ -3817,3 +3817,71 @@
 ### 79.9 一句话
 
 > 一句 UI 文案先 grep 原文定位、再看选择器唯一性；并发同文件按 hunk 切 patch 提交，推送按「退出码→远端 SHA→四 workflow→证据包」逐层核，布局最终以线上 HTML 片段顺序收口，截图只用来沟通。
+
+## 八十、CD 部署密钥降权的真正边界：sudoers 白名单只是入口，包内容与 root 构建输入才是信任根（2026-12-07）
+
+> 海外 IP 登录告警最终归因到 GitHub Actions CD 自己的 ED25519 密钥（`SHA256:asOuOySQvSoxbKWf4/BLJ663g/TB6omHECybwSqlvtI`，备注 `github-cd-xianbaoju`），不是入侵。把登录身份从 `ubuntu` 换成专用 `deploy` 并给固定命令 sudoers 白名单只是第一步；独立评审与监督共同指出：只要 root 执行的脚本仍把 CD 上传的 tar 当可信输入，密钥仍可拿到宿主机 root。最终锚点 `0761b0a` 已四 workflow 全绿并上线，五类恶意包负测全部 exit 2。
+
+### 80.1 先按认证方式和公钥指纹归因，别把自动化当入侵
+
+- **现象**：服务器 `auth.log` 反复出现海外 IP 的 `Accepted publickey`，触发告警；同期还有大量 `Invalid user` 扫描噪声。
+- **定位**：按指纹与 `authorized_keys` 备注比对，确认海外登录来自 CD workflow；RSA 指纹 `SHA256:CsaZFqlQTHe9r/U1NbVHRg2XE4HC9guJg7cNiOHO/Js` 才是人工管理密钥。
+- **加固**：`PermitRootLogin no`、fail2ban sshd jail、口令登录关闭；CD 公钥只留在 `/home/deploy/.ssh/authorized_keys`，`ubuntu` 的 authorized_keys 只剩 RSA 管理密钥。证据 `artifacts/ssh-harden-20261207.txt`。
+- **教训**：**告警先归因身份，再谈加固**；扫错对象会把自己的部署密钥当攻击者，也会漏掉真正的 root 入口。
+
+### 80.2 sudoers 白名单挡住了直接命令，却挡不住「被允许脚本以 root 执行什么」
+
+- **第一层**：`deploy` 用户没有 `NOPASSWD:ALL`，只能运行固定绝对路径的 `scheduled-deploy.sh --now`、`verify-deployment.sh`、`anchor-sync.sh` 与几个证据 install/test 命令。现场 `sudo -l -U deploy` 与 `artifacts/cd-deploy-user-setup-20261207.txt` 可证。
+- **P0 根因**：`scheduled-deploy.sh` 以 root 把队列包解到 `/srv/xianbaoju`；旧包没有排除 `deploy/`，所以 CD 密钥可上传一个含恶意 `deploy/scheduled-deploy.sh` 或 `*-cron.sh` 的 40-hex 合法命名包，下一次 sudo 或 root cron 就执行攻击者的 root 代码。
+- **第二层 P0**：即使禁止 `deploy/`，包内 `docker-compose.yml` 仍可被 root 的 `docker compose up` 读取，声明 `volumes: /:/host`、`privileged`、`docker.sock` 等即可从容器写宿主 `/etc/cron.d` 或 `/root/.ssh`。符号链接包还可在解包时穿越到 `/etc`。
+- **教训**：**sudoers 只约束「允许调用哪条命令」，不约束那条命令以 root 处理什么输入**。降权必须审到被允许脚本的全部输入、解包行为与后续 root 工具配置。
+
+### 80.3 审批先行：同一提交里既批准又改判定器叫自批
+
+- **提交链**：审批 `819c325`（只改 `constraints.json` 的 `agentPathScope.trustRootApprovals`）先推送；随后 `211b254` 改 `cd.yml` / `scheduled-deploy.sh` / `check-cd.mjs`；复查修复 `792b119`；守卫兼容修复 `f12be5a`；最终 `0761b0a` 修 node-gyp headers 源。`check-diff-scope --base 819c325` 与 `--base 211b254` 均 12/12 pass。
+- **中间失败不能抹掉**：`819c325` 的 CD 因审批提交早于 HMAC Secret 且其 manifest 无 `hmac_sha256` 而失败，属预期 fail-closed；`792b119` 的 CI 因 `check-deploy-preflight.mjs` 仍按旧 `docker compose --env-file .env.local build` 文本定位 build 行而红；`211b254` 的 CD 因 node-gyp 卡在官方 headers 下载而 25 分钟超时。逐条定位后才进入最终锚点，没有删用例取绿。
+- **教训**：**信任根改动先单独进基线，再改判定器；中间失败要留下根因与修复链**，否则最后只剩一个「绿」字，无法证明门禁真的有效。
+
+### 80.4 HMAC 必须绑定 commit，且验签密钥必须与 CD 私钥分离
+
+- **实现**：runner 在打包后计算 `hmac_sha256 = HMAC(secret, "commit=<SHA>\n" + package_bytes)`，写入 manifest；服务端 `scheduled-deploy.sh` 从 manifest 读 commit，重算 HMAC 并比对，同时核对包名 SHA、manifest commit、包 sha256 三者。
+- **密钥隔离**：GitHub Secret `DEPLOY_PACKAGE_HMAC`（`created/updated=2026-12-07T06:13:47Z`）与服务器 `/etc/xianbaoju/cd-package.hmac`（`root:root 600`，父目录 `700`）分离；`sudo -u deploy test -r` 返回 `NOT_READABLE`。脚本硬编码该路径，不允许环境变量重定向，并断言 owner/mode 为 `root:root/600`。
+- **重放边界**：换包、换 commit、改 manifest 任一关键字段都会 HMAC 失配；旧包没有 `hmac_sha256` 直接被拒。签过的旧包只能部署旧版本，不等于 CD 私钥单独拿 root。
+- **教训**：**只校验 sha256 不够，sha256 本身也在攻击者可控文件里**；必须把 commit 与字节一起认证，且验签秘密不能被部署身份读取。
+
+### 80.5 双重包内容门禁：root 信任的输入不能随 CD 包下发
+
+- **路径排除**：`cd.yml` 的 `git archive` 与 `scheduled-deploy.sh` 的解包前检查都拒绝顶层 `deploy/`、`docker-compose.yml`、`Dockerfile`、绝对路径、`..`、符号链接/硬链接，以及原有 `data/`/`.env*`/`artifacts/`/`.git/` 禁令。
+- **root 构建输入外置**：服务器把 trusted compose 与 Dockerfile 放在 `/etc/xianbaoju/`（root-owned）；`scheduled-deploy.sh` 用 `docker compose -f /etc/xianbaoju/docker-compose.yml --project-directory /srv/xianbaoju --env-file /srv/xianbaoju/.env.local build/up`。compose 内 `dockerfile` 也固定为 `/etc/xianbaoju/Dockerfile`。
+- **纠正一个反向护栏**：曾经加的 `--keep-directory-symlink` 实际是「保留既有目录符号链接」，会增大穿越风险；已移除，并把 `check-cd.mjs` 断言改成「不得出现」。这是评审抓出的方向性错误，不能因为名字像安全选项就放行。
+- **教训**：**解包前拒绝比解包后清理可靠；root 工具的配置文件要跟 root 脚本同级信任**。注释里出现关键词不算证据，`runDeployChecks` 已改为先去注释再判定。
+
+### 80.6 node-gyp 卡死：CD 超时是表象，headers 源不可达才是根因
+
+- **现象**：`211b254` 的 CD 在 25 分钟步骤超时；服务器日志停在 `sh -c node-gyp rebuild`，进程 45 分钟只耗 3 秒 CPU，`wchan=ep_poll`，说明在等网络而不是编译。
+- **定位与修复**：镜像 `/usr/local/include/node` 无 headers；`nodejs.org` 在该环境不可达，`https://npmmirror.com/mirrors/node/v22.22.0/node-v22.22.0-headers.tar.gz` 服务器实测 302 可达。Dockerfile 的 deps/builder 两段均加 `ENV npm_config_disturl=https://npmmirror.com/mirrors/node/`，trusted Dockerfile 同步安装。
+- **效果**：下一次真实构建从 45 分钟卡死变成 25 秒完成 `npm ci`，`f12be5a` 与 `0761b0a` 的部署窗口分别为 99s / 127s。
+- **教训**：**构建超时先看进程 CPU 时间与 wchan**；CPU 时间不增长就别盲目加超时，先修依赖下载源。
+
+### 80.7 证据链：静态门禁、真实负测、四 workflow 与线上锚点缺一不可
+
+- **本地静态**：`node scripts/check-cd.mjs --self-test` 67/67，`node scripts/check-cd.mjs` 49/49；`check-guards` 17/17；`format:check`、`check-workflow-shell`（11 个 run 块）、`check-diff-scope --base 211b254`（12/12）、`bash -n` 全绿。
+- **服务端负测**：`artifacts/cd-p0-negative-0761b0a.txt` 五类包全部 `exit 2`：`reject-deploy-dir`、`reject-symlink`、`reject-bad-hmac`、`reject-compose`、`reject-dockerfile`，`FINAL_FAIL=0`。
+- **远端**：CI run `47769580243` / Docker run `47769580305` / E2E / CD run `47770029607` 对 `0761b0a` 全 success。`artifacts/verify-ci-0761b0a.json`：`mode=full / ok=true / failed=0 / gitCommit=startedHead=endedHead=0761b0a / 16 步 exit=0`。
+- **线上**：`artifacts/cd-sha-alignment-0761b0a.txt` 的 target/last/anchor/manifest/runner 五处全等于 `0761b0a505b1619c1238146f8ee408ba58a60a9a`；`DEPLOY_OK window=127s active=ciying-web-g|3001`；`/api/health` 200；`verify-deployment.sh` 全 PASS。
+- **教训**：**「CI 绿」「CD success」「线上更新」是三个不同事实**；必须逐项核对退出码、证据包字段、四个 SHA 对齐与线上探针。
+
+### 80.8 未覆盖项与建议
+
+- **未覆盖 1**：`ubuntu` 与 `lighthouse` 仍保留 `NOPASSWD:ALL`，它们是人工管理通道，不是 CD 密钥路径；本轮没有可用口令安全收口。
+  - **建议 1（需人类执行）**：在控制台或带外会话确认人工 sudo 新路径后，把这两个账号改为固定命令白名单或要求 TTY 口令；先验证不会影响应急登录再撤销 `NOPASSWD:ALL`。
+- **未覆盖 2**：sudoers 仍用 `xianbaoju-*.tar.gz` 通配，真正约束由 `scheduled-deploy.sh` 的 40-hex 锚定正则承担。
+  - **建议 2（推荐）**：把 sudoers 白名单改成完整 `xianbaoju-[0-9a-f]{40}.tar.gz` 形态（需 sudoers 语法验证），保留脚本内二重校验形成纵深防御。
+- **未覆盖 3**：HMAC Secret 轮换需要同时更新 GitHub Secret 与服务器 root-only 文件，本轮只做首次建立。
+  - **建议 3**：按现有 `gh-set-secret.ps1` + `sudo install -m 600` 流程定期轮换；轮换窗口内旧包会 fail-closed，属于预期行为。
+- **未覆盖 4**：Docker 未启用 `userns-remap`，容器 root 与宿主 root 仍同 uid；本轮靠 trusted compose 消除宿主根挂载，不是内核级隔离。
+  - **建议 4**：在维护窗口评估 `userns-remap` 与 rootless Docker，先在 staging 验证 better-sqlite3/备份挂载，避免直接改生产。
+
+### 80.9 一句话
+
+> CD 降权不是「换个 SSH 用户 + sudoers 白名单」，而是把 root 会执行的脚本、解包输入、compose/Dockerfile 与验签密钥一起纳入信任根；先审批再改判定器，用 HMAC 绑定 commit、root-only trusted compose、五类恶意包负测与四 SHA 对齐证明，最后才说「密钥拿不到宿主机 root」。
