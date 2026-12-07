@@ -35,8 +35,20 @@ async function gotoWithCaptcha(page: Page, url: string) {
   const response = page.waitForResponse((r) => r.url().includes("/api/captcha"), {
     timeout: 20_000,
   });
-  await page.goto(url);
+  // 详情页是 force-dynamic 流式渲染，首页还挂着 SSE；默认 waitUntil=load 会被
+  // 取消的待定请求连累成 net::ERR_ABORTED。只等 DOMContentLoaded，并对框架层
+  // 偶发的导航取消做一次有界重试，业务断言一条都不放宽。
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
+      break;
+    } catch (error) {
+      const aborted = error instanceof Error && /ERR_ABORTED/.test(error.message);
+      if (!aborted || attempt === 1) throw error;
+    }
+  }
   await response;
+  await expect(page.locator("#comment-content")).toBeVisible();
 
   let ticket = "";
   let code = "";

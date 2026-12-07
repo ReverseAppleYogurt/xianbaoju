@@ -21,6 +21,28 @@ function readLoginCode(email: string): string | undefined {
   }
 }
 
+/**
+ * 发码步骤只断言「验证码真的落库」，不把回跳 URL 当判据：
+ * 配了 SMTP 跳 sent=1，未配跳 error=smtp，其它分支还能跳 error=send/error=rate，
+ * 而生产逻辑刻意不把验证码回显到 URL。旧写法 waitForURL(/sent=1|error=smtp|error=send/)
+ * 在这些分支上会卡满 45s，且失败信息无法区分「没发码」和「URL 不匹配」。
+ */
+async function requestLoginCode(page: Page, email: string, mode: "code" | "register") {
+  await page.goto(`/login?mode=${mode}`);
+  await page.fill("#email", email);
+  await page.getByRole("button", { name: "获取验证码" }).click();
+
+  let code = "";
+  for (let i = 0; i < 40 && !code; i++) {
+    code = readLoginCode(email) ?? "";
+    if (!code) await page.waitForTimeout(250);
+  }
+  expect(code, "获取验证码应在 e2e 库留下 6 位登录码").toMatch(/^\d{6}$/);
+  // 发码动作无论成功/降级都会带掩码邮箱回跳；等 URL 落定，避免后续用例读到旧地址。
+  await page.waitForURL((url) => url.searchParams.has("email"), { timeout: 10_000 });
+  return code;
+}
+
 /** 图形验证码只从「当前浏览器持有的票据 id」读答案，避免并行/残留票据误判。 */
 function readCaptchaCode(id: string): string | undefined {
   const dbPath = path.join(process.cwd(), "data", "e2e.db");
@@ -87,17 +109,7 @@ function captchaTicketStillUsable(id: string): boolean {
 
 /** 注册一个带密码的账号（与既有注册链路同口径），供负向用例复用。 */
 async function registerWithPassword(page: Page, email: string, password: string) {
-  await page.goto("/login?mode=register");
-  await page.fill("#email", email);
-  await page.getByRole("button", { name: "获取验证码" }).click();
-  await page.waitForURL(/sent=1|error=smtp|error=send/);
-
-  let mailCode = "";
-  for (let i = 0; i < 20 && !mailCode; i++) {
-    mailCode = readLoginCode(email) ?? "";
-    if (!mailCode) await page.waitForTimeout(250);
-  }
-  expect(mailCode).toMatch(/^\d{6}$/);
+  const mailCode = await requestLoginCode(page, email, "register");
 
   await gotoWithCaptcha(page, `/login?mode=register&sent=1&email=${encodeURIComponent(email)}`);
   await page.fill("#code", mailCode);
@@ -127,21 +139,9 @@ async function expectCaptchaRejected(page: Page) {
 test("用户：邮箱验证码登录 → 收藏 → 收藏页可见", async ({ page, errors }) => {
   const email = `e2e${Date.now()}@example.com`;
 
-  await page.goto("/login?mode=code");
-  await page.fill("#email", email);
-  await page.getByRole("button", { name: "获取验证码" }).click();
+  const code = await requestLoginCode(page, email, "code");
 
-  // 未配 SMTP 时生产逻辑会跳 error=smtp，但验证码已经落库（这是预期行为）
-  await page.waitForURL(/sent=1|error=smtp|error=send/);
-
-  let code = "";
-  for (let i = 0; i < 20 && !code; i++) {
-    code = readLoginCode(email) ?? "";
-    if (!code) await page.waitForTimeout(250);
-  }
-  expect(code).toMatch(/^\d{6}$/);
-
-  // error=smtp 时页面仍停在「获取验证码」表单，需要手动进入已发码态才能填验证码
+  // 未配 SMTP 时页面仍停在「获取验证码」表单，需要手动进入已发码态才能填验证码
   await page.goto(`/login?sent=1&email=${encodeURIComponent(email)}`);
   await page.fill("#code", code);
   await page.getByRole("button", { name: "登录" }).click();
@@ -177,17 +177,7 @@ test("用户：邮箱+密码注册 → 退出 → 密码登录（含图形验证
   const password = "Passw0rd-E2E-9";
 
   // 第一步：注册要先验证邮箱（否则别人可以拿你的邮箱抢先设密码）
-  await page.goto("/login?mode=register");
-  await page.fill("#email", email);
-  await page.getByRole("button", { name: "获取验证码" }).click();
-  await page.waitForURL(/sent=1|error=smtp|error=send/);
-
-  let mailCode = "";
-  for (let i = 0; i < 20 && !mailCode; i++) {
-    mailCode = readLoginCode(email) ?? "";
-    if (!mailCode) await page.waitForTimeout(250);
-  }
-  expect(mailCode).toMatch(/^\d{6}$/);
+  const mailCode = await requestLoginCode(page, email, "register");
 
   // 第二步：邮箱验证码 + 密码 + 图形验证码
   await gotoWithCaptcha(page, `/login?mode=register&sent=1&email=${encodeURIComponent(email)}`);
@@ -297,17 +287,7 @@ test("用户：注册回跳不丢真实邮箱；图形码输错后已填内容�
   const password = "Passw0rd-MASK-9";
 
   // 真实链路：发码后服务端只回跳带掩码邮箱的 URL（旧 e2e 手动塞全邮箱，漏掉了这个 bug）
-  await page.goto("/login?mode=register");
-  await page.fill("#email", email);
-  await page.getByRole("button", { name: "获取验证码" }).click();
-  await page.waitForURL(/sent=1|error=smtp|error=send/);
-
-  let mailCode = "";
-  for (let i = 0; i < 20 && !mailCode; i++) {
-    mailCode = readLoginCode(email) ?? "";
-    if (!mailCode) await page.waitForTimeout(250);
-  }
-  expect(mailCode).toMatch(/^\d{6}$/);
+  const mailCode = await requestLoginCode(page, email, "register");
 
   const sentUrl = new URL(page.url());
   expect(sentUrl.searchParams.get("email")).toContain("***@");
@@ -355,17 +335,7 @@ test("用户：注册回跳不丢真实邮箱；图形码输错后已填内容�
 test("用户：邮箱验证码登录在掩码回跳下仍能完成", async ({ page, errors }) => {
   const email = `codec${Date.now()}@example.com`;
 
-  await page.goto("/login?mode=code");
-  await page.fill("#email", email);
-  await page.getByRole("button", { name: "获取验证码" }).click();
-  await page.waitForURL(/sent=1|error=smtp|error=send/);
-
-  let mailCode = "";
-  for (let i = 0; i < 20 && !mailCode; i++) {
-    mailCode = readLoginCode(email) ?? "";
-    if (!mailCode) await page.waitForTimeout(250);
-  }
-  expect(mailCode).toMatch(/^\d{6}$/);
+  const mailCode = await requestLoginCode(page, email, "code");
 
   const sentUrl = new URL(page.url());
   expect(sentUrl.searchParams.get("email")).toContain("***@");

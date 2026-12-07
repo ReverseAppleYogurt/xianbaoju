@@ -22,7 +22,9 @@ export default function PostGallery({
   const [zoom, setZoom] = useState(1);
   const [xy, setXY] = useState({ x: 0, y: 0 });
   const [failed, setFailed] = useState<Record<number, boolean>>({});
-  const drag = useRef<{ x: number; y: number } | null>(null);
+  const drag = useRef<{ x: number; y: number; startX: number; startY: number } | null>(null);
+  const suppressClick = useRef(false);
+  const wasOpen = useRef(false);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
 
@@ -32,12 +34,30 @@ export default function PostGallery({
     setXY({ x: 0, y: 0 });
   }, []);
 
-  // 打开时聚焦关闭按钮；关闭后把焦点还给触发的缩略图（aria-modal 对话框必须管理焦点）
+  const showPrev = useCallback(() => {
+    if (!images.length) return;
+    setOpen((i) => (i <= 0 ? images.length - 1 : i - 1));
+    setZoom(1);
+    setXY({ x: 0, y: 0 });
+  }, [images.length]);
+
+  const showNext = useCallback(() => {
+    if (!images.length) return;
+    setOpen((i) => (i >= images.length - 1 ? 0 : i + 1));
+    setZoom(1);
+    setXY({ x: 0, y: 0 });
+  }, [images.length]);
+
+  // 打开时聚焦关闭按钮；切图时保持当前焦点，否则底部按钮连续点击会被抢走焦点
   useEffect(() => {
     if (open >= 0) {
-      closeBtnRef.current?.focus();
+      if (!wasOpen.current) {
+        closeBtnRef.current?.focus();
+        wasOpen.current = true;
+      }
       return;
     }
+    wasOpen.current = false;
     triggerRef.current?.focus();
     triggerRef.current = null;
   }, [open]);
@@ -46,13 +66,13 @@ export default function PostGallery({
     if (open < 0) return;
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") close();
-      if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
-        setOpen((i) =>
-          e.key === "ArrowRight" ? Math.min(images.length - 1, i + 1) : Math.max(0, i - 1)
-        );
-        // 切图必须复位缩放/位移，否则下一张会沿用上一张的放大状态
-        setZoom(1);
-        setXY({ x: 0, y: 0 });
+      if (e.key === "ArrowRight") {
+        e.preventDefault();
+        showNext();
+      }
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        showPrev();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -61,7 +81,7 @@ export default function PostGallery({
       document.removeEventListener("keydown", onKey);
       document.body.style.overflow = "";
     };
-  }, [open, images.length, close]);
+  }, [open, close, showNext, showPrev]);
 
   if (!images.length) return null;
 
@@ -107,24 +127,48 @@ export default function PostGallery({
         <div className="lightbox" role="dialog" aria-modal="true" onClick={close}>
           <div
             className="lightbox-stage"
-            onClick={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (suppressClick.current) {
+                suppressClick.current = false;
+                return;
+              }
+              // 只有图片两侧的空白才切图；点到图片或失败占位图时不切
+              if (e.target !== e.currentTarget) return;
+              const rect = e.currentTarget.getBoundingClientRect();
+              if (e.clientX < rect.left + rect.width / 2) showPrev();
+              else showNext();
+            }}
             onWheel={(e) => {
               const next = Math.min(4, Math.max(1, zoom - e.deltaY * 0.0015 * zoom));
               setZoom(next);
             }}
             onPointerDown={(e) => {
-              drag.current = { x: e.clientX - xy.x, y: e.clientY - xy.y };
+              drag.current = {
+                x: e.clientX - xy.x,
+                y: e.clientY - xy.y,
+                startX: e.clientX,
+                startY: e.clientY,
+              };
+              suppressClick.current = false;
               e.currentTarget.setPointerCapture(e.pointerId);
             }}
             onPointerMove={(e) => {
-              if (drag.current)
-                setXY({ x: e.clientX - drag.current.x, y: e.clientY - drag.current.y });
+              if (!drag.current) return;
+              if (
+                Math.abs(e.clientX - drag.current.startX) > 4 ||
+                Math.abs(e.clientY - drag.current.startY) > 4
+              ) {
+                suppressClick.current = true;
+              }
+              setXY({ x: e.clientX - drag.current.x, y: e.clientY - drag.current.y });
             }}
             onPointerUp={() => {
               drag.current = null;
             }}
             onPointerCancel={() => {
               drag.current = null;
+              suppressClick.current = false;
             }}
           >
             {failed[open] ? (
@@ -154,6 +198,29 @@ export default function PostGallery({
           >
             ×
           </button>
+          <div
+            className="lightbox-nav"
+            role="group"
+            aria-label="图片切换"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              className="lightbox-nav-btn"
+              onClick={showPrev}
+              aria-label="上一张"
+            >
+              ‹
+            </button>
+            <button
+              type="button"
+              className="lightbox-nav-btn"
+              onClick={showNext}
+              aria-label="下一张"
+            >
+              ›
+            </button>
+          </div>
           <span className="lightbox-count" aria-live="polite">
             {open + 1} / {images.length}
           </span>

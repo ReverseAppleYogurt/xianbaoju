@@ -11,6 +11,9 @@ import {
   consoleScanExitCode,
   queueFailedProfile,
   sweepPendingProfiles,
+  DEFAULT_ROUTE_TEMPLATES,
+  extractHomeRoutes,
+  resolveDefaultRoutes,
 } from "../scripts/scan-console.mjs";
 
 const source = fs.readFileSync(new URL("../scripts/scan-console.mjs", import.meta.url), "utf8");
@@ -159,4 +162,43 @@ test("main 在启动时扫描待删队列，并在失败告警中给出目录路
   assert.match(source, /const queued = queueFailedProfile\(profile\);/);
   assert.match(source, /已移入待删队列 \$\{queued\.path\}/);
   assert.match(source, /目录仍在 \$\{queued\.path\}/);
+});
+
+test("默认路由不再硬编码演示帖子/频道，动态位由首页真实链接填充", () => {
+  assert.ok(DEFAULT_ROUTE_TEMPLATES.includes("__POST_ROUTE__"));
+  assert.ok(DEFAULT_ROUTE_TEMPLATES.includes("__CHANNEL_ROUTE__"));
+  assert.doesNotMatch(source, /\/p\/1,\/c\/yaya/);
+
+  const html = [
+    '<script type="application/ld+json">{"url":"http://127.0.0.1:3000/p/999999"}</script>',
+    '<nav class="chan-bar"><a class="chan" href="/c/hot-deals">好价</a></nav>',
+    '<ul class="list"><li><a href="/p/17">真实帖子</a></li></ul>',
+  ].join("");
+
+  assert.deepEqual(extractHomeRoutes(html), { post: "/p/17", channel: "/c/hot-deals" });
+  const found = resolveDefaultRoutes(html);
+  assert.equal(found.post, "/p/17");
+  assert.equal(found.channel, "/c/hot-deals");
+  assert.deepEqual(found.routes.slice(0, 3), ["/", "/p/17", "/c/hot-deals"]);
+  assert.deepEqual(found.routes.slice(-5), [
+    "/rank/1h",
+    "/search?q=%E7%BA%B8%E5%B7%BE",
+    "/nav",
+    "/settings/notify",
+    "/nope-404",
+  ]);
+
+  const missing = resolveDefaultRoutes("<html><body>暂无数据</body></html>");
+  assert.deepEqual(missing, {
+    routes: [
+      "/",
+      "/rank/1h",
+      "/search?q=%E7%BA%B8%E5%B7%BE",
+      "/nav",
+      "/settings/notify",
+      "/nope-404",
+    ],
+    post: "",
+    channel: "",
+  });
 });

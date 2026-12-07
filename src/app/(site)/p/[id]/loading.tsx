@@ -22,16 +22,16 @@ export default function PostLoading() {
           </div>
 
           <div className="post-meta">
-            {META_WIDTHS.map((width) => (
-              <span key={`meta-${width}`} className="skeleton" style={bar(width, 12)} />
+            {META_WIDTHS.map((width, i) => (
+              <span key={`meta-${width}-${i}`} className="skeleton" style={bar(width, 12)} />
             ))}
           </div>
         </header>
 
         <div className="post-body">
-          {BODY_WIDTHS.map((width) => (
+          {BODY_WIDTHS.map((width, i) => (
             <div
-              key={`body-${width}`}
+              key={`body-${width}-${i}`}
               className="skeleton"
               style={{ ...bar(width, 14), marginBottom: 10 }}
             />
@@ -39,8 +39,8 @@ export default function PostLoading() {
         </div>
 
         <div className="post-actions">
-          {ACTION_WIDTHS.map((width) => (
-            <span key={`action-${width}`} className="skeleton" style={bar(width, 32)} />
+          {ACTION_WIDTHS.map((width, i) => (
+            <span key={`action-${width}-${i}`} className="skeleton" style={bar(width, 32)} />
           ))}
         </div>
       </article>

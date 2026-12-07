@@ -1318,7 +1318,7 @@ ol {
   color: #fdf8ee;
 }
 
-/* 回到顶部：滚过一屏后固定在右下角。z-index 低于灯箱(90)，打开图片时不压在上面；
+/* 回到顶部：滚过一屏后固定在右下角。z-index 低于灯箱(2100)，打开图片时不压在上面；
    上班模式右下角已有「退出」返回条，主题下直接让位。 */
 .back-to-top {
   position: fixed;
@@ -2490,7 +2490,8 @@ summary:focus-visible,
 .lightbox {
   position: fixed;
   inset: 0;
-  z-index: 90;
+  /* 必须高于 sticky 顶栏(100) 与上班模式退出条(2000)，否则右上关闭按钮点不到 */
+  z-index: 2100;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -2523,6 +2524,29 @@ summary:focus-visible,
   font-size: 30px;
   line-height: 1;
   cursor: pointer;
+}
+.lightbox-nav {
+  position: absolute;
+  bottom: 48px;
+  left: 50%;
+  display: flex;
+  gap: 16px;
+  transform: translateX(-50%);
+}
+.lightbox-nav-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font-size: 28px;
+  line-height: 1;
+  cursor: pointer;
+}
+.lightbox-nav-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
 }
 .lightbox-count {
   position: absolute;

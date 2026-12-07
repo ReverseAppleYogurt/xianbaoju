@@ -6,6 +6,9 @@
  *   node scripts/scan-console.mjs --base=http://localhost:3000 --routes=/,/p/1,/rank/1h
  *   CHROME_PATH="/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" node scripts/scan-console.mjs
  *
+ * 默认探针里的详情/频道地址在运行时从首页 HTML 取真实链接；演示数据清理后
+ * 不再依赖硬编码的 /p/1、/c/yaya。显式 --routes 完全绕过探测。
+ *
  * 捕获：未捕获异常（含堆栈）、console.error、网络加载失败（排除 favicon）。
  * 有错误时退出码 1，方便接 CI。
  */
@@ -24,13 +27,57 @@ const arg = (name, fallback = "") => {
 };
 
 const BASE = arg("base", "http://localhost:3000").replace(/\/$/, "");
-const ROUTES = arg(
-  "routes",
-  "/,/p/1,/c/yaya,/rank/1h,/search?q=%E7%BA%B8%E5%B7%BE,/nav,/settings/notify,/nope-404"
-)
-  .split(",")
-  .map((r) => r.trim())
-  .filter(Boolean);
+const ROUTES_ARG = arg("routes", "");
+const EXPLICIT_ROUTES = ROUTES_ARG
+  ? ROUTES_ARG.split(",")
+      .map((r) => r.trim())
+      .filter(Boolean)
+  : null;
+
+/** 默认探针模板：动态位在运行时由首页真实链接替换，不再写死演示数据 id/slug。 */
+export const DEFAULT_ROUTE_TEMPLATES = [
+  "/",
+  "__POST_ROUTE__",
+  "__CHANNEL_ROUTE__",
+  "/rank/1h",
+  "/search?q=%E7%BA%B8%E5%B7%BE",
+  "/nav",
+  "/settings/notify",
+  "/nope-404",
+];
+
+/**
+ * 从首页 SSR HTML 取第一条真实帖子/频道链接。
+ * 只读 href 属性：JSON-LD、预取脚本里的绝对 URL 不会混入探针；
+ * 纯函数便于单测，扫描器不读 data/** 也不猜 id。
+ */
+export function extractHomeRoutes(html) {
+  const source = String(html ?? "");
+  const post = /href="\/p\/(\d+)"/.exec(source)?.[0] ?? "";
+  const channel = /href="\/c\/([A-Za-z0-9_-]+)"/.exec(source)?.[0] ?? "";
+  return { post: post.slice(6, -1), channel: channel.slice(6, -1) };
+}
+
+/** 把模板里的动态位替换成真实链接；缺项直接丢弃，由调用方告警跳过。 */
+export function resolveDefaultRoutes(html) {
+  const { post, channel } = extractHomeRoutes(html);
+  const routes = DEFAULT_ROUTE_TEMPLATES.map((route) => {
+    if (route === "__POST_ROUTE__") return post;
+    if (route === "__CHANNEL_ROUTE__") return channel;
+    return route;
+  }).filter(Boolean);
+  return { routes, post, channel };
+}
+
+/** 默认路由需要先问首页要真实数据；显式 --routes 时不发这次请求。 */
+export async function discoverDefaultRoutes(base) {
+  const res = await fetch(`${base}/`, {
+    signal: AbortSignal.timeout(10_000),
+    headers: { accept: "text/html" },
+  });
+  if (!res.ok) throw new Error(`首页探测失败：HTTP ${res.status}`);
+  return resolveDefaultRoutes(await res.text());
+}
 
 const PORT = Number(arg("port", "9333"));
 const COOKIE = arg("cookie", ""); // 形如 zh_admin=xxx，用于扫描后台
@@ -172,6 +219,24 @@ async function main() {
     process.exit(2);
   }
 
+  let routes = EXPLICIT_ROUTES;
+  if (!routes) {
+    try {
+      const found = await discoverDefaultRoutes(BASE);
+      routes = found.routes;
+      if (!found.post || !found.channel) {
+        console.warn(
+          `[scan-console] 首页暂无真实帖子/频道链接，跳过对应探针：post=${found.post || "无"} channel=${found.channel || "无"}`
+        );
+      } else {
+        console.log(`[scan-console] 默认探针来自首页真实数据：${found.post} / ${found.channel}`);
+      }
+    } catch (error) {
+      console.error(`[scan-console] ${error instanceof Error ? error.message : String(error)}`);
+      process.exit(2);
+    }
+  }
+
   const swept = await sweepPendingProfiles();
   if (swept.cleaned.length) {
     console.log(`[scan-console] 已清理上次残留 profile ${swept.cleaned.length} 个`);
@@ -272,7 +337,7 @@ async function main() {
   let blocking = 0;
   const requestUrls = new Map();
 
-  for (const route of ROUTES) {
+  for (const route of routes) {
     events = [];
     await send("Page.navigate", { url: `${BASE}${route}` });
     await sleep(4500);
