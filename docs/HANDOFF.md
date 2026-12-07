@@ -31,17 +31,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=a964f3e branch=feat/material-click-attribution generated=2026-12-07T15:34:25.933Z -->
-- 采集时间：`2026-12-07T15:34:25.933Z`
-- HEAD：`a964f3e`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 4 / behind 0）
-- 工作树：18 个改动（M docs/BUG经验录.md、MM docs/INDEX.md、 M docs/ci-suggestions.md、 M scripts/affiliate-backfill.mjs、 M src/app/api/auth/[provider]/callback/route.ts、 M src/lib/affiliate.ts、 M src/lib/ingest.ts、 M src/lib/jd-union-pure.ts …）
-- 本地最新验证：`artifacts/verify-20261207-233315.json` mode=`full` ok=`false`；失败步骤：build-context(1)、constraints(1)、theme-guard(1)、theme-guard-negative(1)、prod-config(1)、format(1)、lint(1)、typecheck(1)、test(1)、build(1)
+<!-- head=8ddebe2 branch=feat/material-click-attribution generated=2026-12-07T15:50:42.061Z -->
+- 采集时间：`2026-12-07T15:50:42.061Z`
+- 采集时 HEAD：`8ddebe2`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 6 / behind 0）
+- 工作树：23 个改动（M docs/BUG经验录.md、 M docs/INDEX.md、 M docs/ci-suggestions.md、 M docs/features/oauth-login.md、 M scripts/affiliate-backfill.mjs、 M src/app/(site)/favorites/page.tsx、 M src/app/(site)/settings/account/actions.ts、 M src/app/(site)/settings/account/page.tsx …）
+- 本地最新验证：`artifacts/verify-20261207-234431.json` mode=`full` ok=`true` commit=`8ddebe2`；无失败步骤
 - 最近提交：
+  - `8ddebe2` 2026-12-07 23:44:21 +0800 fix(handoff): 证据锚点改读 environment.gitCommit 并输出 commit
+  - `1496c17` 2026-12-07 23:34:26 +0800 docs: 更正 HANDOFF 当前阻断并单独接入 INDEX 指针
   - `a964f3e` 2026-12-07 23:19:55 +0800 docs(handoff): 修正在飞工作状态并排除快照自身
   - `7206007` 2026-12-07 23:19:00 +0800 docs(handoff): 刷新提交后的现场状态区块
   - `83c3f02` 2026-12-07 23:18:48 +0800 docs(handoff): 增加可刷新的接手快照与现场校验脚本
-  - `0a30d39` 2026-12-07 22:04:19 +0800 fix(affiliate): 隔离 stat 依赖以满足测试导入契约
-  - `154c8e1` 2026-12-07 21:48:58 +0800 feat(affiliate): 增加物料广告点击归因并收严 /link 白名单
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -59,13 +59,13 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | 主线发布 | `master` → 线上 `.deploy-anchor` | 线上运行 `b016793`（2026-12-07T13:42Z 部署） | 部署前比对每次部署的触发 SHA |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 
-**当前阻断：无（上一轮 21:37 的失败已由 `0a30d39` 修复，待全量复验）**
+**当前阻断：无（2026-12-07 23:44 全量 verify 通过）**
 
-- 上一轮证据 `artifacts/verify-20261207-213505.json` 的 `gitCommit=6395f64`，早于修复提交 `0a30d39`（22:04）。失败是 `material-click.ts` 静态 import `stat.ts`（测试导入契约）与中间态依赖类型不匹配，**不是当前代码**。
-- `0a30d39` 已把写库依赖拆到 `src/lib/material-click.server.ts`，纯模块只依赖 `stat-collect.ts`。2026-12-07 复核：`tsc --noEmit`、`tests/material-click.test.ts`（4/4）、`tests/test-import-contract.test.ts`、`scripts/check-test-imports.mjs` 全部 exit 0（证据 `artifacts/_r2_exits.txt` 与 `_r2_*.txt`）。
-- 仍需用当前树跑 `verify --full` 才能声明全量绿；`build` 红会跳过 smoke / contract / e2e，不能互相替代。
-- 未提交改动共 14 个文件：`docs/BUG经验录.md`、`docs/INDEX.md`、`docs/ci-suggestions.md`、`scripts/affiliate-backfill.mjs`、`src/lib/{affiliate,ingest,jd-union-pure,jd-union,openapi-parse}.ts`、`tests/{affiliate-backfill-coverage,affiliate,jd-union,openapi-parse}.test.ts`、`tests/support/affiliate-backfill-mock.mjs`。本轮的 `scripts/handoff-status.mjs` 与 `docs/HANDOFF.md` 已随 `83c3f02` / `7206007` 提交，不在上面清单里。
-- 已提交但**未推送**：`0a30d39`、`83c3f02`、`7206007`、`a964f3e`；`154c8e1`（物料广告点击归因 + 收严 `/link` 白名单）已在远端。本地领先 `origin/feat/material-click-attribution` 4 个提交。
+- 全量证据 `artifacts/verify-20261207-234431.json`：`mode=full`、`ok=true`、16/16 步 exit=0、`gitCommit=startedHead=endedHead=8ddebe2`。注意它跑的是**含未提交并发改动的工作树**，推送的提交树不含这些改动。
+- 上一轮 21:37 的失败（`artifacts/verify-20261207-213505.json`，`gitCommit=6395f64`）来自当时工作树里**未入库的 `material-click` 中间态**：对 `stat.ts` 存在运行期依赖（测试导入契约红），且 deps 的 `recordStat?` 可选与必填类型不匹配。该中间态已由 `0a30d39` 取代：写库依赖拆到 `src/lib/material-click.server.ts`，纯模块只依赖 `stat-collect.ts`。
+- `artifacts/verify-20261207-233315.json` 是 PATH 未配置产生的环境假红（`gitCommit=null`，全部 `'node' 不是内部或外部命令`），不作为证据。
+- 未提交改动以 §1 采集清单为准（并发会话在写 OAuth 与归因文档，数量会变；截至 2026-12-07 23:44 为 22 个）。
+- 已提交但**未推送**：`0a30d39`、`83c3f02`、`7206007`、`a964f3e`、`1496c17`、`8ddebe2`；`154c8e1` 已在远端。
 - 另有一条**已确认但未落地的观察**：`docs/INDEX.md` 头部记录线上锚点是 `2d098e2`，实际服务器 `.deploy-anchor` 是 `b016793`。这正是本文存在的理由——历史锚点段只作审计，不作现状。
 
 ---
