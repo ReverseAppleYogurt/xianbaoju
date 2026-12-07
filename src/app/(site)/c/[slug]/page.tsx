@@ -5,6 +5,8 @@ import Feed from "@/components/feed";
 import FilterBar from "@/components/filter-bar";
 import Pagination from "@/components/pagination";
 import Ranking from "@/components/ranking";
+import TbMaterialPicks from "@/components/tb-material-picks";
+import { materialKeywordForCategory } from "@/lib/tb-material-keyword";
 import {
   findPushRule,
   getActiveAds,
@@ -185,6 +187,13 @@ export default async function ChannelPage({
         // 增量接口 /api/feed 不带筛选条件：开着 SSE 会把不符合条件的淘宝/超价
         // 新帖插进筛选结果，服务端筛选会被静默污染，因此筛选时关掉实时追加。
         liveEnabled={!hasPostFilters(filters)}
+      />
+
+      {/* 「相关好物 · 广告」独立位：只用白名单品类固定词，不传用户搜索词；
+          未配置 TB_MATERIAL_ENABLED 或 hideAds 时组件返回 null（零请求零输出） */}
+      <TbMaterialPicks
+        keyword={materialKeywordForCategory(filters.category)}
+        hideAds={Boolean(filters.hideAds)}
       />
 
       <Pagination

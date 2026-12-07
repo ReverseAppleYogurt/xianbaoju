@@ -38,6 +38,14 @@ npm run affiliate:report -- --days 7         # 只读报表
 - 京东 `promotionCodeReq` 里 `pid` 与 `subUnionId` 互斥（真实网关业务码 `2001214`）：带 `post_<id>` 归因时只发 `siteId+positionId+subUnionId`，无归因位时才发 `pid`；不要把三段 PID 和 `subUnionId` 同时下发。
 - 京东 2024-12 起 `sceneId` 必填：`JD_UNION_SCENE_ID` 默认 `1`（只接受联盟商品 ID / `jingfen.jd.com/detail/<id>.html` 链接）；`2` 才支持主站 SKU，但需单独申请枚举权限，实测未开通时返回业务码 `2001706`。主站数字 SKU 用 `sceneId=1` 会返回 `2001707`。
 
+## cjx8 内容 → 我方推广链接（2026-12-07）
+
+- OpenAPI 正文的 `<a href>` 在 `stripTags` 前由 `extractOpenapiAnchorHrefs()` 按来源页 origin 还原成绝对 URL，只放进 `affiliateUrls` 作为转链输入；不拼回 `posts.content`，正文/FTS/悬停预览语义不变。
+- `affiliateExtraUrls()` 现在放行精确的 `jingfen.jd.com/detail/<数字>.html`（sceneId=1 可下发的联盟商品链接）；`jingfen.jd.com/item/abc`、`utm_medium=jingfen` 等上游归因残留仍拒绝，`pickShopLink()` 也不把它当 `target_url` 展示。
+- `convertAffiliateLinks()` 新增 `sourceUrls`：只对来源页同源、路径形如 `/link/<id>` 或 `/go/<id>` 的中转页做一次跟随解析；最终必须落在京东商品/活动页或京粉 detail 页。任意第三方链接不跟随，京东未配置时零请求。
+- `convertOne()` 对已是最终商品/活动/京粉 detail 页的输入不再调 resolver，减少一跳并避免跟到风控页；缓存 key 加入 `sceneId`，防止切换 1/2 后复用旧结果。
+- 仍受限：主站数字 SKU / `3.cn` 只有 `sceneId=2` 权限开通后才能转成我方推广链接；未开通时继续 `sceneId=1`，这些输入仍返回 `2001706/2001707`。不能把 cjx8 自带 `u.jd.com` 短链当收益来源——必须通过我方账号重新生成 `clickURL`。
+
 ## 采集/入库全覆盖（2026-12-06）
 
 - 统一入口 `convertAffiliateLinks(content, opts)` 新增 `extraUrls`：正文 URL 字面量之外，还收 `item.url`、`sourceUrl`、后台手填 `linkUrl` 与导入前剥掉的 `<a href>`。过滤规则在 `affiliateExtraUrls()`：只要白名单商品域与 `u.jd.com` 7 位以上真短链；`3.cn`、`s.click.taobao.com` / `uland.taobao.com` / `m.tb.cn` / `p.pinduoduo.com` 等上游归因链、聚合站详情页（cjx8 / news.ixbk.net / weibo / smzdm）都不进转链输入。短链只交给 provider 跟随解析，不当商品链硬转；`pickShopLink` 优先级完全不变。
@@ -45,3 +53,26 @@ npm run affiliate:report -- --days 7         # 只读报表
 - 新增小工具文件 `src/lib/affiliate-store.ts`：`storeAffiliateLinks(postId, links)` 与 `convertAndStoreAffiliateLinks()` 在这里实现，三处写入共用；先 `stripTrackingParams` 归一化匹配同 `(post_id, raw_url)` 行并 UPDATE，找不到再 INSERT；`provider` 只由 converted 结果写入。无 converted 结果时连 SELECT 都不发，未配置 = 零请求零写库。单独成文件的理由：保持 `affiliate.ts` 不 import `db.ts`，让只做纯转链的 `affiliate.test.ts` 无需 `.ts` 解析钩子也能直接 import；写库调用方（ingest / detail-backfill / queries）的测试本来就有 loader。
 - `affiliate-store.ts` 的 `convertAndStoreAffiliateLinks()` 统一采集 / 正文回填 / 后台建帖的单帖预算为 `INGEST_AFFILIATE_BUDGET_MS = 5_000`（不放宽到统一入口默认的 8s），provider 或 DB 异常只降级本次转链。`src/lib/detail-backfill.ts` 只在正文确实更新后补一次；`src/lib/queries.ts:createPost` 在插完原链行后同步补转链，调用方签名不变。
 - 未覆盖：HTML 列表源 `fetchers.ts` 已经把列表项锚文本取成纯文本，href 在进入 ingest 前就丢了；本次不修改 `fetchers.ts`（不在授权范围），这类源仍只能靠 `item.url` / `sourceUrl` 参与转链。需要完整覆盖时，请在 `fetchers.ts` 的 HTML/RSS 解析处同样调用 `extractAnchorHrefs()` 并写入 `RawItem.affiliateUrls` 等价字段。
+
+## 独立物料广告与不透明跳转（2026-12-07）
+
+- 入口：`src/lib/tb-material.ts` 的 `searchTbMaterials()` 取淘宝联盟物料；`src/components/tb-material-picks.tsx` 渲染频道页「相关好物 · 广告」；`src/lib/tb-material-keyword.ts` 只做固定类目白名单映射；`src/app/(site)/c/[slug]/page.tsx` 在 `<Feed>` 与分页之间挂载。
+- 跳转：`src/lib/link-token.ts` 签发/校验 HMAC token，`src/app/link/[token]/route.ts` 校验后 302 到推广目标；URL 里看不到 PID、推广参数和明文目标，形式与 `/go/<id>` 一样不透明。
+- 命令：`node --experimental-strip-types --test tests/link-token.test.ts tests/tb-material.test.ts`（已纳入 `npm test`）。
+
+### 不变量（改动前必读）
+
+1. 未配置 = 零请求零输出：`TB_MATERIAL_ENABLED !== "1"` 或 `TB_MATERIAL_METHOD` 为空时 `readTbMaterialConfig()` 返回 null，组件渲染 null，不发任何上游请求。
+2. 生产必须设置 `LINK_TOKEN_SECRET`；缺失时只用 `globalThis` 上的进程随机值兜底并告警，重启后旧 token 全部失效。禁止改成 `NEXT_PUBLIC_*` 或硬编码密钥。
+3. `/link/<token>` 先验 HMAC、有效期与 payload 形状，再让目标 URL 过 `allowedExternalUrl()` + 动态源白名单；任何失败 fail-closed，不回显目标，响应带 `X-Robots-Tag: noindex, nofollow`。
+4. 上游查询词只来自 `materialKeywordForCategory(filters.category)` 的固定白名单（食品/母婴/家电/数码/家居/美妆）；用户搜索框的 `q` 不进物料 API，搜索页当前不挂载该组件。
+5. 物料卡是独立广告，不是正文同款；卡片固定标注「广告 · 淘宝联盟提供 · 与本文内容无对应关系」，`hideAds` 为真时整块不渲染。禁止把正文数字商品 ID 硬映射成物料 `item_id`。
+6. 推广 URL 的协议相对形式 `//host/path` 统一补 https，优先券后链接，非法 host 直接过滤；签名/解析/网络错误一律降级为空数组，不阻断频道页。
+7. 缓存走 `cached()`，配置指纹只落 sha256 前缀；不引入模块级可变缓存，不 import `db.ts`，依赖可注入供离线测试。
+8. `/link` 目前不做 `trackClick`，签名 payload 也不含 `postId`；要加归因必须先扩 payload 与测试，不能靠从 URL 反推。
+
+### 已知坑
+
+- 淘宝 27939 物料接口当前可用，但 `item.convert` / `general.link.convert` / `item.click.extract` / `general.link.parse` 均返回业务码 11；旧数字商品 ID 不再可转，别重复走这条路。没有新权限或官方授权前不要恢复「正文同款」宣称。
+- `TB_MATERIAL_METHOD` 不猜默认值：方法名按权限包发放，猜错只是业务错误。
+- `LINK_TOKEN_SECRET` 与 `TB_MATERIAL_*` 已进 `.env.example` 与 `deploy/generate-secrets.mjs`；本次未写生产 `.env.local`、未部署。

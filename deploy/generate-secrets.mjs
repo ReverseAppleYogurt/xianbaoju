@@ -61,6 +61,7 @@ const content = [
   `ADMIN_SECRET=${secret()}`,
   `USER_SECRET=${secret()}`,
   `WORKER_TOKEN=${secret()}`,
+  `LINK_TOKEN_SECRET=${secret()}`,
   "",
   "# ===== 采集：内置调度器不可靠，改由 deploy/worker-cron.sh 每 5 分钟打接口 =====",
   "DISABLE_SCHEDULER=1",
@@ -141,6 +142,10 @@ const content = [
   "# TB_UNION_METHOD 由账号权限包决定，代码不猜",
   "TB_UNION_METHOD=",
   "TB_UNION_SESSION=",
+  "# TB_MATERIAL_METHOD 由账号权限包决定，代码不猜；留空即关闭物料广告位",
+  "# 物料凭据复用 TB_UNION_APP_KEY / TB_UNION_APP_SECRET / TB_UNION_ADZONE_ID",
+  "TB_MATERIAL_ENABLED=",
+  "TB_MATERIAL_METHOD=",
   "",
 ].join("\n");
 

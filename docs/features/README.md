@@ -9,14 +9,14 @@
 3. 文档与代码不一致时：以代码为准，并在同一次提交里修正本文档（这是园丁工作，不积压）。
 4. 本文档里的行号是「写作时基线」的锚点，用于快速跳转；行号漂移不算错误，语义漂移才算。
 
-当前版本：2026-11-22，锚点 commit 见 `git log -1`（提交本目录的那次）。
+当前版本：2026-12-07，锚点 commit 见 `git log -1`（提交本目录的那次）。
 
 | 功能 | 文档 | 一句话 |
 | --- | --- | --- |
 | 首页列表 | `home.md` | 零图单行 SSR、50 条/页、频道横栏、置顶优先 |
 | 详情页 | `post-detail.md` | 多图图集、转链按钮只渲染 links[0]、CSP nonce JSON-LD |
 | 采集入库 | `ingest.md` | 指纹去重、ensureDefaults 覆盖 config、cjx8 详情页已熔断 |
-| 联盟转链 | `affiliate.md` | 三平台并行、provider 优先排序、/go 归因拦截 |
+| 联盟转链 | `affiliate.md` | 三平台并行、provider 优先排序、/go 拦截、/link 不透明跳转与频道页物料广告 |
 | 后台 | `admin.md` | Server Action + requireAdmin、IP 闸门、会话 epoch 吊销 |
 | 用户内容围栏 | `content-guard.md` | 保留名只卡名称；违法违规内容在服务端入口统一拦截 |
 | 最划算榜与 QQ 日报 | `deal-rank.md` | 24h 优惠比例降序；17:00 只把榜首标题经 Qmsg 推到 QQ 群 |
