@@ -4,6 +4,7 @@ import { redirect } from "next/navigation";
 import { listFavorites } from "@/lib/queries";
 import { currentUser } from "@/lib/user-auth";
 import { relativeTime } from "@/lib/format";
+import { displayAccountLabel } from "@/lib/oauth-identity";
 import { IconComment } from "@/components/icons";
 import { logoutAction } from "../login/actions";
 
@@ -22,7 +23,7 @@ export default async function FavoritesPage() {
       <div className="section-title" style={{ marginTop: 0 }}>
         我的收藏
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
-          {user.nickname}（{user.email}）· {items.length} 条
+          {user.nickname}（{displayAccountLabel(user.email)}）· {items.length} 条
         </span>
         <form action={logoutAction} style={{ marginLeft: "auto" }}>
           <button className="mini-btn" type="submit">
