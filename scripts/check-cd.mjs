@@ -45,6 +45,12 @@ const KEEP_DIR_SYMLINK_NEEDLE = "--keep-directory-symlink";
 const SUDOERS_PATH = join(ROOT, "deploy", "cd-sudoers.conf");
 const HEX40_PATTERN = "[0-9a-f]".repeat(40);
 const SUDOERS_EVIDENCE_NEEDLE = `/tmp/xbj-deploy/evidence-${HEX40_PATTERN}`;
+const SUDOERS_EVIDENCE_FILE_NEEDLES = [
+  `/tmp/xbj-deploy/evidence-${HEX40_PATTERN}/scheduled-deploy.log`,
+  `/tmp/xbj-deploy/evidence-${HEX40_PATTERN}/scheduled-deploy.last`,
+  `/tmp/xbj-deploy/evidence-${HEX40_PATTERN}/deploy-anchor`,
+  `/tmp/xbj-deploy/evidence-${HEX40_PATTERN}/xianbaoju-${HEX40_PATTERN}.manifest`,
+];
 const SUDOERS_QUEUE_NEEDLE = `/tmp/xbj-deploy/queue/xianbaoju-${HEX40_PATTERN}.tar.gz`;
 const SUDOERS_MANIFEST_NEEDLE = `/tmp/xbj-deploy/done/xianbaoju-${HEX40_PATTERN}.manifest`;
 const SUDOERS_ANCHOR_NEEDLE = `/srv/xianbaoju/deploy/anchor-sync.sh ${HEX40_PATTERN}`;
@@ -889,6 +895,11 @@ function runSudoersChecks(text) {
     `证据暂存目录必须逐处写满 40 位 hex（当前 ${count(SUDOERS_EVIDENCE_NEEDLE)} 处），禁止 evidence-*`
   );
   check(
+    "sudoers-evidence-file-exact",
+    SUDOERS_EVIDENCE_FILE_NEEDLES.every((needle) => text.includes(needle)),
+    "四个证据文件目标必须写成 evidence-<40hex>/<固定文件名>，只写目录会让 CD 回传被 sudoers 拒绝"
+  );
+  check(
     "sudoers-queue-exact",
     text.includes(SUDOERS_QUEUE_NEEDLE) && !/xianbaoju-\*\.tar\.gz/u.test(text),
     "部署包参数必须是 40 位 hex 精确匹配，禁止 xianbaoju-*.tar.gz"
@@ -921,6 +932,10 @@ const SUDOERS_BAD_CASES = [
     "sudoers-evidence-exact",
     (s) => s.replaceAll(SUDOERS_EVIDENCE_NEEDLE, "/tmp/xbj-deploy/evidence-*"),
   ],
+  ...SUDOERS_EVIDENCE_FILE_NEEDLES.map((needle) => [
+    "sudoers-evidence-file-exact",
+    (s) => s.replace(needle, needle.replace(HEX40_PATTERN, "*")),
+  ]),
   [
     "sudoers-queue-exact",
     (s) => s.replace(SUDOERS_QUEUE_NEEDLE, "/tmp/xbj-deploy/queue/xianbaoju-*.tar.gz"),

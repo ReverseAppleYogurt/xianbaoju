@@ -3890,6 +3890,6 @@
 
 - **现象**：`0761b0a` 四路全绿之后，独立评审与监督分别复核 `/etc/sudoers.d/90-deploy-cd`，发现 `evidence-*`、`xianbaoju-*.manifest`、`xianbaoju-*.tar.gz` 等白名单里 `*`。sudoers 的 `*` 与 shell glob 不同，**可以匹配 `/`**，所以 `install -m 644 .../xianbaoju-evil.manifest /tmp/xbj-deploy/evidence-/../../../etc/sudoers.d/99-evil` 仍被判允许。
 - **实证**：只读 `sudo -n -U deploy -l` 得到 `RC_TRAV=0`、`RC_RM_TRAV=0`，对照 `RC_CONTROL=1`（`/etc/passwd` 不在白名单）；`deploy` 对 `/tmp/xbj-deploy/done` 可写，故可先放 manifest，再用被放行的 `install` 以 root 写入 `/etc/sudoers.d/99-evil` 取得 root。证据 `artifacts/cd-sudoers-p0-20261207.txt`。
-- **修正**：新增 `deploy/cd-sudoers.conf`，所有参数由 `*` 改成 40 个 `[0-9a-f]` 字符类（如 `xianbaoju-[0-9a-f]…[0-9a-f].manifest`），`*` 个数为 0；`setup-server.sh` 安装该模板并先备份、再 `visudo -c`。`deploy/cd-sudoers.conf` 与 `setup-server.sh` 纳入 `check-diff-scope` 的 `trustFiles`，`check-cd.mjs` 增 7 条可证伪断言与 6 个反例。
-- **验收**：服务器 `visudo -c` 四项 parsed OK；穿越 `install` / `rm` / 包路径全部 `RC=1`，合法 40-hex 路径全部 `RC=0`，41 位 hex `RC=1`，备份 `/etc/sudoers.d/90-deploy-cd.bak-p0-20261207T074249Z` 可回滚。
+- **修正**：新增 `deploy/cd-sudoers.conf`，所有参数由 `*` 改成 40 个 `[0-9a-f]` 字符类（如 `xianbaoju-[0-9a-f]…[0-9a-f].manifest`），`*` 个数为 0；证据回传目标必须写全 `evidence-<40hex>/<固定文件名>`，只写目录会让 CD 的 `install` 被拒。`setup-server.sh` 安装该模板并先备份、再 `visudo -c`。`deploy/cd-sudoers.conf` 与 `setup-server.sh` 纳入 `check-diff-scope` 的 `trustFiles`，`check-cd.mjs` 增 8 条可证伪断言与 10 个反例。
+- **验收**：服务器 `visudo -c` 四项 parsed OK；穿越 `install` / `rm` / 包路径全部 `RC=1`，四个合法证据文件目标、合法 40-hex 包/锚点路径全部 `RC=0`，41 位 hex `RC=1`；首次收紧曾因只写目录导致 CD 在 `DEPLOY_OK` 后回传失败，补文件名后修复。备份 `/etc/sudoers.d/90-deploy-cd.bak-p0-20261207T084939Z` 可回滚。
 - **教训**：**sudoers 白名单的“固定命令”不等于“固定参数”**；只要参数里还能出现 `/`，就必须把参数展开成精确字符类，并在仓库里放同一份模板让 CI 能逐字断言。此前 80.2～80.7 只审到包内容与脚本输入，漏了白名单本身。
