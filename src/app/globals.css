@@ -1989,6 +1989,16 @@ ol {
   opacity: 0.5;
 }
 
+.login-card .login-forgot {
+  margin: 4px 0 0;
+  font-size: 12px;
+  text-align: right;
+}
+
+.login-forgot a {
+  color: var(--color-primary);
+}
+
 .oauth-login {
   margin: 18px 0 4px;
   display: grid;

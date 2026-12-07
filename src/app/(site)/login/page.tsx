@@ -108,28 +108,6 @@ export default async function LoginPage({
           ))}
         </nav>
 
-        {oauth.qq || oauth.weibo ? (
-          <div className="oauth-login">
-            <div className="oauth-divider">或使用第三方账号登录</div>
-            {oauth.qq ? (
-              <a
-                className="btn oauth-btn"
-                href={`/api/auth/qq/start?next=${encodeURIComponent(next)}`}
-              >
-                QQ 登录（扫码 / 账号密码）
-              </a>
-            ) : null}
-            {oauth.weibo ? (
-              <a
-                className="btn oauth-btn"
-                href={`/api/auth/weibo/start?next=${encodeURIComponent(next)}`}
-              >
-                微博登录（扫码 / 账号密码）
-              </a>
-            ) : null}
-          </div>
-        ) : null}
-
         {sp.error ? <div className="notice warn">{ERRORS[sp.error] ?? "操作失败"}</div> : null}
         {sp.reset === "1" ? <div className="notice">密码已重置，请用新密码登录</div> : null}
 
@@ -166,6 +144,9 @@ export default async function LoginPage({
                 placeholder="账号密码"
                 required
               />
+              <p className="login-forgot">
+                <a href="/reset-password">忘记密码？</a>
+              </p>
             </div>
             <CaptchaField refreshKey={captchaRefreshKey} />
             <button className="btn btn-primary" type="submit" style={{ width: "100%" }}>
@@ -175,8 +156,6 @@ export default async function LoginPage({
               还没有账号？<a href={link("register")}>邮箱注册</a>
               <span className="sep">·</span>
               <a href={link("code")}>用验证码登录</a>
-              <span className="sep">·</span>
-              <a href="/reset-password">忘记密码？</a>
             </p>
           </form>
         ) : null}
@@ -265,6 +244,28 @@ export default async function LoginPage({
             restartHref={link("register")}
             passwordHref={link("password")}
           />
+        ) : null}
+
+        {oauth.qq || oauth.weibo ? (
+          <div className="oauth-login">
+            <div className="oauth-divider">或使用第三方账号登录</div>
+            {oauth.qq ? (
+              <a
+                className="btn oauth-btn"
+                href={`/api/auth/qq/start?next=${encodeURIComponent(next)}`}
+              >
+                QQ 登录（扫码 / 账号密码）
+              </a>
+            ) : null}
+            {oauth.weibo ? (
+              <a
+                className="btn oauth-btn"
+                href={`/api/auth/weibo/start?next=${encodeURIComponent(next)}`}
+              >
+                微博登录（扫码 / 账号密码）
+              </a>
+            ) : null}
+          </div>
         ) : null}
       </div>
     </div>
