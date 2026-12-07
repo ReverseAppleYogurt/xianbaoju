@@ -323,9 +323,7 @@ function runChecks(raw) {
   // 与新 root-owned 固定脚本（anchor-sync.sh）。两种都必须在 cd.yml 中留下
   // 备份/写入模式的字面证据并回传锚点；新形态额外要求调用绝对路径脚本。
   const hasLegacyAnchorSync =
-    /ANCHOR_SYNC/.test(text) &&
-    /\.bak-cd-\$SHA/.test(text) &&
-    /SOURCE=cd-\$SHA/.test(text);
+    /ANCHOR_SYNC/.test(text) && /\.bak-cd-\$SHA/.test(text) && /SOURCE=cd-\$SHA/.test(text);
   const hasScriptAnchorSync =
     /sudo[^\n]*\/srv\/xianbaoju\/deploy\/anchor-sync\.sh/.test(text) &&
     !/sudo[^\n]*bash[^\n]*-s[^\n]*ANCHOR_SYNC/.test(text);
@@ -593,10 +591,7 @@ const BAD_CASES = [
       ),
   ],
   ["anchor-sync", (s) => s.replace(".bak-cd-$SHA-$(date", ".bak-$SHA-$(date")],
-  [
-    "anchor-sync",
-    (s) => s.replace("ANCHOR_SYNC=1", "ANCHOR_MARKER_REMOVED=1"),
-  ],
+  ["anchor-sync", (s) => s.replace("ANCHOR_SYNC=1", "ANCHOR_MARKER_REMOVED=1")],
   [
     "sha-alignment",
     (s) =>
