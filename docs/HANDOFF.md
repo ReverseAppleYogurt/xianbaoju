@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=f5cedd5 branch=feat/material-click-attribution generated=2026-12-07T15:59:09.525Z -->
-- 采集时间：`2026-12-07T15:59:09.525Z`
-- 采集时 HEAD：`f5cedd5`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 0 / behind 0）
+<!-- head=eebc669 branch=feat/material-click-attribution generated=2026-12-07T16:14:11.003Z -->
+- 采集时间：`2026-12-07T16:14:11.003Z`
+- 采集时 HEAD：`eebc669`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 0 / behind 0）
 - 工作树：14 个改动（M docs/BUG经验录.md、 M docs/INDEX.md、 M docs/ci-suggestions.md、 M scripts/affiliate-backfill.mjs、 M src/lib/affiliate.ts、 M src/lib/ingest.ts、 M src/lib/jd-union-pure.ts、 M src/lib/jd-union.ts …）
 - 本地最新验证：`artifacts/verify-20261207-234431.json` mode=`full` ok=`true` commit=`8ddebe2`；无失败步骤
 - 最近提交：
+  - `eebc669` 2026-12-08 00:09:04 +0800 feat(handoff): 经验索引与 30 分钟接手 SOP
+  - `6756005` 2026-12-07 23:59:09 +0800 docs(handoff): 记录推送结果与 PR CI 的 merge ref 锚点
   - `f5cedd5` 2026-12-07 23:50:42 +0800 docs(handoff): 以全量通过证据更新现场
   - `8ddebe2` 2026-12-07 23:44:21 +0800 fix(handoff): 证据锚点改读 environment.gitCommit 并输出 commit
   - `1496c17` 2026-12-07 23:34:26 +0800 docs: 更正 HANDOFF 当前阻断并单独接入 INDEX 指针
-  - `a964f3e` 2026-12-07 23:19:55 +0800 docs(handoff): 修正在飞工作状态并排除快照自身
-  - `7206007` 2026-12-07 23:19:00 +0800 docs(handoff): 刷新提交后的现场状态区块
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -56,7 +56,7 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 
 | 工作线 | 位置 | 状态 | 接手前必须确认 |
 | --- | --- | --- | --- |
-| 物料广告点击归因 | 分支 `feat/material-click-attribution` | 开发中，**本地验证红** | 先读下面「当前阻断」，不要覆盖未提交改动 |
+| 物料广告点击归因 | 分支 `feat/material-click-attribution` | 开发中，全量 verify 绿（证据见下） | 先读下面「当前阻断」，不要覆盖未提交改动 |
 | 主线发布 | `master` → 线上 `.deploy-anchor` | 线上运行 `b016793`（2026-12-07T13:42Z 部署） | 部署前比对每次部署的触发 SHA |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 
@@ -66,7 +66,8 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 - 上一轮 21:37 的失败（`artifacts/verify-20261207-213505.json`，`gitCommit=6395f64`）来自当时工作树里**未入库的 `material-click` 中间态**：对 `stat.ts` 存在运行期依赖（测试导入契约红），且 deps 的 `recordStat?` 可选与必填类型不匹配。该中间态已由 `0a30d39` 取代：写库依赖拆到 `src/lib/material-click.server.ts`，纯模块只依赖 `stat-collect.ts`。
 - `artifacts/verify-20261207-233315.json` 是 PATH 未配置产生的环境假红（`gitCommit=null`，全部 `'node' 不是内部或外部命令`），不作为证据。
 - 未提交改动以 §1 采集清单为准（并发会话在写 OAuth 与归因文档，数量会变；截至 2026-12-07 23:44 为 22 个）。
-- 推送与 CI：2026-12-07 23:53Z 推送 `f5cedd5`（链：`0a30d39` → `83c3f02` → `7206007` → `a964f3e` → `1496c17` → `8ddebe2` → `f5cedd5`）。CI run `47859657181` 与 Docker run `47859657090` 均 success；CI 走 `pull_request` 事件、checkout PR merge ref，证据包 `artifacts/verify-ci-f5cedd5.json` 的锚点是 merge commit `aff60ae`（父含 `f5cedd5`），不是分支 HEAD；合并到 master 后由 push 事件才会以 master SHA 为锚。
+- 推送与 CI（本轮经验索引提交 `eebc669`，2026-12-07T16:09Z 推送）：CI run `47862953535` 与 Docker run `47862953656` 均 success；证据包 `artifacts/verify-ci-eebc669.json` 为 `mode=full`、`ok=true`、16/16 步 exit=0，其 `gitCommit` 是 PR merge commit `f91a370`（父 `f53fa1c` 与 `eebc669`），不是分支 HEAD。上一条链 `f5cedd5` 的 CI run `47859657181` / Docker `47859657090` 同样 success（锚点 merge commit `aff60ae`）。
+- 经验索引交付（`eebc669`）：新增 `scripts/experience-index.mjs` 与生成物 `docs/EXPERIENCE-INDEX.md`（82 章 / 51 条建议 / 12 份功能地图），`AGENTS.md` 开工顺序新增「按症状跳章」一步，本文 §3 改为 30 分钟 SOP。本地检查全 0：`experience-index --check`、`check-docs-structure`、`check-constraints`、`handoff-status --check`、`check-diff-scope --base 6756005`（16/16）、prettier、eslint。经验录源文档缺**七十五**章，索引按「章号缺口」标注，别当成漏读。
 - 另有一条**已确认但未落地的观察**：`docs/INDEX.md` 头部记录线上锚点是 `2d098e2`，实际服务器 `.deploy-anchor` 是 `b016793`。这正是本文存在的理由——历史锚点段只作审计，不作现状。
 
 ---
