@@ -6,9 +6,10 @@
 ## 0. 开工顺序（缺一步就不要动手）
 
 0. 读 `docs/HANDOFF.md`（当前现场：HEAD / 分支 / 在飞工作 / 本地验证状态）—— 里面的 SHA 带采集时间，与现场命令冲突时以命令输出为准；再读 `docs/INDEX.md`（交接手册）—— 项目总索引（路径 / 环境 / git / 服务器 / 工具 / 经验库入口）。换人或换 AI 接手的顺序是 HANDOFF → INDEX。
-1. 读 `constraints.json` —— 取 `trustLadder.stage`（当前阶段）与 `rules` 里所有 `block` 规则。
-2. 读本文件第 2、3 节 —— 确认本次任务走内循环还是外循环。
-3. 跑 `npm run verify:constraints` —— 基线必须是绿的；开工前就红说明环境已被污染，先报告，不要在上面继续改。
+1. 任务若属于「有人踩过的坑」（部署/CI、OAuth、联盟转链、采集、统计、蓝绿、环境假红等），先开 `docs/EXPERIENCE-INDEX.md` 按 §1「症状 → 章节」定位，再 `rg -n "^## 六十六、" docs/BUG经验录.md` 跳到章首**只读那一章**，不要通读全本。索引由 `node scripts/experience-index.mjs --write` 生成、`--check` 校验，过期时以脚本输出为准。
+2. 读 `constraints.json` —— 取 `trustLadder.stage`（当前阶段）与 `rules` 里所有 `block` 规则。
+3. 读本文件第 2、3 节 —— 确认本次任务走内循环还是外循环。
+4. 跑 `npm run verify:constraints` —— 基线必须是绿的；开工前就红说明环境已被污染，先报告，不要在上面继续改。
 
 `constraints.json` 的 `rules` 数组**只允许人类修改**。AI 只能读；认为某条规则碍事时，走第 5 节的建议单，不许自己删规则或加 `allowFiles`。（`trustLadder` 阶段字段的例外见第 2、6 节的 2026-11-10 授权。）
 

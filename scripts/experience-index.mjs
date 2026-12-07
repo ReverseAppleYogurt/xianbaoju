@@ -1,0 +1,210 @@
+#!/usr/bin/env node
+/**
+ * 经验索引生成/校验（docs/EXPERIENCE-INDEX.md 的唯一数据源）。
+ *
+ * 目的：经验录已超过 80 章，新 agent 不可能通读；先按「症状 / 任务」定位章节，
+ * 再用 rg 跳到章首只读该章。索引由脚本生成，避免手工维护漂移。
+ *
+ * 用法：
+ *   node scripts/experience-index.mjs            # 打印 markdown
+ *   node scripts/experience-index.mjs --json     # 打印 JSON
+ *   node scripts/experience-index.mjs --write    # 写入 docs/EXPERIENCE-INDEX.md
+ *   node scripts/experience-index.mjs --check    # 章号/建议单集合与索引不一致时 exit 1
+ */
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const BUG = path.join(ROOT, "docs/BUG经验录.md");
+const SUG = path.join(ROOT, "docs/ci-suggestions.md");
+const FEATURES = path.join(ROOT, "docs/features");
+const OUT = path.join(ROOT, "docs/EXPERIENCE-INDEX.md");
+const argv = process.argv.slice(2);
+const doWrite = argv.includes("--write");
+const doCheck = argv.includes("--check");
+const asJson = argv.includes("--json");
+
+const cnDigit = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const cnToArabic = (text) => {
+  if (text === "十") return 10;
+  const shi = text.indexOf("十");
+  if (shi >= 0) {
+    const tens = shi === 0 ? 1 : cnDigit[text[shi - 1]];
+    const ones = shi === text.length - 1 ? 0 : cnDigit[text[shi + 1]];
+    return tens * 10 + (ones || 0);
+  }
+  return cnDigit[text] ?? -1;
+};
+
+// 症状 → 章节（章号写中文，便于直接 rg；不做语义猜测，只收录已确认存在的章）
+const SYMPTOMS = [
+  ["部署 / CI 报成功但线上没更新", "六十六", "CD 假绿：只认本次 deploy-console.log 与四 SHA 对齐"],
+  ["CD 密钥、sudoers 权限或部署包被替换", "八十、八十一", "降权边界在包内容与 root 构建输入"],
+  ["纯文档提交后代码未部署 / 并发锚点漂移", "八十二", "看部署区间，不只看最新提交"],
+  ["QQ 群日报 / OneBot 发不出", "六十七", "NapCat schema、网桥 NAT、QQ 风控"],
+  ["微博 / QQ OAuth 回调失败", "八十三", "回调页与反代公开域名"],
+  ["部署磁盘不足 ENOSPC", "四十七", "MIN_FREE_GB 与镜像解包"],
+  ["淘宝联盟权限或转链失败", "五十四、五十七", "「已获得」不等于网关可用"],
+  ["信任根 / 门禁被绕过，或改检查器自通过", "三十一", "取基线、逐字比对、禁止自批"],
+  ["中文文件名写 0 字节 / 并发提交带走改动 / 工具静默", "十五", "ASCII 名、显式 add、先比对 HEAD"],
+  ["cjx8 评论回采或采集异常", "二十一", "官方 OpenAPI 单源，不回退抓 HTML"],
+  ["蓝绿部署 / 回滚 / 零中断", "二十二", "active 切换、备份与验收"],
+  ["统计「看起来对但没生效」", "二十三", "三类假实现与验收口径"],
+  ["主题 / 上班模式脱困失效", "十七", "脱困不能只靠客户端 JS"],
+  ["SEO / GEO 或外循环环境假红", "十四", "C 盘、NODE_OPTIONS、TEMP"],
+  ["Linux 脚本报 \\r 或权限不足", "十一", "LF 换行与 chmod +x"],
+  ["联盟转链（京东 / 淘宝 / 拼多多）", "九", "转链参数互斥与授权口径"],
+];
+
+const parseChapters = () => {
+  const lines = fs.readFileSync(BUG, "utf8").split(/\r?\n/);
+  const chapters = [];
+  lines.forEach((line, index) => {
+    const match = line.match(/^##\s+([一二三四五六七八九十]+)、\s*(.+)$/);
+    if (!match) return;
+    chapters.push({
+      number: cnToArabic(match[1]),
+      label: match[1],
+      title: match[2].trim(),
+      line: index + 1,
+    });
+  });
+  return chapters;
+};
+
+const parseSuggestions = () => {
+  const lines = fs.readFileSync(SUG, "utf8").split(/\r?\n/);
+  const items = [];
+  lines.forEach((line, index) => {
+    const match = line.match(/^##\s+#(\d+)\s+(.+)$/);
+    if (!match) return;
+    items.push({ number: Number(match[1]), title: match[2].trim(), line: index + 1 });
+  });
+  return items;
+};
+
+const parseFeatures = () => {
+  if (!fs.existsSync(FEATURES)) return [];
+  return fs
+    .readdirSync(FEATURES)
+    .filter((name) => name.endsWith(".md"))
+    .sort()
+    .map((name) => {
+      const text = fs.readFileSync(path.join(FEATURES, name), "utf8");
+      const match = text.match(/^#\s+(.+)$/m);
+      return { name, title: match ? match[1].trim() : name };
+    });
+};
+
+const data = {
+  chapters: parseChapters(),
+  suggestions: parseSuggestions(),
+  features: parseFeatures(),
+};
+
+// 章号缺口：索引按标题扫，源文档若整章缺失就永远扫不到，必须显式提示「不是索引漏读」
+const chapterGaps = () => {
+  const numbers = data.chapters.map((c) => c.number);
+  if (numbers.length === 0) return [];
+  const present = new Set(numbers);
+  const gaps = [];
+  for (let n = 1; n <= Math.max(...numbers); n += 1) if (!present.has(n)) gaps.push(n);
+  return gaps;
+};
+const gaps = chapterGaps();
+
+const toMarkdown = (d) => {
+  const lines = [];
+  lines.push("# 经验索引（自动生成，勿手改）");
+  lines.push("");
+  lines.push(
+    "> 数据源：`docs/BUG经验录.md`、`docs/ci-suggestions.md`、`docs/features/`。" +
+      "刷新：`node scripts/experience-index.mjs --write`；校验：`--check`。"
+  );
+  lines.push(
+    '> 用法：先按 §1 症状定位章节，再用 `rg -n "^## 六十六、" docs/BUG经验录.md` 跳到章首，**只读该章**，不要通读全本。'
+  );
+  lines.push("");
+  lines.push(`<!-- EXP-CHAPTERS: ${d.chapters.map((c) => c.number).join(",")} -->`);
+  lines.push(`<!-- EXP-SUGGESTIONS: ${d.suggestions.map((s) => s.number).join(",")} -->`);
+  lines.push("");
+  lines.push(`## 1. 症状 → 章节（共 ${d.chapters.length} 章）`);
+  lines.push("");
+  lines.push("| 症状 / 任务 | 章节 | 备注 |");
+  lines.push("| --- | --- | --- |");
+  for (const [symptom, chapter, note] of SYMPTOMS)
+    lines.push(`| ${symptom} | ${chapter} | ${note} |`);
+  lines.push("");
+  lines.push("## 2. 经验录章节目录");
+  lines.push("");
+  if (gaps.length > 0) {
+    lines.push(`> 章号缺口：${gaps.join("、")}（源文档本就没有该章，不是索引漏读）。`);
+    lines.push("");
+  }
+  lines.push("| 章 | 标题 | 行号 |");
+  lines.push("| --- | --- | --- |");
+  for (const chapter of d.chapters) {
+    lines.push(`| ${chapter.number} | ${chapter.title} | ${chapter.line} |`);
+  }
+  lines.push("");
+  lines.push(`## 3. CI / 约束建议单（共 ${d.suggestions.length} 条）`);
+  lines.push("");
+  lines.push("| # | 标题 | 行号 |");
+  lines.push("| --- | --- | --- |");
+  for (const item of d.suggestions) lines.push(`| ${item.number} | ${item.title} | ${item.line} |`);
+  lines.push("");
+  lines.push(`## 4. 功能地图（共 ${d.features.length} 份）`);
+  lines.push("");
+  lines.push("| 文件 | 标题 |");
+  lines.push("| --- | --- |");
+  for (const feature of d.features)
+    lines.push(`| docs/features/${feature.name} | ${feature.title} |`);
+  lines.push("");
+  return lines.join("\n");
+};
+
+const markdown = toMarkdown(data);
+
+if (doCheck) {
+  if (!fs.existsSync(OUT)) {
+    console.error(
+      "缺少 docs/EXPERIENCE-INDEX.md；先运行 node scripts/experience-index.mjs --write"
+    );
+    process.exit(2);
+  }
+  const text = fs.readFileSync(OUT, "utf8");
+  const chapterLine = text.match(/<!-- EXP-CHAPTERS: ([\d,]*) -->/);
+  const sugLine = text.match(/<!-- EXP-SUGGESTIONS: ([\d,]*) -->/);
+  if (!chapterLine || !sugLine) {
+    console.error("索引缺少 EXP-CHAPTERS / EXP-SUGGESTIONS 标记");
+    process.exit(2);
+  }
+  const expectedChapters = data.chapters.map((c) => c.number).join(",");
+  const expectedSuggestions = data.suggestions.map((s) => s.number).join(",");
+  if (chapterLine[1] !== expectedChapters) {
+    console.error(`章节索引过期：索引 ${chapterLine[1]}，现场 ${expectedChapters}`);
+    console.error("运行 node scripts/experience-index.mjs --write 刷新");
+    process.exit(1);
+  }
+  if (sugLine[1] !== expectedSuggestions) {
+    console.error(`建议单索引过期：索引 ${sugLine[1]}，现场 ${expectedSuggestions}`);
+    console.error("运行 node scripts/experience-index.mjs --write 刷新");
+    process.exit(1);
+  }
+  console.log(
+    `经验索引与现场一致（${data.chapters.length} 章 / ${data.suggestions.length} 条建议` +
+      `${gaps.length > 0 ? `，章号缺口 ${gaps.join("、")}` : ""}）`
+  );
+  process.exit(0);
+}
+
+if (doWrite) {
+  fs.writeFileSync(OUT, markdown + "\n", "utf8");
+  console.log(
+    `已写入 docs/EXPERIENCE-INDEX.md（${data.chapters.length} 章 / ${data.suggestions.length} 条建议）`
+  );
+  process.exit(0);
+}
+
+console.log(asJson ? JSON.stringify({ ...data, gaps }, null, 2) : markdown);
