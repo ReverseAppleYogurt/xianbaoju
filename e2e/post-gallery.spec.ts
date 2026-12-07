@@ -89,6 +89,18 @@ test("灯箱底部按钮与左右空白循环切图", async ({ page }) => {
   await expect(page.locator(".lightbox")).toHaveCount(0);
 });
 
+test("Esc 关闭灯箱并把焦点还给原缩略图", async ({ page }) => {
+  await page.route("**/api/img**", (route) => route.abort());
+  await page.goto(`/p/${postId}`, { waitUntil: "load" });
+  const trigger = page.locator(".post-gallery-item").first();
+  await openGallery(page);
+  await expect(page.getByRole("button", { name: "关闭" })).toBeFocused();
+
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".lightbox")).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+});
+
 test("拖动图片不会误触左右切图", async ({ page }) => {
   await page.route("**/api/img**", (route) => route.abort());
   await page.goto(`/p/${postId}`, { waitUntil: "load" });
