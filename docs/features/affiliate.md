@@ -58,7 +58,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 
 - 入口：`src/lib/tb-material.ts` 的 `searchTbMaterials()` 取淘宝联盟物料；`src/components/tb-material-picks.tsx` 渲染频道页「相关好物 · 广告」；`src/lib/tb-material-keyword.ts` 只做固定类目白名单映射；`src/app/(site)/c/[slug]/page.tsx` 在 `<Feed>` 与分页之间挂载。
 - 跳转：`src/lib/link-token.ts` 签发/校验 HMAC token，`src/app/link/[token]/route.ts` 校验后 302 到推广目标；URL 里看不到 PID、推广参数和明文目标，形式与 `/go/<id>` 一样不透明。
-- 命令：`node --experimental-strip-types --test tests/link-token.test.ts tests/tb-material.test.ts`（已纳入 `npm test`）。
+- 命令：`node --experimental-strip-types --test tests/link-token.test.ts tests/tb-material.test.ts`（通过 `pretest` 随 `npm test` 执行，不触碰受保护的 `scripts.test`）。
 
 ### 不变量（改动前必读）
 
