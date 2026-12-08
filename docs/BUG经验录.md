@@ -4193,5 +4193,5 @@
 
 ### 87.6 证据与一句话
 
-- **证据（只列已确认）**：本地定向 `tests/jd-union.test.ts tests/affiliate.test.ts tests/ingest.test.ts` 为 81/81，`tsc --noEmit`、`check-docs-structure`、`experience-index --check` 与 prettier 均为 0；全量 769/768，唯一红是 `tests/changelog.test.ts:57` 的 CRLF 检出环境问题（同一内容 LF 解析为 1 条、CRLF 为 0 条，与本次代码无关），已单独标注，不写成“全量绿”。后续 CI run id 由 Root 回填，本章不预写、不猜数字。
+- **证据（只列已确认）**：本地定向 `tests/jd-union.test.ts tests/affiliate.test.ts tests/ingest.test.ts` 为 81/81，`tsc --noEmit`、`check-docs-structure`、`experience-index --check` 与 prettier 均为 0；全量 769/768，唯一红是 `tests/changelog.test.ts:57` 的 CRLF 检出环境问题（同一内容 LF 解析为 1 条、CRLF 为 0 条，与本次代码无关），已单独标注，不写成“全量绿”。远端代码提交 `dfd15dd` 的 PR CI run `48001339731` / artifact `16141104491` 为 `mode=full / ok=true / failed=0 / 16 步 exit=0`，Docker `48001339696` 同 head SHA success；CI 证据包 `gitCommit=0b3c86c` 是 PR merge ref，父提交含 `dfd15dd`，证据落盘 `artifacts/verify-ci-dfd15dd.json`。
 - **一句话**：权限没开通时，最诚实也最省请求的做法是把主站 SKU 标成 `unresolved + scene2_required`，而不是继续发注定 2001707 的请求，更不能用上游链接冒充我方佣金链。
