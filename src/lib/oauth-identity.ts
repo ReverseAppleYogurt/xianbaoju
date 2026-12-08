@@ -17,23 +17,35 @@ export function oauthSyntheticEmail(provider: OAuthProvider, uid: string): strin
   return `oauth-${provider}-${digest.slice(0, 24)}@oauth.local`;
 }
 
+/** 昵称长度上限（平台昵称可能很长，页面只展示前 40 字） */
+const NAME_MAX = 40;
+const PROVIDER_TAG: Record<OAuthProvider, string> = { qq: "QQ", weibo: "微博" };
+
 /**
- * 平台昵称是否可用：空值或命中站内保留字/违规词时返回 null。
- * 与 oauthDisplayName 分开，是因为「刷新已有账号昵称」只能用可用名，
- * 不能把中性回落名（微博用户）覆盖到用户已经设置过的昵称上。
+ * 平台昵称只做空值与长度校验：昵称由平台签发，不是本站注册名，
+ * 不能用站内保留字名单把它整段丢掉（否则用户永远只能叫「微博用户」）。
  */
 export function oauthNameCandidate(raw: string): string | null {
-  const value = String(raw ?? "")
-    .trim()
-    .slice(0, 40);
-  if (!value || findNameProblem(value)) return null;
-  return value;
+  const value = String(raw ?? "").trim();
+  return value ? value.slice(0, NAME_MAX) : null;
 }
 
-/** 昵称只做展示；命中站内保留字/违规词时回落中性名，不阻断登录 */
+/**
+ * 命中站内保留字/违规词时不丢弃昵称，改为追加平台标记（如「线报局（微博）」）：
+ * 既保留用户在平台上的身份，又不会与本站官方身份混淆。
+ */
 export function oauthDisplayName(provider: OAuthProvider, raw: string): string {
   const fallback = provider === "qq" ? "QQ 用户" : "微博用户";
-  return oauthNameCandidate(raw) ?? fallback;
+  const candidate = oauthNameCandidate(raw);
+  if (!candidate) return fallback;
+  if (!findNameProblem(candidate)) return candidate;
+  return `${candidate.slice(0, NAME_MAX)}（${PROVIDER_TAG[provider]}）`;
+}
+
+/** 昵称是否需要平台标记（用于日志分类，不回显昵称本身） */
+export function oauthNameTagged(provider: OAuthProvider, raw: string): boolean {
+  const candidate = oauthNameCandidate(raw);
+  return Boolean(candidate && findNameProblem(candidate));
 }
 
 /**
@@ -50,5 +62,5 @@ export function oauthEmailProvider(email: string): OAuthProvider | null {
 export function displayAccountLabel(email: string): string {
   const provider = oauthEmailProvider(email);
   if (!provider) return email;
-  return provider === "qq" ? "QQ 登录（未绑定邮箱）" : "微博登录（未绑定邮箱）";
+  return provider === "qq" ? "QQ 登录" : "微博登录";
 }

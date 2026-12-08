@@ -21,6 +21,7 @@ const {
   oauthDisplayName,
   oauthEmailProvider,
   oauthNameCandidate,
+  oauthNameTagged,
   oauthSyntheticEmail,
 } = await import("../src/lib/oauth-identity.ts");
 const {
@@ -107,16 +108,23 @@ test("第三方 uid 归一化与合成邮箱不回显 uid", () => {
   assert.notEqual(oauthSyntheticEmail("qq", "a"), oauthSyntheticEmail("weibo", "a"));
 });
 
-test("昵称空值与违规词回落中性名", () => {
+test("昵称空值回落中性名，保留字追加平台标记而不是丢弃", () => {
   assert.equal(oauthDisplayName("qq", ""), "QQ 用户");
   assert.equal(oauthDisplayName("weibo", "   "), "微博用户");
   assert.equal(oauthDisplayName("qq", "正常昵称"), "正常昵称");
   assert.equal(oauthDisplayName("qq", "a".repeat(60)).length, 40);
-  // 保留字仍然回落，但 oauthNameCandidate 必须返回 null，避免刷新时覆盖已有昵称
+  // 平台昵称不套站内注册名黑名单：空值才回落，命中保留字只加平台标记
   assert.equal(oauthNameCandidate("重复昵称"), "重复昵称");
   assert.equal(oauthNameCandidate("  "), null);
-  assert.equal(oauthNameCandidate("线报局"), null);
-  assert.equal(oauthDisplayName("weibo", "线报局"), "微博用户");
+  assert.equal(oauthNameCandidate("线报局"), "线报局");
+  assert.equal(oauthDisplayName("weibo", "线报局"), "线报局（微博）");
+  assert.equal(oauthDisplayName("qq", "线报局"), "线报局（QQ）");
+  assert.equal(oauthDisplayName("weibo", "正常的微博名"), "正常的微博名");
+  assert.equal(oauthNameTagged("weibo", "线报局"), true);
+  assert.equal(oauthNameTagged("weibo", "正常的微博名"), false);
+  assert.equal(oauthNameTagged("weibo", ""), false);
+  // 追加标记后总长度仍受控（40 字昵称 + 4 字标记）
+  assert.ok(oauthDisplayName("weibo", "线".repeat(60)).length <= 44);
 });
 
 test("第三方占位邮箱不当作真实账号展示", () => {
@@ -124,8 +132,8 @@ test("第三方占位邮箱不当作真实账号展示", () => {
   assert.equal(oauthEmailProvider(email), "weibo");
   assert.equal(oauthEmailProvider(oauthSyntheticEmail("qq", "abc")), "qq");
   assert.equal(oauthEmailProvider("show968@qq.com"), null);
-  assert.equal(displayAccountLabel(email), "微博登录（未绑定邮箱）");
-  assert.equal(displayAccountLabel(oauthSyntheticEmail("qq", "abc")), "QQ 登录（未绑定邮箱）");
+  assert.equal(displayAccountLabel(email), "微博登录");
+  assert.equal(displayAccountLabel(oauthSyntheticEmail("qq", "abc")), "QQ 登录");
   assert.equal(displayAccountLabel("show968@qq.com"), "show968@qq.com");
 });
 
@@ -194,9 +202,10 @@ test("源码接线：不把密钥放到 NEXT_PUBLIC_*，回调复用 zh_user，�
   assert.match(callback, /profile name unavailable/);
   assert.match(callback, /profileErrorCode/);
   assert.doesNotMatch(callback, /console\.error\([\s\S]{0,120}accessToken/);
-  // 已有绑定且拿到可用昵称时要刷新展示名
+  // 已有绑定且拿到可用昵称时要刷新展示名（含保留字追加的平台标记）
   assert.match(callback, /updateUserNickname/);
   assert.match(callback, /oauthNameCandidate/);
+  assert.match(callback, /profile name tagged/);
   // 占位邮箱不是账号，收藏页与设置页都不直接渲染它
   const favorites = read("src/app/(site)/favorites/page.tsx");
   assert.match(favorites, /displayAccountLabel\(user\.email\)/);

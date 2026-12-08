@@ -40,8 +40,13 @@ export default async function AccountPage({
     <div className="wrap narrow">
       <h1>账号与隐私</h1>
       <p className="dim">
-        账号：{displayAccountLabel(user.email)}（{user.nickname}）
+        账号：{displayAccountLabel(user.email)} · 昵称：{user.nickname}
       </p>
+      {oauthAccount ? (
+        <p className="dim">
+          第三方登录账号没有邮箱，无法用邮箱找回密码；删除账号时按提示输入「删除」即可。
+        </p>
+      ) : null}
       {sp.error ? <p className="notice warn">{ERRORS[sp.error] ?? "操作失败。"}</p> : null}
       {sp.ok === "1" ? <p className="notice ok">数据导出已生成。</p> : null}
 

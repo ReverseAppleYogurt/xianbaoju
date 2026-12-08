@@ -16,6 +16,7 @@ import {
   normalizeOAuthUid,
   oauthDisplayName,
   oauthNameCandidate,
+  oauthNameTagged,
   oauthSyntheticEmail,
 } from "@/lib/oauth-identity";
 import {
@@ -168,9 +169,9 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ prov
 
     const email = oauthSyntheticEmail(provider, uid);
     const nameCandidate = oauthNameCandidate(identity.nickname);
-    if (!nameCandidate && identity.nickname.trim()) {
-      // 拿到了昵称却被保留字/内容规范挡下：只记分类，不回显昵称本身
-      console.error("[oauth] profile name rejected", provider);
+    if (nameCandidate && oauthNameTagged(provider, identity.nickname)) {
+      // 昵称命中站内保留字，已追加平台标记；只记分类，不回显昵称本身
+      console.error("[oauth] profile name tagged", provider);
     }
     let binding = await findOAuthBinding(provider, uid);
     let userId = binding?.user_id;
@@ -185,10 +186,11 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ prov
         userId = binding?.user_id ?? userId;
       }
     } else if (nameCandidate) {
-      // 平台侧改过名就同步过来；中性回落名不覆盖用户已有昵称
+      // 平台侧改过名就同步过来（含保留字追加的平台标记）；中性回落名不覆盖已有昵称
+      const display = oauthDisplayName(provider, identity.nickname);
       const user = await getUser(userId);
-      if (user && user.nickname !== nameCandidate) {
-        await updateUserNickname(user.id, nameCandidate);
+      if (user && user.nickname !== display) {
+        await updateUserNickname(user.id, display);
       }
     }
 
