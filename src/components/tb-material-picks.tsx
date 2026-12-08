@@ -1,4 +1,5 @@
-import { signLinkToken } from "@/lib/link-token";
+import { signAttributedLinkToken, signLinkToken } from "@/lib/link-token";
+import { normalizeCategory } from "@/lib/post-categories";
 import { searchTbMaterials } from "@/lib/tb-material";
 
 /**
@@ -14,6 +15,8 @@ type TbMaterialPicksProps = {
   keyword: string;
   hideAds?: boolean;
   limit?: number;
+  /** 已由 normalizeCategory 白名单化的品类；用于站内点击归因。 */
+  category?: string;
 };
 
 const DEFAULT_LIMIT = 4;
@@ -23,6 +26,7 @@ export default async function TbMaterialPicks({
   keyword,
   hideAds = false,
   limit = DEFAULT_LIMIT,
+  category,
 }: TbMaterialPicksProps) {
   if (hideAds) return null;
   const q = typeof keyword === "string" ? keyword.trim() : "";
@@ -35,10 +39,15 @@ export default async function TbMaterialPicks({
   const count = Math.max(0, Math.min(requested, MAX_PICKS));
   if (!count) return null;
 
+  // 只接受白名单品类；非法/缺失时退回不带元数据的旧 token，广告位照常渲染。
+  const attributionCategory = normalizeCategory(category);
+
   const rows = picks.slice(0, count).flatMap((pick, index) => {
     let token: string;
     try {
-      token = signLinkToken(pick.promoUrl);
+      token = attributionCategory
+        ? signAttributedLinkToken(pick.promoUrl, { category: attributionCategory })
+        : signLinkToken(pick.promoUrl);
     } catch {
       return [];
     }

@@ -1,7 +1,12 @@
 import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 
-import { signLinkToken, verifyLinkToken } from "../src/lib/link-token.ts";
+import {
+  signAttributedLinkToken,
+  signLinkToken,
+  verifyAttributedLinkToken,
+  verifyLinkToken,
+} from "../src/lib/link-token.ts";
 
 type LinkTokenGlobal = typeof globalThis & {
   __xianbaojuLinkTokenFallbackKey?: Buffer;
@@ -112,6 +117,97 @@ test("malformed tokens fail closed", () => {
   withSecret("secret-a", () => {
     for (const bad of ["", "abc", "a.b", "a.b.c", "x.".repeat(3)]) {
       assert.equal(verifyLinkToken(bad), null);
+      assert.equal(verifyAttributedLinkToken(bad), null);
     }
+  });
+});
+
+test("attributed token round-trips with source and whitelisted category", () => {
+  withSecret("secret-a", () => {
+    const expiresAt = Date.now() + 60_000;
+    const token = signAttributedLinkToken(URL_A, { category: "food", expiresAt });
+    const decoded = verifyAttributedLinkToken(token);
+
+    assert.deepEqual(decoded, { targetUrl: URL_A, source: "tb-material", category: "food" });
+    assert.equal(token, signAttributedLinkToken(URL_A, { category: "food", expiresAt }));
+    assert.equal(token.split(".").length, 6, "v1/url/exp/source/category/sig format expected");
+    assert.ok(token.includes("tb-material"), "fixed source must travel inside the token");
+    assert.equal(verifyLinkToken(token), null, "legacy verifier must reject the new format");
+  });
+});
+
+test("attributed token without category verifies but carries no attribution", () => {
+  withSecret("secret-a", () => {
+    const token = signAttributedLinkToken(URL_B, { expiresAt: Date.now() + 60_000 });
+    assert.deepEqual(verifyAttributedLinkToken(token), {
+      targetUrl: URL_B,
+      source: "tb-material",
+      category: null,
+    });
+  });
+});
+
+test("tampered category, source, payload or signature fails closed", () => {
+  withSecret("secret-a", () => {
+    const token = signAttributedLinkToken(URL_A, {
+      category: "food",
+      expiresAt: Date.now() + 60_000,
+    });
+    const parts = token.split(".");
+    const flip = (s: string): string => (s[0] === "A" ? "B" : "A") + s.slice(1);
+
+    // Category is inside the signed payload: swapping it for another valid
+    // whitelist key must not be accepted without re-signing.
+    const otherCategory = Buffer.from("baby", "utf8").toString("base64url");
+    assert.equal(
+      verifyAttributedLinkToken(parts.slice(0, 4).concat(otherCategory, parts[5]).join(".")),
+      null
+    );
+    assert.equal(
+      verifyAttributedLinkToken(parts.slice(0, 3).concat("evil", parts[4], parts[5]).join(".")),
+      null
+    );
+    assert.equal(
+      verifyAttributedLinkToken(parts.slice(0, 2).concat(flip(parts[2]), parts.slice(3)).join(".")),
+      null
+    );
+    assert.equal(
+      verifyAttributedLinkToken(parts.slice(0, 5).concat(flip(parts[5])).join(".")),
+      null
+    );
+  });
+});
+
+test("expired attributed token fails closed", () => {
+  withSecret("secret-a", () => {
+    const expired = signAttributedLinkToken(URL_B, {
+      category: "digital",
+      expiresAt: Date.now() - 1000,
+    });
+    const live = signAttributedLinkToken(URL_B, {
+      category: "digital",
+      expiresAt: Date.now() + 60_000,
+    });
+    assert.equal(verifyAttributedLinkToken(expired), null);
+    assert.equal(verifyAttributedLinkToken(live)?.category, "digital");
+  });
+});
+
+test("non-whitelisted category is rejected at signing time", () => {
+  withSecret("secret-a", () => {
+    for (const bad of ["../../etc/passwd", "food<script>", "FOOD", "unknown"]) {
+      assert.throws(() => signAttributedLinkToken(URL_A, { category: bad }), /whitelisted/);
+    }
+  });
+});
+
+test("legacy tokens still verify through the attributed verifier without attribution", () => {
+  withSecret("secret-a", () => {
+    const legacy = signLinkToken(URL_A, { expiresAt: Date.now() + 60_000 });
+    assert.deepEqual(verifyAttributedLinkToken(legacy), {
+      targetUrl: URL_A,
+      source: null,
+      category: null,
+    });
   });
 });

@@ -16,35 +16,102 @@
 import { allowedExternalUrl } from "./allowlist";
 import { all } from "./db";
 import { stripTrackingParams } from "./jd-union.ts";
+import { isUpstreamAffiliateLink } from "./shop-link.ts";
 
-type JumpLinkRow = {
+type MonetizedJumpLinkRow = {
+  id: number;
   raw_url: string;
   target_url: string;
+  channel_slug: string;
+};
+
+type MonetizedJumpLink = {
+  id: number;
+  target_url: string;
+  channel_slug: string;
 };
 
 /**
- * 找同帖已转链的推广目标。归一化口径与 ingest.ts:415 一致（stripTrackingParams），
+ * 找同帖已转链的推广行。归一化口径与 ingest.ts:415 一致（stripTrackingParams），
  * 避免 utm/hash/默认端口差异导致「库里有但 /jump 认不出」。
+ * 连 posts/channels 只为拿 channel_slug 给点击统计，不改变命中口径。
+ */
+export async function findMonetizedJumpLink(
+  postId: number | null,
+  rawUrl: string
+): Promise<MonetizedJumpLink | null> {
+  if (!Number.isInteger(postId) || !postId || postId <= 0) return null;
+  const key = stripTrackingParams(rawUrl);
+  try {
+    const rows = await all<MonetizedJumpLinkRow>(
+      `SELECT l.id, l.raw_url, l.target_url, COALESCE(c.slug, '') AS channel_slug
+         FROM post_links l
+         LEFT JOIN posts p ON p.id = l.post_id
+         LEFT JOIN channels c ON c.id = p.channel_id
+        WHERE l.post_id = ? AND l.provider <> '' AND l.target_url <> ''
+        ORDER BY l.id ASC`,
+      [postId]
+    );
+    const hit = rows.find((row) => stripTrackingParams(row.raw_url) === key);
+    if (!hit) return null;
+    return { id: hit.id, target_url: hit.target_url, channel_slug: hit.channel_slug ?? "" };
+  } catch {
+    /* 老库无 provider 列 / 读库失败：降级跳原链 */
+    return null;
+  }
+}
+
+/**
+ * 找同帖已转链的推广目标。签名与既有语义不变，委托 findMonetizedJumpLink。
  */
 export async function findMonetizedJumpTarget(
   postId: number | null,
   rawUrl: string
 ): Promise<string | null> {
-  if (!Number.isInteger(postId) || !postId || postId <= 0) return null;
-  const key = stripTrackingParams(rawUrl);
-  try {
-    const rows = await all<JumpLinkRow>(
-      `SELECT raw_url, target_url FROM post_links
-        WHERE post_id = ? AND provider <> '' AND target_url <> ''
-        ORDER BY id ASC`,
-      [postId]
-    );
-    const hit = rows.find((row) => stripTrackingParams(row.raw_url) === key);
-    return hit?.target_url ?? null;
-  } catch {
-    /* 老库无 provider 列 / 读库失败：降级跳原链 */
-    return null;
-  }
+  const promo = await findMonetizedJumpLink(postId, rawUrl);
+  return promo?.target_url ?? null;
+}
+
+/**
+ * /jump 点击归因的「胜出行」判定（纯查询 + 白名单校验，不写库）。
+ *
+ * 只有库内推广行确实命中、target_url 过白名单、且归一化后的目标就是本次 302
+ * 实际跳转目标时才返回归因信息；脏推广链回落原链 / 无 postId / 未命中一律 null，
+ * 避免把用户的点击记到没有佣金的上游链上。
+ */
+export async function findWinningJumpLink(
+  rawUrl: string,
+  postId: number | null,
+  finalTarget: URL | null,
+  extraHosts: string[] = []
+): Promise<{ id: number; channel_slug: string } | null> {
+  if (!Number.isInteger(postId) || !postId || postId <= 0 || !finalTarget) return null;
+  const promo = await findMonetizedJumpLink(postId, rawUrl);
+  if (!promo) return null;
+  const promoTarget = allowedExternalUrl(promo.target_url, extraHosts);
+  if (!promoTarget || promoTarget.href !== finalTarget.href) return null;
+  return { id: promo.id, channel_slug: promo.channel_slug };
+}
+
+/**
+ * /jump 的上游归因链拦截（纯判定，便于单测；不改 findMonetizedJumpTarget 语义）。
+ *
+ * 与 /go 同口径：原链仍是上游联盟归因链、且该帖没有已落库的我方推广目标时，
+ * 点击必须回详情页，不能替上游结算佣金。有推广目标时返回 false，继续走
+ * resolveJumpTarget 的白名单二次校验；非法 / 无 postId 同样返回 false（原行为）。
+ */
+export function shouldBlockUpstreamJump(
+  rawUrl: string,
+  postId: number | null,
+  monetizedTarget: string | null
+): boolean {
+  return (
+    typeof postId === "number" &&
+    Number.isInteger(postId) &&
+    postId > 0 &&
+    isUpstreamAffiliateLink(rawUrl) &&
+    !monetizedTarget
+  );
 }
 
 /**

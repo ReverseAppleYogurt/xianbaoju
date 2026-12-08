@@ -59,3 +59,55 @@ test("renderContent：无 postId 的上下文保持原有直连行为（活动�
   assert.ok(out.includes('href="https://m.tb.cn/h.jQc8iSU"'));
   assert.ok(!out.includes("/jump?"));
 });
+
+test("renderContent：详情页的淘宝/天猫商品直链与 m.jd.com / jingfen.m.jd.com 都走 /jump", () => {
+  const urls = [
+    "https://item.taobao.com/item.htm?id=123456789",
+    "https://detail.tmall.com/item.htm?id=987654321",
+    "https://www.tmall.hk/item.htm?id=555666",
+    "https://h5.tb.cn/h.short",
+    "https://m.jd.com/product/100012043978.html",
+    "https://jingfen.m.jd.com/detail/100012043978.html",
+  ];
+  const out = renderContent(urls.join("\n"), POST_ID);
+  for (const url of urls) {
+    assert.ok(out.includes(jumpHref(url)), `未走 /jump：${url}`);
+    assert.ok(!out.includes(`href="${url.replace(/&/g, "&amp;")}"`), `仍直连原链：${url}`);
+  }
+});
+
+test("renderContent：无 postId 时新增的淘宝/天猫/京东直链仍直连（回归）", () => {
+  const urls = [
+    "https://item.taobao.com/item.htm?id=123456789",
+    "https://detail.tmall.com/item.htm?id=987654321",
+    "https://www.tmall.hk/item.htm?id=555666",
+    "https://m.jd.com/product/100012043978.html",
+  ];
+  const out = renderContent(urls.join("\n"));
+  for (const url of urls) {
+    assert.ok(out.includes(`href="${url.replace(/&/g, "&amp;")}"`), `未保持直连：${url}`);
+  }
+  assert.ok(!out.includes("/jump?"));
+});
+
+test("renderContent：opts=false 且无 postId 时京东真短链直连原链（活动页口径）", () => {
+  const url = "https://u.jd.com/e6TwUtB";
+  const out = renderContent(`好价 ${url} 速冲`, undefined, { jumpJdShortWithoutPost: false });
+  assert.ok(out.includes(`href="${url}"`));
+  assert.ok(!out.includes("/jump?"), "无帖子上下文的 /jump 假中转必须去掉");
+});
+
+test("renderContent：默认调用仍把京东短链写进 /jump（既有断言不回归）", () => {
+  const url = "https://u.jd.com/e6TwUtB";
+  const out = renderContent(`好价 ${url} 速冲`);
+  assert.ok(out.includes(`href="/jump?u=${encodeURIComponent(url)}"`));
+  assert.ok(!out.includes(`href="${url}"`));
+});
+
+test("renderContent：opts=false 即使误传 activity.id 也不生成带 p 的假中转", () => {
+  const url = "https://u.jd.com/e6TwUtB";
+  const out = renderContent(`好价 ${url} 速冲`, 4242, { jumpJdShortWithoutPost: false });
+  assert.ok(out.includes(`href="${url}"`));
+  assert.ok(!out.includes("/jump?"));
+  assert.ok(!out.includes("p=4242"));
+});

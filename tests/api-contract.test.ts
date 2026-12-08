@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import Ajv from "ajv";
+import Database from "better-sqlite3";
 
 const PORT = Number(process.env.CONTRACT_PORT || 3301);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -303,12 +304,50 @@ test("/jump 非白名单域名 403、空 u 跳首页", async () => {
 });
 
 test("/jump 带合法 p 归因位透传到 X-Jump-Post，非法 p 被忽略", async () => {
+  // 干净 CI 的 contract.db 没有 provider 行，上游联盟链 + 合法 p 会被新拦截回详情页。
+  // 显式种一条「我方已转链」记录，让本用例继续覆盖「有推广链 → 正常透传 X-Jump-Post」。
+  // 本地 data/zhxb.db 恰好有行会假绿，这里先删再插以保证两种环境前缀一致。
+  const db = new Database(path.join(tmpDir, "contract.db"));
+  try {
+    db.prepare("DELETE FROM post_links WHERE post_id = ? AND raw_url = ?").run(
+      12345,
+      "https://u.jd.com/abc12345"
+    );
+    db.prepare(
+      "INSERT INTO post_links (post_id, raw_url, target_url, label, provider) VALUES (?, ?, ?, ?, ?)"
+    ).run(
+      12345,
+      "https://u.jd.com/abc12345",
+      "https://union-click.jd.com/mocked",
+      "京东直达链接",
+      "jd"
+    );
+  } finally {
+    db.close();
+  }
   const ok = await get("/jump?u=" + encodeURIComponent("https://u.jd.com/abc12345") + "&p=12345");
   assert.equal(ok.status, 302);
   assert.equal(ok.headers.get("x-jump-post"), "12345");
   const bad = await get("/jump?u=" + encodeURIComponent("https://u.jd.com/abc12345") + "&p=abc");
   assert.equal(bad.status, 302);
   assert.equal(bad.headers.get("x-jump-post"), null);
+});
+
+test("/jump 合法 p + 上游联盟链且库内无我方推广链 → 回详情页、不透传 X-Jump-Post", async () => {
+  const postId = 987654321;
+  const upstream = "https://u.jd.com/9zzzzzzz";
+  // 防本地 data/zhxb.db 里恰好有该帖脏行造成假绿；CI 干净库上这是空操作。
+  const db = new Database(path.join(tmpDir, "contract.db"));
+  try {
+    db.prepare("DELETE FROM post_links WHERE post_id = ?").run(postId);
+  } finally {
+    db.close();
+  }
+
+  const res = await get(`/jump?u=${encodeURIComponent(upstream)}&p=${postId}`);
+  assert.equal(res.status, 302);
+  assert.equal(new URL(res.headers.get("location")!).pathname, `/p/${postId}`);
+  assert.equal(res.headers.get("x-jump-post"), null);
 });
 
 test("RSS / sitemap 内容类型正确", async () => {

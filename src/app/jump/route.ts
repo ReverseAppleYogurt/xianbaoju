@@ -1,8 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveJumpTarget } from "@/lib/jump-link";
-import { getSourceHosts } from "@/lib/queries";
+import {
+  findMonetizedJumpTarget,
+  findWinningJumpLink,
+  resolveJumpTarget,
+  shouldBlockUpstreamJump,
+} from "@/lib/jump-link";
+import { getSourceHosts, trackClick } from "@/lib/queries";
+import { isUpstreamAffiliateLink } from "@/lib/shop-link";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
+import { clientIpFromHeaders } from "@/lib/client-ip";
 import { assertPublicUrl } from "@/lib/ssrf";
 import { POST_ID_RE } from "@/lib/stat-collect";
 
@@ -49,6 +56,16 @@ export async function GET(req: NextRequest) {
   const rawPost = req.nextUrl.searchParams.get("p") ?? "";
   const postId = POST_ID_RE.test(rawPost) ? Number(rawPost) : null;
 
+  // /go 同款上游归因链兜底：详情页链接带 p、原链仍是上游联盟短链，且该帖
+  // 没有已落库的我方推广目标时，直接回详情页，不替上游结算佣金。
+  // 有推广目标时保持原流程，由 resolveJumpTarget 做白名单二次校验。
+  if (postId && isUpstreamAffiliateLink(u)) {
+    const monetizedTarget = await findMonetizedJumpTarget(postId, u);
+    if (shouldBlockUpstreamJump(u, postId, monetizedTarget)) {
+      return NextResponse.redirect(new URL(`/p/${postId}`, req.url), 302);
+    }
+  }
+
   let extraHosts: string[] = [];
   try {
     extraHosts = (await getSourceHosts()).filter(isSafeRedirectHost);
@@ -59,6 +76,26 @@ export async function GET(req: NextRequest) {
   const target = await resolveJumpTarget(u, postId, extraHosts);
   if (!target) {
     return new NextResponse("目标域名不在白名单内", { status: 403 });
+  }
+
+  // 只有本次 302 确实由库内推广链胜出才记点击；上游拦截 / 403 / 429 / 空 u /
+  // 脏推广链回落原链都不记。统计失败不能影响跳转，口径与 /go 一致。
+  try {
+    if (postId) {
+      const promo = await findWinningJumpLink(u, postId, target, extraHosts);
+      if (promo) {
+        await trackClick(promo.id, postId, {
+          path: "/jump",
+          referer: req.headers.get("referer"),
+          url: req.nextUrl,
+          ip: clientIpFromHeaders(req.headers),
+          ua: req.headers.get("user-agent") ?? "",
+          channelSlug: promo.channel_slug ?? "",
+        });
+      }
+    }
+  } catch {
+    /* 统计失败不影响跳转 */
   }
 
   // noindex：中转页不进搜索引擎，SEO 权重留在详情页

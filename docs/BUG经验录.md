@@ -4029,3 +4029,169 @@
 ### 82.8 一句话
 
 > 微博 21322 先看控制台“授权回调页”是否逐字匹配，再看站点跳转是否用可信公开域名；审核文案说按钮坏了，真正原因可能是平台配置没填，而反代下 `req.url` 还会把回调成功后的用户送回 `0.0.0.0`。
+
+## 八十四、正文点击归因的四层漏损：上游联盟链拦截、胜出行记账、活动页假中转与干净库契约（2026-12-08）
+
+> 本轮从「正文里的推广链到底把点击记给谁」出发，串起四个此前各自看似合理的缺口：正文 `/jump?u=<上游联盟链>&p=<id>` 把佣金送给上游、命中我方推广链却不记账、活动页无帖子上下文仍写假中转、契约测试依赖本地脏库才绿。修复按 Reader → Coder → 独立 Validator 三段走，任务卡先过 `scripts/validate-agent-task.mjs`；Coder 不自评，最终以独立复核与干净库证据收口。
+
+### 84.1 多 agent 审计链：Reader 扫入口，Coder 修代码，Validator 独立复核
+
+- **做法**：Reader 负责从正文渲染入口、跳转路由、活动页调用方与统计写入点反向列全链路，不写代码；Coder 只改分配到的文件，按任务卡逐条落修复与测试；独立 Validator 用同一份任务卡复核证据，Coder 不得自评放行。
+- **门禁**：任务卡先过工作区的 `scripts/validate-agent-task.mjs`（该文件不在线报局仓库内）再进入实现；字段缺失、证据路径不实或边界未写明时先退回补卡，不能用口头结论替代任务卡。
+- **教训**：**「谁写谁验」会让归因类改动自我循环**：跳转代码和统计代码往往由同一处改动引入，只有把复查交给独立角色，才能发现「跳对了但没记账」这类半截修复。
+
+### 84.2 P0：正文链接把上游联盟链当普通白名单目标跳出去
+
+- **现象**：正文链接渲染成 `/jump?u=<上游联盟链>&p=<id>` 后，`u.jd.com` 一类上游归因链被当成普通白名单目标直接 302 出去；同帖其实已有我方转链行（`post_links.provider <> ''`），点击却被上游结算。
+- **根因**：`/jump` 只有「原链过白名单 → 查库换推广目标」单流程，缺了 `/go/[id]` 已有的上游归因链兜底判定：原链是上游联盟链时，没命中我方目标也应拦截，而不是照原链放行。
+- **做法**（提交 `a5b1894`）：带合法 `p`、原链是上游联盟链、且同帖没有已落库我方推广目标时，302 回 `/p/<id>`；有 provider 行时才跳我方 `target_url`，并透传 `X-Jump-Post` 响应头（`src/app/jump/route.ts:62`、`src/app/jump/route.ts:104`）。判定收进纯函数 `shouldBlockUpstreamJump`（`src/lib/jump-link.ts:103`），不改既有 `findMonetizedJumpTarget` 语义。
+- **教训**：**白名单放行 ≠ 收益归属正确**；上游归因链是「技术上可跳、经济上不能跳」的链接，拦截口径必须与 `/go` 对齐，且判定要能被单测直接调用。
+
+### 84.3 干净库契约：本地有行假绿，CI 无行假红
+
+- **现象**：`a5b1894` 后 `tests/api-contract.test.ts:306` 的 `/jump?u=u.jd.com/...&p=12345` 断言在干净 CI 库失败：库里没有 provider 行，新拦截把请求回详情页，而不是跳上游目标；本地 `data/zhxb.db` 恰好有历史行时同一断言通过，形成假绿。
+- **根因**：契约测试把「库里碰巧已有推广行」当隐式前置条件，没有自带最小 fixture；本地开发库与 CI 前缀库的数据状态不同。
+- **做法**（提交 `4418000`）：显式 `DELETE` 再 `INSERT` 一条 provider 行，固定 `p=12345` 的前置状态，让本地与 CI 前缀一致；断言验证的是「有我方推广行时跳我方目标」，与 84.2 的拦截分支互补。
+- **教训**：**契约测试必须自带最小 fixture，禁止依赖开发库的残留行**；这类假绿在收益归因链上尤其危险，因为它恰好掩盖了最该被拦的分支。
+
+### 84.4 follow-up：只有胜出行才 `trackClick`
+
+- **现象**：上游拦截修好后，跳转成功但 `stat_events` 没有新增点击；反过来若「跳原链也记点击」，会把没有佣金的上游点击算成我方收益。
+- **根因**：`/go` 的点击记账依赖 `post_links` 行 id，而 `/jump` 以 `u` + `p` 查库，需要独立判定「本次 302 究竟是不是由库内推广行决定的」，不能沿用「有 `p` 就记」。
+- **做法**：新增 `findMonetizedJumpLink`（`src/lib/jump-link.ts:39`）返回命中推广行的 id / target_url / channel_slug；`findMonetizedJumpTarget` 委托它保持旧语义（`src/lib/jump-link.ts:67`）；新增 `findWinningJumpLink`（`src/lib/jump-link.ts:82`）只在推广行确实命中、推广目标过白名单、且归一化后等于实际 302 目标时返回归因信息。路由只在三者同时成立时调用 `trackClick`（`src/app/jump/route.ts:87`），统计异常吞掉，不影响跳转。
+- **边界**：上游拦截 / 403 / 429 / 空 `u` / 脏推广链回落原链都不记点击；负向口径由 `tests/jump.test.ts:303` 等用例锁定。统计只证明「站内发生过点击」，不等于成交。
+- **教训**：**归因要与最终跳转目标同源**：「库里有推广行」和「用户实际跳到该行目标」是两件事，少一次等值校验就会把免费流量记成收益。
+
+### 84.5 活动页假中转：没有帖子上下文就别写 `/jump`
+
+- **现象**：`renderContent(text)` 默认无 `postId` 的京东短链仍写 `/jump?u=...`（既有断言 `tests/jd-union.test.ts:689` 不变，这是正文的历史语义）；活动页没有帖子上下文，却也生成不带 `p` 的 `/jump?u=...`，形成既不查库、也不记账的假中转。
+- **根因**：短链改写规则只有一个默认分支，调用方无法声明「本页没有帖子、不需要中转」。
+- **做法**：给 `renderContent` 增加可选 `opts.jumpJdShortWithoutPost`（`src/lib/html.ts:75`、`src/lib/html.ts:183`）；活动页传 `false` 直连原链（`src/app/(site)/huodong/page.tsx:92`），其他调用方默认行为零变化，正文带 `p` 的行为不变。新增用例 `tests/jump-render.test.ts:95` 锁定 opt-out 与默认两侧。
+- **教训**：**没有归因上下文的页面不要借用归因中转**；可选参数只给需要的入口开，不能为了一个页面改掉默认路径。
+
+### 84.6 环境假红与证据边界
+
+- **现象**：`api-contract` 曾用旧 `.next` 构建跑出新路由断言，表现为「路由回归」；`next build` 后 38/38 通过，业务代码未改。
+- **根因**：route handler 被编进构建产物，源码与 `.next` 不同代时，测试打的是旧路由。
+- **做法**：先确认 `.next` 与源码同代、重建后再判红；不要用改断言、放宽白名单或删测试取绿。
+- **证据（只列已确认）**：`4418000` 的 CI run `47977173764` / artifact `16129149899` 为 `mode=full / ok=true / failed=0 / 16 步 exit=0`，Docker 同 SHA success；本轮 follow-up 本地定向测试 22/22、相关回归 69/69、全量 764/764，`tsc --noEmit` 与 `git diff --check` 均为 0。follow-up 首次提交 `8360b80` 的 PR CI run `47993639637` 在复合步骤「外循环验证」的 `format` 子检查失败（3 个文件未过 Prettier），该步骤因此失败、`check-evidence` 被跳过，其余已执行步骤与 Docker `47993639729` 均绿；格式化提交 `08a9719` 的 CI run `47994216141` / artifact `16137014431` 为 `mode=full / ok=true / failed=0 / 16 步 exit=0`，Docker `47994216042` 同 head SHA success。CI 证据包的 `gitCommit=d87f8ae` 是 PR merge ref，其父提交含 `08a9719`；两次 run 的 `head_sha` 都是 `08a9719`，证据落盘 `artifacts/verify-ci-08a9719.json`。
+- **教训**：**构建产物与源码不同代时，红的是环境不是代码**；证据只写到已落地的 SHA 与 run id，未提交的 run 不写占位符、不猜数字。
+
+### 84.7 未覆盖项与建议
+
+- **未覆盖 1**：正文链接数上限 `MAX_LINKS=8`（`src/lib/jd-union.ts:212`）可能让后置链接饿死。
+  - **建议 1**：提高上限或按 provider 命中优先排序，并补「第 9 条才是推广链」的负测；不要直接放宽到无上限。
+- **未覆盖 2**：广告 / 活动直达链接仍缺完整 `postId` 归因。
+  - **建议 2**：给这些入口显式 attribution token 或落库行后再接 `trackClick`，不要用无 `p` 的 `/jump` 顶替。
+- **未覆盖 3**：淘宝物料 `/link` 只写 `ui_click`，token 无 `postId`。
+  - **建议 3**：以联盟报表为收益真值，不反推成交；不要让物料点击与正文 `trackClick` 混算。
+- **未覆盖 4**：RSS / `.md` / facts 仍可能暴露裸链。
+  - **建议 4**：在输出层统一走 `renderContent` 或链接白名单，让外发内容与正文共用一套中转口径。
+- **未覆盖 5**：`sceneId=2` 权限未开导致主站数字 SKU 不可转。
+  - **建议 5**：由人类向平台申请后再启用，不要回退抓 HTML。
+- **未覆盖 6**：点击到成交仍需联盟报表按 `post_N` 对账。
+  - **建议 6**：定期跑 `affiliate:report` 与站内 `stat_events` 对照，差异按上文边界逐项排除。
+
+> 一句话：正文点击的佣金流失不是单点 bug，而是「上游链要不要拦、推广行有没有胜出、活动页该不该中转、测试库够不够干净」四层都要对；记账只证明点击，收益仍以联盟报表为准。
+
+## 八十六、让新 agent「只读三处就能接手」：经验索引、章号缺口与 30 分钟 SOP（2026-12-08）
+
+> 本轮目标不是修功能，而是把「接手」本身工程化：经验录已到 4000+ 行，任何新会话都不可能通读。做法是把「按症状定位章节」变成脚本生成的索引，把「先读什么、按什么顺序」写成 AGENTS 的开工步骤与 HANDOFF 的可执行 SOP，并让索引自己校验是否过期。
+
+### 86.1 症状：经验录越写越长，接手反而越来越慢
+
+- **现象**：新会话面对 4000 多行经验录，只能从头翻或凭关键词瞎搜；同一类坑（CD 假绿、中文文件名、OAuth 回调）散落在不同章，翻不到就重新踩。
+- **根因**：经验是「按时间追加」的，检索入口却是「按文件顺序」，两者不匹配；而把「请先通读」写进提示词属于可编码却没编码的约束。
+- **做法**：新增 `scripts/experience-index.mjs`，从 `docs/BUG经验录.md`、`docs/ci-suggestions.md`、`docs/features/` 生成 `docs/EXPERIENCE-INDEX.md`：§1 症状→章节（16 条人工维护映射）、§2 章节目录（章号/标题/行号）、§3 建议单、§4 功能地图。
+- **教训**：**索引要按「症状」而不是按「章号」组织**，因为接手者先知道自己遇到什么现象，不知道它属于第几章；症状行必须由人维护，章号/行号必须由脚本生成，两者不能都手写。
+
+### 86.2 索引必须是生成物，并自带过期自检
+
+- **做法**：`--write` 覆盖生成，`--check` 只比对文件里的 `EXP-CHAPTERS` / `EXP-SUGGESTIONS` 注释快照与现场扫描结果（`scripts/experience-index.mjs:169`），不一致 exit 1 并提示重跑 `--write`；`--json` 供其他脚本消费。
+- **为什么不整文件 diff**：索引含人工排序的症状表，整文件比对会把「人改措辞」当过期；只比对机器可判定的章号/建议单集合，既够用又不误伤。
+- **教训**：**生成物要有机器可读的「版本指纹」**（这里是注释里的编号列表），否则「文档是否过期」只能靠人看；指纹只放确定性字段，不放人工措辞。
+
+### 86.3 章号缺口：标题扫描扫不到的整章缺失必须显式算
+
+- **现象**：索引生成后章号从七十四直接跳到七十六，看起来像索引漏读了一章。核查发现 `docs/BUG经验录.md` 源文档本来就没有第七十五章。
+- **根因**：索引按 `^## <中文数字>、` 扫标题，**整章缺失时扫不到任何东西**，索引无法自行发现「这里少了一章」。
+- **做法**：脚本从 1 扫到最大章号求差集（`scripts/experience-index.mjs:107`），把缺口写进索引正文与 `--check` 输出：「章号缺口：75（源文档本就没有该章，不是索引漏读）」。
+- **教训**：**「扫描不到」和「不存在」是两件事**，缺口的可见性要由脚本算出来；否则下一个接手者会花时间找一章根本不存在的文档。补写或标注跳号都行，但不能让缺口对读者隐身。
+
+### 86.4 入口要改「开工顺序」，否则索引是死文档
+
+- **做法**：`AGENTS.md` 第 0 节开工顺序插入第 1 步（原 1–3 顺延为 2–4）：任务属于已踩过的坑时先开索引、按症状跳章、只读命中章；`docs/HANDOFF.md` §3 从「按时间预算阅读」改成六步可执行 SOP（核对现场 → 三件入口 → 跳章 → 功能地图 → 只跑受影响测试 → `verify --full` + 刷新 §1）；§0 的五条核对命令加上 `experience-index --check`。
+- **教训**：**新文档只有被写进「第一步读什么」才算入口**。索引放在 docs/ 下而不改进开工顺序，等价于没建；SOP 要带时间盒（30 分钟）和命令，不能只写「先读文档」。
+
+### 86.5 生成物与脚本必须同提交，经验录改动后先刷新
+
+- **做法**：`scripts/experience-index.mjs` 与 `docs/EXPERIENCE-INDEX.md` 绑定为同一提交（提交 `eebc669`），并在 `docs/HANDOFF.md` §8 写明「新增/改动经验章后先 `--write` 再提交，否则 `--check` 会在接手时判红」；`docs/HANDOFF.md` §7 目录地图登记这两个文件。
+- **证据**：`eebc669` 的 CI run `47862953535` 与 Docker run `47862953656` 均 success；证据包 `artifacts/verify-ci-eebc669.json` 为 `mode=full` / `ok=true` / 16/16 步 exit=0，锚点是 PR merge commit `f91a370`（父含 `eebc669`）。随后 `e0acf72` 只刷新 HANDOFF §1/§2，CI run `47864543130` / Docker `47864543137` 同样 success，证据 `artifacts/verify-ci-e0acf72.json`。
+- **本地检查**（均 exit 0）：`experience-index --check`、`check-docs-structure`、`check-constraints`、`handoff-status --check`、`check-diff-scope --base 6756005`（16/16，需 `GIT_BIN` 指向 PortableGit）、prettier、eslint。
+- **教训**：**生成物一旦入仓，就必须有「改了源不刷新」的判据**；否则第一个忘记刷新的人会让索引永久漂移，而 `--check` 在 CI 之外，只能靠接手时手工跑——这也是本章 86.7 的第 1 条未覆盖项。
+
+### 86.6 并发下追加同文件：只提交自己的 hunk，跳号是并发事实
+
+- **现象**：本次追加章节时，工作树经验录已含其他会话未提交的第八十三、八十五章，HEAD 只有八十一、八十二与刚提交的八十四章；本章只能编为八十六。
+- **做法**：先 `git show HEAD:docs/BUG经验录.md` 抽出 HEAD 版章号集合，再与工作树比对，确定「哪些章是别人的、哪些是我的」；提交只 `git add -- <显式路径>`，不代提交他人章节；索引按**工作树现场**生成，等对方落地后自动一致。
+- **教训**：**章号是并发下最容易撞的资源**，编号前必须先算集合而不是取「文件最后一个 +1」；同时「HEAD 跳号」不代表丢章，接手时用 `git show HEAD:<file>` 对比工作树即可区分「未提交」与「遗漏」。
+- **附带事实**：`handoff-status --check` 在记录 SHA 落后 1 个提交时仍返回 0（阈值 20），这是设计而非漂移；§1 是「采集时 HEAD」，提交文档会自然推进 HEAD。
+
+### 86.7 未覆盖项与建议
+
+- **未覆盖 1**：`experience-index --check` 未接入 CI，忘记刷新只能靠接手时手工发现。
+  - **建议 1**：在 `scripts/verify.mjs` 增一个 `experience-index` 步骤（或在 `ci.yml` 加一个 run 块），并补「故意改章号不刷新 → 判红」的负测；该改动触及外循环脚本/工作流，按信任根流程先出改动再由人类确认，不在本轮擅自加。
+- **未覆盖 2**：第七十五章缺失仍未补写。
+  - **建议 2**：二选一——补写该章，或在第七十四章末加一行「本章后跳号，七十五空缺」；两种都不改动既有 76–86 章号与正文引用，避免大范围重编号。
+- **未覆盖 3**：症状映射表 16 条由人工维护，新章可能长期不被纳入。
+  - **建议 3**：新增章节时在提交信息里写明「建议症状关键词」，由维护者决定是否入表；不要自动把章标题塞入症状表，标题不等于症状。
+- **未覆盖 4**：`docs/INDEX.md` 底部的章节长摘要仍靠手工拼接，和索引的章节目录存在两份真相。
+  - **建议 4**：长期把该摘要行收敛为「最新 3 章 + 指向 `docs/EXPERIENCE-INDEX.md`」，不再逐章堆叠；迁移前先确认没有外部链接锚定该行内容。
+- **未覆盖 5**：本机 `.ps1` 被执行策略拦截（`禁止运行脚本`），临时脚本不能按 `-File` 直接跑。
+  - **建议 5**：临时脚本一律内联执行，或显式 `powershell -ExecutionPolicy Bypass -File`；这条已写入项目记忆，避免下个 agent 再撞。
+
+> 一句话：接手的成本不在「文档少」，而在「入口散」；把症状索引、开工顺序、可执行 SOP 与过期自检四件事一起做，新会话读三处就能开工，而索引里的章号缺口必须由脚本算出来，不能让人去猜。
+
+## 八十七、sceneId=2 未开通时的主站 SKU：不假装能转链，改为可观测降级（2026-12-08）
+
+> 生产 `JD_UNION_SCENE_ID=1`，主站数字 SKU 在京东网关必然返回 2001707；继续按「能转」处理只会每帖白打一次注定失败的请求。本轮把权限边界前移到本地纯函数，把失败变成可观测的 `unresolved + reason=scene2_required`，等权限开通并显式改 env 后同一份代码自然恢复。
+
+### 87.1 现象：主站 SKU 一直转不出来，结果里只剩泛化失败
+
+- **现象**：正文或来源 URL 里的 `https://item.jd.com/<数字>.html` 走 `convertJdShortLinks` 后拿不到 `targetUrl`，`post_links.provider` 始终为空；返回值只有 `unresolved` / `failed`，分不清是短链解析失败、白名单拒绝还是权限不足。每次仍会对网关发一次请求，由平台返回业务码 2001707。
+- **影响**：这些链接保留原链（用户可点），但不产生我方佣金；更糟的是失败原因被「通用失败」吞掉，后来者容易误判成 resolver 或正则 bug，反复重试、反复改解析。
+
+### 87.2 根因：权限是平台侧枚举，代码只在请求里带 sceneId，从不前置判断
+
+- **根因**：`buildPromotionParams` 只把 `config.sceneId` 原样塞进 `promotionCodeReq`；`convertOne` 对任何 `sku` / `activity` 材质都构造缓存 key 并调用网关。京东对 `sceneId=1 + 主站 SKU` 返回 2001707（`sceneId=2` 权限未开通时返回 2001706），这是平台枚举权限，重试、换参数、改签名都解决不了。代码缺少「该物料在当前 scene 下根本不可转」的判定，于是把权限问题表现成普通网络失败。
+
+### 87.3 实现：纯函数前置判定，skip 分支不发请求、不写缓存
+
+- `src/lib/jd-union-pure.ts` 新增 `canPromoteInScene(sceneId, materialType)`：`sku` 只在 `sceneId === "2"` 时为 true；`activity` / `jingfen` 在 1/2 两个场景都为 true；注释写明 2001706 / 2001707 权限边界。放在 pure 文件是为了零 Node 依赖，可被客户端组件间接引用。
+- `src/lib/jd-union.ts` 新增 `ConvertSkipReason = "scene2_required"`，`ConvertResult` 增加可选 `reason`；`convertOne` 在拿到 `material` 后、构造缓存 key 与调用网关之前判 `canPromoteInScene`，不满足直接返回 `{ rawUrl, status: "unresolved", reason: "scene2_required" }`。因此主站 SKU 在 sceneId=1 下：不发网关、不写缓存、不返回 `targetUrl`。
+- `src/lib/affiliate.ts` 的 `AffiliateLink` 增加可选 `reason`，`toLinks` 只在存在时带出；`converted` 判定、按钮文案与 `links[0]` 选择逻辑均不变。
+- 边界：resolver 仍可能被调用（短链要先落地才知道是不是主站 SKU），但落地后同样走 skip；`3.cn` 等 `supported:false` 输入本来就不发请求；活动页（`activity`）在 sceneId=1 下继续走原网关路径。
+
+### 87.4 测试：矩阵 + 两条 skip 路径 + sceneId=2 回归
+
+- 纯函数矩阵：`sceneId=1` 的 `sku=false`、`activity/jingfen=true`；`sceneId=2` 的 `sku=true`。
+- `sceneId=1 + pro.jd.com 活动页`：仍发网关、参数 `sceneId:1`、返回 converted，证明前置闸门只拦 SKU，不误伤 activity。
+- `sceneId=1 + 主站 SKU 直链`：`status=unresolved`、`reason=scene2_required`、`targetUrl=undefined`、transport 0 次、不写缓存。
+- `sceneId=1 + u.jd.com resolver 落到主站 SKU`：resolver 可调用（断言 1 次），transport 必须 0 次，`reason=scene2_required`。
+- `sceneId=2 + 主站 SKU`：既有网关请求、`sceneId:2` 参数与 `converted` 路径不变，证明权限开通后不用改代码。
+- 既有「转链成功 / 缓存 / 超时重试 / 白名单」用例的 JD 配置显式改为 `sceneId:"2"`（注释说明仅测试权限开通后的转换路径，生产当前仍为 1），断言未删除、未放宽；`tests/affiliate.test.ts` 的 `JD_CONFIG` 同样改 2，并新增 sceneId=1 的 skip 用例覆盖 `AffiliateLink.reason` 透传。
+- `tests/ingest.test.ts` 的 `withJdEnv` 显式设 `sceneId:"2"`（并纳入 env 清理键），保持既有 4 条转链入库用例继续验证转换落库；另加 sceneId=1 入库负向用例，断言原链仍入库、`provider` 为空、`target_url` 仍是原链、`JD_API` 0 次。
+
+### 87.5 未覆盖与建议
+
+- **未覆盖 1：sceneId=2 权限仍未开通，主站 SKU 仍无佣金。**
+  - **建议 1**：由人类向京东联盟申请 `sceneId=2` 枚举权限；开通后把服务端 `JD_UNION_SCENE_ID` 显式改成 `2`，再按 87.4 的 sceneId=2 用例思路做一次真机转链：确认网关返回 `clickURL`、`post_links.provider` 非空、`/go` 跳转带我方归因。不要抓 HTML 猜推广链接，也不要用上游 `u.jd.com` / `3.cn` 替代我方链接。
+- **未覆盖 2**：`reason` 目前只进入 `AffiliateLink`，未落库、未进统计。
+  - **建议 2**：需要观测覆盖率时，在 ingest 侧按 reason 计数（不要写入 `post_links`，也不要当成失败触发重试/告警），先确认不会污染既有「未配置=零请求」语义。
+- **未覆盖 3**：`activity` 在 sceneId=1 下的网关接受度来自既有文档与历史实测，本轮未做真实联调。
+  - **建议 3**：权限切换后回归一次活动页转链，确认 `pro.jd.com/mall/active/...` 仍走同一路径，且没有因本次前置判定被误伤。
+
+### 87.6 证据与一句话
+
+- **证据（只列已确认）**：本地定向 `tests/jd-union.test.ts tests/affiliate.test.ts tests/ingest.test.ts` 为 81/81，`tsc --noEmit`、`check-docs-structure`、`experience-index --check` 与 prettier 均为 0；全量 769/768，唯一红是 `tests/changelog.test.ts:57` 的 CRLF 检出环境问题（同一内容 LF 解析为 1 条、CRLF 为 0 条，与本次代码无关），已单独标注，不写成“全量绿”。远端代码提交 `dfd15dd` 的 PR CI run `48001339731` / artifact `16141104491` 为 `mode=full / ok=true / failed=0 / 16 步 exit=0`，Docker `48001339696` 同 head SHA success；CI 证据包 `gitCommit=0b3c86c` 是 PR merge ref，父提交含 `dfd15dd`，证据落盘 `artifacts/verify-ci-dfd15dd.json`。
+- **一句话**：权限没开通时，最诚实也最省请求的做法是把主站 SKU 标成 `unresolved + scene2_required`，而不是继续发注定 2001707 的请求，更不能用上游链接冒充我方佣金链。

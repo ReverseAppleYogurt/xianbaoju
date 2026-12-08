@@ -38,6 +38,14 @@ npm run affiliate:report -- --days 7         # 只读报表
 - 京东 `promotionCodeReq` 里 `pid` 与 `subUnionId` 互斥（真实网关业务码 `2001214`）：带 `post_<id>` 归因时只发 `siteId+positionId+subUnionId`，无归因位时才发 `pid`；不要把三段 PID 和 `subUnionId` 同时下发。
 - 京东 2024-12 起 `sceneId` 必填：`JD_UNION_SCENE_ID` 默认 `1`（只接受联盟商品 ID / `jingfen.jd.com/detail/<id>.html` 链接）；`2` 才支持主站 SKU，但需单独申请枚举权限，实测未开通时返回业务码 `2001706`。主站数字 SKU 用 `sceneId=1` 会返回 `2001707`。
 
+## 主站 SKU 与 sceneId（2026-12-08）
+
+- 生产当前 `JD_UNION_SCENE_ID=1`；`sceneId=2` 的主站 SKU 枚举权限尚未开通。
+- 主站数字 SKU（`item(?:.m)?.jd.com/<数字>.html`）在 `sceneId=1` 下不支持：转换层直接返回 `status: "unresolved"` + `reason: "scene2_required"`，**不发网关请求、不写 `post_links`、保留原链**；`u.jd.com` resolver 落地到主站 SKU 时同样适用（resolver 可以先跑，但落地后必须停）。
+- 只有权限开通并在服务端显式设 `JD_UNION_SCENE_ID=2` 后，同一份代码才会为主站 SKU 发 `jd.union.open.promotion.common.get` 并产出我方 `clickURL`。切换前必须先向平台申请枚举权限；`sceneId=2` 未开通时网关返回 `2001706`，`sceneId=1` 下主站 SKU 返回 `2001707`。
+- 禁止用上游 `u.jd.com` / `3.cn` 短链替代我方佣金链接：那等于替上游结算，不是「可观测降级」。
+- 判定入口：纯函数 `canPromoteInScene()`（`src/lib/jd-union-pure.ts`），在 `convertOne()` 构造缓存 key 与调用网关之前拦截；`ConvertResult.reason` 经 `AffiliateLink.reason` 透出，仅供观测，`converted` 与按钮选择逻辑不变。
+
 ## cjx8 内容 → 我方推广链接（2026-12-07）
 
 - OpenAPI 正文的 `<a href>` 在 `stripTags` 前由 `extractOpenapiAnchorHrefs()` 按来源页 origin 还原成绝对 URL，只放进 `affiliateUrls` 作为转链输入；不拼回 `posts.content`，正文/FTS/悬停预览语义不变。
@@ -54,25 +62,46 @@ npm run affiliate:report -- --days 7         # 只读报表
 - `affiliate-store.ts` 的 `convertAndStoreAffiliateLinks()` 统一采集 / 正文回填 / 后台建帖的单帖预算为 `INGEST_AFFILIATE_BUDGET_MS = 5_000`（不放宽到统一入口默认的 8s），provider 或 DB 异常只降级本次转链。`src/lib/detail-backfill.ts` 只在正文确实更新后补一次；`src/lib/queries.ts:createPost` 在插完原链行后同步补转链，调用方签名不变。
 - 未覆盖：HTML 列表源 `fetchers.ts` 已经把列表项锚文本取成纯文本，href 在进入 ingest 前就丢了；本次不修改 `fetchers.ts`（不在授权范围），这类源仍只能靠 `item.url` / `sourceUrl` 参与转链。需要完整覆盖时，请在 `fetchers.ts` 的 HTML/RSS 解析处同样调用 `extractAnchorHrefs()` 并写入 `RawItem.affiliateUrls` 等价字段。
 
+## 正文 /jump 归因（2026-12-08）
+
+- 正文链接经 `/jump?u=...&p=<postId>` 中转：若原链仍是上游联盟归因链（如 `u.jd.com`），且同帖没有已落库的我方推广行（`post_links.provider <> ''`），302 回 `/p/<postId>`，不替上游结算佣金；有推广行时才跳我方 `target_url`，并透传 `X-Jump-Post`。
+- 点击记账只认「本次 302 确实由库内推广行胜出」：推广行命中、推广目标过白名单且等于实际跳转目标时才调用 `trackClick`；上游拦截 / 403 / 429 / 空 `u` / 脏推广链回落都不记，统计失败吞掉不影响跳转。
+- 活动页没有帖子上下文，`renderContent` 传 `opts.jumpJdShortWithoutPost: false` 直连京东短链原链，不生成无 `p` 的假中转；正文与其他调用方默认行为不变。
+- **边界**：`stat_events` 只证明站内发生过点击，不等于成交；收益一律以联盟报表按 `post_N` 对账为准。详见 `docs/BUG经验录.md` 第八十四章。
+
 ## 独立物料广告与不透明跳转（2026-12-07）
 
 - 入口：`src/lib/tb-material.ts` 的 `searchTbMaterials()` 取淘宝联盟物料；`src/components/tb-material-picks.tsx` 渲染频道页「相关好物 · 广告」；`src/lib/tb-material-keyword.ts` 只做固定类目白名单映射；`src/app/(site)/c/[slug]/page.tsx` 在 `<Feed>` 与分页之间挂载。
 - 跳转：`src/lib/link-token.ts` 签发/校验 HMAC token，`src/app/link/[token]/route.ts` 校验后 302 到推广目标；URL 里看不到 PID、推广参数和明文目标，形式与 `/go/<id>` 一样不透明。
-- 命令：`node --experimental-strip-types --test tests/link-token.test.ts tests/tb-material.test.ts`（通过 `pretest` 随 `npm test` 执行，不触碰受保护的 `scripts.test`）。
+- token 语义：旧格式为 `base64url(UTF-8 目标 URL) + "." + 36 进制过期时间`，新归因格式为 `v1.<url>.<expiry>.tb-material.<category>.<sig>`，其中 `category` 必须是白名单类目且参与 HMAC；`sig = base64url(HMAC-SHA256(key, payload))`。base64url 是**可逆混淆，不是加密**：它隐藏肉眼可见的 PID / 推广参数，并靠 HMAC 防篡改；但任何持有链接的人都能解码出目标 URL，不能拿它当机密。需要强隐藏时必须改成服务端查表或真加密。
+- 命令：`node --experimental-strip-types --test tests/link-token.test.ts tests/tb-material.test.ts tests/material-click.test.ts`（通过 `pretest` 随 `npm test` 执行，不触碰受保护的 `scripts.test`）。
 
 ### 不变量（改动前必读）
 
 1. 未配置 = 零请求零输出：`TB_MATERIAL_ENABLED !== "1"` 或 `TB_MATERIAL_METHOD` 为空时 `readTbMaterialConfig()` 返回 null，组件渲染 null，不发任何上游请求。
 2. 生产必须设置 `LINK_TOKEN_SECRET`；缺失时只用 `globalThis` 上的进程随机值兜底并告警，重启后旧 token 全部失效。禁止改成 `NEXT_PUBLIC_*` 或硬编码密钥。
-3. `/link/<token>` 先验 HMAC、有效期与 payload 形状，再让目标 URL 过 `allowedExternalUrl()` + 动态源白名单；任何失败 fail-closed，不回显目标，响应带 `X-Robots-Tag: noindex, nofollow`。
+3. `/link/<token>` 先验 HMAC、有效期、 payload 形状与归因类目白名单，再让目标 URL 过 `allowedExternalUrl(target, [])` 静态白名单；不得读取动态源白名单来放宽此路由。任何失败 fail-closed，不回显目标，响应带 `X-Robots-Tag: noindex, nofollow`。
 4. 上游查询词只来自 `materialKeywordForCategory(filters.category)` 的固定白名单（食品/母婴/家电/数码/家居/美妆）；用户搜索框的 `q` 不进物料 API，搜索页当前不挂载该组件。
 5. 物料卡是独立广告，不是正文同款；卡片固定标注「广告 · 淘宝联盟提供 · 与本文内容无对应关系」，`hideAds` 为真时整块不渲染。禁止把正文数字商品 ID 硬映射成物料 `item_id`。
 6. 推广 URL 的协议相对形式 `//host/path` 统一补 https，优先券后链接，非法 host 直接过滤；签名/解析/网络错误一律降级为空数组，不阻断频道页。
 7. 缓存走 `cached()`，配置指纹只落 sha256 前缀；不引入模块级可变缓存，不 import `db.ts`，依赖可注入供离线测试。
-8. `/link` 目前不做 `trackClick`，签名 payload 也不含 `postId`；要加归因必须先扩 payload 与测试，不能靠从 URL 反推。
+8. 站内点击归因口径：点击经 `/link/<token>` 时写 `stat_events`，`kind=ui_click`、`target_type=link`、`channel_slug=类目`、`extra={feature:'tb-material',category}`（`category` 为频道类目）；它只用于统计广告位点击，与正文 `trackClick` 隔离。签名 payload 不含 `postId`，不要从 URL 反推成交；真实佣金一律以淘宝联盟报表为准。
 
 ### 已知坑
 
 - 淘宝 27939 物料接口当前可用，但 `item.convert` / `general.link.convert` / `item.click.extract` / `general.link.parse` 均返回业务码 11；旧数字商品 ID 不再可转，别重复走这条路。没有新权限或官方授权前不要恢复「正文同款」宣称。
 - `TB_MATERIAL_METHOD` 不猜默认值：方法名按权限包发放，猜错只是业务错误。
 - `LINK_TOKEN_SECRET` 与 `TB_MATERIAL_*` 已进 `.env.example` 与 `deploy/generate-secrets.mjs`；本次未写生产 `.env.local`、未部署。
+
+### 开通淘宝物料广告位（操作流程，仅人类执行）
+
+> 本节只记录可执行步骤；AI 不执行生产写入、部署或真实接口请求。
+
+1. **确认权限与方法名**：在淘宝联盟后台确认账号已开通物料 API 权限，并取到实际下发的 `TB_MATERIAL_METHOD`；不要猜方法名（`item.convert` / `general.link.convert` 等旧方法当前返回业务码 11）。
+2. **配置物料与网关参数**：在服务端 env 设置 `TB_UNION_APP_KEY`、`TB_UNION_APP_SECRET`、`TB_UNION_ADZONE_ID`、`TB_UNION_API_URL`（默认 `https://eco.taobao.com/router/rest`，必须是 https 公网地址）、`TB_UNION_QPS`、`TB_UNION_CACHE_TTL_MS`，并设 `TB_MATERIAL_ENABLED=1`、`TB_MATERIAL_METHOD=<权限包方法名>`。这些都是服务端变量；未配置或方法名为空时组件返回 null，既不请求淘宝也不渲染广告位。
+3. **配置跳转签名密钥**：用 `node deploy/generate-secrets.mjs` 生成（或轮换）`LINK_TOKEN_SECRET`，只放服务端 env；禁止改成 `NEXT_PUBLIC_*`、禁止硬编码或提交。生成器带 `--force` 会一并轮换其它密钥并作废旧会话/订阅，轮换须由人类决定。
+4. **由人类授权部署**：确认上述变量进入生产 `.env.local` 后，由人类授权并按部署手册更新服务；AI 不代写生产、不代部署、不推送。
+5. **验证站内点击归因**：打开有该广告位的频道页（类目须在食品/母婴/家电/数码/家居/美妆白名单内），点任意卡片走 `/link/<token>` 跳到淘宝；查询 `stat_events` 应看到 `kind='ui_click'`、`target_type='link'`、`channel_slug=<类目>`、`extra` 含 `{"feature":"tb-material","category":"<类目>"}` 的新行。
+6. **核对联盟收益**：到淘宝联盟后台按同一时间窗核对点击、订单与佣金；`stat_events` 只能证明站内广告位发生点击，不能证明成交，收益口径以联盟报表为准。
+
+- 未配置时：`TB_MATERIAL_ENABLED !== "1"` 或 `TB_MATERIAL_METHOD` 为空即零请求零渲染；没有渲染就没有点击，也不会产生收入。

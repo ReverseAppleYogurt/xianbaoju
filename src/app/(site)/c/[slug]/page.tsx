@@ -194,6 +194,7 @@ export default async function ChannelPage({
       <TbMaterialPicks
         keyword={materialKeywordForCategory(filters.category)}
         hideAds={Boolean(filters.hideAds)}
+        category={filters.category}
       />
 
       <Pagination

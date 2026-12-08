@@ -4,7 +4,7 @@ import { cached } from "./cache.ts";
 import { rateLimit } from "./ratelimit.ts";
 import { isAllowedUrl } from "./allowlist.ts";
 import { assertPublicUrl, assertPublicUrlDeep } from "./ssrf.ts";
-import { isUpstreamAffiliateUrl } from "./jd-union-pure.ts";
+import { canPromoteInScene, isUpstreamAffiliateUrl } from "./jd-union-pure.ts";
 
 /* ---------------- 对外类型 ---------------- */
 
@@ -52,10 +52,17 @@ export type ResolveShortLink = (
 
 export type ConvertStatus = "disabled" | "unresolved" | "converted" | "failed";
 
+/**
+ * 未转链的可观测原因：
+ * - `scene2_required`：主站数字 SKU 需要 sceneId=2 权限，当前 sceneId=1 下不发网关、不写缓存。
+ */
+export type ConvertSkipReason = "scene2_required";
+
 export type ConvertResult = {
   rawUrl: string;
   status: ConvertStatus;
   targetUrl?: string | undefined;
+  reason?: ConvertSkipReason | undefined;
 };
 
 export type ParsedJdShortLink = {
@@ -203,7 +210,12 @@ export function buildPromotionParams(
   return { ...unsigned, sign: signer(unsigned, config.appSecret) };
 }
 
-export { isJdShortLink, isUpstreamAffiliateUrl, shouldProbe } from "./jd-union-pure.ts";
+export {
+  canPromoteInScene,
+  isJdShortLink,
+  isUpstreamAffiliateUrl,
+  shouldProbe,
+} from "./jd-union-pure.ts";
 
 /* ---------------- 正文短链解析 ---------------- */
 
@@ -539,6 +551,11 @@ async function convertOne(
 
     const material = extractJdMaterialId(resolved.finalUrl);
     if (!material) return { rawUrl, status: "failed" };
+    // 权限边界前置：sceneId=1 下主站数字 SKU 网关必然 2001707（sceneId=2 未开通时是 2001706）。
+    // 这里直接降级为 unresolved + reason，既不请求网关、也不写缓存，更不返回 targetUrl。
+    if (!canPromoteInScene(config.sceneId, material.type)) {
+      return { rawUrl, status: "unresolved", reason: "scene2_required" };
+    }
     // 构造转链输入时剔除所有 utm_* 参数（extractJdMaterialId 已做，这里再兜底一次）
     const materialId = stripTrackingParams(material.materialId);
     if (isUpstreamAffiliateUrl(materialId)) return { rawUrl, status: "failed" };
