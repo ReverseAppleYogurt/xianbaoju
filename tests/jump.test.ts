@@ -231,7 +231,10 @@ test("/jump 路由仍用 POST_ID_RE + resolveJumpTarget + 白名单跳转头（�
   const src = fs.readFileSync(new URL("../src/app/jump/route.ts", import.meta.url), "utf8");
   assert.match(src, /POST_ID_RE/);
   assert.ok(src.includes("isUpstreamAffiliateLink(u)"), "路由必须识别上游归因链");
-  assert.ok(src.includes("findMonetizedJumpTarget(postId, u)"), "拦截前必须查同帖推广目标");
+  assert.ok(
+    src.includes("findMonetizedJumpTarget(postId, u, extraHosts)"),
+    "拦截前必须按白名单口径查同帖推广目标"
+  );
   assert.ok(
     src.includes("shouldBlockUpstreamJump(u, postId, monetizedTarget)"),
     "拦截判定必须复用 jump-link 纯函数"
@@ -391,4 +394,80 @@ test("/jump：排除 IP 时 trackClick 早退，不写计数与事件", async ()
   assert.equal(Number(detail?.clean), 0);
   const event = await db.one<{ c: number }>("SELECT COUNT(*) AS c FROM stat_events");
   assert.equal(Number(event?.c), 0);
+});
+
+test("/jump：上游链的脏 provider 目标不算合法推广目标，拦截仍生效（G1）", async () => {
+  await freshDb();
+  const upstream = "https://u.jd.com/abc12345";
+  const dirtyTarget = "https://evil.example.com/steal";
+  await addLink({ postId: 13, rawUrl: upstream, targetUrl: dirtyTarget, provider: "jd" });
+
+  const monetized = await jump.findMonetizedJumpTarget(13, upstream, []);
+  assert.equal(monetized, null, "脏 provider 目标不能算库内合法推广目标");
+  assert.equal(jump.shouldBlockUpstreamJump(upstream, 13, monetized), true);
+
+  // extraHosts 明确放宽时才认这个域名，证明白名单口径确实贯穿到查库这一步
+  assert.equal(await jump.findMonetizedJumpTarget(13, upstream, ["evil.example.com"]), dirtyTarget);
+
+  // 非上游原链仍按既有语义回落原链，不返回开放重定向
+  const original = "https://item.jd.com/444444.html";
+  await addLink({ postId: 13, rawUrl: original, targetUrl: dirtyTarget, provider: "jd" });
+  const fallback = await jump.resolveJumpTarget(original, 13, []);
+  assert.ok(fallback);
+  assert.equal(fallback.href, original);
+});
+
+test("/jump：同帖多条归一化匹配行，首行脏目标不饿死后续合法推广行（G2）", async () => {
+  await freshDb();
+  const channelSlug = "jump-test-deals";
+  const channelId = await db.insert(
+    `INSERT INTO channels (slug, name, prefix, color) VALUES (?, '测试优惠', '[优惠]', '#f00')`,
+    [channelSlug]
+  );
+  const postId = await db.insert(
+    `INSERT INTO posts (channel_id, title, published_at, created_at)
+     VALUES (?, 'jump dirty-first test post', '2026-01-01 00:00:00', '2026-01-01 00:00:00')`,
+    [channelId]
+  );
+  const rawUrl = "https://u.jd.com/abc12345";
+  const promo = "https://item.jd.com/100000.html?utm_source=my-site";
+  const dirtyId = await addLink({
+    postId,
+    rawUrl,
+    targetUrl: "https://evil.example.com/steal",
+    provider: "jd",
+  });
+  const goodId = await addLink({
+    postId,
+    rawUrl: `${rawUrl}?utm_source=upstream`,
+    targetUrl: promo,
+    provider: "jd",
+  });
+  assert.ok(goodId > dirtyId, "脏行必须先插，才能验证不会饿死后续合法行");
+
+  const normalizedRaw = `${rawUrl}?utm_source=upstream&spm=abc#tail`;
+  const hit = await jump.findMonetizedJumpLink(postId, normalizedRaw, []);
+  assert.deepEqual(hit, { id: goodId, target_url: promo, channel_slug: channelSlug });
+  assert.equal(await jump.findMonetizedJumpTarget(postId, normalizedRaw, []), promo);
+
+  const target = await jump.resolveJumpTarget(normalizedRaw, postId, []);
+  assert.ok(target);
+  assert.equal(target.href, promo);
+  assert.deepEqual(await jump.findWinningJumpLink(normalizedRaw, postId, target, []), {
+    id: goodId,
+    channel_slug: channelSlug,
+  });
+});
+
+test("/jump 路由：extraHosts 先加载，再供上游拦截与推广解析复用（源码锁定）", () => {
+  const src = fs.readFileSync(new URL("../src/app/jump/route.ts", import.meta.url), "utf8");
+  const hostsAt = src.indexOf("extraHosts = (await getSourceHosts())");
+  const monetizedAt = src.indexOf("findMonetizedJumpTarget(postId, u, extraHosts)");
+  const blockAt = src.indexOf("shouldBlockUpstreamJump(u, postId, monetizedTarget)");
+  const resolveAt = src.indexOf("resolveJumpTarget(u, postId, extraHosts)");
+  assert.ok(hostsAt >= 0, "extraHosts 必须先加载");
+  assert.ok(monetizedAt >= 0, "拦截前必须以 extraHosts 口径查推广目标");
+  assert.ok(blockAt >= 0);
+  assert.ok(resolveAt >= 0);
+  assert.ok(hostsAt < monetizedAt && monetizedAt < blockAt && blockAt < resolveAt);
 });

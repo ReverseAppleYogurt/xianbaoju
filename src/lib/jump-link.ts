@@ -9,7 +9,8 @@
  * 1. 原链必须先过 allowedExternalUrl，非白名单域名不能靠「库里有推广链」
  *    借 /jump 变开放重定向；
  * 2. 替换后的推广链再过一次 allowedExternalUrl，库内脏数据不能绕过闸门；
- *    替换目标不合法时回落原链（原链已经过闸门），不返回开放重定向。
+ *    只有过白名单的推广行才算「有推广目标」，脏行回落原链（原链已经过闸门），
+ *    不返回开放重定向，也不能让上游归因链绕过拦截。
  *
  * 查库失败一律当未命中：降级跳原链，绝不让 /jump 500 或阻断用户点击。
  */
@@ -35,10 +36,14 @@ type MonetizedJumpLink = {
  * 找同帖已转链的推广行。归一化口径与 ingest.ts:415 一致（stripTrackingParams），
  * 避免 utm/hash/默认端口差异导致「库里有但 /jump 认不出」。
  * 连 posts/channels 只为拿 channel_slug 给点击统计，不改变命中口径。
+ *
+ * 归一化匹配的行可能有多条（按 id ASC）：逐行校验 target_url，返回第一条
+ * 通过白名单的行；首行脏目标不能让后面的合法推广行饿死。全部非法返回 null。
  */
 export async function findMonetizedJumpLink(
   postId: number | null,
-  rawUrl: string
+  rawUrl: string,
+  extraHosts: string[] = []
 ): Promise<MonetizedJumpLink | null> {
   if (!Number.isInteger(postId) || !postId || postId <= 0) return null;
   const key = stripTrackingParams(rawUrl);
@@ -52,9 +57,12 @@ export async function findMonetizedJumpLink(
         ORDER BY l.id ASC`,
       [postId]
     );
-    const hit = rows.find((row) => stripTrackingParams(row.raw_url) === key);
-    if (!hit) return null;
-    return { id: hit.id, target_url: hit.target_url, channel_slug: hit.channel_slug ?? "" };
+    for (const row of rows) {
+      if (stripTrackingParams(row.raw_url) !== key) continue;
+      if (!allowedExternalUrl(row.target_url, extraHosts)) continue;
+      return { id: row.id, target_url: row.target_url, channel_slug: row.channel_slug ?? "" };
+    }
+    return null;
   } catch {
     /* 老库无 provider 列 / 读库失败：降级跳原链 */
     return null;
@@ -62,13 +70,14 @@ export async function findMonetizedJumpLink(
 }
 
 /**
- * 找同帖已转链的推广目标。签名与既有语义不变，委托 findMonetizedJumpLink。
+ * 找同帖已转链的推广目标（只认白名单内的推广行），委托 findMonetizedJumpLink。
  */
 export async function findMonetizedJumpTarget(
   postId: number | null,
-  rawUrl: string
+  rawUrl: string,
+  extraHosts: string[] = []
 ): Promise<string | null> {
-  const promo = await findMonetizedJumpLink(postId, rawUrl);
+  const promo = await findMonetizedJumpLink(postId, rawUrl, extraHosts);
   return promo?.target_url ?? null;
 }
 
@@ -86,7 +95,7 @@ export async function findWinningJumpLink(
   extraHosts: string[] = []
 ): Promise<{ id: number; channel_slug: string } | null> {
   if (!Number.isInteger(postId) || !postId || postId <= 0 || !finalTarget) return null;
-  const promo = await findMonetizedJumpLink(postId, rawUrl);
+  const promo = await findMonetizedJumpLink(postId, rawUrl, extraHosts);
   if (!promo) return null;
   const promoTarget = allowedExternalUrl(promo.target_url, extraHosts);
   if (!promoTarget || promoTarget.href !== finalTarget.href) return null;
@@ -96,9 +105,10 @@ export async function findWinningJumpLink(
 /**
  * /jump 的上游归因链拦截（纯判定，便于单测；不改 findMonetizedJumpTarget 语义）。
  *
- * 与 /go 同口径：原链仍是上游联盟归因链、且该帖没有已落库的我方推广目标时，
- * 点击必须回详情页，不能替上游结算佣金。有推广目标时返回 false，继续走
- * resolveJumpTarget 的白名单二次校验；非法 / 无 postId 同样返回 false（原行为）。
+ * 与 /go 同口径：原链仍是上游联盟归因链、且该帖没有已落库且过白名单的我方
+ * 推广目标时，点击必须回详情页，不能替上游结算佣金。有合法推广目标时返回
+ * false，继续走 resolveJumpTarget 的白名单二次校验；非法 / 无 postId 同样
+ * 返回 false（原行为）。
  */
 export function shouldBlockUpstreamJump(
   rawUrl: string,
@@ -126,7 +136,7 @@ export async function resolveJumpTarget(
   const original = allowedExternalUrl(rawUrl, extraHosts);
   if (!original) return null;
 
-  const monetized = await findMonetizedJumpTarget(postId, rawUrl);
+  const monetized = await findMonetizedJumpTarget(postId, rawUrl, extraHosts);
   if (!monetized) return original;
 
   // 库内的 target_url 也是外部输入：必须二次过闸门，不能因为 provider 非空就信任。
