@@ -1,5 +1,6 @@
 import { getChannelBySlug, listPosts } from "@/lib/queries";
 import { escapeXml } from "@/lib/html";
+import { plainSummary } from "@/lib/seo-geo";
 
 export const dynamic = "force-dynamic";
 
@@ -27,7 +28,7 @@ ${items
       <link>${escapeXml(`${SITE}/p/${p.id}`)}</link>
       <guid isPermaLink="false">${escapeXml(`${SITE}/p/${p.id}`)}</guid>
       <pubDate>${escapeXml(new Date(p.published_at.replace(" ", "T")).toUTCString())}</pubDate>
-      <description>${escapeXml(p.content.slice(0, 200))}</description>
+      <description>${escapeXml(plainSummary(p.content, 200))}</description>
     </item>`
   )
   .join("\n")}

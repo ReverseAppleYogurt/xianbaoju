@@ -557,3 +557,112 @@ test("GET /api/theme 拒绝协议相对 next，不回显外部地址", async () 
   assert.equal(res.status, 303);
   assert.equal(res.headers.get("location"), "/");
 });
+
+/* ---------------- RSS / feed 外发去链回归（只新增断言，不改动既有断言） ---------------- */
+
+function decodeXmlOnce(value: string): string {
+  return value
+    .replace(/&quot;/g, '"')
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .replace(/&#39;/g, "'")
+    .replace(/&apos;/g, "'")
+    .replace(/&amp;/g, "&");
+}
+
+function rssItemBlocks(
+  xml: string
+): Array<{ id: number; description: string; contentHtml: string }> {
+  return [...xml.matchAll(/<item>([\s\S]*?)<\/item>/g)].map(([, block]) => ({
+    id: Number(/<link>[^<]*\/p\/(\d+)<\/link>/.exec(block)?.[1]),
+    description: decodeXmlOnce(/<description>([\s\S]*?)<\/description>/.exec(block)?.[1] ?? ""),
+    contentHtml: decodeXmlOnce(
+      /<content:encoded>([\s\S]*?)<\/content:encoded>/.exec(block)?.[1] ?? ""
+    ),
+  }));
+}
+
+test("GET /rss.xml 的 content:encoded 走 renderContent 且 /jump 绝对化，description 无外链明文", async () => {
+  const res = await get("/rss.xml");
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "public, max-age=300");
+  const xml = await res.text();
+  const root = decodeXmlOnce(/<channel>[\s\S]*?<link>([^<]*)<\/link>/.exec(xml)?.[1] ?? "").replace(
+    /\/+$/,
+    ""
+  );
+  assert.ok(root, "RSS channel link 应给出站点根地址");
+  const items = rssItemBlocks(xml);
+  assert.ok(items.length > 0, "RSS 应至少有一条线报");
+
+  let jumpCount = 0;
+  for (const item of items) {
+    assert.ok(Number.isInteger(item.id) && item.id > 0, `RSS item 缺帖子 id：${item.id}`);
+    assert.doesNotMatch(item.description, /https?:\/\//, `description 仍有明文外链：id=${item.id}`);
+    assert.ok(
+      item.contentHtml === "" || item.contentHtml.startsWith("<p>"),
+      `content:encoded 应为 renderContent HTML：id=${item.id}`
+    );
+    // renderContent 的 href 属性值里的 & 会先经 HTML 转义，断言前还原一次
+    const hrefs = [...item.contentHtml.matchAll(/href="([^"]*)"/g)].map((m) =>
+      m[1].replace(/&amp;/g, "&")
+    );
+    for (const href of hrefs) {
+      assert.ok(!href.startsWith("/jump?"), `content:encoded 仍有相对 /jump：${href}`);
+      assert.doesNotMatch(
+        href,
+        /^https?:\/\/(?:u\.jd\.com|m\.tb\.cn|s\.click\.taobao\.com)\//i,
+        `content:encoded 仍有上游联盟裸链：${href}`
+      );
+      if (href.includes("/jump?u=")) {
+        jumpCount++;
+        assert.ok(href.startsWith(`${root}/jump?u=`), `/jump 未绝对化：${href}`);
+        assert.match(href, new RegExp(`&p=${item.id}(?:&|$)`), `/jump 缺帖子归因：${href}`);
+      }
+    }
+  }
+
+  if (jumpCount === 0) {
+    // 种子正文没有可转链 URL：用确定性输入锁定 renderContent + absoluteJumpLinks 的组合行为，
+    // 避免「没有 /jump」被误判为通过。
+    const { absoluteJumpLinks, renderContent } = await import("../src/lib/html.ts");
+    const sample = "https://u.jd.com/abc12345 https://m.tb.cn/h.demo";
+    const rendered = renderContent(sample, 1);
+    const absolute = absoluteJumpLinks(rendered, `${root}/`);
+    assert.ok(rendered.includes('href="/jump?u='), "renderContent 应产生相对 /jump");
+    assert.ok(!absolute.includes('href="/jump?'), "absoluteJumpLinks 应消掉相对 /jump");
+    assert.ok(absolute.includes(`href="${root}/jump?u=`), "/jump 应补站点前缀");
+    assert.ok(absolute.replace(/&amp;/g, "&").includes("&p=1"), "/jump 应保留帖子归因");
+  }
+});
+
+test("GET /api/feed?since=0 的 content 无裸 URL 且仍符合 FeedResponse", async () => {
+  const res = await get("/api/feed?since=0");
+  assert.equal(res.status, 200);
+  assert.equal(res.headers.get("cache-control"), "no-store");
+  const data = await res.json();
+  validate("FeedResponse", data);
+  assert.ok(data.items.length > 0, "种子数据应至少有一条线报");
+  for (const item of data.items) {
+    assert.equal(typeof item.content, "string");
+    assert.doesNotMatch(item.content, /https?:\/\//, `feed content 仍有裸 URL：id=${item.id}`);
+  }
+});
+
+test("频道 RSS 的 item description 无裸 URL（种子含频道时）", async () => {
+  const sitemap = await get("/sitemap.xml");
+  assert.equal(sitemap.status, 200);
+  const slug = /\/c\/([^<]+)<\/loc>/.exec(await sitemap.text())?.[1];
+  if (!slug) return; // 种子库没有频道时不制造假绿
+  const res = await get(`/c/${slug}/rss.xml`);
+  assert.equal(res.status, 200);
+  const items = rssItemBlocks(await res.text());
+  assert.ok(items.length > 0, "频道 RSS 应至少有一条线报");
+  for (const item of items) {
+    assert.doesNotMatch(
+      item.description,
+      /https?:\/\//,
+      `频道 description 仍有裸 URL：id=${item.id}`
+    );
+  }
+});

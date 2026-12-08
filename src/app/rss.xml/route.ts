@@ -1,5 +1,6 @@
 import { listPosts } from "@/lib/queries";
-import { escapeXml } from "@/lib/html";
+import { absoluteJumpLinks, escapeXml, renderContent } from "@/lib/html";
+import { plainSummary } from "@/lib/seo-geo";
 
 export const dynamic = "force-dynamic";
 
@@ -40,8 +41,8 @@ ${items
       <category>${escapeXml(p.channel_name)}</category>
       ${p.author ? `<author>${escapeXml(p.author)}</author>` : ""}
       <pubDate>${escapeXml(new Date(p.published_at.replace(" ", "T")).toUTCString())}</pubDate>
-      <description>${escapeXml(p.content.slice(0, 200))}</description>
-      <content:encoded>${escapeXml(p.content)}</content:encoded>${enclosure}
+      <description>${escapeXml(plainSummary(p.content, 200))}</description>
+      <content:encoded>${escapeXml(absoluteJumpLinks(renderContent(p.content, p.id), SITE))}</content:encoded>${enclosure}
     </item>`;
   })
   .join("\n")}

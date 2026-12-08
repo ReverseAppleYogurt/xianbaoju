@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { listNewer } from "@/lib/queries";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
+import { plainSummary } from "@/lib/seo-geo";
 
 export const dynamic = "force-dynamic";
 
@@ -18,6 +19,10 @@ export async function GET(req: NextRequest) {
 
   const since = Number(req.nextUrl.searchParams.get("since") ?? 0);
   const channel = req.nextUrl.searchParams.get("channel") ?? undefined;
-  const items = await listNewer(Number.isFinite(since) ? since : 0, channel);
+  const posts = await listNewer(Number.isFinite(since) ? since : 0, channel);
+  const items = posts.map((p) => ({
+    ...p,
+    content: plainSummary(p.content, 300),
+  }));
   return NextResponse.json({ items }, { headers: { "Cache-Control": "no-store" } });
 }
