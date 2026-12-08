@@ -32,6 +32,15 @@ export function escapeXml(input: string): string {
 }
 
 /**
+ * RSS / 邮件等外发渠道只有绝对 URL 可点：把 renderContent 生成的站内 /jump 相对链接补全。
+ * 只改 href="/jump?（renderContent 的固定写法），不动锚文本/title/其他 href，保持纯函数。
+ */
+export function absoluteJumpLinks(html: string, base: string): string {
+  const root = String(base ?? "").replace(/\/+$/, "");
+  return String(html ?? "").replace(/href="\/jump\?/g, `href="${root}/jump?`);
+}
+
+/**
  * URL 内允许出现的字符：只认 RFC 3986 的 ASCII 保留/非保留字符。
  *
  * 不能用 `[^\s<>"']+`：淘宝/京东转发文案里短链紧贴正文，
