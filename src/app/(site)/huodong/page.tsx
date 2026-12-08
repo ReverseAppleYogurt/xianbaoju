@@ -88,7 +88,7 @@ function ActivityCard({ activity }: { activity: Activity }) {
       {activity.content ? (
         <div
           className="post-body"
-          dangerouslySetInnerHTML={{ __html: renderContent(activity.content) }}
+          dangerouslySetInnerHTML={{ __html: renderContent(activity.content, undefined, { jumpJdShortWithoutPost: false }) }}
         />
       ) : null}
 

@@ -17,23 +17,45 @@ register("./support/loader.mjs", import.meta.url);
 
 type DbModule = typeof import("../src/lib/db.ts");
 type JumpModule = typeof import("../src/lib/jump-link.ts");
+type QueriesModule = typeof import("../src/lib/queries.ts");
 
 const TMP_DIR = path.join(os.tmpdir(), `zhxb-jump-${process.pid}-${Date.now()}`);
 const DB_FILE = path.join(TMP_DIR, "test.db");
 
 let db: DbModule;
 let jump: JumpModule;
+// DB_PATH 是 db.ts 的模块级常量：queries 必须在 before() 设置 DB_PATH 后动态 import。
+let queries: QueriesModule;
+const savedEnv: Record<string, string | undefined> = {};
 
 before(async () => {
+  for (const key of [
+    "DB_PATH",
+    "SEED_DEMO",
+    "STAT_VISITOR_SALT",
+    "TZ_OFFSET",
+    "ADMIN_ALLOWED_IPS",
+  ]) {
+    savedEnv[key] = process.env[key];
+  }
   process.env.DB_PATH = DB_FILE;
+  process.env.STAT_VISITOR_SALT = "test-jump-salt";
   delete process.env.SEED_DEMO;
+  delete process.env.TZ_OFFSET;
+  // 正向 trackClick 用例不能被外部注入的 admin 白名单意外命中
+  delete process.env.ADMIN_ALLOWED_IPS;
   fs.mkdirSync(TMP_DIR, { recursive: true });
   db = await import("../src/lib/db.ts");
   jump = await import("../src/lib/jump-link.ts");
+  queries = await import("../src/lib/queries.ts");
 });
 
 after(async () => {
   if (db) await db.closeStore();
+  for (const [key, value] of Object.entries(savedEnv)) {
+    if (value === undefined) delete process.env[key];
+    else process.env[key] = value;
+  }
   fs.rmSync(TMP_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
@@ -51,12 +73,42 @@ async function addLink(input: {
   rawUrl: string;
   targetUrl: string;
   provider?: string;
-}): Promise<void> {
-  await db.insert(
+}): Promise<number> {
+  return db.insert(
     `INSERT INTO post_links (post_id, raw_url, target_url, label, provider)
      VALUES (?, ?, ?, '去京东购买', ?)`,
     [input.postId, input.rawUrl, input.targetUrl, input.provider ?? ""]
   );
+}
+
+/** 带 posts/channels 的点击统计 fixture，避免 trackClick 更新到不存在的帖子 */
+async function freshMonetizedFixture(input?: {
+  rawUrl?: string;
+  targetUrl?: string;
+  provider?: string;
+}): Promise<{ linkId: number; postId: number; channelSlug: string }> {
+  await freshDb();
+  const channelSlug = "jump-test-deals";
+  const channelId = await db.insert(
+    `INSERT INTO channels (slug, name, prefix, color) VALUES (?, '测试优惠', '[优惠]', '#f00')`,
+    [channelSlug]
+  );
+  const postId = await db.insert(
+    `INSERT INTO posts (channel_id, title, published_at, created_at)
+     VALUES (?, 'jump trackClick test post', '2026-01-01 00:00:00', '2026-01-01 00:00:00')`,
+    [channelId]
+  );
+  const linkId = await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, provider)
+     VALUES (?, ?, ?, '去京东购买', ?)`,
+    [
+      postId,
+      input?.rawUrl ?? "https://u.jd.com/abc12345",
+      input?.targetUrl ?? "https://item.jd.com/100000.html?utm_source=my-site",
+      input?.provider ?? "jd",
+    ]
+  );
+  return { linkId, postId, channelSlug };
 }
 
 test("/jump：命中同帖 provider 行跳推广链，带营销参数的 raw_url 归一化后也能命中", async () => {
@@ -196,4 +248,152 @@ test("/jump 路由仍用 POST_ID_RE + resolveJumpTarget + 白名单跳转头（�
   );
   assert.ok(page.includes("text={`${SITE_URL}/go/${link.id}`}"), "复制链接必须走站内 /go");
   assert.ok(page.includes("href={originalHref}"), "原文入口仍指向聚合站原链");
+});
+
+test("/jump：findMonetizedJumpLink 命中返回 id/channel_slug，provider 空行不顶替", async () => {
+  await freshDb();
+  const channelId = await db.insert(
+    `INSERT INTO channels (slug, name, prefix, color) VALUES ('jump-test-deals', '测试优惠', '[优惠]', '#f00')`
+  );
+  const postId = await db.insert(
+    `INSERT INTO posts (channel_id, title, published_at, created_at)
+     VALUES (?, 'jump findMonetizedJumpLink test post', '2026-01-01 00:00:00', '2026-01-01 00:00:00')`,
+    [channelId]
+  );
+  const upstream = "https://u.jd.com/abc12345";
+  const promo = "https://item.jd.com/100000.html?utm_source=my-site";
+  // provider 空行先插，且 ORDER BY id ASC 会先看到它；归一化匹配必须跳过它
+  await addLink({ postId, rawUrl: upstream, targetUrl: upstream });
+  const promoId = await addLink({ postId, rawUrl: upstream, targetUrl: promo, provider: "jd" });
+
+  const hit = await jump.findMonetizedJumpLink(
+    postId,
+    `${upstream}?utm_source=upstream#tail`
+  );
+  assert.deepEqual(hit, { id: promoId, target_url: promo, channel_slug: "jump-test-deals" });
+  assert.equal(await jump.findMonetizedJumpTarget(postId, upstream), promo);
+});
+
+test("/jump：findWinningJumpLink 仅胜出推广链命中，脏目标/无 postId 返回 null", async () => {
+  const { linkId, postId, channelSlug } = await freshMonetizedFixture();
+  const rawUrl = "https://u.jd.com/abc12345";
+  const finalTarget = await jump.resolveJumpTarget(rawUrl, postId, []);
+  assert.ok(finalTarget);
+  assert.deepEqual(await jump.findWinningJumpLink(rawUrl, postId, finalTarget, []), {
+    id: linkId,
+    channel_slug: channelSlug,
+  });
+  assert.equal(await jump.findWinningJumpLink(rawUrl, null, finalTarget, []), null);
+  assert.equal(
+    await jump.findWinningJumpLink(rawUrl, postId, new URL("https://item.jd.com/999999.html"), []),
+    null,
+    "最终目标不等于推广目标时不记点击"
+  );
+
+  const dirtyRaw = "https://u.jd.com/dirty123";
+  await addLink({
+    postId,
+    rawUrl: dirtyRaw,
+    targetUrl: "https://evil.example.com/steal",
+    provider: "jd",
+  });
+  const fallback = await jump.resolveJumpTarget(dirtyRaw, postId, []);
+  assert.ok(fallback);
+  assert.equal(fallback.href, dirtyRaw, "脏推广链必须回落原链");
+  assert.equal(await jump.findWinningJumpLink(dirtyRaw, postId, fallback, []), null);
+});
+
+test("/jump：胜出推广链 trackClick 写 clean 计数与 /jump 事件，且不泄露 referer token", async () => {
+  const { linkId, postId, channelSlug } = await freshMonetizedFixture();
+  const rawUrl = "https://u.jd.com/abc12345";
+  const target = await jump.resolveJumpTarget(rawUrl, postId, []);
+  assert.ok(target);
+  const promo = await jump.findWinningJumpLink(rawUrl, postId, target, []);
+  assert.deepEqual(promo, { id: linkId, channel_slug: channelSlug });
+  assert.ok(promo);
+
+  await queries.trackClick(promo.id, postId, {
+    path: "/jump",
+    referer: "https://www.baidu.com/s?wd=x&token=SECRET",
+    url: new URL("https://xianbaoju.com/jump?u=https%3A%2F%2Fu.jd.com%2Fabc12345&p=1"),
+    ip: "203.0.113.9",
+    ua: "test-agent",
+    channelSlug: promo.channel_slug,
+  });
+
+  const counters = await db.one<{
+    clicks: number;
+    clicksClean: number;
+    pv: number;
+    pvClean: number;
+  }>(
+    `SELECT l.clicks, l.clicks_clean AS clicksClean, p.pv, p.pv_clean AS pvClean
+       FROM post_links l, posts p WHERE l.id = ? AND p.id = ?`,
+    [promo.id, postId]
+  );
+  assert.equal(counters?.clicks, 1);
+  assert.equal(counters?.clicksClean, 1);
+  assert.equal(counters?.pv, 1);
+  assert.equal(counters?.pvClean, 1);
+
+  const clickRow = await db.one<{ postId: number; linkId: number; clean: number }>(
+    `SELECT post_id AS postId, link_id AS linkId, is_clean AS clean FROM link_clicks LIMIT 1`
+  );
+  assert.equal(clickRow?.postId, postId);
+  assert.equal(clickRow?.linkId, promo.id);
+  assert.equal(clickRow?.clean, 1);
+
+  const detail = await db.one<{ c: number; clean: number }>(
+    "SELECT COUNT(*) AS c, COALESCE(SUM(is_clean), 0) AS clean FROM link_clicks"
+  );
+  assert.equal(Number(detail?.c), 1);
+  assert.equal(Number(detail?.clean), 1, "link_clicks.is_clean=1 不得缺失");
+
+  const event = await db.one<{
+    kind: string;
+    target_id: number;
+    path: string;
+    channel_slug: string;
+  }>(
+    "SELECT kind, target_id, path, channel_slug FROM stat_events LIMIT 1"
+  );
+  assert.equal(event?.kind, "click");
+  assert.equal(Number(event?.target_id), postId);
+  assert.equal(event?.path, "/jump");
+  assert.equal(event?.channel_slug, channelSlug);
+  assert.ok(!JSON.stringify(event).includes("SECRET"), "referer token 不得进 stat_events");
+});
+
+test("/jump：排除 IP 时 trackClick 早退，不写计数与事件", async () => {
+  const { linkId, postId } = await freshMonetizedFixture();
+  await queries.trackClick(linkId, postId, {
+    path: "/jump",
+    referer: "https://www.baidu.com/s?wd=x&token=SECRET",
+    url: new URL("https://xianbaoju.com/jump?u=https%3A%2F%2Fu.jd.com%2Fabc12345"),
+    ip: "127.0.0.1",
+    ua: "test-agent",
+    channelSlug: "jump-test-deals",
+  });
+
+  const counters = await db.one<{
+    clicks: number;
+    clicksClean: number;
+    pv: number;
+    pvClean: number;
+  }>(
+    `SELECT l.clicks, l.clicks_clean AS clicksClean, p.pv, p.pv_clean AS pvClean
+       FROM post_links l, posts p WHERE l.id = ? AND p.id = ?`,
+    [linkId, postId]
+  );
+  assert.equal(counters?.clicks, 0);
+  assert.equal(counters?.clicksClean, 0);
+  assert.equal(counters?.pv, 0);
+  assert.equal(counters?.pvClean, 0);
+  const detail = await db.one<{ c: number; clean: number }>(
+    "SELECT COUNT(*) AS c, COALESCE(SUM(is_clean), 0) AS clean FROM link_clicks"
+  );
+  assert.equal(Number(detail?.c), 0);
+  assert.equal(Number(detail?.clean), 0);
+  const event = await db.one<{ c: number }>("SELECT COUNT(*) AS c FROM stat_events");
+  assert.equal(Number(event?.c), 0);
 });

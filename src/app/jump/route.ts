@@ -1,13 +1,15 @@
 import { NextRequest, NextResponse } from "next/server";
 import {
   findMonetizedJumpTarget,
+  findWinningJumpLink,
   resolveJumpTarget,
   shouldBlockUpstreamJump,
 } from "@/lib/jump-link";
-import { getSourceHosts } from "@/lib/queries";
+import { getSourceHosts, trackClick } from "@/lib/queries";
 import { isUpstreamAffiliateLink } from "@/lib/shop-link";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
+import { clientIpFromHeaders } from "@/lib/client-ip";
 import { assertPublicUrl } from "@/lib/ssrf";
 import { POST_ID_RE } from "@/lib/stat-collect";
 
@@ -74,6 +76,26 @@ export async function GET(req: NextRequest) {
   const target = await resolveJumpTarget(u, postId, extraHosts);
   if (!target) {
     return new NextResponse("目标域名不在白名单内", { status: 403 });
+  }
+
+  // 只有本次 302 确实由库内推广链胜出才记点击；上游拦截 / 403 / 429 / 空 u /
+  // 脏推广链回落原链都不记。统计失败不能影响跳转，口径与 /go 一致。
+  try {
+    if (postId) {
+      const promo = await findWinningJumpLink(u, postId, target, extraHosts);
+      if (promo) {
+        await trackClick(promo.id, postId, {
+          path: "/jump",
+          referer: req.headers.get("referer"),
+          url: req.nextUrl,
+          ip: clientIpFromHeaders(req.headers),
+          ua: req.headers.get("user-agent") ?? "",
+          channelSlug: promo.channel_slug ?? "",
+        });
+      }
+    }
+  } catch {
+    /* 统计失败不影响跳转 */
   }
 
   // noindex：中转页不进搜索引擎，SEO 权重留在详情页

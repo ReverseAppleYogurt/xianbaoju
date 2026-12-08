@@ -70,18 +70,27 @@ export function segmentContent(text: string): string {
     .replace(/\n+$/, "");
 }
 
+type RenderContentOptions = {
+  /** 默认 true：无 postId 时京东短链仍走历史 /jump 例外；false 则直连原链 */
+  jumpJdShortWithoutPost?: boolean;
+};
+
 /**
  * 纯文本 -> 安全 HTML（保留换行、自动识别链接、长文案自动分段）。
  * postId 可选：详情页传入后写进 /jump 的 p 参数，供跳转时定位库内已转链的推广链；
- * 正文无需改动。活动页等无帖子上下文的调用方不传，保持原有直连行为。
+ * 正文无需改动。活动页等无帖子上下文的调用方可传 opts 关闭京东短链的 /jump 例外。
  */
-export function renderContent(text: string, postId?: number | null): string {
+export function renderContent(
+  text: string,
+  postId?: number | null,
+  opts?: RenderContentOptions
+): string {
   if (!text) return "";
   const ctx =
     Number.isInteger(postId) && (postId as number) > 0 ? { postId: postId as number } : {};
   return segmentContent(text)
     .split(/\n{2,}/)
-    .map((block) => `<p>${renderInline(block, ctx)}</p>`)
+    .map((block) => `<p>${renderInline(block, ctx, opts)}</p>`)
     .join("");
 }
 
@@ -91,14 +100,18 @@ export function renderContent(text: string, postId?: number | null): string {
  * 先切片再转义（而非原先的「整体转义后用正则替换」）：转义会把 `&` 变成
  * `&amp;`、`'` 变成 `&#39;`，这些实体字符再被 URL 字符类吃掉就会污染 href。
  */
-function renderInline(block: string, ctx: { postId?: number } = {}): string {
+function renderInline(
+  block: string,
+  ctx: { postId?: number } = {},
+  opts?: RenderContentOptions
+): string {
   let out = "";
   let last = 0;
   for (const match of block.matchAll(URL_RE)) {
     const start = match.index ?? 0;
     const raw = match[0].replace(URL_TRAILING_RE, "");
     out += escapeHtml(block.slice(last, start));
-    out += linkOrText(raw, ctx.postId);
+    out += linkOrText(raw, ctx.postId, opts);
     out += escapeHtml(match[0].slice(raw.length));
     last = start + match[0].length;
   }
@@ -143,8 +156,9 @@ function linkLabel(url: string): string {
  * 域名口径复用 allowlist.safeHost（纯函数，可进浏览器 bundle）+ 后缀匹配，
  * 与 tb-union.ts 的 TB_URL_RE 同域；不把那条正则复制进客户端代码。
  *
- * 无 postId 的上下文（活动页等）没有帖子可查库，保持原有直连行为：
- * 京东短链是历史例外（一直走 /jump），其余链接不动，既有断言不受影响。
+ * 无 postId 的上下文（活动页等）没有帖子可查库，默认保持原有直连行为：
+ * 京东短链是历史例外（一直走 /jump），调用方可传 jumpJdShortWithoutPost:false
+ * 关掉这个无归因中转例外；其余链接不动。
  */
 const POST_JUMP_JD_HOSTS: ReadonlyArray<string> = [
   "item.jd.com",
@@ -165,8 +179,12 @@ function hostMatchesDomain(host: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);
 }
 
-function shouldJumpViaPost(url: string, postId?: number): boolean {
-  if (isJdShortLink(url)) return true;
+function shouldJumpViaPost(
+  url: string,
+  postId?: number,
+  opts?: RenderContentOptions
+): boolean {
+  if (opts?.jumpJdShortWithoutPost !== false && isJdShortLink(url)) return true;
   if (!postId) return false;
 
   const host = safeHost(url).replace(/\.$/, "");
@@ -183,10 +201,10 @@ function shouldJumpViaPost(url: string, postId?: number): boolean {
  * 锚文本 / title / target / rel 的行为与原先一致：短链显示原地址便于复制核对，
  * 长链显示平台短标签并把完整地址放 title。
  */
-function linkOrText(url: string, postId?: number): string {
+function linkOrText(url: string, postId?: number, opts?: RenderContentOptions): string {
   if (!isAllowedUrl(url, [])) return escapeHtml(url);
 
-  const jump = shouldJumpViaPost(url, postId);
+  const jump = shouldJumpViaPost(url, postId, opts);
   const attribution = jump && postId ? `&p=${postId}` : "";
   const href = escapeHtml(jump ? `/jump?u=${encodeURIComponent(url)}${attribution}` : url);
   if (url.length <= LONG_URL_CHARS) {
