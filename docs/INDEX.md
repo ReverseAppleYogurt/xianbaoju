@@ -31,6 +31,7 @@ npm run db:stats                          # 数据现状（条数/带图/空频�
 
 阅读顺序（缺一步不要动手）：
 
+0. 工作区编程总规范 `C:\Users\Administrator\CodeBuddy\20261012125003\AGENT-CODING-STANDARD.md`（v3.1，强制；任何模型 / Agent 未读不得开工）。
 1. `docs/HANDOFF.md`（当前现场）→ 2. 本文件 → 3. `AGENTS.md`（规则）→ 4. `constraints.json`（机器可读 block 规则）→ 5. `docs/BUG经验录.md` 速查 6 条。
    改代码前再读 `docs/工程规范.md`；找活干看 `docs/人工待办.md`。
 
