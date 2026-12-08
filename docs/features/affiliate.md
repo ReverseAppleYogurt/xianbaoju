@@ -54,6 +54,13 @@ npm run affiliate:report -- --days 7         # 只读报表
 - `affiliate-store.ts` 的 `convertAndStoreAffiliateLinks()` 统一采集 / 正文回填 / 后台建帖的单帖预算为 `INGEST_AFFILIATE_BUDGET_MS = 5_000`（不放宽到统一入口默认的 8s），provider 或 DB 异常只降级本次转链。`src/lib/detail-backfill.ts` 只在正文确实更新后补一次；`src/lib/queries.ts:createPost` 在插完原链行后同步补转链，调用方签名不变。
 - 未覆盖：HTML 列表源 `fetchers.ts` 已经把列表项锚文本取成纯文本，href 在进入 ingest 前就丢了；本次不修改 `fetchers.ts`（不在授权范围），这类源仍只能靠 `item.url` / `sourceUrl` 参与转链。需要完整覆盖时，请在 `fetchers.ts` 的 HTML/RSS 解析处同样调用 `extractAnchorHrefs()` 并写入 `RawItem.affiliateUrls` 等价字段。
 
+## 正文 /jump 归因（2026-12-08）
+
+- 正文链接经 `/jump?u=...&p=<postId>` 中转：若原链仍是上游联盟归因链（如 `u.jd.com`），且同帖没有已落库的我方推广行（`post_links.provider <> ''`），302 回 `/p/<postId>`，不替上游结算佣金；有推广行时才跳我方 `target_url`，并透传 `X-Jump-Post`。
+- 点击记账只认「本次 302 确实由库内推广行胜出」：推广行命中、推广目标过白名单且等于实际跳转目标时才调用 `trackClick`；上游拦截 / 403 / 429 / 空 `u` / 脏推广链回落都不记，统计失败吞掉不影响跳转。
+- 活动页没有帖子上下文，`renderContent` 传 `opts.jumpJdShortWithoutPost: false` 直连京东短链原链，不生成无 `p` 的假中转；正文与其他调用方默认行为不变。
+- **边界**：`stat_events` 只证明站内发生过点击，不等于成交；收益一律以联盟报表按 `post_N` 对账为准。详见 `docs/BUG经验录.md` 第八十四章。
+
 ## 独立物料广告与不透明跳转（2026-12-07）
 
 - 入口：`src/lib/tb-material.ts` 的 `searchTbMaterials()` 取淘宝联盟物料；`src/components/tb-material-picks.tsx` 渲染频道页「相关好物 · 广告」；`src/lib/tb-material-keyword.ts` 只做固定类目白名单映射；`src/app/(site)/c/[slug]/page.tsx` 在 `<Feed>` 与分页之间挂载。
