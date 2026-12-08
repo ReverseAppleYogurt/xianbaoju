@@ -4013,8 +4013,8 @@
 ### 82.6 密钥暴露的处理
 
 - **现象**：用户为排查连续发送开放平台截图，其中应用基本信息页底部明文显示 App Secret。
-- **处置原则**：任何回复、日志、经验文档都不复述该值；只记录“截图暴露过 App Secret”这一事实与轮换建议。
-- **建议**：审核链路完成后在开放平台“重置 App Secret”，把新值只写入服务器 `/srv/xianbaoju/.env.local` 的 `WEIBO_APPSECRET` 并重启服务；新密钥不要贴聊天、不要写进 `NEXT_PUBLIC_*`、不要进 `artifacts/`。
+- **处置原则**：任何回复、日志、经验文档都不复述该值；只记录“截图暴露过 App Secret”这一事实。
+- **当前决定（2026-12-08 用户明确指示）**：**App Secret 暂不轮换**，本条不再作为待办追踪。将来若要重置：在开放平台“重置 App Secret”，把新值只写入服务器 `/srv/xianbaoju/.env.local` 的 `WEIBO_APPSECRET` 并重启容器，随后复测一次 82.2 的按钮冒烟，避免轮换把登录链路打断；新密钥不要贴聊天、不要写进 `NEXT_PUBLIC_*`、不要进 `artifacts/`。
 - **教训**：**截图也是密钥泄露通道**；排障时只要页面含 Secret，就先提醒脱敏或轮换，再继续讨论业务配置。
 
 ### 82.7 未覆盖项与建议
@@ -4023,8 +4023,7 @@
   - **建议 1**：按 82.2 填写两个回调页字段与应用地址，等缓存过期后从 `https://xianbaoju.com/login` 点按钮；仍报错就把“高级信息 → 授权设置”截图发来逐字符比对。
 - **未覆盖 2**：未执行真实微博账号授权成功后的回调，因为没有用户微博登录态。
   - **建议 2**：用户本人完成一次授权，确认回落到 `https://xianbaoju.com/` 且 `/favorites` 或目标页登录态生效；再提交审核。
-- **未覆盖 3**：截图中暴露的 App Secret 尚未重置。
-  - **建议 3**：审核通过后立即重置并同步 `WEIBO_APPSECRET`，重启容器后重复一次 82.2 的按钮冒烟，避免轮换把登录链路打断。
+- **已关闭（2026-12-08 用户决定）**：截图中暴露的 App Secret **暂不轮换**，原「未覆盖 3」从待办移除；换密钥的操作步骤保留在 82.6，需要时按那里执行，不按待办追踪。
 
 ### 82.8 一句话
 
@@ -4195,3 +4194,65 @@
 
 - **证据（只列已确认）**：本地定向 `tests/jd-union.test.ts tests/affiliate.test.ts tests/ingest.test.ts` 为 81/81，`tsc --noEmit`、`check-docs-structure`、`experience-index --check` 与 prettier 均为 0；全量 769/768，唯一红是 `tests/changelog.test.ts:57` 的 CRLF 检出环境问题（同一内容 LF 解析为 1 条、CRLF 为 0 条，与本次代码无关），已单独标注，不写成“全量绿”。远端代码提交 `dfd15dd` 的 PR CI run `48001339731` / artifact `16141104491` 为 `mode=full / ok=true / failed=0 / 16 步 exit=0`，Docker `48001339696` 同 head SHA success；CI 证据包 `gitCommit=0b3c86c` 是 PR merge ref，父提交含 `dfd15dd`，证据落盘 `artifacts/verify-ci-dfd15dd.json`。
 - **一句话**：权限没开通时，最诚实也最省请求的做法是把主站 SKU 标成 `unresolved + scene2_required`，而不是继续发注定 2001707 的请求，更不能用上游链接冒充我方佣金链。
+
+## 八十八、微博审核通过后的两次「还是微博用户」：未审核资料接口与保留字误伤平台昵称（2026-12-08）
+
+> 用户点「微博登录」后直接进到 `/favorites`，看到 `微博用户（oauth-weibo-d3a4a8f3c652bdfa22fe17f3@oauth.local）· 0 条`，第一反应是「免授权假登录 / 收藏丢了」。查证后是真实 OAuth（微博 uid `7414145665`），收藏全站本来就是 0。补上分类日志后应用审核通过，昵称依旧不出现，第二次误判随之出现：昵称拿到了，却被站内保留字名单整段换成中性名。本章记录两次误判各自的判据、代码解耦方式，以及一次「部署成功但验收红」的 CD 归因。
+
+### 88.1 「登录成功」「拿到昵称」「有收藏」是三件事，先各查一条硬证据
+
+- **现象**：页面只有中性名与 0 条，看起来像假登录或数据丢失，没有任何可分辨的中间态。
+- **判据 1（登录）**：生产库只读查询 `users` 得到 id=5、nickname=`微博用户`、created_at=`2026-12-07 21:21:08`；`user_oauth` 得到 provider=`weibo`、provider_uid=`7414145665`（真实微博数字 ID）。授权→换 token→建号绑定这条链路真实跑通，「点一下就进」是浏览器已登录微博且应用已授权，属于标准 SSO。
+- **判据 2（收藏）**：同一连接执行 `SELECT COUNT(*) FROM favorites` 结果为 0，全站没有任何收藏；第三方首次登录新建独立账号（`@oauth.local` 占位邮箱），不会并入既有邮箱账号。
+- **判据 3（昵称）**：服务器上用应用 appkey 调 `https://api.weibo.com/2/users/show.json?uid=<uid>&source=<appkey>`，审核前返回 `403 {"error":"applications over the unaudited use restrictions!","error_code":21321}`。
+- **教训**：**中性名 + 空列表不等于故障**；先查绑定表（是不是真账号）、再查收藏总数（是不是空库）、最后查平台错误码（昵称为什么没来），三步各一条硬证据，比对着截图猜三遍都准。
+
+### 88.2 资料接口是「可选项」，不能放在登录必经路径上
+
+- **旧实现**：`exchangeCode` 里 `const profileText = await fetchText(profileUrl)` 直接串在 uid 之后，`fetchText` 对非 2xx 抛错 → 整次回调 `fail("oauth_failed")`。平台一限制资料接口，用户连登录都进不来；而拿不到昵称本来只该影响展示。
+- **修复**：资料请求整段包进 `try/catch`，失败或 `200 + error_code` 只写分类日志 `[oauth] profile name unavailable <provider> <http_xxx | error_21321 | name_empty>` 后继续；`displayNameFromProfile` 微博侧先取 `screen_name`、缺失回落 `name`，解析前剥 BOM；`profileErrorCode()` 只提取错误码，绝不落响应正文。
+- **平台侧对照**：应用审核通过后同一条 probe 从 `21321` 变成 `403 {"error":"auth faild!","error_code":21301}`——21301 只是「没带用户 access_token」的正常鉴权错误，说明应用级限制已解除。
+- **教训**：**可选展示信息不能放在登录必经路径**；外部平台的「未审核限制」会随审核状态变化，代码必须把「能不能登录」与「能不能拿到昵称」解耦，并把失败原因压成可检索的分类日志。
+
+### 88.3 昵称拿到了却还是「微博用户」：保留字名单在误伤平台昵称
+
+- **现象**：应用审核通过、资料接口恢复后重新登录，页面仍是 `微博用户（微博登录…）`；容器日志连续两条 `[oauth] profile name rejected weibo`。
+- **根因**：`findNameProblem()` 是站内**注册名**的反冒充名单（「线报」「线报局」「xianbaoju」等）。第三方昵称由平台签发，套用同一名单命中后 `oauthDisplayName` 直接回落中性名，于是用户永远只能叫「微博用户」。而且旧逻辑只有「有/无昵称」两种日志，看不出是被平台拒还是被自己拒。
+- **修复（用户 2026-12-08 选择 A）**：`oauthNameCandidate` 只做空值与 40 字截断；`oauthDisplayName` 命中保留字/违规词时**不丢弃昵称**，改为 `昵称（微博）` / `昵称（QQ）`，既保留平台身份又不会与本站官方身份混淆；日志随之改成 `[oauth] profile name tagged <provider>`（仍不记录昵称原文）。已有绑定且本次拿到昵称时用 `updateUserNickname` 刷新，中性回落名不覆盖。
+- **判断依据**：`users.nickname` 只出现在页头、收藏页、足迹页、账号页与数据导出，评论作者走 `comments.author` 独立字段，不进站内昵称——因此放行平台昵称的冒充面很小，而中性名带来的身份丢失是确定的。
+- **教训**：**「文案没变」不等于「数据没到」**；同名反冒充名单要区分「站内注册名」与「平台签发昵称」，并且两种拒绝路径必须有可区分的日志标记。
+
+### 88.4 占位邮箱不能当账号展示，也不能挡住删号
+
+- **现象**：`/favorites` 直接渲染 `users.email`，把 `oauth-weibo-<hash>@oauth.local` 当账号给用户看；`/settings/account` 同样，且删号表单要求「输入当前邮箱」，第三方用户根本无从输入。
+- **修复**：新增 `oauthEmailProvider()` / `displayAccountLabel()`，占位地址统一展示成「微博登录 / QQ 登录」；账号页改为「账号：微博登录 · 昵称：…」并说明第三方账号没有邮箱；第三方账号删号确认改认「删除」二字（邮箱账号仍逐字比邮箱）。
+- **顺带修的显示缺陷**：首版把标签写成「微博登录（未绑定邮箱）」，页面又套了一层括号，出现「微博用户（微博登录（未绑定邮箱））」的嵌套；标签收敛为「微博登录 / QQ 登录」，由页面决定括号。
+- **教训**：**内部占位值一旦能出现在 UI，就一定会出现在 UI**；展示层要有一个显式的「这是占位地址」判定，而不是指望调用方记得过滤。
+
+### 88.5 CD 判红在「.env 备份留在应用树」，不是代码回归
+
+- **现象**：`2987910` 的 CD `step#8 上传队列 → 蓝绿部署 → 验收 → 回传证据` 失败，日志末尾 `FAIL no unexpected .env files in app tree`；但 `.deploy-anchor` 没更新、`scheduled-deploy.last` 已写 `sha=2987910 ok=1 window=131s active=ciying-web-g`。
+- **根因**：并发会话把两个备份 `/srv/xianbaoju/.env.local.bak-qq-20261208T001620Z`、`...T091005Z` 直接留在应用目录。`deploy/verify-deployment.sh` 的 `env_leaks()` 只放行 `.env.local`、`deploy/.env.production`、`*.example`，并且只 prune `node_modules`/`.git`/`.deploy-backup`/`artifacts`。
+- **处置**：把两个备份移到 `/srv/xianbaoju/.deploy-backup/env-bak-20261208T060246Z/`（文件保留、只是离开应用树），用 `gh-rerun.ps1 -RunId <cd run>` 只重跑失败任务；结果 CD success，`.deploy-anchor HEAD=2987910… DEPLOYED_AT_UTC=2026-12-08T06:11:03Z`，`last sha=2987910 ok=1 window=125s active=ciying-web`。
+- **教训**：**CD 红要分清「部署没做」和「部署做了但验收没过」**；`scheduled-deploy.last` 的 `ok=1` 与 `active` 切换是前者/后者的分水岭。备份必须放进被 `env_leaks` prune 的 `.deploy-backup/`，放在应用根目录等于持续给 CD 埋雷。
+
+### 88.6 证据
+
+- **本地（两次提交各自跑）**：`tests/oauth-login.test.ts` + `tests/settings-account.test.ts` 15/15；`tsc --noEmit` 0；`eslint` 0；`prettier --check` 全部 PASS。
+- **远端 `f53fa1c`（资料容错 + 占位邮箱）**：CI / Docker / E2E 全 success，CD success，锚点 `HEAD=f53fa1c… DEPLOYED_AT_UTC=2026-12-07T16:05:42Z`，`window=123s`。
+- **远端 `2987910`（保留字加标记 + 标签收敛）**：CI / Docker / E2E success；CD 首次 failure（上述 `.env` 门禁）→ 清理后重跑 success，锚点 `HEAD=2987910… DEPLOYED_AT_UTC=2026-12-08T06:11:03Z`；线上 `health=200`，容器构建产物命中 `profile name tagged` 与「微博登录」字样。
+- **平台侧**：审核前 `21321 unsupported`，审核后 `21301 auth faild`（无 user token 的正常错误）。
+
+### 88.7 未覆盖项与建议
+
+- **未覆盖 1**：`昵称（微博）` 的最终文案需用户再登录一次确认。
+  - **建议 1**：用户在 `/favorites` 退出后重新点「微博登录」，页头应变为「<微博昵称>（微博）」；若仍为中性名，读 `docker compose logs web | grep oauth` 看是 `unavailable` 还是 `tagged` 之外的第三态。
+- **已关闭（用户决定）**：截图中暴露过的 App Secret **暂不轮换**（用户 2026-12-08 明确指示），原 82.7「未覆盖 3」已从待办移除；82.6 保留事实记录与「将来若重置需同步 `WEIBO_APPSECRET` 并重启」的操作提示，不再作为待办追踪。
+- **未覆盖 2**：第三方账号与既有邮箱账号仍不互通，没有绑定/换绑入口。
+  - **建议 2**：需要时做「登录后绑定邮箱」：先验证邮箱归属，再把 `user_oauth` 行迁到目标 `users` 行并清理孤儿账号；迁移前必须确认收藏/已读/推送规则的外键影响。
+- **未覆盖 3**：「备份只能放 `.deploy-backup/`」目前只靠人记。
+  - **建议 3**：在 `deploy/` 部署手册或 `check-docs`/部署脚本里加一条提示（例如部署前先 `ls -a $APP_DIR | grep '^\.env'` 并把非白名单项告警），把这条规则从经验录下沉成可执行检查。
+
+### 88.8 一句话
+
+> 「还是微博用户」两次都不是登录坏了：第一次是应用未审核、资料接口被整块关掉，第二次是站内反冒充名单把平台昵称整段换掉；把资料接口从登录必经路径上摘下来、把「平台昵称」与「站内注册名」分开处理、把占位邮箱挡在展示层之外，才是这条链路真正的收口。
