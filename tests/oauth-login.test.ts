@@ -15,10 +15,22 @@ const { isOAuthEnabled, resolveOAuthConfig, resolveSiteRoot } =
   await import("../src/lib/oauth-config.ts");
 const { decodeOAuthState, encodeOAuthState, newOAuthNonce, OAUTH_STATE_TTL_MS } =
   await import("../src/lib/oauth-state.ts");
-const { normalizeOAuthUid, oauthDisplayName, oauthSyntheticEmail } =
-  await import("../src/lib/oauth-identity.ts");
-const { displayNameFromProfile, parseFormToken, parseJsonpObject, parseJsonToken } =
-  await import("../src/lib/oauth-profile.ts");
+const {
+  displayAccountLabel,
+  normalizeOAuthUid,
+  oauthDisplayName,
+  oauthEmailProvider,
+  oauthNameCandidate,
+  oauthNameTagged,
+  oauthSyntheticEmail,
+} = await import("../src/lib/oauth-identity.ts");
+const {
+  displayNameFromProfile,
+  parseFormToken,
+  parseJsonpObject,
+  parseJsonToken,
+  profileErrorCode,
+} = await import("../src/lib/oauth-profile.ts");
 
 const FULL_QQ = {
   NEXT_PUBLIC_SITE_URL: "https://xianbaoju.com/",
@@ -96,11 +108,33 @@ test("第三方 uid 归一化与合成邮箱不回显 uid", () => {
   assert.notEqual(oauthSyntheticEmail("qq", "a"), oauthSyntheticEmail("weibo", "a"));
 });
 
-test("昵称空值与违规词回落中性名", () => {
+test("昵称空值回落中性名，保留字追加平台标记而不是丢弃", () => {
   assert.equal(oauthDisplayName("qq", ""), "QQ 用户");
   assert.equal(oauthDisplayName("weibo", "   "), "微博用户");
   assert.equal(oauthDisplayName("qq", "正常昵称"), "正常昵称");
   assert.equal(oauthDisplayName("qq", "a".repeat(60)).length, 40);
+  // 平台昵称不套站内注册名黑名单：空值才回落，命中保留字只加平台标记
+  assert.equal(oauthNameCandidate("重复昵称"), "重复昵称");
+  assert.equal(oauthNameCandidate("  "), null);
+  assert.equal(oauthNameCandidate("线报局"), "线报局");
+  assert.equal(oauthDisplayName("weibo", "线报局"), "线报局（微博）");
+  assert.equal(oauthDisplayName("qq", "线报局"), "线报局（QQ）");
+  assert.equal(oauthDisplayName("weibo", "正常的微博名"), "正常的微博名");
+  assert.equal(oauthNameTagged("weibo", "线报局"), true);
+  assert.equal(oauthNameTagged("weibo", "正常的微博名"), false);
+  assert.equal(oauthNameTagged("weibo", ""), false);
+  // 追加标记后总长度仍受控（40 字昵称 + 4 字标记）
+  assert.ok(oauthDisplayName("weibo", "线".repeat(60)).length <= 44);
+});
+
+test("第三方占位邮箱不当作真实账号展示", () => {
+  const email = oauthSyntheticEmail("weibo", "7414145665");
+  assert.equal(oauthEmailProvider(email), "weibo");
+  assert.equal(oauthEmailProvider(oauthSyntheticEmail("qq", "abc")), "qq");
+  assert.equal(oauthEmailProvider("show968@qq.com"), null);
+  assert.equal(displayAccountLabel(email), "微博登录");
+  assert.equal(displayAccountLabel(oauthSyntheticEmail("qq", "abc")), "QQ 登录");
+  assert.equal(displayAccountLabel("show968@qq.com"), "show968@qq.com");
 });
 
 test("QQ form token / JSONP openid 与微博 JSON token 解析", () => {
@@ -116,7 +150,20 @@ test("QQ form token / JSONP openid 与微博 JSON token 解析", () => {
   assert.equal(parseJsonToken('{"error":"x"}'), null);
   assert.equal(displayNameFromProfile("qq", '{"nickname":"小线报"}'), "小线报");
   assert.equal(displayNameFromProfile("weibo", '{"screen_name":"线报君"}'), "线报君");
+  // 微博部分返回只有 name 字段，screen_name 优先但 name 必须能兜底
+  assert.equal(displayNameFromProfile("weibo", '{"name":"备用昵称"}'), "备用昵称");
+  assert.equal(displayNameFromProfile("weibo", '{"screen_name":"优先","name":"备用"}'), "优先");
+  assert.equal(displayNameFromProfile("weibo", '\uFEFF{"screen_name":"带BOM"}'), "带BOM");
   assert.equal(displayNameFromProfile("weibo", "broken"), "");
+  assert.equal(displayNameFromProfile("weibo", '{"screen_name":"   "}'), "");
+});
+
+test("平台 200 + 错误体只暴露错误码，不当作昵称", () => {
+  const body = '{"error":"applications over the unaudited use restrictions!","error_code":21321}';
+  assert.equal(profileErrorCode(body), "error_21321");
+  assert.equal(displayNameFromProfile("weibo", body), "");
+  assert.equal(profileErrorCode('{"screen_name":"正常"}'), "");
+  assert.equal(profileErrorCode("broken"), "");
 });
 
 test("源码接线：不把密钥放到 NEXT_PUBLIC_*，回调复用 zh_user，迁移建立绑定表", () => {
@@ -134,6 +181,10 @@ test("源码接线：不把密钥放到 NEXT_PUBLIC_*，回调复用 zh_user，�
   // 反代下 req.url 可能是 0.0.0.0:3000；所有公开跳转必须基于 redirectUri 推导出的站点根
   assert.match(callback, /new URL\(config\.redirectUri\)\.origin/);
   assert.doesNotMatch(callback, /req\.url/);
+  // QQ 取资料只认 oauth_consumer_key(APPID) + openid；用 client_id/uid 会被忽略，昵称回落默认值
+  assert.match(callback, /searchParams\.set\("oauth_consumer_key", config\.clientId\)/);
+  assert.match(callback, /searchParams\.set\("openid", uid\)/);
+  assert.doesNotMatch(callback, /searchParams\.set\("client_id", config\.clientId\)/);
   assert.match(login, /isOAuthEnabled\("qq"\)/);
   assert.match(login, /oauth-login/);
   const start = read("src/app/api/auth/[provider]/start/route.ts");
@@ -145,6 +196,20 @@ test("源码接线：不把密钥放到 NEXT_PUBLIC_*，回调复用 zh_user，�
   assert.match(migrations, /version: 40/);
   assert.match(migrations, /CREATE TABLE IF NOT EXISTS user_oauth/);
   assert.doesNotMatch(migrations, /access_token/);
+
+  // 资料接口失败或返回错误体时只记分类日志，不能连带把 uid 一起丢弃
+  assert.match(callback, /profileIssue/);
+  assert.match(callback, /profile name unavailable/);
+  assert.match(callback, /profileErrorCode/);
+  assert.doesNotMatch(callback, /console\.error\([\s\S]{0,120}accessToken/);
+  // 已有绑定且拿到可用昵称时要刷新展示名（含保留字追加的平台标记）
+  assert.match(callback, /updateUserNickname/);
+  assert.match(callback, /oauthNameCandidate/);
+  assert.match(callback, /profile name tagged/);
+  // 占位邮箱不是账号，收藏页与设置页都不直接渲染它
+  const favorites = read("src/app/(site)/favorites/page.tsx");
+  assert.match(favorites, /displayAccountLabel\(user\.email\)/);
+  assert.doesNotMatch(favorites, /\{user\.email\}/);
 });
 
 /* ---------------- 真实库：v40 迁移与绑定读写 ---------------- */
@@ -192,4 +257,17 @@ test("v40 迁移建立 user_oauth：绑定唯一且可回查用户", async () =>
   assert.equal(await queries.createOAuthBinding(user!.id, "qq", "uid-abc-123"), false);
   const binding = await queries.findOAuthBinding("qq", "uid-abc-123");
   assert.equal(binding?.user_id, user!.id);
+});
+
+test("updateUserNickname 只改昵称列，相同值不产生写入", async () => {
+  await freshDb();
+  const email = oauthSyntheticEmail("weibo", "uid-refresh");
+  await queries.createUser(email, "微博用户");
+  const user = await queries.findUserByEmail(email);
+  assert.ok(user);
+  assert.equal(await queries.updateUserNickname(user!.id, "新昵称"), 1);
+  const updated = await queries.getUser(user!.id);
+  assert.equal(updated?.nickname, "新昵称");
+  assert.equal(updated?.email, email, "刷新昵称不得改邮箱");
+  assert.equal(await queries.updateUserNickname(user!.id, "新昵称"), 0);
 });
