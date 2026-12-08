@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
-import { resolveJumpTarget } from "@/lib/jump-link";
+import {
+  findMonetizedJumpTarget,
+  resolveJumpTarget,
+  shouldBlockUpstreamJump,
+} from "@/lib/jump-link";
 import { getSourceHosts } from "@/lib/queries";
+import { isUpstreamAffiliateLink } from "@/lib/shop-link";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { assertPublicUrl } from "@/lib/ssrf";
@@ -48,6 +53,16 @@ export async function GET(req: NextRequest) {
   // 同时透传 X-Jump-Post 响应头。非法值当无归因处理，不查库。
   const rawPost = req.nextUrl.searchParams.get("p") ?? "";
   const postId = POST_ID_RE.test(rawPost) ? Number(rawPost) : null;
+
+  // /go 同款上游归因链兜底：详情页链接带 p、原链仍是上游联盟短链，且该帖
+  // 没有已落库的我方推广目标时，直接回详情页，不替上游结算佣金。
+  // 有推广目标时保持原流程，由 resolveJumpTarget 做白名单二次校验。
+  if (postId && isUpstreamAffiliateLink(u)) {
+    const monetizedTarget = await findMonetizedJumpTarget(postId, u);
+    if (shouldBlockUpstreamJump(u, postId, monetizedTarget)) {
+      return NextResponse.redirect(new URL(`/p/${postId}`, req.url), 302);
+    }
+  }
 
   let extraHosts: string[] = [];
   try {

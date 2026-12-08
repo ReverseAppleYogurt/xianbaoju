@@ -16,6 +16,7 @@
 import { allowedExternalUrl } from "./allowlist";
 import { all } from "./db";
 import { stripTrackingParams } from "./jd-union.ts";
+import { isUpstreamAffiliateLink } from "./shop-link.ts";
 
 type JumpLinkRow = {
   raw_url: string;
@@ -45,6 +46,27 @@ export async function findMonetizedJumpTarget(
     /* 老库无 provider 列 / 读库失败：降级跳原链 */
     return null;
   }
+}
+
+/**
+ * /jump 的上游归因链拦截（纯判定，便于单测；不改 findMonetizedJumpTarget 语义）。
+ *
+ * 与 /go 同口径：原链仍是上游联盟归因链、且该帖没有已落库的我方推广目标时，
+ * 点击必须回详情页，不能替上游结算佣金。有推广目标时返回 false，继续走
+ * resolveJumpTarget 的白名单二次校验；非法 / 无 postId 同样返回 false（原行为）。
+ */
+export function shouldBlockUpstreamJump(
+  rawUrl: string,
+  postId: number | null,
+  monetizedTarget: string | null
+): boolean {
+  return (
+    typeof postId === "number" &&
+    Number.isInteger(postId) &&
+    postId > 0 &&
+    isUpstreamAffiliateLink(rawUrl) &&
+    !monetizedTarget
+  );
 }
 
 /**

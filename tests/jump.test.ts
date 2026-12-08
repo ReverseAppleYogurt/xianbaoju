@@ -128,9 +128,63 @@ test("/jump：查库失败降级跳原链（不 500）", async () => {
   assert.equal(target.href, "https://m.tb.cn/h.jQc8iSU");
 });
 
+test("/jump：合法 postId + 上游归因链且库内无推广链 → 拦截回 /p/<id>", async () => {
+  await freshDb();
+  const upstream = "https://u.jd.com/abc12345";
+  // provider 为空的上游行不算「已转链的推广目标」
+  await addLink({ postId: 9, rawUrl: upstream, targetUrl: upstream });
+  assert.equal(await jump.findMonetizedJumpTarget(9, upstream), null);
+
+  assert.equal(jump.shouldBlockUpstreamJump(upstream, 9, null), true);
+  assert.equal(jump.shouldBlockUpstreamJump("https://m.tb.cn/h.jQc8iSU", 9, null), true);
+  assert.equal(jump.shouldBlockUpstreamJump("https://p.pinduoduo.com/abc", 9, null), true);
+  assert.equal(
+    jump.shouldBlockUpstreamJump("https://item.jd.com/1.html?utm_campaign=upstream", 9, null),
+    true
+  );
+});
+
+test("/jump：同帖已有推广链时不拦截，仍解析到推广链", async () => {
+  await freshDb();
+  const upstream = "https://u.jd.com/abc12345";
+  const promo = "https://item.jd.com/100000.html?utm_source=my-site";
+  await addLink({ postId: 10, rawUrl: upstream, targetUrl: promo, provider: "jd" });
+
+  const monetized = await jump.findMonetizedJumpTarget(10, upstream);
+  assert.equal(monetized, promo);
+  assert.equal(jump.shouldBlockUpstreamJump(upstream, 10, monetized), false);
+
+  const target = await jump.resolveJumpTarget(upstream, 10, []);
+  assert.ok(target);
+  assert.equal(target.href, promo);
+});
+
+test("/jump：非法 / 无 postId、非上游链保持原行为（不拦截，跳原链）", async () => {
+  await freshDb();
+  const upstream = "https://u.jd.com/abc12345";
+
+  assert.equal(jump.shouldBlockUpstreamJump(upstream, null, null), false);
+  assert.equal(jump.shouldBlockUpstreamJump(upstream, 0, null), false);
+  assert.equal(jump.shouldBlockUpstreamJump("https://item.jd.com/777777.html", 11, null), false);
+
+  const noPost = await jump.resolveJumpTarget(upstream, null, []);
+  assert.ok(noPost);
+  assert.equal(noPost.href, upstream);
+  const badPost = await jump.resolveJumpTarget(upstream, 0, []);
+  assert.ok(badPost);
+  assert.equal(badPost.href, upstream);
+});
+
 test("/jump 路由仍用 POST_ID_RE + resolveJumpTarget + 白名单跳转头（源码锁定）", () => {
   const src = fs.readFileSync(new URL("../src/app/jump/route.ts", import.meta.url), "utf8");
   assert.match(src, /POST_ID_RE/);
+  assert.ok(src.includes("isUpstreamAffiliateLink(u)"), "路由必须识别上游归因链");
+  assert.ok(src.includes("findMonetizedJumpTarget(postId, u)"), "拦截前必须查同帖推广目标");
+  assert.ok(
+    src.includes("shouldBlockUpstreamJump(u, postId, monetizedTarget)"),
+    "拦截判定必须复用 jump-link 纯函数"
+  );
+  assert.ok(src.includes("new URL(`/p/${postId}`, req.url)"), "无推广目标时回详情页");
   assert.match(src, /resolveJumpTarget\(u, postId, extraHosts\)/);
   assert.match(src, /NextResponse\.redirect\(target\.href, 302\)/);
   assert.match(src, /X-Robots-Tag/);

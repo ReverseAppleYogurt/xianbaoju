@@ -1,4 +1,4 @@
-import { isAllowedUrl } from "./allowlist.ts";
+import { isAllowedUrl, safeHost } from "./allowlist.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
 
 export function escapeHtml(input: string): string {
@@ -137,34 +137,45 @@ function linkLabel(url: string): string {
 
 /**
  * 有 postId（详情页）时，这些形态都能在 /jump 里命中库内已转链结果，统一走中转：
- * 京东短链 / 商品直链、淘宝 tb.cn 系与联盟长链、拼多多商品域。
- * 非白名单域名在外层 isAllowedUrl 已被拦掉，不会借 /jump 变开放重定向。
+ * 京东短链 / 商品直链、淘宝（taobao/tmall/tmall.hk/tb.cn 含子域）与联盟长链、
+ * 拼多多商品域。非白名单域名在外层 isAllowedUrl 已被拦掉，不会借 /jump 变开放重定向。
+ *
+ * 域名口径复用 allowlist.safeHost（纯函数，可进浏览器 bundle）+ 后缀匹配，
+ * 与 tb-union.ts 的 TB_URL_RE 同域；不把那条正则复制进客户端代码。
  *
  * 无 postId 的上下文（活动页等）没有帖子可查库，保持原有直连行为：
  * 京东短链是历史例外（一直走 /jump），其余链接不动，既有断言不受影响。
  */
+const POST_JUMP_JD_HOSTS: ReadonlyArray<string> = [
+  "item.jd.com",
+  "pro.jd.com",
+  "pro.m.jd.com",
+  "m.jd.com",
+  "jingfen.m.jd.com",
+];
+const POST_JUMP_TB_DOMAINS: ReadonlyArray<string> = [
+  "taobao.com",
+  "tmall.com",
+  "tmall.hk",
+  "tb.cn",
+];
+const POST_JUMP_PDD_DOMAINS: ReadonlyArray<string> = ["pinduoduo.com", "yangkeduo.com"];
+
+function hostMatchesDomain(host: string, domain: string): boolean {
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
 function shouldJumpViaPost(url: string, postId?: number): boolean {
   if (isJdShortLink(url)) return true;
   if (!postId) return false;
 
-  let host = "";
-  try {
-    host = new URL(url).hostname.toLowerCase().replace(/\.$/, "");
-  } catch {
-    return false;
-  }
-  const jdDirect = ["item.jd.com", "pro.jd.com", "pro.m.jd.com"].includes(host);
-  const tb =
-    host === "tb.cn" ||
-    host.endsWith(".tb.cn") ||
-    host === "s.click.taobao.com" ||
-    host === "uland.taobao.com";
-  const pdd =
-    host === "pinduoduo.com" ||
-    host.endsWith(".pinduoduo.com") ||
-    host === "yangkeduo.com" ||
-    host.endsWith(".yangkeduo.com");
-  return jdDirect || tb || pdd;
+  const host = safeHost(url).replace(/\.$/, "");
+  if (!host) return false;
+  return (
+    POST_JUMP_JD_HOSTS.includes(host) ||
+    POST_JUMP_TB_DOMAINS.some((domain) => hostMatchesDomain(host, domain)) ||
+    POST_JUMP_PDD_DOMAINS.some((domain) => hostMatchesDomain(host, domain))
+  );
 }
 
 /**
