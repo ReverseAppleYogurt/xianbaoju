@@ -266,10 +266,7 @@ test("/jump：findMonetizedJumpLink 命中返回 id/channel_slug，provider 空�
   await addLink({ postId, rawUrl: upstream, targetUrl: upstream });
   const promoId = await addLink({ postId, rawUrl: upstream, targetUrl: promo, provider: "jd" });
 
-  const hit = await jump.findMonetizedJumpLink(
-    postId,
-    `${upstream}?utm_source=upstream#tail`
-  );
+  const hit = await jump.findMonetizedJumpLink(postId, `${upstream}?utm_source=upstream#tail`);
   assert.deepEqual(hit, { id: promoId, target_url: promo, channel_slug: "jump-test-deals" });
   assert.equal(await jump.findMonetizedJumpTarget(postId, upstream), promo);
 });
@@ -354,9 +351,7 @@ test("/jump：胜出推广链 trackClick 写 clean 计数与 /jump 事件，且�
     target_id: number;
     path: string;
     channel_slug: string;
-  }>(
-    "SELECT kind, target_id, path, channel_slug FROM stat_events LIMIT 1"
-  );
+  }>("SELECT kind, target_id, path, channel_slug FROM stat_events LIMIT 1");
   assert.equal(event?.kind, "click");
   assert.equal(Number(event?.target_id), postId);
   assert.equal(event?.path, "/jump");

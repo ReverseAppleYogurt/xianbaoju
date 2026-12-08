@@ -179,11 +179,7 @@ function hostMatchesDomain(host: string, domain: string): boolean {
   return host === domain || host.endsWith(`.${domain}`);
 }
 
-function shouldJumpViaPost(
-  url: string,
-  postId?: number,
-  opts?: RenderContentOptions
-): boolean {
+function shouldJumpViaPost(url: string, postId?: number, opts?: RenderContentOptions): boolean {
   if (opts?.jumpJdShortWithoutPost !== false && isJdShortLink(url)) return true;
   if (!postId) return false;
 
