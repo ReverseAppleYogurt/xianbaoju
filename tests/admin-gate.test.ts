@@ -2,7 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { adminGateBlocks, isAdminPath, parseAdminAllowList } from "../src/lib/admin-gate.ts";
+import {
+  adminGateBlocks,
+  isAdminPath,
+  parseAdminAllowList,
+  parseAdminGateSwitch,
+} from "../src/lib/admin-gate.ts";
 import { clientIpFromHeaders, isIpAddress } from "../src/lib/client-ip.ts";
 
 test("后台路径识别：/admin 及其子路径，前后台其他路径不受影响", () => {
@@ -24,6 +29,33 @@ test("白名单关闭态：留空 / 0 / off 不改变原有行为", () => {
     assert.equal(parseAdminAllowList(raw).enabled, false, `raw=${String(raw)}`);
     assert.equal(adminGateBlocks({ pathname: "/admin/login", ip: "1.2.3.4", raw }), false);
   }
+});
+
+test("独立闸门开关：显式 off 保留统计白名单，显式 on 且白名单为空时 fail-closed", () => {
+  const raw = "1.2.3.4";
+  for (const gate of [undefined, null, "", "  "]) {
+    assert.equal(parseAdminGateSwitch(gate), null, `gate=${String(gate)}`);
+  }
+  for (const gate of ["0", "off", "OFF", "false", "none"]) {
+    assert.equal(parseAdminGateSwitch(gate), false, `gate=${gate}`);
+    assert.equal(
+      adminGateBlocks({ pathname: "/admin/login", ip: "8.8.8.8", raw, gate }),
+      false,
+      `gate=${gate} 时白名单仍用于统计，但不应阻断后台`
+    );
+  }
+  for (const gate of ["1", "on", "true", "yes"]) {
+    assert.equal(parseAdminGateSwitch(gate), true, `gate=${gate}`);
+    assert.equal(adminGateBlocks({ pathname: "/admin/login", ip: "1.2.3.4", raw, gate }), false);
+    assert.equal(adminGateBlocks({ pathname: "/admin/login", ip: "8.8.8.8", raw, gate }), true);
+  }
+  // 显式开启但没有可用白名单：全阻断；拿不到可信 IP 时仍放行，避免自锁
+  assert.equal(adminGateBlocks({ pathname: "/admin", ip: "8.8.8.8", raw: "", gate: "on" }), true);
+  assert.equal(adminGateBlocks({ pathname: "/admin", ip: "local", raw: "", gate: "on" }), false);
+  // 未设置/拼写未知时沿用旧行为：白名单有值才启用
+  assert.equal(adminGateBlocks({ pathname: "/admin", ip: "8.8.8.8", raw, gate: "" }), true);
+  assert.equal(adminGateBlocks({ pathname: "/admin", ip: "8.8.8.8", raw, gate: "enabled" }), true);
+  assert.equal(adminGateBlocks({ pathname: "/admin", ip: "8.8.8.8", raw: "", gate: "" }), false);
 });
 
 test("精确 IP 白名单：只有列出的地址能进后台", () => {
@@ -93,6 +125,7 @@ test("前台不再渲染后台入口，且 proxy 挂上了后台闸门", () => {
 
   const proxy = fs.readFileSync(path.join(process.cwd(), "src", "proxy.ts"), "utf8");
   assert.match(proxy, /ADMIN_ALLOWED_IPS/);
+  assert.match(proxy, /ADMIN_GATE_ENABLED/);
   assert.match(proxy, /adminGateBlocks\(/);
   assert.match(proxy, /X-Robots-Tag/);
 });
