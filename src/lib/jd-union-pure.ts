@@ -3,6 +3,27 @@
  * html.ts 会被 "use client" 组件（feed.tsx）引用，因此这里不能出现 node:crypto / node:net / process.env。
  */
 
+/* ---------------- 场景权限判定 ---------------- */
+
+/**
+ * 京东联盟 `promotionCodeReq.sceneId` 的权限边界：
+ *
+ * - `sceneId=1`：只接受联盟商品 ID / 京粉 `jingfen.jd.com/detail/<id>.html` 链接（活动页同样可转）。
+ *   把主站数字 SKU（`item(?:.m)?.jd.com/<数字>.html`）塞进 sceneId=1 的请求，网关必然返回
+ *   业务码 `2001707`（sceneId 与物料不匹配）。
+ * - `sceneId=2`：支持主站 SKU，但需要单独向平台申请枚举权限；未开通时网关返回 `2001706`。
+ *
+ * 生产当前是 `JD_UNION_SCENE_ID=1`（权限未开通），所以主站 SKU 在本地就应判为不可转，
+ * 不再发注定失败的请求。等权限开通并把 env 显式改成 `2` 后，同一份代码自然放行 SKU。
+ */
+export function canPromoteInScene(
+  sceneId: string,
+  materialType: "sku" | "activity" | "jingfen"
+): boolean {
+  if (materialType === "sku") return sceneId === "2";
+  return true;
+}
+
 /* ---------------- 上游短链 / 落地页判定 ---------------- */
 
 /**

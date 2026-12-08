@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 
 import {
   buildPromotionParams,
+  canPromoteInScene,
   convertJdShortLinks,
   deepAssertPublic,
   extractJdMaterialId,
@@ -37,6 +38,13 @@ const CONFIG: JdUnionConfig = {
   qps: 100,
   cacheTtlMs: 1_000,
 };
+
+/**
+ * sceneId=2 仅用于测试「权限开通后的主站 SKU 转换路径」，生产当前仍是 sceneId=1。
+ * 断言网关请求 / 缓存 key / converted 的用例必须显式用它；默认 CONFIG 保持 sceneId=1，
+ * 以覆盖「生产当前配置下主站 SKU 直接降级」的 skip 分支。
+ */
+const CONFIG_SCENE2: JdUnionConfig = { ...CONFIG, sceneId: "2" };
 
 const ALL_ENV: Record<string, string> = {
   JD_UNION_ENABLED: "1",
@@ -293,7 +301,7 @@ test("降级：超时、5xx、无 clickURL 均 failed 且不返回 targetUrl；5
   });
   const r1 = await convertJdShortLinks(
     content,
-    baseDeps({ transport: timeout.transport, resolveShortLink: resolver })
+    baseDeps({ config: CONFIG_SCENE2, transport: timeout.transport, resolveShortLink: resolver })
   );
   assert.equal(r1[0]?.status, "failed");
   assert.equal(r1[0]?.targetUrl, undefined);
@@ -302,7 +310,11 @@ test("降级：超时、5xx、无 clickURL 均 failed 且不返回 targetUrl；5
   const serverError = makeTransport(() => ({ status: 503, text: "" }));
   const r2 = await convertJdShortLinks(
     content,
-    baseDeps({ transport: serverError.transport, resolveShortLink: resolver })
+    baseDeps({
+      config: CONFIG_SCENE2,
+      transport: serverError.transport,
+      resolveShortLink: resolver,
+    })
   );
   assert.equal(r2[0]?.status, "failed");
   assert.equal(r2[0]?.targetUrl, undefined);
@@ -311,7 +323,7 @@ test("降级：超时、5xx、无 clickURL 均 failed 且不返回 targetUrl；5
   const noClick = makeTransport(() => ({ status: 200, text: '{"code":"0"}' }));
   const r3 = await convertJdShortLinks(
     content,
-    baseDeps({ transport: noClick.transport, resolveShortLink: resolver })
+    baseDeps({ config: CONFIG_SCENE2, transport: noClick.transport, resolveShortLink: resolver })
   );
   assert.equal(r3[0]?.status, "failed");
   assert.equal(r3[0]?.targetUrl, undefined);
@@ -319,7 +331,7 @@ test("降级：超时、5xx、无 clickURL 均 failed 且不返回 targetUrl；5
   const notFound = makeTransport(() => ({ status: 404, text: "" }));
   const r4 = await convertJdShortLinks(
     content,
-    baseDeps({ transport: notFound.transport, resolveShortLink: resolver })
+    baseDeps({ config: CONFIG_SCENE2, transport: notFound.transport, resolveShortLink: resolver })
   );
   assert.equal(r4[0]?.status, "failed");
   assert.equal(notFound.seen.length, 1, "4xx 不重试");
@@ -341,7 +353,7 @@ test("白名单：evil.com / 169.254.169.254 / 上游 utm 残留 / userinfo / ht
     const { transport } = makeTransport(() => ({ status: 200, text: clickResponse(clickURL) }));
     const results = await convertJdShortLinks(
       "https://u.jd.com/aaaaaaa",
-      baseDeps({ transport, resolveShortLink: resolver })
+      baseDeps({ config: CONFIG_SCENE2, transport, resolveShortLink: resolver })
     );
     assert.equal(results[0]?.status, "failed", `应拒绝：${clickURL}`);
     assert.equal(results[0]?.targetUrl, undefined, `不得返回 targetUrl：${clickURL}`);
@@ -451,6 +463,7 @@ test("转链成功：合法 clickURL 返回 converted + targetUrl，输入剔除
   const results = await convertJdShortLinks(
     "https://u.jd.com/aaaaaaa",
     baseDeps({
+      config: CONFIG_SCENE2,
       transport,
       resolveShortLink: async () => ({
         finalUrl: `${FINAL_URL}?utm_source=wb&utm_medium=jingfen&utm_campaign=up&a=2#frag`,
@@ -484,10 +497,82 @@ test("缓存：按 materialId+pid 生成 key 并复用 cached()", async () => {
   }));
   await convertJdShortLinks(
     "https://u.jd.com/aaaaaaa",
-    baseDeps({ transport, cached: cachedSpy, resolveShortLink: resolver })
+    baseDeps({ config: CONFIG_SCENE2, transport, cached: cachedSpy, resolveShortLink: resolver })
   );
   assert.equal(keys.length, 1);
   assert.match(keys[0] ?? "", /^jdunion:[0-9a-f]{64}$/);
+});
+
+/* 2026-12-08：sceneId=1 主站 SKU 降级（生产当前配置），sceneId=2 才发请求 */
+test("scene 权限：主站 SKU 仅 sceneId=2 可转，activity/jingfen 两个场景都可转", () => {
+  assert.equal(canPromoteInScene("1", "sku"), false);
+  assert.equal(canPromoteInScene("1", "activity"), true);
+  assert.equal(canPromoteInScene("1", "jingfen"), true);
+  assert.equal(canPromoteInScene("2", "sku"), true);
+  assert.equal(canPromoteInScene("2", "activity"), true);
+  assert.equal(canPromoteInScene("2", "jingfen"), true);
+});
+
+test("sceneId=1 + 主站 SKU 直链：unresolved + scene2_required，不发网关、不写缓存", async () => {
+  const { transport, seen } = makeTransport(() => ({
+    status: 200,
+    text: clickResponse("https://union.click.jd.com/ok"),
+  }));
+  const keys: string[] = [];
+  const cachedSpy = <T>(key: string, _ttl: number, fn: () => Promise<T>): Promise<T> => {
+    keys.push(key);
+    return fn();
+  };
+  const results = await convertJdShortLinks(
+    FINAL_URL,
+    baseDeps({ transport, cached: cachedSpy, resolveShortLink: resolver })
+  );
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.status, "unresolved");
+  assert.equal(results[0]?.reason, "scene2_required");
+  assert.equal(results[0]?.targetUrl, undefined);
+  assert.equal(seen.length, 0, "sceneId=1 下主站 SKU 不得再打网关");
+  assert.equal(keys.length, 0, "skip 分支不得写缓存");
+});
+
+test("sceneId=1 + u.jd.com resolver 落到主站 SKU：resolver 可调用，但 transport 0 次", async () => {
+  const calls: string[] = [];
+  const { transport, seen } = makeTransport(() => ({
+    status: 200,
+    text: clickResponse("https://union.click.jd.com/ok"),
+  }));
+  const results = await convertJdShortLinks(
+    "https://u.jd.com/aaaaaaa",
+    baseDeps({
+      transport,
+      resolveShortLink: async (url) => {
+        calls.push(url);
+        return { finalUrl: FINAL_URL };
+      },
+    })
+  );
+  assert.equal(calls.length, 1, "resolver 允许被调用：只有落地后才知是主站 SKU");
+  assert.equal(results[0]?.status, "unresolved");
+  assert.equal(results[0]?.reason, "scene2_required");
+  assert.equal(results[0]?.targetUrl, undefined);
+  assert.equal(seen.length, 0);
+});
+
+test("sceneId=2 + 主站 SKU：权限开通后沿用既有网关请求与 converted 路径", async () => {
+  const clickURL = "https://union.click.jd.com/scene2";
+  const { transport, seen } = makeTransport(() => ({ status: 200, text: clickResponse(clickURL) }));
+  const results = await convertJdShortLinks(
+    FINAL_URL,
+    baseDeps({ config: CONFIG_SCENE2, transport, resolveShortLink: resolver })
+  );
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, clickURL);
+  assert.equal(results[0]?.reason, undefined);
+  assert.equal(seen.length, 1);
+  const payload = JSON.parse(
+    new URLSearchParams(seen[0]?.body ?? "").get("360buy_param_json") ?? "{}"
+  ) as { promotionCodeReq: { sceneId: number } };
+  assert.equal(payload.promotionCodeReq.sceneId, 2, "sceneId=2 必须原样下发");
 });
 
 /* 附加：isJdShortLink 收窄到 7 位以上，保护存量短路径链接 */
@@ -619,4 +704,25 @@ test("renderContent：传 postId 时 /jump 带 p 归因位（未来联盟 post_<
 test("短链解析：纯数字尾巴整条拒绝", () => {
   assert.deepEqual(parseJdShortLinks("https://u.jd.com/e6TwUtB9"), []);
   assert.deepEqual(parseJdShortLinks("https://u.jd.com/e6TwUtB999"), []);
+});
+
+test("sceneId=1 + 京东活动页：不误伤 activity，仍走网关", async () => {
+  const activityUrl = "https://pro.jd.com/mall/active/AbC_123/index.html";
+  const clickURL = "https://union.click.jd.com/activity-ok";
+  const { transport, seen } = makeTransport(() => ({ status: 200, text: clickResponse(clickURL) }));
+  const results = await convertJdShortLinks(
+    activityUrl,
+    baseDeps({
+      transport,
+      resolveShortLink: async () => ({ finalUrl: activityUrl }),
+    })
+  );
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, clickURL);
+  assert.equal(results[0]?.reason, undefined);
+  assert.equal(seen.length, 1, "activity 在 sceneId=1 下仍应发网关");
+  const payload = JSON.parse(
+    new URLSearchParams(seen[0]?.body ?? "").get("360buy_param_json") ?? "{}"
+  ) as { promotionCodeReq: { sceneId: number } };
+  assert.equal(payload.promotionCodeReq.sceneId, 1);
 });

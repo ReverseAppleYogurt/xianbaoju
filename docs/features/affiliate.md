@@ -38,6 +38,14 @@ npm run affiliate:report -- --days 7         # 只读报表
 - 京东 `promotionCodeReq` 里 `pid` 与 `subUnionId` 互斥（真实网关业务码 `2001214`）：带 `post_<id>` 归因时只发 `siteId+positionId+subUnionId`，无归因位时才发 `pid`；不要把三段 PID 和 `subUnionId` 同时下发。
 - 京东 2024-12 起 `sceneId` 必填：`JD_UNION_SCENE_ID` 默认 `1`（只接受联盟商品 ID / `jingfen.jd.com/detail/<id>.html` 链接）；`2` 才支持主站 SKU，但需单独申请枚举权限，实测未开通时返回业务码 `2001706`。主站数字 SKU 用 `sceneId=1` 会返回 `2001707`。
 
+## 主站 SKU 与 sceneId（2026-12-08）
+
+- 生产当前 `JD_UNION_SCENE_ID=1`；`sceneId=2` 的主站 SKU 枚举权限尚未开通。
+- 主站数字 SKU（`item(?:.m)?.jd.com/<数字>.html`）在 `sceneId=1` 下不支持：转换层直接返回 `status: "unresolved"` + `reason: "scene2_required"`，**不发网关请求、不写 `post_links`、保留原链**；`u.jd.com` resolver 落地到主站 SKU 时同样适用（resolver 可以先跑，但落地后必须停）。
+- 只有权限开通并在服务端显式设 `JD_UNION_SCENE_ID=2` 后，同一份代码才会为主站 SKU 发 `jd.union.open.promotion.common.get` 并产出我方 `clickURL`。切换前必须先向平台申请枚举权限；`sceneId=2` 未开通时网关返回 `2001706`，`sceneId=1` 下主站 SKU 返回 `2001707`。
+- 禁止用上游 `u.jd.com` / `3.cn` 短链替代我方佣金链接：那等于替上游结算，不是「可观测降级」。
+- 判定入口：纯函数 `canPromoteInScene()`（`src/lib/jd-union-pure.ts`），在 `convertOne()` 构造缓存 key 与调用网关之前拦截；`ConvertResult.reason` 经 `AffiliateLink.reason` 透出，仅供观测，`converted` 与按钮选择逻辑不变。
+
 ## cjx8 内容 → 我方推广链接（2026-12-07）
 
 - OpenAPI 正文的 `<a href>` 在 `stripTags` 前由 `extractOpenapiAnchorHrefs()` 按来源页 origin 还原成绝对 URL，只放进 `affiliateUrls` 作为转链输入；不拼回 `posts.content`，正文/FTS/悬停预览语义不变。

@@ -4064,7 +4064,7 @@
 
 ### 84.5 活动页假中转：没有帖子上下文就别写 `/jump`
 
-- **现象**：`renderContent(text)` 默认无 `postId` 的京东短链仍写 `/jump?u=...`（既有断言 `tests/jd-union.test.ts:641` 不变，这是正文的历史语义）；活动页没有帖子上下文，却也生成不带 `p` 的 `/jump?u=...`，形成既不查库、也不记账的假中转。
+- **现象**：`renderContent(text)` 默认无 `postId` 的京东短链仍写 `/jump?u=...`（既有断言 `tests/jd-union.test.ts:689` 不变，这是正文的历史语义）；活动页没有帖子上下文，却也生成不带 `p` 的 `/jump?u=...`，形成既不查库、也不记账的假中转。
 - **根因**：短链改写规则只有一个默认分支，调用方无法声明「本页没有帖子、不需要中转」。
 - **做法**：给 `renderContent` 增加可选 `opts.jumpJdShortWithoutPost`（`src/lib/html.ts:75`、`src/lib/html.ts:183`）；活动页传 `false` 直连原链（`src/app/(site)/huodong/page.tsx:92`），其他调用方默认行为零变化，正文带 `p` 的行为不变。新增用例 `tests/jump-render.test.ts:95` 锁定 opt-out 与默认两侧。
 - **教训**：**没有归因上下文的页面不要借用归因中转**；可选参数只给需要的入口开，不能为了一个页面改掉默认路径。
@@ -4151,3 +4151,47 @@
   - **建议 5**：临时脚本一律内联执行，或显式 `powershell -ExecutionPolicy Bypass -File`；这条已写入项目记忆，避免下个 agent 再撞。
 
 > 一句话：接手的成本不在「文档少」，而在「入口散」；把症状索引、开工顺序、可执行 SOP 与过期自检四件事一起做，新会话读三处就能开工，而索引里的章号缺口必须由脚本算出来，不能让人去猜。
+
+## 八十七、sceneId=2 未开通时的主站 SKU：不假装能转链，改为可观测降级（2026-12-08）
+
+> 生产 `JD_UNION_SCENE_ID=1`，主站数字 SKU 在京东网关必然返回 2001707；继续按「能转」处理只会每帖白打一次注定失败的请求。本轮把权限边界前移到本地纯函数，把失败变成可观测的 `unresolved + reason=scene2_required`，等权限开通并显式改 env 后同一份代码自然恢复。
+
+### 87.1 现象：主站 SKU 一直转不出来，结果里只剩泛化失败
+
+- **现象**：正文或来源 URL 里的 `https://item.jd.com/<数字>.html` 走 `convertJdShortLinks` 后拿不到 `targetUrl`，`post_links.provider` 始终为空；返回值只有 `unresolved` / `failed`，分不清是短链解析失败、白名单拒绝还是权限不足。每次仍会对网关发一次请求，由平台返回业务码 2001707。
+- **影响**：这些链接保留原链（用户可点），但不产生我方佣金；更糟的是失败原因被「通用失败」吞掉，后来者容易误判成 resolver 或正则 bug，反复重试、反复改解析。
+
+### 87.2 根因：权限是平台侧枚举，代码只在请求里带 sceneId，从不前置判断
+
+- **根因**：`buildPromotionParams` 只把 `config.sceneId` 原样塞进 `promotionCodeReq`；`convertOne` 对任何 `sku` / `activity` 材质都构造缓存 key 并调用网关。京东对 `sceneId=1 + 主站 SKU` 返回 2001707（`sceneId=2` 权限未开通时返回 2001706），这是平台枚举权限，重试、换参数、改签名都解决不了。代码缺少「该物料在当前 scene 下根本不可转」的判定，于是把权限问题表现成普通网络失败。
+
+### 87.3 实现：纯函数前置判定，skip 分支不发请求、不写缓存
+
+- `src/lib/jd-union-pure.ts` 新增 `canPromoteInScene(sceneId, materialType)`：`sku` 只在 `sceneId === "2"` 时为 true；`activity` / `jingfen` 在 1/2 两个场景都为 true；注释写明 2001706 / 2001707 权限边界。放在 pure 文件是为了零 Node 依赖，可被客户端组件间接引用。
+- `src/lib/jd-union.ts` 新增 `ConvertSkipReason = "scene2_required"`，`ConvertResult` 增加可选 `reason`；`convertOne` 在拿到 `material` 后、构造缓存 key 与调用网关之前判 `canPromoteInScene`，不满足直接返回 `{ rawUrl, status: "unresolved", reason: "scene2_required" }`。因此主站 SKU 在 sceneId=1 下：不发网关、不写缓存、不返回 `targetUrl`。
+- `src/lib/affiliate.ts` 的 `AffiliateLink` 增加可选 `reason`，`toLinks` 只在存在时带出；`converted` 判定、按钮文案与 `links[0]` 选择逻辑均不变。
+- 边界：resolver 仍可能被调用（短链要先落地才知道是不是主站 SKU），但落地后同样走 skip；`3.cn` 等 `supported:false` 输入本来就不发请求；活动页（`activity`）在 sceneId=1 下继续走原网关路径。
+
+### 87.4 测试：矩阵 + 两条 skip 路径 + sceneId=2 回归
+
+- 纯函数矩阵：`sceneId=1` 的 `sku=false`、`activity/jingfen=true`；`sceneId=2` 的 `sku=true`。
+- `sceneId=1 + pro.jd.com 活动页`：仍发网关、参数 `sceneId:1`、返回 converted，证明前置闸门只拦 SKU，不误伤 activity。
+- `sceneId=1 + 主站 SKU 直链`：`status=unresolved`、`reason=scene2_required`、`targetUrl=undefined`、transport 0 次、不写缓存。
+- `sceneId=1 + u.jd.com resolver 落到主站 SKU`：resolver 可调用（断言 1 次），transport 必须 0 次，`reason=scene2_required`。
+- `sceneId=2 + 主站 SKU`：既有网关请求、`sceneId:2` 参数与 `converted` 路径不变，证明权限开通后不用改代码。
+- 既有「转链成功 / 缓存 / 超时重试 / 白名单」用例的 JD 配置显式改为 `sceneId:"2"`（注释说明仅测试权限开通后的转换路径，生产当前仍为 1），断言未删除、未放宽；`tests/affiliate.test.ts` 的 `JD_CONFIG` 同样改 2，并新增 sceneId=1 的 skip 用例覆盖 `AffiliateLink.reason` 透传。
+- `tests/ingest.test.ts` 的 `withJdEnv` 显式设 `sceneId:"2"`（并纳入 env 清理键），保持既有 4 条转链入库用例继续验证转换落库；另加 sceneId=1 入库负向用例，断言原链仍入库、`provider` 为空、`target_url` 仍是原链、`JD_API` 0 次。
+
+### 87.5 未覆盖与建议
+
+- **未覆盖 1：sceneId=2 权限仍未开通，主站 SKU 仍无佣金。**
+  - **建议 1**：由人类向京东联盟申请 `sceneId=2` 枚举权限；开通后把服务端 `JD_UNION_SCENE_ID` 显式改成 `2`，再按 87.4 的 sceneId=2 用例思路做一次真机转链：确认网关返回 `clickURL`、`post_links.provider` 非空、`/go` 跳转带我方归因。不要抓 HTML 猜推广链接，也不要用上游 `u.jd.com` / `3.cn` 替代我方链接。
+- **未覆盖 2**：`reason` 目前只进入 `AffiliateLink`，未落库、未进统计。
+  - **建议 2**：需要观测覆盖率时，在 ingest 侧按 reason 计数（不要写入 `post_links`，也不要当成失败触发重试/告警），先确认不会污染既有「未配置=零请求」语义。
+- **未覆盖 3**：`activity` 在 sceneId=1 下的网关接受度来自既有文档与历史实测，本轮未做真实联调。
+  - **建议 3**：权限切换后回归一次活动页转链，确认 `pro.jd.com/mall/active/...` 仍走同一路径，且没有因本次前置判定被误伤。
+
+### 87.6 证据与一句话
+
+- **证据（只列已确认）**：本地定向 `tests/jd-union.test.ts tests/affiliate.test.ts tests/ingest.test.ts` 为 81/81，`tsc --noEmit`、`check-docs-structure`、`experience-index --check` 与 prettier 均为 0；全量 769/768，唯一红是 `tests/changelog.test.ts:57` 的 CRLF 检出环境问题（同一内容 LF 解析为 1 条、CRLF 为 0 条，与本次代码无关），已单独标注，不写成“全量绿”。后续 CI run id 由 Root 回填，本章不预写、不猜数字。
+- **一句话**：权限没开通时，最诚实也最省请求的做法是把主站 SKU 标成 `unresolved + scene2_required`，而不是继续发注定 2001707 的请求，更不能用上游链接冒充我方佣金链。

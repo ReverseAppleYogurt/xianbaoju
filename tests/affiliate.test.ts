@@ -33,7 +33,9 @@ const JD_CONFIG: JdUnionConfig = {
   siteId: "7654321",
   positionId: "99887766",
   apiUrl: "https://api.jd.com/routerjson",
-  sceneId: "1",
+  // sceneId=2 仅用于测试「权限开通后的主站 SKU 转换路径」，生产当前仍为 1。
+  // 需要验证 sceneId=1 的降级行为时，用例内显式传 { ...JD_CONFIG, sceneId: "1" }。
+  sceneId: "2",
   timeoutMs: 1_000,
   maxRetries: 0,
   qps: 100,
@@ -415,6 +417,41 @@ test("统一入口：只开京东时仅产出京东链接，按钮文案说清�
   assert.equal(results[0]?.status, "converted");
   assert.equal(results[0]?.targetUrl, "https://union.click.jd.com/abc");
   assert.equal(results[0]?.label, "去京东购买");
+});
+
+test("京东：sceneId=1 时主站 SKU 降级为 unresolved + reason，不发网关", async () => {
+  // 生产当前 JD_UNION_SCENE_ID=1：主站数字 SKU 网关必然 2001707，转换层必须本地降级。
+  const { transport, seen } = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      jd_union_open_promotion_common_get_response: {
+        result: JSON.stringify({
+          code: "200",
+          data: { clickURL: "https://union.click.jd.com/abc" },
+        }),
+      },
+    }),
+  }));
+
+  const results = await convertAffiliateLinks("https://item.jd.com/100207553379.html", {
+    postId: 1,
+    jd: {
+      config: { ...JD_CONFIG, sceneId: "1" },
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+      resolveShortLink: async () => ({ finalUrl: "https://item.jd.com/100207553379.html" }),
+    },
+    pdd: { config: null },
+    tb: { config: null },
+  });
+
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.status, "unresolved");
+  assert.equal(results[0]?.reason, "scene2_required");
+  assert.equal(results[0]?.targetUrl, undefined);
+  assert.equal(seen.length, 0, "sceneId=1 下不得为主站 SKU 发起网关请求");
 });
 
 test("京东：subUnionId 进入 360buy_param_json，且不同帖子缓存键不同", async () => {
