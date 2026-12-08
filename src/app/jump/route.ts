@@ -56,22 +56,24 @@ export async function GET(req: NextRequest) {
   const rawPost = req.nextUrl.searchParams.get("p") ?? "";
   const postId = POST_ID_RE.test(rawPost) ? Number(rawPost) : null;
 
-  // /go 同款上游归因链兜底：详情页链接带 p、原链仍是上游联盟短链，且该帖
-  // 没有已落库的我方推广目标时，直接回详情页，不替上游结算佣金。
-  // 有推广目标时保持原流程，由 resolveJumpTarget 做白名单二次校验。
-  if (postId && isUpstreamAffiliateLink(u)) {
-    const monetizedTarget = await findMonetizedJumpTarget(postId, u);
-    if (shouldBlockUpstreamJump(u, postId, monetizedTarget)) {
-      return NextResponse.redirect(new URL(`/p/${postId}`, req.url), 302);
-    }
-  }
-
   let extraHosts: string[] = [];
   try {
     extraHosts = (await getSourceHosts()).filter(isSafeRedirectHost);
   } catch {
     /* 读源失败只走静态白名单 */
   }
+
+  // /go 同款上游归因链兜底：详情页链接带 p、原链仍是上游联盟短链，且该帖
+  // 库内无合法推广目标时，直接回详情页，不替上游结算佣金。
+  // 旧口径查库不传白名单，脏 provider 行会被误判为「有推广目标」而放行上游链；
+  // 现在与 resolveJumpTarget 同口径。
+  if (postId && isUpstreamAffiliateLink(u)) {
+    const monetizedTarget = await findMonetizedJumpTarget(postId, u, extraHosts);
+    if (shouldBlockUpstreamJump(u, postId, monetizedTarget)) {
+      return NextResponse.redirect(new URL(`/p/${postId}`, req.url), 302);
+    }
+  }
+
   // 归一化匹配 + 白名单二次闸门 + 查库失败降级，全部收在 jump-link 里。
   const target = await resolveJumpTarget(u, postId, extraHosts);
   if (!target) {
