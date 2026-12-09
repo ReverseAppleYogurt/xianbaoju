@@ -1,5 +1,16 @@
 # 变更记录
 
+## v0.9.38（2026-12-09）
+
+佣金入口全覆盖与跳转归因收口：把「正文里能看到的商品链」尽量都变成我方推广链，并堵住跳转侧把佣金送给上游的路径。
+
+1. **转链入口补齐**：新增来源页同源 `/link/<id>` 解析（`sourceUrls` + `resolveSourceRedirects`）、京粉 `jingfen.jd.com/detail/<id>.html` 作为 `sceneId=1` 可转输入、OpenAPI 锚点 `href` 提取；`ingest` 与 `affiliate-backfill` 补 `sourceUrl`/`extraUrls`，存量帖可回填。
+2. **截断饿死修复**：`MAX_LINKS=8` 改为先保留可转链候选再截断，同优先级保持正文顺序；前 8 条 `3.cn` 不再饿死后置京东商品直链（新增 2 条负测）。
+3. **跳转出口收口**：`/jump` 与 `/go/<id>` 只在胜出推广行命中时记点击，脏 provider 不再绕过上游拦截；正文短链尾部的 `@ASCII 昵称` 不再并入 href（渲染层 5 条回归用例）。
+4. **sceneId 权限闸门**：主站数字 SKU 在 `sceneId=1` 下不再发网关请求，返回 `reason=scene2_required`，避免把无佣金素材当成功；京粉 detail 仍放行。
+5. **证据**：同 SHA 四路 workflow 全绿（`f6fd700` 与 `22453ca`）；CI 证据包 `mode=full`、`ok=true`、`failed=0`、16/16 步 exit=0；`MAX_LINKS` 补丁经独立 Validator 复核（`tests/jd-union.test.ts` 36/36、typecheck/eslint/prettier 全 0）。
+6. **已知限制**：三家联盟真实凭据与京东 `sceneId=2` 权限仍需人类提供，主站 SKU 佣金暂为 0；本地 `next build` 异常未定性，放行以干净 runner 证据为准。
+
 ## v0.9.37（2026-12-04）
 
 客服渠道与邮件可达性：邮箱 / QQ 群配置驱动上屏，发信链路统一 Reply-To。
