@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=4448709 branch=feat/material-click-attribution generated=2026-12-09T14:36:04.034Z -->
-- 采集时间：`2026-12-09T14:36:04.034Z`
-- 采集时 HEAD：`4448709`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 0 / behind 0）
-- 工作树：0 个改动（干净）
-- 本地最新验证：`artifacts/verify-20261209-144036.json` mode=`full` ok=`false` commit=`616de78`；失败步骤：format(1)、build(1)
+<!-- head=8b4446d branch=feat/material-click-attribution generated=2026-12-09T15:40:36.560Z -->
+- 采集时间：`2026-12-09T15:40:36.560Z`
+- 采集时 HEAD：`8b4446d`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 0 / behind 0）
+- 工作树：5 个改动（M deploy/generate-secrets.mjs、 M docs/features/affiliate.md、 M scripts/affiliate-check.mjs、 M tests/affiliate.test.ts、?? src/lib/vip-union.ts）
+- 本地最新验证：`artifacts/verify-20261209-233203.json` mode=`quick` ok=`true` commit=`f71b825`；无失败步骤
 - 最近提交：
+  - `8b4446d` 2026-12-09 23:39:42 +0800 docs(experience): 记录 QQ 群日报连续静默第九十五章并同步跨会话入口（2026-12-09）
+  - `f71b825` 2026-12-09 23:30:49 +0800 docs(experience): 记录正文链接佣金判据与回填验收第九十四章（2026-12-09）
+  - `c1d2339` 2026-12-09 22:36:15 +0800 docs(handoff): 线上锚点同步为 4448709 并刷新现场快照（2026-12-09）
   - `4448709` 2026-12-09 22:20:33 +0800 docs(experience): 经验索引补淘宝物料症状入口指向第九十三章（2026-12-09）
   - `ab6a1ab` 2026-12-09 22:07:16 +0800 docs(experience): 记录第九十三章 27939 形态边界与淘宝物料广告位（2026-12-09）
-  - `031984e` 2026-12-09 21:46:38 +0800 docs(affiliate): 淘宝 27939 已批并启用物料广告位（2026-12-09 现场口径）
-  - `59e1491` 2026-12-09 17:41:53 +0800 docs(experience): 记录第九十二章短链尾部 @ 口径统一
-  - `12d88c3` 2026-12-09 17:39:26 +0800 docs(experience): 记录不申请京东 sceneId=2 的定策（第九十一章）
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
