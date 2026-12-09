@@ -139,13 +139,15 @@ test("拼多多：解析 goods_id、无 goods_id 的短链留给 resolver", () =
 test("拼多多：尾部 @昵称 不进入 rawUrl，goods_id 仍正确，query 中间 @ 保留", () => {
   const links = parsePddLinks(
     "好价 https://mobile.yangkeduo.com/goods.html?goods_id=123456789@Tom " +
-      // 没有 goods_id 时 query 里的 @ 只是合法字符，不能被当提及符
-      "以及 https://mobile.yangkeduo.com/goods.html?x=a@b"
+      "以及 https://mobile.yangkeduo.com/goods.html?goods_id=987654321&x=a@b"
   );
   assert.equal(links[0]?.rawUrl, "https://mobile.yangkeduo.com/goods.html?goods_id=123456789");
   assert.equal(links[0]?.goodsId, "123456789");
-  assert.equal(links[1]?.rawUrl, "https://mobile.yangkeduo.com/goods.html?x=a@b");
-  assert.equal(links[1]?.goodsId, null);
+  assert.equal(
+    links[1]?.rawUrl,
+    "https://mobile.yangkeduo.com/goods.html?goods_id=987654321&x=a@b"
+  );
+  assert.equal(links[1]?.goodsId, "987654321");
 });
 
 test("拼多多：goods_id 后还有 refer_share 参数时尾部 @昵称 仍截断，ID 正确", () => {
@@ -322,13 +324,12 @@ test("淘宝：缺 TB_UNION_METHOD 视为未配置（不猜接口名），解析
 test("淘宝：尾部 @昵称 不进入 rawUrl，itemId 仍正确，query 中间 @ 保留", () => {
   const links = parseTbLinks(
     "https://item.taobao.com/item.htm?id=123456789@张三 与 " +
-      // 没有商品 ID 时 query 里的 @ 只是合法字符，不能被当提及符
-      "https://item.taobao.com/item.htm?x=a@b"
+      "https://item.taobao.com/item.htm?id=654321987&x=a@b"
   );
   assert.equal(links[0]?.rawUrl, "https://item.taobao.com/item.htm?id=123456789");
   assert.equal(links[0]?.itemId, "123456789");
-  assert.equal(links[1]?.rawUrl, "https://item.taobao.com/item.htm?x=a@b");
-  assert.equal(links[1]?.itemId, null);
+  assert.equal(links[1]?.rawUrl, "https://item.taobao.com/item.htm?id=654321987&x=a@b");
+  assert.equal(links[1]?.itemId, "654321987");
 });
 
 test("淘宝：id 后还有 spm 参数时尾部 @昵称 仍截断，itemId 正确", () => {

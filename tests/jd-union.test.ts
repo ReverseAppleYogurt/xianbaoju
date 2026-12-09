@@ -676,6 +676,19 @@ test("stripShopMention：按 path/query 结构判断，ID 后还有 spm/refer_sh
       "https://item.taobao.com/item.htm?id=123456789&spm=a1z10.3.c.w4002-1234.5@Tom",
       "https://item.taobao.com/item.htm?id=123456789&spm=a1z10.3.c.w4002-1234.5",
     ],
+    [
+      "https://item.taobao.com/item.htm?id=123456789&ns=1&abbucket=8@Tom",
+      "https://item.taobao.com/item.htm?id=123456789&ns=1&abbucket=8",
+    ],
+    // ID 后只有短值 query（`x=a`）：`@b` 是合法 query 字符，必须原样保留
+    [
+      "https://item.taobao.com/item.htm?id=654321987&x=a@b",
+      "https://item.taobao.com/item.htm?id=654321987&x=a@b",
+    ],
+    [
+      "https://mobile.yangkeduo.com/goods.html?goods_id=987654321&x=a@b",
+      "https://mobile.yangkeduo.com/goods.html?goods_id=987654321&x=a@b",
+    ],
     // M2：京东商品直链 path 即 <数字>.html，不依赖 `@` 前是否 token
     ["https://item.jd.com/100012043978.html@Tom", "https://item.jd.com/100012043978.html"],
     // 3.cn 路径型短链

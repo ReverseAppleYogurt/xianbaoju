@@ -68,7 +68,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 - 正文链接经 `/jump?u=...&p=<postId>` 中转：若原链仍是上游联盟归因链（如 `u.jd.com`），且同帖没有已落库的我方推广行（`post_links.provider <> ''`），302 回 `/p/<postId>`，不替上游结算佣金；有推广行时才跳我方 `target_url`，并透传 `X-Jump-Post`。
 - 点击记账只认「本次 302 确实由库内推广行胜出」：推广行命中、推广目标过白名单且等于实际跳转目标时才调用 `trackClick`；上游拦截 / 403 / 429 / 空 `u` / 脏推广链回落都不记，统计失败吞掉不影响跳转。
 - 活动页没有帖子上下文，`renderContent` 传 `opts.jumpJdShortWithoutPost: false` 直连京东短链原链，不生成无 `p` 的假中转；正文与其他调用方默认行为不变。
-- 尾部 `@` / `@昵称` 统一由纯函数 `stripShopMention()`（`src/lib/jd-union-pure.ts`）截断：渲染、`parseTbLinks` / `parsePddLinks` 入库解析、`stripTrackingParams` 共用，避免正文显示干净而 `raw_url` 仍带 `@Tom`；`stripTrackingParams` 先截再解析，`affiliate-store.ts` / `jump-link.ts` 的归一化键因此与干净 URL 收敛到同一行。只处理商品/短链 host（`u.jd.com`、`3.cn`、`taobao.com`、`yangkeduo.com` 等），按 pathname/searchParams 结构判断（query 需带 6 位以上商品 ID，path 需是京东商品直链或短链 token）；ID 后还有 `spm` / `refer_share` 参数也能截，`?x=a@b` 这类合法 query 原样保留。
+- 尾部 `@` / `@昵称` 统一由纯函数 `stripShopMention()`（`src/lib/jd-union-pure.ts`）截断：渲染、`parseTbLinks` / `parsePddLinks` 入库解析、`stripTrackingParams` 共用，避免正文显示干净而 `raw_url` 仍带 `@Tom`；`stripTrackingParams` 先截再解析，`affiliate-store.ts` / `jump-link.ts` 的归一化键因此与干净 URL 收敛到同一行。只处理商品/短链 host（`u.jd.com`、`3.cn`、`taobao.com`、`yangkeduo.com` 等），按 pathname/searchParams 结构判断（query 需带 6 位以上商品 ID，path 需是京东商品直链或短链 token）；ID 后 query 值为 `share_*` / `spm` / `abbucket` 等追踪参数，或长度 ≥6 且含 `_`、`.`、`-` 的长值时按提及截断，`?id=1&x=a@b` 这类短值合法 query 里的 `@` 保留。
 - **边界**：`stat_events` 只证明站内发生过点击，不等于成交；收益一律以联盟报表按 `post_N` 对账为准。详见 `docs/BUG经验录.md` 第八十四章。
 
 ## 独立物料广告与不透明跳转（2026-12-07）

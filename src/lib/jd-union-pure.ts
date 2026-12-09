@@ -112,6 +112,51 @@ const SHOP_MENTION_TAIL_RE = /^[A-Za-z0-9_.\-\u00b7\u30fb\u4e00-\u9fff]{1,32}(?:
 const PRODUCT_ID_KEYS: ReadonlyArray<string> = ["id", "itemId", "item_id", "goods_id"];
 const PRODUCT_ID_RE = /^\d{6,}$/;
 
+/** ID 之后的 query 若是追踪参数，`@` 仍应按尾部提及截断（`&spm=...@Tom`） */
+const QUERY_MENTION_KEYS: ReadonlyArray<string> = [
+  "refer_share_channel",
+  "refer_share_id",
+  "refer_share_uid",
+  "spm",
+  "abbucket",
+  "ns",
+  "utparam",
+  "from",
+  "su",
+  "scm",
+];
+const QUERY_MENTION_KEY_PREFIXES: ReadonlyArray<string> = ["refer_share_", "share_", "utm_"];
+/** 追踪串常带 `_` / `.` / `-`；6 位以上的值才可能是被尾部 `@` 切断的追踪参数 */
+const QUERY_MENTION_VALUE_RE = /[_.-]/;
+
+/**
+ * `@` 前的 query 是否「像提及前的追踪参数」。
+ *
+ * `item.htm?id=654321987&x=a@b` 的最后一项是短值 `x=a`，`@` 是合法 query 字符；
+ * `item.htm?id=654321987@Tom` 的最后一项是商品 ID，`@` 仍是尾部提及；
+ * `item.htm?id=...&spm=a1z10.3.c.w4002-1234.5@Tom` 的最后一项是被 `@` 切断的追踪串。
+ */
+function looksLikeQueryMention(prefix: URL): boolean {
+  let lastKey = "";
+  let lastValue = "";
+  for (const [key, value] of prefix.searchParams) {
+    lastKey = key;
+    lastValue = value;
+  }
+  if (!lastKey) return false;
+  const key = lastKey.toLowerCase();
+  // `?goods_id=123456789@Tom`：`@` 直接跟在 ID 值后面，最后一项就是商品 ID
+  if (
+    PRODUCT_ID_KEYS.some((idKey) => idKey.toLowerCase() === key) &&
+    PRODUCT_ID_RE.test(lastValue)
+  ) {
+    return true;
+  }
+  if (QUERY_MENTION_KEYS.includes(key)) return true;
+  if (QUERY_MENTION_KEY_PREFIXES.some((prefixKey) => key.startsWith(prefixKey))) return true;
+  return lastValue.length >= 6 && QUERY_MENTION_VALUE_RE.test(lastValue);
+}
+
 /** 京东主站商品直链 path：`/100012043978.html` */
 const JD_ITEM_PATH_RE = /^\/\d{6,20}\.html\/?$/;
 
@@ -123,8 +168,9 @@ const SHORT_TOKEN_PATH_RE = /^\/[A-Za-z0-9._-]{6,}\/?$/;
  *
  * 背景：`@` 属于 URL 合法字符（userinfo 用），`https://u.jd.com/mgj0y5t@Tom`
  * 会被整条当成 URL，`/jump` 302 到带 `%40` 的错链。这里只处理白名单 host，
- * 且按 pathname/searchParams 结构判断：query 里必须有 6 位以上商品 ID，path 必须是
- * 京东商品直链或短链 token；`item.jd.com/1.html?x=a@b` 这类合法 query 原样保留。
+ * 且按 pathname/searchParams 结构判断：query 里必须有 6 位以上商品 ID，且 `@` 前的
+ * 最后一项是 share/spm/abbucket 等追踪参数或含分隔符的长值；path 必须是京东商品直链
+ * 或短链 token。`item.jd.com/1.html?x=a@b`、`item.htm?id=1&x=a@b` 这类合法 query 原样保留。
  *
  * 返回值必须是入参前缀：调用方会用 `raw.slice(result.length)` 把剩余文本还原进正文。
  */
@@ -156,13 +202,14 @@ export function stripShopMention(raw: string): string {
 
   const queryIndex = raw.indexOf("?");
   const hashIndex = raw.indexOf("#");
-  // `@` 落在 query 里：只有 query 带商品 ID 才是「链接 + 昵称」，否则是合法 query 字符
+  // `@` 落在 query 里：带商品 ID 且末项是追踪参数才是「链接 + 昵称」，否则是合法 query 字符
   const inQuery = queryIndex >= 0 && at > queryIndex && (hashIndex < 0 || at < hashIndex);
   if (inQuery) {
     const hasProductId = PRODUCT_ID_KEYS.some((key) =>
       PRODUCT_ID_RE.test(prefix.searchParams.get(key) ?? "")
     );
-    return hasProductId ? before : raw;
+    if (!hasProductId || !looksLikeQueryMention(prefix)) return raw;
+    return before;
   }
 
   const path = prefix.pathname;
