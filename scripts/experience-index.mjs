@@ -74,6 +74,11 @@ const SYMPTOMS = [
     "九十四",
     "看落地形态与推广位归属，不看来源标签；scene1 只转活动页/京粉 detail，备份后 dry-run 再 apply，302 到 union-click 才算真验收",
   ],
+  [
+    "多 Agent 续做已闭环的 P1 / 旧报告清单疑似过期 / 回填只覆盖 /link 不覆盖 /go",
+    "九十六",
+    "先用入口/出口/文档三路 Reader 核实已修项；候选 SQL 与解析正则必须成对，Validator 的 pass 挡不住逻辑盲区，独立 Reviewer 才挡得住",
+  ],
 ];
 
 const parseChapters = () => {

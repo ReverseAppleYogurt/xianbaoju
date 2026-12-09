@@ -4802,3 +4802,66 @@
 ### 95.8 一句话
 
 > 两条日报同时静默不等于定时任务没跑；先读各自日志，把「没触发 / 幂等跳过 / 配置缺失 / 通道不可达 / 候选为空」五类分开，再看容器内监听与登录态，最后才谈补发；跨会话可见性必须落到经验录、索引、交接与记忆，不能只留在聊天里。
+
+## 九十六、多 Agent 续做「已闭环」的 P1：先核实已修项，再让独立 Reviewer 查候选筛选与解析是否成对（2026-12-09）
+
+> 主线显示「无阻断、四路全绿」后，用户仍要求继续佣金链路 P1。表面看是「补几个链接入口」，实际先要证明哪些旧报告已过期；真正拦下交付的不是业务代码，而是 Reviewer 发现「候选 SQL 没筛 `/go/`，新加的 `/go/` 还原逻辑永远跑不到」。本章记录可复用的续做顺序与阻断判据。
+
+### 96.1 现象：交接说「无阻断」，旧报告仍列着 P1
+
+- `docs/HANDOFF.md` §2 标注 `4448709` 四路全绿、阻断为无；但 `artifacts/commission-continue-report-20261209.md` 仍列「相对 href、HTML 列表源、sourceUrls 仅京东、PDD 上游短链、淘宝 `/link` 无 postId」。
+- 旧报告写于并发会话提交之前：`MAX_LINKS` 的 supported 优先截断、OpenAPI 相对 href 按 origin 还原、`/jump` 上游拦截、RSS/feed 去裸链均已合入主线（`src/lib/jd-union.ts:325-334`、`src/lib/openapi-parse.ts:66-92`、`src/lib/jump-link.ts:43-70`）。
+- 教训：**交接快照只证明「主线状态」，不证明「旧报告的缺口仍未修」**；续做第一步必须是核实，而不是照着旧清单开工。
+
+### 96.2 核实的正确切法：按入口 / 出口 / 文档三分，而不是通读全库
+
+- 3 个只读 Reader 并行：入口侧（入库与转链输入）、出口侧（`/jump`、`/go`、RSS/feed、`/link`）、文档口径（HANDOFF、功能地图、经验录定策）。
+- 每条结论必须带 `file:line`，找不到就写「未找到（已检索 pattern）」，禁止用记忆补位。
+- 产出直接给出「已修勿重做」与「仍缺」两栏；本轮确认仍缺的是：存量回填只传 `row.source_url`、通用 `extractAnchorHrefs` 只收绝对 URL、HTML 列表源锚点丢失、`sourceUrls` 仅京东、PDD 上游链被过滤、feed 广告位与 SSE stream 无归因。
+
+### 96.3 选最小可落地项：不碰信任根、不碰用户定策、不需要凭据
+
+- 选中「存量回填从正文提取相对 `/link/<id>`、`/go/<id>`，按 `posts.source_url` 的 origin 还原后放进 `extraUrls`」：只改回填脚本与测试，`scripts` 与 `tests` 都在 `writeAllow`，不是信任根。
+- 明确不碰：`sceneId=2`（用户已定策）、淘宝正文同款转链（27939 形态不支持）、拼多多凭据、`ci-suggestions` #52/#53（信任根审批）、`tests/changelog.test.ts` 既有失败用例。
+- 这与第九十四章的线上回填不冲突：94 记录「怎么安全回填存量」，本章记录「回填脚本自身的相对链接覆盖怎么补」。
+
+### 96.4 实现要点：解析正则、候选筛选、上限与去重必须成对
+
+- 还原函数 `sourceRedirectCandidates`（`scripts/affiliate-backfill.mjs:111-155`）：只接受 http(s)、origin 来自 `source_url`、路径匹配 `^\/(?:link|go)\/\d+(?:\/|\?|$)`、source_url 自身不重复计数、最多 8 条、token 超长按 800 截断，与 `src/lib/affiliate.ts:180-220` 同口径。
+- `extraUrls = [...new Set([row.source_url, ...sourceRedirects])]`，`sourceUrls` 仍只 `[row.source_url]`；origin 只作信任锚，绝不扩大到任意外链。
+- **候选筛选必须与解析正则成对**：`CANDIDATE_SQL`（`scripts/affiliate-backfill.mjs:75-86`）只写了 `%/link/%` 时，正文仅含 `/go/<id>` 的帖子根本进不了循环，`/go/` 解析逻辑等于死代码。补 `OR content LIKE '%/go/%'` 后才闭环。
+- 回归测试要「端到端过 DB 候选」，不能只测纯函数：临时库 + 仅 mock `convertAffiliateLinks`，断言 mock 收到的 `opts.extraUrls/sourceUrls` 精确值（`tests/affiliate-backfill-coverage.test.ts:296-363`）。
+
+### 96.5 多 Agent 的阻断来自 Reviewer，不是 Validator
+
+- 编排：3 Reader + 独立 Supervisor 基线 → Coder（仅 2 个授权文件）→ Validator（只读 + 跑验收，与 Coder 不同 agent）→ 独立 Reviewer → Supervisor 终审；派发前 `validate-agent-task.mjs --dir` 6/6、`--self-test` 14/14。
+- Validator 首轮 `pass=true`、`blockers=[]`，5 条命令全 0；但独立 Reviewer 逐行读 diff 后抓到 P1：候选 SQL 缺 `%/go/%`，并指出两个新测试都靠 `/link/` 命中 SQL，无法暴露该问题（`tests/affiliate-backfill-coverage.test.ts:176-181,249`）。
+- 处置：同一 Coder 在授权文件内修复 + 补 `/go/`-only 端到端用例；Validator 重跑完整 diff 与 5 条命令仍全 0；Reviewer 终审 `severity=ok`。**Validator 的 pass 不是放行证据，独立 Reviewer 的「是否真的能跑到」才是**。
+- 这印证第九十四章 94.6 的结论：实现与校验分离之后，还要再加一层「找逻辑盲区」的独立评审，三者的失败模式不同。
+
+### 96.6 基线管理：落后 28 个提交的旧分支不能继续叠加
+
+- 旧 `commission-profit-maxlinks` 相对主线 behind 28，其 `MAX_LINKS` 修复已以等价提交进入主线；继续在旧分支上开发会把「已上线代码」重复实现一遍。
+- 正确做法：在隔离 worktree 从当前主线重建 `p1-continue-20261209`（基线 `c1d2339`），完成后再 `rebase` 到最新 `origin/feat/material-click-attribution`（本轮落到 `3b0bc7f`），保持单提交、可回滚。
+- 主仓库同一时间有并发会话的脏文件（`src/lib/vip-union.ts` 等 9 项），本轮一律不碰、不 `add -A`、不声称主仓干净；提交只用显式路径。
+
+### 96.7 放行边界：局部验收通过 ≠ 可以部署
+
+- 本轮证据：`node --experimental-strip-types --test tests/affiliate-backfill-coverage.test.ts` 4/4；`tsc --noEmit`、`eslint`、`prettier --check`、`git diff --check` 全 exit 0；测试文件 216 行新增、0 行删除；原样输出落盘 `artifacts/p1-backfill-verify-20261209.txt`。
+- 仍未跑 `npm run verify -- --full`，也没有同 SHA 的 `ci.yml`/`docker.yml` 双绿；因此**不得宣布放行、不得部署**。需要先把分支推送并走 PR / 干净 runner，再按 HANDOFF §5 四件套核对。
+- 这类「局部证据」只能证明改动本身可编译可测，不能替代外循环证据；把它写成「已验证通过」时必须限定范围。
+
+### 96.8 跨会话 / 跨程序 / 跨 Agent 的固定落点
+
+只在会话里说一遍不算记录。本章按以下六处落地，缺一处新 Agent 就可能看不到：
+
+1. **权威文本**：`docs/BUG经验录.md` 第九十六章（现象→判据→实现→阻断→边界）。
+2. **症状索引**：`scripts/experience-index.mjs` 的 `SYMPTOMS` 增加「多 Agent 续做已闭环 P1 / Reviewer 抓出候选筛选漏档」→ 九十六；再跑 `node scripts/experience-index.mjs --write` 生成 `docs/EXPERIENCE-INDEX.md`，两文件同提交。
+3. **总索引**：`docs/INDEX.md` 第 6 节「最近新增」补九十六。
+4. **交接现场**：`docs/HANDOFF.md` 第 2 节登记分支 `p1-continue-20261209` 的在飞状态与「未合并/未部署」边界。
+5. **代码可见性**：修复提交到独立分支并推送，其他 Agent / 程序通过 `git log`、diff 与 PR 看到，而不是只存在于某次会话。
+6. **IDE 记忆**：写一条项目记忆摘要，保证新会话开场即可检索到本章与分支锚点。
+
+### 96.9 一句话
+
+> 「已闭环」只说明主线没阻断，不代表旧报告的缺口都已修；续做先按入口/出口/文档核实，再选最小可落地项；候选筛选与解析正则必须成对，Validator 的 pass 挡不住逻辑盲区，独立 Reviewer 才挡得住；局部验收通过也要老实停在「未放行」。
