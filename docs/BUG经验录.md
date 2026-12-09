@@ -4849,6 +4849,7 @@
 
 - 本轮证据：`node --experimental-strip-types --test tests/affiliate-backfill-coverage.test.ts` 4/4；`tsc --noEmit`、`eslint`、`prettier --check`、`git diff --check` 全 exit 0；测试文件 216 行新增、0 行删除；原样输出落盘 `artifacts/p1-backfill-verify-20261209.txt`。
 - 仍未跑 `npm run verify -- --full`，也没有同 SHA 的 `ci.yml`/`docker.yml` 双绿；因此**不得宣布放行、不得部署**。需要先把分支推送并走 PR / 干净 runner，再按 HANDOFF §5 四件套核对。
+- 2026-12-09 后续：分支推送后创建 PR #22；CI run `48340376051` 与 Docker run `48340376045` 的 head 均为 `92bd1c0`、结论均 success；CI 证据包 `artifacts/verify-ci-92bd1c0.json` 为 `mode=full`、16/16 步 exit 0、`summary.failed=0`，`environment.gitCommit=2da76a0` 即 PR 的 `merge_commit_sha`（GitHub 对 PR 事件检查 merge ref，不等于分支头）。这只是 CI/Docker 双绿，E2E/CD 未跑，仍未合并、未部署。
 - 这类「局部证据」只能证明改动本身可编译可测，不能替代外循环证据；把它写成「已验证通过」时必须限定范围。
 
 ### 96.8 跨会话 / 跨程序 / 跨 Agent 的固定落点
