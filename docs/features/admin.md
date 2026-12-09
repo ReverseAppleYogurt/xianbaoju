@@ -6,7 +6,7 @@
 - 受保护布局：`src/app/admin/(protected)/layout.tsx`（渲染层 `isAdmin` 校验 + `logoutAction`）
 - 页面：`(protected)/page.tsx`（仪表盘 + 帖子管理）、`ads/`、`analytics/`、`auto-review/`、`channels/`、`comments/`、`feedback/`、`push/`、`sources/`、`sources/debug/`
 - Action 集中定义：`src/app/admin/actions.ts`（唯一写入口）
-- 鉴权：`src/lib/guard.ts`（`requireAdmin` `:10-12`、`requireAdminAction` `:22-53`）；IP 闸门 `src/lib/admin-gate.ts`（`adminGateBlocks` `:88-113`，调用点 `src/proxy.ts:137-145`）；会话 `src/lib/admin-session.ts`
+- 鉴权：`src/lib/guard.ts`（`requireAdmin` `:10-12`、`requireAdminAction` `:22-53`）；IP 闸门 `src/lib/admin-gate.ts`（`adminGateBlocks`，调用点 `src/proxy.ts`）；会话 `src/lib/admin-session.ts`
 
 ## 命令
 
@@ -20,7 +20,7 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 ## 不变量（改动前必读）
 
 1. **所有写操作必须过 `requireAdminAction`**（同源 Origin 校验 `:30-38`、`Sec-Fetch-Site` `:40-43`、审计日志 `:45-52`）。新增 Server Action 时忘加 = 越权。
-2. **`ADMIN_ALLOWED_IPS` 的失败方向是「配置写错则全阻断」**（`admin-gate.ts:99-101`）。不要为了「先能进」放宽成默认放行。
+2. **两个开关语义不同，不能互相替代**：`ADMIN_GATE_ENABLED` 只控制 `/admin*` 的 HTTP 闸门；未设置时沿用旧行为（`ADMIN_ALLOWED_IPS` 有有效条目才启用），显式 `off/0/false/none` 时即使白名单有值也放行，显式 `on/1/true/yes` 但白名单为空或无合法条目时全部阻断。`ADMIN_ALLOWED_IPS` 仍用于管理员来源的统计/点击排除；关闭闸门不要清空白名单，否则管理员访问会污染统计。白名单本身的失败方向仍是「配置写错则全阻断」，不要为了「先能进」放宽成默认放行。
 3. **`ADMIN_SESSION_EPOCH` 是全局吊销开关**：它参与 HMAC 输入（`admin-session.ts:40-45`），改值即让所有既有会话失效。轮换口令时要一起提。
 4. **Cookie 名 `zh_admin`，绝对寿命默认 24h**（`ADMIN_SESSION_MAX_HOURS`，`:16-19`），HttpOnly + SameSite=Lax，生产加 Secure（跟随 `X-Forwarded-Proto`）。
 5. **登录限流双桶**：全站 20 次/10 分钟（无条件）+ 真实 IP 8 次/10 分钟（`src/lib/login-limits.ts:40-44`）。只保留一个桶等于给爆破留缝。
@@ -41,6 +41,7 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 
 - **全量统计来源 IP 排除**：所有 kind（`pageview` / `click` / `crawler` / `sec` / `dwell` / `ui_click` / `login`）统一在 `src/lib/stat.ts` 的 `recordStat(event, ip)` 唯一入口排除，复用 `isExcludedStatIp(ip, process.env.ADMIN_ALLOWED_IPS)`（`src/lib/stat-collect.ts`）；判定函数复用 `admin-gate.ts` 的 `parseAdminAllowList`：本机/私网/回环/链路本地（`isLocalIp`，`stat-dimensions.ts` 已导出）恒排除，其余来源走 `ADMIN_ALLOWED_IPS` 的精确 IP（含 IPv6，大小写不敏感）与 IPv4 CIDR。所有调用点必须传完整 IP 作第二参数，漏传会让排除静默失效；完整 IP 除用于统一排除判定外，还会落 `stat_events.ip_full`（仅后台审计可见、保留 180 天），不进事件对象或日志。
 - **配置依赖（不是代码缺陷）**：`ADMIN_ALLOWED_IPS` 为空 / `off` / 无合法条目时 `enabled=false`，白名单段不生效，只排本机与内网；此时 admin 的物理地址仍会计入统计。CIDR 的 `bits=0` 显式按 `mask=0` 处理（JS 里 `0xffffffff << 32` 等价 `<< 0`，掩码会变成全 1，不单列会让 `0.0.0.0/0` 只命中网络地址本身、反而漏掉真实的 admin IP）。
+- **统计排除与 HTTP 闸门解耦（2026-12-08）**：统计只读 `ADMIN_ALLOWED_IPS`，与 `ADMIN_GATE_ENABLED` 无关。需要公网可访问后台但仍排除管理员流量时，保留白名单并设 `ADMIN_GATE_ENABLED=off`；只设 `ADMIN_ALLOWED_IPS=off` 会让后台完全失去网络收敛，同时管理员访问也不再被统计排除。
 - **调用点约束**：新增任何 `recordStat()` 调用都必须传完整 IP 作第二参数，并覆盖该 kind 的所有写入路径（`proxy.ts` / `api/events` / `trackClick()` / 登录事件等）；此前 crawler / click 在单个调用点漏排的边界已由 `recordStat()` 唯一出口统一消除，不要在特定分支旁路补判定来替代这个唯一出口，也不要把完整 IP 写进事件对象（业务计数同口径排除见下一条）。`tests/test-import-contract.test.ts` 扫描 `src/**` 全部 `recordStat(` 调用并断言第二参数存在，漏传这边会红。
 - **已按用户确认收口（2026-12-03）**：`src/lib/queries.ts` 的 `trackClick()` 在三处业务写入（`link_clicks` / `post_links.clicks` / `posts.pv`）前复用 `isExcludedStatIp(meta?.ip ?? "", process.env.ADMIN_ALLOWED_IPS)` 早退，命中本机/私网或 admin 白名单来源时三处写入与 `recordStat` 均不执行；前台点击数/热榜现与访客数据统计同口径排除，历史累计值不回滚，改前基线快照见 `artifacts/click-counters-before-01f75f2.json`。历史累计值不回滚，但后台累计点击卡片与详情页转链次数已改用干净口径（历史值另以小字展示）；热榜排序改用 clean 窗口与 `pv_clean`，历史行不参与主展示与 score。`recordStat` 仍是所有 `stat_events` 的唯一写入口，完整 IP 仍只作为第二参数传给它，不进事件对象或日志；无 IP / 公网非 admin IP 行为不变。
 - **转链点击标注**：地图新增 `clickRows` 可选 prop（`src/components/admin-region-map.tsx`，不传时转链点击相关渲染与文案与旧版完全一致；轮廓精细化是独立改动，对所有调用方生效），数据来自独立查询 `statRegionClicks()`（`src/lib/stat.ts`）：同今日窗口只按 `kind='click'` 聚合，`region=''` 归 `unknown`；生产 click 的 `target_type` 恒为 `'post'`，**不要**按 `target_type='link'` 过滤（会得 0 行）。click 的 `region` 只有 `classifyRegion` 的大区枚举，PV 才是省市级——文字明细标题写明「按大区粗分；与 PV 的省市口径不同」，地图图例只标注「转链点击（数字徽标）」，避免两个粒度被读成同一口径。徽标以 click 自身落点为锚（`planClickBadges()`，`src/lib/geo-map-data.ts`），**不能**按 PV 点的 key 过滤 click：GeoIP 可用时 PV 是省市 key、click 是大区 `coarse:*` key，两套命名空间无交集，按 PV 点过滤会让标注在生产上恒不渲染（有交叉粒度纯函数测试守护）。查询失败 `warn` 后返回 `[]`，不让后台整体 500。

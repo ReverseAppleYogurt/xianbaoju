@@ -41,8 +41,9 @@ import { rateLimit } from "./lib/ratelimit";
  *    策略本身在 lib/csp.ts（纯函数，可被单测断言），开关由 cspEnabled() 决定：
  *    除 next dev 外一律强制启用（NODE_ENV 漏配也不再静默关闭 CSP）；
  *    next dev 关闭是因为 HMR 依赖 eval / 无 nonce 内联脚本；
- * 3. 后台入口收敛：配置 ADMIN_ALLOWED_IPS 后，非白名单来源访问 /admin* 一律 404
- *    （判定在 lib/admin-gate.ts，纯函数可单测），并给后台响应加 X-Robots-Tag。
+ * 3. 后台入口收敛：ADMIN_GATE_ENABLED 未设置时按 ADMIN_ALLOWED_IPS 启停，
+ *    显式开启时非白名单来源访问 /admin* 一律 404（判定在 lib/admin-gate.ts，
+ *    纯函数可单测），并给后台响应加 X-Robots-Tag。
  */
 
 const REPORTING_ENDPOINTS = 'csp-endpoint="/api/csp-report"';
@@ -344,7 +345,8 @@ export function proxy(req: NextRequest) {
   }
 
   // 后台入口收敛：白名单之外的来源连登录页都看不到，响应与「页面不存在」完全一致。
-  // 未配置 ADMIN_ALLOWED_IPS 时是 no-op，判定顺序见 lib/admin-gate.ts。
+  // ADMIN_GATE_ENABLED 是独立开关；未设置时沿用旧行为，显式 off 时保留
+  // ADMIN_ALLOWED_IPS 仅用于统计排除。判定顺序见 lib/admin-gate.ts。
   const adminPath = isAdminPath(pathname);
   if (
     adminPath &&
@@ -352,6 +354,7 @@ export function proxy(req: NextRequest) {
       pathname,
       ip: clientIpFromHeaders(req.headers),
       raw: process.env.ADMIN_ALLOWED_IPS,
+      gate: process.env.ADMIN_GATE_ENABLED,
     })
   ) {
     console.warn(JSON.stringify({ event: "admin_access_blocked", path: pathname.slice(0, 60) }));
