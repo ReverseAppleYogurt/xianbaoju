@@ -145,3 +145,219 @@ test("回填：部分已转帖仍进候选，归一化 raw_url 命中已转行�
 
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
+
+test("回填：正文相对 /link/<id> 按 source_url origin 还原进 extraUrls，sourceUrls 仍只含 source_url", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xbj-affiliate-backfill-rel-"));
+  const dbPath = path.join(dir, "test.db");
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE posts (
+      id INTEGER PRIMARY KEY,
+      platform TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      source_url TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'published'
+    );
+    CREATE TABLE post_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER NOT NULL,
+      raw_url TEXT NOT NULL,
+      target_url TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT '直达链接',
+      clicks INTEGER NOT NULL DEFAULT 0,
+      provider TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  const sourceUrl = "https://source.example.com/post/42";
+  db.prepare("INSERT INTO posts (id, title, content, source_url) VALUES (?, ?, ?, ?)").run(
+    1,
+    "含相对中转页的帖子",
+    [
+      "点此下单 /link/123",
+      "备用 /go/456?from=text",
+      "绝对同源 https://source.example.com/link/789",
+      "外链 https://evil.example.com/go/999",
+    ].join("\n"),
+    sourceUrl
+  );
+  db.close();
+
+  const optsPath = path.join(dir, "opts.jsonl");
+  const result = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "--experimental-test-module-mocks", runner, "--limit", "50"],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        MOCK_AFFILIATE_RESULTS: JSON.stringify(RESULTS),
+        MOCK_AFFILIATE_OPTS_OUT: optsPath,
+      },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+
+  const optsLines = fs
+    .readFileSync(optsPath, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.equal(optsLines.length, 1, "默认 dry-run 也应把候选传给 convertAffiliateLinks");
+  const opts = optsLines[0];
+  assert.deepEqual(opts.sourceUrls, [sourceUrl], "sourceUrls 仍只含 source_url");
+  assert.deepEqual(opts.extraUrls, [
+    sourceUrl,
+    "https://source.example.com/link/123",
+    "https://source.example.com/go/456?from=text",
+    "https://source.example.com/link/789",
+  ]);
+  assert.doesNotMatch(result.stdout, /evil\.example\.com|appSecret|appKey/);
+  assert.match(result.stdout, /dry-run，未写库/, "dry-run 默认只读语义保持不变");
+});
+
+test("回填：source_url 自身是中转页不重复计数，无效 origin 退回只传 source_url 的行为", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xbj-affiliate-backfill-origin-"));
+  const dbPath = path.join(dir, "test.db");
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE posts (
+      id INTEGER PRIMARY KEY,
+      platform TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      source_url TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'published'
+    );
+    CREATE TABLE post_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER NOT NULL,
+      raw_url TEXT NOT NULL,
+      target_url TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT '直达链接',
+      clicks INTEGER NOT NULL DEFAULT 0,
+      provider TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  const selfRedirect = "https://source.example.com/link/9";
+  db.prepare("INSERT INTO posts (id, title, content, source_url) VALUES (?, ?, ?, ?)").run(
+    1,
+    "自身即中转页",
+    "详情 /link/9 备用 /go/10",
+    selfRedirect
+  );
+  db.prepare("INSERT INTO posts (id, title, content, source_url) VALUES (?, ?, ?, ?)").run(
+    2,
+    "无有效 origin",
+    "详情 /link/11",
+    ""
+  );
+  db.close();
+
+  const optsPath = path.join(dir, "opts.jsonl");
+  const result = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "--experimental-test-module-mocks", runner, "--limit", "50"],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        MOCK_AFFILIATE_RESULTS: JSON.stringify(RESULTS),
+        MOCK_AFFILIATE_OPTS_OUT: optsPath,
+      },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+
+  const optsLines = fs
+    .readFileSync(optsPath, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.equal(optsLines.length, 2);
+  const selfOpts = optsLines.find((o) => o.postId === 1);
+  const noOriginOpts = optsLines.find((o) => o.postId === 2);
+  assert.deepEqual(selfOpts.sourceUrls, [selfRedirect]);
+  assert.deepEqual(
+    selfOpts.extraUrls,
+    [selfRedirect, "https://source.example.com/go/10"],
+    "source_url 自身不算还原出的候选"
+  );
+  assert.deepEqual(noOriginOpts.sourceUrls, [""]);
+  assert.deepEqual(noOriginOpts.extraUrls, [""], "无效 origin 时行为与只传 source_url 一致");
+});
+
+test("回填：正文仅含相对 /go/<id> 也进候选，还原后放进 extraUrls，输出无密钥", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xbj-affiliate-backfill-go-only-"));
+  const dbPath = path.join(dir, "test.db");
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE posts (
+      id INTEGER PRIMARY KEY,
+      platform TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      source_url TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'published'
+    );
+    CREATE TABLE post_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER NOT NULL,
+      raw_url TEXT NOT NULL,
+      target_url TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT '直达链接',
+      clicks INTEGER NOT NULL DEFAULT 0,
+      provider TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  // 正文只有相对 /go/<id>，不含任何其它候选关键词；origin 只由 source_url 提供。
+  const sourceUrl = "https://source.example.com/post/7";
+  db.prepare("INSERT INTO posts (id, title, content, source_url) VALUES (?, ?, ?, ?)").run(
+    1,
+    "只有相对 /go 的帖子",
+    "点此下单 /go/123",
+    sourceUrl
+  );
+  db.close();
+
+  const optsPath = path.join(dir, "opts.jsonl");
+  const result = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "--experimental-test-module-mocks", runner, "--limit", "50"],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        MOCK_AFFILIATE_RESULTS: JSON.stringify(RESULTS),
+        MOCK_AFFILIATE_OPTS_OUT: optsPath,
+      },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /候选=1/, "仅含相对 /go/<id> 的正文必须进入候选");
+
+  const optsLines = fs
+    .readFileSync(optsPath, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.equal(optsLines.length, 1, "dry-run 也应把候选传给 convertAffiliateLinks");
+  assert.deepEqual(optsLines[0].sourceUrls, [sourceUrl], "sourceUrls 仍只含 source_url");
+  assert.deepEqual(
+    optsLines[0].extraUrls,
+    [sourceUrl, "https://source.example.com/go/123"],
+    "相对 /go/<id> 必须按 source_url 的 origin 还原进 extraUrls"
+  );
+  assert.doesNotMatch(result.stdout, /appSecret|appKey/, "输出不能泄漏密钥");
+
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
