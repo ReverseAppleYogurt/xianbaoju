@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=7ada481 branch=feat/material-click-attribution generated=2026-12-09T08:40:02.904Z -->
-- 采集时间：`2026-12-09T08:40:02.904Z`
-- 采集时 HEAD：`7ada481`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 1 / behind 0）
-- 工作树：1 个改动（M docs/ci-suggestions.md）
+<!-- head=3b89845 branch=feat/material-click-attribution generated=2026-12-09T09:09:52.638Z -->
+- 采集时间：`2026-12-09T09:09:52.638Z`
+- 采集时 HEAD：`3b89845`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 0 / behind 0）
+- 工作树：0 个改动（干净）
 - 本地最新验证：`artifacts/verify-20261209-144036.json` mode=`full` ok=`false` commit=`616de78`；失败步骤：format(1)、build(1)
 - 最近提交：
+  - `3b89845` 2026-12-09 16:53:25 +0800 docs(handoff): 登记 7ada481 上线、v0.9.38 发布与 CD 纯文档跳过二次复发
+  - `5c19af8` 2026-12-09 16:52:50 +0800 fix(affiliate): 区分 query 合法 @ 与尾随提及
+  - `88f1425` 2026-12-09 16:46:35 +0800 fix(affiliate): 按 path/query 结构截断短链 @昵称
   - `7ada481` 2026-12-09 16:29:37 +0800 fix(affiliate): 统一短链 @昵称 截断与归一化
   - `15cf5df` 2026-12-09 16:25:04 +0800 chore(release): v0.9.38
-  - `339c710` 2026-12-09 16:19:37 +0800 docs(experience): record chapter 90 on CodeQL actions:read, .env CD recurrence and concurrent-merge patching
-  - `22453ca` 2026-12-09 16:18:22 +0800 docs(handoff): 登记 f6fd700 上线与短链 @ 昵称修复待验证
-  - `cc1e905` 2026-12-09 15:28:22 +0800 style(jump): 修正 html.ts Prettier 格式
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -56,16 +56,16 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 
 | 工作线 | 位置 | 状态 | 接手前必须确认 |
 | --- | --- | --- | --- |
-| 物料广告点击归因 / 佣金链接 | `master` @ `7ada481`（线上，v0.9.38） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并覆盖 JD/PDD/TB、`sceneId` 闸门；四路 workflow 全绿 | 残余 P0 仍是真实凭据与京东 `sceneId=2` 权限，需人类提供 |
-| 主线发布 | `master` @ `7ada481` → 线上 `.deploy-anchor` | `.deploy-anchor`/`scheduled-deploy.last`/`bluegreen.active` 均为 `7ada481`，health=200 | 回滚按 CD 手册；勿强推 master |
+| 物料广告点击归因 / 佣金链接 | `master` @ `5c19af8`（线上，v0.9.38） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿 | 残余 P0 仍是真实凭据与京东 `sceneId=2` 权限，需人类提供 |
+| 主线发布 | `master` @ `5c19af8` → 线上 `.deploy-anchor` | `.deploy-anchor`/`scheduled-deploy.last`/`bluegreen.active` 均为 `5c19af8`，health=200 | 回滚按 CD 手册；勿强推 master |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 
-**当前阻断：无（2026-12-09 `7ada481` 四路全绿并已上线）**
+**当前阻断：无（2026-12-09 `5c19af8` 四路全绿并已上线）**
 
-- 同 SHA 工作流：CI `48263188335`、Docker、E2E 与 CD 均 success；CD `08:44:42Z` 触发，生产 `08:51:22Z` 切流完成。
-- CI 证据包 `artifacts/verify-ci-7ada481.json`：`mode=full`、`ok=true`、`failed=0`、`gitCommit=7ada481`、16/16 步 exit=0。
-- 生产证据：`.deploy-anchor HEAD=7ada481… SOURCE=cd-7ada481…`，`scheduled-deploy.last sha=7ada481 ok=1 window=118s active=ciying-web-g`，`bluegreen.active=ciying-web-g|3001`，`https://xianbaoju.com/api/health` 200（见 `20261012125003/artifacts/production-verify-7ada481.txt`）。
-- 本轮上线链：`f6fd700`（首版）→ `15cf5df`（v0.9.38 发布提交，带上 `cc1e905` 的代码）→ `7ada481`（`@昵称` 截断统一）。两次都因 CD 只看末次提交而需要非文档提交才能部署，已在 `docs/ci-suggestions.md` #52 记二次复发。
+- 同 SHA 工作流：CI `48266028964`、Docker、E2E 与 CD 均 success；CD `09:02:08Z` 触发，生产 `09:08:49Z` 切流完成。
+- CI 证据包 `artifacts/verify-ci-5c19af8.json`：`mode=full`、`ok=true`、`failed=0`、`gitCommit=5c19af8`、16/16 步 exit=0。
+- 生产证据：`.deploy-anchor HEAD=5c19af8… SOURCE=cd-5c19af8…`，`scheduled-deploy.last sha=5c19af8 ok=1 window=119s active=ciying-web`，`bluegreen.active=ciying-web|3000`，`https://xianbaoju.com/api/health` 200（见 `20261012125003/artifacts/production-verify-5c19af8.txt`）。
+- 本轮上线链：`f6fd700`（首版）→ `15cf5df`（v0.9.38 发布提交，带上 `cc1e905` 的代码）→ `7ada481`（`@昵称` 截断统一）→ `5c19af8`（按 path/query 结构区分合法 `@`）。多次都因 CD 只看末次提交而需要非文档提交才能部署，已在 `docs/ci-suggestions.md` #52 记二次复发。
 - 本地 `next build` 异常仍未定性，但干净 runner 的 CI/Docker 已用同一 SHA 全绿；本地失败不作为放行阻断，也不写成“本地全绿”。
 
 ---
