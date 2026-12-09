@@ -4455,3 +4455,60 @@
 ### 89.8 一句话
 
 > 「还是微博用户」两次都不是登录坏了：第一次是应用未审核、资料接口被整块关掉，第二次是站内反冒充名单把平台昵称整段换掉；把资料接口从登录必经路径上摘下来、把「平台昵称」与「站内注册名」分开处理、把占位邮箱挡在展示层之外，才是这条链路真正的收口。
+
+## 九十、GitHub CodeQL 与 CD 验收的「红」要分清配置、历史与真失败（2026-12-09）
+
+> 用户要求「解决 GitHub 上 cl 和 workflow 的问题」。查证后是两个完全不同的故障：CodeQL 19 次全红是仓库转公开前的权限历史遗留（实测当前已绿），CD #103 是 `.env` 备份第 3 次误伤（现场已干净）。本章记录「先实测再下结论」的判据链，以及并发 merge 期间如何零风险落地修复。
+
+### 90.1 「CodeQL 全红」不是代码问题：唯一 fatal error 是缺 `actions: read`
+
+- **现象**：CodeQL 19 次运行全部 `failure`（最早 2026-11-06，最新 #19 `42628892584`），看起来像扫描本身坏了。
+- **判据 1（权限快照）**：日志 `%TEMP%\ghjob-129199725378.log:22-26` 的 `GITHUB_TOKEN Permissions` 只有 `Contents: read` / `Metadata: read` / `SecurityEvents: write`，**没有 Actions**；而 `codeql.yml:17-19` 的 job `permissions` 显式只写了 `security-events: write` 与 `contents: read`——GitHub 语义是「声明 permissions 后未列出的 scope 一律为 none」。
+- **判据 2（唯一 fatal 行）**：`:2233` `##[error]Resource not accessible by integration - .../actions/workflow-runs#get-a-workflow-run`；触发点是 `:2231-2232` SARIF 后处理 `Adding fingerprints to SARIF file` 之后，`github/codeql-action` 要调 `GET /actions/runs/{id}` 生成 `analysisKey`，被 403 后判 `:2238 CodeQL job status was configuration error`。
+- **判据 3（噪音分流）**：`:122` 的 `Code scanning is not enabled`、`:120` 的 v3 弃用、`:2255` 的 Node 20 弃用全部是 `##[warning]`，不是失败原因；把它们当根因会导致修错方向。
+- **教训**：**先分 fatal error 与 warning，再去猜配置**。日志里 `##[error]` 只有一条时，根因就是那一条。
+
+### 90.2 实测优先于配置推断：同一配置在公开仓库下已自愈
+
+- **背景**：Reader 结论是「加 `actions: read` 可修」，独立评审则认为「仓库已公开，该权限可能隐式可用，加了或许是 no-op，必须实跑验证」。两者都不算错，但都不能当结论。
+- **实测**：手动 `workflow_dispatch` 触发当前 master 的 CodeQL（run #20 `48234616511`），job `148066517890` 的 8 个步骤全部 `success`；带凭证查 `GET /code-scanning/alerts` 返回 HTTP 200（5 条告警），说明扫描已启用且真实产出。
+- **结论**：19 次全红是**仓库转公开前的历史遗留**（公开后 Code Security 默认启用，且 Actions 读取权限在公开仓库下不再需要显式 grant），当前不需要改代码。若未来转私有，最小修复仍是补 1 行 `actions: read`。
+- **教训**：**「改配置能修」与「配置已经是好的」是两件事**；有干净 runner 可用时，一次实测胜过三轮配置推断。独立评审提出的「必须实跑验证」是正确约束。
+
+### 90.3 CD 判红第 3 次：`.env` 备份留在应用树，门禁本身是对的
+
+- **现象**：CD #103（run `48084310578` / job `147540512775`）step 8 failure，日志 `:522 DEPLOY_OK sha=f370419... window=126s active=ciying-web-g:3001`，`:535 FAIL no unexpected .env files in app tree`，`:553 ##[error]部署/验收或证据回传失败 ***_rc=1 collect_rc=0`。
+- **根因**：`deploy/verify-deployment.sh:27-35` 的 `env_leaks()` 对 `$APP_DIR` 下 `.env*` 只放行 `.env.local` 与 `deploy/.env.production`、只 prune `node_modules/.git/.deploy-backup/artifacts`；注入 QQ 凭证时手工 `cp` 出的 `.env.local.bak-qq-20261208T091005Z` 留在应用根目录，必然命中。`:11` 的 `check()` 用 `eval >/dev/null 2>&1` 吞掉文件名，日志只能看到 PASS/FAIL，排障靠猜。
+- **现场 2026-12-09 复核**：应用树零泄漏；所有 `.env.local.bak-*` 都已在 `.deploy-backup/env-bak-20261208T060246Z/` 等子目录；`verify-deployment.sh --self-test` PASS；锚点 `HEAD=f3704196...`；同 SHA 的 #104 重跑 success。
+- **教训**：**CD 红 ≠ 生产没更新**。`scheduled-deploy.last` 的 `ok=1` 与 `active` 切换证明部署已做，红的是验收；而「放宽白名单」会让真泄漏漏报，正解是把备份放进被 prune 的目录。这是同类第 3 次复发，已按铁律 5 出建议单 #53。
+
+### 90.4 并发 merge 期间不提交：用 patch 到临时区落地
+
+- **现象**：准备改 `codeql.yml` 时发现主项目 `.git\MERGE_HEAD` 存在（并发会话正把远端 9 个提交合并进 feat 分支），且有 `UU src/lib/jd-union.ts` 未解决冲突、17 个 staged 文件。此时任何 `git add`/`commit` 都会卷入他人合并。
+- **处置**：把 `codeql.yml` 的 1 行修复写成 `artifacts/codeql-actions-read.patch`，用 `git apply --check` 只读验证（exit 0），应用命令写在 patch 尾部注释；不动工作树。等 `wait-merge-done.ps1` 轮询到 `MERGE_HEAD` 消失、无 unmerged 文件后，再追加文档与提交。
+- **教训**：**并发 merge 是硬阻塞，不是可以「小心一点」绕过的软约束**。patch 文件是可审计、可回放的零风险落地载体；`git apply --check` 能在不写工作树的前提下证明补丁可应用。
+
+### 90.5 PS 5.1 写 JSON 会加 BOM，`JSON.parse` 直接拒读
+
+- **现象**：用 `Set-Content -Encoding UTF8` 回填 5 张任务卡的 `worker_trace` 后，`validate-agent-task.mjs` 报 `cannot parse JSON: Unexpected token '﻿'`；`ReadAllBytes` 前三字节是 `239,187,191`。
+- **根因**：Windows PowerShell 5.1 的 `-Encoding UTF8` 会写 UTF-8 **BOM**，Node 的 `JSON.parse` 不接受 BOM。
+- **修复**：`[System.IO.File]::WriteAllText($p, $txt.TrimStart([char]0xFEFF), (New-Object System.Text.UTF8Encoding $false))`；重跑 `--dir` 从 5 failed 回到 35/35 通过。
+- **教训**：**在 Windows 侧生成 JSON/Markdown 给 Node 读时，一律用 .NET `UTF8Encoding($false)` 无 BOM 写入**；`Set-Content -Encoding UTF8` 只适合给本机人看的文件。
+
+### 90.6 验证脚本自身的三类环境坑：双层 node、缺 git、缺 bash
+
+- **现象**：批跑门禁时 `diff-scope` exit 2「spawnSync git ENOENT」、`workflow-shell` exit 1（`bash -n exit=null`）、`experience-index`/`prettier` exit 1（`Node.js v22.23.4` 报错）。
+- **根因**：① 我把 `node scripts/x.mjs` 又交给 `$node` 执行，变成 `node node ...`；② `scripts/check-diff-scope.mjs` 内部 spawn `git`，本机 git 不在 PATH；③ `check-workflow-shell.mjs` 默认用 `bash`，本机没有，需 `BASH_PATH` 指向 PortableGit 的 `usr/bin/bash.exe`。
+- **修复**：直接 `& $node scripts/x.mjs`；跑前把 PortableGit 的 `cmd` 目录并入 `$env:PATH`；设 `$env:BASH_PATH=<PortableGit>\usr\bin\bash.exe`。
+- **附带发现**：`check-diff-scope` 默认基线取环境变量 `DIFF_BASE_SHA`（当时指向旧上游 SHA），报「483/492 pass」全是并发合入的历史差异；改用 `--base <merge 前的 commit>` 后 19/19 pass，只覆盖本次改动。
+- **教训**：**验证脚本失败先分「脚本调用错」和「代码错」**；`exit=null`/`ENOENT` 是环境问题，不是门禁判定。基线要显式指定到「本次改动之前的 commit」，否则会把别人的历史差异算到自己头上。
+
+### 90.7 推送成功不等于 CI 已触发：check-runs=0 是事件缺口
+
+- **现象**：`616de78` 已推送到 `origin/feat/material-click-attribution`，`ls-remote` 与 PR#21 head 都一致，但 `GET /commits/<sha>/check-runs` 返回 `total_count=0`，最近 run 列表也没有新记录。
+- **分析**：PR#21 非 draft、head 正确，说明推送本身成功；缺口在 GitHub 事件侧（PR synchronize 去重/调度延迟）。纯文档提交不触发 CD 部署，本地 6 项门禁已足够支撑文档交付。
+- **教训**：**push exit 0 只证明传输成功，不证明 CI 跑过**；放行证据必须看到同一 SHA 的 run 记录与 artifact。文档类提交可先用本地门禁交付，但不得声称「外循环放行」。
+
+### 90.8 一句话
+
+> GitHub 上「红」分三种：配置缺项（CodeQL 缺 `actions: read`，但公开仓库已自愈）、运维误伤（`.env` 备份留在应用树，第 3 次复发，门禁正确）、以及真的 CI 没跑（check-runs=0）；先分 fatal error 与 warning、再用一次实测代替推断、并发 merge 期间用 patch 零风险落地，才是「根治」而不是「再修一次」。
