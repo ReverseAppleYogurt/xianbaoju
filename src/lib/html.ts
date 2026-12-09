@@ -62,6 +62,44 @@ const URL_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/g;
  */
 const URL_TRAILING_RE = /[.,;:!?'"@]+$/;
 
+/** 已知短链 host：只有这些 host 的 path 里出现 `@` 才按「提及符」截断 */
+const SHORT_LINK_HOSTS: ReadonlyArray<string> = [
+  "u.jd.com",
+  "3.cn",
+  "tb.cn",
+  "p.pinduoduo.com",
+];
+
+/**
+ * 截掉短链 path 里的 `@` 及其后内容。
+ *
+ * 转发文案常写成 `https://u.jd.com/mgj0y5t@Tom`：`@` 后面是 ASCII 昵称，
+ * 不在尾标点集合里，URL_TRAILING_RE 管不到，整个 `@Tom` 会进 href，
+ * `/jump` 302 到带 `%40` 的错链。这里只在已知短链 host 的 path 上截断，
+ * 避免误伤 `item.jd.com/1.html?x=a@b` 这类合法查询参数。
+ *
+ * 返回值必须是入参的前缀：renderInline 用 `match[0].slice(raw.length)`
+ * 把剩余文本按原样转义回正文，截出非前缀会丢字符。
+ */
+function stripShortLinkMention(url: string): string {
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return url;
+  }
+  // userinfo 里的 `@` 是 URL 语法的一部分，不能当作提及符
+  if (parsed.username || parsed.password) return url;
+  const host = parsed.hostname;
+  if (!SHORT_LINK_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) return url;
+  const at = parsed.pathname.indexOf("@");
+  // at === 0 是异常 path，at === 1 只剩一个字符，都不像 token，保持原样
+  if (at <= 1) return url;
+  const cut = `${parsed.origin}${parsed.pathname.slice(0, at)}`;
+  // host 大小写/默认端口被 URL 规范化时 cut 可能不是原串前缀，此时宁可不截
+  return url.startsWith(cut) ? cut : url;
+}
+
 /**
  * 步骤符：教程类文案用 ①②③ / ➠➡ 串起多个动作，前端按步断行才读得下去。
  * 这些码点不会出现在 URL 字符集里，先断行再 linkify 不会误伤链接。
@@ -126,7 +164,7 @@ function renderInline(
   let last = 0;
   for (const match of block.matchAll(URL_RE)) {
     const start = match.index ?? 0;
-    const raw = match[0].replace(URL_TRAILING_RE, "");
+    const raw = stripShortLinkMention(match[0].replace(URL_TRAILING_RE, ""));
     out += escapeHtml(block.slice(last, start));
     out += linkOrText(raw, ctx.postId, opts);
     out += escapeHtml(match[0].slice(raw.length));

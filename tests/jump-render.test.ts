@@ -140,3 +140,53 @@ test("renderContent：URL 中间/查询里的合法 @ 不被误删（不回归�
   assert.ok(out.includes("a%40b"), "encodeURIComponent 应把中间 @ 编成 %40");
   assert.ok(!out.includes("a%2540b"), "不能重复编码");
 });
+
+test("renderContent：短链尾随 @ASCII 昵称只链接 token（u.jd.com）", () => {
+  const token = "https://u.jd.com/mgj0y5t";
+  const expected = `href="/jump?u=${encodeURIComponent(token)}&amp;p=12345"`;
+  const out = renderContent("https://u.jd.com/mgj0y5t@Tom", 12345);
+  assert.ok(out.includes(expected), `href 应只含 token：${out}`);
+  assert.ok(out.includes(`>${token}</a>`), "锚文本必须是 token");
+  assert.ok(out.includes(`>${token}</a>@Tom`), `@Tom 必须在链接外：${out}`);
+  assert.ok(!out.includes("%40"), "href 里不能出现编码后的 @");
+});
+
+test("renderContent：短链尾随 @数字昵称同样只链接 token（u.jd.com）", () => {
+  const token = "https://u.jd.com/mgj0y5t";
+  const expected = `href="/jump?u=${encodeURIComponent(token)}&amp;p=12345"`;
+  const out = renderContent("https://u.jd.com/mgj0y5t@123", 12345);
+  assert.ok(out.includes(expected), `href 应只含 token：${out}`);
+  assert.ok(out.includes(`>${token}</a>@123`), `@123 必须在链接外：${out}`);
+  assert.ok(!out.includes("%40"));
+});
+
+test("renderContent：m.tb.cn 短链尾随 @ASCII 昵称只链接 token", () => {
+  const token = "https://m.tb.cn/h.jQc8iSU";
+  const expected = `href="/jump?u=${encodeURIComponent(token)}&amp;p=12345"`;
+  const out = renderContent("https://m.tb.cn/h.jQc8iSU@Tom", 12345);
+  assert.ok(out.includes(expected), `href 应只含 token：${out}`);
+  assert.ok(out.includes(`>${token}</a>@Tom`), `@Tom 必须在链接外：${out}`);
+  assert.ok(!out.includes("%40"));
+});
+
+test("renderContent：p.pinduoduo.com 短链尾随 @ASCII 昵称只链接 token", () => {
+  const token = "https://p.pinduoduo.com/abc123";
+  const expected = `href="/jump?u=${encodeURIComponent(token)}&amp;p=12345"`;
+  const out = renderContent("https://p.pinduoduo.com/abc123@Tom", 12345);
+  assert.ok(out.includes(expected), `href 应只含 token：${out}`);
+  assert.ok(out.includes(`>${token}</a>@Tom`), `@Tom 必须在链接外：${out}`);
+  assert.ok(!out.includes("%40"));
+});
+
+test("renderContent：短链 query 里的 @ 不被截断（回归）", () => {
+  // 直连分支：/jda 不是真短链（token 不足 7 位），href 原样保留 query 里的 @
+  const plain = "https://u.jd.com/jda?x=a@b";
+  const plainOut = renderContent(plain, POST_ID);
+  assert.ok(plainOut.includes(`href="${plain}"`), `query @ 必须保留：${plainOut}`);
+
+  // /jump 分支：只截 path 上的 @，query 的 @ 仍编码进 u 参数
+  const short = "https://u.jd.com/e6TwUtB?x=a@b";
+  const shortOut = renderContent(short, POST_ID);
+  assert.ok(shortOut.includes(jumpHref(short)), `query @ 不能被截断：${shortOut}`);
+  assert.ok(shortOut.includes("a%40b"), "query @ 应编码为 %40");
+});
