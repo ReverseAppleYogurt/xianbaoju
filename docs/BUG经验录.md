@@ -4656,3 +4656,71 @@
 ### 93.8 一句话
 
 > 权限通过只证明「能调」，目标场景能不能成立要靠一次最小请求实测；形态不匹配就把能力搬到能匹配的入口，配置顺序永远是「验形态 → 备份 → 写 env → 重建 → 真跳转验收」。
+
+## 九十四、正文链接佣金的判据：不是所有「京东/淘宝」都能转，回填要验形态、备份与 302（2026-12-09）
+
+> 用户要求正文链接也拿佣金并授权线上回填。实测发现：京东只有活动页/京粉 detail 在 `sceneId=1` 可转；主站数字 SKU 要 `sceneId=2`（用户已定策不申请）；淘宝正文同款仍不可转，只有品类页物料广告位。最终不改项目代码，只做可转形态回填与跳转验收。本章记录「怎么看归属、怎么安全回填、怎么用 302 真验收」。
+
+### 94.1 来源标签不等于推广位归属
+
+- 页面来源写「京东 / 淘宝」只是内容来源；正文里的 `u.jd.com`、`s.click.taobao.com` 短链是上游推广链，点它等于替上游结算，用户拿不到佣金。
+- 我方推广链判据：详情页有「去京东购买」+「推广」标记的按钮（`/go/<id>`），或 `/jump` 命中同帖 `provider<>''` 行后 302 到 `union-click.jd.com`，落地 URL 带 `utm_campaign=t_2036606484_post_<postId>`。
+- 现场例子：`/p/373369`（千禾窖醋等）正文 5 个 `u.jd.com` 短链 campaign 是 `t_1001173546_`（上游），但其中活动页 `m6H8F6R` 已转成我方行，`/jump` 302 到 `union-click.jd.com`；`/p/373368`（彪马）落地主站数字 SKU、无我方按钮，点了不产生用户佣金。
+- 教训：回答「哪些能拿佣金」必须展开短链看落地形态与推广位，不能按来源标签猜。
+
+### 94.2 sceneId=1 的可转形态是白名单
+
+- 可转：`u.jd.com` 落地 `pro(.m).jd.com/mall/active/...` 活动页，或 `jingfen.jd.com/detail/<id>.html` 京粉联盟商品页；判定见 `src/lib/jd-union-pure.ts:19-25`（`canPromoteInScene`）与 `src/lib/jd-union.ts:369-398`（`extractJdMaterialId`）。
+- 不可转：`item(.m).jd.com/<数字>.html` 主站数字 SKU → `status=unresolved` + `reason=scene2_required`（`src/lib/jd-union.ts:597-601`），不发网关、不写缓存、不写 `post_links`；`3.cn` 不猜 token；淘系上游链由 `src/lib/shop-link.ts:41-43,78-92` 拦住。
+- 用户 2026-12-09 已定策不申请 `sceneId=2`；主站 SKU 无佣金是明确取舍，不是 bug，不靠改配置或放宽测试「修」它。
+- 上一章的 27939 形态边界与本条同构：权限/来源「看起来能用」不等于目标场景可用。
+
+### 94.3 /jump 已具备「我方行胜出」逻辑，不要重复造轮子
+
+- `src/lib/jump-link.ts:43-70,131-143` 查同帖 `provider<>''` 且 `target_url` 过白名单的行；命中即返回我方 `target_url`，`tests/jump.test.ts:114,199` 锁定该行为。
+- 因此正文里看似上游 `u.jd.com` 的链接，只要同帖同一 `raw_url` 已转成我方行，`/jump` 就 302 到 `union-click.jd.com`，而不是跳上游。
+- 没有我方行时 `/jump` 302 回 `/p/<id>`，这是「不替上游结算」的防呆，不是故障；不要为了「让所有链接都跳出去」去掉这层拦截。
+- 活动页等无帖子上下文的调用方传 `jumpJdShortWithoutPost:false`，保持既有语义。
+
+### 94.4 回填前必须备份，先 dry-run 再 apply
+
+- 生产容器没有 `scripts/` 目录，不能直接 `npm run affiliate:backfill`；本次把主仓库脚本与 `src/lib` 用 tar 流落到容器 `/tmp/xbj-aff`，并把 `node_modules` 软链到 `/app/node_modules` 后执行，未改镜像、未部署。
+- 在线备份：`db.backup('/app/data/zhxb.db.bak-aff-2026-12-09T15-22-47-849Z')` → `BACKUP_OK`。不要在无备份情况下跑 `--apply`。
+- dry-run：`converted=17 unresolved=77 failed=107 duplicate=31（dry-run，未写库）`，exit=0；确认候选全是活动页/京粉形态后才 apply。
+- apply：`converted=22 unresolved=77 failed=108 duplicate=26 写入=22`，exit=0；`duplicate` 是幂等生效，不是失败。
+- 证据：`artifacts/affiliate-backfill-dryrun-20261209.txt`、`artifacts/affiliate-backfill-apply-20261209.txt`。
+
+### 94.5 回填后验收要看 302，不只看数据库
+
+- `/api/health` 200；`/p/373523` 正文 `/jump?u=u.jd.com/mOHyC2n` 302 到 `union-click.jd.com/jdc?...`；新按钮 `/go/376764` 也 302 到 `union-click.jd.com`。
+- 对照组：主站 SKU `/p/373522` 的 `mgHnVpw` 仍回退 `/p/373522`；淘宝 `/p/373370` 的 `s.click.taobao.com` 仍回退；没有因为回填而误替上游结算。
+- 淘宝品类页物料广告位仍是另一条独立路径：`/c/baicai?category=food` 的 `/link/v1.<完整 token>` 302 到 `uland.taobao.com`；把 token 在第一点处截断会 302 回首页，属于「假失败」。
+- 证据：`artifacts/affiliate-postbackfill-verify-20261209.txt`；汇总见 `artifacts/aff-backfill-20261209-evidence.md`。
+
+### 94.6 独立评审拦下的三件事怎么处置
+
+- **B1 脚本版本分叉**：增强版同源 `/link/<id>` 还原在另一个工作树未合并；本次坚持用主仓库脚本，不把未合并代码带上生产，避免把别人的在飞改动变成生产事实。
+- **B2 无备份 / 事务**：先在线备份、显式 DB_PATH、dry-run 复核后再 apply；这是同仓 `backfill-*.mjs` 的既有惯例。
+- **B3 授权边界**：用户明确「授权你操作」才做 `--apply`；历史「不要在生产跑 `--apply`」出自 A1 迁移语境，不泛化为永久禁令，但每次都要重新确认目标库与备份。
+- 角色契约 `45/45 failed=0`；Reader×3 + Reviewer + Supervisor + Reporter 全只读，实现与校验分离，Root 汇总终审。
+
+### 94.7 老坑复发：回退 Location 是 0.0.0.0
+
+- `/jump` 回退时 302 Location 为 `https://0.0.0.0:3000/p/<id>`，按字面跟随会指到非公网地址；不影响我方推广链跳转，但影响用户回退体验。
+- 建议排查生产 `NEXT_PUBLIC_SITE_URL` 与 nginx 反代的 `Host` / `X-Forwarded-Host`，让绝对地址变成 `https://xianbaoju.com/p/<id>`；不要在 `/jump` 里硬编码域名绕过。
+- 与第九十三章的 PowerShell→ssh 换行坑一样，这是「看得见但容易忽略」的运维细节：验收时同时看状态码和 Location 字面值。
+
+### 94.8 未覆盖项与建议
+
+1. **主站数字 SKU 无佣金**：保持 `sceneId=1` 与不申请决策。
+   - **建议**：若日后改主意，先由用户在京东联盟后台取得 `sceneId=2` 枚举权限，再改 env、补测试、走四路 workflow 与蓝绿部署；AI 不自行放宽 `canPromoteInScene`。
+2. **淘宝正文同款不可行**：27939 是关键词搜索接口，`item.convert` 业务码 11。
+   - **建议**：维持品类页物料广告位；收益按 adzone `116355150401` 报表核对，不把正文淘宝链接包装成推广链。
+3. **收益结算未验证**：站内 302 与 `utm_campaign` 只证明归因串带上，不等于已产生佣金。
+   - **建议**：T+7 初报、T+15 稳定后按 `post_<id>` 与 adzone 对账点击、成交与佣金。
+4. **跨会话 / 跨程序 / 跨 Agent 可见性**：只在会话里说一遍不算记录。
+   - **建议**：权威文本写 `docs/BUG经验录.md` 第九十四章，生成 `docs/EXPERIENCE-INDEX.md` 症状入口并更新 `docs/INDEX.md` 第 6 节，同时写一条 IDE 项目记忆；新人/新 Agent 先查索引再读章。
+
+### 94.9 一句话
+
+> 正文链接能否拿佣金，看的是落地形态与我方推广位行，不是来源标签；回填先验形态、备份、dry-run，再 apply，最后用 302 到 `union-click.jd.com` 与 `utm_campaign=t_2036606484_post_<id>` 做真验收。
