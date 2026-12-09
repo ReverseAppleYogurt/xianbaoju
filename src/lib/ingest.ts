@@ -424,6 +424,9 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
         item.url,
         sourceUrl,
       ],
+      // 只有来源页同源的 /link/<id> 才会被跟随解析成京东商品页；
+      // 正文里任意第三方链接不会触发额外请求。
+      sourceUrls: [item.url, sourceUrl],
     });
 
     recent.unshift({ id, title, price: item.price ?? null });

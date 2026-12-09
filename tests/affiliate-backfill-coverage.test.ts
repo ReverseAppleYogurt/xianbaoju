@@ -44,6 +44,7 @@ test("回填：部分已转帖仍进候选，归一化 raw_url 命中已转行�
       platform TEXT NOT NULL DEFAULT '',
       title TEXT NOT NULL,
       content TEXT NOT NULL,
+      source_url TEXT NOT NULL DEFAULT '',
       status TEXT NOT NULL DEFAULT 'published'
     );
     CREATE TABLE post_links (
@@ -56,11 +57,14 @@ test("回填：部分已转帖仍进候选，归一化 raw_url 命中已转行�
       provider TEXT NOT NULL DEFAULT ''
     );
   `);
-  db.prepare("INSERT INTO posts (id, title, content) VALUES (?, ?, ?)").run(
+  const sourceUrl = "https://source.example.com/link/9";
+  db.prepare("INSERT INTO posts (id, title, content, source_url) VALUES (?, ?, ?, ?)").run(
     1,
     "部分已转的帖子",
-    "https://item.jd.com/111.html?utm_source=old\nhttps://item.jd.com/222.html"
+    "https://item.jd.com/111.html?utm_source=old\nhttps://item.jd.com/222.html",
+    sourceUrl
   );
+  const optsPath = path.join(dir, "opts.jsonl");
   db.prepare(
     `INSERT INTO post_links (post_id, raw_url, target_url, label, provider)
      VALUES (?, ?, ?, ?, ?)`
@@ -94,6 +98,7 @@ test("回填：部分已转帖仍进候选，归一化 raw_url 命中已转行�
           ...process.env,
           DB_PATH: dbPath,
           MOCK_AFFILIATE_RESULTS: JSON.stringify(RESULTS),
+          MOCK_AFFILIATE_OPTS_OUT: optsPath,
         },
         encoding: "utf8",
       }
@@ -103,6 +108,22 @@ test("回填：部分已转帖仍进候选，归一化 raw_url 命中已转行�
   };
 
   const first = run();
+  const optsLines = fs
+    .readFileSync(optsPath, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.ok(
+    optsLines.some(
+      (opts) =>
+        Array.isArray(opts.sourceUrls) &&
+        opts.sourceUrls.includes(sourceUrl) &&
+        Array.isArray(opts.extraUrls) &&
+        opts.extraUrls.includes(sourceUrl)
+    ),
+    "回填必须把 posts.source_url 传给 convertAffiliateLinks"
+  );
   assert.match(first, /#1 \[jd\]/, "部分已转的帖子必须仍被选中");
   assert.match(first, /converted=1 .*duplicate=1/, "归一化后已转的行应跳过");
   assert.match(first, /写入=1/);

@@ -24,6 +24,8 @@ export type ParsedOpenapiItem = {
   image?: string;
   images?: string[];
   publishedAt?: string;
+  /** stripTags 前捞出的绝对 href，只喂转链，不改 posts.content 的展示语义 */
+  affiliateUrls?: string[];
 };
 
 const MAX_CONTENT = 4000;
@@ -54,6 +56,39 @@ export function htmlToText(html: string): string {
     text = raw;
   }
   return stripTags(text).slice(0, MAX_CONTENT);
+}
+
+/**
+ * 上游正文里的 <a href> 可能是相对路径（如 /link/123）。
+ * 在剥标签前按来源页 origin 还原成绝对 URL，只作为转链输入交给 ingest；
+ * 不拼回 posts.content，避免改变正文展示、悬停预览与 FTS 语义。
+ */
+export function extractOpenapiAnchorHrefs(html: string, origin: string): string[] {
+  const raw = (html ?? "").trim();
+  if (!raw || !raw.includes("<a")) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  try {
+    const $ = cheerio.load(raw);
+    $("a").each((_, el) => {
+      const href = ($(el).attr("href") ?? "").trim();
+      if (!href) return;
+      try {
+        const url = new URL(href, origin);
+        if (url.protocol !== "http:" && url.protocol !== "https:") return;
+        const absolute = url.toString();
+        if (!seen.has(absolute)) {
+          seen.add(absolute);
+          out.push(absolute);
+        }
+      } catch {
+        /* 无效 href 直接忽略 */
+      }
+    });
+  } catch {
+    return [];
+  }
+  return out.slice(0, 20);
 }
 
 /** 上游 created_at → 库内统一格式；无法识别返回 undefined（ingest 会回落到抓取时间） */
@@ -113,11 +148,13 @@ export function itemToRaw(post: OpenapiPost, origin: string): ParsedOpenapiItem 
         (u) => !u.startsWith(`${origin}/`) && u !== origin
       )
     : [];
+  const affiliateUrls = extractOpenapiAnchorHrefs(html, url ?? origin);
 
   return {
     title,
     url,
     description: htmlToText(html),
+    ...(affiliateUrls.length ? { affiliateUrls } : {}),
     platform:
       String(post.platform ?? "")
         .trim()

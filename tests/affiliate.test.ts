@@ -788,6 +788,55 @@ test("来源 URL：u.jd.com 真短链交给 provider，短 token 与其它上游
   assert.equal(seen.length, 1);
 });
 
+test("来源站内 /link/<id>：同源中转页解析后转我方京东推广链接", async () => {
+  const clickResponse = JSON.stringify({
+    jd_union_open_promotion_common_get_response: {
+      result: JSON.stringify({
+        code: "200",
+        data: { clickURL: "https://union.click.jd.com/ours" },
+      }),
+    },
+  });
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: clickResponse }));
+  const resolved: string[] = [];
+  const results = await convertAffiliateLinks("", {
+    postId: 3,
+    sourceUrls: ["https://www.cjx8.com/post/123"],
+    extraUrls: ["https://www.cjx8.com/link/9"],
+    jd: {
+      config: { ...JD_CONFIG, sceneId: "2" },
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    pdd: { config: null },
+    tb: { config: null },
+    resolveShortLink: async (url) => {
+      resolved.push(url);
+      if (url === "https://www.cjx8.com/link/9") {
+        return { finalUrl: "https://item.jd.com/100012043978.html" };
+      }
+      return null;
+    },
+  });
+
+  assert.deepEqual(resolved, ["https://www.cjx8.com/link/9"], "只跟随来源站同源中转页");
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.rawUrl, "https://item.jd.com/100012043978.html");
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, "https://union.click.jd.com/ours");
+  assert.equal(seen.length, 1, "entry URL 与主站 SKU 共一次网关请求");
+});
+
+test("京粉 detail 进入转链输入，/item/abc 仍被丢弃", async () => {
+  const { affiliateExtraUrls } = await import("../src/lib/affiliate.ts");
+  assert.deepEqual(affiliateExtraUrls(["https://jingfen.jd.com/detail/123456789.html"]), [
+    "https://jingfen.jd.com/detail/123456789.html",
+  ]);
+  assert.deepEqual(affiliateExtraUrls(["https://jingfen.jd.com/item/abc"]), []);
+});
+
 test("锚点 href：提取绝对 http(s) 并解码实体，转链输入仍过滤上游短链", async () => {
   const { affiliateExtraUrls, extractAnchorHrefs } = await import("../src/lib/affiliate.ts");
   const html = [

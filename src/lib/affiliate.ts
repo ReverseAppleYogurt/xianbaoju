@@ -17,14 +17,21 @@ import {
   isJdShortLink,
   readJdUnionConfig,
 } from "./jd-union.ts";
-import type { ConvertResult, Deps as JdDeps, ResolveShortLink, Transport } from "./jd-union.ts";
+import type {
+  ConvertResult,
+  Deps as JdDeps,
+  JdUnionConfig,
+  ResolveShortLink,
+  Transport,
+} from "./jd-union.ts";
 import { convertPddLinks, readPddUnionConfig } from "./pdd-union.ts";
 import type { PddDeps } from "./pdd-union.ts";
 import { convertTbLinks, readTbUnionConfig } from "./tb-union.ts";
 import type { TbDeps } from "./tb-union.ts";
-import { resolveShortLink } from "./shortlink.ts";
+import { isJdLandingPage, resolveShortLink } from "./shortlink.ts";
 import { isAllowedUrl } from "./allowlist.ts";
 import { isShopHost, isUpstreamAffiliateLink } from "./shop-link.ts";
+import { isJingfenDetailUrl } from "./jd-union-pure.ts";
 
 export type AffiliateProvider = "jd" | "pdd" | "tb";
 
@@ -61,6 +68,12 @@ export type AffiliateDeps = {
    * 只收白名单商品域与 u.jd.com 真短链；聚合站详情页与上游归因链会被丢掉。
    */
   extraUrls?: readonly (string | null | undefined)[] | undefined;
+  /**
+   * 条目来源页 URL（item.url / sourceUrl）。只对这些同源的非商品中转页做一次解析，
+   * 把来源站 `/link/<id>` 之类的跳转解析成京东落地页后再交给 provider；
+   * 不对正文里任意第三方链接发起跟随，避免 SSRF 与无界请求。
+   */
+  sourceUrls?: readonly (string | null | undefined)[] | undefined;
 };
 
 /** HTML 实体里最常见的 & 写法，锚点 href 必须解码后才能被 provider 正确解析 */
@@ -129,12 +142,77 @@ export function affiliateExtraUrls(
     }
     if (!isAllowedUrl(raw, [])) continue;
     if (isUpstreamAffiliateLink(raw)) {
-      if (!isProviderHandledShortLink(raw, host)) continue;
+      // u.jd.com 真短链交给 provider 跟随；京粉 detail/<数字>.html 是 sceneId=1
+      // 唯一可下发的联盟商品链接，必须放进转链输入（仍不作 target_url 展示）。
+      if (!isProviderHandledShortLink(raw, host) && !isJingfenDetailUrl(raw)) continue;
     } else if (!isShopHost(host)) {
       // weibo / smzdm / cjx8 / news.ixbk.net 等来源页不是商品落地页
       continue;
     }
     out.push(raw);
+  }
+  return out;
+}
+
+/** 只从显式来源页取 origin，绝不从正文随机 URL 推导，避免任意站外跳转被跟随。 */
+function sourceOrigins(urls: readonly (string | null | undefined)[] | undefined): Set<string> {
+  const out = new Set<string>();
+  if (!Array.isArray(urls)) return out;
+  for (const value of urls) {
+    try {
+      const url = new URL(String(value ?? "").trim());
+      if (url.protocol === "http:" || url.protocol === "https:") out.add(url.origin);
+    } catch {
+      /* 无效来源 URL 直接忽略 */
+    }
+  }
+  return out;
+}
+
+/**
+ * 来源站中转页 → 京东商品落地页。
+ * 只处理与 sourceUrls 同源、路径形如 /link/<id> 或 /go/<id> 的链接；
+ * 最终地址必须落在京东商品/活动页或京粉 detail 联盟商品页，否则丢弃。
+ * 每帖最多尝试 8 条，和 MAX_LINKS 同口径，失败不写缓存、不阻断其它链接。
+ */
+async function resolveSourceRedirects(
+  urls: readonly (string | null | undefined)[] | undefined,
+  origins: Set<string>,
+  resolve: ResolveShortLink
+): Promise<string[]> {
+  if (!origins.size || !Array.isArray(urls)) return [];
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const value of urls) {
+    if (out.length >= 8) break;
+    const raw = String(value ?? "")
+      .trim()
+      .slice(0, 800);
+    if (!raw) continue;
+    let url: URL;
+    try {
+      url = new URL(raw);
+    } catch {
+      continue;
+    }
+    if (url.protocol !== "http:" && url.protocol !== "https:") continue;
+    if (!origins.has(url.origin)) continue;
+    const host = url.hostname.toLowerCase();
+    if (isShopHost(host) || isJdShortLink(raw) || isJingfenDetailUrl(raw)) continue;
+    // 只跟来源站自己的中转页，不把任意详情页/外链当跳转入口。
+    if (!/^\/(?:link|go)\/\d+(?:\/|\?|$)/.test(url.pathname)) continue;
+    let resolved: { finalUrl: string } | null = null;
+    try {
+      resolved = await resolve(raw, AbortSignal.timeout(1_200));
+    } catch {
+      continue;
+    }
+    const finalUrl = String(resolved?.finalUrl ?? "");
+    if (!finalUrl || !isAllowedUrl(finalUrl, [])) continue;
+    if (!isJdLandingPage(finalUrl) && !isJingfenDetailUrl(finalUrl)) continue;
+    if (seen.has(finalUrl)) continue;
+    seen.add(finalUrl);
+    out.push(finalUrl);
   }
   return out;
 }
@@ -189,15 +267,19 @@ export async function convertAffiliateLinks(
 ): Promise<AffiliateLink[]> {
   // 正文可能只有锚文本（「点此下单」），商品 URL 全在 extraUrls 里；不能因为正文为空就早退。
   const body = typeof content === "string" ? content : "";
+  // 配置读取也不能让整轮 reject：沿用「单路异常只丢自己」的既有契约。
+  let jdConfig: JdUnionConfig | null = null;
+  try {
+    jdConfig = opts.jd?.config !== undefined ? opts.jd.config : readJdUnionConfig();
+  } catch {
+    jdConfig = null;
+  }
   let extras: string[] = [];
   try {
     extras = affiliateExtraUrls(opts.extraUrls);
   } catch {
     extras = [];
   }
-  if (!body && !extras.length) return [];
-  // 追加在正文之后：保持正文里原有链接的先后（pickShopLink 与按钮选择完全不受影响）。
-  const input = extras.length ? `${body}\n${extras.join("\n")}` : body;
 
   const subUnionId =
     opts.subUnionId !== undefined
@@ -211,16 +293,39 @@ export async function convertAffiliateLinks(
   const transport = boundedTransport(deadline, opts.transport ?? createFetchTransport());
   const resolve = boundedResolve(deadline, opts.resolveShortLink ?? resolveShortLink);
 
+  // 来源站中转页（/link/<id>）只在京东已配置时解析：未配置时仍是零请求。
+  let resolvedExtras: string[] = [];
+  if (jdConfig) {
+    try {
+      resolvedExtras = await resolveSourceRedirects(
+        opts.extraUrls,
+        sourceOrigins(opts.sourceUrls ?? opts.extraUrls),
+        resolve
+      );
+    } catch {
+      resolvedExtras = [];
+    }
+  }
+  const candidates = [...extras];
+  const seenCandidate = new Set(candidates);
+  for (const url of resolvedExtras) {
+    if (seenCandidate.has(url)) continue;
+    seenCandidate.add(url);
+    candidates.push(url);
+  }
+  if (!body && !candidates.length) return [];
+  // 追加在正文之后：保持正文里原有链接的先后（pickShopLink 与按钮选择完全不受影响）。
+  const input = candidates.length ? `${body}\n${candidates.join("\n")}` : body;
+
   const tasks: Promise<AffiliateLink[]>[] = [];
 
   // 京东
   tasks.push(
     (async () => {
-      const config = opts.jd?.config !== undefined ? opts.jd.config : readJdUnionConfig();
-      if (!config) return [];
+      if (!jdConfig) return [];
       const results = await convertJdShortLinks(input, {
         ...opts.jd,
-        config,
+        config: jdConfig,
         transport: opts.jd?.transport ? boundedTransport(deadline, opts.jd.transport) : transport,
         resolveShortLink: opts.jd?.resolveShortLink
           ? boundedResolve(deadline, opts.jd.resolveShortLink)

@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 
 import {
   cnMinute,
+  extractOpenapiAnchorHrefs,
   htmlToText,
   itemToRaw,
   normStamp,
@@ -40,6 +41,20 @@ test("openapi 解析：标题、稳定 URL、作者、上游时间、首图与�
   assert.ok((item.description ?? "").includes("https://u.jd.com/abc1234"));
   assert.ok(!(item.description ?? "").includes("<a"));
   assert.ok(!(item.description ?? "").includes("<img"));
+});
+
+test("openapi 转链输入：相对 /link/<id> 按来源页还原为绝对 URL，正文保持原样", () => {
+  const html = '<p>好价 <a href="/link/2236625">网页链接</a></p>';
+  const item = itemToRaw({ id: 2244390, title: "中转页测试", content: html }, "https://cjx8.com");
+
+  assert.ok(item);
+  assert.deepEqual(item.affiliateUrls, ["https://cjx8.com/link/2236625"]);
+  assert.deepEqual(extractOpenapiAnchorHrefs(html, "https://cjx8.com"), [
+    "https://cjx8.com/link/2236625",
+  ]);
+  // 正文仍只保留 href 明文，不把来源 origin 拼进去，FTS / 悬停预览语义不变。
+  assert.ok((item.description ?? "").includes("/link/2236625"));
+  assert.ok(!(item.description ?? "").includes("https://cjx8.com/link/2236625"));
 });
 
 test("openapi 解析：cjx8 的 douban-proxy 相对图还原为原始 https 图", () => {

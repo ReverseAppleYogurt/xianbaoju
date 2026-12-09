@@ -195,6 +195,14 @@ test("短链解析：3.cn 标 unsupported、嵌入其他域的 u.jd.com 子串�
   assert.deepEqual(parseJdShortLinks("https://notu.jd.com/ccccccc"), []);
 });
 
+test("parseJdShortLinks：京粉 detail/<数字>.html 作为 sceneId=1 可转输入", () => {
+  const raw = "https://jingfen.jd.com/detail/123456789.html";
+  assert.deepEqual(parseJdShortLinks(`好价 ${raw} 下单`), [
+    { rawUrl: raw, token: null, supported: true },
+  ]);
+  assert.deepEqual(parseJdShortLinks("https://jingfen.jd.com/item/abc"), []);
+});
+
 /* 7 ID 提取覆盖 SKU / 活动 / 风控 / 加密券 / 外网 */
 test("落地页 ID 提取：SKU / 活动 / 风控 / 加密券 / 外网", () => {
   assert.deepEqual(extractJdMaterialId(FINAL_URL), {
@@ -211,6 +219,11 @@ test("落地页 ID 提取：SKU / 活动 / 风控 / 加密券 / 外网", () => {
     "activity"
   );
   assert.equal(extractJdMaterialId("https://cfe.m.jd.com/risk_handler/0312"), null);
+  assert.deepEqual(extractJdMaterialId("https://jingfen.jd.com/detail/123456789.html?x=1"), {
+    type: "jingfen",
+    materialId: "https://jingfen.jd.com/detail/123456789.html?x=1",
+  });
+  assert.equal(extractJdMaterialId("https://jingfen.jd.com/detail/abc.html"), null);
   assert.equal(extractJdMaterialId("https://jingfen.jd.com/item/abc"), null);
   assert.equal(extractJdMaterialId("https://evil.example.com/12345678.html"), null);
   assert.equal(extractJdMaterialId("https://u.jd.com/e6TwUtB"), null);
@@ -469,6 +482,30 @@ test("转链成功：合法 clickURL 返回 converted + targetUrl，输入剔除
   assert.equal(parsed.get("method"), "jd.union.open.promotion.common.get");
   assert.equal(parsed.get("sign")?.length, 32);
   assert.ok(!body.includes(CONFIG.appSecret), "密钥不得进入请求体");
+});
+
+test("京粉 detail：sceneId=1 直接转链，resolver 0 次", async () => {
+  const raw = "https://jingfen.jd.com/detail/123456789.html";
+  const clickURL = "https://union.click.jd.com/jingfen-ok";
+  const { transport, seen } = makeTransport(() => ({ status: 200, text: clickResponse(clickURL) }));
+  let resolveCalls = 0;
+  const results = await convertJdShortLinks(
+    raw,
+    baseDeps({
+      transport,
+      resolveShortLink: async () => {
+        resolveCalls += 1;
+        return null;
+      },
+    })
+  );
+
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, clickURL);
+  assert.equal(resolveCalls, 0, "京粉 detail 已是最终物料，不再发跟随请求");
+  const paramJson = new URLSearchParams(seen[0]?.body ?? "").get("360buy_param_json") ?? "";
+  assert.ok(paramJson.includes(raw));
+  assert.ok(paramJson.includes('"sceneId":1'));
 });
 
 /* 附加：缓存键按 materialId+pid 生成，且复用注入的 cached() */

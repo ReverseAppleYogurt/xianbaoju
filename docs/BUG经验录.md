@@ -3968,18 +3968,73 @@
 
 > CD 降权的最后一公里不是“提交代码”：要把 40 位写对、把 sudoers 原文抄准、把审批文件列全、把包外引导脚本装到服务器、把护栏反例跑通，并记住 dispatch SHA 才能决定线上锚点；四路绿和五 SHA 对齐只属于那一次部署。
 
-## 八十二、微博 Connect 审核驳回 21322：回调页未填写与反代下公开跳转域名漂移（2026-12-07）
+---
+
+## 八十二、图集上线里的纯文档跳过与并发锚点：CD 判定必须看部署区间，传输失败要单独归类（2026-12-07）
+
+> 本轮图集功能从需求到上线走完了完整闭环，但真正的教训不在组件本身，而在交付链：`b93545a` 的运行时改动被随后推送的纯文档提交 `ce406ef` 盖住，CD 因“只看最新提交相对父提交是否纯文档”而 success 跳过；补的非文档载体 `6329d7f` 又遇到 `scp` 连接重置；最后才由包含图集代码的 `39ae871` 完成五 SHA 对齐部署。**“代码已入库”“CI 绿”“CD success”“生产已更新”是四个独立事实，必须逐项证明。**
+
+### 82.1 纯文档跳过只看父提交，前一条代码提交会被静默漏部署
+
+- **现象**：`b93545a`（图集组件、样式、E2E 等 9 个文件）推送后，并发会话紧接着把纯文档提交 `ce406ef` 推到 master。`ce406ef` 的 CI / Docker / E2E 全绿，CD run `47815975983` 也显示 success，但没有任何 `cd-<sha>` artifact；生产 `.deploy-anchor` 仍是 `2d098e2`，`scheduled-deploy.last` 末行也没有 `ce406ef`。
+- **根因**：`.github/workflows/cd.yml` 的“纯文档 / 空提交判定”执行 `git diff --name-only "$parent" "$SHA"`，只看最新提交相对父提交的 diff。`ce406ef` 相对父提交只改 `docs/BUG经验录.md` 与 `docs/INDEX.md`，于是判定 `skip=true`，`跳过部署` 步骤 success；父提交里的运行时代码从未进入本次部署目标。
+- **教训**：**跳过部署必须按“上次成功部署锚点 → 本次目标 SHA”的区间判断，不能按“最新提交 → 父提交”判断**。否则一次 push 里“代码提交 + 文档提交”的组合，或任何文档提交压在代码提交之后，都会把代码锁在仓库里。纯文档提交仍应跳过，但前提是区间内没有未部署的非文档改动。
+
+### 82.2 临时用非文档测试提交触发部署：能救急，但不能替代根因修复
+
+- **现象**：为了让 CD 有非文档载体，在 `e2e/post-gallery.spec.ts` 增加“Esc 关闭灯箱并归还焦点”的真实断言，提交 `6329d7f`。该断言覆盖的是组件已实现但未测的行为，没有放宽既有断言。
+- **过程**：`6329d7f` 的 CI / Docker / E2E 全绿，CD run `47817363007` 失败；CD artifact `artifacts/cd-6329d7f/` 中的 `deploy-console.log` 显示 `scp: Connection closed` 与 `FAIL package missing or empty`，不是代码、门禁或 HMAC 问题。
+- **教训**：**“补一个非文档提交”只能作为一次性部署手段，不能成为流程依赖**；它把交付 correctness 系在人为制造 diff 上。根因仍应让 CD 自己识别未部署区间，并对传输层失败做有界重试。
+
+### 82.3 并发 HEAD 漂移会让本地 full verify 证据自我失效
+
+- **现象**：在 `b93545a` 上重跑 `npm run verify -- --full`，16/16 步骤全绿，但 verify 期间并发会话把 HEAD 推到 `ce406ef`。证据 `artifacts/verify-20261207-195213.json` 的 `startedHead=b93545a`、`endedHead=ce406ef`，`check-evidence.mjs` 判 FAIL，禁止放行。
+- **处置**：不把这份跨 commit 证据用于放行；改用干净 runner 上锚定已部署 SHA 的 CI artifact。归档 `artifacts/verify-ci-39ae871.json` 后，用 `node scripts/check-evidence.mjs --file=artifacts/verify-ci-39ae871.json --expect-commit=39ae871` 通过。
+- **教训**：**并发仓库里证据包必须同时核 startedHead、endedHead、gitCommit 与本次部署目标**；默认拿当前 HEAD 比较会因后续合法提交误判旧证据，此时应显式指定目标 SHA，而不是放宽门禁。当前 HEAD 也不是“上线版本”的同义词。
+
+### 82.4 SSH 传输失败要和部署失败分开，重跑前先查队列与持锁
+
+- **现象**：`6329d7f` 的 CD 失败后，服务器队列里仍有其他会话的 `39ae871` 包，且 `scheduled-deploy.sh --now` 正在运行；若立刻重跑同一 SHA，极可能因锁冲突 SKIP 或被队列里更高 SHA 抢先部署。
+- **判定**：先现场读 `ps -eo pid,etimes,cmd | grep scheduled-deploy`、`/var/lib/xianbaoju/scheduled-deploy.last`、`.deploy-anchor` 与 `/tmp/xbj-deploy/queue`，确认没有并发部署、目标包未被消费。随后 `39ae871` 的 CD 成功完成。
+- **教训**：**部署失败后不要盲目点重跑**；传输层失败、持锁 SKIP、包被别的会话消费、锚点未同步是四种不同故障，处置顺序也不同。先看服务器现场，再决定是否 dispatch。
+
+### 82.5 最终上线锚点取“包含功能代码的已部署 SHA”
+
+- **结果**：并发会话的 `39ae871`（包含 `6329d7f`）完成部署：CI `47817540427`、Docker `47817540423`、E2E `47817540506`、CD `47817987235` 全 success；CI artifact `artifacts/verify-ci-39ae871.json` 为 `mode=full / ok=true / failed=0 / skipped=0 / 16 步 exit=0 / gitCommit=startedHead=endedHead=39ae871`。
+- **五处对齐**：`artifacts/cd-39ae871/deploy-sha-alignment-39ae871f397f7b71d9c52ee7806e3ba01170dec5.txt` 的 target / last / anchor / manifest / runner 全等于 `39ae871f397f7b71d9c52ee7806e3ba01170dec5`。生产 active=`ciying-web-g|3001`，`scheduled-deploy.last` 末行 `sha=39ae871... ok=1`，`.deploy-anchor` 为 `SOURCE=cd-39ae871...`，`https://xianbaoju.com/api/health` 200，运行容器 JS chunk 命中 `lightbox-nav-btn`。
+- **边界**：验收后 master 继续推进到 `431bba5`，该 SHA 的 CI 因 `package.json scripts.test` 与信任根基线不一致而红，与图集改动无关；不能把当前 HEAD 当成放行版本。#51 已记录并发 push.before 基线的修复建议。
+- **教训**：**上线结论必须绑定已部署 SHA，不绑定“当前 HEAD”**；后续提交若未全绿或未部署，只影响后续版本，不自动推翻已完成功能的真机证据，但必须在汇报里写清边界。
+
+### 82.6 E2E 端口占用是环境问题，不是产品回归
+
+- **现象**：新增图集 E2E 后首次本地单测运行失败于 `[WebServer] listen EADDRINUSE 127.0.0.1:3200`，而同一 test 在隔离端口 `E2E_PORT=3205` 下 3/3 通过。
+- **教训**：**端口占用先查 `Get-NetTCPConnection` / webServer 日志，不要改业务断言或杀他人进程**；以独立端口或干净 runner 复跑，保留失败日志说明环境原因。
+
+### 82.7 未覆盖项与建议
+
+- **未覆盖 1**：CD 的纯文档跳过判定尚未按部署区间修正。
+  - **建议 1（推荐）**：交人修改 `cd.yml` / `check-cd.mjs`：以“上次成功部署锚点 → 本次目标 SHA”为 diff 区间，区间内含非文档改动就必须部署；纯文档提交仍需跳过，但要打印区间内全部 commit 与判定理由，并补正反向负测。见 `docs/ci-suggestions.md` #52。
+- **未覆盖 2**：`scp` 上传部署包没有像证据回传那样的有界重试。
+  - **建议 2**：对“上传包到 queue”单独加 2–3 次重试和包大小/校验检查；重试只允许发生在部署命令执行前，避免服务器已消费包后重复部署。
+- **未覆盖 3**：本地 full verify 在并发会话下出现跨 commit 证据。
+  - **建议 3**：继续依赖干净 runner 的同 SHA 证据；本地复核时显式传 `--expect-commit=<目标 sha>`，不要删除失败证据或改门禁。
+
+### 82.8 一句话
+
+> 图集能上线靠的不是“把代码合进去”，而是把纯文档跳过、SSH 传输失败、并发 HEAD 漂移三类假绿逐一拆开；最终只认同 SHA 四路绿、CI 证据双锚一致、CD 五处对齐和线上代码指纹，任何后续 HEAD 都不能代替这次部署锚点。
+
+## 八十三、微博 Connect 审核驳回 21322：回调页未填写与反代下公开跳转域名漂移（2026-12-07）
 
 > 用户给出微博开放平台驳回截图“微博登陆按钮无法正常使用”，随后真机错误页显示 **21322 / redirect_uri_mismatch（重定向地址不匹配）**。排查证明按钮与凭证都在线，主因是开放平台“高级信息 → OAuth2.0 授权设置”的**授权回调页/取消授权回调页均未填写**；同时发现本站回调成功后用 `req.url` 拼公开跳转，会在 nginx 反代下落到 `0.0.0.0:3000`。前者需用户在控制台填，后者由代码修掉并上线。`39ae871` 四路 workflow 全绿、线上锚点对齐；微博侧仍待用户补填回调页后复测和重新提交审核。
 
-### 82.1 先用线上证据区分“按钮没显示”和“按钮点了报错”
+### 83.1 先用线上证据区分“按钮没显示”和“按钮点了报错”
 
 - **现象**：审核驳回理由只说“微博登陆按钮无法正常使用”，这类文案既可能是页面没入口，也可能是点击后平台报错，不能直接改 UI。
 - **探测**：`https://xianbaoju.com/login` 的 SSR HTML 含 `.oauth-login` 与 `微博登录（扫码 / 账号密码）`；`/api/auth/weibo/start` 返回 307 并带 `client_id=1407849970`、`redirect_uri=https%3A%2F%2Fxianbaoju.com%2Fapi%2Fauth%2Fweibo%2Fcallback`；容器内 `WEIBO_APPKEY` / `WEIBO_APPSECRET` / `NEXT_PUBLIC_SITE_URL` 均已设置。
 - **判定**：入口、凭证、OAuth 发起链路都正常；用 `curl -L` 跟随到微博授权页后得到“第三方授权错误 / 错误码：21322 重定向地址不匹配”，故障点在微博侧登记的回调地址。
 - **教训**：**平台审核文案是症状，不是根因**；先分别验证“入口存在 / 发起跳转 / 平台返回码”，再决定改代码还是改控制台。
 
-### 82.2 21322 的唯一硬判据：平台登记值必须逐字等于 `redirect_uri`
+### 83.2 21322 的唯一硬判据：平台登记值必须逐字等于 `redirect_uri`
 
 - **平台证据**：用户截图“高级信息”显示 **授权回调页：未填写、取消授权回调页：未填写**；微博官方 FAQ 明确 21322 对应 `redirect_uri_mismatch`，填写位置为“我的应用 → 应用信息 → 高级信息 → 授权设置”，且需与授权接口传入值完全一致。
 - **本站实际值**：`https://xianbaoju.com/api/auth/weibo/callback`；代码用 `resolveSiteRoot(NEXT_PUBLIC_SITE_URL)` 生成，已由单测锁定。
@@ -3987,7 +4042,7 @@
 - **生效延迟**：官方说明应用信息修改后需审核通过并可能有约 1 小时缓存；保存后立刻复测仍见 21322 不能直接判为填错。
 - **教训**：**外部平台的错误码比站长猜测更可信**；控制台字段截图必须看到“授权回调页”本身，基本信息页的“应用地址”不能替代它。
 
-### 82.3 反代下的第二个坑：`req.url` 不是公开域名
+### 83.3 反代下的第二个坑：`req.url` 不是公开域名
 
 - **现象**：直接请求 `https://xianbaoju.com/api/auth/weibo/callback`（无 code/state 的失败分支）得到 `location: https://0.0.0.0:3000/login?error=oauth_state&next=%2F`。若照旧代码，即使回调页登记正确，授权成功也会跳到内网地址。
 - **根因**：Next standalone 在 nginx 反代下构造的 `req.url` 是内部 `0.0.0.0:3000`；成功与失败跳转都用了 `new URL(path, req.url)`。
@@ -3995,14 +4050,14 @@
 - **线上复测**：修复上线后同一探针返回 `location: https://xianbaoju.com/login?error=oauth_state&next=%2F`。
 - **教训**：**反代应用的对外跳转只能信显式配置的 SITE_URL / redirectUri，不能信请求对象里的内部 URL**；源站端口、Host 头与框架默认值都可能与浏览器地址不同。
 
-### 82.4 nginx 模板漂移：补回 `X-Forwarded-Host` 但不要指望它单独修好跳转
+### 83.4 nginx 模板漂移：补回 `X-Forwarded-Host` 但不要指望它单独修好跳转
 
 - **现象**：仓库 `deploy/nginx.conf` 已有 `proxy_set_header X-Forwarded-Host $host;`，线上 `/etc/nginx/sites-available/xianbaoju` 的 HTTP/HTTPS 两块 server 都没有这一行。
 - **处置**：先备份为 `/etc/nginx/sites-available/xianbaoju.bak-oauth-xfh-0ff616cf2387`，仅在两处 `Host` 头后插入 `X-Forwarded-Host`，`nginx -t` PASS 后 reload；没有整份覆盖线上配置，避免抹掉此前已合并的 `/_next/static/` 与 `/api/img` 专用 location。
-- **验证边界**：补头后 `req.url` 仍是 `0.0.0.0:3000`，因此 82.3 的代码修复不可替代。
+- **验证边界**：补头后 `req.url` 仍是 `0.0.0.0:3000`，因此 83.3 的代码修复不可替代。
 - **教训**：**线上配置漂移要按行补齐，不要拿仓库模板整份覆盖**；代理头修正属于纵深防御，公开跳转仍需代码层使用可信站点根。
 
-### 82.5 证据与放行
+### 83.5 证据与放行
 
 - **本地内循环**：`verify:constraints` PASS（4 条既有 warn）；`format:check` PASS；`lint` 0 error / 2 条既有 warning；`typecheck` PASS；全量单测 758/758；`check-diff-scope --base origin/master` 5/5；`check-docs-structure` PASS。
 - **外循环**：提交 `39ae871f397f7b71d9c52ee7806e3ba01170dec5` 上 CI `47817540427`、Docker `47817540423`、E2E `47817540506`、CD `47817987235` 全 success。
@@ -4010,23 +4065,23 @@
 - **待用户侧**：微博控制台补填回调页后再次从 `/login` 点击；本次记录时授权页仍返回 21322，不能声称审核已通过。
 - **教训**：**代码放行 ≠ 第三方平台放行**；两类证据必须分开记录，否则会把“站点已修好”误写成“审核问题已解决”。
 
-### 82.6 密钥暴露的处理
+### 83.6 密钥暴露的处理
 
 - **现象**：用户为排查连续发送开放平台截图，其中应用基本信息页底部明文显示 App Secret。
 - **处置原则**：任何回复、日志、经验文档都不复述该值；只记录“截图暴露过 App Secret”这一事实与轮换建议。
 - **建议**：审核链路完成后在开放平台“重置 App Secret”，把新值只写入服务器 `/srv/xianbaoju/.env.local` 的 `WEIBO_APPSECRET` 并重启服务；新密钥不要贴聊天、不要写进 `NEXT_PUBLIC_*`、不要进 `artifacts/`。
 - **教训**：**截图也是密钥泄露通道**；排障时只要页面含 Secret，就先提醒脱敏或轮换，再继续讨论业务配置。
 
-### 82.7 未覆盖项与建议
+### 83.7 未覆盖项与建议
 
 - **未覆盖 1**：微博控制台“授权回调页”尚未由用户填写，21322 尚未在平台侧复验。
-  - **建议 1**：按 82.2 填写两个回调页字段与应用地址，等缓存过期后从 `https://xianbaoju.com/login` 点按钮；仍报错就把“高级信息 → 授权设置”截图发来逐字符比对。
+  - **建议 1**：按 83.2 填写两个回调页字段与应用地址，等缓存过期后从 `https://xianbaoju.com/login` 点按钮；仍报错就把“高级信息 → 授权设置”截图发来逐字符比对。
 - **未覆盖 2**：未执行真实微博账号授权成功后的回调，因为没有用户微博登录态。
   - **建议 2**：用户本人完成一次授权，确认回落到 `https://xianbaoju.com/` 且 `/favorites` 或目标页登录态生效；再提交审核。
 - **未覆盖 3**：截图中暴露的 App Secret 尚未重置。
-  - **建议 3**：审核通过后立即重置并同步 `WEIBO_APPSECRET`，重启容器后重复一次 82.2 的按钮冒烟，避免轮换把登录链路打断。
+  - **建议 3**：审核通过后立即重置并同步 `WEIBO_APPSECRET`，重启容器后重复一次 83.2 的按钮冒烟，避免轮换把登录链路打断。
 
-### 82.8 一句话
+### 83.8 一句话
 
 > 微博 21322 先看控制台“授权回调页”是否逐字匹配，再看站点跳转是否用可信公开域名；审核文案说按钮坏了，真正原因可能是平台配置没填，而反代下 `req.url` 还会把回调成功后的用户送回 `0.0.0.0`。
 
@@ -4093,6 +4148,72 @@
   - **建议 6**：定期跑 `affiliate:report` 与站内 `stat_events` 对照，差异按上文边界逐项排除。
 
 > 一句话：正文点击的佣金流失不是单点 bug，而是「上游链要不要拦、推广行有没有胜出、活动页该不该中转、测试库够不够干净」四层都要对；记账只证明点击，收益仍以联盟报表为准。
+
+## 八十五、QQ 登录 100008 的站内全链路验证与平台侧边界：代码正确不等于能力已开通（2026-12-08）
+
+> 本轮目标是让 QQ 登录真实可用。站内按钮、`/api/auth/qq/start` 307、回调参数修复、生产凭证注入与四路 workflow 均已验证，但用户点击后 QQ 授权页返回「该网站尚未开通QQ帐号登录（错误码：100008）」。本章记录「先证站内、再证平台」的排查顺序，以及并发部署下如何确认修复没有被后续提交覆盖。
+
+### 85.1 错误发生在 QQ 授权页，不是站点回调
+
+- **现象**：用户点击登录页「QQ 登录」后，浏览器离开站点，QQ 平台页面显示「对不起，该网站尚未开通QQ帐号登录（错误码：100008）」。
+- **判定**：站内 `/api/auth/qq/start` 已返回 307，Location 指向 `https://graph.qq.com/oauth2.0/authorize`，其中 `redirect_uri` 为 `https://xianbaoju.com/api/auth/qq/callback`。这说明请求已按站内配置跳到 QQ，尚未进入我们的 callback。
+- **教训**：先按错误页所在域名与文案判断失败阶段。平台错误码不能直接归因到 callback 代码；100008 是平台在授权页给出的「网站未开通」信号，优先查 QQ 互联控制台的应用状态、能力开通与回调域，不要在 callback 里猜。
+- **证据**：公网 `HEAD /api/auth/qq/start` 返回 307，Location 中 `redirect_uri=https%3A%2F%2Fxianbaoju.com%2Fapi%2Fauth%2Fqq%2Fcallback`；`/api/health` 返回 200。
+
+### 85.2 站内链路四件事：按钮、start、redirect_uri、health
+
+- **做法**：按「登录页是否渲染 QQ 按钮 → start 是否 307 到 `graph.qq.com` → `redirect_uri` 是否为公开 HTTPS 域名 → `/api/health` 是否 200」逐项验证。四项全过，才能说站内入口没有问题。
+- **排除**：本轮分别排除了四类常见误判——代码未部署（线上源码 grep 到 `oauth_consumer_key` 修复）、env 未注入（两个 web 容器读到非空 QQ 凭证）、反代指错容器（nginx upstream 指向 `127.0.0.1:3000`）、按钮未渲染（公网 HTML 含「QQ 登录」）。
+- **教训**：OAuth 排查要把页面渲染、跳转、回调域、健康检查拆开验证。不要因为按钮出现就认为整条链路可用，也不要因为平台报错就回退已经通过的站内验证。
+- **证据**：`https://xianbaoju.com/login?mode=password` 返回 200，HTML 同时含「QQ 登录」「微博登录」；容器内 `QQ_APPID` 长度 10、`QQ_APPKEY` 长度 16，均非空（只读长度，不打印值）。
+
+### 85.3 QQ get_user_info 的官方参数：`oauth_consumer_key` + `openid`
+
+- **现象与根因**：回调代码曾把 QQ `get_user_info` 参数写成 `client_id` / `uid`，与官方接口要求不符。这类错误不会在 start 跳转阶段暴露，只有拿到 access_token 后才会失败。
+- **修复**：提交 `802e3af` 改为官方参数 `oauth_consumer_key`（APPID）与 `openid`；同步更新 `tests/oauth-login.test.ts` 的源码接线断言和 `docs/features/oauth-login.md` 的已知坑说明。
+- **教训**：OAuth 各阶段参数名不同，不能把 authorize 的 `client_id` 直接复用到 `get_user_info`。测试只能锁住「参数名被写入」，不能证明平台已开通；真实回调仍需真机验收。
+- **证据**：本地 `tests/oauth-login.test.ts` 9/9；CI `47853644573`、Docker `47853645034`、E2E `47853645024`、CD `47854376234` 均 success；`artifacts/verify-ci-802e3af.json` 为 `mode=full / ok=true / 16 步 exit=0 / failed=0 / gitCommit=802e3af`；CD 对齐文件 target/last/anchor/manifest/runner 五处 SHA 均为 `802e3afa028722b9330f4d75253d5f865c8094f2`。
+
+### 85.4 生产凭证注入：只写 env、只验长度、只重建 web
+
+- **做法**：QQ 凭证写入 `/srv/xianbaoju/.env.local`，先备份为 `.env.local.bak-qq-20261208T091005Z`；执行 `docker compose --env-file .env.local up -d --force-recreate web web-g`；未触碰 `xianbaoju-napcat` 这个独立 compose 项目。
+- **验证**：容器内只读 `QQ_APPID` / `QQ_APPKEY` 的长度，不打印值；再复测公网登录页、start 307 与 health。
+- **教训**：凭证只进服务端 env，不进 `NEXT_PUBLIC_*`；验证只输出「是否非空/长度」，不输出值。重建只针对 web/web-g，避免误重启 NapCat 等独立项目。`.env.local` 改动不需要 rebuild，但 `NEXT_PUBLIC_*` 改动必须 rebuild。
+- **证据**：备份文件存在；两个容器内 QQ 凭证长度分别为 10 与 16；公网登录页 200、start 307、health 200。
+
+### 85.5 100008 的定位顺序：平台配置优先于代码
+
+- **未解决**：真实 QQ 授权回调尚未成功，100008 的原因未从项目证据确认。可能方向包括应用未审核/未上线、QQ 登录能力未开通、回调域或站点绑定未生效、备案主体/提供方不一致，均尚未验证。
+- **建议顺序**：
+  1. 在 QQ 互联控制台确认应用是否审核通过/上线、是否开通「QQ 登录」能力或相关接口权限、回调域是否为 `xianbaoju.com` 或完整 `https://xianbaoju.com/api/auth/qq/callback`、应用主体/提供方是否与备案主体一致。
+  2. 若平台显示已开通仍报错，重新发起授权，记录完整错误页 URL/截图（AppKey、token、code 打码），核对 start 请求的 `client_id`、`redirect_uri`、`scope`、`state`。
+  3. 只有请求真正进入 `/api/auth/qq/callback` 后，才查 state 校验、换 token、取 openid、绑定/建号与 `setUserCookie`；日志不得记录 code/token/secret。
+- **备案口径**：站点备案号为 `闽ICP备2026049182号-1`，但主体名称尚未核实，不能代填。用户问「提供方填什么」时，应回答「ICP 备案主体名称」，并先让用户核实。
+- **不要误归因**：生产 `QQ_APPKEY` 长度为 16 位，偏短只作提示，不能直接归因 100008；不要据此改代码或换凭证。
+
+### 85.6 并发部署：功能提交会被后续提交覆盖，线上以源码 grep 为准
+
+- **现象**：`802e3af` 上线后，线上 anchor 被并发提交推进到 `f53fa1c`。该提交包含 `802e3af` 为祖先，也包含并发 OAuth 改动（资料接口失败不再阻断登录、占位邮箱不再当账号展示、昵称同步等）。
+- **做法**：在线上源码 grep 到 `profileUrl.searchParams.set("oauth_consumer_key", config.clientId)`，确认本任务修复未被覆盖。并发提交已部署，但本任务未重新完整审查其 diff 与测试。
+- **教训**：部署锚点不等于功能锚点；功能提交可能被后续提交覆盖，必须确认目标代码仍在线上。并发提交包含未审查的改动时，不能把「四路绿」当作对本任务全部改动的审查结论，要单独列出未覆盖项。
+- **证据**：线上源码 grep 结果；`f53fa1c` 包含 `802e3af` 为祖先。
+
+### 85.7 未覆盖项与建议
+
+- **未覆盖 1**：100008 的平台侧原因未确认，真实 QQ 授权回调未成功。
+  - **建议 1**：请用户在 QQ 互联控制台核查应用审核/上线状态、QQ 登录能力、回调域、备案主体，并截图（密钥打码）；确认后重新发起授权，保留完整错误页 URL/截图。
+- **未覆盖 2**：备案主体名称未核实。
+  - **建议 2**：在工信部备案系统或域名服务商后台确认 `闽ICP备2026049182号-1` 的主办单位名称，再按平台要求填写；不代填、不猜测。
+- **未覆盖 3**：`QQ_APPKEY` 长度 16 位偏短。
+  - **建议 3**：在 QQ 互联控制台核对完整 AppKey；若控制台显示值与生产 env 不一致，重新写入并只验长度；不要把长度当作 100008 的唯一根因。
+- **未覆盖 4**：并发 OAuth 改动未完整审查。
+  - **建议 4**：单独审查 `f53fa1c` 中 `src/lib/oauth-identity.ts`、`src/lib/oauth-profile.ts` 与 callback 的 diff，补对应测试；在真实回调可用后做一次端到端验收。
+- **未覆盖 5**：回调成功流程未验证。
+  - **建议 5**：平台开通后，用真实 QQ 账号完成一次授权，确认 state 校验、token 交换、openid 获取、绑定/建号、`setUserCookie` 与站内跳转；日志只记录非敏感字段。
+- **未覆盖 6**：平台确认已开通但仍报 100008 时的定位材料不足。
+  - **建议 6**：记录完整错误页 URL 与服务端 callback 附近日志，按「平台返回码 → start 参数 → callback 日志」三层定位，不要先改代码。
+
+> 一句话：100008 是 QQ 平台在授权页给出的「网站未开通」信号，不是 callback 代码报错；站内按钮、start 307、redirect_uri、health 与凭证注入都通过后，下一步应查平台应用状态/能力/回调域/备案主体，而不是盲改回调；并发部署还要用线上源码 grep 确认修复没被后续提交覆盖。
 
 ## 八十六、让新 agent「只读三处就能接手」：经验索引、章号缺口与 30 分钟 SOP（2026-12-08）
 

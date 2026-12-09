@@ -43,6 +43,15 @@ const linkColumns = db
   .map((c) => c.name);
 const HAS_PROVIDER = linkColumns.includes("provider");
 
+// 老库可能还没有 source_url 列；缺列时给空串，仍有正文链接可回填，
+// 但不会再因 SELECT source_url 直接崩掉（与 provider 列的老库兼容思路一致）。
+const postColumns = db
+  .prepare("PRAGMA table_info(posts)")
+  .all()
+  .map((c) => c.name);
+const HAS_SOURCE_URL = postColumns.includes("source_url");
+const SOURCE_URL_EXPR = HAS_SOURCE_URL ? "source_url" : "'' AS source_url";
+
 // 老库还没 provider 列时不能 --apply：写进去的行 provider 为空，/go 会把自有推广短链
 // 当成上游归因拦回详情页（点了等于没点）。先启动一次应用（defaults.ts 会补列）再回填。
 if (APPLY && !HAS_PROVIDER) {
@@ -64,11 +73,12 @@ const enabledProviders = [
 // 一条帖子部分链接已转、部分未转时，整帖排除会永久漏掉剩余链接。
 // 是否重复改为在下面逐条结果里按归一化 raw_url 判定（与 ingest.ts:415 同口径）。
 const CANDIDATE_SQL = `
-  SELECT id, platform, title, content
+  SELECT id, platform, title, content, ${SOURCE_URL_EXPR}
     FROM posts
    WHERE status = 'published'
      AND (content LIKE '%u.jd.com%' OR content LIKE '%3.cn%'
        OR content LIKE '%item.jd.com%' OR content LIKE '%pro.jd.com%'
+       OR content LIKE '%jingfen.jd.com%' OR content LIKE '%/link/%'
        OR content LIKE '%pinduoduo.com%' OR content LIKE '%yangkeduo.com%'
        OR content LIKE '%taobao.com%' OR content LIKE '%tmall.com%' OR content LIKE '%tb.cn%')
    ORDER BY id DESC
@@ -121,7 +131,12 @@ for (const row of rows) {
     continue;
   }
 
-  const results = await convertAffiliateLinks(row.content, { postId: row.id });
+  const results = await convertAffiliateLinks(row.content, {
+    postId: row.id,
+    // 与 ingest 同口径：同源 /link/<id> 由 extraUrls 提供候选、sourceUrls 提供 origin，才允许跟随解析成京东商品页。
+    extraUrls: [row.source_url],
+    sourceUrls: [row.source_url],
+  });
   if (!results.length) {
     // 区分「平台没配」和「配了但这帖没有可转的链接」，否则会误导成「三平台均未配置」
     console.log(

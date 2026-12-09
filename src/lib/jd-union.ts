@@ -4,7 +4,8 @@ import { cached } from "./cache.ts";
 import { rateLimit } from "./ratelimit.ts";
 import { isAllowedUrl } from "./allowlist.ts";
 import { assertPublicUrl, assertPublicUrlDeep } from "./ssrf.ts";
-import { isUpstreamAffiliateUrl } from "./jd-union-pure.ts";
+import { isJingfenDetailUrl, isUpstreamAffiliateUrl } from "./jd-union-pure.ts";
+import { isJdLandingPage } from "./shortlink.ts";
 
 /* ---------------- 对外类型 ---------------- */
 
@@ -64,7 +65,7 @@ export type ParsedJdShortLink = {
   supported: boolean;
 };
 
-export type JdMaterialId = { type: "sku" | "activity"; materialId: string };
+export type JdMaterialId = { type: "sku" | "activity" | "jingfen"; materialId: string };
 
 export type Deps = {
   config?: JdUnionConfig | null | undefined;
@@ -220,6 +221,12 @@ const CN3_SHORT_RE = /(?:https?:\/\/)?3\.cn\/[A-Za-z0-9._~-]+/giu;
  */
 const JD_DIRECT_RE =
   /https?:\/\/(?:item|pro)(?:\.m)?\.jd\.com\/[^\s"'<>，。！？、（）()【】\u4e00-\u9fff]*/giu;
+/**
+ * 京粉联盟商品链接：sceneId=1 可直接转链的唯一形态。
+ * 只认 /detail/<数字>.html，不认 /item/abc 或任何 utm_medium=jingfen 残留。
+ */
+const JD_JINGFEN_RE =
+  /https?:\/\/jingfen(?:\.m)?\.jd\.com\/detail\/\d{6,20}\.html(?:[/?][^\s"'<>，。！？、（）()【】\u4e00-\u9fff]*)?/giu;
 
 /**
  * 防「evil.com/u.jd.com/xxx」「evil.com/x?u=https://item.jd.com/1.html」这类
@@ -280,6 +287,16 @@ export function parseJdShortLinks(content: string): ParsedJdShortLink[] {
     candidates.push({ index, hit: { rawUrl: raw, token: null, supported: true } });
   }
 
+  // 京粉联盟商品链接：sceneId=1 可下发，但要严格限定 detail/<数字>.html，
+  // 既补上「联盟商品ID 入口」这个既有缺口，又不放开上游归因链。
+  for (const match of text.matchAll(JD_JINGFEN_RE)) {
+    const index = match.index ?? 0;
+    if (embeddedInOtherUrl(text, index)) continue;
+    const raw = match[0].replace(/[.,;:]+$/, "");
+    if (!isJingfenDetailUrl(raw)) continue;
+    candidates.push({ index, hit: { rawUrl: raw, token: null, supported: true } });
+  }
+
   candidates.sort((a, b) => a.index - b.index);
   const seen = new Set<string>();
   const out: ParsedJdShortLink[] = [];
@@ -332,6 +349,11 @@ export function extractJdMaterialId(finalUrl: string): JdMaterialId | null {
   }
   if (url.protocol !== "https:" || url.username || url.password) return null;
   const host = url.hostname.toLowerCase();
+  // 京粉 detail/<数字>.html 是 sceneId=1 唯一可下发的京粉形态；
+  // 其余 jingfen 域路径仍是上游归因残留，继续拒绝。
+  if (isJingfenDetailUrl(finalUrl)) {
+    return { type: "jingfen", materialId: stripTrackingParams(finalUrl) };
+  }
   // 风控页 / 加密券页一律不猜 ID
   if (host === "jingfen.jd.com" || host.endsWith(".jingfen.jd.com")) return null;
   if (host === "cfe.m.jd.com" || host.endsWith(".cfe.m.jd.com")) return null;
@@ -531,21 +553,29 @@ async function convertOne(
   const nowFn = deps.now ?? Date.now;
 
   try {
-    const resolved = await resolve(rawUrl, AbortSignal.timeout(config.timeoutMs));
+    // 已经是最终商品/活动/京粉 detail 页时不再发 resolver 请求：
+    // 既能少一跳，也避免把商品页继续跟到风控页。
+    const directMaterial =
+      isJdLandingPage(rawUrl) || isJingfenDetailUrl(rawUrl) ? extractJdMaterialId(rawUrl) : null;
+    const resolved = directMaterial
+      ? { finalUrl: rawUrl }
+      : await resolve(rawUrl, AbortSignal.timeout(config.timeoutMs));
     if (!resolved?.finalUrl) return { rawUrl, status: "unresolved" };
 
     // 注入的 resolver 返回的 finalUrl 必须先过严格白名单
     if (!isAllowed(resolved.finalUrl, [])) return { rawUrl, status: "failed" };
 
-    const material = extractJdMaterialId(resolved.finalUrl);
+    const material = directMaterial ?? extractJdMaterialId(resolved.finalUrl);
     if (!material) return { rawUrl, status: "failed" };
     // 构造转链输入时剔除所有 utm_* 参数（extractJdMaterialId 已做，这里再兜底一次）
     const materialId = stripTrackingParams(material.materialId);
-    if (isUpstreamAffiliateUrl(materialId)) return { rawUrl, status: "failed" };
+    if (isUpstreamAffiliateUrl(materialId) && !isJingfenDetailUrl(materialId)) {
+      return { rawUrl, status: "failed" };
+    }
 
     const subUnionId = deps.subUnionId;
     // 归因位必须进缓存 key：同商品不同帖子要拿到各自 subUnionId 的推广链接
-    const cacheKey = `jdunion:${sha256(`${materialId}|${config.pid}|${subUnionId ?? ""}`)}`;
+    const cacheKey = `jdunion:${sha256(`${materialId}|${config.pid}|${config.sceneId}|${subUnionId ?? ""}`)}`;
     // cached() 会把 null 也写进缓存；改成失败即抛错，让 cached 的 finally 不落盘
     const targetUrl = await cacheFn(cacheKey, config.cacheTtlMs, async () => {
       const promoted = await requestPromotion({

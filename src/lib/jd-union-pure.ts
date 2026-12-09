@@ -28,6 +28,24 @@ export function isUpstreamAffiliateUrl(raw: string): boolean {
 }
 
 /**
+ * 京粉「联盟商品ID」落地页：sceneId=1 可直接下发给 promotion.common.get。
+ * 必须精确到 /detail/<6-20位数字>.html，不能把 jingfen.jd.com/item/abc、
+ * utm_medium=jingfen 等上游归因残留误判成可转链输入。
+ */
+export function isJingfenDetailUrl(raw: string): boolean {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== "https:" || url.username || url.password) return false;
+  const host = url.hostname.toLowerCase();
+  if (host !== "jingfen.jd.com" && host !== "jingfen.m.jd.com") return false;
+  return /^\/detail\/\d{6,20}\.html\/?$/i.test(url.pathname);
+}
+
+/**
  * 只拦「真·短链」：u.jd.com 路径必须是 7 位以上 base62 token，3.cn 一律拦。
  * 收窄到 7 位是为了不误伤存量里 /abc、/a1 这类普通 jd.com 链接（既有测试依赖它们照常入库/渲染）。
  */
