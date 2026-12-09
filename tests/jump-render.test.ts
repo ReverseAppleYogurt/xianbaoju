@@ -210,6 +210,46 @@ test("renderContent：淘宝/拼多多商品直链尾部 @昵称 也只链接干
   }
 });
 
+test("renderContent：ID 后还有 spm/refer_share 参数时尾部 @昵称 也只链接干净 URL", () => {
+  const cases: [string, string][] = [
+    [
+      "https://mobile.yangkeduo.com/goods.html?goods_id=123456789&refer_share_channel=copy_link@Tom",
+      "https://mobile.yangkeduo.com/goods.html?goods_id=123456789&refer_share_channel=copy_link",
+    ],
+    [
+      "https://item.taobao.com/item.htm?id=123456789&spm=a1z10.3.c.w4002-1234.5@Tom",
+      "https://item.taobao.com/item.htm?id=123456789&spm=a1z10.3.c.w4002-1234.5",
+    ],
+  ];
+  for (const [input, clean] of cases) {
+    const out = renderContent(input, POST_ID);
+    assert.ok(out.includes(jumpHref(clean)), `href 应只含干净 URL：${out}`);
+    // 长链会显示平台短标签，这里只断言 @Tom 落在链接外
+    assert.ok(out.includes("</a>@Tom"), `@Tom 必须在链接外：${out}`);
+    assert.ok(!out.includes("%40"), `href 里不能出现编码后的 @：${out}`);
+  }
+});
+
+test("renderContent：京东商品直链尾部 @昵称 只链接商品页（M2）", () => {
+  const clean = "https://item.jd.com/100012043978.html";
+  const out = renderContent(`${clean}@Tom`, POST_ID);
+  assert.ok(out.includes(jumpHref(clean)), `href 应只含商品页：${out}`);
+  assert.ok(out.includes(`>${clean}</a>@Tom`), `@Tom 必须在链接外：${out}`);
+  assert.ok(!out.includes("%40"), "href 里不能出现编码后的 @");
+});
+
+test("renderContent：query 里的 @ 即使前面是长 token 也保留（M3 回归）", () => {
+  const urls = [
+    "https://item.jd.com/1.html?x=abcdef@b",
+    "https://s.click.taobao.com/t?union_lens=abcdef@Tom",
+  ];
+  for (const url of urls) {
+    const out = renderContent(url, POST_ID);
+    assert.ok(out.includes(jumpHref(url)), `query @ 必须保留：${out}`);
+    assert.ok(out.includes("%40"), "query @ 应编码为 %40");
+  }
+});
+
 test("renderContent：大写 host 与默认端口 :443 不影响 @昵称 截断（F2 回归）", () => {
   const cases: [string, string][] = [
     ["https://U.JD.COM/mgj0y5t@Tom", "https://U.JD.COM/mgj0y5t"],

@@ -106,21 +106,25 @@ const SHOP_MENTION_HOSTS: ReadonlyArray<string> = [
 ];
 
 /** `@` 之后只允许昵称（可带 `?query` / `#hash`）；出现 `/`、`&`、`=` 等就说明是 URL 语法 */
-const SHOP_MENTION_TAIL_RE = /^[A-Za-z0-9_.\-\u4e00-\u9fff]{1,32}(?:[?#].*)?$/;
+const SHOP_MENTION_TAIL_RE = /^[A-Za-z0-9_.\-\u00b7\u30fb\u4e00-\u9fff]{1,32}(?:[?#].*)?$/;
 
-/** `@` 之前必须以 ID 参数或 base62 token 结尾，否则 `?x=a@b` 这类合法 query 会被误截 */
-const SHOP_MENTION_HEAD_RE = /(?:[?&](?:id|itemId|item_id|goods_id)=\d+|[A-Za-z0-9]{6,})$/;
+/** 商品 ID 参数：只看 6 位以上纯数字，避免 `?x=a@b` 这类合法 query 被误截 */
+const PRODUCT_ID_KEYS: ReadonlyArray<string> = ["id", "itemId", "item_id", "goods_id"];
+const PRODUCT_ID_RE = /^\d{6,}$/;
 
-/** 3.cn 是路径型短链（`https://3.cn/abc-def`），没有固定 ID 形态，path 非空即可 */
-const CN3_PATH_TAIL_RE = /\/[^/]+$/;
+/** 京东主站商品直链 path：`/100012043978.html` */
+const JD_ITEM_PATH_RE = /^\/\d{6,20}\.html\/?$/;
+
+/** 短链 token path：`/mgj0y5t`、`/h.jQc8iSU`；排除 `item.htm(l)` 这类页面路径 */
+const SHORT_TOKEN_PATH_RE = /^\/[A-Za-z0-9._-]{6,}\/?$/;
 
 /**
  * 截掉商品/短链尾部的 `@` 与 `@昵称`，供渲染、淘系/拼多多入库解析、`stripTrackingParams` 共用。
  *
  * 背景：`@` 属于 URL 合法字符（userinfo 用），`https://u.jd.com/mgj0y5t@Tom`
  * 会被整条当成 URL，`/jump` 302 到带 `%40` 的错链。这里只处理白名单 host，
- * 且要求 `@` 前是 ID/token 形态、`@` 后是昵称形态，`item.jd.com/1.html?x=a@b`
- * 这类中间 `@` 原样保留。
+ * 且按 pathname/searchParams 结构判断：query 里必须有 6 位以上商品 ID，path 必须是
+ * 京东商品直链或短链 token；`item.jd.com/1.html?x=a@b` 这类合法 query 原样保留。
  *
  * 返回值必须是入参前缀：调用方会用 `raw.slice(result.length)` 把剩余文本还原进正文。
  */
@@ -141,14 +145,34 @@ export function stripShopMention(raw: string): string {
   if (at <= 0) return raw;
   const before = raw.slice(0, at);
   const after = raw.slice(at + 1);
-  // 尾部裸 `@`（`https://u.jd.com/mgj0y5t@`）：`@` 本身是分隔符，直接丢掉
-  if (after === "") return before;
-  if (!SHOP_MENTION_TAIL_RE.test(after)) return raw;
-  const tokenTail =
-    SHOP_MENTION_HEAD_RE.test(before) ||
-    ((host === "3.cn" || host.endsWith(".3.cn")) && CN3_PATH_TAIL_RE.test(before));
-  if (!tokenTail) return raw;
-  return before;
+  if (after !== "" && !SHOP_MENTION_TAIL_RE.test(after)) return raw;
+
+  let prefix: URL;
+  try {
+    prefix = new URL(before);
+  } catch {
+    return raw;
+  }
+
+  const queryIndex = raw.indexOf("?");
+  const hashIndex = raw.indexOf("#");
+  // `@` 落在 query 里：只有 query 带商品 ID 才是「链接 + 昵称」，否则是合法 query 字符
+  const inQuery = queryIndex >= 0 && at > queryIndex && (hashIndex < 0 || at < hashIndex);
+  if (inQuery) {
+    const hasProductId = PRODUCT_ID_KEYS.some((key) =>
+      PRODUCT_ID_RE.test(prefix.searchParams.get(key) ?? "")
+    );
+    return hasProductId ? before : raw;
+  }
+
+  const path = prefix.pathname;
+  const is3cn = host === "3.cn" || host.endsWith(".3.cn");
+  const isTailLink =
+    (is3cn && path.length > 1) ||
+    JD_ITEM_PATH_RE.test(path) ||
+    // 排除 item.htm(l)：`item.taobao.com/item.htm@张三` 不是商品链接
+    (SHORT_TOKEN_PATH_RE.test(path) && !/\.html?$/i.test(path));
+  return isTailLink ? before : raw;
 }
 
 /**

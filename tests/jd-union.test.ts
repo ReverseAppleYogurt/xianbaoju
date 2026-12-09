@@ -653,17 +653,42 @@ test("stripTrackingParams：剔除全部 utm_* / jingfen 与 fragment", () => {
   );
 });
 
-test("stripShopMention：尾部 @昵称 只截到 token，中间 @ 原样保留", () => {
+test("stripShopMention：按 path/query 结构判断，ID 后还有 spm/refer_share 也能截", () => {
   const cases: [string, string][] = [
     ["https://u.jd.com/mgj0y5t@Tom", "https://u.jd.com/mgj0y5t"],
     ["https://u.jd.com/mgj0y5t@Tom?x=1", "https://u.jd.com/mgj0y5t"],
-    ["https://item.taobao.com/item.htm?id=123@张三", "https://item.taobao.com/item.htm?id=123"],
+    // 尾部裸 `@`：仍按短链 token 截断
+    ["https://u.jd.com/mgj0y5t@", "https://u.jd.com/mgj0y5t"],
+    [
+      "https://item.taobao.com/item.htm?id=123456789@张三",
+      "https://item.taobao.com/item.htm?id=123456789",
+    ],
     [
       "https://mobile.yangkeduo.com/goods.html?goods_id=123456789@Tom",
       "https://mobile.yangkeduo.com/goods.html?goods_id=123456789",
     ],
-    // 查询里的 `@` 是合法字符，不能被当提及符
+    // M1：ID 后还有归因参数，`@` 仍属于尾部昵称
+    [
+      "https://mobile.yangkeduo.com/goods.html?goods_id=123456789&refer_share_channel=copy_link@Tom",
+      "https://mobile.yangkeduo.com/goods.html?goods_id=123456789&refer_share_channel=copy_link",
+    ],
+    [
+      "https://item.taobao.com/item.htm?id=123456789&spm=a1z10.3.c.w4002-1234.5@Tom",
+      "https://item.taobao.com/item.htm?id=123456789&spm=a1z10.3.c.w4002-1234.5",
+    ],
+    // M2：京东商品直链 path 即 <数字>.html，不依赖 `@` 前是否 token
+    ["https://item.jd.com/100012043978.html@Tom", "https://item.jd.com/100012043978.html"],
+    // 3.cn 路径型短链
+    ["https://3.cn/abc-def@Tom", "https://3.cn/abc-def"],
+    // 查询里的 `@` 是合法字符：没有商品 ID 就不能截（M3）
     ["https://item.jd.com/1.html?x=a@b", "https://item.jd.com/1.html?x=a@b"],
+    ["https://item.jd.com/1.html?x=abcdef@b", "https://item.jd.com/1.html?x=abcdef@b"],
+    [
+      "https://s.click.taobao.com/t?union_lens=abcdef@Tom",
+      "https://s.click.taobao.com/t?union_lens=abcdef@Tom",
+    ],
+    // 3.cn 的 query 里 @ 也不是提及符
+    ["https://3.cn/abc-def?x=a@b", "https://3.cn/abc-def?x=a@b"],
     // F2：host 大小写与默认端口不能影响截断
     ["https://U.JD.COM/mgj0y5t@Tom", "https://U.JD.COM/mgj0y5t"],
     ["https://u.jd.com:443/mgj0y5t@Tom", "https://u.jd.com:443/mgj0y5t"],

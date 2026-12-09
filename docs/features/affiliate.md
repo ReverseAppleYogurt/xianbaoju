@@ -5,7 +5,7 @@
 - 统一入口：`src/lib/affiliate.ts:267` `convertAffiliateLinks(content, opts)`，三平台并行（`:267-380`），单路异常只兜底自身（`guarded` `:259`）
 - 实现：京东 `src/lib/jd-union.ts`（`convertJdShortLinks` / `parseJdShortLinks` `:260` / `readJdUnionConfig`）、拼多多 `src/lib/pdd-union.ts`、淘宝 `src/lib/tb-union.ts`；短链跟随 `src/lib/shortlink.ts`
 - 跳转：`src/app/go/[id]/route.ts`（GET `:32`，302 在 `:97`）
-- 入库：`src/lib/ingest.ts:348-352`（原链）、`:367-385`（转链后原地 UPDATE），调用点 `:360`（5s 预算）
+- 入库：`src/lib/ingest.ts:404-408`（原链）、`:416-430`（转链入库调用，内部原地 UPDATE），调用点 `:416`（5s 预算）
 
 ## 命令
 
@@ -22,8 +22,8 @@ npm run affiliate:report -- --days 7         # 只读报表
 1. **未配置 = 零请求**：三平台各自 `*_ENABLED=1` 且必填项全非空才启用（`.env.example:130-134`）。缺凭据时必须静默跳过，不能抛错阻断采集。
 2. **详情页只渲染 `links[0]`**，因此 `getPost` 必须 `ORDER BY CASE WHEN provider <> '' THEN 0 ELSE 1 END, id ASC`（`src/lib/queries.ts:238`）。删掉这个排序会让转链按钮永久不可见。
 3. **`provider` 非空 = 我方生成的推广链**（`schema.ts:61` 默认 `''`）。`/go` 只拦「`provider` 为空且目标是上游联盟域」的链接（`route.ts:60-69`），一律把 `u.jd.com` 当上游拦回会误杀京东 clickURL。
-4. **短链解析必须防内嵌误判**：`embeddedInOtherUrl`（`jd-union.ts:220-226`）保证 `evil.com/u.jd.com/xxx`、`evil.com/x?u=https://item.jd.com/1.html` 不被当成正文链接。改动正则后必须跑 `tests/golden-snapshot.test.ts` 的 `links-embedded-in-other-url`。
-5. **直链也要转**：`JD_DIRECT_RE`（`jd-union.ts:213-214`）负责 `item/pro.jd.com/<id>.html`，且字符类排除汉字与全角，避免「…html今天10点开抢」把中文吞进 URL。
+4. **短链解析必须防内嵌误判**：`embeddedInOtherUrl`（`jd-union.ts:252-258`）保证 `evil.com/u.jd.com/xxx`、`evil.com/x?u=https://item.jd.com/1.html` 不被当成正文链接。改动正则后必须跑 `tests/golden-snapshot.test.ts` 的 `links-embedded-in-other-url`。
+5. **直链也要转**：`JD_DIRECT_RE`（`jd-union.ts:239-240`）负责 `item/pro.jd.com/<id>.html`，且字符类排除汉字与全角，避免「…html今天10点开抢」把中文吞进 URL。
 6. **`3.cn` 仍标记 `supported:false`**：不猜 token，被既有测试锁定。要改先改测试口径（人工评审）。
 7. **`MAX_LINKS=8` 截断前先保留可转链候选**：`3.cn` 等 `supported:false` 输入不能占满额度饿死第 9 条商品直链；选中后仍按正文顺序返回，展示与既有断言口径不变。
 8. `/go` 的跳转目标必须过 `allowedExternalUrl` + 动态源白名单（`route.ts:71-82`），失败 403；每次跳转 `trackClick`（`:84-95`）。
@@ -68,7 +68,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 - 正文链接经 `/jump?u=...&p=<postId>` 中转：若原链仍是上游联盟归因链（如 `u.jd.com`），且同帖没有已落库的我方推广行（`post_links.provider <> ''`），302 回 `/p/<postId>`，不替上游结算佣金；有推广行时才跳我方 `target_url`，并透传 `X-Jump-Post`。
 - 点击记账只认「本次 302 确实由库内推广行胜出」：推广行命中、推广目标过白名单且等于实际跳转目标时才调用 `trackClick`；上游拦截 / 403 / 429 / 空 `u` / 脏推广链回落都不记，统计失败吞掉不影响跳转。
 - 活动页没有帖子上下文，`renderContent` 传 `opts.jumpJdShortWithoutPost: false` 直连京东短链原链，不生成无 `p` 的假中转；正文与其他调用方默认行为不变。
-- 尾部 `@` / `@昵称` 统一由纯函数 `stripShopMention()`（`src/lib/jd-union-pure.ts`）截断：渲染、`parseTbLinks` / `parsePddLinks` 入库解析、`stripTrackingParams` 共用，避免正文显示干净而 `raw_url` 仍带 `@Tom`；`stripTrackingParams` 先截再解析，`affiliate-store.ts` / `jump-link.ts` 的归一化键因此与干净 URL 收敛到同一行。只有商品/短链 host（`u.jd.com`、`3.cn`、`taobao.com`、`yangkeduo.com` 等）且 `@` 前是 ID/token 时才截，`?x=a@b` 保留。
+- 尾部 `@` / `@昵称` 统一由纯函数 `stripShopMention()`（`src/lib/jd-union-pure.ts`）截断：渲染、`parseTbLinks` / `parsePddLinks` 入库解析、`stripTrackingParams` 共用，避免正文显示干净而 `raw_url` 仍带 `@Tom`；`stripTrackingParams` 先截再解析，`affiliate-store.ts` / `jump-link.ts` 的归一化键因此与干净 URL 收敛到同一行。只处理商品/短链 host（`u.jd.com`、`3.cn`、`taobao.com`、`yangkeduo.com` 等），按 pathname/searchParams 结构判断（query 需带 6 位以上商品 ID，path 需是京东商品直链或短链 token）；ID 后还有 `spm` / `refer_share` 参数也能截，`?x=a@b` 这类合法 query 原样保留。
 - **边界**：`stat_events` 只证明站内发生过点击，不等于成交；收益一律以联盟报表按 `post_N` 对账为准。详见 `docs/BUG经验录.md` 第八十四章。
 
 ## 独立物料广告与不透明跳转（2026-12-07）
