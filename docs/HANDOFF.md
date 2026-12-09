@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=4b3e575 branch=feat/material-click-attribution generated=2026-12-09T09:39:16.967Z -->
-- 采集时间：`2026-12-09T09:39:16.967Z`
-- 采集时 HEAD：`4b3e575`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 0 / behind 0）
-- 工作树：3 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/features/affiliate.md）
+<!-- head=59e1491 branch=feat/material-click-attribution generated=2026-12-09T13:46:22.086Z -->
+- 采集时间：`2026-12-09T13:46:22.086Z`
+- 采集时 HEAD：`59e1491`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 0 / behind 0）
+- 工作树：1 个改动（ M docs/features/affiliate.md）
 - 本地最新验证：`artifacts/verify-20261209-144036.json` mode=`full` ok=`false` commit=`616de78`；失败步骤：format(1)、build(1)
 - 最近提交：
+  - `59e1491` 2026-12-09 17:41:53 +0800 docs(experience): 记录第九十二章短链尾部 @ 口径统一
+  - `12d88c3` 2026-12-09 17:39:26 +0800 docs(experience): 记录不申请京东 sceneId=2 的定策（第九十一章）
   - `4b3e575` 2026-12-09 17:10:18 +0800 docs(handoff): 线上锚点更新为 5c19af8
   - `3b89845` 2026-12-09 16:53:25 +0800 docs(handoff): 登记 7ada481 上线、v0.9.38 发布与 CD 纯文档跳过二次复发
   - `5c19af8` 2026-12-09 16:52:50 +0800 fix(affiliate): 区分 query 合法 @ 与尾随提及
-  - `88f1425` 2026-12-09 16:46:35 +0800 fix(affiliate): 按 path/query 结构截断短链 @昵称
-  - `7ada481` 2026-12-09 16:29:37 +0800 fix(affiliate): 统一短链 @昵称 截断与归一化
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -56,7 +56,7 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 
 | 工作线 | 位置 | 状态 | 接手前必须确认 |
 | --- | --- | --- | --- |
-| 物料广告点击归因 / 佣金链接 | `master` @ `5c19af8`（线上，v0.9.38） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿 | 残余 P0 只剩三家真实凭据；京东 `sceneId=2` 已定策不用（经验第九十一章），主站 SKU 无佣金是取舍 |
+| 物料广告点击归因 / 佣金链接 | `master` @ `5c19af8`（线上，v0.9.38） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿。淘宝联盟：27939 已批（2026-12-09 网关实测），物料广告位已启用（`TB_MATERIAL_ENABLED=1` + `TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade`，频道页品类筛选下真实渲染，`/link` token 302 到 uland）；正文同款转链不可行（27939 为关键词搜索型，无单商品直转） | 京东 `sceneId=2` 已定策不用（经验第九十一章）；淘宝收益归因以阿里妈妈后台报表为准（待核对）；拼多多仍未启用 |
 | 主线发布 | `master` @ `5c19af8` → 线上 `.deploy-anchor` | `.deploy-anchor`/`scheduled-deploy.last`/`bluegreen.active` 均为 `5c19af8`，health=200 | 回滚按 CD 手册；勿强推 master |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 

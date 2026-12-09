@@ -93,19 +93,18 @@ npm run affiliate:report -- --days 7         # 只读报表
 
 ### 已知坑
 
-- 淘宝 27939 物料接口当前可用，但 `item.convert` / `general.link.convert` / `item.click.extract` / `general.link.parse` 均返回业务码 11；旧数字商品 ID 不再可转，别重复走这条路。没有新权限或官方授权前不要恢复「正文同款」宣称。
+- 淘宝 27939 物料接口**已获批**（2026-12-09 生产网关实测：`material.optional.upgrade` + `q` 返回 success，`total_results≈9.8万`；`item.info.get` 对照返回业务码 15 而非权限码 11）；`item.convert` / `general.link.convert` 等邀约制转链接口仍业务码 11。**27939 是关键词搜索型接口，不支持单商品直转**（只传 `item_id` 报「参数 q 与 cat 不能都为空」），且物料 `item_id` 是加密串、无法与正文数字 ID 匹配——因此正文同款转链依旧不可启用，别再尝试。
 - `TB_MATERIAL_METHOD` 不猜默认值：方法名按权限包发放，猜错只是业务错误。
-- `LINK_TOKEN_SECRET` 与 `TB_MATERIAL_*` 已进 `.env.example` 与 `deploy/generate-secrets.mjs`；本次未写生产 `.env.local`、未部署。
+- `LINK_TOKEN_SECRET` 与 `TB_MATERIAL_*` 已进 `.env.example` 与 `deploy/generate-secrets.mjs`。
 
-### 开通淘宝物料广告位（操作流程，仅人类执行）
+### 开通淘宝物料广告位（已于 2026-12-09 执行完成）
 
-> 本节只记录可执行步骤；AI 不执行生产写入、部署或真实接口请求。
+> 原「仅人类执行」流程经用户明确授权后由 AI 代执行（2026-12-09）；以下为已落地的现场口径。
 
-1. **确认权限与方法名**：在淘宝联盟后台确认账号已开通物料 API 权限，并取到实际下发的 `TB_MATERIAL_METHOD`；不要猜方法名（`item.convert` / `general.link.convert` 等旧方法当前返回业务码 11）。
-2. **配置物料与网关参数**：在服务端 env 设置 `TB_UNION_APP_KEY`、`TB_UNION_APP_SECRET`、`TB_UNION_ADZONE_ID`、`TB_UNION_API_URL`（默认 `https://eco.taobao.com/router/rest`，必须是 https 公网地址）、`TB_UNION_QPS`、`TB_UNION_CACHE_TTL_MS`，并设 `TB_MATERIAL_ENABLED=1`、`TB_MATERIAL_METHOD=<权限包方法名>`。这些都是服务端变量；未配置或方法名为空时组件返回 null，既不请求淘宝也不渲染广告位。
-3. **配置跳转签名密钥**：用 `node deploy/generate-secrets.mjs` 生成（或轮换）`LINK_TOKEN_SECRET`，只放服务端 env；禁止改成 `NEXT_PUBLIC_*`、禁止硬编码或提交。生成器带 `--force` 会一并轮换其它密钥并作废旧会话/订阅，轮换须由人类决定。
-4. **由人类授权部署**：确认上述变量进入生产 `.env.local` 后，由人类授权并按部署手册更新服务；AI 不代写生产、不代部署、不推送。
-5. **验证站内点击归因**：打开有该广告位的频道页（类目须在食品/母婴/家电/数码/家居/美妆白名单内），点任意卡片走 `/link/<token>` 跳到淘宝；查询 `stat_events` 应看到 `kind='ui_click'`、`target_type='link'`、`channel_slug=<类目>`、`extra` 含 `{"feature":"tb-material","category":"<类目>"}` 的新行。
-6. **核对联盟收益**：到淘宝联盟后台按同一时间窗核对点击、订单与佣金；`stat_events` 只能证明站内广告位发生点击，不能证明成交，收益口径以联盟报表为准。
+1. **权限与方法名**：27939 已批（见上）；`TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade` 实测可用。
+2. **服务端 env**：`TB_UNION_APP_KEY` / `TB_UNION_APP_SECRET` / `TB_UNION_ADZONE_ID` 早在 2026-12-04 已写入；本次追加 `TB_MATERIAL_ENABLED=1` 与 `TB_MATERIAL_METHOD`（备份 `/srv/xianbaoju/.deploy-backup/env-bak-tb-20261209T213529Z/`）。
+3. **容器重建**：`docker compose --env-file .env.local up -d --no-deps --force-recreate web-g` 先备后主，两容器 `printenv` 均 2 个 `TB_MATERIAL_*`，health 200，公网 200。踩坑记录：经 PowerShell→ssh 直传的 `printf "\n...\n"` 反斜杠被吃成字面 `n`，追加变成一行垃圾变量；必须用脚本文件（scp 后 bash 执行）或 base64 方式改远程文件。
+4. **端到端验证**：`/c/baicai?category=food|digital|beauty` 均 200 且渲染「相关好物 · 广告」（各 8 个 `/link/` token）；抽一个 token 请求 `/link/<token>` 得 302 → `uland.taobao.com`，query 只有加密 `e` 参数（归因位封装其中，URL 层不可见）。
+5. **收益归因核对（待办，人类）**：联盟后台点击报表是 adzone 归因的最终判据；先在 `/c/<slug>?category=<品类>` 页产生几次点击，再到阿里妈妈后台按时间窗核对 adzone `116355150401` 的点击数。`stat_events` 的 `kind='ui_click'`、`target_type='link'` 只证明站内点击。
 
 - 未配置时：`TB_MATERIAL_ENABLED !== "1"` 或 `TB_MATERIAL_METHOD` 为空即零请求零渲染；没有渲染就没有点击，也不会产生收入。
