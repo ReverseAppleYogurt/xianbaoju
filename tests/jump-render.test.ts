@@ -111,3 +111,32 @@ test("renderContent：opts=false 即使误传 activity.id 也不生成带 p 的�
   assert.ok(!out.includes("/jump?"));
   assert.ok(!out.includes("p=4242"));
 });
+
+test("renderContent：短链尾部的 @ 不进 href（正文提及符），@ 留在链接外", () => {
+  // 线上复现：正文 `https://u.jd.com/mgj0y5t@` 被整体当 URL，/jump 302 到带 @ 的错链，
+  // 用户落到京东首页。尾部 @ 必须剥离，否则 href 里出现 mgj0y5t%40。
+  const token = "https://u.jd.com/mgj0y5t";
+  const expected = `href="/jump?u=${encodeURIComponent(token)}&amp;p=12345"`;
+  const out = renderContent("好价 https://u.jd.com/mgj0y5t@ 速冲", 12345);
+  assert.ok(out.includes(expected), `href 应指向不带 @ 的短链：${out}`);
+  assert.ok(out.includes(`>${token}</a>`), "锚文本必须是短链本体");
+  assert.ok(!out.includes("%40"), "href 里不能出现编码后的 @");
+});
+
+test("renderContent：短链紧贴 @昵称 时只链接 token，@昵称 留在链接外", () => {
+  const out = renderContent("https://u.jd.com/mgj0y5t@张三", 12345);
+  const token = "https://u.jd.com/mgj0y5t";
+  assert.ok(out.includes(`href="/jump?u=${encodeURIComponent(token)}&amp;p=12345"`));
+  // segmentContent 会在链接后断行，所以锚点后紧跟 `@` 再加 <br />，@张三 全部在 <a> 之外
+  assert.ok(out.includes(`>${token}</a>@`), `@ 应在链接外：${out}`);
+  assert.ok(out.includes("张三"), "昵称文本要保留");
+  assert.ok(!out.includes("%40"));
+});
+
+test("renderContent：URL 中间/查询里的合法 @ 不被误删（不回归）", () => {
+  const url = "https://item.jd.com/1.html?x=a@b";
+  const out = renderContent(url, POST_ID);
+  assert.ok(out.includes(jumpHref(url)), `中间 @ 必须保留：${out}`);
+  assert.ok(out.includes("a%40b"), "encodeURIComponent 应把中间 @ 编成 %40");
+  assert.ok(!out.includes("a%2540b"), "不能重复编码");
+});

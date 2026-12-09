@@ -51,8 +51,16 @@ export function absoluteJumpLinks(html: string, base: string): string {
  */
 const URL_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/g;
 
-/** 紧贴 URL 的 ASCII 尾标点（全角标点不在 URL 字符集内，无需处理） */
-const URL_TRAILING_RE = /[.,;:!?'"]+$/;
+/**
+ * 紧贴 URL 的 ASCII 尾标点（全角标点不在 URL 字符集内，无需处理）。
+ *
+ * 额外剥离尾部 `@`：转发文案常写成 `https://u.jd.com/mgj0y5t@` 或
+ * `https://u.jd.com/mgj0y5t@张三`，这里的 `@` 是提及符/分隔符而非 URL 的一部分。
+ * `@` 在 URL_RE 字符集内（userinfo 需要），若不在此剥离就会进 href，
+ * `/jump` 会 302 到带尾 `@` 的错链，用户落到平台首页/频控页。
+ * 只处理末尾，路径/查询里的合法 `@`（userinfo、`?x=a@b`）不受影响。
+ */
+const URL_TRAILING_RE = /[.,;:!?'"@]+$/;
 
 /**
  * 步骤符：教程类文案用 ①②③ / ➠➡ 串起多个动作，前端按步断行才读得下去。
