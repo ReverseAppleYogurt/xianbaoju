@@ -4550,3 +4550,52 @@
 ### 91.6 一句话
 
 > 平台权限是平台给的，取舍是自己定的：决定不用 `sceneId=2`，就把「主站 SKU 无佣金」同时写进代码闸门、功能地图和运维判据，别让它每周以「待申请权限」的形式重新出现。
+
+## 九十二、短链尾部的 @：渲染、解析、归一化三处口径必须一致（2026-12-09）
+
+> 用户报 `https://u.jd.com/mgj0y5t@` 点开落到京东首页/无法访问。这不是平台风控，而是站内把尾部 `@` 当成了 URL 路径：`URL_RE` 包含 `@`，尾标点清理漏了 `@`，`/jump` 302 到带 `%40` 的错链；淘系/拼多多入库解析也保留 `@`，导致 `post_links.raw_url` 与点击侧归一化键对不上，佣金链路同时失效。本章记录从「只修渲染」到「共享纯函数 + 结构判断」的收敛过程，以及多 Agent 评审如何抓出「测试 fixture 迁就实现」。
+
+### 92.1 先分层：浏览器地址、渲染链接、入库 raw_url 是三件事
+
+- `https://0.0.0.0:3000/p/...` 的 `ERR_ADDRESS_INVALID` 是浏览器目标地址问题：`0.0.0.0` 是服务端监听通配地址，不是客户端可连地址；本机 3000 没有服务时，改成 `127.0.0.1` 也只会 connection refused。线上 `https://xianbaoju.com/p/367244` 可正常打开，与本 bug 无关。
+- 真正的 `@` 链路：`src/lib/html.ts:52` 的 `URL_RE` 允许 `@`，`:63` 的 `URL_TRAILING_RE` 只剥 `.,;:!?'"`，`:128` 的 `renderInline` 把整段 `.../mgj0y5t@Tom` 写进 `/jump?u=...%40Tom`。
+- 活动页 `renderContent(..., { jumpJdShortWithoutPost: false })` 不经过 `/jump`，直接把带 `@` 的原链交浏览器；RSS 的 `absoluteJumpLinks` 同样把坏链外发。
+- 淘系/拼多多入库侧 `src/lib/tb-union.ts:154`、`src/lib/pdd-union.ts:143` 只清 `[.,;:]`，`@Tom` 进入 `rawUrl`；而 `src/lib/jd-union.ts:342` 的 `stripTrackingParams` 又被 `affiliate-store` 与 `jump-link` 当作精确匹配键。**只修渲染会让入库键继续带 `@`，只修解析会让 href 继续带 `%40`。**
+
+### 92.2 修复演进：从「剥尾标点」到「按 host/path/query 结构判断」
+
+- `f6fd700` 先把 `@` 加进 `URL_TRAILING_RE`，解决 `.../mgj0y5t@`；独立 Reviewer 随即指出 `.../mgj0y5t@Tom` 仍漏，`06d1b99` 增加 path-only 的短链 mention 截断。
+- Supervisor 又发现 `06d1b99` 的 `SHORT_LINK_HOSTS` 四行数组不符合 Prettier，`cc1e905` 只做格式修正；这说明**格式门禁必须和测试一起跑**，不能只看 `tsc`/`eslint`。
+- `7ada481` 把逻辑抽到 `src/lib/jd-union-pure.ts:177` 的 `stripShopMention`，渲染、TB/PDD 解析、`stripTrackingParams` 三处共用；但 Reviewer 继续指出 `goods_id=...&refer_share_channel=...@Tom`、`item.jd.com/<id>.html@Tom`、`?x=abcdef@b` 等边界。
+- `88f1425` 改成 path/query 结构判断，`5c19af8` 再补「ID 后 query 的合法 `@` 不能被误截」的区分；最终 `stripShopMention` 的规则是：
+  - host 白名单见 `src/lib/jd-union-pure.ts:96`，先 `toLowerCase` + 去尾点；userinfo、非白名单、非法 URL 原样返回；
+  - path 分支：3.cn 非空 path、京东 `/数字.html`、6+ 短链 token；排除 `item.htm(l)`；
+  - query 分支：必须存在 6 位以上商品 ID，且最后一项是商品 ID / `spm`/`refer_share_*`/`abbucket` 等追踪参数，或长度 ≥6 且含 `_ . -` 的长值；`?id=1&x=a@b` 这类短值合法 `@` 保留（`src/lib/jd-union-pure.ts:139`、`:207`）；
+  - 返回值必须是入参前缀，保证 `renderInline` 的 `match[0].slice(raw.length)` 不丢字。
+
+### 92.3 多 Agent 真正抓到的两类问题
+
+- **ASCII 昵称不是中文昵称的附赠**：第一版只处理尾部裸 `@`，Reviewer 用 `@Tom`/`@123` 证明 `URL_RE` 会整段吞掉；必须按「短链 path token」或「商品 ID + query」判断，不能只靠「URL 末尾是不是 `@`」。
+- **测试 fixture 不能迁就实现**：中间一版为了让「ID 后 query 的 `@` 也截断」通过，把既有 `goods_id=987654321&x=a@b` / `id=654321987&x=a@b` 改成了无 ID 的 `?x=a@b`，并删掉 `goodsId`/`itemId` 断言。Validator 与 Supervisor 对比 `88f1425→5c19af8` 的 diff 后抓出，`5c19af8` 精确恢复原 fixture 与断言，只保留新增 M1/M2/M3 用例。**判断测试是否被弱化，不能看「测试全绿」，要看既有 fixture/断言是否被改、assert 数与 `test(` 数是否异常。**
+
+### 92.4 验证证据与最终状态
+
+- 定向测试：`tests/affiliate.test.ts`、`tests/jd-union.test.ts`、`tests/jump-render.test.ts`、`tests/jump.test.ts`、`tests/ingest.test.ts`、`tests/lib.test.ts`、`tests/golden-snapshot.test.ts` → `197/197 pass, 0 fail`。
+- 门禁：Prettier 对改动文件 exit 0；`tsc --noEmit` exit 0；`eslint` 改动 TS 文件 0 error（仅既有 `_host` unused warning）。
+- 提交：代码修复 `5c19af8` 已在 `origin/master`；当前 HEAD `4b3e575` 为后续 HANDOFF 文档提交，`src/`/`tests/` 与 `5c19af8` 一致，工作树干净。
+- 未跑：`npm run verify -- --full`、同 SHA 的 CI/Docker/E2E/CD、部署与线上锚点核对；因此本章只能证明代码级修复，不能证明“线上已生效”。
+
+### 92.5 未覆盖项与建议
+
+1. **path + query 组合仍漏截**：`https://item.jd.com/100012043978.html?spm=...@Tom` 目前 query 分支要求 `searchParams` 里有商品 ID，path 型 `.html` 不算，`@Tom` 仍会进 rawUrl/href。
+   - **建议**：`hasProductId` 增加 `|| JD_ITEM_PATH_RE.test(prefix.pathname)`；补 `item.jd.com/<id>.html?spm=...@Tom` 正例，并确认 `item.jd.com/1.html?x=a@b` 仍保留。
+2. **两条启发式分支缺正例**：`QUERY_MENTION_KEY_PREFIXES`（`utm_source` 等）与「值 ≥6 且含 `_ . -`」没有测试锁定，删掉也可能全绿。
+   - **建议**：补 `?id=123456789&utm_source=wx@Tom`、`?id=123456789&x=copy_link@Tom` 两条正例，并明确后者截断为预期。
+3. **启发式固有误判**：`?id=...&ns=abc@b` 可能误截；`?id=...&foo=bar@Tom` 可能漏截；多 `@`、`%40` 编码提及、尾部 `&` 未覆盖。
+   - **建议**：保持当前启发式，补测试矩阵并在 `docs/features/affiliate.md:71` 写明边界；线上出现 `_wv`/`_wvx` 等末项时再加入白名单。
+4. **外循环证据缺失**：本轮未跑 full verify/CI，未核对 `5c19af8`/`4b3e575` 的同 SHA workflow。
+   - **建议**：在干净工作树跑 `npm run verify -- --full`，再按四件套核对 CI/Docker/E2E/CD；通过前不要宣布放行或部署。
+
+### 92.6 一句话
+
+> `@` 是 URL 的合法字符，不是天然标点：只改渲染会让入库 `raw_url` 继续带 `@`，只改解析会让 href 继续带 `%40`；三处共用一个纯函数、用真实 fixture 锁边界、让独立 Reviewer/Supervisor 看 diff 而不是自评，才是收口。
