@@ -4816,3 +4816,59 @@
 - **仍阻断**：17:00 折扣日报的生产 env 仍只有 `ONEBOT_*`，缺 `QMSG_KEY/QMSG_GROUP`；19:00 恢复不代表 17:00 恢复。
 - **跨会话同步**：`docs/HANDOFF.md` §2 已标记 19:00 恢复、17:00 仍阻断；`docs/人工待办.md` #25 已标记完成；IDE 项目记忆同步恢复证据与提交 SHA。
 - **教训**：「WebUI 显示登录成功」只是第一层；必须同时验容器监听、容器间 TCP、带鉴权的业务状态与 dry-run，四层都过才能说日报恢复。
+
+## 九十八、唯品会 PID 接入：先落渠道配置与可见性，别把「有 PID」当成「能转链」（2026-12-10）
+
+### 98.1 现象与误判
+
+- 用户提供唯品会联盟 PID `76ce2071055391eda1b7f7a5142ae6a0`，媒体 `209466 / 线报局`、推广位 `线报局网站` 已在唯品会后台审核通过，要求「接进线报局的唯品会渠道配置」。
+- 最容易犯的错：看到 PID 就以为能像京东/淘宝联盟一样直接转链。实际 PID 只是推广位标识；唯品会联盟 API 还需要机构账号、企业开发者认证、商务对接与 OAuth 授权，四者缺一不可。
+- 本轮只拿到 PID，没有 appkey/appsecret/回调，也没有确定要立即做完整 API，因此必须把「配置接入」与「API 转链」拆成两个范围，不能混做。
+
+### 98.2 平台门槛（现场核对）
+
+- `union.vip.com` 接入文档：渠道商与工具商均需「机构方式」接入；VOP 开发者认证必须选「企业开发者」；接入前必须与商务对接并主动联系审核，否则系统无法自动过审；账号类型注册后不可修改，注册错只能用新手机号重来。
+- API 2.0：搜索接口仅限传入合规 `Openid`，否则只返回约 10% 基础货池且无个性化排序；订单接口里 `chanTag` 需要媒体绑定过的 PID、`statParam` 需要审核通过的 appkey、`openId` 需要完成 OAuth 授权才会返回。
+- 结论：PID 只解决「推广位/归因」的一部分，不解决「能不能调接口」；没有企业主体与商务对接时，不应先写完整转链代码。
+
+### 98.3 决策：先做范围 A，不做范围 B
+
+- **范围 A（本轮）**：只接 PID 配置与可见性，零请求。不改 `AffiliateProvider` / `LABELS` / 第四个 provider task，不写 `post_links`，不调用唯品会 API。
+- **范围 B（后续）**：完整 API 转链。需要企业主体、appkey/appsecret、OAuth 回调、权限包与商务审核，另立变更，不在本轮偷跑。
+- **真实 PID 不进仓库**：仓库只留空占位，真实值由运维写部署机 `.env.local`；`.env.example` 属 `constraints.json` 的禁读路径且不在 `writeAllow`，本轮不改，避免被 `check-diff-scope` 拦下。
+
+### 98.4 实现落点
+
+- `src/lib/vip-union.ts`：新增 `readVipUnionConfig()`，只读 `process.env`；`VIP_UNION_ENABLED !== "1"` 或缺 `VIP_UNION_PID` 时返回 `null`，零网络、零副作用。
+- `scripts/affiliate-check.mjs`：`ENV_KEYS` 增加两个 VIP 键，配置解析增加「唯品会 已启用（PID 已配置；API 转链未接入）/ 未启用」；PID 沿用 `mask()` 脱敏。
+- `tests/affiliate.test.ts`：新增 1 个用例，覆盖未启用、只有 PID、只有开关、trim 后返回 PID 四种路径；夹具使用合成值，不写真实 PID。
+- `docs/features/affiliate.md`：新增唯品会配置章节，写明范围边界与「未配置 = 零请求」。
+- `deploy/generate-secrets.mjs`：只加 `VIP_UNION_ENABLED=` / `VIP_UNION_PID=` 空占位与注释，不放真实值。
+
+### 98.5 验证与独立复核
+
+- 本地：`tests/affiliate.test.ts` 35/35、`npm test` 800/800、`format:check` / `lint` / `typecheck` exit 0、`check-constraints` PASS、`check-diff-scope --base HEAD` 8/8、`npm run verify` quick 9/9（`mode=quick`，不能当放行证据）。
+- `affiliate:check` 实测输出：`VIP_UNION_PID 76ce***e6a0 (len=32)`、`唯品会 已启用（PID 已配置；API 转链未接入）`；京东未配置导致 exit 1 是既有门槛，不是本次回归。
+- 独立 Validator：`pass`。认为新增 `vip-union.ts` 不属过度实现，理由是与 jd/pdd/tb 的 `read*UnionConfig` 契约一致、可被 TS 测试直接复用、文件仅 23 行且无网络副作用；不盲从 Reader「可以不加文件」的结论。
+- 独立 Supervisor：`compliant`。确认只改 5 个授权文件、未碰并发会话的经验/索引文档、未改 rules/校验器/`.env.example`、未提交未部署；同时指出 800/800 日志在其核验时缺失，属于证据留存问题，不能算独立复核通过。
+- 证据：`artifacts/vip-pid-evidence-summary.txt`、`artifacts/vip-pid-npm-test.log`、`artifacts/verify-20261209-233203.json`。
+
+### 98.6 可复用规则
+
+1. **有 PID ≠ 能转链**：先查平台 API 的机构/企业/商务/OAuth 门槛，再决定是否写转链代码。
+2. **配置可见性 ≠ 网络调用**：没有 appkey 时只做 `null` 语义与状态展示，必须保持「未配置 = 零请求」。
+3. **真实渠道值不进仓库**：只在部署机 `.env.local`，仓库留空占位；测试夹具用合成值。
+4. **不要为了「看起来接好了」改 provider 联合类型**：新增 `AffiliateProvider`、`LABELS` 或第四个 task 会同时改变落库、`/go` 语义与既有断言，收益却为零。
+5. **跨会话可见性五处**：经验录、症状索引、总索引、功能地图、IDE 记忆；生成物必须与生成脚本同提交，不能只手改索引。
+
+### 98.7 未覆盖项与建议
+
+1. **未跑 `--full` / 远端 CI / Docker / E2E**：建议合并前用干净 runner 跑 `npm run verify -- --full`，并以 CI/Docker/E2E/CD 同 SHA 全绿作为放行条件；本地 `mode=quick` 不作放行证据。
+2. **未写生产 `.env.local`**：建议先备份 `/srv/xianbaoju/.env.local`，再写入 `VIP_UNION_ENABLED=1` 与 `VIP_UNION_PID=<真实值>`，`restart` 即可（不是 `NEXT_PUBLIC_*`，无需 rebuild），最后跑 `npm run affiliate:check` 验证脱敏输出。
+3. **未申请唯品会 API**：建议先发商务邮件确认类目费率、审核周期与默认 QPS/日调用上限，再决定是否补企业开发者认证与 OAuth 回调，不要先写代码等审核。
+4. **`.env.example` 未同步**：属于禁读且不在 `writeAllow`，建议人类明确批准后补两个空占位，或只保留 `deploy/generate-secrets.mjs` 的占位并文档说明。
+5. **PID 绑定状态需人工确认**：后台显示推广位已审核通过，但仍建议在「推广位管理」核对 PID 已绑定媒体；订单接口的 `chanTag` 依赖这一步。
+
+### 98.8 一句话
+
+> PID 只是推广位，不是转链接口；先把配置、脱敏与零请求不变量落稳，等企业主体、商务对接与 OAuth 齐了，再做真正的 API 转链。

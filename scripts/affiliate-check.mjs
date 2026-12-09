@@ -23,6 +23,7 @@ import {
 } from "../src/lib/jd-union.ts";
 import { readPddUnionConfig } from "../src/lib/pdd-union.ts";
 import { readTbUnionConfig } from "../src/lib/tb-union.ts";
+import { readVipUnionConfig } from "../src/lib/vip-union.ts";
 
 const ENV_KEYS = [
   "JD_UNION_ENABLED",
@@ -33,6 +34,8 @@ const ENV_KEYS = [
   "JD_UNION_POSITION_ID",
   "JD_UNION_API_URL",
   "JD_UNION_SCENE_ID",
+  "VIP_UNION_ENABLED",
+  "VIP_UNION_PID",
 ];
 
 const jd = readJdUnionConfig();
@@ -79,6 +82,9 @@ console.log("\n=== 配置解析 ===");
 console.log(`京东   ${jd ? "已启用" : "未启用（缺项或 JD_UNION_ENABLED≠1）"}`);
 console.log(`拼多多 ${readPddUnionConfig() ? "已启用" : "未启用（缺项或 PDD_UNION_ENABLED≠1）"}`);
 console.log(`淘宝   ${readTbUnionConfig() ? "已启用" : "未启用（缺项或 TB_UNION_ENABLED≠1）"}`);
+console.log(
+  `唯品会 ${readVipUnionConfig() ? "已启用（PID 已配置；API 转链未接入）" : "未启用（缺项或 VIP_UNION_ENABLED≠1）"}`
+);
 
 if (!jd) {
   console.log(

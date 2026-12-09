@@ -74,6 +74,11 @@ const SYMPTOMS = [
     "九十四",
     "看落地形态与推广位归属，不看来源标签；scene1 只转活动页/京粉 detail，备份后 dry-run 再 apply，302 到 union-click 才算真验收",
   ],
+  [
+    "唯品会 PID / 联盟渠道配置 / 有 PID 但不能转链",
+    "九十八",
+    "PID 只是推广位；API 需机构账号 + 企业开发者 + 商务对接 + OAuth，先落配置与零请求可见性",
+  ],
 ];
 
 const parseChapters = () => {

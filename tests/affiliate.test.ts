@@ -22,6 +22,7 @@ import {
   signTopParams,
 } from "../src/lib/tb-union.ts";
 import type { TbUnionConfig } from "../src/lib/tb-union.ts";
+import { readVipUnionConfig } from "../src/lib/vip-union.ts";
 import { extractJdaUrl, isJdLandingPage, resolveShortLink } from "../src/lib/shortlink.ts";
 
 /* ---------------- 公共夹具 ---------------- */
@@ -89,6 +90,8 @@ const AFFILIATE_ENV_KEYS = [
   "TB_UNION_APP_SECRET",
   "TB_UNION_ADZONE_ID",
   "TB_UNION_METHOD",
+  "VIP_UNION_ENABLED",
+  "VIP_UNION_PID",
 ];
 
 async function withEnv<T>(vars: Record<string, string>, fn: () => T | Promise<T>): Promise<T> {
@@ -207,6 +210,24 @@ test("拼多多：未配置零请求；配置齐全才启用", async () => {
       assert.ok(config);
       assert.equal(config?.apiUrl, "https://gw-api.pinduoduo.com/api/router");
       assert.equal(config?.methodPromotion, "pdd.ddk.goods.promotion.url.generate");
+    }
+  );
+});
+
+test("唯品会：未启用或缺 PID 时禁用，启用后只暴露脱敏配置且零请求", async () => {
+  await withEnv({}, () => {
+    assert.equal(readVipUnionConfig(), null, "未启用必须禁用");
+  });
+  await withEnv({ VIP_UNION_PID: "0123456789abcdef0123456789abcdef" }, () => {
+    assert.equal(readVipUnionConfig(), null, "只有 PID 而没有开关也必须禁用");
+  });
+  await withEnv({ VIP_UNION_ENABLED: "1" }, () => {
+    assert.equal(readVipUnionConfig(), null, "只有开关而没有 PID 也必须禁用");
+  });
+  await withEnv(
+    { VIP_UNION_ENABLED: "1", VIP_UNION_PID: "  0123456789abcdef0123456789abcdef  " },
+    () => {
+      assert.deepEqual(readVipUnionConfig(), { pid: "0123456789abcdef0123456789abcdef" });
     }
   );
 });

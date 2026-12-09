@@ -108,3 +108,10 @@ npm run affiliate:report -- --days 7         # 只读报表
 5. **收益归因核对（待办，人类）**：联盟后台点击报表是 adzone 归因的最终判据；先在 `/c/<slug>?category=<品类>` 页产生几次点击，再到阿里妈妈后台按时间窗核对 adzone `116355150401` 的点击数。`stat_events` 的 `kind='ui_click'`、`target_type='link'` 只证明站内点击。
 
 - 未配置时：`TB_MATERIAL_ENABLED !== "1"` 或 `TB_MATERIAL_METHOD` 为空即零请求零渲染；没有渲染就没有点击，也不会产生收入。
+
+## 唯品会联盟 PID 配置（2026-12-09）
+
+- 渠道配置：`VIP_UNION_ENABLED=1` + `VIP_UNION_PID=<联盟推广位 PID>`，读取实现 `src/lib/vip-union.ts:readVipUnionConfig()`；任一缺失即返回 null，保持「未配置 = 零请求」不变量。
+- 自检：`npm run affiliate:check` 会打印「唯品会 已启用（PID 已配置；API 转链未接入）/ 未启用」；PID 按脱敏规则显示，不回显完整值。
+- 范围边界：本次只接入 PID 配置与可见性，不新增 `AffiliateProvider` 枚举、不改 `post_links` 语义、不调用唯品会 API，也不产生推广链接。媒体与推广位已在唯品会联盟后台审核通过，但完整 API 转链仍缺企业开发者认证、商务审核与 OAuth 授权，需另立变更。
+- 部署 env：需在本地 `.env.local` 与生产 `/srv/xianbaoju/.env.local` 设置上述两项；`.env.example` 同步待补（该文件属禁读路径，需人类确认后再改）。

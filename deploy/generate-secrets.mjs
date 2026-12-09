@@ -146,6 +146,10 @@ const content = [
   "# 物料凭据复用 TB_UNION_APP_KEY / TB_UNION_APP_SECRET / TB_UNION_ADZONE_ID",
   "TB_MATERIAL_ENABLED=",
   "TB_MATERIAL_METHOD=",
+  "# 唯品会联盟：当前只接 PID 配置，完整转链 API（企业开发者/商务/OAuth）未接入",
+  "# 真实 PID 由运维写入部署机 .env.local，不进仓库",
+  "VIP_UNION_ENABLED=",
+  "VIP_UNION_PID=",
   "",
 ].join("\n");
 
