@@ -190,3 +190,35 @@ test("renderContent：短链 query 里的 @ 不被截断（回归）", () => {
   assert.ok(shortOut.includes(jumpHref(short)), `query @ 不能被截断：${shortOut}`);
   assert.ok(shortOut.includes("a%40b"), "query @ 应编码为 %40");
 });
+
+test("renderContent：淘宝/拼多多商品直链尾部 @昵称 也只链接干净 URL", () => {
+  const cases: [string, string][] = [
+    [
+      "https://item.taobao.com/item.htm?id=123456789@张三",
+      "https://item.taobao.com/item.htm?id=123456789",
+    ],
+    [
+      "https://mobile.yangkeduo.com/goods.html?goods_id=123456789@Tom",
+      "https://mobile.yangkeduo.com/goods.html?goods_id=123456789",
+    ],
+  ];
+  for (const [input, clean] of cases) {
+    const out = renderContent(input, POST_ID);
+    assert.ok(out.includes(jumpHref(clean)), `href 应只含干净 URL：${out}`);
+    assert.ok(out.includes(`>${clean}</a>`), `锚文本必须是干净 URL：${out}`);
+    assert.ok(!out.includes("%40"), `href 里不能出现编码后的 @：${out}`);
+  }
+});
+
+test("renderContent：大写 host 与默认端口 :443 不影响 @昵称 截断（F2 回归）", () => {
+  const cases: [string, string][] = [
+    ["https://U.JD.COM/mgj0y5t@Tom", "https://U.JD.COM/mgj0y5t"],
+    ["https://u.jd.com:443/mgj0y5t@Tom", "https://u.jd.com:443/mgj0y5t"],
+  ];
+  for (const [input, clean] of cases) {
+    const out = renderContent(input, POST_ID);
+    assert.ok(out.includes(jumpHref(clean)), `href 应只含 token：${out}`);
+    assert.ok(out.includes(`>${clean}</a>`), `锚文本必须是 token：${out}`);
+    assert.ok(!out.includes("%40"), `href 里不能出现编码后的 @：${out}`);
+  }
+});

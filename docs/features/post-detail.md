@@ -7,7 +7,7 @@
 - 详情页操作区只保留登录态服务端收藏（`toggleFavoriteAction` → `/favorites`），未登录点击跳转登录；原来的游客「标记兴趣」（`star-button.tsx`，写 localStorage）已移除，旧的本机星标不会自动迁移到收藏；外链直接用 `<a target="_blank" rel="nofollow ...">` 打开，已移除「即将离开本站」确认弹层。
 - 登录用户打开详情页会调用 `markRead(user.id, post.id)` 写入浏览足迹（`/footprints`），游客不写；足迹写失败被 catch 掉，不影响正文渲染。详见 `footprints.md`。
 - 数据：`src/lib/queries.ts` 的 `getPost`（`:226-258`）、`getComments`（`:260-268`）、`getRelated`、`isFavorited`
-- 渲染：正文 `src/lib/html.ts` 的 `renderContent`（`:78-86`）；图集 `src/components/post-gallery.tsx`（客户端灯箱）
+- 渲染：正文 `src/lib/html.ts` 的 `renderContent`（`:99-111`）、`renderInline`（`:119-135`）；图集 `src/components/post-gallery.tsx`（客户端灯箱）
 
 ## 命令
 
@@ -23,11 +23,12 @@ npm run e2e                                    # 详情页交互（灯箱、评�
 1. **图集 SQL 固定**：`WHERE post_id = ? AND status = 'ok' ORDER BY sort ASC, id ASC LIMIT 9`（`queries.ts:242-247`），取回后还要过 `isStorableImage`（`:248`）。
 2. **老帖回退只有一个分支**：`post_images` 为空时回退 `posts.image` 成单元素图集，且必须同样过 `isStorableImage`（`:249-256`）。历史上 `posts.image` 是绕过 `post_images` 校验的旁路，别重新打开它。
 3. **只渲染 `links[0]` 作为主按钮**（`page.tsx:131-132`、`:264-273`），其余链接在 `links.slice(1)`（`:286-295`）。因此 `getPost` 必须让 `provider <> ''` 的转链行排最前（`queries.ts:238`），否则转链按钮在页面上永远不可见。
-4. **正文安全模型是「纯文本入参 + 全量转义 + 白名单 URL」**（`html.ts:94-106`、`:148-164`），不是 DOMPurify。不要改成直接塞 HTML。
+4. **正文安全模型是「纯文本入参 + 全量转义 + 白名单 URL」**（`html.ts:52-62`、`:119-135`），不是 DOMPurify。不要改成直接塞 HTML。
 5. **两组 JSON-LD（Article + BreadcrumbList）与所有内联 `<script>` 必须带 `nonce`**（`page.tsx:149-196`、`:200-204`），非安全序列化会触发 CSP 拒绝并让富媒体结果消失。
 6. **评论上限 200 条**（`getComments` 默认 `limit = 200`，`:260`），取回后 `reverse()` 保证「旧在上」。
 7. 软 404：`status != 'published'` 的帖子返回 `noindex,follow` 元信息而不是 500（`page.tsx:60-64`）。
 8. 灯箱切图必须循环：末张的下一张回第一张，首张的上一张回末张；底部按钮、舞台左右空白点击与左右方向键共用同一组回调，切图后缩放和位移复位，拖动图片后的 click 不得误切图。
+9. **尾部 `@` / `@昵称` 由 `stripShopMention`（`src/lib/jd-union-pure.ts`）统一截断**：渲染（`renderInline`）、淘系/拼多多入库解析、`stripTrackingParams` 共用同一份判定，只在商品/短链 host 上截断且要求 `@` 前是 ID/token；`?x=a@b` 这类查询中间的 `@` 必须保留。
 
 ## 已知坑
 

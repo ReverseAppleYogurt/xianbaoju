@@ -24,6 +24,7 @@ import type {
   TransportResponse,
 } from "../src/lib/jd-union.ts";
 import { renderContent } from "../src/lib/html.ts";
+import { stripShopMention } from "../src/lib/jd-union-pure.ts";
 
 const CONFIG: JdUnionConfig = {
   appKey: "test-app-key",
@@ -649,6 +650,42 @@ test("stripTrackingParams：剔除全部 utm_* / jingfen 与 fragment", () => {
       "https://item.jd.com/12345678.html?utm_source=wb&utm_campaign=x&utm_medium=jingfen&jingfen=1&a=2#frag"
     ),
     "https://item.jd.com/12345678.html?a=2"
+  );
+});
+
+test("stripShopMention：尾部 @昵称 只截到 token，中间 @ 原样保留", () => {
+  const cases: [string, string][] = [
+    ["https://u.jd.com/mgj0y5t@Tom", "https://u.jd.com/mgj0y5t"],
+    ["https://u.jd.com/mgj0y5t@Tom?x=1", "https://u.jd.com/mgj0y5t"],
+    ["https://item.taobao.com/item.htm?id=123@张三", "https://item.taobao.com/item.htm?id=123"],
+    [
+      "https://mobile.yangkeduo.com/goods.html?goods_id=123456789@Tom",
+      "https://mobile.yangkeduo.com/goods.html?goods_id=123456789",
+    ],
+    // 查询里的 `@` 是合法字符，不能被当提及符
+    ["https://item.jd.com/1.html?x=a@b", "https://item.jd.com/1.html?x=a@b"],
+    // F2：host 大小写与默认端口不能影响截断
+    ["https://U.JD.COM/mgj0y5t@Tom", "https://U.JD.COM/mgj0y5t"],
+    ["https://u.jd.com:443/mgj0y5t@Tom", "https://u.jd.com:443/mgj0y5t"],
+  ];
+  for (const [input, expected] of cases) {
+    assert.equal(stripShopMention(input), expected, input);
+  }
+
+  // 非白名单 host / userinfo / 非 URL 一律原样返回，避免误伤
+  const untouched = [
+    "https://evil.example.com/abcdefg@Tom",
+    "https://user:pw@u.jd.com/mgj0y5t@Tom",
+    "not a url @Tom",
+  ];
+  for (const input of untouched) assert.equal(stripShopMention(input), input);
+});
+
+test("stripTrackingParams：归一化键与去 @昵称 后的干净 URL 收敛一致", () => {
+  assert.equal(stripTrackingParams("https://u.jd.com/mgj0y5t@Tom"), "https://u.jd.com/mgj0y5t");
+  assert.equal(
+    stripTrackingParams("https://u.jd.com/mgj0y5t@Tom"),
+    stripTrackingParams("https://u.jd.com/mgj0y5t")
   );
 });
 

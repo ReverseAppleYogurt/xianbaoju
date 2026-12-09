@@ -85,6 +85,72 @@ export function isJdShortLink(raw: string): boolean {
   return false;
 }
 
+/* ---------------- 尾部 @昵称 截断 ---------------- */
+
+/**
+ * 允许出现「尾部 @昵称」的商品/短链 host。
+ *
+ * 转发文案常把短链与提及符粘在一起：`卫衣https://u.jd.com/mgj0y5t@Tom拍1件`。
+ * 只在这几个平台的 host 上处理，避免误伤任意站点的合法 query。
+ */
+const SHOP_MENTION_HOSTS: ReadonlyArray<string> = [
+  "u.jd.com",
+  "3.cn",
+  "tb.cn",
+  "taobao.com",
+  "tmall.com",
+  "tmall.hk",
+  "pinduoduo.com",
+  "yangkeduo.com",
+  "jd.com",
+];
+
+/** `@` 之后只允许昵称（可带 `?query` / `#hash`）；出现 `/`、`&`、`=` 等就说明是 URL 语法 */
+const SHOP_MENTION_TAIL_RE = /^[A-Za-z0-9_.\-\u4e00-\u9fff]{1,32}(?:[?#].*)?$/;
+
+/** `@` 之前必须以 ID 参数或 base62 token 结尾，否则 `?x=a@b` 这类合法 query 会被误截 */
+const SHOP_MENTION_HEAD_RE = /(?:[?&](?:id|itemId|item_id|goods_id)=\d+|[A-Za-z0-9]{6,})$/;
+
+/** 3.cn 是路径型短链（`https://3.cn/abc-def`），没有固定 ID 形态，path 非空即可 */
+const CN3_PATH_TAIL_RE = /\/[^/]+$/;
+
+/**
+ * 截掉商品/短链尾部的 `@` 与 `@昵称`，供渲染、淘系/拼多多入库解析、`stripTrackingParams` 共用。
+ *
+ * 背景：`@` 属于 URL 合法字符（userinfo 用），`https://u.jd.com/mgj0y5t@Tom`
+ * 会被整条当成 URL，`/jump` 302 到带 `%40` 的错链。这里只处理白名单 host，
+ * 且要求 `@` 前是 ID/token 形态、`@` 后是昵称形态，`item.jd.com/1.html?x=a@b`
+ * 这类中间 `@` 原样保留。
+ *
+ * 返回值必须是入参前缀：调用方会用 `raw.slice(result.length)` 把剩余文本还原进正文。
+ */
+export function stripShopMention(raw: string): string {
+  if (!raw) return raw;
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return raw;
+  }
+  // userinfo 里的 `@` 是 URL 语法，不能当提及符
+  if (url.username || url.password) return raw;
+  const host = url.hostname.toLowerCase().replace(/\.$/, "");
+  if (!SHOP_MENTION_HOSTS.some((h) => host === h || host.endsWith(`.${h}`))) return raw;
+
+  const at = raw.lastIndexOf("@");
+  if (at <= 0) return raw;
+  const before = raw.slice(0, at);
+  const after = raw.slice(at + 1);
+  // 尾部裸 `@`（`https://u.jd.com/mgj0y5t@`）：`@` 本身是分隔符，直接丢掉
+  if (after === "") return before;
+  if (!SHOP_MENTION_TAIL_RE.test(after)) return raw;
+  const tokenTail =
+    SHOP_MENTION_HEAD_RE.test(before) ||
+    ((host === "3.cn" || host.endsWith(".3.cn")) && CN3_PATH_TAIL_RE.test(before));
+  if (!tokenTail) return raw;
+  return before;
+}
+
 /**
  * linkcheck 用：跳过 u.jd.com / 3.cn / cjx8 详情页 / 未转链（仍带上游归因参数）的链接。
  * cjx8 已投诉详情页 /post/<id> 请求，人工「检测失效链接」也不应再探活它。

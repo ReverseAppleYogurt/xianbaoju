@@ -2,8 +2,8 @@
 
 ## 入口
 
-- 统一入口：`src/lib/affiliate.ts:98` `convertAffiliateLinks(content, opts)`，三平台并行（`:116-172`），单路异常只兜底自身（`guarded` `:90`）
-- 实现：京东 `src/lib/jd-union.ts`（`convertJdShortLinks` / `parseJdShortLinks` `:228` / `readJdUnionConfig`）、拼多多 `src/lib/pdd-union.ts`、淘宝 `src/lib/tb-union.ts`；短链跟随 `src/lib/shortlink.ts`
+- 统一入口：`src/lib/affiliate.ts:267` `convertAffiliateLinks(content, opts)`，三平台并行（`:267-380`），单路异常只兜底自身（`guarded` `:259`）
+- 实现：京东 `src/lib/jd-union.ts`（`convertJdShortLinks` / `parseJdShortLinks` `:260` / `readJdUnionConfig`）、拼多多 `src/lib/pdd-union.ts`、淘宝 `src/lib/tb-union.ts`；短链跟随 `src/lib/shortlink.ts`
 - 跳转：`src/app/go/[id]/route.ts`（GET `:32`，302 在 `:97`）
 - 入库：`src/lib/ingest.ts:348-352`（原链）、`:367-385`（转链后原地 UPDATE），调用点 `:360`（5s 预算）
 
@@ -68,6 +68,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 - 正文链接经 `/jump?u=...&p=<postId>` 中转：若原链仍是上游联盟归因链（如 `u.jd.com`），且同帖没有已落库的我方推广行（`post_links.provider <> ''`），302 回 `/p/<postId>`，不替上游结算佣金；有推广行时才跳我方 `target_url`，并透传 `X-Jump-Post`。
 - 点击记账只认「本次 302 确实由库内推广行胜出」：推广行命中、推广目标过白名单且等于实际跳转目标时才调用 `trackClick`；上游拦截 / 403 / 429 / 空 `u` / 脏推广链回落都不记，统计失败吞掉不影响跳转。
 - 活动页没有帖子上下文，`renderContent` 传 `opts.jumpJdShortWithoutPost: false` 直连京东短链原链，不生成无 `p` 的假中转；正文与其他调用方默认行为不变。
+- 尾部 `@` / `@昵称` 统一由纯函数 `stripShopMention()`（`src/lib/jd-union-pure.ts`）截断：渲染、`parseTbLinks` / `parsePddLinks` 入库解析、`stripTrackingParams` 共用，避免正文显示干净而 `raw_url` 仍带 `@Tom`；`stripTrackingParams` 先截再解析，`affiliate-store.ts` / `jump-link.ts` 的归一化键因此与干净 URL 收敛到同一行。只有商品/短链 host（`u.jd.com`、`3.cn`、`taobao.com`、`yangkeduo.com` 等）且 `@` 前是 ID/token 时才截，`?x=a@b` 保留。
 - **边界**：`stat_events` 只证明站内发生过点击，不等于成交；收益一律以联盟报表按 `post_N` 对账为准。详见 `docs/BUG经验录.md` 第八十四章。
 
 ## 独立物料广告与不透明跳转（2026-12-07）

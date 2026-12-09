@@ -136,6 +136,20 @@ test("拼多多：解析 goods_id、无 goods_id 的短链留给 resolver", () =
   assert.equal(parsePddLinks("https://evil.example.com/goods.html?goods_id=1").length, 0);
 });
 
+test("拼多多：尾部 @昵称 不进入 rawUrl，goods_id 仍正确，query 中间 @ 保留", () => {
+  const links = parsePddLinks(
+    "好价 https://mobile.yangkeduo.com/goods.html?goods_id=123456789@Tom " +
+      "以及 https://mobile.yangkeduo.com/goods.html?goods_id=987654321&x=a@b"
+  );
+  assert.equal(links[0]?.rawUrl, "https://mobile.yangkeduo.com/goods.html?goods_id=123456789");
+  assert.equal(links[0]?.goodsId, "123456789");
+  assert.equal(
+    links[1]?.rawUrl,
+    "https://mobile.yangkeduo.com/goods.html?goods_id=987654321&x=a@b"
+  );
+  assert.equal(links[1]?.goodsId, "987654321");
+});
+
 test("拼多多：签名确定性、大写、与手工 MD5 一致、不含密钥", () => {
   const params = { type: "pdd.ddk.goods.detail", client_id: "c", timestamp: "1700000000" };
   const signature = signPddParams(params, "secret");
@@ -293,6 +307,17 @@ test("淘宝：缺 TB_UNION_METHOD 视为未配置（不猜接口名），解析
     []
   );
   assert.equal(seen.length, 0);
+});
+
+test("淘宝：尾部 @昵称 不进入 rawUrl，itemId 仍正确，query 中间 @ 保留", () => {
+  const links = parseTbLinks(
+    "https://item.taobao.com/item.htm?id=123456789@张三 与 " +
+      "https://item.taobao.com/item.htm?id=654321987&x=a@b"
+  );
+  assert.equal(links[0]?.rawUrl, "https://item.taobao.com/item.htm?id=123456789");
+  assert.equal(links[0]?.itemId, "123456789");
+  assert.equal(links[1]?.rawUrl, "https://item.taobao.com/item.htm?id=654321987&x=a@b");
+  assert.equal(links[1]?.itemId, "654321987");
 });
 
 test("淘宝：成功转链，relation_id 在签名前进入参数表", async () => {

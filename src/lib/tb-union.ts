@@ -16,7 +16,7 @@ import { cached } from "./cache.ts";
 import { rateLimit } from "./ratelimit.ts";
 import { isAllowedUrl } from "./allowlist.ts";
 import { assertPublicUrl } from "./ssrf.ts";
-import { isUpstreamAffiliateUrl } from "./jd-union-pure.ts";
+import { isUpstreamAffiliateUrl, stripShopMention } from "./jd-union-pure.ts";
 import type { ConvertResult, Transport } from "./jd-union.ts";
 
 export type TbUnionConfig = {
@@ -151,7 +151,7 @@ export function parseTbLinks(content: string): TbLink[] {
   const seen = new Set<string>();
   for (const match of text.matchAll(TB_URL_RE)) {
     if (out.length >= MAX_LINKS) break;
-    const raw = match[0].replace(/[.,;:]+$/, "");
+    const raw = stripShopMention(match[0].replace(/[.,;:]+$/, ""));
     if (seen.has(raw)) continue;
     let url: URL;
     try {

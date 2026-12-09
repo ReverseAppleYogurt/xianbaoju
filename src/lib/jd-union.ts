@@ -4,7 +4,12 @@ import { cached } from "./cache.ts";
 import { rateLimit } from "./ratelimit.ts";
 import { isAllowedUrl } from "./allowlist.ts";
 import { assertPublicUrl, assertPublicUrlDeep } from "./ssrf.ts";
-import { canPromoteInScene, isJingfenDetailUrl, isUpstreamAffiliateUrl } from "./jd-union-pure.ts";
+import {
+  canPromoteInScene,
+  isJingfenDetailUrl,
+  isUpstreamAffiliateUrl,
+  stripShopMention,
+} from "./jd-union-pure.ts";
 import { isJdLandingPage } from "./shortlink.ts";
 
 /* ---------------- 对外类型 ---------------- */
@@ -333,9 +338,11 @@ export function parseJdShortLinks(content: string): ParsedJdShortLink[] {
 
 /** 剔除全部 utm_* / jingfen 参数与 fragment，转链输入永不对外 */
 export function stripTrackingParams(raw: string): string {
+  // 尾部 `@昵称` 不是 URL 的一部分：先截掉再解析，归一化键才会与干净 URL 收敛到同一行
+  const cleaned = stripShopMention(raw);
   let url: URL;
   try {
-    url = new URL(raw);
+    url = new URL(cleaned);
   } catch {
     return raw;
   }
