@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=cc1e905 branch=feat/material-click-attribution generated=2026-12-09T08:17:56.220Z -->
-- 采集时间：`2026-12-09T08:17:56.220Z`
-- 采集时 HEAD：`cc1e905`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 2 / behind 0）
-- 工作树：0 个改动（干净）
+<!-- head=7ada481 branch=feat/material-click-attribution generated=2026-12-09T08:40:02.904Z -->
+- 采集时间：`2026-12-09T08:40:02.904Z`
+- 采集时 HEAD：`7ada481`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 1 / behind 0）
+- 工作树：1 个改动（M docs/ci-suggestions.md）
 - 本地最新验证：`artifacts/verify-20261209-144036.json` mode=`full` ok=`false` commit=`616de78`；失败步骤：format(1)、build(1)
 - 最近提交：
+  - `7ada481` 2026-12-09 16:29:37 +0800 fix(affiliate): 统一短链 @昵称 截断与归一化
+  - `15cf5df` 2026-12-09 16:25:04 +0800 chore(release): v0.9.38
+  - `339c710` 2026-12-09 16:19:37 +0800 docs(experience): record chapter 90 on CodeQL actions:read, .env CD recurrence and concurrent-merge patching
+  - `22453ca` 2026-12-09 16:18:22 +0800 docs(handoff): 登记 f6fd700 上线与短链 @ 昵称修复待验证
   - `cc1e905` 2026-12-09 15:28:22 +0800 style(jump): 修正 html.ts Prettier 格式
-  - `06d1b99` 2026-12-09 15:13:21 +0800 fix(jump): 短链 @ASCII 昵称不并入 href
-  - `f6fd700` 2026-12-09 14:56:19 +0800 fix(jump): 正文短链尾部的 @ 提及符不并入 href
-  - `74f8df2` 2026-12-09 14:54:02 +0800 merge: 集成 master 最新代码并保留双边经验章节
-  - `98ca7ad` 2026-12-09 14:51:08 +0800 docs(handoff): 登记佣金 P1 提交、本地构建异常与等待 CI 证据
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -56,17 +56,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 
 | 工作线 | 位置 | 状态 | 接手前必须确认 |
 | --- | --- | --- | --- |
-| 物料广告点击归因 / 佣金链接 | `master` @ `f6fd700`（线上）；`feat/material-click-attribution` @ `cc1e905` 待推送 | 线上：入口覆盖、`MAX_LINKS` P1、正文短链尾部 `@` 修复；`06d1b99`/`cc1e905` 是短链 `@ASCII 昵称` 修复，本地门禁绿、待同 SHA 四路证据 | 残余 P0 仍是真实凭据与京东 `sceneId=2` 权限，需人类提供 |
-| 主线发布 | `master` @ `f6fd700` → 线上 `.deploy-anchor` | `.deploy-anchor`/`scheduled-deploy.last`/`bluegreen.active` 均为 `f6fd700`，health=200 | 回滚按 CD 手册；勿强推 master |
+| 物料广告点击归因 / 佣金链接 | `master` @ `7ada481`（线上，v0.9.38） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并覆盖 JD/PDD/TB、`sceneId` 闸门；四路 workflow 全绿 | 残余 P0 仍是真实凭据与京东 `sceneId=2` 权限，需人类提供 |
+| 主线发布 | `master` @ `7ada481` → 线上 `.deploy-anchor` | `.deploy-anchor`/`scheduled-deploy.last`/`bluegreen.active` 均为 `7ada481`，health=200 | 回滚按 CD 手册；勿强推 master |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 
-**当前阻断：无（2026-12-09 `f6fd700` 四路全绿并已上线）**
+**当前阻断：无（2026-12-09 `7ada481` 四路全绿并已上线）**
 
-- 同 SHA 工作流：CI `48248537024`、Docker、E2E 与 CD 均 success；CD `07:04:53Z` 后生产锚点同步。
-- CI 证据包 `artifacts/verify-ci-f6fd700.json`：`mode=full`、`ok=true`、`failed=0`、`gitCommit=f6fd700`、16/16 步 exit=0。
-- 生产证据：`.deploy-anchor HEAD=f6fd700… SOURCE=cd-f6fd700…`，`scheduled-deploy.last sha=f6fd700 ok=1 window=119s active=ciying-web-g`，`bluegreen.active=ciying-web-g|3001`，`https://xianbaoju.com/api/health` 200。
-- 本地 `next build` 异常仍未定性，但干净 runner 的 CI/Docker 已用同一 SHA 全绿；本地失败不再作为放行阻断，也不写成“本地全绿”。
-- `06d1b99`（短链 `@ASCII 昵称` 不并入 href，新增 5 条 `tests/jump-render.test.ts`）与 `cc1e905`（Prettier 规整）本地已验证：jump 相关测试 33/33、typecheck/eslint/prettier 全 0（证据 `20261012125003/artifacts/jump-at-mention-test.txt`）；尚未推送，未取同 SHA 四路证据，因此线上仍为 `f6fd700`。
+- 同 SHA 工作流：CI `48263188335`、Docker、E2E 与 CD 均 success；CD `08:44:42Z` 触发，生产 `08:51:22Z` 切流完成。
+- CI 证据包 `artifacts/verify-ci-7ada481.json`：`mode=full`、`ok=true`、`failed=0`、`gitCommit=7ada481`、16/16 步 exit=0。
+- 生产证据：`.deploy-anchor HEAD=7ada481… SOURCE=cd-7ada481…`，`scheduled-deploy.last sha=7ada481 ok=1 window=118s active=ciying-web-g`，`bluegreen.active=ciying-web-g|3001`，`https://xianbaoju.com/api/health` 200（见 `20261012125003/artifacts/production-verify-7ada481.txt`）。
+- 本轮上线链：`f6fd700`（首版）→ `15cf5df`（v0.9.38 发布提交，带上 `cc1e905` 的代码）→ `7ada481`（`@昵称` 截断统一）。两次都因 CD 只看末次提交而需要非文档提交才能部署，已在 `docs/ci-suggestions.md` #52 记二次复发。
+- 本地 `next build` 异常仍未定性，但干净 runner 的 CI/Docker 已用同一 SHA 全绿；本地失败不作为放行阻断，也不写成“本地全绿”。
 
 ---
 
