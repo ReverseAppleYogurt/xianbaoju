@@ -4304,8 +4304,8 @@
 
 ### 87.5 未覆盖与建议
 
-- **未覆盖 1：sceneId=2 权限仍未开通，主站 SKU 仍无佣金。**
-  - **建议 1**：由人类向京东联盟申请 `sceneId=2` 枚举权限；开通后把服务端 `JD_UNION_SCENE_ID` 显式改成 `2`，再按 87.4 的 sceneId=2 用例思路做一次真机转链：确认网关返回 `clickURL`、`post_links.provider` 非空、`/go` 跳转带我方归因。不要抓 HTML 猜推广链接，也不要用上游 `u.jd.com` / `3.cn` 替代我方链接。
+- **未覆盖 1（2026-12-09 已由用户决定关闭）：sceneId=2 权限不申请，主站 SKU 无佣金是既定取舍。** 见第九十一章；下面的申请步骤仅作历史记录，不再执行。
+  - **建议 1（作废）**：由人类向京东联盟申请 `sceneId=2` 枚举权限；开通后把服务端 `JD_UNION_SCENE_ID` 显式改成 `2`，再按 87.4 的 sceneId=2 用例思路做一次真机转链：确认网关返回 `clickURL`、`post_links.provider` 非空、`/go` 跳转带我方归因。不要抓 HTML 猜推广链接，也不要用上游 `u.jd.com` / `3.cn` 替代我方链接。
 - **未覆盖 2**：`reason` 目前只进入 `AffiliateLink`，未落库、未进统计。
   - **建议 2**：需要观测覆盖率时，在 ingest 侧按 reason 计数（不要写入 `post_links`，也不要当成失败触发重试/告警），先确认不会污染既有「未配置=零请求」语义。
 - **未覆盖 3**：`activity` 在 sceneId=1 下的网关接受度来自既有文档与历史实测，本轮未做真实联调。
@@ -4512,3 +4512,41 @@
 ### 90.8 一句话
 
 > GitHub 上「红」分三种：配置缺项（CodeQL 缺 `actions: read`，但公开仓库已自愈）、运维误伤（`.env` 备份留在应用树，第 3 次复发，门禁正确）、以及真的 CI 没跑（check-runs=0）；先分 fatal error 与 warning、再用一次实测代替推断、并发 merge 期间用 patch 零风险落地，才是「根治」而不是「再修一次」。
+
+## 九十一、决定不用京东 sceneId=2：主站 SKU 无佣金是取舍，不是待办（2026-12-09）
+
+> 用户 2026-12-09 明确决定：不申请、不使用 `sceneId=2` 枚举权限，接受主站数字 SKU 没有我方佣金。这一章把决定固化成代码行为、文档口径与运维判据，防止它以后每周以「待申请权限」的形式重新出现。
+
+### 91.1 决定内容：不申请、不切换、不冒充
+
+- **不做**：不向京东联盟申请 `sceneId=2`；不把服务端 `JD_UNION_SCENE_ID` 改成 `2`；不抓 HTML 猜推广链接；不用上游 `u.jd.com` / `3.cn` 短链冒充我方佣金链。
+- **保留**：`sceneId=1` 下可转形态继续工作——联盟商品 ID、`jingfen.jd.com/detail/<id>.html`、`pro.jd.com` 活动页；PDD/TB 配好凭据后按各自链路工作。
+- **接受的影响**：主站数字 SKU（`item(?:.m)?.jd.com/<数字>.html`）与 `3.cn` 永远保留原链，`post_links.provider` 为空，我方佣金为 0。这是取舍，不是故障。
+
+### 91.2 代码如何固化：闸门在前，请求为零
+
+- `canPromoteInScene("1", "sku") === false`，`convertOne()` 在解析出 material 之后、构造缓存 key 与调用网关之前直接返回 `{ status: "unresolved", reason: "scene2_required" }`：不发请求、不写缓存、不写 `post_links`。
+- 三条边界不变：resolver 仍可能先跑（短链落地前不知道是 SKU），落地后必须停；`3.cn` 仍 `supported:false`；`activity` / `jingfen` 在 `sceneId=1` 下照常转链。
+- 测试里 `sceneId:"2"` 的用例保留，但只代表「若未来人类改主意」的回归路径，不代表当前策略。**不得**为了「让 SKU 看起来能转」把测试配置改回 1 并放宽断言，也不得删掉 `scene2_required` 负向用例。
+
+### 91.3 文档口径：从「待申请」改为「已决定不用」
+
+- `docs/features/affiliate.md` 的「主站 SKU 与 sceneId」段改为定策口径，平台业务码只作背景保留。
+- `docs/BUG经验录.md` 87.5 的「未覆盖 1」标记为已关闭、建议作废，指向本章。
+- `docs/HANDOFF.md` 的残余 P0 只保留「三家真实凭据」，不再把 `sceneId=2` 列为需人类提供的权限。
+- 后续接手者读到旧章节时，以本章与功能地图的「定策」为准；不要据旧建议去申请或切换。
+
+### 91.4 运维判据：provider 为空不是告警
+
+- 主站 SKU 帖的预期状态：原链可点、`post_links.provider` 为空、网关调用 0 次。巡检脚本、日报、告警都不得把它当失败或触发重试。
+- `reason` 目前只经 `AffiliateLink` 透出，未落库（见 87.5 未覆盖 2）；若要做覆盖率观测，按 reason 计数即可，不写 `post_links`、不进失败率分母。
+
+### 91.5 验证方式
+
+- 定向测试：`tests/jd-union.test.ts` 的 `sceneId=1 + 主站 SKU` 用例必须保持 `unresolved`、`reason=scene2_required`、transport 0 次、不写缓存。
+- 文档门禁：`check-docs-structure`、`experience-index --check`、prettier 全 0；改完必须 `experience-index.mjs --write` 重生成索引。
+- 真机侧不新增动作：不需要改 env、不需要重新部署验证权限；线上 `provider` 为空即为预期。
+
+### 91.6 一句话
+
+> 平台权限是平台给的，取舍是自己定的：决定不用 `sceneId=2`，就把「主站 SKU 无佣金」同时写进代码闸门、功能地图和运维判据，别让它每周以「待申请权限」的形式重新出现。

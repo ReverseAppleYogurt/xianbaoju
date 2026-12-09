@@ -39,13 +39,15 @@ npm run affiliate:report -- --days 7         # 只读报表
 - 京东 `promotionCodeReq` 里 `pid` 与 `subUnionId` 互斥（真实网关业务码 `2001214`）：带 `post_<id>` 归因时只发 `siteId+positionId+subUnionId`，无归因位时才发 `pid`；不要把三段 PID 和 `subUnionId` 同时下发。
 - 京东 2024-12 起 `sceneId` 必填：`JD_UNION_SCENE_ID` 默认 `1`（只接受联盟商品 ID / `jingfen.jd.com/detail/<id>.html` 链接）；`2` 才支持主站 SKU，但需单独申请枚举权限，实测未开通时返回业务码 `2001706`。主站数字 SKU 用 `sceneId=1` 会返回 `2001707`。
 
-## 主站 SKU 与 sceneId（2026-12-08）
+## 主站 SKU 与 sceneId（2026-12-08，2026-12-09 定策）
 
-- 生产当前 `JD_UNION_SCENE_ID=1`；`sceneId=2` 的主站 SKU 枚举权限尚未开通。
-- 主站数字 SKU（`item(?:.m)?.jd.com/<数字>.html`）在 `sceneId=1` 下不支持：转换层直接返回 `status: "unresolved"` + `reason: "scene2_required"`，**不发网关请求、不写 `post_links`、保留原链**；`u.jd.com` resolver 落地到主站 SKU 时同样适用（resolver 可以先跑，但落地后必须停）。
-- 只有权限开通并在服务端显式设 `JD_UNION_SCENE_ID=2` 后，同一份代码才会为主站 SKU 发 `jd.union.open.promotion.common.get` 并产出我方 `clickURL`。切换前必须先向平台申请枚举权限；`sceneId=2` 未开通时网关返回 `2001706`，`sceneId=1` 下主站 SKU 返回 `2001707`。
+- **定策（2026-12-09 用户决定）**：不申请、不使用 `sceneId=2` 枚举权限；主站数字 SKU 无我方佣金是明确取舍，不是待办。详见 `docs/BUG经验录.md` 第九十一章。
+- 生产固定 `JD_UNION_SCENE_ID=1`；主站数字 SKU（`item(?:.m)?.jd.com/<数字>.html`）在 `sceneId=1` 下不支持：转换层直接返回 `status: "unresolved"` + `reason: "scene2_required"`，**不发网关请求、不写 `post_links`、保留原链**；`u.jd.com` resolver 落地到主站 SKU 时同样适用（resolver 可以先跑，但落地后必须停）。
+- 不把 `JD_UNION_SCENE_ID` 改成 `2`，也不要为「让 SKU 看起来能转」把测试里的 `sceneId:"2"` 用例改成 1 或放宽断言；`sceneId=2` 用例仅作为「若未来人类改主意」的回归保留。
+- 平台事实（保留作背景，不作为行动项）：`sceneId=2` 未开通时网关返回 `2001706`，`sceneId=1` 下主站 SKU 返回 `2001707`；即使开通也需服务端显式改 env 才会走转换路径。
 - 禁止用上游 `u.jd.com` / `3.cn` 短链替代我方佣金链接：那等于替上游结算，不是「可观测降级」。
 - 判定入口：纯函数 `canPromoteInScene()`（`src/lib/jd-union-pure.ts`），在 `convertOne()` 构造缓存 key 与调用网关之前拦截；`ConvertResult.reason` 经 `AffiliateLink.reason` 透出，仅供观测，`converted` 与按钮选择逻辑不变。
+- 运维口径：`post_links.provider` 为空且原链可点是**预期状态**，不按故障告警、不触发重试。
 
 ## cjx8 内容 → 我方推广链接（2026-12-07）
 
@@ -53,7 +55,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 - `affiliateExtraUrls()` 现在放行精确的 `jingfen.jd.com/detail/<数字>.html`（sceneId=1 可下发的联盟商品链接）；`jingfen.jd.com/item/abc`、`utm_medium=jingfen` 等上游归因残留仍拒绝，`pickShopLink()` 也不把它当 `target_url` 展示。
 - `convertAffiliateLinks()` 新增 `sourceUrls`：只对来源页同源、路径形如 `/link/<id>` 或 `/go/<id>` 的中转页做一次跟随解析；最终必须落在京东商品/活动页或京粉 detail 页。任意第三方链接不跟随，京东未配置时零请求。
 - `convertOne()` 对已是最终商品/活动/京粉 detail 页的输入不再调 resolver，减少一跳并避免跟到风控页；缓存 key 加入 `sceneId`，防止切换 1/2 后复用旧结果。
-- 仍受限：主站数字 SKU / `3.cn` 只有 `sceneId=2` 权限开通后才能转成我方推广链接；未开通时继续 `sceneId=1`，这些输入仍返回 `2001706/2001707`。不能把 cjx8 自带 `u.jd.com` 短链当收益来源——必须通过我方账号重新生成 `clickURL`。
+- 仍受限（既定取舍）：主站数字 SKU / `3.cn` 不转我方推广链接；2026-12-09 用户决定不申请 `sceneId=2`，这些输入保持原链、`provider` 为空、零网关请求。收益只来自可转形态（京粉 detail、活动页、PDD/TB 配好后的形态）。不能把 cjx8 自带 `u.jd.com` 短链当收益来源——必须通过我方账号重新生成 `clickURL`。
 
 ## 采集/入库全覆盖（2026-12-06）
 
