@@ -903,3 +903,13 @@
 - **建议约束**：把“纯文档 / 空提交”判定从 `${SHA}^..$SHA` 改为“上次成功部署锚点 → 本次目标 SHA”的区间；区间内含任何非文档改动就必须部署目标 SHA，纯文档提交仍可跳过。日志必须打印区间内 commit 列表、发现的运行时文件、判定理由和上次锚点。`check-cd.mjs` 增加可证伪正反向负测：①代码提交后跟纯文档提交必须判部署；②区间只有文档必须跳过；③上次锚点高于目标 SHA 必须拒绝回退。改 `cd.yml` / `check-cd.mjs` 属信任根，需先有 `trustRootApprovals` 审批条目，AI 不自行修改。
 - **豁免风险**：并发 push 可能让“上次锚点”落后多个提交；不得简单部署到“当前 HEAD”，必须固定本次 CD 目标 SHA，并在五处对齐后更新锚点。若区间内存在未绿 commit，仍由该 SHA 的 CI/Docker 双绿门禁拦截，不因区间判定放宽。
 - **当前状态**：本次未改任何 CD 工作流或判定器；通过非文档测试提交和后续包含该提交的 `39ae871` 完成真实部署。交人落地。
+
+---
+
+## #53 CI 建议单：CD 验收被应用树里的 `.env.local.bak-*` 判红，第 3 次复发（2026-12-09，AI 提；交人落地）
+
+- **复发问题**：同类「CD 部署成功但验收 FAIL」第 3 次出现。第 1 次（2026-11-11/12）是 `.env.local.bak-20261111-090223` / `.bak-20261112-1315`；第 2 次（2026-12-04）是 `.env.local.bak-adzone-20261204` / `.bak-tbcreds-20261204`；本次（2026-12-08 CD #103）是注入 QQ 凭证时遗留的 `.env.local.bak-qq-20261208T091005Z`。根因层级：流程缺口——改 `.env.local` 前手工 `cp` 备份到应用树顶层，而 `deploy/verify-deployment.sh:27-35` 的 `env_leaks()` 对 `$APP_DIR` 下 `.env*` 采用精确白名单（仅放过 `.env.local` 与 `deploy/.env.production`），任何备份文件都会命中，验收 `check()` 用 `eval >/dev/null 2>&1`（`:11`）吞掉具体文件名，日志只打印 `FAIL no unexpected .env files in app tree`，排障靠猜。
+- **现场证据**：CD #103 run `48084310578` / job `147540512775` step 8 failure；日志 `%TEMP%\ghjob-147540512775.log:522` `DEPLOY_OK sha=f370419... window=126s active=ciying-web-g:3001`，`:535` `FAIL  no unexpected .env files in app tree`，`:552` `RESULT: FAIL`，`:553` `##[error]部署/验收或证据回传失败 ***_rc=1 collect_rc=0`；同 SHA 的 CD #104 run `48086768064`（workflow_dispatch）把该备份归档后 `PASS`，锚点 `HEAD=f3704196... SOURCE=cd-f370419...`。2026-12-09 现场 sudo 复核：应用树零 `.env*` 泄漏，`--self-test` PASS，全部备份已在 `.deploy-backup/` 各子目录（含 `env-bak-20261208T060246Z/.env.local.bak-qq-20261208T091005Z`）。
+- **建议约束**：① 落地统一备份入口 `deploy/backup-env.sh`：接收源 `.env.local`，用 `mktemp -d -p /srv/xianbaoju/.deploy-backup env-<ts>-XXXX` 生成目录、`install -m 600` 写入，stdout 只打印归档路径，禁止在 `$APP_DIR` 顶层留 `.env*`；配套文档（`AGENTS.md`/`docs/CD-AUTOMATION.md`）把「改线上 `.env` 前先备份」的命令换成该脚本。② 增强可诊断性：`verify-deployment.sh` 的 `check()` 在 FAIL 时打印 `env_leaks()` 命中的具体路径（不改白名单语义、不放宽门禁、不删负测），使下次复发从日志即可定位。③ 若人类认可，把「顶层禁止 `.env.local.bak-*`」写成 `constraints.json` 的 block 规则或 `scripts/backup-drill.mjs` 的前置检查（规则数组与检查严格度仅人类可改，AI 只出文本）。
+- **豁免风险**：备份脚本写 `.deploy-backup/env-*` 子目录会被现有 `env_leaks()` prune，合法；但须确保脚本本身不被 CD 包覆盖（顶层 `deploy/` 已在 CD 归档排除清单内，脚本需人工 scp 到服务器并 `chmod 755`）。诊断增强只打印路径不打印内容，避免密钥泄露；若路径含敏感词也应只输出 basename。禁止以「减少误报」为由把 `.env.local.bak-*` 加进白名单——那会掩盖真泄漏，违反 `constraints.json` 的「不放宽扫描严格度」。
+- **当前状态**：本次未改 `cd.yml` / `verify-deployment.sh` / `check-cd.mjs`（后两者属信任根，需先有审批条目）；现场归档与自检已做，建议单交人落地。证据：`artifacts/gh-codeql-workflow-20261209.md`、CD #103/#104 job 日志、SSH 现场输出。
