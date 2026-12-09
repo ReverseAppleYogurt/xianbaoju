@@ -45,3 +45,4 @@ curl -sS https://xianbaoju.com/api/deal-rank
 - 未配置 QMSG_KEY/QMSG_GROUP 时真实发送返回退出码 2（不静默成功），日志会写明缺配置；dry-run 无凭证仍可验证选品与文案。
 - 文本显式到手价优先于库内 `price`（用户选定的口径）。若正文推荐位混入别的商品「券后价」而库内价不同，可能选错价；发现后由后台撤下或修数据，不要改成用库内价覆盖文本价。
 - `src/lib/discount.ts` 由另一 agent 按 `rankByDiscount(rows, limit?) -> RankedDeal[]` 接口提供；本轮该文件已落地，`tests/discount-rank.test.ts` 19/19 通过。本地未读生产 `data/**` 跑脚本 dry-run，容器内 dry-run 与真发仍按 `docs/人工待办.md` 验收。
+- 2026-12-09 故障：生产 `.env.local` 只有 `ONEBOT_*`、缺 `QMSG_KEY/QMSG_GROUP`，脚本在配置分支直接 `return 2`，日志显示 `QMSG_KEY / QMSG_GROUP 未配置或格式不合法`。这不是 Qmsg 业务失败，也不进入发送/幂等；补配置后必须 `docker compose --env-file .env.local up -d` 重建容器。详见 `docs/BUG经验录.md` 第九十五章。

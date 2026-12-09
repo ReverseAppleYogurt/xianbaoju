@@ -76,3 +76,4 @@ sudo tail -n 50 /var/log/xianbaoju-low-price-digest.log
 - `--force` 会真实发送并覆盖当前 source 的当日幂等标记；手动验收必须 `--source=manual`，否则会吞掉 19:00 cron 的名额。排障时确认群消息条数，不要连续执行。未配置时退出码 2 是故意的，不能改成静默成功。
 - `SITE_URL` 若带 query/hash/空白会生成空消息并跳过，不会发出坏链接；日志不打印完整 URL，只说「SITE_URL 不合法」。
 - `src/lib/price-rank.ts` 是已落地的共用纯函数（`rankLowestPrices(rows, limit?)` 与 `lowPriceCandidatePredicate(alias?)`）；容器内若报找不到模块/导出，优先查 Dockerfile 是否漏拷 `src/lib/`，不要再按「依赖未就位」放过。
+- 2026-12-09 故障：NapCat 容器在、端口映射与 DNAT 规则也在，但容器内没有 `3000` 监听（只有 WebUI `6099`），web 容器探针 `host.docker.internal:5700` 返回 `ECONNREFUSED`，日报日志只显示 `发送失败：发送异常`。这是 QQ 登录态失效/OneBot HTTP 服务未启动，不是群号或鉴权错误；先扫码恢复，不要只重启 web 容器。详见 `docs/BUG经验录.md` 第九十五章。

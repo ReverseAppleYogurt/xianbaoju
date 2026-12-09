@@ -4724,3 +4724,81 @@
 ### 94.9 一句话
 
 > 正文链接能否拿佣金，看的是落地形态与我方推广位行，不是来源标签；回填先验形态、备份、dry-run，再 apply，最后用 302 到 `union-click.jd.com` 与 `utm_campaign=t_2036606484_post_<id>` 做真验收。
+
+## 九十五、两条 QQ 群日报同时静默：cron 正常时，先分「配置缺失」与「机器人登录态」（2026-12-09）
+
+> 用户反馈 12-08/12-09 群里没有日报。现场证明 cron 每天准点执行、候选正常，故障是两条独立链路：17:00 的 Qmsg 配置缺失，19:00 的 NapCat OneBot 后端未监听。本章记录五类判据、排除法与跨会话记录落点。
+
+### 95.1 现象：不是「定时任务没跑」
+
+- `systemctl is-active cron` 为 `active`；`/etc/cron.d/xianbaoju-discount-digest` 与 `/etc/cron.d/xianbaoju-low-price-digest` 均存在、无 CRLF，17:00/19:00 行正确。
+- syslog 显示 `12-06` 至 `12-09` 每天 `17:00:01` 与 `19:00:01` 都执行了 wrapper；两条日报日志也都有当日输出。**「cron 没触发」与「触发后没发」必须分开判**。
+- 容器内 dry-run 正常：17:00 候选 13048、第一名 `#369816`；19:00 候选 11266、第一名 `#373324`、到手价 `0.01`。候选为空与选品逻辑故障排除。
+- 证据：`artifacts/qq-digest-probe13-20261209.out`、`artifacts/qq-digest-probe3-20261209.out`。
+
+### 95.2 17:00：QMSG_KEY/QMSG_GROUP 缺失，脚本主动 `return 2`
+
+- 日志连续三天都是 `[discount-digest] QMSG_KEY / QMSG_GROUP 未配置或格式不合法，本次不发送`，不是 Qmsg 业务失败。
+- 容器 env 与 `/srv/xianbaoju/.env.local` 只匹配到 `ONEBOT_*`，没有 `QMSG_*`；脚本 `deploy/discount-digest/send-discount-digest.mjs:42-50` 在进入取数/发送/幂等前直接 `return 2`。
+- 设计上 17:00 仍保留 Qmsg 通道（`src/lib/qq-notify.ts:99` 注释明确「17:00 旧日报仍需保持不变」）。因此这是**配置回退缺口**，不是代码把 Qmsg 删了。
+- 恢复时只补 `QMSG_KEY`/`QMSG_GROUP` 不够：env_file 改动必须 `docker compose --env-file .env.local up -d` 重建容器，`restart` 不会重读 env_file；只有改 `NEXT_PUBLIC_*` 或镜像内容才需要 `--build`。
+- 若决定统一迁到 OneBot，必须同步改脚本与测试；只加 `ONEBOT_*` 不会让 17:00 生效。
+
+### 95.3 19:00：`发送异常` 唯一来自 fetch catch，底层是 `ECONNREFUSED`
+
+- 日志连续三天都是 `[low-price-digest] 发送失败：发送异常`，没有「今日已发送，跳过」。
+- `send-low-price-digest.mjs:115-119` 调 `sendOnebotGroup`；`src/lib/qq-notify.ts:224-230` 的 catch 只把非 Abort 错误映射成「发送异常」。其他失败有独立文案：`HTTP xxx`、`OneBot 返回失败（retcode=…）`、`请求超时或已取消`。因此日志已把故障锁定在**传输层**，不是群号、鉴权、业务码或超时。
+- 从 web 容器 `ciying-web-g` 用 Node net 连 `host.docker.internal:5700` 得到 `ONEBOT_TCP_ERROR=ECONNREFUSED`；宿主 curl 到 `172.17.0.1:5700` 也是 connection refused。
+- NapCat 容器 Up 4 天，宿主 `docker-proxy` 监听 `172.17.0.1:5700`，iptables DNAT/FORWARD 规则仍在；但容器内 `/proc/net/tcp` 只有 WebUI `6099`（`0x17D3`），**没有 OneBot `3000`（`0x0BB8`）监听**。NapCat 日志最后停在 `12-05 21:39` 的 `Login Error` 与二维码等待。
+- 结论：**「容器在 + 端口映射在 + NAT 规则在」不等于后端可用**。最可能是 QQ 登录态失效导致 OneBot HTTP 服务未启动（此句是推断，登录态本身未直接读到）；恢复需人工扫码，不能靠重启 web 容器解决。
+- 证据：`artifacts/qq-digest-probe16-20261209.out`、`artifacts/qq-digest-probe17-20261209.out`、`artifacts/qq-digest-probe19-20261209.out`。
+
+### 95.4 五类判据与本次排除结果
+
+| 类别 | 日志/现场判据 | 本次结果 |
+| --- | --- | --- |
+| cron 未触发 | 当日无日志、syslog 无 CMD、`cat -A` 见 `^M` | 排除：每天准点执行 |
+| 幂等跳过 | `今日已发送，跳过`；`channels_meta` 有当日键 | 排除：无跳过日志，只有 12-05 历史键 |
+| 配置缺失 | `QMSG_KEY / QMSG_GROUP 未配置` 或 `ONEBOT_* 未配置` | 17:00 命中 |
+| 通道/登录态 | `发送异常` / `HTTP xxx` / `retcode=…`；容器 TCP 探针失败 | 19:00 命中 |
+| 候选为空 | `近 24h 候选 N 条，但没有…第一名` | 排除：dry-run 候选与第一名正常 |
+
+第 70 章的「手动真发占用幂等键」只解释「有跳过日志」的场景；本次没有跳过日志，不能套用旧结论。
+
+### 95.5 跨会话 / 跨程序 / 跨 Agent 的固定落点
+
+只在会话里说一遍不算记录。本章的可见性按以下五处落地，缺一处新 Agent 就可能看不到：
+
+1. **权威文本**：`docs/BUG经验录.md` 第九十五章（现象→根因→证据→恢复→建议）。
+2. **症状索引**：`scripts/experience-index.mjs` 的 `SYMPTOMS` 增加「QQ 群日报连续没消息 / cron 正常但没发」→ 九十五；再跑 `node scripts/experience-index.mjs --write` 生成 `docs/EXPERIENCE-INDEX.md`，两文件同提交。
+3. **总索引**：`docs/INDEX.md` 第 6 节「最近新增」与章节摘要补九十五。
+4. **交接现场**：`docs/HANDOFF.md` 第 2 节登记在飞工作；恢复后删除该行并刷新 §1。
+5. **人工待办 + IDE 记忆**：`docs/人工待办.md` 记录需要用户提供的 `QMSG_KEY` 与扫码动作；IDE 项目记忆写一条摘要，保证新会话开场即可检索。
+
+功能地图 `docs/features/deal-rank.md` 与 `docs/features/low-price.md` 的「已知坑」同步补一行，避免只看功能地图的 Agent 漏掉当前故障。
+
+### 95.6 恢复与验收顺序
+
+- **17:00**：先备份 `/srv/xianbaoju/.env.local`，追加 `QMSG_KEY`/`QMSG_GROUP`，`chmod 600`，再 `cd /srv/xianbaoju && sudo docker compose --env-file .env.local up -d`；用 `DRY_RUN=1 /srv/xianbaoju/deploy/discount-digest-cron.sh` 验候选与文案，次日 17:00 看日志是否出现 `发送成功 msgId=…`。
+- **19:00**：SSH 隧道 `ssh -i C:\Users\Administrator\.ssh\1.pem -L 6099:127.0.0.1:6099 ubuntu@43.143.21.3`，浏览器打开 `http://127.0.0.1:6099`，用机器人 QQ `3068796784` 扫码到 `ready`；随后 `curl -sS --noproxy '*' http://172.17.0.1:5700/get_status` 应返回 `status=ok`，web 容器 TCP 探针应输出 `ONEBOT_TCP_OPEN`。
+- **补发**：先 dry-run；确需补发时最低价必须 `DIGEST_SOURCE=manual FORCE=1 /srv/xianbaoju/deploy/low-price-digest-cron.sh`，否则会占用 19:00 cron 的当日名额。17:00 的 `FORCE=1` 会占用当天 Qmsg 幂等键，连续执行前先确认群消息条数。
+- **不要**在 QQ 未恢复时反复重启 NapCat；容器重建可能再次丢失登录态，且快速登录列表实测为空。
+
+### 95.7 未覆盖项与建议
+
+1. **17:00 通道归属未定**：是恢复 Qmsg，还是统一迁 OneBot。
+   - **建议（推荐）**：恢复 Qmsg，改动最小且与现有代码设计一致；若统一迁 OneBot，必须改脚本、补测试、走四路 workflow，不在故障窗口做。
+2. **QQ 登录态不会自愈**：NapCat 容器重启后可能回到扫码页，快速登录列表为空。
+   - **建议**：保持容器稳定；把「扫码恢复」写进交接与人工待办；若必须重建，先约用户在线。
+3. **日报失败无告警**：日志写了三天，但没人被通知。
+   - **建议**：增加每日 17:30/19:30 的外部检查，grep `发送失败|未配置|今日已发送` 并告警；先落脚本与人工待办，不直接改生产 cron。
+4. **`get_status` 未纳入健康检查**：容器健康只证明 web 活着，不证明机器人可发。
+   - **建议**：把 `172.17.0.1:5700/get_status` 与 web 容器 TCP 探针加入 `verify-deployment.sh` 或独立巡检，失败时明确提示「OneBot 登录态/监听」。
+5. **配置缺失没有启动自检**：17:00 脚本每天 `return 2`，但没有升级为告警。
+   - **建议**：在 cron wrapper 里先检查必需 env 键名（不打印值），缺失时写醒目日志并以非 0 退出，交给外部告警。
+6. **文档中的 `127.0.0.1:5700` 与实际映射不一致**：生产实际发布在 `172.17.0.1:5700`。
+   - **建议**：功能地图统一写成「宿主网关地址以 `docker port napcat` 为准」，不要固定写 `127.0.0.1`。
+
+### 95.8 一句话
+
+> 两条日报同时静默不等于定时任务没跑；先读各自日志，把「没触发 / 幂等跳过 / 配置缺失 / 通道不可达 / 候选为空」五类分开，再看容器内监听与登录态，最后才谈补发；跨会话可见性必须落到经验录、索引、交接与记忆，不能只留在聊天里。

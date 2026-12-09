@@ -59,8 +59,9 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | 物料广告点击归因 / 佣金链接 | `master` @ `4448709`（线上，v0.9.38 代码不变） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿。淘宝联盟：27939 已批（2026-12-09 网关实测），物料广告位已启用（`TB_MATERIAL_ENABLED=1` + `TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade`，频道页品类筛选下真实渲染，`/link` token 302 到 uland）；正文同款转链不可行（27939 为关键词搜索型，无单商品直转） | 京东 `sceneId=2` 已定策不用（经验第九十一章）；淘宝收益归因以阿里妈妈后台报表为准（待核对）；拼多多仍未启用 |
 | 主线发布 | `master` @ `4448709` → 线上 `.deploy-anchor` | `.deploy-anchor`/`scheduled-deploy.last`/`bluegreen.active` 均为 `4448709`，health=200 | 回滚按 CD 手册；勿强推 master |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
+| QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 与 19:00 OneBot 两条独立链路 | **待恢复**：17:00 `.env.local` 缺 `QMSG_KEY/QMSG_GROUP`；19:00 NapCat 容器内无 `3000` 监听、web 容器 `host.docker.internal:5700` 为 `ECONNREFUSED`，需用户扫码恢复 QQ `3068796784` | 先读 `docs/BUG经验录.md` 第九十五章；恢复前不要 `--force` 真发；19:00 补发必须 `DIGEST_SOURCE=manual` |
 
-**当前阻断：无（2026-12-09 `4448709` 四路全绿并已上线）**
+**当前阻断：QQ 群日报恢复（2026-12-09，见上表；部署链本身 `4448709` 四路全绿并已上线）**
 
 - 同 SHA 工作流：CI `48322706818`、Docker `48322706943`、E2E `48322706788`、CD `48323279862` 均 success；CD `14:23:38Z` 触发，生产 `14:32:20Z` 切流完成。
 - CI 证据包：`5c19af8` 的 `artifacts/verify-ci-5c19af8.json`（`mode=full`、`ok=true`、`failed=0`、16/16 步 exit=0）保留作代码版本证据；`ab6a1ab`/`4448709` 为纯文档与索引脚本提交，远端四路 success，本地 `experience-index --check`、`check-docs-structure`、prettier、`check-diff-scope` 全过。
