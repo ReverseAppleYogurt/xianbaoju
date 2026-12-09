@@ -25,7 +25,8 @@ npm run affiliate:report -- --days 7         # 只读报表
 4. **短链解析必须防内嵌误判**：`embeddedInOtherUrl`（`jd-union.ts:220-226`）保证 `evil.com/u.jd.com/xxx`、`evil.com/x?u=https://item.jd.com/1.html` 不被当成正文链接。改动正则后必须跑 `tests/golden-snapshot.test.ts` 的 `links-embedded-in-other-url`。
 5. **直链也要转**：`JD_DIRECT_RE`（`jd-union.ts:213-214`）负责 `item/pro.jd.com/<id>.html`，且字符类排除汉字与全角，避免「…html今天10点开抢」把中文吞进 URL。
 6. **`3.cn` 仍标记 `supported:false`**：不猜 token，被既有测试锁定。要改先改测试口径（人工评审）。
-7. `/go` 的跳转目标必须过 `allowedExternalUrl` + 动态源白名单（`route.ts:71-82`），失败 403；每次跳转 `trackClick`（`:84-95`）。
+7. **`MAX_LINKS=8` 截断前先保留可转链候选**：`3.cn` 等 `supported:false` 输入不能占满额度饿死第 9 条商品直链；选中后仍按正文顺序返回，展示与既有断言口径不变。
+8. `/go` 的跳转目标必须过 `allowedExternalUrl` + 动态源白名单（`route.ts:71-82`），失败 403；每次跳转 `trackClick`（`:84-95`）。
 
 ## 已知坑
 
