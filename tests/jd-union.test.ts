@@ -211,6 +211,25 @@ test("parseJdShortLinks：京粉 detail/<数字>.html 作为 sceneId=1 可转输
   assert.deepEqual(parseJdShortLinks("https://jingfen.jd.com/item/abc"), []);
 });
 
+test("短链解析：前 8 条不可转链时，第 9 条商品直链不被饿死", () => {
+  const unsupported = Array.from({ length: 8 }, (_, i) => `https://3.cn/aaa000${i + 1}`);
+  const sku = "https://item.jd.com/100207553379.html";
+  const hits = parseJdShortLinks(`${unsupported.join(" ")} ${sku}`);
+  assert.equal(hits.length, 8);
+  assert.equal(hits.filter((hit) => hit.supported).length, 1);
+  assert.ok(hits.some((hit) => hit.rawUrl === sku && hit.supported));
+});
+
+test("短链解析：选中结果仍按正文出现顺序返回，同优先级不重排", () => {
+  const first = "https://u.jd.com/aaaaaaa";
+  const middle = "https://3.cn/aaa0001";
+  const last = "https://u.jd.com/bbbbbbb";
+  assert.deepEqual(
+    parseJdShortLinks(`${first} ${middle} ${last}`).map((hit) => hit.rawUrl),
+    [first, middle, last]
+  );
+});
+
 /* 7 ID 提取覆盖 SKU / 活动 / 风控 / 加密券 / 外网 */
 test("落地页 ID 提取：SKU / 活动 / 风控 / 加密券 / 外网", () => {
   assert.deepEqual(extractJdMaterialId(FINAL_URL), {

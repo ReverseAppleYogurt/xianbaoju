@@ -311,14 +311,22 @@ export function parseJdShortLinks(content: string): ParsedJdShortLink[] {
 
   candidates.sort((a, b) => a.index - b.index);
   const seen = new Set<string>();
-  const out: ParsedJdShortLink[] = [];
-  for (const candidate of candidates) {
-    if (out.length >= MAX_LINKS) break;
-    if (seen.has(candidate.hit.rawUrl)) continue;
+  const unique = candidates.filter((candidate) => {
+    if (seen.has(candidate.hit.rawUrl)) return false;
     seen.add(candidate.hit.rawUrl);
-    out.push(candidate.hit);
-  }
-  return out;
+    return true;
+  });
+
+  // 截断前先按「能否转链」分层：3.cn 等 supported:false 输入天然不可结算，
+  // 不能让它们占满 MAX_LINKS 而饿死后面的商品直链/短链。选中后仍按正文顺序返回，
+  // 保持 pickShopLink 与既有测试看到的顺序不变。
+  const supported = unique.filter((candidate) => candidate.hit.supported);
+  const unsupported = unique.filter((candidate) => !candidate.hit.supported);
+  const unsupportedQuota = Math.max(0, MAX_LINKS - Math.min(supported.length, MAX_LINKS));
+  const picked = [...supported.slice(0, MAX_LINKS), ...unsupported.slice(0, unsupportedQuota)].sort(
+    (a, b) => a.index - b.index
+  );
+  return picked.map((candidate) => candidate.hit);
 }
 
 /* ---------------- 落地页 ID 提取 / utm 剔除 ---------------- */
