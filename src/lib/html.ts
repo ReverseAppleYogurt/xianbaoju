@@ -63,12 +63,7 @@ const URL_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/g;
 const URL_TRAILING_RE = /[.,;:!?'"@]+$/;
 
 /** 已知短链 host：只有这些 host 的 path 里出现 `@` 才按「提及符」截断 */
-const SHORT_LINK_HOSTS: ReadonlyArray<string> = [
-  "u.jd.com",
-  "3.cn",
-  "tb.cn",
-  "p.pinduoduo.com",
-];
+const SHORT_LINK_HOSTS: ReadonlyArray<string> = ["u.jd.com", "3.cn", "tb.cn", "p.pinduoduo.com"];
 
 /**
  * 截掉短链 path 里的 `@` 及其后内容。
