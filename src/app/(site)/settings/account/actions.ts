@@ -11,6 +11,7 @@ import {
   listUserOps,
 } from "@/lib/queries";
 import { clientIp } from "@/lib/req";
+import { oauthEmailProvider } from "@/lib/oauth-identity";
 import { clearUserCookie, requireUserAction } from "@/lib/user-auth";
 
 export type ExportActionResult =
@@ -46,10 +47,15 @@ export async function exportAccountDataAction(): Promise<ExportActionResult> {
 
 export async function deleteAccountAction(formData: FormData) {
   const user = await requireUserAction();
-  const confirm = String(formData.get("confirmEmail") ?? "")
-    .trim()
-    .toLowerCase();
-  if (confirm !== user.email.trim().toLowerCase()) {
+  const rawConfirm = String(formData.get("confirmEmail") ?? "").trim();
+  const confirm = rawConfirm.toLowerCase();
+  // 第三方账号没有真实邮箱（email 是 @oauth.local 占位地址），改认「删除」二字；
+  // 邮箱账号仍要求逐字输入当前邮箱。
+  const confirmOk =
+    oauthEmailProvider(user.email) !== null
+      ? rawConfirm === "删除"
+      : confirm === user.email.trim().toLowerCase();
+  if (!confirmOk) {
     redirect("/settings/account?error=confirm");
   }
 

@@ -40,6 +40,8 @@ export type AffiliateLink = {
   rawUrl: string;
   status: ConvertResult["status"];
   targetUrl?: string;
+  /** 未转链原因（如主站 SKU 需要 sceneId=2）；仅用于观测，调用方仍只看 converted + targetUrl */
+  reason?: ConvertResult["reason"];
   /** 详情页按钮文案：说清「点去哪儿」，不再笼统写「直达链接」 */
   label: string;
 };
@@ -227,6 +229,7 @@ function toLinks(provider: AffiliateProvider, results: ConvertResult[]): Affilia
       rawUrl: result.rawUrl,
       status: result.status,
       ...(result.targetUrl ? { targetUrl: result.targetUrl } : {}),
+      ...(result.reason ? { reason: result.reason } : {}),
       label: LABELS[provider],
     });
   }

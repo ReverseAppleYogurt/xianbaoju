@@ -1489,6 +1489,18 @@ export async function createUser(email: string, nickname: string) {
 
 /* ---------------- 第三方登录绑定 ---------------- */
 
+/**
+ * 平台侧改名后，下次登录用可用昵称刷新本地展示名（回落的中性名不会走到这里）。
+ * 只改昵称一列，不触碰密码/角色/会话版本。
+ */
+export async function updateUserNickname(userId: number, nickname: string) {
+  return runWithChanges(`UPDATE users SET nickname = ? WHERE id = ? AND nickname <> ?`, [
+    nickname,
+    userId,
+    nickname,
+  ]);
+}
+
 export type OAuthBindingRow = {
   id: number;
   user_id: number;

@@ -128,6 +128,29 @@ test("入库：同一 URL 重复 ingest 只落一条（指纹去重）", async (
   assert.equal(await countRows("SELECT COUNT(*) AS c FROM post_links"), 1);
 });
 
+test("转链入库：sceneId=1 时主站 SKU 不发网关、不写 provider（当前生产）", async () => {
+  await freshDb();
+  await withJdEnv(async () => {
+    process.env.JD_UNION_SCENE_ID = "1";
+    const sku = testSku();
+    const itemUrl = `https://item.jd.com/${sku}.html`;
+    await withFetchStub(jdFetchHandler("", "", sku), async (calls) => {
+      const batch = await withoutCjx8FetchEnv(() =>
+        ingestBatch([{ title: "京东抽纸整箱 到手29.9元", url: itemUrl, platform: "京东" }])
+      );
+      assert.equal(batch.added, 1);
+      const rows = await db.all<{ provider: string; target_url: string }>(
+        "SELECT provider, target_url FROM post_links WHERE post_id = ?",
+        [batch.ids[0]]
+      );
+      assert.equal(rows.length, 1, "原链行仍应入库");
+      assert.equal(rows[0]?.provider, "", "sceneId=1 下不得写我方 provider");
+      assert.equal(rows[0]?.target_url, itemUrl, "原链保留，不得升级为推广目标");
+      assert.equal(calls.filter((u) => u === JD_API).length, 0, "不得为主站 SKU 打网关");
+    });
+  });
+});
+
 test("入库：标题高度相似但价格不同的两条都入库（B12 同款更好价）", async () => {
   await freshDb();
   const worse = "29.9元 维达抽纸整箱装实惠装家庭装";
@@ -463,6 +486,7 @@ const AFFILIATE_ENV_KEYS = [
   "JD_UNION_SITE_ID",
   "JD_UNION_POSITION_ID",
   "JD_UNION_API_URL",
+  "JD_UNION_SCENE_ID",
   "JD_UNION_MAX_RETRIES",
   "JD_UNION_QPS",
   "JD_UNION_CACHE_TTL_MS",
@@ -479,7 +503,11 @@ const AFFILIATE_ENV_KEYS = [
   "ALLOW_PRIVATE_SOURCES",
 ];
 
-/** 只开京东、其余平台强制关闭；每个用例结束原样恢复，不读取任何 .env 文件 */
+/**
+ * 只开京东、其余平台强制关闭；每个用例结束原样恢复，不读取任何 .env 文件。
+ * 转链入库用例使用 sceneId=2 验证“权限开通后的主站 SKU 转换路径”；
+ * 生产当前 sceneId=1 的 SKU 降级由 tests/jd-union.test.ts 与 tests/affiliate.test.ts 锁定。
+ */
 async function withJdEnv<T>(fn: () => Promise<T>, allowPrivate = false): Promise<T> {
   const saved = new Map<string, string | undefined>();
   for (const key of AFFILIATE_ENV_KEYS) {
@@ -494,6 +522,7 @@ async function withJdEnv<T>(fn: () => Promise<T>, allowPrivate = false): Promise
     JD_UNION_SITE_ID: "7654321",
     JD_UNION_POSITION_ID: "99887766",
     JD_UNION_API_URL: JD_API,
+    JD_UNION_SCENE_ID: "2",
     JD_UNION_MAX_RETRIES: "0",
     JD_UNION_QPS: "100",
     JD_UNION_CACHE_TTL_MS: "1000",

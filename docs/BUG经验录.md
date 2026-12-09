@@ -4119,7 +4119,7 @@
 
 ### 84.5 活动页假中转：没有帖子上下文就别写 `/jump`
 
-- **现象**：`renderContent(text)` 默认无 `postId` 的京东短链仍写 `/jump?u=...`（既有断言 `tests/jd-union.test.ts:641` 不变，这是正文的历史语义）；活动页没有帖子上下文，却也生成不带 `p` 的 `/jump?u=...`，形成既不查库、也不记账的假中转。
+- **现象**：`renderContent(text)` 默认无 `postId` 的京东短链仍写 `/jump?u=...`（既有断言 `tests/jd-union.test.ts:689` 不变，这是正文的历史语义）；活动页没有帖子上下文，却也生成不带 `p` 的 `/jump?u=...`，形成既不查库、也不记账的假中转。
 - **根因**：短链改写规则只有一个默认分支，调用方无法声明「本页没有帖子、不需要中转」。
 - **做法**：给 `renderContent` 增加可选 `opts.jumpJdShortWithoutPost`（`src/lib/html.ts:75`、`src/lib/html.ts:183`）；活动页传 `false` 直连原链（`src/app/(site)/huodong/page.tsx:92`），其他调用方默认行为零变化，正文带 `p` 的行为不变。新增用例 `tests/jump-render.test.ts:95` 锁定 opt-out 与默认两侧。
 - **教训**：**没有归因上下文的页面不要借用归因中转**；可选参数只给需要的入口开，不能为了一个页面改掉默认路径。
@@ -4272,3 +4272,126 @@
   - **建议 5**：临时脚本一律内联执行，或显式 `powershell -ExecutionPolicy Bypass -File`；这条已写入项目记忆，避免下个 agent 再撞。
 
 > 一句话：接手的成本不在「文档少」，而在「入口散」；把症状索引、开工顺序、可执行 SOP 与过期自检四件事一起做，新会话读三处就能开工，而索引里的章号缺口必须由脚本算出来，不能让人去猜。
+
+## 八十七、sceneId=2 未开通时的主站 SKU：不假装能转链，改为可观测降级（2026-12-08）
+
+> 生产 `JD_UNION_SCENE_ID=1`，主站数字 SKU 在京东网关必然返回 2001707；继续按「能转」处理只会每帖白打一次注定失败的请求。本轮把权限边界前移到本地纯函数，把失败变成可观测的 `unresolved + reason=scene2_required`，等权限开通并显式改 env 后同一份代码自然恢复。
+
+### 87.1 现象：主站 SKU 一直转不出来，结果里只剩泛化失败
+
+- **现象**：正文或来源 URL 里的 `https://item.jd.com/<数字>.html` 走 `convertJdShortLinks` 后拿不到 `targetUrl`，`post_links.provider` 始终为空；返回值只有 `unresolved` / `failed`，分不清是短链解析失败、白名单拒绝还是权限不足。每次仍会对网关发一次请求，由平台返回业务码 2001707。
+- **影响**：这些链接保留原链（用户可点），但不产生我方佣金；更糟的是失败原因被「通用失败」吞掉，后来者容易误判成 resolver 或正则 bug，反复重试、反复改解析。
+
+### 87.2 根因：权限是平台侧枚举，代码只在请求里带 sceneId，从不前置判断
+
+- **根因**：`buildPromotionParams` 只把 `config.sceneId` 原样塞进 `promotionCodeReq`；`convertOne` 对任何 `sku` / `activity` 材质都构造缓存 key 并调用网关。京东对 `sceneId=1 + 主站 SKU` 返回 2001707（`sceneId=2` 权限未开通时返回 2001706），这是平台枚举权限，重试、换参数、改签名都解决不了。代码缺少「该物料在当前 scene 下根本不可转」的判定，于是把权限问题表现成普通网络失败。
+
+### 87.3 实现：纯函数前置判定，skip 分支不发请求、不写缓存
+
+- `src/lib/jd-union-pure.ts` 新增 `canPromoteInScene(sceneId, materialType)`：`sku` 只在 `sceneId === "2"` 时为 true；`activity` / `jingfen` 在 1/2 两个场景都为 true；注释写明 2001706 / 2001707 权限边界。放在 pure 文件是为了零 Node 依赖，可被客户端组件间接引用。
+- `src/lib/jd-union.ts` 新增 `ConvertSkipReason = "scene2_required"`，`ConvertResult` 增加可选 `reason`；`convertOne` 在拿到 `material` 后、构造缓存 key 与调用网关之前判 `canPromoteInScene`，不满足直接返回 `{ rawUrl, status: "unresolved", reason: "scene2_required" }`。因此主站 SKU 在 sceneId=1 下：不发网关、不写缓存、不返回 `targetUrl`。
+- `src/lib/affiliate.ts` 的 `AffiliateLink` 增加可选 `reason`，`toLinks` 只在存在时带出；`converted` 判定、按钮文案与 `links[0]` 选择逻辑均不变。
+- 边界：resolver 仍可能被调用（短链要先落地才知道是不是主站 SKU），但落地后同样走 skip；`3.cn` 等 `supported:false` 输入本来就不发请求；活动页（`activity`）在 sceneId=1 下继续走原网关路径。
+
+### 87.4 测试：矩阵 + 两条 skip 路径 + sceneId=2 回归
+
+- 纯函数矩阵：`sceneId=1` 的 `sku=false`、`activity/jingfen=true`；`sceneId=2` 的 `sku=true`。
+- `sceneId=1 + pro.jd.com 活动页`：仍发网关、参数 `sceneId:1`、返回 converted，证明前置闸门只拦 SKU，不误伤 activity。
+- `sceneId=1 + 主站 SKU 直链`：`status=unresolved`、`reason=scene2_required`、`targetUrl=undefined`、transport 0 次、不写缓存。
+- `sceneId=1 + u.jd.com resolver 落到主站 SKU`：resolver 可调用（断言 1 次），transport 必须 0 次，`reason=scene2_required`。
+- `sceneId=2 + 主站 SKU`：既有网关请求、`sceneId:2` 参数与 `converted` 路径不变，证明权限开通后不用改代码。
+- 既有「转链成功 / 缓存 / 超时重试 / 白名单」用例的 JD 配置显式改为 `sceneId:"2"`（注释说明仅测试权限开通后的转换路径，生产当前仍为 1），断言未删除、未放宽；`tests/affiliate.test.ts` 的 `JD_CONFIG` 同样改 2，并新增 sceneId=1 的 skip 用例覆盖 `AffiliateLink.reason` 透传。
+- `tests/ingest.test.ts` 的 `withJdEnv` 显式设 `sceneId:"2"`（并纳入 env 清理键），保持既有 4 条转链入库用例继续验证转换落库；另加 sceneId=1 入库负向用例，断言原链仍入库、`provider` 为空、`target_url` 仍是原链、`JD_API` 0 次。
+
+### 87.5 未覆盖与建议
+
+- **未覆盖 1：sceneId=2 权限仍未开通，主站 SKU 仍无佣金。**
+  - **建议 1**：由人类向京东联盟申请 `sceneId=2` 枚举权限；开通后把服务端 `JD_UNION_SCENE_ID` 显式改成 `2`，再按 87.4 的 sceneId=2 用例思路做一次真机转链：确认网关返回 `clickURL`、`post_links.provider` 非空、`/go` 跳转带我方归因。不要抓 HTML 猜推广链接，也不要用上游 `u.jd.com` / `3.cn` 替代我方链接。
+- **未覆盖 2**：`reason` 目前只进入 `AffiliateLink`，未落库、未进统计。
+  - **建议 2**：需要观测覆盖率时，在 ingest 侧按 reason 计数（不要写入 `post_links`，也不要当成失败触发重试/告警），先确认不会污染既有「未配置=零请求」语义。
+- **未覆盖 3**：`activity` 在 sceneId=1 下的网关接受度来自既有文档与历史实测，本轮未做真实联调。
+  - **建议 3**：权限切换后回归一次活动页转链，确认 `pro.jd.com/mall/active/...` 仍走同一路径，且没有因本次前置判定被误伤。
+
+### 87.6 证据与一句话
+
+- **证据（只列已确认）**：本地定向 `tests/jd-union.test.ts tests/affiliate.test.ts tests/ingest.test.ts` 为 81/81，`tsc --noEmit`、`check-docs-structure`、`experience-index --check` 与 prettier 均为 0；全量 769/768，唯一红是 `tests/changelog.test.ts:57` 的 CRLF 检出环境问题（同一内容 LF 解析为 1 条、CRLF 为 0 条，与本次代码无关），已单独标注，不写成“全量绿”。远端代码提交 `dfd15dd` 的 PR CI run `48001339731` / artifact `16141104491` 为 `mode=full / ok=true / failed=0 / 16 步 exit=0`，Docker `48001339696` 同 head SHA success；CI 证据包 `gitCommit=0b3c86c` 是 PR merge ref，父提交含 `dfd15dd`，证据落盘 `artifacts/verify-ci-dfd15dd.json`。
+- **一句话**：权限没开通时，最诚实也最省请求的做法是把主站 SKU 标成 `unresolved + scene2_required`，而不是继续发注定 2001707 的请求，更不能用上游链接冒充我方佣金链。
+
+## 八十八、远端分叉下的推送与证据锚点：临时 worktree、源码锁 dead lock 与 RSS/feed 外发收口（2026-12-08）
+
+> 本地只剩 1 个已提交修复、远端却被并发会话推了 6 个提交，工作树还有 13 个别人的未提交改动；直接 rebase/merge 会把别人的在飞工作卷进来。本轮用临时 worktree 在远端 HEAD 上 cherry-pick 自己的提交，主工作树零改动；同时把「分支 push 不触发 CI」「PR merge ref 不等于 head SHA」「源码锁靠注释命中」三个容易假绿的边界钉死，并完成 RSS/feed 外发层的去裸链收口。
+
+### 88.1 现象：ahead 1 / behind 6 + 13 个未提交文件，push 被非快进拒绝
+
+- **现象**：本地 HEAD `30b00ac` 已提交 G1/G2 修复，但 `git status -sb` 显示 `ahead 1, behind 6`；工作树另有 13 个并发会话的未提交文件（`affiliate.ts`、`jd-union.ts`、`docs/BUG经验录.md` 等）。直接 `git push` 被非快进拒绝，`git rebase`/`git merge` 又因脏工作树无法开始。
+- **影响**：如果此时 `git rebase --autostash` 或强行 merge，会把别人的 13 个在飞改动一起 stash/重放，冲突后很难分清责任；如果放弃推送，本地修复永远拿不到干净 runner 的 CI/Docker 证据。
+- **判据**：先 `git fetch` 看远端真实 SHA 与提交范围，再决定集成方式；不要只看本地 `origin/*` 缓存，也不要相信文档里的历史 SHA。
+
+### 88.2 做法：临时 worktree cherry-pick，主工作树保持原样
+
+- 在**主仓库之外**新建临时 worktree，detach 到远端 HEAD `f877d76`：`git worktree add --detach <临时目录> f877d76`；再 `git cherry-pick 30b00ac` 得到 `4a111eb`。远端那 6 个提交没有改 `src/lib/jump-link.ts`、`src/app/jump/route.ts`、`tests/jump.test.ts`，所以 cherry-pick 无冲突。
+- 从临时 worktree 推送 `HEAD:refs/heads/feat/material-click-attribution`，网络重试 3 次后成功（前两次 `Empty reply from server` / `Could not connect`）；推送后删除临时 worktree。主工作树的 13 个未提交文件、HEAD 与 index 全程未动。
+- **教训**：**「主工作树脏」不等于「不能推送」**；把集成动作放进独立 worktree，比 stash/autostash 更可控。代价是要在临时 worktree 再跑一次验证，且提交 SHA 会因 cherry-pick 改变（本地 `30b00ac` → 远端 `4a111eb`），证据必须锚定远端 SHA。
+
+### 88.3 证据：分支 push 不触发 CI/Docker，PR merge ref 的 gitCommit 不等于 head SHA
+
+- **现象**：把提交推到 `feat/material-click-attribution` 后，`gh-ci-status` 里没有任何该 SHA 的运行。查 `.github/workflows/ci.yml` 与 `docker.yml` 的 `on:` 才发现二者只在 `push: branches: [master]` 与 `pull_request` 上触发，分支 push 本身不会跑。
+- **做法**：创建 PR #21（`feat/material-click-attribution → master`）后，CI run `48026633197` 与 Docker run `48026636389` 才以 head `4a111eb` 触发；Docker 先 success，CI 后 success。
+- **锚点坑**：CI 证据包里的 `gitCommit=3632c47` 不是 `4a111eb`，而是 PR 的 **merge commit**（父提交为 `f3d7466`（master）与 `4a111eb`）。因此核对放行时不能只看 `workflow_runs.head_sha` 与证据包 `gitCommit` 是否相等，要看 merge commit 的父提交是否包含本次 head，或看 `pull_requests[].head.sha`。
+- **证据（只列已确认）**：CI artifact `16151409677` 为 `mode=full / ok=true / 16 步 exit=0 / failed=0`；证据落盘 `artifacts/verify-ci-4a111eb.json`、`artifacts/guards-meta-ci-4a111eb.json`、`artifacts/diff-scope-ci-4a111eb.json`。Docker 与 CI 的 workflow run `head_sha` 均为 `4a111eb`。
+- **教训**：**「推送成功」不等于「门禁跑过」**；分支 push、PR、master push 触发面不同，证据锚点也不同。PR 场景必须同时记录 `workflow_runs.head_sha`、证据包 `gitCommit` 与 merge commit 父提交。
+
+### 88.4 源码锁 dead lock：签名变更后靠注释字面串通过测试
+
+- **现象**：G1/G2 修复把 `findMonetizedJumpTarget(postId, u)` 改成 `findMonetizedJumpTarget(postId, u, extraHosts)`，但 `tests/jump.test.ts:234` 的源码锁仍断言旧字面串。首版实现为了让旧锁通过，在 `src/app/jump/route.ts:68` 的注释里保留了旧调用字面串——测试绿了，但旧锁已不再验证真实调用，成了 dead lock。
+- **根因**：源码锁用 `src.includes("<code literal>")` 做断言，签名一变，真实调用不再包含旧串；注释里补一句历史说明就能「碰巧命中」。这是**注释骗测试**：日后删掉/改坏真实调用而保留注释，断言仍然通过。
+- **做法**：Root 授权收紧既有断言（不是放宽）：`tests/jump.test.ts:234-237` 改为 `src.includes("findMonetizedJumpTarget(postId, u, extraHosts)")`，并删除 route 注释里的旧字面串。这样旧锁重新指向真实调用，`assert` 数量 70→86，既有断言一字未减。
+- **教训**：**源码锁的字符串必须与真实调用同签名**；签名变更时优先收紧断言，禁止用注释/死代码维持旧锁。修改既有断言若属于「收紧」需在交付包里写明依据，不能静默改。
+
+### 88.5 G1/G2：脏 provider 目标绕过上游拦截与首行饿死
+
+- **G1**：`findMonetizedJumpTarget` 返回库内原始 `target_url`，不校验白名单；`shouldBlockUpstreamJump` 只看 `!monetizedTarget`。若某帖有 `provider` 行但 `target_url` 是 `evil.example.com`，拦截判定误以为「有推广目标」而放行上游链；随后 `resolveJumpTarget` 对脏目标回落原链，`findWinningJumpLink` 因目标不合法返回 null，最终 302 到上游且不记账。
+- **G2**：`findMonetizedJumpLink` 用 `rows.find(...)` 只取 id ASC 第一条；第一条脏目标会让后续合法推广行永久饿死。
+- **修复**：`findMonetizedJumpLink(postId, rawUrl, extraHosts=[])` 遍历全部归一化匹配行、逐行过 `allowedExternalUrl`，返回首个合法行；`findMonetizedJumpTarget` / `findWinningJumpLink` / `resolveJumpTarget` 透传 `extraHosts`；`src/app/jump/route.ts:59-71` 把 `getSourceHosts()` 加载提前，拦截判定与解析共用同一白名单口径。
+- **边界**：既有「非上游原链 + 脏推广目标回落原链」与「脏目标 findWinningJumpLink 返回 null」语义保留；查库失败仍降级跳原链；统计仍只在胜出行写。触发 G1 需要库内存在脏 `provider` 行，`data/` 属禁读区，本轮不声称线上已有此类数据。
+- **证据**：本地提交 `30b00ac` / 远端 `4a111eb`；定向 `tests/jump.test.ts tests/jump-render.test.ts` 25/25、契约 38/38、全量 767/767、`tsc --noEmit` 0、`check-constraints` PASS、`check-diff-scope --base HEAD~1` 16/16；独立 Validator 主判定 PASS 并指出 dead lock，收紧后补充判定 PASS。
+
+### 88.6 RSS/feed 外发收口：content:encoded 原文与 /api/feed 的 p.*
+
+- **现象**：`src/app/rss.xml/route.ts:44` 把 `posts.content` 原文写进 `<content:encoded>`，`src/app/(site)/c/[slug]/rss.xml/route.ts:30` 输出 200 字原文切片；`src/app/api/feed/route.ts` 返回 `listNewer` 的 `SELECT p.*`，JSON 里直接带 `content`。阅读器/第三方客户端点正文里的 `u.jd.com` / `m.tb.cn` / `s.click.taobao.com` 时，完全绕过 `/jump` 与 `trackClick`。
+- **修复**：`src/lib/html.ts:38-41` 新增纯函数 `absoluteJumpLinks(html, base)`，只把 `href="/jump?` 换成 `href="<base>/jump?`；全站 RSS 的 `content:encoded` 改为 `escapeXml(absoluteJumpLinks(renderContent(p.content, p.id), SITE))`，`description` 改 `plainSummary`；频道 RSS 的 `description` 改 `plainSummary`；`/api/feed` 保留原对象全部字段，只把 `content` 改为 `plainSummary(p.content, 300)`。
+- **escapeXml 语义**：`renderContent` 生成的 HTML 先被 `escapeXml` 整体转义，XML 解析器解一层得到 `<a href="...">`，HTML 渲染器再解一层得到真实 `&p=`，因此阅读器能还原可点链接；不要改用 CDATA，也不要直接输出未转义 HTML。
+- **RSS 中转必须绝对化**：`renderContent` 产出的是站内相对 `/jump?u=...&p=<id>`；阅读器没有站点 origin，必须补 `SITE` 前缀，否则是死链。`.md`/facts 不走 `renderContent`，正文已由 `plainSummary` 去链，不应强行套 `/jump`。
+- **Validator 纠正**：首版 `/api/feed` 用 `toFeedItems` 投影，会把 `channel_slug`/`source_url` 等置空、content 从全文降到 80 字；Validator 指出这是可见行为回归后，Root 改为保留原字段、只把 content 去链到 300 字。**「安全收口」不能顺手改变对外契约字段。**
+- **证据**：本地提交 `cbf715c` / 临时 worktree `ad20d0b`；契约 41/41、jump 25/25、全量 767/767、`tsc` 0、五文件 prettier 0。远端 CI/Docker 由同一 PR #21 在推送后触发，本节不把未产生的 run 写成已通过。
+
+### 88.7 种子数据不足时的测试设计：弱覆盖要显式兜底
+
+- **现象**：契约测试的种子正文不含可转链 URL，RSS 的 `content:encoded` 里可能一个 `/jump` 都没有；如果只断言「没有相对 `/jump`」，空集合会静默通过。
+- **做法**：主循环统计 `jumpCount`；当 `jumpCount === 0` 时，用确定性输入直接锁 `renderContent` + `absoluteJumpLinks` 的组合行为（相对 `/jump` → 绝对 `/jump`、保留 `&p=1`）。这不是放宽断言，而是把「种子没有链接」这个前提显式写出来。
+- **教训**：**空集合断言等于没断言**；集成测试受种子限制时，要么补 fixture，要么用纯函数确定性地锁住同一逻辑，并在报告里说明原因。频道 RSS 用例的 `if (!slug) return;` 仍是弱覆盖，已在未覆盖项登记。
+
+### 88.8 环境假红：`.next` 无 BUILD_ID 导致契约 41/41 全红
+
+- **现象**：改完 RSS/feed 后跑契约测试，41 个用例全 `not ok`，首个错误是 `Could not find a production build in the '.next' directory`。
+- **根因**：契约测试会 spawn `next start` 连真实路由；`.next` 里只有 `dev` 缓存、没有 production `BUILD_ID`（可能被并发构建/清理覆盖）。这是环境红，不是业务代码红。
+- **做法**：确认没有 dev 进程占用 `.next` 后跑 `next build`，等 `BUILD_ID` 生成再跑契约，41/41 通过；构建日志 `Compiled successfully`。
+- **教训**：**先看构建产物与环境，再判代码**；同一组测试从 41 红到 41 绿，代码没变。构建前检查 `Get-PSDrive C` 与是否已有 `next build` 在跑，避免并发写 `.next`。
+
+### 88.9 未覆盖与建议
+
+- **未覆盖 1：RSS/feed 的端到端绝对化只在种子有链接时才真正覆盖。**
+  - **建议 1**：在契约种子中加一条含 `u.jd.com` / `m.tb.cn` 的正文，直接断言 RSS 输出里的 `/jump` 绝对地址与 `&p=<id>`；当前确定性回退保留为兜底，不替代端到端。
+- **未覆盖 2：频道 RSS 用例在种子无频道时静默 pass。**
+  - **建议 2**：固定 seed 一个频道 slug，或对 `!slug` 显式 `t.diagnostic` + 失败；不要让空断言长期存在。
+- **未覆盖 3：`/api/feed` 的 `content` 长度与 SSE 推送可能不一致。**
+  - **建议 3**：确认 SSE `/api/feed/stream` 是否也返回全文；若前端混用轮询与 SSE，统一为同一摘要口径（300 字）并在 OpenAPI 标注。
+- **未覆盖 4：`sources.url` 可扩大 /go 与 /jump 动态白名单。**
+  - **建议 4**：后台 sources 写入已有 `requireAdminAction()` + `safeExternalHref` 归一化，但域名本身不设限；建议增加与 `ALLOWED_HOSTS` 同源的域名白名单或二次确认，属新增约束，由人类决定。
+- **未覆盖 5：`MAX_LINKS=8` 仍存在。**
+  - **建议 5**：等并发会话把 `affiliate.ts`/`jd-union.ts` 的 13 个改动提交后再改，避免覆盖在飞工作；改时统一两处上限并补「第 9 条才是推广链」负测。
+
+### 88.10 证据与一句话
+
+- **证据（只列已确认）**：本地 `30b00ac`（G1/G2）与 `cbf715c`（RSS/feed）；远端 PR head `4a111eb`，PR #21 的 CI `48026633197` / Docker `48026636389` 均 success，CI artifact `16151409677` 为 `mode=full / ok=true / 16 步 exit=0 / failed=0`，证据包 `gitCommit=3632c47` 的父提交含 `4a111eb`。本地契约 41/41、jump 25/25、全量 767/767、`tsc` 0、五文件 prettier 0；`.next` 无 BUILD_ID 时曾 41/41 全红，`next build` 后恢复。文档结构检查在临时 worktree 用 `check-docs-structure` 与 `experience-index` 验证。
+- **一句话**：远端分叉时不要把别人的脏工作树一起 rebase；用临时 worktree cherry-pick 自己的提交，再用 PR 触发 CI，并且永远核对 merge commit 的父提交——否则「推送成功」「测试绿」「证据锚点」三件事都可能各说各话。
