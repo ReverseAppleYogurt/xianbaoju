@@ -4802,3 +4802,17 @@
 ### 95.8 一句话
 
 > 两条日报同时静默不等于定时任务没跑；先读各自日志，把「没触发 / 幂等跳过 / 配置缺失 / 通道不可达 / 候选为空」五类分开，再看容器内监听与登录态，最后才谈补发；跨会话可见性必须落到经验录、索引、交接与记忆，不能只留在聊天里。
+
+### 95.9 实际恢复记录：扫码成功后必须验四层（2026-12-10 00:02）
+
+- **WebUI 事实**：`/srv/xianbaoju-napcat/config/webui.json` 的 `host=0.0.0.0`、`port=6099`、`prefix` 为空、`token` 为 64 位非空串；文件权限 `644`。WebUI token 与 OneBot token 是两套凭据，不能混用。
+- **恢复动作**：用户通过 SSH 隧道 `-L 6099:127.0.0.1:6099` 打开 WebUI，用机器人 QQ `3068796784` 扫码；未重启 NapCat 容器。
+- **四层验收全部通过**：
+  1. 容器内 `grep ':0BB8' /proc/net/tcp` = `1`（OneBot `3000` 已监听）；
+  2. web 容器 `host.docker.internal:5700` TCP 探针输出 `ONEBOT_TCP_OPEN`；
+  3. 带 `ONEBOT_TOKEN` 的 `get_status` 返回 `status=ok / retcode=0 / online=true`；
+  4. dry-run 候选 11353、第一名 `#373873`、到手价 `0.01`，未发送、未写幂等键。
+- **不要被 403 误导**：不带 token 请求 `get_status` 返回 `{"message":"token verify failed!"}` + `HTTP 403` 是鉴权正常行为，不是机器人故障；必须带 token 再判。
+- **仍阻断**：17:00 折扣日报的生产 env 仍只有 `ONEBOT_*`，缺 `QMSG_KEY/QMSG_GROUP`；19:00 恢复不代表 17:00 恢复。
+- **跨会话同步**：`docs/HANDOFF.md` §2 已标记 19:00 恢复、17:00 仍阻断；`docs/人工待办.md` #25 已标记完成；IDE 项目记忆同步恢复证据与提交 SHA。
+- **教训**：「WebUI 显示登录成功」只是第一层；必须同时验容器监听、容器间 TCP、带鉴权的业务状态与 dry-run，四层都过才能说日报恢复。
