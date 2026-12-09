@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=59e1491 branch=feat/material-click-attribution generated=2026-12-09T13:46:22.086Z -->
-- 采集时间：`2026-12-09T13:46:22.086Z`
-- 采集时 HEAD：`59e1491`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 0 / behind 0）
-- 工作树：1 个改动（ M docs/features/affiliate.md）
+<!-- head=4448709 branch=feat/material-click-attribution generated=2026-12-09T14:36:04.034Z -->
+- 采集时间：`2026-12-09T14:36:04.034Z`
+- 采集时 HEAD：`4448709`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 0 / behind 0）
+- 工作树：0 个改动（干净）
 - 本地最新验证：`artifacts/verify-20261209-144036.json` mode=`full` ok=`false` commit=`616de78`；失败步骤：format(1)、build(1)
 - 最近提交：
+  - `4448709` 2026-12-09 22:20:33 +0800 docs(experience): 经验索引补淘宝物料症状入口指向第九十三章（2026-12-09）
+  - `ab6a1ab` 2026-12-09 22:07:16 +0800 docs(experience): 记录第九十三章 27939 形态边界与淘宝物料广告位（2026-12-09）
+  - `031984e` 2026-12-09 21:46:38 +0800 docs(affiliate): 淘宝 27939 已批并启用物料广告位（2026-12-09 现场口径）
   - `59e1491` 2026-12-09 17:41:53 +0800 docs(experience): 记录第九十二章短链尾部 @ 口径统一
   - `12d88c3` 2026-12-09 17:39:26 +0800 docs(experience): 记录不申请京东 sceneId=2 的定策（第九十一章）
-  - `4b3e575` 2026-12-09 17:10:18 +0800 docs(handoff): 线上锚点更新为 5c19af8
-  - `3b89845` 2026-12-09 16:53:25 +0800 docs(handoff): 登记 7ada481 上线、v0.9.38 发布与 CD 纯文档跳过二次复发
-  - `5c19af8` 2026-12-09 16:52:50 +0800 fix(affiliate): 区分 query 合法 @ 与尾随提及
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -56,16 +56,16 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 
 | 工作线 | 位置 | 状态 | 接手前必须确认 |
 | --- | --- | --- | --- |
-| 物料广告点击归因 / 佣金链接 | `master` @ `5c19af8`（线上，v0.9.38） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿。淘宝联盟：27939 已批（2026-12-09 网关实测），物料广告位已启用（`TB_MATERIAL_ENABLED=1` + `TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade`，频道页品类筛选下真实渲染，`/link` token 302 到 uland）；正文同款转链不可行（27939 为关键词搜索型，无单商品直转） | 京东 `sceneId=2` 已定策不用（经验第九十一章）；淘宝收益归因以阿里妈妈后台报表为准（待核对）；拼多多仍未启用 |
-| 主线发布 | `master` @ `5c19af8` → 线上 `.deploy-anchor` | `.deploy-anchor`/`scheduled-deploy.last`/`bluegreen.active` 均为 `5c19af8`，health=200 | 回滚按 CD 手册；勿强推 master |
+| 物料广告点击归因 / 佣金链接 | `master` @ `4448709`（线上，v0.9.38 代码不变） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿。淘宝联盟：27939 已批（2026-12-09 网关实测），物料广告位已启用（`TB_MATERIAL_ENABLED=1` + `TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade`，频道页品类筛选下真实渲染，`/link` token 302 到 uland）；正文同款转链不可行（27939 为关键词搜索型，无单商品直转） | 京东 `sceneId=2` 已定策不用（经验第九十一章）；淘宝收益归因以阿里妈妈后台报表为准（待核对）；拼多多仍未启用 |
+| 主线发布 | `master` @ `4448709` → 线上 `.deploy-anchor` | `.deploy-anchor`/`scheduled-deploy.last`/`bluegreen.active` 均为 `4448709`，health=200 | 回滚按 CD 手册；勿强推 master |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 
-**当前阻断：无（2026-12-09 `5c19af8` 四路全绿并已上线）**
+**当前阻断：无（2026-12-09 `4448709` 四路全绿并已上线）**
 
-- 同 SHA 工作流：CI `48266028964`、Docker、E2E 与 CD 均 success；CD `09:02:08Z` 触发，生产 `09:08:49Z` 切流完成。
-- CI 证据包 `artifacts/verify-ci-5c19af8.json`：`mode=full`、`ok=true`、`failed=0`、`gitCommit=5c19af8`、16/16 步 exit=0。
-- 生产证据：`.deploy-anchor HEAD=5c19af8… SOURCE=cd-5c19af8…`，`scheduled-deploy.last sha=5c19af8 ok=1 window=119s active=ciying-web`，`bluegreen.active=ciying-web|3000`，`https://xianbaoju.com/api/health` 200（见 `20261012125003/artifacts/production-verify-5c19af8.txt`）。
-- 本轮上线链：`f6fd700`（首版）→ `15cf5df`（v0.9.38 发布提交，带上 `cc1e905` 的代码）→ `7ada481`（`@昵称` 截断统一）→ `5c19af8`（按 path/query 结构区分合法 `@`）。多次都因 CD 只看末次提交而需要非文档提交才能部署，已在 `docs/ci-suggestions.md` #52 记二次复发。
+- 同 SHA 工作流：CI `48322706818`、Docker `48322706943`、E2E `48322706788`、CD `48323279862` 均 success；CD `14:23:38Z` 触发，生产 `14:32:20Z` 切流完成。
+- CI 证据包：`5c19af8` 的 `artifacts/verify-ci-5c19af8.json`（`mode=full`、`ok=true`、`failed=0`、16/16 步 exit=0）保留作代码版本证据；`ab6a1ab`/`4448709` 为纯文档与索引脚本提交，远端四路 success，本地 `experience-index --check`、`check-docs-structure`、prettier、`check-diff-scope` 全过。
+- 生产证据（2026-12-09T14:32Z 采集）：`.deploy-anchor HEAD=4448709… SOURCE=cd-4448709…`，`scheduled-deploy.last sha=4448709 ok=1 window=130s active=ciying-web-g`，`bluegreen.active=ciying-web-g|3001`，`127.0.0.1:3001/api/health` 与 `https://xianbaoju.com/api/health` 均 200。
+- 本轮上线链：`f6fd700`（首版）→ `15cf5df`（v0.9.38 发布提交，带上 `cc1e905` 的代码）→ `7ada481`（`@昵称` 截断统一）→ `5c19af8`（按 path/query 结构区分合法 `@`）→ `ab6a1ab`（经验第九十三章）→ `4448709`（经验索引症状入口）。多次都因 CD 只看末次提交而需要非文档提交才能部署，已在 `docs/ci-suggestions.md` #52 记二次复发。
 - 本地 `next build` 异常仍未定性，但干净 runner 的 CI/Docker 已用同一 SHA 全绿；本地失败不作为放行阻断，也不写成“本地全绿”。
 
 ---
