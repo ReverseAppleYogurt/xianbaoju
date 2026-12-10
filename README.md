@@ -99,7 +99,7 @@ npm run loadtest     # 压测，报告写 docs/
 - 放行只看 `ci.yml` + `docker.yml` 双绿（另看 emergency 门禁），判据见 `AGENTS.md` 第 2 节
 - 规范与流程：`docs/工程规范.md`；扫描记录：`docs/质量检查.md`；**已踩过的坑与证伪结论：`docs/BUG经验录.md`**
 - 版本记录：`CHANGELOG.md`；Node 版本：`.nvmrc` + `engines`
-- 依赖审计：CI 已跑 `npm audit --omit=dev` 与全量审计（`if: always()`），也可手动复跑
+- 依赖审计：改动 `package.json` / `package-lock.json` 的 PR 会在 CI 阻断式跑 `npm audit --omit=dev` 与全量审计；master push、每日 03:17 UTC 与手工触发由 `security-audit.yml` 全量巡检，也可手动复跑
 
 ### 上线前检查
 
