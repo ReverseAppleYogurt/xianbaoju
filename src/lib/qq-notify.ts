@@ -94,9 +94,15 @@ export async function sendQmsgGroup(
   }
 }
 
+/** 最划算日报消息：与 Qmsg 共用标题清洗口径，Qmsg 失败时回退 OneBot 也用同一文案。 */
+export function buildDiscountMessage(title: string): string {
+  const cleaned = formatQmsgTitle(title);
+  return cleaned ? `线报局今日最划算：${cleaned}` : "";
+}
+
 /**
- * OneBot v11 HTTP API：最低价日报专用；凭证只在服务端读取，日志不得出现 token 或完整 URL。
- * 下面的函数只追加，不改动上方 Qmsg 3.0 的任何逻辑（17:00 旧日报仍需保持不变）。
+ * OneBot v11 HTTP API：凭证只在服务端读取，日志不得出现 token 或完整 URL。
+ * 最划算日报优先 Qmsg 3.0，Qmsg 不可用时回退 OneBot；最低价日报仍走原 OneBot 路径。
  */
 
 /** 返回规范化后的 apiBase；不合法返回 null。http 仅允许本机/容器网关，其他域名必须 https。 */

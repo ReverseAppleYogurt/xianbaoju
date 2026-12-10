@@ -14,6 +14,7 @@ import {
   sendQmsgGroup,
   resolveOnebotConfig,
   buildLowPriceMessage,
+  buildDiscountMessage,
   sendOnebotGroup,
   lowPriceDigestSentKey,
 } from "../src/lib/qq-notify.ts";
@@ -197,6 +198,22 @@ test("最低价消息：标题清洗 + 原样站内链接，绝不 URL 编码破
   assert.ok(
     !buildLowPriceMessage("好".repeat(300), "https://xianbaoju.com", 1).includes("好".repeat(201))
   );
+});
+
+test("最划算消息：标题清洗、空标题与按码点截断", () => {
+  assert.equal(buildDiscountMessage("  好货\n 限时 "), "线报局今日最划算：好货 限时");
+  assert.equal(buildDiscountMessage(""), "");
+  assert.equal(buildDiscountMessage("   "), "");
+
+  const long = buildDiscountMessage("好".repeat(300));
+  assert.equal(Array.from(long).length, "线报局今日最划算：".length + 200);
+  assert.ok(!long.includes("好".repeat(201)));
+
+  const dirty = buildDiscountMessage("好货 https://x.cn/go?a=1 地址 1.2.3.4 订单 123456789 元");
+  assert.equal(dirty, "线报局今日最划算：好货 地址 订单 元");
+  assert.ok(!dirty.includes("https://x.cn"));
+  assert.ok(!dirty.includes("1.2.3.4"));
+  assert.ok(!dirty.includes("123456789"));
 });
 
 test("OneBot 发送：POST 形状、auto_escape、Bearer 与成功判定", async () => {
