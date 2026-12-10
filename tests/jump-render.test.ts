@@ -179,10 +179,12 @@ test("renderContent：p.pinduoduo.com 短链尾随 @ASCII 昵称只链接 token"
 });
 
 test("renderContent：短链 query 里的 @ 不被截断（回归）", () => {
-  // 直连分支：/jda 不是真短链（token 不足 7 位），href 原样保留 query 里的 @
+  // /jda 不是 7 位真短链，但仍是 u.jd.com 跳转链，有帖子上下文时统一走 /jump；
+  // query 里的 @ 编码为 %40
   const plain = "https://u.jd.com/jda?x=a@b";
   const plainOut = renderContent(plain, POST_ID);
-  assert.ok(plainOut.includes(`href="${plain}"`), `query @ 必须保留：${plainOut}`);
+  assert.ok(plainOut.includes(jumpHref(plain)), `query @ 必须保留：${plainOut}`);
+  assert.ok(plainOut.includes("a%40b"), "query @ 应编码为 %40");
 
   // /jump 分支：只截 path 上的 @，query 的 @ 仍编码进 u 参数
   const short = "https://u.jd.com/e6TwUtB?x=a@b";
@@ -248,6 +250,25 @@ test("renderContent：query 里的 @ 即使前面是长 token 也保留（M3 回
     assert.ok(out.includes(jumpHref(url)), `query @ 必须保留：${out}`);
     assert.ok(out.includes("%40"), "query @ 应编码为 %40");
   }
+});
+
+test("renderContent：详情页正文里的 union-click / 京粉详情 / 移动商品页 / u.jd.com/jda 都走 /jump", () => {
+  const urls = [
+    "https://union-click.jd.com/jdc?e=&p=x",
+    "https://jingfen.jd.com/detail/100012043978.html",
+    "https://item.m.jd.com/product/100012043978.html",
+    "https://u.jd.com/jda?p=x",
+  ];
+  for (const url of urls) {
+    const out = renderContent(url, POST_ID);
+    assert.ok(out.includes(jumpHref(url)), `未走 /jump：${url}`);
+    assert.ok(!out.includes(`href="${url.replace(/&/g, "&amp;")}"`), `仍直连原链：${url}`);
+  }
+  // 活动页口径：opts=false 时即使误传 id 也不生成带 p 的中转
+  const activity = renderContent("https://union-click.jd.com/jdc?e=&p=x", 4242, {
+    jumpJdShortWithoutPost: false,
+  });
+  assert.ok(!activity.includes("/jump?"), "无帖子上下文不能生成假中转");
 });
 
 test("renderContent：大写 host 与默认端口 :443 不影响 @昵称 截断（F2 回归）", () => {

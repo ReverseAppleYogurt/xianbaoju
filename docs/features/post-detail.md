@@ -22,7 +22,9 @@ npm run e2e                                    # 详情页交互（灯箱、评�
 
 1. **图集 SQL 固定**：`WHERE post_id = ? AND status = 'ok' ORDER BY sort ASC, id ASC LIMIT 9`（`queries.ts:242-247`），取回后还要过 `isStorableImage`（`:248`）。
 2. **老帖回退只有一个分支**：`post_images` 为空时回退 `posts.image` 成单元素图集，且必须同样过 `isStorableImage`（`:249-256`）。历史上 `posts.image` 是绕过 `post_images` 校验的旁路，别重新打开它。
-3. **只渲染 `links[0]` 作为主按钮**（`page.tsx:131-132`、`:264-273`），其余链接在 `links.slice(1)`（`:286-295`）。因此 `getPost` 必须让 `provider <> ''` 的转链行排最前（`queries.ts:238`），否则转链按钮在页面上永远不可见。
+3. **主按钮只给可结算链接**：`partitionCtaLinks(post.links)`（`src/lib/post-cta.ts`）按 `isMonetizableTarget`（`src/lib/shop-link.ts`）分成 `primary` / `source`；`primary[0]` 才是 `btn-primary`（`page.tsx` 的 post-actions 段）。聚合站（cjx8/news.ixbk/smzdm）、微博与上游联盟链一律进 `source`，降级成文末 `dim` 小字「查看原文」。判定口径：`provider` 非空（我方推广链）或落地页是商品域且非上游归因链；空串/非法 `target_url` 一律 false（否则 `/go` 会 403）。`getPost` 必须让 `provider <> ''` 的转链行排最前（`queries.ts` 的 `ORDER BY CASE WHEN provider <> '' ...`），否则主按钮拿不到转链行。
+   - 没有 `primary` 时不再渲染醒目的出站按钮：只保留 `dim` 原文入口 + 「本条暂无直达链接」提示；「复制链接」也只在有 `primary` 时出现。
+   - 详情页点击数展示 `post.clicks_monetized`（只算 `provider <> ''` 行的 `clicks_clean`），`title` 里同时给出含原文点击的 `clicks_clean`，避免把「离开本站」的点击算成转链。
 4. **正文安全模型是「纯文本入参 + 全量转义 + 白名单 URL」**（`html.ts:52-62`、`:119-135`），不是 DOMPurify。不要改成直接塞 HTML。
 5. **两组 JSON-LD（Article + BreadcrumbList）与所有内联 `<script>` 必须带 `nonce`**（`page.tsx:149-196`、`:200-204`），非安全序列化会触发 CSP 拒绝并让富媒体结果消失。
 6. **评论上限 200 条**（`getComments` 默认 `limit = 200`，`:260`），取回后 `reverse()` 保证「旧在上」。
@@ -35,5 +37,5 @@ npm run e2e                                    # 详情页交互（灯箱、评�
 - **评论可能为空且属预期**：cjx8 详情页回访已按决策熔断（`src/lib/cjx8-comment-sync.ts:59`，`CJX8_DETAIL_FETCH_DISABLED=1`），采集时也不再同步（`src/lib/ingest.ts:311`、`:324-332` 打 `cjx8_comment_sync_skipped`）。不要把它当 bug 去「修」成抓 HTML 或加 cron。
 - 图集只收 https：http 图床会在入库时被丢弃（`src/lib/post-images.ts:72-90`）。上游换域名后「图没了」先查这里再看代理。
 - 搜狗/豆瓣代理图会被解包成内层原图（`post-images.ts:39-70`）；内层是 http 时退回外层 https 代理地址，不是丢弃。
-- `queries.ts:233` 注释里写的 `page.tsx:75` 是过期行号，实际渲染点在 `page.tsx:131-132`。
+- 详情页正文里的 `union-click.jd.com`、`jingfen.jd.com`、`item.m.jd.com` 与 `u.jd.com`（含 `/jda?p=` 这类非 7 位 token）在有 postId 时都改写为 `/jump?u=...&p=`：库里没有我方推广行时 `/jump` 会拦回详情页，用户观感是「点了没反应」，这是「不替上游结算佣金」的既定取舍；要观测这类死点击，看 `/jump` 是否补 `upstream_affiliate_blocked` 日志（目前只有 `/go` 有）。
 - 灯箱支持滚轮缩放（1–4 倍）、指针拖拽与循环切图（`post-gallery.tsx`），改 `overflow` 锁时要成对释放，否则整页无法滚动；点图片两侧空白切图依赖舞台的 `click`，拖拽超过 4px 时须抑制这次 click。灯箱 `z-index: 2100` 必须高于 sticky 顶栏(100) 与上班模式退出条(2000)，否则右上关闭按钮会被盖住点不到。

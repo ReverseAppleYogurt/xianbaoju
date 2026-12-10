@@ -1,5 +1,8 @@
 /**
- * 展示层的「展开 / 变现」纯函数：无 IO、无框架依赖，便于单测。
+ * 展示层的「展开 / 变现」纯函数：无 IO、不发网络请求，便于单测。
+ *
+ * 依赖边界：`partitionCtaLinks` 经 shop-link.ts 间接依赖 jd-union.ts（node:crypto / node:net），
+ * 因此本模块只能从服务端（page.tsx / scripts / 测试）引用，不能进 "use client" 或 edge 侧。
  *
  * 上游聚合站的列表 tooltip 是站方截断快照，尾部常带「...展开 / …展开」这类控件文案，
  * 它被当正文入库后既不是内容也不是可点控件。展示层做两件事：
@@ -7,6 +10,8 @@
  * 2) 把「展开」变成真正可点击、且走 /go/{id} 归因（可赚佣金）的链接。
  * 转链本身仍只发生在入库/离线回填侧，渲染期不发起任何外部请求。
  */
+
+import { isMonetizableTarget } from "./shop-link.ts";
 
 /** 只匹配行尾：正文中间出现「展开」是正常语义，不能误删 */
 const EXPAND_TAIL_RE = /(?:…|\.{2,}|[.…]{2,})\s*(?:展开(?:全文)?|查看全文|查看全部)\s*$/;
@@ -61,6 +66,27 @@ export function monetizedLinks<T extends PostCtaLink>(
 ): T[] {
   if (!Array.isArray(links) || limit <= 0) return [];
   return links.filter((link) => Number.isInteger(link.id) && link.id > 0).slice(0, limit);
+}
+
+/**
+ * 把详情页链接分成「可结算主 CTA」与「原文/来源」两类，保持入参顺序。
+ * 主 CTA 只认 provider 非空或商品落地页；聚合站/微博/上游短链进 source，由页面降级成小字。
+ */
+export function partitionCtaLinks<T extends PostCtaLink>(
+  links: readonly T[] | undefined,
+  limit = 3
+): { primary: T[]; source: T[] } {
+  const valid = Array.isArray(links) ? links.filter((l) => Number.isInteger(l.id) && l.id > 0) : [];
+  const primary: T[] = [];
+  const source: T[] = [];
+  for (const link of valid) {
+    if (isMonetizableTarget(link.target_url ?? "", link.provider)) {
+      if (primary.length < limit) primary.push(link);
+    } else if (source.length < limit) {
+      source.push(link);
+    }
+  }
+  return { primary, source };
 }
 
 /**

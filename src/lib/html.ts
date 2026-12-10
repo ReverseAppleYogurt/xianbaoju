@@ -166,8 +166,15 @@ function linkLabel(url: string): string {
 
 /**
  * 有 postId（详情页）时，这些形态都能在 /jump 里命中库内已转链结果，统一走中转：
- * 京东短链 / 商品直链、淘宝（taobao/tmall/tmall.hk/tb.cn 含子域）与联盟长链、
- * 拼多多商品域。非白名单域名在外层 isAllowedUrl 已被拦掉，不会借 /jump 变开放重定向。
+ * 京东短链 / 商品直链、京东联盟点击域（union-click.jd.com/jdc）、京粉详情
+ * （jingfen.jd.com 与 jingfen.m.jd.com）、移动商品页（item.m.jd.com）、
+ * u.jd.com 任意跳转链（含 /jda?p= 这类非 7 位 token 形态），以及淘宝
+ * （taobao/tmall/tmall.hk/tb.cn 含子域）与联盟长链、拼多多商品域。
+ * 非白名单域名在外层 isAllowedUrl 已被拦掉，不会借 /jump 变开放重定向。
+ *
+ * 归因闸门在 /jump 的 provider 判定（库内已转链行才放行，上游残留链没有
+ * provider 会被弹回详情页），不在渲染层：渲染层只负责「有帖子上下文就走中转」，
+ * 不在这里复制一份上游域名黑名单。
  *
  * 域名口径复用 allowlist.safeHost（纯函数，可进浏览器 bundle）+ 后缀匹配，
  * 与 tb-union.ts 的 TB_URL_RE 同域；不把那条正则复制进客户端代码。
@@ -181,7 +188,10 @@ const POST_JUMP_JD_HOSTS: ReadonlyArray<string> = [
   "pro.jd.com",
   "pro.m.jd.com",
   "m.jd.com",
+  "item.m.jd.com",
   "jingfen.m.jd.com",
+  "jingfen.jd.com",
+  "union-click.jd.com",
 ];
 const POST_JUMP_TB_DOMAINS: ReadonlyArray<string> = [
   "taobao.com",
@@ -198,9 +208,14 @@ function hostMatchesDomain(host: string, domain: string): boolean {
 function shouldJumpViaPost(url: string, postId?: number, opts?: RenderContentOptions): boolean {
   if (opts?.jumpJdShortWithoutPost !== false && isJdShortLink(url)) return true;
   if (!postId) return false;
+  // opts=false 表示调用方明确没有帖子上下文（活动页）：即使误传了 id，也不生成带 p 的假中转
+  if (opts?.jumpJdShortWithoutPost === false) return false;
 
   const host = safeHost(url).replace(/\.$/, "");
   if (!host) return false;
+  // 京东任意跳转链（含 u.jd.com/jda?p= 这类非 7 位 token 形态）在有帖子上下文时统一走 /jump：
+  // provider 为空的上游链会被 /jump 拦回详情页，只有库内我方推广行才放行。
+  if (host === "u.jd.com" || host.endsWith(".u.jd.com")) return true;
   return (
     POST_JUMP_JD_HOSTS.includes(host) ||
     POST_JUMP_TB_DOMAINS.some((domain) => hostMatchesDomain(host, domain)) ||
