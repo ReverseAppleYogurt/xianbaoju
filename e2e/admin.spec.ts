@@ -80,6 +80,7 @@ test("后台：未登录跳转 → 登录 → 概览与关键页可用", async (
     ["/admin/push", "推送通道"],
     ["/admin/ads", "广告位"],
     ["/admin/comments", "评论审核"],
+    ["/admin/activities", "官方开关只影响活动页"],
   ] as const) {
     await page.goto(path);
     await expect(page.getByText(text, { exact: false }).first()).toBeVisible();

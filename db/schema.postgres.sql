@@ -1,5 +1,6 @@
 -- 线报局 · PostgreSQL 18 结构（迁移目标，运行时尚未切换）
 -- 与 SQLite 版的差异：SERIAL/BIGSERIAL、TIMESTAMPTZ、BOOLEAN、NUMERIC、TEXT[]
+-- 与 SQLite 的完整列差异待 PG 迁移立项统一对齐。
 
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
@@ -178,7 +179,11 @@ CREATE TABLE IF NOT EXISTS activities (
   color      TEXT NOT NULL DEFAULT '#1677ff',
   start_at   TIMESTAMPTZ NOT NULL,
   end_at     TIMESTAMPTZ NOT NULL,
-  is_active  BOOLEAN NOT NULL DEFAULT TRUE
+  is_active  BOOLEAN NOT NULL DEFAULT TRUE,
+  -- 与 SQLite v6（content/code）和 v41（official）对齐：长图文正文、一键复制口令、官方标记
+  content    TEXT NOT NULL DEFAULT '',
+  code       TEXT NOT NULL DEFAULT '',
+  official   BOOLEAN NOT NULL DEFAULT FALSE
 );
 
 CREATE TABLE IF NOT EXISTS ad_slots (
