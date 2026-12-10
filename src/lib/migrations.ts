@@ -670,6 +670,22 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_user_oauth_user ON user_oauth (user_id)`,
     ],
   },
+  {
+    // 官方活动标记（2026-12-10）：活动页新增「官方」筛选，平台分类保持不变。
+    // 单列单迁移 + 单列 guard（v12 定下的规矩）；历史行默认 0（非官方），不回填。
+    // 不要写进 schema.ts 的 CREATE TABLE（与 v6 的 content/code 同款），否则新库 duplicate column。
+    version: 41,
+    name: "activities_official",
+    guard: (db) => {
+      try {
+        db.run("SELECT official FROM activities LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE activities ADD COLUMN official INTEGER NOT NULL DEFAULT 0`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

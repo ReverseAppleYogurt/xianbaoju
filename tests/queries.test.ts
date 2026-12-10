@@ -808,3 +808,69 @@ test("点击口径说明：干净文案固定，历史说明保留", () => {
   );
   assert.match(queries.CLICK_COUNTER_HISTORICAL_NOTE, /历史口径/);
 });
+
+function activityInput(
+  key: string,
+  extra: Partial<Parameters<typeof queries.createActivity>[0]> = {}
+) {
+  return {
+    key,
+    title: `活动 ${key}`,
+    platform: "京东",
+    url: "https://pro.jd.com/mall/active/test",
+    color: "#1677ff",
+    start_at: stampMinutesAgo(10),
+    end_at: stampMinutesAgo(-60 * 24),
+    content: "",
+    code: "",
+    ...extra,
+  };
+}
+
+test("活动管理：createActivity 默认 official=0，显式 official=1 落库", async () => {
+  await freshDb();
+  const plain = await queries.createActivity(activityInput("plain"));
+  const official = await queries.createActivity(activityInput("official", { official: 1 }));
+
+  const rows = await queries.listActivities();
+  const byId = new Map(rows.map((row) => [row.id, row]));
+  assert.equal(byId.get(plain)?.official, 0, "未传 official 时应按 0 落库");
+  assert.equal(byId.get(official)?.official, 1, "显式 official=1 应落库");
+  assert.equal(byId.size, 2);
+});
+
+test("活动管理：官方 / 上下架开关写库后立即在查询可见", async () => {
+  await freshDb();
+  const id = await queries.createActivity(activityInput("toggle"));
+
+  await queries.toggleActivityOfficial(id, true);
+  assert.equal(
+    (await queries.listActivities()).find((row) => row.id === id)?.official,
+    1,
+    "设为官方后后台列表应可见 official=1"
+  );
+  assert.equal(
+    (await queries.getActivitiesWithState()).live.find((row) => row.id === id)?.official,
+    1,
+    "前台 live 查询也应带出 official=1（缓存需被写路径失效）"
+  );
+
+  await queries.toggleActivityOfficial(id, false);
+  assert.equal(
+    (await queries.listActivities()).find((row) => row.id === id)?.official,
+    0,
+    "取消官方后应回到 0"
+  );
+
+  await queries.toggleActivityActive(id, false);
+  assert.equal(
+    (await queries.listActivities()).find((row) => row.id === id)?.is_active,
+    0,
+    "下架后后台列表仍可见该行"
+  );
+  assert.equal(
+    (await queries.getActivitiesWithState()).live.some((row) => row.id === id),
+    false,
+    "下架活动不应再出现在前台 live 结果"
+  );
+});

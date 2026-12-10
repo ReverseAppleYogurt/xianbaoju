@@ -34,6 +34,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           <Link href="/admin/ads" className="nav-link">
             广告
           </Link>
+          <Link href="/admin/activities" className="nav-link">
+            活动
+          </Link>
           <Link href="/admin/comments" className="nav-link">
             评论
           </Link>
