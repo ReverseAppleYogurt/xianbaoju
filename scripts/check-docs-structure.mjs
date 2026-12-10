@@ -22,17 +22,28 @@ const suggestions = path.join(root, "docs/ci-suggestions.md");
 
 const rows = [];
 const add = (id, ok, detail) => rows.push({ id, ok: Boolean(ok), detail });
-const cnDigit = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-// 中文数字转阿拉伯：支持 一..九 / 十 / 十一..十九 / 二十..九十九（文档已写到二十+）
+const cnDigit = { 零: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+// 中文数字转阿拉伯：支持 0-999（一..九 / 十 / 十一..九十九 / 一百 / 一百零一），非法串返回 -1
 const cnToArabic = (s) => {
-  if (s === "十") return 10;
-  const shi = s.indexOf("十");
-  if (shi >= 0) {
-    const tens = shi === 0 ? 1 : cnDigit[s[shi - 1]];
-    const ones = shi === s.length - 1 ? 0 : cnDigit[s[shi + 1]];
-    return tens * 10 + (ones || 0);
+  if (typeof s !== "string" || !s) return -1;
+  let section = 0;
+  let number = 0;
+  for (const ch of s) {
+    if (ch === "百") {
+      section += (number || 1) * 100;
+      number = 0;
+    } else if (ch === "十") {
+      section += (number || 1) * 10;
+      number = 0;
+    } else if (ch === "零") {
+      /* placeholder */
+    } else {
+      const d = cnDigit[ch];
+      if (d === undefined) return -1;
+      number = d;
+    }
   }
-  return cnDigit[s] ?? -1;
+  return section + number;
 };
 
 // 1) BUG经验录章号 / 小节号
@@ -45,7 +56,7 @@ const chapterIssues = [];
 const subIssues = [];
 for (let i = 0; i < bugLines.length; i++) {
   const line = bugLines[i];
-  const ch = line.match(/^##\s+([一二三四五六七八九十]+)、/);
+  const ch = line.match(/^##\s+([一二三四五六七八九十百零]+)、/);
   if (ch) {
     const n = cnToArabic(ch[1]);
     if (n < 0) chapterIssues.push(`L${i + 1} 无法解析章号「${ch[1]}」`);
