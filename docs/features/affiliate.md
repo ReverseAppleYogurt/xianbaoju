@@ -34,6 +34,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 - 三家网关从未真联调（无凭据），`affiliate:check` 只证明「配置缺失」，不证明「链路可用」。
 - **本机令牌桶不是京东配额**：`JD_UNION_QPS` 默认 10（2026-12-11 从 2 调高）。旧值 2 在批量回填/多帖并发时会把「本机限流」直接记成 `failed`，实测 100 帖 dry-run 掉 93 条、调到 50 qps 后只剩不可转落地页的 ~19%。`requestPromotion` 现在遇到限流会按 `1/qps` 等一个槽位再申请一次（上限 1s），仍失败才记 `failed`。
 - **`failed` 不等于接口坏了**：抽样中剩余失败几乎都是 `v.m.jd.com/landpage/cartShare.action`（购物车分享）与 `jingfen.jd.com/item?u_act_p=coupon&q=<加密>`（加密券页），`extractJdMaterialId` 解不出商品，属正常损耗；真正可转的是京粉 `detail/<数字>.html` 与活动页。
+- **回填脚本必须设 `busy_timeout`**：线上库与 web 进程共用同一个 SQLite 文件，better-sqlite3 默认 `busy_timeout=0`，写入撞上应用写锁会直接 `SQLITE_BUSY` 并中断整轮（实测 3000 帖批次跑到 966 行崩）。脚本已设 5000ms 并对单条写失败降级继续。
 - 京东必须显式提供 `JD_UNION_API_URL`，没有内置默认值。
 - 淘宝 `TB_UNION_METHOD` 必填、不猜；`TB_UNION_SESSION` 过期会返回业务错误而不是 HTTP 错误，报表只看 code/msg。
 - `u.jd.com` 抽样约一半链接是 PLUS 积分页/加密券页/直播页，解不出商品 → 转链失败属正常损耗，不要当成 bug 反复重试。

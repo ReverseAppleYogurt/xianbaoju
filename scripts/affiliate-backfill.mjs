@@ -38,6 +38,9 @@ const LIMIT = Math.max(1, Number(valueOf("--limit", "50")) || 50);
 const DB_PATH = process.env.DB_PATH || path.join("data", "zhxb.db");
 
 const db = new Database(DB_PATH, { readonly: !APPLY });
+// 线上库与 web 进程共用同一个 SQLite 文件：better-sqlite3 默认 busy_timeout=0，
+// 写入撞上应用写锁会直接 SQLITE_BUSY 并让整轮回填中断（实测 3000 帖批次跑到 966 行崩）。
+db.pragma("busy_timeout = 5000");
 
 // 老库可能还没有 provider 列（应用启动时 defaults.ts 才补）：脚本自己判断，避免直接崩
 const linkColumns = db
@@ -176,6 +179,7 @@ let converted = 0;
 let unresolved = 0;
 let failed = 0;
 let written = 0;
+let writeFailed = 0;
 let duplicate = 0;
 
 for (const row of rows) {
@@ -225,21 +229,28 @@ for (const row of rows) {
       if (APPLY) {
         // 同 post+归一化 raw_url 已有原链行时原地升级（详情页只渲染 links[0]，不能插第二行）
         const existing = links.find((link) => stripTrackingParams(link.raw_url) === key);
-        const info = existing
-          ? updateLink.run(
-              result.targetUrl,
-              result.label,
-              ...(HAS_PROVIDER ? [result.provider] : []),
-              existing.id
-            )
-          : insertLink.run(
-              row.id,
-              stripTrackingParams(result.rawUrl) || result.rawUrl,
-              result.targetUrl,
-              result.label,
-              ...(HAS_PROVIDER ? [result.provider] : [])
-            );
-        if (info.changes > 0) written++;
+        try {
+          const info = existing
+            ? updateLink.run(
+                result.targetUrl,
+                result.label,
+                ...(HAS_PROVIDER ? [result.provider] : []),
+                existing.id
+              )
+            : insertLink.run(
+                row.id,
+                stripTrackingParams(result.rawUrl) || result.rawUrl,
+                result.targetUrl,
+                result.label,
+                ...(HAS_PROVIDER ? [result.provider] : [])
+              );
+          if (info.changes > 0) written++;
+        } catch (error) {
+          // 单条写失败（锁竞争等）只丢这一条，不中断整轮回填；busy_timeout 已兜住绝大多数情况
+          writeFailed++;
+          console.warn(`#${row.id} 写库失败：${error?.message ?? error}`);
+          continue;
+        }
       }
       console.log(
         `#${row.id} [${result.provider}] ${result.label} ${result.targetUrl.slice(0, 90)}`
@@ -254,6 +265,6 @@ for (const row of rows) {
 
 console.log(
   `\n汇总：converted=${converted} unresolved=${unresolved} failed=${failed} duplicate=${duplicate}` +
-    (APPLY ? ` 写入=${written}` : "（dry-run，未写库）")
+    (APPLY ? ` 写入=${written} 写失败=${writeFailed}` : "（dry-run，未写库）")
 );
 db.close();
