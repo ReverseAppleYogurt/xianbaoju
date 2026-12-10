@@ -4742,7 +4742,7 @@
 - 容器 env 与 `/srv/xianbaoju/.env.local` 只匹配到 `ONEBOT_*`，没有 `QMSG_*`；脚本 `deploy/discount-digest/send-discount-digest.mjs:42-50` 在进入取数/发送/幂等前直接 `return 2`。
 - 设计上 17:00 仍保留 Qmsg 通道（`src/lib/qq-notify.ts:99` 注释明确「17:00 旧日报仍需保持不变」）。因此这是**配置回退缺口**，不是代码把 Qmsg 删了。
 - 恢复时只补 `QMSG_KEY`/`QMSG_GROUP` 不够：env_file 改动必须 `docker compose --env-file .env.local up -d` 重建容器，`restart` 不会重读 env_file；只有改 `NEXT_PUBLIC_*` 或镜像内容才需要 `--build`。
-- 若决定统一迁到 OneBot，必须同步改脚本与测试；只加 `ONEBOT_*` 不会让 17:00 生效。
+- 若决定统一迁到 OneBot，必须同步改脚本与测试；只加 `ONEBOT_*` 不会让 17:00 生效。收口：2026-12-10 已实现 Qmsg 优先 + OneBot 回退，待部署验收。
 
 ### 95.3 19:00：`发送异常` 唯一来自 fetch catch，底层是 `ECONNREFUSED`
 
@@ -4786,7 +4786,7 @@
 
 ### 95.7 未覆盖项与建议
 
-1. **17:00 通道归属未定**：是恢复 Qmsg，还是统一迁 OneBot。
+1. **17:00 通道归属未定**：是恢复 Qmsg，还是统一迁 OneBot。收口：2026-12-10 已实现 Qmsg 优先 + OneBot 回退，待部署验收。
    - **建议（推荐）**：恢复 Qmsg，改动最小且与现有代码设计一致；若统一迁 OneBot，必须改脚本、补测试、走四路 workflow，不在故障窗口做。
 2. **QQ 登录态不会自愈**：NapCat 容器重启后可能回到扫码页，快速登录列表为空。
    - **建议**：保持容器稳定；把「扫码恢复」写进交接与人工待办；若必须重建，先约用户在线。
@@ -4813,8 +4813,8 @@
   3. 带 `ONEBOT_TOKEN` 的 `get_status` 返回 `status=ok / retcode=0 / online=true`；
   4. dry-run 候选 11353、第一名 `#373873`、到手价 `0.01`，未发送、未写幂等键。
 - **不要被 403 误导**：不带 token 请求 `get_status` 返回 `{"message":"token verify failed!"}` + `HTTP 403` 是鉴权正常行为，不是机器人故障；必须带 token 再判。
-- **仍阻断**：17:00 折扣日报的生产 env 仍只有 `ONEBOT_*`，缺 `QMSG_KEY/QMSG_GROUP`；19:00 恢复不代表 17:00 恢复。
-- **跨会话同步**：`docs/HANDOFF.md` §2 已标记 19:00 恢复、17:00 仍阻断；`docs/人工待办.md` #25 已标记完成；IDE 项目记忆同步恢复证据与提交 SHA。
+- **仍阻断**：17:00 折扣日报的生产 env 仍只有 `ONEBOT_*`，缺 `QMSG_KEY/QMSG_GROUP`；19:00 恢复不代表 17:00 恢复。收口：2026-12-10 已实现 Qmsg 优先 + OneBot 回退，待部署验收。
+- **跨会话同步**：`docs/HANDOFF.md` §2 已标记 19:00 恢复、17:00 仍阻断；`docs/人工待办.md` #25 已标记完成；IDE 项目记忆同步恢复证据与提交 SHA。收口：2026-12-10 已实现 Qmsg 优先 + OneBot 回退，待部署验收。
 - **教训**：「WebUI 显示登录成功」只是第一层；必须同时验容器监听、容器间 TCP、带鉴权的业务状态与 dry-run，四层都过才能说日报恢复。
 
 ## 九十六、多 Agent 续做「已闭环」的 P1：先核实已修项，再让独立 Reviewer 查候选筛选与解析是否成对（2026-12-09）

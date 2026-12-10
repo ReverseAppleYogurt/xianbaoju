@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,7 @@ import {
   sendQmsgGroup,
   resolveOnebotConfig,
   buildLowPriceMessage,
+  buildDiscountMessage,
   sendOnebotGroup,
   lowPriceDigestSentKey,
 } from "../src/lib/qq-notify.ts";
@@ -199,6 +200,22 @@ test("最低价消息：标题清洗 + 原样站内链接，绝不 URL 编码破
   );
 });
 
+test("最划算消息：标题清洗、空标题与按码点截断", () => {
+  assert.equal(buildDiscountMessage("  好货\n 限时 "), "线报局今日最划算：好货 限时");
+  assert.equal(buildDiscountMessage(""), "");
+  assert.equal(buildDiscountMessage("   "), "");
+
+  const long = buildDiscountMessage("好".repeat(300));
+  assert.equal(Array.from(long).length, "线报局今日最划算：".length + 200);
+  assert.ok(!long.includes("好".repeat(201)));
+
+  const dirty = buildDiscountMessage("好货 https://x.cn/go?a=1 地址 1.2.3.4 订单 123456789 元");
+  assert.equal(dirty, "线报局今日最划算：好货 地址 订单 元");
+  assert.ok(!dirty.includes("https://x.cn"));
+  assert.ok(!dirty.includes("1.2.3.4"));
+  assert.ok(!dirty.includes("123456789"));
+});
+
 test("OneBot 发送：POST 形状、auto_escape、Bearer 与成功判定", async () => {
   const original = globalThis.fetch;
   let url = "";
@@ -371,5 +388,259 @@ test("最低价日报：手动真发不占用 cron 当日幂等键", async () =>
       server.close((err) => (err ? reject(err) : resolve()))
     );
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("最划算日报：Qmsg/OneBot 回退、缺配置、dry-run 与当日幂等（fetch stub）", async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const stubUrl = new URL("./fixtures/qq-digest-fetch-stub.mjs", import.meta.url).href;
+  const shanghaiDate = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+  const sentKey = `discount_digest:sent:${shanghaiDate}`;
+  type DbHandle = InstanceType<typeof Database>;
+  type StubCall = { channel: string; urlPath: string };
+  type EnvOverrides = {
+    qmsg?: boolean;
+    qmsgMode?: "ok" | "fail";
+    onebot?: boolean;
+    onebotMode?: "ok" | "fail";
+  };
+
+  const prepare = () => {
+    const tmp = mkdtempSync(join(tmpdir(), "xbj-discount-stub-"));
+    const dbPath = join(tmp, "zhxb.db");
+    const logPath = join(tmp, "fetch-stub.jsonl");
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE channels (id INTEGER PRIMARY KEY);
+      CREATE TABLE posts (
+        id INTEGER PRIMARY KEY,
+        channel_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL DEFAULT '',
+        coupon TEXT NOT NULL DEFAULT '',
+        price REAL NOT NULL,
+        price_flag TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        published_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL DEFAULT '',
+        expiry_confidence INTEGER NOT NULL DEFAULT 0,
+        invalid_score INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE channels_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+    `);
+    db.prepare("INSERT INTO channels (id) VALUES (1)").run();
+    db.prepare(
+      `INSERT INTO posts
+         (id, channel_id, title, price, status, published_at)
+       VALUES (400001, 1, ?, 99, 'published', ?)`
+    ).run("测试好货 原价199 到手99", stampMinutesAgo(5));
+    return { tmp, dbPath, logPath, db };
+  };
+
+  const calls = (logPath: string): StubCall[] => {
+    try {
+      return readFileSync(logPath, "utf8")
+        .split("\n")
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as StubCall);
+    } catch {
+      return [];
+    }
+  };
+
+  const meta = (db: DbHandle) => {
+    const row = db.prepare("SELECT v FROM channels_meta WHERE k = ?").get(sentKey) as
+      { v: string } | undefined;
+    return row ? (JSON.parse(row.v) as Record<string, unknown>) : undefined;
+  };
+
+  const metaCount = (db: DbHandle) =>
+    (db.prepare("SELECT COUNT(*) AS n FROM channels_meta").get() as { n: number }).n;
+
+  const assertNoSecret = (out: string) => assert.ok(!out.includes("TOP_SECRET"), out);
+
+  const run = (
+    dbPath: string,
+    logPath: string,
+    { qmsg = false, qmsgMode = "ok", onebot = false, onebotMode = "ok" }: EnvOverrides = {},
+    args: string[] = []
+  ) =>
+    new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        [
+          "--experimental-strip-types",
+          "--import",
+          stubUrl,
+          "deploy/discount-digest/send-discount-digest.mjs",
+          ...args,
+        ],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            NODE_OPTIONS: "",
+            DB_PATH: dbPath,
+            QMSG_KEY: qmsg ? "test-key" : "",
+            QMSG_GROUP: qmsg ? "1070858812" : "",
+            ONEBOT_API_BASE: onebot ? "http://127.0.0.1:5700" : "",
+            ONEBOT_GROUP_ID: onebot ? "1070858812" : "",
+            ONEBOT_TOKEN: onebot ? "TOP_SECRET" : "",
+            QMSG_STUB_MODE: qmsgMode,
+            ONEBOT_STUB_MODE: onebotMode,
+            FETCH_STUB_LOG: logPath,
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        }
+      );
+      let out = "";
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => (out += chunk));
+      child.stderr?.on("data", (chunk: string) => (out += chunk));
+      child.on("error", reject);
+      child.on("close", (code) => resolve({ code, out }));
+    });
+
+  // ① Qmsg 成功：只调 Qmsg，幂等键记 qmsg/msgId。
+  {
+    const { tmp, dbPath, logPath, db } = prepare();
+    try {
+      const result = await run(dbPath, logPath, { qmsg: true, qmsgMode: "ok" });
+      assert.equal(result.code, 0, result.out);
+      assertNoSecret(result.out);
+      assert.deepEqual(calls(logPath), [{ channel: "qmsg", urlPath: "/v3/jsend/" }]);
+      const value = meta(db);
+      assert.equal(value?.channel, "qmsg");
+      assert.equal(value?.msgId, 4242);
+      assert.equal(value?.messageId, undefined);
+      assert.match(result.out, /channel=qmsg/);
+    } finally {
+      db.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  // ② Qmsg 业务失败：回退 OneBot，幂等键记 onebot/messageId。
+  {
+    const { tmp, dbPath, logPath, db } = prepare();
+    try {
+      const result = await run(dbPath, logPath, {
+        qmsg: true,
+        qmsgMode: "fail",
+        onebot: true,
+        onebotMode: "ok",
+      });
+      assert.equal(result.code, 0, result.out);
+      assertNoSecret(result.out);
+      assert.deepEqual(calls(logPath), [
+        { channel: "qmsg", urlPath: "/v3/jsend/" },
+        { channel: "onebot", urlPath: "/send_group_msg" },
+      ]);
+      const value = meta(db);
+      assert.equal(value?.channel, "onebot");
+      assert.equal(value?.messageId, 9001);
+      assert.equal(value?.msgId, undefined);
+      assert.match(result.out, /channel=onebot/);
+    } finally {
+      db.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  // ③ 只有 OneBot 配置：不发 Qmsg。
+  {
+    const { tmp, dbPath, logPath, db } = prepare();
+    try {
+      const result = await run(dbPath, logPath, { onebot: true, onebotMode: "ok" });
+      assert.equal(result.code, 0, result.out);
+      assertNoSecret(result.out);
+      assert.deepEqual(calls(logPath), [{ channel: "onebot", urlPath: "/send_group_msg" }]);
+      assert.equal(meta(db)?.channel, "onebot");
+    } finally {
+      db.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  // ④ 双通道都返回业务失败：退出码 1，且不写幂等。
+  {
+    const { tmp, dbPath, logPath, db } = prepare();
+    try {
+      const result = await run(dbPath, logPath, {
+        qmsg: true,
+        qmsgMode: "fail",
+        onebot: true,
+        onebotMode: "fail",
+      });
+      assert.equal(result.code, 1, result.out);
+      assertNoSecret(result.out);
+      assert.deepEqual(calls(logPath), [
+        { channel: "qmsg", urlPath: "/v3/jsend/" },
+        { channel: "onebot", urlPath: "/send_group_msg" },
+      ]);
+      assert.equal(metaCount(db), 0);
+      assert.equal(meta(db), undefined);
+      assert.match(result.out, /Qmsg 与 OneBot 均发送失败/);
+    } finally {
+      db.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  // ⑤ 双通道配置均缺失：退出码 2，不发请求、不写幂等。
+  {
+    const { tmp, dbPath, logPath, db } = prepare();
+    try {
+      const result = await run(dbPath, logPath);
+      assert.equal(result.code, 2, result.out);
+      assertNoSecret(result.out);
+      assert.deepEqual(calls(logPath), []);
+      assert.equal(metaCount(db), 0);
+      assert.match(result.out, /均不可用/);
+    } finally {
+      db.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  // ⑥ 无凭证 + --dry-run：选品成功但不发请求、不写幂等。
+  {
+    const { tmp, dbPath, logPath, db } = prepare();
+    try {
+      const result = await run(dbPath, logPath, {}, ["--dry-run"]);
+      assert.equal(result.code, 0, result.out);
+      assertNoSecret(result.out);
+      assert.deepEqual(calls(logPath), []);
+      assert.equal(metaCount(db), 0);
+      assert.match(result.out, /mode=DRY-RUN/);
+      assert.match(result.out, /未发送，未写幂等标记/);
+    } finally {
+      db.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  // ⑦ 同 DB 同配置重跑：当日已发送，stub 不再被调用。
+  {
+    const { tmp, dbPath, logPath, db } = prepare();
+    try {
+      const first = await run(dbPath, logPath, { qmsg: true, qmsgMode: "ok" });
+      assert.equal(first.code, 0, first.out);
+      assertNoSecret(first.out);
+      const before = calls(logPath);
+      assert.deepEqual(before, [{ channel: "qmsg", urlPath: "/v3/jsend/" }]);
+
+      const second = await run(dbPath, logPath, { qmsg: true, qmsgMode: "ok" });
+      assert.equal(second.code, 0, second.out);
+      assertNoSecret(second.out);
+      assert.match(second.out, /今日已发送/);
+      assert.deepEqual(calls(logPath), before);
+      assert.equal(metaCount(db), 1);
+      assert.equal(meta(db)?.channel, "qmsg");
+    } finally {
+      db.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
   }
 });
