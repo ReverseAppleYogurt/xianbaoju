@@ -857,3 +857,42 @@ test("sceneId=1 + 京东活动页：不误伤 activity，仍走网关", async ()
   ) as { promotionCodeReq: { sceneId: number } };
   assert.equal(payload.promotionCodeReq.sceneId, 1);
 });
+
+test("限流：本地令牌桶满时等一个槽位重试一次，不把可转链记成 failed", async () => {
+  const activityUrl = "https://pro.jd.com/mall/active/Retry_1/index.html";
+  const clickURL = "https://union.click.jd.com/retry-ok";
+  const { transport, seen } = makeTransport(() => ({ status: 200, text: clickResponse(clickURL) }));
+  let gate = 0;
+  const results = await convertJdShortLinks(
+    activityUrl,
+    baseDeps({
+      transport,
+      resolveShortLink: async () => ({ finalUrl: activityUrl }),
+      rateLimit: () =>
+        gate++ === 0
+          ? { ok: false, remaining: 0, retryAfter: 1 }
+          : { ok: true, remaining: 1, retryAfter: 0 },
+    })
+  );
+  assert.equal(gate, 2, "第一次被限流后必须再申请一次配额");
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(seen.length, 1);
+});
+
+test("限流：等一个槽位后仍被拒绝 → failed，transport 0 次", async () => {
+  const activityUrl = "https://pro.jd.com/mall/active/Retry_2/index.html";
+  const { transport, seen } = makeTransport(() => ({
+    status: 200,
+    text: clickResponse("https://union.click.jd.com/never"),
+  }));
+  const results = await convertJdShortLinks(
+    activityUrl,
+    baseDeps({
+      transport,
+      resolveShortLink: async () => ({ finalUrl: activityUrl }),
+      rateLimit: () => ({ ok: false, remaining: 0, retryAfter: 1 }),
+    })
+  );
+  assert.equal(results[0]?.status, "failed");
+  assert.equal(seen.length, 0);
+});

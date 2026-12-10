@@ -31,6 +31,9 @@ const valueOf = (name, fallback) => {
 
 const APPLY = has("--apply");
 const RESOLVE_ONLY = has("--resolve");
+// 只处理「整帖还没有任何 provider 行」的帖子：用于定向补存量积压。
+// 注意这是整帖粒度：部分链接已转的帖子会被跳过，剩余链接仍留给常规回填。
+const ONLY_MISSING = has("--only-missing");
 const LIMIT = Math.max(1, Number(valueOf("--limit", "50")) || 50);
 const DB_PATH = process.env.DB_PATH || path.join("data", "zhxb.db");
 
@@ -73,6 +76,15 @@ const enabledProviders = [
 // 一条帖子部分链接已转、部分未转时，整帖排除会永久漏掉剩余链接。
 // 是否重复改为在下面逐条结果里按归一化 raw_url 判定（与 ingest.ts:415 同口径）。
 // 通用短链域按 `://域名/` 前缀匹配：`%t.cn%` 会误伤 test.cn / xxx.t.cn.com，带协议前缀才准。
+// --only-missing 是整帖粒度：只挑「没有任何 provider 行」的帖子，用于定向补存量积压。
+const ONLY_MISSING_SQL =
+  ONLY_MISSING && HAS_PROVIDER
+    ? `AND NOT EXISTS (SELECT 1 FROM post_links l WHERE l.post_id = posts.id AND l.provider <> '')`
+    : "";
+if (ONLY_MISSING && !HAS_PROVIDER) {
+  console.error("--only-missing 需要 post_links.provider 列；老库请先启动一次应用再跑。");
+  process.exit(2);
+}
 const CANDIDATE_SQL = `
   SELECT id, platform, title, content, ${SOURCE_URL_EXPR}
     FROM posts
@@ -86,13 +98,15 @@ const CANDIDATE_SQL = `
        OR content LIKE '%://t.cn/%' OR content LIKE '%://dwz.cn/%'
        OR content LIKE '%://url.cn/%' OR content LIKE '%://suo.im/%'
        OR content LIKE '%://sourl.cn/%' OR content LIKE '%://w.url.cn/%')
+     ${ONLY_MISSING_SQL}
    ORDER BY id DESC
    LIMIT ?
 `;
 
 const rows = db.prepare(CANDIDATE_SQL).all(LIMIT);
 console.log(
-  `模式=${RESOLVE_ONLY ? "resolve-only" : APPLY ? "APPLY" : "dry-run"}  库=${DB_PATH}  候选=${rows.length}` +
+  `模式=${RESOLVE_ONLY ? "resolve-only" : APPLY ? "APPLY" : "dry-run"}` +
+    `${ONLY_MISSING ? "+only-missing" : ""}  库=${DB_PATH}  候选=${rows.length}` +
     `${HAS_PROVIDER ? "" : "（老库无 provider 列，按 label 过滤）"}`
 );
 

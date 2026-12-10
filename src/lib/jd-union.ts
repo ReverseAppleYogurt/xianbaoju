@@ -144,7 +144,10 @@ export function readJdUnionConfig(): JdUnionConfig | null {
     sceneId,
     timeoutMs: envInt("JD_UNION_TIMEOUT_MS", 3_000, 100, 30_000),
     maxRetries: envInt("JD_UNION_MAX_RETRIES", 1, 0, 3),
-    qps: envInt("JD_UNION_QPS", 2, 1, 50),
+    // 本机令牌桶上限，不是京东官方配额：2 qps 在批量回填/多帖并发时会把
+    // 「本机限流」误记成 failed（实测 100 帖 dry-run 掉 93 条）。实测 50 qps 网关仍稳定返回 200，
+    // 默认放到 10 并配合 requestPromotion 的等槽重试；需要更保守可用 JD_UNION_QPS 覆盖。
+    qps: envInt("JD_UNION_QPS", 10, 1, 50),
     cacheTtlMs: envInt("JD_UNION_CACHE_TTL_MS", 300_000, 1_000, 86_400_000),
     // 默认接受（联盟接口返回的短链就是我们自己的收益）；设 JD_UNION_ACCEPT_SHORT_LINK=0 可关掉
     acceptOwnShortLink: env("JD_UNION_ACCEPT_SHORT_LINK") !== "0",
@@ -525,7 +528,13 @@ type RequestArgs = {
 async function requestPromotion(args: RequestArgs): Promise<string | null> {
   const { config, materialId, transport, signer, assertPublic, isAllowed, limit, nowFn } = args;
   try {
-    if (!limit("jdunion", config.qps, 1_000).ok) return null;
+    // 本地令牌桶满时先等一个槽位再试一次：2 qps 下批量回填会把「本机限流」直接记成 failed，
+    // 等于把可转链接静默丢掉（实测 100 帖掉 93 条）。等待上限 1s，避免拖垮 5s 入库预算。
+    if (!limit("jdunion", config.qps, 1_000).ok) {
+      const waitMs = Math.min(1_000, Math.max(20, Math.ceil(1_000 / Math.max(1, config.qps))));
+      await backoff(waitMs);
+      if (!limit("jdunion", config.qps, 1_000).ok) return null;
+    }
     await assertPublic(config.apiUrl);
 
     const params = buildPromotionParams(config, materialId, {
