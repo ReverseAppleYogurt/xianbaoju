@@ -9,7 +9,7 @@
  *   node scripts/experience-index.mjs            # 打印 markdown
  *   node scripts/experience-index.mjs --json     # 打印 JSON
  *   node scripts/experience-index.mjs --write    # 写入 docs/EXPERIENCE-INDEX.md
- *   node scripts/experience-index.mjs --check    # 章号/建议单集合与索引不一致时 exit 1
+ *   node scripts/experience-index.mjs --check    # 索引整文件与现场生成结果不一致时 exit 1（逐行比对）
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -228,22 +228,21 @@ if (doCheck) {
     );
     process.exit(2);
   }
-  const text = fs.readFileSync(OUT, "utf8");
-  const chapterLine = text.match(/<!-- EXP-CHAPTERS: ([\d,]*) -->/);
-  const sugLine = text.match(/<!-- EXP-SUGGESTIONS: ([\d,]*) -->/);
-  if (!chapterLine || !sugLine) {
-    console.error("索引缺少 EXP-CHAPTERS / EXP-SUGGESTIONS 标记");
-    process.exit(2);
-  }
-  const expectedChapters = data.chapters.map((c) => c.number).join(",");
-  const expectedSuggestions = data.suggestions.map((s) => s.number).join(",");
-  if (chapterLine[1] !== expectedChapters) {
-    console.error(`章节索引过期：索引 ${chapterLine[1]}，现场 ${expectedChapters}`);
-    console.error("运行 node scripts/experience-index.mjs --write 刷新");
-    process.exit(1);
-  }
-  if (sugLine[1] !== expectedSuggestions) {
-    console.error(`建议单索引过期：索引 ${sugLine[1]}，现场 ${expectedSuggestions}`);
+  // 2026-12-10 加固 PR-1（#55）：从「只比对 EXP-CHAPTERS / EXP-SUGGESTIONS 两个标记」
+  // 升级为整文件比对。索引无时间戳等动态内容，toMarkdown 输出是确定的，
+  // 任何未同步的手改 / 行号漂移都会在这里被打红（整文件比对已覆盖标记检查）。
+  // 注意 toMarkdown 末行是空串（join 后以单个 \n 结尾），--write 再补一个 \n；
+  // 两端都归一化换行并去掉尾部换行后逐行比，避免空行数差异造成假红。
+  const diskText = fs.readFileSync(OUT, "utf8").replace(/\r\n/g, "\n").replace(/\n+$/, "");
+  const genText = markdown.replace(/\r\n/g, "\n").replace(/\n+$/, "");
+  const diskLines = diskText.split("\n");
+  const genLines = genText.split("\n");
+  const total = Math.max(diskLines.length, genLines.length);
+  for (let i = 0; i < total; i += 1) {
+    if (diskLines[i] === genLines[i]) continue;
+    console.error(`经验索引与现场不一致：首个差异在第 ${i + 1} 行`);
+    console.error(`  索引文件: ${diskLines[i] === undefined ? "<文件到此结束>" : diskLines[i]}`);
+    console.error(`  生成结果: ${genLines[i] === undefined ? "<生成到此结束>" : genLines[i]}`);
     console.error("运行 node scripts/experience-index.mjs --write 刷新");
     process.exit(1);
   }
