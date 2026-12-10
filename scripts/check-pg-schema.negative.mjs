@@ -164,6 +164,9 @@ try {
 
   const failed = results.filter((result) => !result.ok).length;
   console.log(`SELFTEST cases=${results.length} failed=${failed}`);
+  if (failed === 0) {
+    console.log(`结果: ${results.length - failed}/${results.length} pass`);
+  }
   process.exitCode = failed ? 1 : 0;
 } finally {
   fs.rmSync(tempDir, { recursive: true, force: true });
