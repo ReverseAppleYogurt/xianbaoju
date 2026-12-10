@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=25a4e4b branch=feat/material-click-attribution generated=2026-12-09T16:21:12.288Z -->
-- 采集时间：`2026-12-09T16:21:12.288Z`
-- 采集时 HEAD：`25a4e4b`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 1 / behind 0）
+<!-- head=52acbe3 branch=feat/continue-20261210 generated=2026-12-10T06:11:03.709Z -->
+- 采集时间：`2026-12-10T06:11:03.709Z`
+- 采集时 HEAD：`52acbe3`（分支 `feat/continue-20261210`，上游 `origin/master`，ahead 1 / behind 0）
 - 工作树：0 个改动（干净）
 - 本地最新验证：`artifacts/verify-20261209-233203.json` mode=`quick` ok=`true` commit=`f71b825`；无失败步骤
 - 最近提交：
-  - `25a4e4b` 2026-12-10 00:20:51 +0800 feat(affiliate): 接入唯品会联盟 PID 配置
-  - `732152a` 2026-12-10 00:10:15 +0800 docs(experience): 补记 QQ 日报恢复实录与四层验收（95.9，2026-12-10）
-  - `08586be` 2026-12-10 00:03:22 +0800 docs(handoff): 标记 19:00 OneBot 已恢复（2026-12-10）
-  - `3b0bc7f` 2026-12-09 23:40:51 +0800 docs(handoff): 刷新现场快照至 8b4446d（2026-12-09）
-  - `8b4446d` 2026-12-09 23:39:42 +0800 docs(experience): 记录 QQ 群日报连续静默第九十五章并同步跨会话入口（2026-12-09）
+  - `52acbe3` 2026-12-10 14:11:02 +0800 chore: 对齐 PG activities 列并补后台活动页 E2E
+  - `d57f86f` 2026-12-10 13:40:45 +0800 merge(feat): ?? P1??/???PID/MAX_LINKS??/97.7?? ? master(PR #23)
+  - `c960307` 2026-12-10 13:26:30 +0800 style(test): 拆分超宽行以满足 prettier printWidth
+  - `5d48900` 2026-12-10 13:24:53 +0800 merge(activities): ???????????(PR #26)
+  - `29942b2` 2026-12-10 13:20:55 +0800 feat(activities): 增加官方标记、后台管理与前台筛选
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -56,18 +56,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 
 | 工作线 | 位置 | 状态 | 接手前必须确认 |
 | --- | --- | --- | --- |
-| 物料广告点击归因 / 佣金链接 | `master` @ `4448709`（线上，v0.9.38 代码不变） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿。淘宝联盟：27939 已批（2026-12-09 网关实测），物料广告位已启用（`TB_MATERIAL_ENABLED=1` + `TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade`，频道页品类筛选下真实渲染，`/link` token 302 到 uland）；正文同款转链不可行（27939 为关键词搜索型，无单商品直转） | 京东 `sceneId=2` 已定策不用（经验第九十一章）；淘宝收益归因以阿里妈妈后台报表为准（待核对）；拼多多仍未启用 |
-| 主线发布 | `master` @ `4448709` → 线上 `.deploy-anchor` | `.deploy-anchor`/`scheduled-deploy.last`/`bluegreen.active` 均为 `4448709`，health=200 | 回滚按 CD 手册；勿强推 master |
+| 物料广告点击归因 / 佣金链接 | `master` @ `d57f86f`（2026-12-10，PR #23 合并；PR #26 `5d48900` 官方标记已并入） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿。淘宝联盟：27939 已批（2026-12-09 网关实测），物料广告位已启用（`TB_MATERIAL_ENABLED=1` + `TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade`，频道页品类筛选下真实渲染，`/link` token 302 到 uland）；正文同款转链不可行（27939 为关键词搜索型，无单商品直转） | 京东 `sceneId=2` 已定策不用（经验第九十一章）；淘宝收益归因以阿里妈妈后台报表为准（待核对）；拼多多仍未启用 |
+| 主线发布 | 线上锚点以 §0 的 `.deploy-anchor` / `scheduled-deploy.last` / `bluegreen.active` 现场输出为准（本文不再写死 SHA） | `master` 推进到 `d57f86f`（PR #23 合并）；切流与健康状态只认 §0 现场命令输出 | 回滚按 CD 手册；勿强推 master |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
-| QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 与 19:00 OneBot 两条独立链路 | **19:00 已恢复（2026-12-10 00:02）**：NapCat `3000` 已监听，web 容器 TCP `ONEBOT_TCP_OPEN`，带 token 的 `get_status` 为 `status=ok/online=true`，dry-run 正常。**17:00 仍待恢复**：`.env.local` 缺 `QMSG_KEY/QMSG_GROUP` | 先读 `docs/BUG经验录.md` 第九十五章；19:00 补发必须 `DIGEST_SOURCE=manual`；17:00 需用户提供 Qmsg key 并确认群号 `1070858812` |
-| 存量回填相对链接还原（2026-12-09） | 隔离 worktree `xbj-commission-cont` 分支 `p1-continue-20261209` @ `7346412`（含 MAX_LINKS 统一与回填归一化，CI/Docker 待新 head 验证；基于 `3b0bc7f`，未合并） | **已实现、PR 外循环 CI/Docker 双绿、未合并未部署**：正文相对 `/link/<id>`、`/go/<id>` 按 `source_url` origin 还原进 `extraUrls`，`CANDIDATE_SQL` 补 `%/go/%`；测试 4/4、`tsc`/`eslint`/`prettier`/`diff --check` 全 0；PR #22 的 CI `48340376051` 与 Docker `48340376045` 同 head `92bd1c0` success，证据 `artifacts/verify-ci-92bd1c0.json`（mode=full、16/16、failed=0，锚点 `2da76a0` = PR merge_commit_sha）；E2E/CD 未跑 | 先读 `docs/BUG经验录.md` 第九十六章；旧分支 `commission-profit-maxlinks` 已落后主线，禁止继续叠加；主仓有并发会话脏文件，勿 `add -A`；新 head `7346412` 的 CI/Docker 需重新验证，未验证前不得部署 |
+| QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 与 19:00 OneBot 两条独立链路 | **19:00 已恢复（2026-12-10 00:02）**：NapCat `3000` 已监听，web 容器 TCP `ONEBOT_TCP_OPEN`，带 token 的 `get_status` 为 `status=ok/online=true`，dry-run 正常。**17:00 仍待恢复**：`.env.local` 缺 `QMSG_KEY/QMSG_GROUP`（2026-12-10 复核仍为 0 命中） | 先读 `docs/BUG经验录.md` 第九十五章；19:00 补发必须 `DIGEST_SOURCE=manual`；17:00 需用户提供 Qmsg key 并确认群号 `1070858812` |
 
-**当前阻断：17:00 Qmsg 配置缺失（2026-12-10；19:00 OneBot 已恢复；部署链本身 `4448709` 四路全绿并已上线）**
+**当前阻断：17:00 Qmsg 配置缺失（2026-12-10 核对：`/srv/xianbaoju/.env.local` 中 `QMSG_KEY`/`QMSG_GROUP` 均 0 命中，只查变量名未读值；19:00 OneBot 已恢复；部署链四路全绿并已上线，线上锚点按 §0 现场核对）**
 
-- 同 SHA 工作流：CI `48322706818`、Docker `48322706943`、E2E `48322706788`、CD `48323279862` 均 success；CD `14:23:38Z` 触发，生产 `14:32:20Z` 切流完成。
-- CI 证据包：`5c19af8` 的 `artifacts/verify-ci-5c19af8.json`（`mode=full`、`ok=true`、`failed=0`、16/16 步 exit=0）保留作代码版本证据；`ab6a1ab`/`4448709` 为纯文档与索引脚本提交，远端四路 success，本地 `experience-index --check`、`check-docs-structure`、prettier、`check-diff-scope` 全过。
-- 生产证据（2026-12-09T14:32Z 采集）：`.deploy-anchor HEAD=4448709… SOURCE=cd-4448709…`，`scheduled-deploy.last sha=4448709 ok=1 window=130s active=ciying-web-g`，`bluegreen.active=ciying-web-g|3001`，`127.0.0.1:3001/api/health` 与 `https://xianbaoju.com/api/health` 均 200。
-- 本轮上线链：`f6fd700`（首版）→ `15cf5df`（v0.9.38 发布提交，带上 `cc1e905` 的代码）→ `7ada481`（`@昵称` 截断统一）→ `5c19af8`（按 path/query 结构区分合法 `@`）→ `ab6a1ab`（经验第九十三章）→ `4448709`（经验索引症状入口）。多次都因 CD 只看末次提交而需要非文档提交才能部署，已在 `docs/ci-suggestions.md` #52 记二次复发。
+- 同 SHA 工作流（历史锚点，2026-12-09 采集）：CI `48322706818`、Docker `48322706943`、E2E `48322706788`、CD `48323279862` 均 success；CD `14:23:38Z` 触发，生产 `14:32:20Z` 切流完成。
+- CI 证据包：`5c19af8` 的 `artifacts/verify-ci-5c19af8.json`（`mode=full`、`ok=true`、`failed=0`、16/16 步 exit=0）保留作代码版本证据；其后的纯文档与索引脚本提交远端四路 success，本地 `experience-index --check`、`check-docs-structure`、prettier、`check-diff-scope` 当时全过（2026-12-09 历史结论；当前 `check-docs-structure` 因本机缺 `artifacts/verify-ci-d4f7027.zip` 为存量假红，见 `docs/ci-suggestions.md:923`）。
+- 生产证据（2026-12-09T14:32Z 采集）：`.deploy-anchor` 的 HEAD 与 `SOURCE=cd-<sha>` 同源，`scheduled-deploy.last ok=1 window=130s active=ciying-web-g`，`bluegreen.active=ciying-web-g|3001`，`127.0.0.1:3001/api/health` 与 `https://xianbaoju.com/api/health` 均 200；具体 SHA 以 §0 现场输出为准。
+- 本轮上线链：`f6fd700`（首版）→ `15cf5df`（v0.9.38 发布提交，带上 `cc1e905` 的代码）→ `7ada481`（`@昵称` 截断统一）→ `5c19af8`（按 path/query 结构区分合法 `@`）→ `ab6a1ab`（经验第九十三章）→ 后续文档提交（经验索引症状入口）。多次都因 CD 只看末次提交而需要非文档提交才能部署，已在 `docs/ci-suggestions.md` #52 记二次复发。
 - 本地 `next build` 异常仍未定性，但干净 runner 的 CI/Docker 已用同一 SHA 全绿；本地失败不作为放行阻断，也不写成“本地全绿”。
 
 ---
