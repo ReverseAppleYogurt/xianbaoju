@@ -32,17 +32,18 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=f9e5a0d branch=docs/handoff-refresh2-20261210 generated=2026-12-10T09:35:10.723Z -->
-- 采集时间：`2026-12-10T09:35:10.723Z`
-- 采集时 HEAD：`f9e5a0d`（分支 `docs/handoff-refresh2-20261210`，上游 `origin/master`，ahead 0 / behind 0）
+<!-- head=3d10ae6 branch=feat/continue-20261210 generated=2026-12-10T14:57:41.145Z -->
+- 采集时间：`2026-12-10T14:57:41.145Z`
+- 采集时 HEAD：`3d10ae6`（分支 `feat/continue-20261210`，上游 `origin/feat/continue-20261210`，ahead 23 / behind 0）
 - 工作树：0 个改动（干净）
-- 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
+- 本地最新验证：`artifacts/verify-20261209-233203.json` mode=`quick` ok=`true` commit=`f71b825`；无失败步骤
 - 最近提交：
+  - `3d10ae6` 2026-12-10 22:55:03 +0800 merge(master): 同步 master 853fa66 并发改动，为短链解回能力开 PR
+  - `853fa66` 2026-12-10 17:40:35 +0800 merge: docs handoff refresh (PR #35)
+  - `9e071aa` 2026-12-10 17:35:47 +0800 docs: HANDOFF 刷新（ch102 合并 f9e5a0d 后）
   - `f9e5a0d` 2026-12-10 17:30:15 +0800 merge: docs ch101 (PR #33)
   - `d039dd8` 2026-12-10 17:19:24 +0800 merge: docs ch101→ch102 重编号并同步经验索引（基线 379a6fc）
-  - `379a6fc` 2026-12-10 17:03:24 +0800 merge: ?? PR #34 ?????????(#55 ??????)
-  - `f0ebfcc` 2026-12-10 16:53:50 +0800 docs(experience): 记录第一百零一章 #55 门禁加固落地（审批先行/锚点收边/LF 补证）并同步经验索引
-  - `f3a7e43` 2026-12-10 16:50:51 +0800 merge: ?? PR #32 audit ???? trustFiles ??(#55 ?? PR-4)
+- 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->

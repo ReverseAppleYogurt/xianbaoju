@@ -74,7 +74,7 @@ npm run build && npm start
 npm run format:check # Prettier 校验
 npm run lint         # ESLint（Next Core Web Vitals + TS）
 npm run typecheck    # tsc --noEmit
-npm test             # node:test，105 例（lib / fts / suggest / paging / ingest / queries / post-images / jd-union / affiliate 九个文件；ingest / queries 是写路径集成测试）
+npm test             # node:test，204 例（lib / fts / suggest / paging / ingest / queries / post-images / jd-union / affiliate / inbound-links 十个文件；ingest / queries 是写路径集成测试）
 npm run db:stats     # 数据库体检：条数/空频道/源运行情况/索引同步（--json 机读）
 npm run worker:run   # 手动触发采集（可带源 id；不用自己拼 token 和 JSON）
 npm run probe:authors -- --source 12  # 聚合栏目作者覆盖探测（调 limit / maxPerAuthor 前用）

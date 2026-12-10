@@ -26,6 +26,7 @@ import {
 import type { TbUnionConfig } from "../src/lib/tb-union.ts";
 import { readVipUnionConfig } from "../src/lib/vip-union.ts";
 import { extractJdaUrl, isJdLandingPage, resolveShortLink } from "../src/lib/shortlink.ts";
+import { isUpstreamAffiliateLink, pickShopLink } from "../src/lib/shop-link.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const readSource = (relative: string) => fs.readFileSync(path.join(ROOT, relative), "utf8");
@@ -845,6 +846,8 @@ test("来源 URL：extraUrls 参与转链，上游归因链与聚合站详情页
       "https://news.ixbk.net/detail/1",
       "https://evil.example.org/x?u=https://item.jd.com/1.html",
     ],
+    // 顶层注入 no-op resolver：3.cn 已知短链会进入 inbound 解析层，这里必须离线
+    resolveShortLink: async () => null,
     jd: {
       config: JD_CONFIG,
       transport,
@@ -1004,4 +1007,241 @@ test("链接上限：统一常量为 8，三平台本地上限同值且来源解
     assert.equal(Number(captured?.[1]), AFFILIATE_MAX_LINKS, source);
     assert.doesNotMatch(platformSource, /from ["']\.\/affiliate\.ts["']/, `${source} 不能反向依赖`);
   }
+});
+
+/* ---------------- 上游任意短链先解回官方页（2026-12-10） ---------------- */
+
+const OURS_CLICK = JSON.stringify({
+  jd_union_open_promotion_common_get_response: {
+    result: JSON.stringify({
+      code: "200",
+      data: { clickURL: "https://union.click.jd.com/ours" },
+    }),
+  },
+});
+
+test("上游短链：t.cn / 3.cn 解析回京东活动页后转我方推广链", async () => {
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: OURS_CLICK }));
+  const resolvedUrls: string[] = [];
+  const results = await convertAffiliateLinks(
+    "好价 https://t.cn/A6abcXyZ 与 https://3.cn/abc123 速冲",
+    {
+      postId: 11,
+      jd: {
+        config: JD_CONFIG,
+        transport,
+        cached: noCache,
+        rateLimit: allowAll,
+        assertPublic: async () => {},
+      },
+      pdd: { config: null },
+      tb: { config: null },
+      resolveShortLink: async (url) => {
+        resolvedUrls.push(url);
+        return { finalUrl: "https://pro.jd.com/mall/active/AbC_123/index.html" };
+      },
+    }
+  );
+
+  assert.deepEqual(
+    resolvedUrls,
+    ["https://t.cn/A6abcXyZ", "https://3.cn/abc123"],
+    "resolver 收到的是原始短链"
+  );
+  // parse 层对 3.cn 仍标记 supported:false（既有契约），正文里的 3.cn 保留一条 unresolved 占位；
+  // 真正可转的一行来自 inbound 解析出的活动页。
+  const converted = results.filter((link) => link.status === "converted");
+  assert.equal(converted.length, 1, "两条短链解到同一活动页，归一化后只收一行");
+  assert.equal(converted[0]?.provider, "jd");
+  assert.equal(converted[0]?.rawUrl, "https://pro.jd.com/mall/active/AbC_123/index.html");
+  assert.equal(
+    converted[0]?.targetUrl,
+    "https://union.click.jd.com/ours",
+    "target 必须是我方 clickURL"
+  );
+  const placeholder = results.find((link) => link.rawUrl === "https://3.cn/abc123");
+  assert.equal(placeholder?.status, "unresolved", "parse 层对 3.cn 仍不猜 token");
+  assert.equal(seen.length, 1);
+});
+
+test("上游短链：解析到主站 SKU 且 sceneId=1 时降级 unresolved，不发网关", async () => {
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: "{}" }));
+  const results = await convertAffiliateLinks("好价 https://t.cn/A6abcXyZ", {
+    postId: 12,
+    jd: {
+      config: { ...JD_CONFIG, sceneId: "1" },
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    pdd: { config: null },
+    tb: { config: null },
+    resolveShortLink: async () => ({ finalUrl: "https://item.jd.com/100207553379.html" }),
+  });
+
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.rawUrl, "https://item.jd.com/100207553379.html");
+  assert.equal(results[0]?.status, "unresolved");
+  assert.equal(results[0]?.reason, "scene2_required");
+  assert.equal(results[0]?.targetUrl, undefined);
+  assert.equal(seen.length, 0, "sceneId=1 下主站 SKU 不得发起网关请求");
+});
+
+test("上游短链：解析回拼多多官方 goods 页后走我方多多进宝转链", async () => {
+  const { transport, seen } = recordingTransport(async (req) => {
+    const body = new URLSearchParams(req.body);
+    if (body.get("type") === PDD_CONFIG.methodDetail) {
+      return {
+        status: 200,
+        text: JSON.stringify({
+          goods_detail_response: { goods_details: [{ goods_sign: "SIGN123456" }] },
+        }),
+      };
+    }
+    return {
+      status: 200,
+      text: JSON.stringify({
+        goods_promotion_url_generate_response: {
+          goods_promotion_url_list: [{ mobile_short_url: "https://p.pinduoduo.com/OurOwn1" }],
+        },
+      }),
+    };
+  });
+  const results = await convertAffiliateLinks("拼单 https://t.cn/A6pddSh", {
+    postId: 13,
+    jd: { config: null },
+    pdd: {
+      config: PDD_CONFIG,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    tb: { config: null },
+    resolveShortLink: async () => ({
+      finalUrl: "https://mobile.yangkeduo.com/goods.html?goods_id=123456789",
+    }),
+  });
+
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.provider, "pdd");
+  assert.equal(results[0]?.rawUrl, "https://mobile.yangkeduo.com/goods.html?goods_id=123456789");
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, "https://p.pinduoduo.com/OurOwn1");
+  assert.ok(seen.length >= 2, "多多进宝 detail + promotion 两步网关");
+});
+
+test("上游短链：解析到非官方页（weibo）时不追加候选、不发网关", async () => {
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: "{}" }));
+  const results = await convertAffiliateLinks("好价 https://t.cn/A6weibo", {
+    postId: 14,
+    jd: {
+      config: JD_CONFIG,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    pdd: { config: null },
+    tb: { config: null },
+    resolveShortLink: async () => ({ finalUrl: "https://weibo.com/x/1" }),
+  });
+
+  assert.deepEqual(results, [], "非官方落地页不进转链输入");
+  assert.equal(seen.length, 0);
+});
+
+test("上游短链：三家未配置时正文短链零解析零请求", async () => {
+  await withEnv({}, async () => {
+    const { transport, seen } = recordingTransport(() => ({ status: 200, text: "{}" }));
+    let resolverCalls = 0;
+    const results = await convertAffiliateLinks(
+      "好价 https://t.cn/A6abc 与 https://dwz.cn/xyz123 速冲",
+      {
+        postId: 15,
+        transport,
+        resolveShortLink: async () => {
+          resolverCalls++;
+          return null;
+        },
+      }
+    );
+    assert.deepEqual(results, []);
+    assert.equal(resolverCalls, 0, "未配置 provider 时不得解析短链");
+    assert.equal(seen.length, 0);
+  });
+});
+
+test("上游短链：单帖 resolver 调用不超过 8（9 条 t.cn 只解析前 8 条）", async () => {
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: "{}" }));
+  const body = Array.from({ length: 9 }, (_, i) => `https://t.cn/A6abc${i}`).join(" ");
+  let resolverCalls = 0;
+  const results = await convertAffiliateLinks(body, {
+    postId: 16,
+    jd: {
+      config: JD_CONFIG,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    pdd: { config: null },
+    tb: { config: null },
+    resolveShortLink: async () => {
+      resolverCalls++;
+      return { finalUrl: "https://weibo.com/x/1" };
+    },
+  });
+  assert.ok(resolverCalls <= AFFILIATE_MAX_LINKS, `resolver 调用 ${resolverCalls} 次必须 ≤ 8`);
+  assert.deepEqual(results, []);
+  assert.equal(seen.length, 0);
+});
+
+test("上游短链：来源站 ?url= wrapper 无网络解包，直接转我方推广链", async () => {
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: OURS_CLICK }));
+  let resolverCalls = 0;
+  const results = await convertAffiliateLinks("", {
+    postId: 17,
+    sourceUrls: ["https://www.cjx8.com/post/9"],
+    extraUrls: [
+      "https://www.cjx8.com/link/5?url=" +
+        encodeURIComponent("https://item.jd.com/100012043978.html"),
+    ],
+    jd: {
+      config: { ...JD_CONFIG, sceneId: "2" },
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    pdd: { config: null },
+    tb: { config: null },
+    resolveShortLink: async () => {
+      resolverCalls++;
+      return null;
+    },
+  });
+
+  assert.equal(resolverCalls, 0, "wrapper 目标已是官方落地页，不得再调 resolver");
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.rawUrl, "https://item.jd.com/100012043978.html");
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, "https://union.click.jd.com/ours");
+  assert.equal(seen.length, 1);
+});
+
+test("union-click.jd.com：isUpstreamAffiliateLink 拦截存量上游链，pickShopLink 不展示", () => {
+  assert.equal(isUpstreamAffiliateLink("https://union-click.jd.com/jdc?e=1"), true);
+  assert.equal(
+    isUpstreamAffiliateLink("https://promo.union-click.jd.com/jdc?e=1"),
+    true,
+    "子域同样拦截"
+  );
+  assert.equal(
+    isUpstreamAffiliateLink("https://union.click.jd.com/abc"),
+    false,
+    "无连字符的 union.click.jd.com 是既有测试占位域，不能误伤"
+  );
+  assert.equal(pickShopLink("好价 https://union-click.jd.com/jdc?e=1"), null);
 });

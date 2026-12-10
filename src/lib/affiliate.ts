@@ -6,7 +6,9 @@
  * 2. 三条线互相独立并行，且**各自兜住异常**：任一平台炸掉只丢自己那一路，不影响另外两路，
  *    也不会让调用方（入库主流程）拿到 rejected promise。
  * 3. 整轮共享一个预算（默认 8s）：超预算后新的网络调用直接失败，避免一帖 8 条短链把
- *    ingestBatch / /api/import 拖到分钟级。
+ *    ingestBatch / /api/import 拖到分钟级。上游任意短链（t.cn / dwz.cn / 3.cn 等）与
+ *    来源站同源中转页由 inbound-links.ts 判定、resolveInboundCandidates 并发解析回官方
+ *    落地页后才交给 provider；每候选最多 1 次 resolver，整轮 resolver 调用 ≤ AFFILIATE_MAX_LINKS。
  * 4. 只有 status === "converted" 且 targetUrl 存在的结果，调用方才允许写 post_links。
  * 5. 归因位统一为 `post_<id>`：京东 subUnionId、拼多多 custom_parameters、淘宝 relation_id，
  *    后台对账时可以反查是哪条帖子带来的成交。
@@ -16,6 +18,7 @@ import {
   convertJdShortLinks,
   isJdShortLink,
   readJdUnionConfig,
+  stripTrackingParams,
 } from "./jd-union.ts";
 import type {
   ConvertResult,
@@ -25,13 +28,19 @@ import type {
   Transport,
 } from "./jd-union.ts";
 import { convertPddLinks, readPddUnionConfig } from "./pdd-union.ts";
-import type { PddDeps } from "./pdd-union.ts";
+import type { PddDeps, PddUnionConfig } from "./pdd-union.ts";
 import { convertTbLinks, readTbUnionConfig } from "./tb-union.ts";
-import type { TbDeps } from "./tb-union.ts";
-import { isJdLandingPage, resolveShortLink } from "./shortlink.ts";
-import { isAllowedUrl } from "./allowlist.ts";
+import type { TbDeps, TbUnionConfig } from "./tb-union.ts";
+import { resolveShortLink } from "./shortlink.ts";
+import { isAllowedUrl, safeHost } from "./allowlist.ts";
 import { isShopHost, isUpstreamAffiliateLink } from "./shop-link.ts";
 import { isJingfenDetailUrl } from "./jd-union-pure.ts";
+import {
+  embeddedTargetOf,
+  extractInboundUrls,
+  isKnownShortenerUrl,
+  isSourceRedirectUrl,
+} from "./inbound-links.ts";
 
 export type AffiliateProvider = "jd" | "pdd" | "tb";
 
@@ -77,9 +86,10 @@ export type AffiliateDeps = {
    */
   extraUrls?: readonly (string | null | undefined)[] | undefined;
   /**
-   * 条目来源页 URL（item.url / sourceUrl）。只对这些同源的非商品中转页做一次解析，
-   * 把来源站 `/link/<id>` 之类的跳转解析成京东落地页后再交给 provider；
-   * 不对正文里任意第三方链接发起跟随，避免 SSRF 与无界请求。
+   * 条目来源页 URL（item.url / sourceUrl）。只从这些 URL 取 origin，供同源中转页
+   * （/link|/go|/jump|/redirect/<数字> 或 /jump?u=）判定用；正文里的已知短链
+   * （t.cn / dwz.cn / 3.cn 等）由 inbound 层统一解析成官方落地页后再交给 provider。
+   * 绝不从正文随机 URL 推导 origin，避免任意站外跳转被跟随。
    */
   sourceUrls?: readonly (string | null | undefined)[] | undefined;
 };
@@ -177,49 +187,90 @@ function sourceOrigins(urls: readonly (string | null | undefined)[] | undefined)
   return out;
 }
 
+/** 京东官方落地页判定之外，还要挡住上游归因链与聚合站 */
+function isOfficialAffiliateLanding(raw: string): boolean {
+  if (!isAllowedUrl(raw, [])) return false;
+  // 京粉 detail/<数字>.html 是 sceneId=1 唯一可下发的联盟商品页，单独放行
+  if (isJingfenDetailUrl(raw)) return true;
+  return isShopHost(safeHost(raw)) && !isUpstreamAffiliateLink(raw);
+}
+
 /**
- * 来源站中转页 → 京东商品落地页。
- * 只处理与 sourceUrls 同源、路径形如 /link/<id> 或 /go/<id> 的链接；
- * 最终地址必须落在京东商品/活动页或京粉 detail 联盟商品页，否则丢弃。
- * 每帖最多尝试 AFFILIATE_MAX_LINKS 条，与平台转链上限同口径，失败不写缓存、不阻断其它链接。
+ * 该候选交给既有 provider 自行处理（不再由 inbound 层重复跟随）：
+ * u.jd.com 真短链、item/pro.jd.com、jingfen detail、拼多多/淘系商品域。
+ * 3.cn 明确返回 false：它不是 provider 可解析的形态，必须由 inbound 层跟随。
  */
-async function resolveSourceRedirects(
-  urls: readonly (string | null | undefined)[] | undefined,
+function isProviderHandledUrl(raw: string): boolean {
+  const host = safeHost(raw);
+  if (!host) return false;
+  if (host === "3.cn" || host.endsWith(".3.cn")) return false;
+  if (!isShopHost(host)) return false;
+  if (host === "u.jd.com" || host.endsWith(".u.jd.com")) return isJdShortLink(raw);
+  return true;
+}
+
+/**
+ * 上游正文 / 来源页里的任意短链（t.cn、dwz.cn、3.cn 等）与同源中转页 → 官方落地页。
+ *
+ * 候选 = 正文 URL 字面量（extractInboundUrls，≤ AFFILIATE_MAX_LINKS）∪ opts.extraUrls，正文在前。
+ * 每条候选最多 1 次 resolver，整轮 resolver 调用 ≤ AFFILIATE_MAX_LINKS：
+ * 1. 无网络优先：已知短链 / 同源中转页先 `embeddedTargetOf` 解包 `?url=`，
+ *    目标直接过 `isOfficialAffiliateLanding` 就收集，不发请求；
+ * 2. 否则仅对「已知短链域或同源中转页」发起跟随（1200ms 超时），全部并发、保序收集，
+ *    单条失败只丢自己；
+ * 3. 解析结果必须落在官方落地页白名单（京东 item/pro/活动页、京粉 detail、淘系/拼多多商品页），
+ *    上游归因链（u.jd.com / 3.cn / tb.cn / s.click / uland / p.pinduoduo）一律丢弃——
+ *    佣金必须归我方，绝不把上游联盟链当转链输入。
+ */
+async function resolveInboundCandidates(
+  body: string,
+  extraUrls: readonly (string | null | undefined)[] | undefined,
   origins: Set<string>,
   resolve: ResolveShortLink
 ): Promise<string[]> {
-  if (!origins.size || !Array.isArray(urls)) return [];
+  const candidates: string[] = [];
+  const seenCandidate = new Set<string>();
+  const pushCandidate = (value: string) => {
+    const raw = value.trim().slice(0, 800);
+    if (!raw || seenCandidate.has(raw)) return;
+    seenCandidate.add(raw);
+    candidates.push(raw);
+  };
+  for (const url of extractInboundUrls(body, AFFILIATE_MAX_LINKS)) pushCandidate(url);
+  if (Array.isArray(extraUrls)) {
+    for (const value of extraUrls) pushCandidate(String(value ?? ""));
+  }
+
+  let resolveCalls = 0;
+  const evaluate = async (raw: string): Promise<string | null> => {
+    const controlled = isKnownShortenerUrl(raw) || isSourceRedirectUrl(raw, origins);
+    if (!controlled) return null;
+    // 无网络解包：wrapper 的 ?url= 已是官方落地页时直接收集
+    const embedded = embeddedTargetOf(raw);
+    if (embedded && isOfficialAffiliateLanding(embedded)) return embedded;
+    if (isProviderHandledUrl(raw)) return null;
+    // 只对受控候选发起跟随，且整轮 resolver 调用有硬上限
+    if (resolveCalls >= AFFILIATE_MAX_LINKS) return null;
+    resolveCalls++;
+    try {
+      const resolved = await resolve(raw, AbortSignal.timeout(1_200));
+      const finalUrl = String(resolved?.finalUrl ?? "").trim();
+      return finalUrl && isOfficialAffiliateLanding(finalUrl) ? finalUrl : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const settled = await Promise.all(candidates.map(evaluate));
   const out: string[] = [];
-  const seen = new Set<string>();
-  for (const value of urls) {
+  const seenOut = new Set<string>();
+  for (const finalUrl of settled) {
     if (out.length >= AFFILIATE_MAX_LINKS) break;
-    const raw = String(value ?? "")
-      .trim()
-      .slice(0, 800);
-    if (!raw) continue;
-    let url: URL;
-    try {
-      url = new URL(raw);
-    } catch {
-      continue;
-    }
-    if (url.protocol !== "http:" && url.protocol !== "https:") continue;
-    if (!origins.has(url.origin)) continue;
-    const host = url.hostname.toLowerCase();
-    if (isShopHost(host) || isJdShortLink(raw) || isJingfenDetailUrl(raw)) continue;
-    // 只跟来源站自己的中转页，不把任意详情页/外链当跳转入口。
-    if (!/^\/(?:link|go)\/\d+(?:\/|\?|$)/.test(url.pathname)) continue;
-    let resolved: { finalUrl: string } | null = null;
-    try {
-      resolved = await resolve(raw, AbortSignal.timeout(1_200));
-    } catch {
-      continue;
-    }
-    const finalUrl = String(resolved?.finalUrl ?? "");
-    if (!finalUrl || !isAllowedUrl(finalUrl, [])) continue;
-    if (!isJdLandingPage(finalUrl) && !isJingfenDetailUrl(finalUrl)) continue;
-    if (seen.has(finalUrl)) continue;
-    seen.add(finalUrl);
+    if (!finalUrl) continue;
+    // 归一化判重：utm/spm 差异不能产生两行转链输入
+    const key = stripTrackingParams(finalUrl);
+    if (seenOut.has(key)) continue;
+    seenOut.add(key);
     out.push(finalUrl);
   }
   return out;
@@ -283,6 +334,20 @@ export async function convertAffiliateLinks(
   } catch {
     jdConfig = null;
   }
+  // 配置只在顶层读一次：三个 provider 任务复用同一份，不再各自重复读 env。
+  let pddConfig: PddUnionConfig | null = null;
+  try {
+    pddConfig = opts.pdd?.config !== undefined ? opts.pdd.config : readPddUnionConfig();
+  } catch {
+    pddConfig = null;
+  }
+  let tbConfig: TbUnionConfig | null = null;
+  try {
+    tbConfig = opts.tb?.config !== undefined ? opts.tb.config : readTbUnionConfig();
+  } catch {
+    tbConfig = null;
+  }
+  const anyProvider = Boolean(jdConfig || pddConfig || tbConfig);
   let extras: string[] = [];
   try {
     extras = affiliateExtraUrls(opts.extraUrls);
@@ -302,24 +367,28 @@ export async function convertAffiliateLinks(
   const transport = boundedTransport(deadline, opts.transport ?? createFetchTransport());
   const resolve = boundedResolve(deadline, opts.resolveShortLink ?? resolveShortLink);
 
-  // 来源站中转页（/link/<id>）只在京东已配置时解析：未配置时仍是零请求。
-  let resolvedExtras: string[] = [];
-  if (jdConfig) {
+  // 上游任意短链 / 同源中转页 → 官方落地页。只在任一 provider 已配置时执行：
+  // 三家都未配置时保持零请求（既不解析短链，也不跟随中转页）。
+  let resolvedInbound: string[] = [];
+  if (anyProvider) {
     try {
-      resolvedExtras = await resolveSourceRedirects(
+      resolvedInbound = await resolveInboundCandidates(
+        body,
         opts.extraUrls,
         sourceOrigins(opts.sourceUrls ?? opts.extraUrls),
         resolve
       );
     } catch {
-      resolvedExtras = [];
+      resolvedInbound = [];
     }
   }
   const candidates = [...extras];
-  const seenCandidate = new Set(candidates);
-  for (const url of resolvedExtras) {
-    if (seenCandidate.has(url)) continue;
-    seenCandidate.add(url);
+  // 与 extras 按 stripTrackingParams 归一化判重：utm 差异不能把同一商品拆成两行。
+  const seenCandidate = new Set(candidates.map((url) => stripTrackingParams(url)));
+  for (const url of resolvedInbound) {
+    const key = stripTrackingParams(url);
+    if (seenCandidate.has(key)) continue;
+    seenCandidate.add(key);
     candidates.push(url);
   }
   if (!body && !candidates.length) return [];
@@ -348,11 +417,10 @@ export async function convertAffiliateLinks(
   // 拼多多
   tasks.push(
     (async () => {
-      const config = opts.pdd?.config !== undefined ? opts.pdd.config : readPddUnionConfig();
-      if (!config) return [];
+      if (!pddConfig) return [];
       const results = await convertPddLinks(input, {
         ...opts.pdd,
-        config,
+        config: pddConfig,
         transport: opts.pdd?.transport ? boundedTransport(deadline, opts.pdd.transport) : transport,
         resolveShortLink: opts.pdd?.resolveShortLink
           ? boundedResolve(deadline, opts.pdd.resolveShortLink)
@@ -366,11 +434,10 @@ export async function convertAffiliateLinks(
   // 淘宝
   tasks.push(
     (async () => {
-      const config = opts.tb?.config !== undefined ? opts.tb.config : readTbUnionConfig();
-      if (!config) return [];
+      if (!tbConfig) return [];
       const results = await convertTbLinks(input, {
         ...opts.tb,
-        config,
+        config: tbConfig,
         transport: opts.tb?.transport ? boundedTransport(deadline, opts.tb.transport) : transport,
         resolveShortLink: opts.tb?.resolveShortLink
           ? boundedResolve(deadline, opts.tb.resolveShortLink)
