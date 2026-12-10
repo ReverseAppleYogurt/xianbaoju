@@ -7,6 +7,7 @@ import {
 } from "@/lib/jump-link";
 import { getSourceHosts, trackClick } from "@/lib/queries";
 import { isUpstreamAffiliateLink } from "@/lib/shop-link";
+import { redirectTo } from "@/lib/redirect";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { clientIpFromHeaders } from "@/lib/client-ip";
@@ -48,7 +49,7 @@ export async function GET(req: NextRequest) {
 
   const u = req.nextUrl.searchParams.get("u") ?? "";
   if (!u || u.length > 2048) {
-    return NextResponse.redirect(new URL("/", req.url), 302);
+    return redirectTo("/");
   }
 
   // p = 帖子 id：正文链接渲染时带上，用来定位同帖已落库的推广链；
@@ -70,7 +71,7 @@ export async function GET(req: NextRequest) {
   if (postId && isUpstreamAffiliateLink(u)) {
     const monetizedTarget = await findMonetizedJumpTarget(postId, u, extraHosts);
     if (shouldBlockUpstreamJump(u, postId, monetizedTarget)) {
-      return NextResponse.redirect(new URL(`/p/${postId}`, req.url), 302);
+      return redirectTo(`/p/${postId}`);
     }
   }
 
