@@ -5168,17 +5168,72 @@
 
 > 遇到「PR 没有 CI」先看 mergeable，遇到「同样的代码」先看 patch-id；冲突用合并基线解，不用硬 merge，更不要重复实现一遍。
 
-## 一百零一、上游任意短链的归一化：先解回官方落地页，再用自有账号转链（2026-12-10）
+## 一百零一、#55 门禁加固落地：审批先行、锚点收边与 LF 等价补证（2026-12-10）
 
-> 存量正文里大量商品链接是上游短链（t.cn / dwz.cn / 3.cn / url.cn / suo.im / sourl.cn / w.url.cn）和来源站同源中转页，既不是可用落地页，也没法用自有联盟账号转链。修法是「跨账户」两步：先解析回官方落地页，再走自有联盟账号转链；同时 union-click.jd.com 只能进 shop-link 的存量拦截，绝不能进联盟网关的返回值校验，否则会拒掉自家 clickURL。
+> npm audit 的外部 advisory 漂移会把纯文档 PR 打红（#54/#55），解法是「依赖变更才阻断 + master 独立巡检」的方案 B；但解耦本身要落成 CI_ANCHORS 锚点与 trustFiles 信任根才不会被人改回去。本轮按「审批先行 → PR-1 → PR-4」两段式落地，全程六角色分离。核心经验：锚点收边要用具体文本、插入 step 前先查锚点切块、本地 CRLF 假红用 LF worktree 等价补证、注释步数要跟 REQUIRED_STEPS 同源。
 
-### 101.1 现象：存量正文短链既打不开也转不了链
+### 101.1 现象：方案 B 有了，但判定器还没冻结它
+
+PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加了 `steps.deps.outputs.deps_changed == 'true'` 条件，master push 与每日巡检交给新的 `security-audit.yml`。但仍有四处残余（#55 风险②③④⑤）：
+
+1. audit 两个 step 不在 `CI_ANCHORS` 锚点里——谁都可以把阻断条件偷偷删掉，机器不报。
+2. `security-audit.yml` 与 `scripts/experience-index.mjs` 不在 trustFiles——新增的巡检与索引判定器本身无审批保护。
+3. deps 检测 grep 是 `^package(-lock)?\.json$`——只匹配根目录，子目录 package.json（monorepo 场景）漏判。
+4. 放行证据门禁注释写「14 步齐全」，而 `verify.mjs` STEPS 实际 16 项——注释口径已漂移。
+
+### 101.2 流程：审批先行，两段式 PR，六角色分离
+
+- **审批先行**：PR #30 只改 `constraints.json`，在 `trustRootApprovals` 追加第 16 条（files=[ci.yml, security-audit.yml, check-diff-scope.mjs, check-diff-scope.negative.mjs, experience-index.mjs]，expiresAt 2027-06-30）。审批条目先合并进 master，后续 PR 的 base 才含审批，`check-diff-scope` 的 approvalCovers 才能放行——顺序颠倒必红。
+- **PR-1（item B+D，PR #31，head `40a3c96`）**：deps grep 放宽为 `(^|/)package(-lock)?\.json$`；`experience-index --check` 从「只比对两个标记」升级为整文件归一化比对（首个差异行号+两侧内容）；ci.yml 接线「经验索引门禁」step。
+- **PR-4（item A+C，PR #32，head `2d76842`）**：三锚点 + verify-full 收边 + trustFiles 两项 + negative 6 条新用例。
+- 每段都有独立 Validator（只读复核 + 独立重跑）与 Supervisor（只读监督），Coder/Validator/Supervisor 三方各自出证据目录。
+
+### 101.3 锚点设计：next 要用具体文本收边
+
+- `namedBlock` 的语义是「从 marker 起到 `\n + next` 为止切块」。verify-full 原来的 next 是泛式「下一个 `- name:`」，PR-1 插入新 step 后该泛式会把后续 step 全吞进切块，与新增 audit 锚点重叠。解法：把 verify-full 的 next 收边为具体注释 `      # 放行证据门禁`，切块只覆盖 verify step 本身。
+- **插入新 step 前必须先查现有锚点切块是否跨越插入区间**：PR-1 在「约束信任根基线门禁」与「外循环验证」之间插入前，逐个核对了 5 个锚点的 marker/next，确认无跨越才动手。这个检查不做的后果是锚点比对假红，且很难定位。
+
+### 101.4 negative 测试：夹具照现网复制，断言要做证伪性抽查
+
+- 夹具用 `gitShow(base:file)` 复制仓库现网文件，而不是手写最小夹具——否则「未改动时正测先红」，且现网文件重构时负测会跟着红提示同步。
+- 新增 6 条用例：deps `changed=true→false` 反转、audit-prod 注入 `echo tampered`、audit-level `moderate→low` 降级、两个新 trustFile 无审批改动被抓、1 条审批放行正测。对核心负测（audit-level 降级）做了**证伪性抽查**：把断言反转或删掉篡改注入，确认测试真的会失败——负测不证伪就可能是恒真空转。
+
+### 101.5 本地 CRLF 假红：一律 LF worktree 等价补证
+
+- 本机 `core.autocrlf=true` 检出 CRLF，而仓库 blob 是 LF：prettier（`endOfLine:"lf"`）、check-diff-scope 锚点逐字比对、negative 夹具全部假红。
+- 等价补证姿势：`git -c core.autocrlf=false worktree add --detach <sha>` 建临时 LF worktree，在那里跑逐字比对类验证，用完 `worktree remove`。CI（Linux LF）才是权威外循环。
+- 已知缺陷（建议单候选）：check-diff-scope.mjs 磁盘读工作树 vs `git show` 基线的 EOL 不对称；base==HEAD（无新提交）时回退根提交造成 497 文件假红。
+
+### 101.6 注释步数要跟 REQUIRED_STEPS 同源
+
+「14 步齐全」是历史口径。实测 `verify.mjs` STEPS 数组 16 项、`check-evidence.mjs` REQUIRED_STEPS 16 项，两侧 id 逐一相同。修正注释 14→16 时只改数字不动 run 逻辑，且核对 check-evidence 不会被牵连。教训：注释里的机器口径数字（步数/条数/阈值）每次动相关文件时都要跟代码同源核对一遍。
+
+### 101.7 本地合并后 GitHub PR 仍显示 open：用 merge API 收口
+
+本地 merge + push 让 master 包含了 PR head 后，GitHub 的 PR `merged` 字段**不会**自动翻转（merged 只在 merge 操作发生时设置）。用 `PUT /repos/{owner}/{repo}/pulls/{n}/merge` 调用一次，GitHub 检测到 head 已在 base 里，返回既有的 merge sha 并把 PR 正式标记 merged——审计链（PR 状态 = merged）就闭环了。
+
+### 101.8 放行证据
+
+- PR #31：CI verify + docker-verify 双 success @ `40a3c96`，merge sha `7bef666`。
+- PR #32：CI verify + docker-verify 双 success @ `2d76842`，merge sha `f3a7e43`。
+- 本地（LF worktree）：check-diff-scope `--base` 全 pass（4/4）、negative 50/50、workflow-shell 全过、constraints PASS、experience-index --check 0、prettier 全过。
+- 契约校验 `validate-agent-task.mjs --dir` 78 份 0 失败。
+
+### 101.9 一句话
+
+> 审批先合并、锚点用具体文本收边、插 step 前先查切块、负测要做证伪抽查、CRLF 假红用 LF worktree 补证、注释数字与代码同源核对。
+
+## 一百零二、上游任意短链的归一化：先解回官方落地页，再用自有账号转链（2026-12-10）
+
+> 存量正文里大量商品链接是上游短链（t.cn / dwz.cn / 3.cn / url.cn / suo.im / sourl.cn / w.url.cn）和来源站同源中转页，既不是可用落地页，也没法用自有联盟账号转链。修法是「跨账户」两步：先解析回官方落地页，再走自有联盟账号转链；同时 union-click.jd.com 只能进 shop-link 的存量拦截，绝不能进联盟网关的返回值校验，否则会拒掉自家 clickURL。另附本章合并过程对第一百章判据的实战复用。
+
+### 102.1 现象：存量正文短链既打不开也转不了链
 
 - 转发文案 / 来源页把商品页塞进 t.cn、dwz.cn、url.cn、3.cn 这类短链，现状链路只解析 `u.jd.com`（provider 自行跟随）与来源站同源 `/link|/go/<数字>` 中转页。
 - 这类链接两个下场：给用户的是「上游中转页」而非商品页；给联盟的是「无法用自有账号归因的 URL」，佣金归上游。
 - 目标形态：**上游任意短链 → 解析到官方落地页 → 用自有联盟账号转链**。解析只认「能不能跟随、能不能无网络解包」的判定，佣金归属判定另算。
 
-### 101.2 设计：判定层与网络层分离 + 候选解析的硬上限
+### 102.2 设计：判定层与网络层分离 + 候选解析的硬上限
 
 - 新增 `src/lib/inbound-links.ts`：**纯函数判定层，零 env、零网络**，因此可被 `"use client"` 组件与 edge 侧安全引用；真正发请求的跟随放在 `affiliate.ts`。
 - 短链域白名单刻意窄（3.cn / t.cn / dwz.cn / url.cn / suo.im / sourl.cn / w.url.cn），只列真实见过的域，任意第三方 URL 一律不跟随；`u.jd.com` / `tb.cn` / `s.click.taobao.com` / `uland` / `p.pinduoduo.com` 不进白名单——这些由既有 provider 自行解析，本层再跟一次只会重复计费。
@@ -5190,44 +5245,51 @@
   5. `stripTrackingParams` 归一化判重：utm/spm 差异不能产生两行转链输入。
 - 三家 provider 配置顶层一次读取；**未配置时保持零请求**，不因解析层升级而新增外呼。
 
-### 101.3 关键教训：union-click.jd.com 不能进 `isUpstreamAffiliateUrl`
+### 102.3 关键教训：union-click.jd.com 不能进 `isUpstreamAffiliateUrl`
 
 - `union-click.jd.com` 是京东联盟的**真实点击域**——自有账号转链成功的 clickURL 本身就落在这个域上。
 - 联盟网关 `validateTargetUrl` 走 `isUpstreamAffiliateUrl` 校验返回值：若把 union-click 纳入「上游归因链」全量拦截，**自家转链结果会被网关全部拒绝**，表现为「转链全部失败但本地测试绿」。
 - 正确落点：union-click 只进 `shop-link.ts` 的 `UPSTREAM_AFFILIATE_HOSTS`，且只拦「provider 判空之后的存量上游链」路径（`/go`、`/jump`、`pickShopLink`、`linkLabel`、ingest fallback）；`isNonJdUpstreamAffiliateLink` 后缀匹配连 `promo.union-click.jd.com` 这类子域一起挡。
 - 可迁移判据：**同一个域名在不同链路里身份不同**——对「存量外部输入」它是上游链要拦，对「自家网关输出」它是合法结果要放。拦截必须按链路分层，不能一个谓词管到底。
 
-### 101.4 判定口径的四个细节
+### 102.4 判定口径的四个细节
 
 1. `3.cn` 明确 `isProviderHandledUrl=false`：它不是 provider 可解析的形态，必须由 inbound 层跟随；漏掉它会变成「既没人跟、也没人转」的死链。
 2. 正文 URL 截断正则排除 `\u4e00-\u9fff` 与 `jd-union.ts` 的 `JD_DIRECT_RE` 同口径：否则「…/A6abc今天10点开抢」会把中文吞进 URL，短链跟随必然失配。
 3. 已知短链域尾巴上的 `@昵称` 单独截断（`https://t.cn/A6abc@Tom`），但 query 里的 `@` 是合法字符不能误伤；path 为 `/` 的不算短链，避免误伤官网首页。
 4. 回填脚本 `affiliate-backfill.mjs` 的候选 SQL 补 6 个通用短链域时**带协议前缀 LIKE**（`http://suo.im/%` 形态），防 `test.cn` 之类子串误伤。
 
-### 101.5 测试卫生：既有断言零改动
+### 102.5 测试卫生：既有断言零改动
 
 - 新增 `tests/inbound-links.test.ts` 6 例（抽取截断、@昵称、同源中转、两层解包、白名单边界）+ `tests/affiliate.test.ts` 8 例（候选上限、无网络解包、归一化判重、provider 互斥）。
 - 既有用例仅补**顶层 `resolveShortLink: async () => null` 注入**防触网——不在 CI 里发真实网络请求是硬规则；断言零删改，独立 Validator 逐 hunk 确认，且 `jd-union-pure.ts` 零 diff。
 
-### 101.6 过程经验：多角色契约与 429 重试
+### 102.6 过程经验：多角色契约与 429 重试
 
 - 本轮沿用 Root / Reader / Coder / Validator / Supervisor / Reporter 六角色，任务契约 6 份全部通过 `scripts/validate-agent-task.mjs --dir` 校验（exit 0）后才派发；Coder 与 Validator 不同实例，评审独立性保住。
 - 派发中途 API 连续 429：正确做法不是换角色硬猜，而是**换新 agent 实例重试同一任务**；重试实例从契约与已落盘的 Reader 产出续做，不重复调查。
 - Supervisor 复核出 2 处偏差（候选上限表述、SQL 误伤说明），Coder 修正后复检归零——监督发现的问题必须在同一轮闭环，不留到「下次注意」。
 
-### 101.7 证据与当前状态
+### 102.7 证据与当前状态
 
 - 代码提交 `fb0dfd9`（8 文件，+694/-62）：`README.md` 测试计数 105→204、`docs/features/affiliate.md` 新章节、`scripts/affiliate-backfill.mjs`、`src/lib/affiliate.ts`、`src/lib/inbound-links.ts`、`src/lib/shop-link.ts`、两个测试文件。
 - 本地验收：定向 5 文件 139/139、回归 79/79 与 86/86、`npm run verify:constraints` PASS（4 条既有 cjx8 warn）、`tsc --noEmit` exit 0、prettier --check 通过、`node --check` 通过。
 - 已推送 `origin/feat/continue-20261210`；**该分支的 PR 尚未开出，CI/Docker/E2E/CD 对 `fb0dfd9` 尚未运行**——本地全绿不构成放行证据，合并前必须走干净 runner 四绿。
-- 本章文档按跨账户流程提交：独立 worktree 分支 → PR → 四 workflow 绿 → 合并 → HANDOFF 刷新。
+- 本章文档按跨账户流程提交：独立 worktree 分支 → PR → workflow 绿 → 合并 → HANDOFF 刷新。
 
-### 101.8 未覆盖项与建议
+### 102.8 合并过程：第一百章判据的实战复用
+
+- PR 开出后 merge API 返回 405 merge conflict：master 已被并发会话推进（`f3a7e43` PR #32、`379a6fc` PR #34，且并发会话已占用第一百零一章写 #55 门禁加固）。按第一百章判据不在原分支硬 merge，而是 fetch 后在本文档 worktree 里 `merge --no-commit` 暴露冲突。
+- 第一次 fetch 被连接重置打断，本地 origin/master 停在 `f3a7e43` 就做了 dry-run（自动合并成功）——**基线过期时 dry-run 的「成功」不算数**，重试 fetch 拿到真基线 `379a6fc` 后重新合并，冲突才如实出现（`docs/BUG经验录.md` 与 `docs/EXPERIENCE-INDEX.md` 两文件 UU）。
+- 章号撞车处置：master 已有「一百零一」（门禁加固），本章节号让位，101.x 全部重编号为 102.x；冲突解法是两文件整体取 master 版再在文末追加，不手工挑 hunk。
+- 经验索引由 `scripts/experience-index.mjs --write` 重新生成，症状行（人工维护）不动，章目录与 EXP-CHAPTERS 自动到 102。
+
+### 102.9 未覆盖项与建议
 
 1. **`fb0dfd9` 的 PR 未开、CI 未跑**：建议尽快开 PR（compare URL：`https://github.com/ReverseAppleYogurt/xianbaoju/compare/master...feat/continue-20261210`），等 CI/Docker/E2E 同 SHA 全绿再合并；佣金功能在合并部署前不会生效。
 2. **转链输入口径仍有边界**：京东只认 sceneId=1 的活动页 / 京粉 detail（sceneId=2 主站 SKU 无佣金是用户 2026-12-09 既定取舍，见 91 章）；淘宝需权限、拼多多未配置、api-contract 41 例本地 env 失败需生产构建由 CI 判定。
 3. **短链解析的可观测性**：目前解析失败只丢自己不落日志，建议后续给 `resolveInboundCandidates` 补计数指标（候选数 / 跟随数 / 落白名单数），否则线上「为什么没转链」仍要靠猜。
 
-### 101.9 一句话
+### 102.10 一句话
 
 > 上游短链的正确姿势是跨账户两步：先解析回官方落地页（白名单窄、候选有硬上限、无网络解包优先），再用自有账号转链；union-click 这类「自家输出域」只能拦存量输入，绝不能进网关返回值校验。

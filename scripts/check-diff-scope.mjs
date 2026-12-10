@@ -128,12 +128,33 @@ const CI_ANCHORS = [
   {
     name: "verify-full",
     marker: "- name: 外循环验证",
-    next: "      - name:",
+    // 2026-12-10（#55 加固 PR-4）：PR-1 之后 audit steps 排在外循环之后，原泛式
+    // next「下一个 - name:」会把 audit steps 与放行证据门禁注释都吞进切块，
+    // 与新锚点 audit-prod / audit-full 重叠冲突。收边为具体注释文本，
+    // 使切块只覆盖「外循环验证」step 本身。
+    next: "      # 放行证据门禁",
   },
   {
     name: "evidence-gate",
     marker: "- name: 放行证据门禁",
     next: "      - name:",
+  },
+  // 2026-12-10（#55 加固 PR-4）：方案 B 落地后的三个新安全锚点，
+  // deps 检测（fail-closed 语义）与两个阻断式 audit step 全部整块逐字比对。
+  {
+    name: "deps-detect",
+    marker: "      - name: 检测依赖清单变更",
+    next: "      # 构建上下文门禁",
+  },
+  {
+    name: "audit-prod",
+    marker: "      - name: 依赖漏洞审计（生产依赖）",
+    next: "      - name: 依赖漏洞审计（全量，含 dev）",
+  },
+  {
+    name: "audit-full",
+    marker: "      - name: 依赖漏洞审计（全量，含 dev）",
+    next: "      # 2026-12-10 方案 B（#55）",
   },
 ];
 
@@ -255,6 +276,10 @@ function trustRootViolations(base, config, writable, forbidden) {
     // 2026-12-07 P0：sudoers 模板与安装它的 setup 脚本属权限入口，纳入逐字比对。
     "deploy/cd-sudoers.conf",
     "deploy/setup-server.sh",
+    // 2026-12-10（#55 加固 PR-4）：方案 B 的两个新信任根——master/每日 audit
+    // 巡检接线与经验索引生成器（经验索引门禁的判定本体），改动须人工审批。
+    ".github/workflows/security-audit.yml",
+    "scripts/experience-index.mjs",
   ];
   for (const file of trustFiles) {
     const before = gitShow(`${base}:${file}`);
