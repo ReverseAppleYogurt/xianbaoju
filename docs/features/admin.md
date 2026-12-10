@@ -4,7 +4,7 @@
 
 - 登录：`src/app/admin/login/page.tsx` → `loginAction`（`src/app/admin/actions.ts:79`）
 - 受保护布局：`src/app/admin/(protected)/layout.tsx`（渲染层 `isAdmin` 校验 + `logoutAction`）
-- 页面：`(protected)/page.tsx`（仪表盘 + 帖子管理）、`ads/`、`analytics/`、`auto-review/`、`channels/`、`comments/`、`feedback/`、`push/`、`sources/`、`sources/debug/`
+- 页面：`(protected)/page.tsx`（仪表盘 + 帖子管理）、`activities/`、`ads/`、`analytics/`、`auto-review/`、`channels/`、`comments/`、`feedback/`、`push/`、`sources/`、`sources/debug/`
 - Action 集中定义：`src/app/admin/actions.ts`（唯一写入口）
 - 鉴权：`src/lib/guard.ts`（`requireAdmin` `:10-12`、`requireAdminAction` `:22-53`）；IP 闸门 `src/lib/admin-gate.ts`（`adminGateBlocks`，调用点 `src/proxy.ts`）；会话 `src/lib/admin-session.ts`
 
@@ -24,8 +24,9 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 3. **`ADMIN_SESSION_EPOCH` 是全局吊销开关**：它参与 HMAC 输入（`admin-session.ts:40-45`），改值即让所有既有会话失效。轮换口令时要一起提。
 4. **Cookie 名 `zh_admin`，绝对寿命默认 24h**（`ADMIN_SESSION_MAX_HOURS`，`:16-19`），HttpOnly + SameSite=Lax，生产加 Secure（跟随 `X-Forwarded-Proto`）。
 5. **登录限流双桶**：全站 20 次/10 分钟（无条件）+ 真实 IP 8 次/10 分钟（`src/lib/login-limits.ts:40-44`）。只保留一个桶等于给爆破留缝。
-6. 后台管理的实体是固定集合：ads / channels / comments / push / sources / feedback / posts（帖子入口在仪表盘），**没有** activities 与 post_links 管理页。不要承诺「后台能改活动位」。
+6. 后台管理的实体是固定集合：activities / ads / channels / comments / push / sources / feedback / posts（帖子入口在仪表盘），**没有** post_links 管理页。活动管理在 `/admin/activities`（2026-12-10 新增）：可新增活动、上架/下架、切换「官方」标记；官方标记只影响 `/huodong` 的「官方」筛选与标签，不改平台分类。活动页前台口径见 `docs/features/huodong.md`。
 7. 广告位只能新增与启停，不能编辑 URL（`addAdAction` `:456`、`toggleAdAction` `:476`），且只展示 1 条。
+8. 活动新增（`addActivityAction`）的写入校验必须与前台渲染同一口径：`key` 过 `isSafeSlug`、`title`/`content` 过 `findContentProblem`、`url` 过 `safeExternalHref`（非 http(s) 一律拒绝）、`color` 过 `isSafeColor`（非法回退 `#1677ff`）、`start_at`/`end_at` 必须是 `YYYY-MM-DD HH:MM:SS` 且开始早于结束；重复 key 走 `?error=duplicate`，其余非法走 `?error=invalid`。成功后同时 revalidate `/admin/activities` 与 `/huodong`。
 
 ## 统计维度（2026-11-23）
 

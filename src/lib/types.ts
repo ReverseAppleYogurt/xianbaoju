@@ -163,4 +163,6 @@ export type Activity = {
   content: string;
   /** 可一键复制的口令 / 短链，空串表示没有 */
   code: string;
+  /** 1 = 官方活动（活动页可按「官方」筛选），0 = 普通活动；默认 0 */
+  official: number;
 };

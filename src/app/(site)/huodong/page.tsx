@@ -78,6 +78,8 @@ function ActivityCard({ activity }: { activity: Activity }) {
           {activity.title}
         </h2>
 
+        {activity.official === 1 ? <span className="tag tag-blue">官方</span> : null}
+
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
           {activity.platform}
           {" · "}
@@ -134,16 +136,17 @@ function ActivityCard({ activity }: { activity: Activity }) {
 export default async function HuodongPage({
   searchParams,
 }: {
-  searchParams: Promise<{ cat?: string }>;
+  searchParams: Promise<{ cat?: string; official?: string }>;
 }) {
   const params = await searchParams;
   const cat = toCat(params.cat);
+  const officialOnly = params.official === "1";
   // 过期活动即时下线：查询层只返回进行中的活动，页面不再展示「已结束 / 存档」区。
   const { live } = await getActivitiesWithState();
 
   const pick = (rows: Activity[]) =>
     cat === "index" ? rows : rows.filter((activity) => matchCat(activity, cat));
-  const liveRows = pick(live);
+  const liveRows = pick(live).filter((activity) => !officialOnly || activity.official === 1);
 
   return (
     <>
@@ -159,7 +162,7 @@ export default async function HuodongPage({
         返回首页
       </Link>
 
-      <nav className="tabs" aria-label="活动平台" style={{ marginLeft: 0, marginBottom: 14 }}>
+      <nav className="tabs" aria-label="活动筛选" style={{ marginLeft: 0, marginBottom: 14 }}>
         {CATS.map((c) => (
           <Link
             key={c.key}
@@ -170,6 +173,18 @@ export default async function HuodongPage({
             {c.label}
           </Link>
         ))}
+        <Link
+          className={`tab${officialOnly ? " active" : ""}`}
+          href={`/huodong?cat=${cat}&official=1`}
+          aria-current={officialOnly ? "page" : undefined}
+        >
+          官方
+        </Link>
+        {officialOnly ? (
+          <Link className="tab" href={`/huodong?cat=${cat}`}>
+            取消官方筛选
+          </Link>
+        ) : null}
       </nav>
 
       {liveRows.map((activity) => (

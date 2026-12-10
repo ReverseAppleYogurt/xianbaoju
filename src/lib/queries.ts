@@ -449,6 +449,55 @@ export async function getActivities(): Promise<Activity[]> {
   return live;
 }
 
+/**
+ * 后台活动管理：列出全部活动（含下架/已过期），用于运营在 /admin/activities 巡检。
+ * 不走 30s 缓存——后台改完要立刻看到自己的写入结果。
+ */
+export async function listActivities(limit = 200): Promise<Activity[]> {
+  return all<Activity>(`SELECT * FROM activities ORDER BY id DESC LIMIT ?`, [limit]);
+}
+
+/** 后台新增活动：显式列 INSERT，official 由调用方决定（默认 0 = 非官方） */
+export async function createActivity(input: {
+  key: string;
+  title: string;
+  platform: string;
+  url: string;
+  color: string;
+  start_at: string;
+  end_at: string;
+  content: string;
+  code: string;
+  /** 1 = 官方活动；省略时按 0（非官方）落库 */
+  official?: number;
+}): Promise<number> {
+  return insert(
+    `INSERT INTO activities
+       (key, title, platform, url, color, start_at, end_at, is_active, content, code, official)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)`,
+    [
+      input.key,
+      input.title,
+      input.platform,
+      input.url,
+      input.color,
+      input.start_at,
+      input.end_at,
+      input.content,
+      input.code,
+      input.official ? 1 : 0,
+    ]
+  );
+}
+
+export async function toggleActivityActive(id: number, active: boolean) {
+  await run(`UPDATE activities SET is_active = ? WHERE id = ?`, [active ? 1 : 0, id]);
+}
+
+export async function toggleActivityOfficial(id: number, official: boolean) {
+  await run(`UPDATE activities SET official = ? WHERE id = ?`, [official ? 1 : 0, id]);
+}
+
 export async function getStats() {
   // 今日边界必须在 JS 侧按「站点时区」算好再作为参数传给 SQLite：
   // date('now','localtime') 吃的是进程/emscripten 的时区，而写入侧用的是

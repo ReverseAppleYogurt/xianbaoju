@@ -12,6 +12,7 @@ import { one, run } from "@/lib/db";
 import { checkAdminLoginLimit } from "@/lib/login-limits";
 import { clientIp } from "@/lib/req";
 import {
+  createActivity,
   createAd,
   createChannel,
   createPost,
@@ -28,6 +29,8 @@ import {
   setCommentsStatus,
   hideCommentsBySource,
   setPostStatus,
+  toggleActivityActive,
+  toggleActivityOfficial,
   toggleAd,
   toggleChannel,
   togglePin,
@@ -490,4 +493,71 @@ export async function toggleAdAction(id: number, active: boolean) {
   await toggleAd(id, active);
   revalidatePath("/admin/ads");
   revalidatePath("/");
+}
+
+/* ---------------- 活动 ---------------- */
+
+/** 活动时间统一存「YYYY-MM-DD HH:MM:SS」站点时区字符串，前端直接按字符串比较先后 */
+const ACTIVITY_TIME_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+
+export async function addActivityAction(formData: FormData) {
+  await requireAdminAction();
+  const key = String(formData.get("key") ?? "")
+    .trim()
+    .toLowerCase();
+  const title = String(formData.get("title") ?? "").trim();
+  const platform = String(formData.get("platform") ?? "").trim();
+  const url = String(formData.get("url") ?? "").trim();
+  const color = String(formData.get("color") ?? "#1677ff").trim() || "#1677ff";
+  const startAt = String(formData.get("start_at") ?? "").trim();
+  const endAt = String(formData.get("end_at") ?? "").trim();
+  const content = String(formData.get("content") ?? "").trim();
+  const code = String(formData.get("code") ?? "").trim();
+  const official = formData.get("official") === "1" ? 1 : 0;
+
+  if (!isSafeSlug(key) || !title) redirect("/admin/activities?error=invalid");
+  if (findContentProblem(title) || findContentProblem(content)) {
+    redirect("/admin/activities?error=invalid");
+  }
+  // 活动链接会被直接放进 <a href>：必须归一化为 http(s)，挡住 javascript:/data:
+  const href = safeExternalHref(url);
+  if (!href) redirect("/admin/activities?error=invalid");
+  if (!isSafeColor(color)) redirect("/admin/activities?error=invalid");
+  if (!ACTIVITY_TIME_RE.test(startAt) || !ACTIVITY_TIME_RE.test(endAt) || startAt >= endAt) {
+    redirect("/admin/activities?error=invalid");
+  }
+
+  try {
+    await createActivity({
+      key,
+      title,
+      platform,
+      url: href,
+      color,
+      start_at: startAt,
+      end_at: endAt,
+      content,
+      code,
+      official,
+    });
+  } catch (err) {
+    redirect(`/admin/activities?error=${isUniqueError(err) ? "duplicate" : "invalid"}`);
+  }
+  revalidatePath("/admin/activities");
+  revalidatePath("/huodong");
+  redirect("/admin/activities");
+}
+
+export async function toggleActivityAction(id: number, active: boolean) {
+  await requireAdminAction();
+  await toggleActivityActive(id, active);
+  revalidatePath("/admin/activities");
+  revalidatePath("/huodong");
+}
+
+export async function toggleActivityOfficialAction(id: number, official: boolean) {
+  await requireAdminAction();
+  await toggleActivityOfficial(id, official);
+  revalidatePath("/admin/activities");
+  revalidatePath("/huodong");
 }
