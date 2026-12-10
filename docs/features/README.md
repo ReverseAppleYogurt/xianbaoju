@@ -11,20 +11,20 @@
 
 当前版本：2026-12-10，锚点 commit 见 `git log -1`（提交本目录的那次）。
 
-| 功能 | 文档 | 一句话 |
-| --- | --- | --- |
-| 首页列表 | `home.md` | 零图单行 SSR、50 条/页、频道横栏、置顶优先 |
-| 详情页 | `post-detail.md` | 多图图集、转链按钮只渲染 links[0]、CSP nonce JSON-LD |
-| 采集入库 | `ingest.md` | 指纹去重、ensureDefaults 覆盖 config、cjx8 详情页已熔断 |
-| 联盟转链 | `affiliate.md` | 三平台并行、provider 优先排序、/go 拦截、/link 不透明跳转与频道页物料广告 |
-| 后台 | `admin.md` | Server Action + requireAdmin、IP 闸门、会话 epoch 吊销 |
-| 活动页 | `huodong.md` | 进行中活动即时上下线、official 筛选与标签、03:20 过期物理清理 |
-| 用户内容围栏 | `content-guard.md` | 保留名只卡名称；违法违规内容在服务端入口统一拦截 |
-| 最划算榜与 QQ 日报 | `deal-rank.md` | 24h 优惠比例降序；17:00 只把榜首标题经 Qmsg 推到 QQ 群 |
-| 最低价榜与 QQ 日报 | `low-price.md` | 24h 券后价升序；19:00 把榜首标题+链接经自建 OneBot 推到 QQ 群 |
-| 用户足迹 | `footprints.md` | 登录后查看最近浏览；复用 `read_marks`、按最近一次打开详情页倒序 |
-| 找回密码 | `password-reset.md` | 邮箱验证码按 purpose 隔离；CAS 改密并递增 epoch 吊销旧会话 |
-| 第三方登录 | `oauth-login.md` | QQ/微博 OAuth 入口；state 一次性校验且 cookie path 一致；只绑平台 uid、复用 zh_user 会话 |
+| 功能               | 文档                | 一句话                                                                                   |
+| ------------------ | ------------------- | ---------------------------------------------------------------------------------------- |
+| 首页列表           | `home.md`           | 零图单行 SSR、50 条/页、频道横栏、置顶优先                                               |
+| 详情页             | `post-detail.md`    | 多图图集、转链按钮只渲染 links[0]、CSP nonce JSON-LD                                     |
+| 采集入库           | `ingest.md`         | 指纹去重、ensureDefaults 覆盖 config、cjx8 详情页已熔断                                  |
+| 联盟转链           | `affiliate.md`      | 三平台并行、provider 优先排序、/go 拦截、/link 不透明跳转与频道页物料广告                |
+| 后台               | `admin.md`          | Server Action + requireAdmin、IP 闸门、会话 epoch 吊销                                   |
+| 活动页             | `huodong.md`        | 进行中活动即时上下线、official 筛选与标签、03:20 过期物理清理                            |
+| 用户内容围栏       | `content-guard.md`  | 保留名只卡名称；违法违规内容在服务端入口统一拦截                                         |
+| 最划算榜与 QQ 日报 | `deal-rank.md`      | 24h 优惠比例降序；17:00 Qmsg 优先，失败/缺配置回退 OneBot；无凭证告警退出                |
+| 最低价榜与 QQ 日报 | `low-price.md`      | 24h 券后价升序；19:00 把榜首标题+链接经自建 OneBot 推到 QQ 群                            |
+| 用户足迹           | `footprints.md`     | 登录后查看最近浏览；复用 `read_marks`、按最近一次打开详情页倒序                          |
+| 找回密码           | `password-reset.md` | 邮箱验证码按 purpose 隔离；CAS 改密并递增 epoch 吊销旧会话                               |
+| 第三方登录         | `oauth-login.md`    | QQ/微博 OAuth 入口；state 一次性校验且 cookie path 一致；只绑平台 uid、复用 zh_user 会话 |
 
 不在本目录的内容：跨功能的工程规则（`docs/工程规范.md`）、踩坑记录（`docs/BUG经验录.md`）、交接索引（`docs/INDEX.md`）。机器可执行约束在 `constraints.json`，不要在这里重复抄写规则。
 
