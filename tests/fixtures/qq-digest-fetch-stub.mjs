@@ -4,7 +4,6 @@
  */
 import { appendFileSync } from "node:fs";
 
-const originalFetch = globalThis.fetch;
 const QMSG_MARKER = "/v3/jsend/";
 const ONEBOT_PATH = "/send_group_msg";
 const JSON_HEADERS = { "Content-Type": "application/json" };
@@ -43,7 +42,7 @@ globalThis.fetch = async (input, init) => {
   try {
     pathname = new URL(String(input)).pathname;
   } catch {
-    // 非 URL 输入原样交给真实 fetch
+    // 非 URL 输入无法解析 pathname，交给下方 fail-closed 分支拒绝
   }
 
   const qmsgIndex = pathname.indexOf(QMSG_MARKER);
@@ -57,6 +56,7 @@ globalThis.fetch = async (input, init) => {
     return stubResponse("onebot");
   }
 
-  if (typeof originalFetch !== "function") throw new Error("全局 fetch 不可用");
-  return Reflect.apply(originalFetch, globalThis, [input, init]);
+  // fail-closed：只允许上面两类已知请求，其余一律拒绝，避免测试子进程意外出网。
+  // 只记录 pathname，绝不记录 key/token/完整 URL。
+  throw new Error("[qq-digest-fetch-stub] unexpected fetch: " + pathname);
 };
