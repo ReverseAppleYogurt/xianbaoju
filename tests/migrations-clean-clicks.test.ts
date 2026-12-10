@@ -95,3 +95,49 @@ test("runMigrations：新库一次应用 v34-v36，二次执行零迁移", async
   assert.deepEqual(second.applied, []);
   db.close();
 });
+
+/** 官方活动标记 v41：老库 activities 没有 official 列 */
+function oldActivitiesDb(): SqlJsCompat {
+  const db = openDatabase(":memory:");
+  db.exec(`CREATE TABLE activities (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    key TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL,
+    platform TEXT NOT NULL DEFAULT '',
+    url TEXT NOT NULL DEFAULT '',
+    color TEXT NOT NULL DEFAULT '#1677ff',
+    start_at TEXT NOT NULL,
+    end_at TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1)`);
+  // 历史行必须先存在：ALTER 后默认值 0 必须落到已有行，不能只对新行生效。
+  db.run(
+    "INSERT INTO activities (key,title,start_at,end_at) VALUES ('legacy','历史活动','2026-12-01 00:00:00','2026-12-31 23:59:59')"
+  );
+  return db;
+}
+
+test("v41：旧库 activities 无 official，guard false→true，历史行默认 0", () => {
+  const db = oldActivitiesDb();
+  const m = migration(41);
+  assert.equal(m.name, "activities_official");
+  assert.equal(m.guard?.(db as never), false, "旧库应探测不到 official");
+  for (const sql of m.sql) db.run(sql);
+  assert.equal(m.guard?.(db as never), true, "迁移后 guard 应通过");
+  assert.ok(columnNames(db, "activities").includes("official"), "activities.official 应存在");
+  assert.equal(scalar(db, "SELECT official FROM activities LIMIT 1"), 0, "历史行 official 默认 0");
+  db.close();
+});
+
+test("SCHEMA_SQL 不含 official，避免新库 ADD COLUMN 时 duplicate column", () => {
+  assert.equal(SCHEMA_SQL.includes("official"), false, "SCHEMA_SQL 不应含 official");
+});
+
+test("runMigrations：新库应用 v41，二次执行零迁移", async () => {
+  const db = openDatabase(":memory:");
+  db.raw.exec(SCHEMA_SQL);
+  const first = await runMigrations(db as never);
+  assert.ok(first.applied.includes(41), "首次迁移应包含 v41");
+  const second = await runMigrations(db as never);
+  assert.deepEqual(second.applied, []);
+  db.close();
+});
