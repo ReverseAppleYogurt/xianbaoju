@@ -5424,3 +5424,76 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 104.9 一句话
 
 > 冲突 PR 的收尾不是硬 rebase，而是先证明「只搬哪些提交零冲突」，再让负测计数、master 证据锚点和 active 端口三件事分别可验证。
+
+## 一百零六、详情页出站收口与转链批量回填：先证伪审计结论，再修限流与 SQLite 写锁（2026-12-11）
+
+> 外部审计报告说「站基本没在做转链、16 次点击 15 次离开」。逐条核验后，三条不成立（京东推广位归属、没有埋点、`\u003c` 是采集脏数据），两条成立（94% 的原文链接被做成主按钮、正文四类上游链直连）。本章记「怎么把成立的改掉、怎么用真实网关测出转链损耗、以及批量回填在线上会撞到的两个锁」。
+
+### 106.1 审计结论必须先证伪：三条不成立、两条成立
+
+- 不成立①「京东链接用上游推广位」：`union-click.jd.com/jdc?p=` 由我方 `jd.union.open.promotion.common.get` 用 `JD_UNION_SITE_ID/POSITION_ID` 生成（`src/lib/jd-union.ts:185-217`），生产 `provider='jd'` 8,633 行；上游 `u.jd.com/jda?p=` 与我方 `p` 前缀相同，是因为前缀编码的是同一个商品 URL，不是同一个推广位。
+- 不成立②「没有点击埋点」：`link_clicks` + `post_links.clicks_clean` + `stat_events(kind=click)` 一直在写（`src/lib/queries.ts:595-647`）；缺的是「有效转链」口径。
+- 不成立③「`\u003c/a\u003e` 是采集脏数据」：那是 Next RSC flight 对 `<` 的正常转义，可见正文由 `renderContent` 全量转义。
+- 成立①「94% 的原文链接被做成主按钮」：生产 `post_links` 中「查看原文详情」232,935 条（94.4%），news.ixbk 168k / cjx8 60k / 微博 12k / smzdm 4.8k。
+- 成立②「正文四类上游链直连」：`union-click.jd.com`、`jingfen.jd.com`、`item.m.jd.com`、`u.jd.com/jda?p=` 不在 `POST_JUMP_JD_HOSTS` 里，正文里是 `<a href="原链">`。
+- 判据：归因看 `provider` 与网关响应，不看 URL 前缀；审计结论每条都要落到 file:line 或线上响应。
+
+### 106.2 主 CTA 只给可结算链接
+
+- `isMonetizableTarget(targetUrl, provider)`：provider 非空或商品域且非上游链；空串/非法 URL 一律 false（否则 `/go` 会 403）。
+- `partitionCtaLinks` 分 `primary/source`；主按钮只取 `primary[0]`，聚合站/微博/上游链降级成文末 `dim` 小字「查看原文」；无主 CTA 时提示「暂无直达链接」。
+- 统计改 `clicks_monetized`（只算 `provider <> ''` 的 `clicks_clean`），title 里同时给出含原文点击的 `clicks_clean`。
+- 线上验收：无商品帖 388870/388879/388877 无 `/go` 主按钮；有推广帖 388823/388893/388841 恰一个。
+
+### 106.3 正文上游直连收口
+
+- 有 postId 时 `u.jd.com` 任意 path（含 `/jda?p=`）与 `union-click.jd.com`/`jingfen.jd.com`/`item.m.jd.com` 统一走 `/jump`；`opts.jumpJdShortWithoutPost=false`（活动页）仍直连。
+- 无我方推广行时 `/jump` 拦回详情页：不替上游结算，但用户观感是「点了没反应」，要接受这个取舍。
+- 实测 `/jump?u=<union-click>&p=388823` → 302 `/p/388823`。
+
+### 106.4 反代下的 0.0.0.0 跳转
+
+- `new URL(path, req.url)` 在 nginx 反代后生成 `https://0.0.0.0:3000/p/...`；新增 `src/lib/redirect.ts` 用相对 Location，实测 `location: /p/388823`。
+- 契约测试里 `new URL(location)` 会因相对值抛错，三处断言同步改成比较相对路径。
+- 判据：站内 302 一律相对 Location；外部目标才用绝对 URL。
+
+### 106.5 本机令牌桶把转链记成 failed
+
+- 100 帖 dry-run：qps=2 → converted 16 / unresolved 43 / failed 93 / duplicate 21；qps=20 → 58/38/26/52；qps=50（200 帖）→ 88/89/52/95。
+- 根因：`requestPromotion` 里 `limit("jdunion", 2, 1000)` 失败直接 `return null` → `failed`；批量回填/多帖并发时把「本机限流」当成接口失败。
+- 修复：`JD_UNION_QPS` 默认 2→10；令牌桶满时按 `1/qps` 等一个槽位重试一次（上限 1s），仍失败才记 failed。
+- 残余 failed 抽样：`v.m.jd.com/landpage/cartShare.action`（购物车分享）与 `jingfen.jd.com/item?u_act_p=coupon&q=<加密>`，`extractJdMaterialId` 解不出商品，网关返回 200，属不可转损耗，不要当故障重试。
+
+### 106.6 批量回填在线上撞到的两个锁
+
+- 镜像不含 `scripts/`（只有 `backup.mjs`）：先 `docker exec -u 0 <cid> mkdir -p /app/scripts` 再 `docker cp`，否则 `Cannot find module '/app/scripts/affiliate-backfill.mjs'`。
+- SQLite 与应用共用同一文件：better-sqlite3 默认 `busy_timeout=0`，3000 帖 `--apply` 撞上 web 写锁直接 `SQLITE_BUSY` 中断（跑到 966 行）；连接设 `busy_timeout=5000` + 单条写失败降级继续。
+- `--only-missing` 是整帖粒度：只挑「没有任何 provider 行」的帖子；部分已转的帖子仍留给常规回填。
+
+### 106.7 回填结果与放行证据
+
+- 批次：1,000 帖 converted 328 / 写入 328；旧脚本 3,000 帖崩溃前约 404 条已落库；修复后 3,000 帖 converted 525 / 写入 524 / 写失败 1。
+- 覆盖：has_provider 7,237 → 8,059（+822，+11.4%）；provider_links 8,834 → 10,003（+1,169，+13.2%）。
+- 三个上线 SHA：`d9f7f30`（CTA + 相对跳转）、`6ebb8ec`（qps/重试/only-missing）、`5e8c3b9`（busy_timeout），每版 CI/Docker/E2E/Security/CD 同 SHA 全绿。
+- CI 证据：`artifacts/verify-ci-6ebb8ec.json`（mode=full、ok=true、16/16、gitCommit=6ebb8ec）；线上验收 `artifacts/verify-live-outbound-20261211.txt`（18/18）与 `artifacts/verify-backfill-live-20261211.txt`。
+- 生产锚点 `5e8c3b9`，`scheduled-deploy.last ok=1 window=106s`，`bluegreen.active=ciying-web-g|3001`，health 200。
+
+### 106.8 权限边界：淘宝 item 级仍是 0，京东主站 SKU 是既定取舍
+
+- 淘宝：生产 `TB_UNION_ENABLED` / `TB_UNION_METHOD` 为空；27939 是关键词型接口，`item.convert` / `general.link.convert` 等邀约接口仍是业务码 11（2026-12-09/10 结论，本轮未重新实测）。因此**当前可成功的 item 级转链是 0 条**；`--only-missing` 回填里淘宝帖只会输出「无可转链接」，不要把它当失败重试。
+- 京东主站数字 SKU：`sceneId=1` 下 `canPromoteInScene` 直接返回 `scene2_required`，不发网关；2026-12-09 用户决定不申请 `sceneId=2`，0 佣金是取舍。
+- 判据：权限类失败看业务码与开关，不要用「改代码」绕；批量脚本要把「不可转形态」和「本机限流」分开统计。
+
+### 106.9 可迁移清单
+
+1. 审计结论先证伪：归因看 provider/网关响应，不看 URL 前缀。
+2. 主 CTA 只给可结算链接；原文降级小字，无 CTA 时明说。
+3. 站内 302 用相对 Location；契约测试断言同步。
+4. 批量转链先测 qps 与失败原因；本机限流必须等槽重试，不能记 failed。
+5. 线上写库脚本必须 `busy_timeout` + 单条失败降级。
+6. 生产镜像可能不带 `scripts/`；执行前先确认路径。
+7. 淘宝 item 级与京东主站 SKU 的 0 佣金是权限/决策边界，不是代码 bug。
+
+### 106.10 一句话
+
+> 这轮真正值钱的不是「加了几个按钮」，而是把审计里的三条伪结论证伪、把本机限流从「静默失败」改成「等槽重试」，并让批量回填在线上写锁面前能自己活下来。
