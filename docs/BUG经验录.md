@@ -5359,3 +5359,68 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 103.9 一句话
 
 > 能力上线的收尾不在代码里：master 被别的 worktree 占着就走 PR，合并验收看「功能内容保留」而不是 README 字面 blob；自指 SHA 靠合并后一次纯文档提交补齐；随机测试要把输入绑定到输出，线上验收先用 resolve-only；最后用「PR 双绿 + master 五绿 + 生产锚点等于合并 SHA」三张证据结案。
+
+## 一百零四、冲突 PR 无 CI 的实战收尾：merge-tree 判可行、cherry-pick 三提交、护栏负测计数与 master 证据锚点（2026-12-11）
+
+> 第一百章讲了「冲突 PR 无 CI」时先看 `mergeable` 与 patch-id；本章是它的实战收尾：从 master 起新分支只搬三个提交，让 PR 重新长出 CI，再把「护栏负测能不能被门禁读到」「PR 证据能不能代替 master 证据」「部署后到底在哪个端口」三件事分别做成可复核的事实。
+
+### 104.1 现象与判据：mergeable=false 会让 pull_request workflow 整体跳过
+
+- feat 分支含 5 个提交：`1a55483`、`fb0dfd9`、`69c7166`、`0aab579`、`00475f7`。
+- 若直接对 master 开 PR，`merge-tree` 显示 `docs/HANDOFF.md` 冲突，PR 会因 `mergeable=false` 而无法合并。
+- `mergeable=false` 的 PR，GitHub 会跳过 `pull_request` workflow，PR 上因此没有任何 CI 结果，等下去也不会变绿。
+- 判据：本轮没有直接开这个冲突 PR，而是先按第一百章做 merge-tree / patch-id 对比，弄清「哪些提交可零冲突搬运、哪些不该带」，再决定搬运方式；不要先开 PR 等 CI。
+
+### 104.2 最小安全搬运：从 master 起新分支，只 cherry-pick 三个提交
+
+- 从 `origin/master` `853fa66` 新建分支，而不是在 feat 分支上 rebase。
+- 只 `cherry-pick` 三个提交：`69c7166` → `2c1557f`、`0aab579` → `11bd99f`、`00475f7` → `40fef5c`。
+- 不带 HANDOFF 快照提交（冲突源），也不带 affiliate 提交 `fb0dfd9`：本 PR 从 `853fa66` 起分支时 master 尚无 `src/lib/inbound-links.ts`，该改动随后由 PR #37 合入 master，因此本 PR 只搬三个新提交、不重复携带。
+- cherry-pick 后 `merge-tree` exit=0、零冲突，新分支对 master 开 PR 即可正常触发全量 CI。
+
+### 104.3 首次 CI 红：护栏负测门禁读不到用例计数
+
+- PR CI run `48573208179` 在 step 7「护栏负测门禁」失败。
+- `check-guards` 报 `negative-self-tests ... cases=n/a 无可核验用例计数（疑似假负测）`，同时带出 `assertion-falsifiability`。
+- 根因：新加的 PG 负测只输出 `SELFTEST cases=7 failed=0`，而 `parseCases` 只认三类可解析格式：`N/N pass`、`N/N 被正确捕获`、`N pass / M fail`。
+- 教训：「负测跑过了」不等于门禁「读得到计数」；输出格式本身就是门禁契约的一部分。
+
+### 104.4 修复与可证伪复核
+
+- 提交 `51ae0fa`：在负测全部通过时追加一行 `结果: 7/7 pass`，失败时不输出该行。
+- 门禁复核：CI 证据包 `guards=18 / failed=0`；独立 Validator 复跑 `check-guards` exit=0。
+- 另用改坏 `expectedId` 的临时副本复核：负测失败时不会误报 `7/7`，可证伪性成立。
+- 边界：只加「通过分支」的输出，不能加无条件输出，否则门禁会重新变成假绿。
+
+### 104.5 PR 证据 ≠ master 证据
+
+- PR CI 证据包的 `gitCommit` 是 GitHub 的临时合并提交（本轮 `ed5b033`），既不等于 PR head `51ae0fa`，也不等于最终 master HEAD。
+- 合并后必须重新取 master push 产生的 CI artifact：本轮为 `bb50bb3`，`mode=full` / `ok=true` / `failed=0` / 16 步，`started=ended=bb50bb3`；master 五路 run 为 CI `48588405139`、Docker `48588405116`、E2E `48588405304`、Security audit `48588405298`、CD `48589080449`。
+- 判据：PR 绿只证明「合并前候选」，master 绿 + `gitCommit` 锚点一致才证明「仓库现状」。
+
+### 104.6 推送网络与部署验收
+
+- push 遇 `Connection timed out` / `Recv failure: Connection was reset` / `Failed to connect`；短间隔重试 5 次未成，改为 8 次 × 10s 退避后成功（不绕过 TLS、不改协议栈）。
+- 部署后 active 是 3001：直查 `127.0.0.1:3000` 会 refused，必须读 `bluegreen.active` 再查对应端口。
+- 本轮生产锚点 `bb50bb3`；`scheduled-deploy ok=1 window=113s`；公网健康检查 200。
+
+### 104.7 可迁移清单
+
+1. 先 `patch-id` + `merge-tree`，再开 PR。
+2. 冲突 PR 无 CI 时，改从 master 起新分支，只搬新提交。
+3. 负测输出必须带 `check-guards` 可解析的计数。
+4. PR CI 证据不能代替 merge 后的 master 证据。
+5. 推送失败按更长退避重试，不绕过 TLS。
+6. 部署验收先读 active 端口，再探活。
+
+### 104.8 未覆盖项与建议
+
+1. affiliate 代码 `fb0dfd9` 已由 PR #37（`7d99580`）合入 master，`bb50bb3` 已包含（`git merge-base --is-ancestor fb0dfd9 bb50bb3` exit=0），无需另开 PR；本节保留它不在本 PR 的原因：本 PR 从 `853fa66` 起分支时该代码尚未进 master，避免重复携带。
+2. 主 checkout 仍停在旧提交，需 fetch 后同步。
+3. PG 文本 diff 有方言误报，保持 report-only。
+4. 京东联盟订单权限仍是外部事项。
+5. 命令输出与文档不得回显凭据，按例行安全流程处理。
+
+### 104.9 一句话
+
+> 冲突 PR 的收尾不是硬 rebase，而是先证明「只搬哪些提交零冲突」，再让负测计数、master 证据锚点和 active 端口三件事分别可验证。
