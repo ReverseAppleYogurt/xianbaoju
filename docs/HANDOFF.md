@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=52acbe3 branch=feat/continue-20261210 generated=2026-12-10T06:11:03.709Z -->
-- 采集时间：`2026-12-10T06:11:03.709Z`
-- 采集时 HEAD：`52acbe3`（分支 `feat/continue-20261210`，上游 `origin/master`，ahead 1 / behind 0）
+<!-- head=fb0dfd9 branch=feat/continue-20261210 generated=2026-12-10T07:32:44.839Z -->
+- 采集时间：`2026-12-10T07:32:44.839Z`
+- 采集时 HEAD：`fb0dfd9`（分支 `feat/continue-20261210`，上游 `origin/feat/continue-20261210`，ahead 0 / behind 0）
 - 工作树：0 个改动（干净）
 - 本地最新验证：`artifacts/verify-20261209-233203.json` mode=`quick` ok=`true` commit=`f71b825`；无失败步骤
 - 最近提交：
+  - `fb0dfd9` 2026-12-10 15:25:32 +0800 feat(affiliate): 上游任意短链先解回官方页再转我方推广链
+  - `1a18188` 2026-12-10 14:11:21 +0800 docs(handoff): 刷新现场快照至 52acbe3 并清理已完成工作线
   - `52acbe3` 2026-12-10 14:11:02 +0800 chore: 对齐 PG activities 列并补后台活动页 E2E
   - `d57f86f` 2026-12-10 13:40:45 +0800 merge(feat): ?? P1??/???PID/MAX_LINKS??/97.7?? ? master(PR #23)
   - `c960307` 2026-12-10 13:26:30 +0800 style(test): 拆分超宽行以满足 prettier printWidth
-  - `5d48900` 2026-12-10 13:24:53 +0800 merge(activities): ???????????(PR #26)
-  - `29942b2` 2026-12-10 13:20:55 +0800 feat(activities): 增加官方标记、后台管理与前台筛选
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
