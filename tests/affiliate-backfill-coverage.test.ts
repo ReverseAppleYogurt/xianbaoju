@@ -386,7 +386,11 @@ test("回填 APPLY：新增行 raw_url 归一化，不落 utm/spm/fragment", () 
       provider TEXT NOT NULL DEFAULT ''
     );
   `);
-  db.prepare("INSERT INTO posts (id, title, content) VALUES (?, ?, ?)").run(1, "新增归一化行", rawUrl);
+  db.prepare("INSERT INTO posts (id, title, content) VALUES (?, ?, ?)").run(
+    1,
+    "新增归一化行",
+    rawUrl
+  );
   db.close();
 
   const result = spawnSync(
