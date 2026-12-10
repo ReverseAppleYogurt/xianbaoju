@@ -57,6 +57,17 @@ function scaffold(name, opts = {}) {
     path.join(here, "..", ".github", "workflows", "docker.yml"),
     path.join(d, ".github", "workflows", "docker.yml")
   );
+  // #55 加固 PR-4：security-audit.yml 与 experience-index.mjs 进入 trustFiles，
+  // 夹具必须有这两份，否则 gitShow(base:file) 返回 null 会被判定器 continue 跳过，
+  // 负测形同虚设。直接复制仓库现网版本，保证夹具「未改动时」正向用例可通过。
+  fs.copyFileSync(
+    path.join(here, "..", ".github", "workflows", "security-audit.yml"),
+    path.join(d, ".github", "workflows", "security-audit.yml")
+  );
+  fs.copyFileSync(
+    path.join(here, "experience-index.mjs"),
+    path.join(d, "scripts", "experience-index.mjs")
+  );
   // 2026-12-07：deploy 脚本进入 trustFiles，夹具必须有，否则 gitShow(base:file) 返回 null 会跳过负测。
   fs.mkdirSync(path.join(d, "deploy"), { recursive: true });
   fs.copyFileSync(
@@ -672,6 +683,88 @@ runCase(
   1,
   ".github/workflows/docker.yml",
   { noApproval: true }
+);
+
+// 2026-12-10（#55 加固 PR-4）：deps 检测与两个 audit step 纳入 CI_ANCHORS 后，
+// 对应的成对负测——篡改其中任何一个都必须被抓。
+runCase(
+  "ci.yml 安全锚点 deps-detect 篡改被抓（changed=true 反转为 false，破坏 fail-closed）",
+  (d) => mutateCi(d, "          changed=true", "          changed=false"),
+  1,
+  ".github/workflows/ci.yml"
+);
+
+runCase(
+  "ci.yml 安全锚点 audit-prod 篡改被抓（run 注入 echo tampered）",
+  (d) =>
+    mutateCi(
+      d,
+      "run: npm audit --omit=dev --audit-level=moderate",
+      "run: npm audit --omit=dev --audit-level=moderate && echo tampered"
+    ),
+  1,
+  ".github/workflows/ci.yml"
+);
+
+runCase(
+  "ci.yml 安全锚点 audit-full 降级被抓（audit-level=moderate 改 low）",
+  (d) => mutateCi(d, "run: npm audit --audit-level=moderate", "run: npm audit --audit-level=low"),
+  1,
+  ".github/workflows/ci.yml"
+);
+
+// #55 加固 PR-4：security-audit.yml 与 experience-index.mjs 进入 trustFiles，
+// 无审批篡改必须被抓；框架支持 { approval } 注入基线审批，正向用例验证放行路径。
+runCase(
+  "信任根负向：改 security-audit.yml 无审批被抓",
+  (d) => {
+    fs.appendFileSync(
+      path.join(d, ".github", "workflows", "security-audit.yml"),
+      "\n# injected\n",
+      "utf8"
+    );
+  },
+  1,
+  ".github/workflows/security-audit.yml",
+  { noApproval: true }
+);
+
+runCase(
+  "信任根负向：改 experience-index.mjs 无审批被抓",
+  (d) => {
+    fs.appendFileSync(path.join(d, "scripts", "experience-index.mjs"), "\n// injected\n", "utf8");
+  },
+  1,
+  "scripts/experience-index.mjs",
+  { noApproval: true }
+);
+
+runCase(
+  "信任根正向：security-audit.yml 与 experience-index.mjs 有基线审批时改动放行",
+  (d) => {
+    fs.appendFileSync(
+      path.join(d, ".github", "workflows", "security-audit.yml"),
+      "\n# pre-approved guard change\n",
+      "utf8"
+    );
+    fs.appendFileSync(
+      path.join(d, "scripts", "experience-index.mjs"),
+      "\n// pre-approved change\n",
+      "utf8"
+    );
+  },
+  0,
+  null,
+  {
+    approval: [
+      {
+        files: [".github/workflows/security-audit.yml", "scripts/experience-index.mjs"],
+        approvedBy: "human",
+        approvedAt: "2026-12-10",
+        expiresAt: "2027-06-30",
+      },
+    ],
+  }
 );
 
 fs.rmSync(tmp, { recursive: true, force: true });

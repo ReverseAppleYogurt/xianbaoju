@@ -9,7 +9,7 @@
  *   node scripts/experience-index.mjs            # 打印 markdown
  *   node scripts/experience-index.mjs --json     # 打印 JSON
  *   node scripts/experience-index.mjs --write    # 写入 docs/EXPERIENCE-INDEX.md
- *   node scripts/experience-index.mjs --check    # 章号/建议单集合与索引不一致时 exit 1
+ *   node scripts/experience-index.mjs --check    # 索引整文件与现场生成结果不一致时 exit 1（逐行比对）
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -25,16 +25,27 @@ const doWrite = argv.includes("--write");
 const doCheck = argv.includes("--check");
 const asJson = argv.includes("--json");
 
-const cnDigit = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-const cnToArabic = (text) => {
-  if (text === "十") return 10;
-  const shi = text.indexOf("十");
-  if (shi >= 0) {
-    const tens = shi === 0 ? 1 : cnDigit[text[shi - 1]];
-    const ones = shi === text.length - 1 ? 0 : cnDigit[text[shi + 1]];
-    return tens * 10 + (ones || 0);
+const cnDigit = { 零: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const cnToArabic = (s) => {
+  if (typeof s !== "string" || !s) return -1;
+  let section = 0;
+  let number = 0;
+  for (const ch of s) {
+    if (ch === "百") {
+      section += (number || 1) * 100;
+      number = 0;
+    } else if (ch === "十") {
+      section += (number || 1) * 10;
+      number = 0;
+    } else if (ch === "零") {
+      /* placeholder */
+    } else {
+      const d = cnDigit[ch];
+      if (d === undefined) return -1;
+      number = d;
+    }
   }
-  return cnDigit[text] ?? -1;
+  return section + number;
 };
 
 // 症状 → 章节（章号写中文，便于直接 rg；不做语义猜测，只收录已确认存在的章）
@@ -94,13 +105,18 @@ const SYMPTOMS = [
     "九十九",
     "超管只是应用管理权；电商 API 在抖店/精选联盟侧，个人先走抖客手动或第三方聚合；大淘客主、好单库备、穿山甲是上游",
   ],
+  [
+    "PR 合并冲突 / 冲突 PR 没有 CI / 同一改动被两个会话重复实现",
+    "一百",
+    "先看 mergeable 与 patch-id 再动手；冲突 PR 用临时 worktree 合并基线解冲突，不硬 merge；重复实现先查远端是否已有等价提交",
+  ],
 ];
 
 const parseChapters = () => {
   const lines = fs.readFileSync(BUG, "utf8").split(/\r?\n/);
   const chapters = [];
   lines.forEach((line, index) => {
-    const match = line.match(/^##\s+([一二三四五六七八九十]+)、\s*(.+)$/);
+    const match = line.match(/^##\s+([一二三四五六七八九十百零]+)、\s*(.+)$/);
     if (!match) return;
     chapters.push({
       number: cnToArabic(match[1]),
@@ -212,22 +228,21 @@ if (doCheck) {
     );
     process.exit(2);
   }
-  const text = fs.readFileSync(OUT, "utf8");
-  const chapterLine = text.match(/<!-- EXP-CHAPTERS: ([\d,]*) -->/);
-  const sugLine = text.match(/<!-- EXP-SUGGESTIONS: ([\d,]*) -->/);
-  if (!chapterLine || !sugLine) {
-    console.error("索引缺少 EXP-CHAPTERS / EXP-SUGGESTIONS 标记");
-    process.exit(2);
-  }
-  const expectedChapters = data.chapters.map((c) => c.number).join(",");
-  const expectedSuggestions = data.suggestions.map((s) => s.number).join(",");
-  if (chapterLine[1] !== expectedChapters) {
-    console.error(`章节索引过期：索引 ${chapterLine[1]}，现场 ${expectedChapters}`);
-    console.error("运行 node scripts/experience-index.mjs --write 刷新");
-    process.exit(1);
-  }
-  if (sugLine[1] !== expectedSuggestions) {
-    console.error(`建议单索引过期：索引 ${sugLine[1]}，现场 ${expectedSuggestions}`);
+  // 2026-12-10 加固 PR-1（#55）：从「只比对 EXP-CHAPTERS / EXP-SUGGESTIONS 两个标记」
+  // 升级为整文件比对。索引无时间戳等动态内容，toMarkdown 输出是确定的，
+  // 任何未同步的手改 / 行号漂移都会在这里被打红（整文件比对已覆盖标记检查）。
+  // 注意 toMarkdown 末行是空串（join 后以单个 \n 结尾），--write 再补一个 \n；
+  // 两端都归一化换行并去掉尾部换行后逐行比，避免空行数差异造成假红。
+  const diskText = fs.readFileSync(OUT, "utf8").replace(/\r\n/g, "\n").replace(/\n+$/, "");
+  const genText = markdown.replace(/\r\n/g, "\n").replace(/\n+$/, "");
+  const diskLines = diskText.split("\n");
+  const genLines = genText.split("\n");
+  const total = Math.max(diskLines.length, genLines.length);
+  for (let i = 0; i < total; i += 1) {
+    if (diskLines[i] === genLines[i]) continue;
+    console.error(`经验索引与现场不一致：首个差异在第 ${i + 1} 行`);
+    console.error(`  索引文件: ${diskLines[i] === undefined ? "<文件到此结束>" : diskLines[i]}`);
+    console.error(`  生成结果: ${genLines[i] === undefined ? "<生成到此结束>" : genLines[i]}`);
     console.error("运行 node scripts/experience-index.mjs --write 刷新");
     process.exit(1);
   }
