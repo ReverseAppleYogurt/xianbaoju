@@ -361,3 +361,74 @@ test("回填：正文仅含相对 /go/<id> 也进候选，还原后放进 extraU
 
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
+
+test("回填 APPLY：新增行 raw_url 归一化，不落 utm/spm/fragment", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xbj-affiliate-backfill-normalize-"));
+  const dbPath = path.join(dir, "test.db");
+  const rawUrl = "https://item.jd.com/333.html?utm_source=fresh&spm=abc#frag";
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE posts (
+      id INTEGER PRIMARY KEY,
+      platform TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      source_url TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'published'
+    );
+    CREATE TABLE post_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER NOT NULL,
+      raw_url TEXT NOT NULL,
+      target_url TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT '直达链接',
+      clicks INTEGER NOT NULL DEFAULT 0,
+      provider TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  db.prepare("INSERT INTO posts (id, title, content) VALUES (?, ?, ?)").run(1, "新增归一化行", rawUrl);
+  db.close();
+
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--experimental-strip-types",
+      "--experimental-test-module-mocks",
+      runner,
+      "--apply",
+      "--limit",
+      "50",
+    ],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        MOCK_AFFILIATE_RESULTS: JSON.stringify([
+          {
+            rawUrl,
+            status: "converted",
+            targetUrl: "https://item.jd.com/promoted-333.html",
+            label: "去京东购买",
+            provider: "jd",
+          },
+        ]),
+      },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+
+  const verify = new Database(dbPath, { readonly: true });
+  const links = verify
+    .prepare("SELECT raw_url, target_url, provider FROM post_links ORDER BY id")
+    .all();
+  verify.close();
+  assert.equal(links.length, 1, "新链接应插入一行");
+  assert.equal(links[0].raw_url, "https://item.jd.com/333.html");
+  assert.doesNotMatch(links[0].raw_url, /utm_|spm=|#/, "新行不能带 utm/spm/fragment");
+  assert.equal(links[0].target_url, "https://item.jd.com/promoted-333.html");
+  assert.equal(links[0].provider, "jd");
+
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});

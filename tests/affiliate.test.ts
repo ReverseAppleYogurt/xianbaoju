@@ -2,8 +2,10 @@ import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import dnsPromises from "node:dns/promises";
+import fs from "node:fs";
+import path from "node:path";
 
-import { convertAffiliateLinks } from "../src/lib/affiliate.ts";
+import { AFFILIATE_MAX_LINKS, convertAffiliateLinks } from "../src/lib/affiliate.ts";
 import { convertJdShortLinks, parseJdShortLinks } from "../src/lib/jd-union.ts";
 import type { JdUnionConfig, Transport, TransportRequest } from "../src/lib/jd-union.ts";
 import {
@@ -23,6 +25,9 @@ import {
 } from "../src/lib/tb-union.ts";
 import type { TbUnionConfig } from "../src/lib/tb-union.ts";
 import { extractJdaUrl, isJdLandingPage, resolveShortLink } from "../src/lib/shortlink.ts";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+const readSource = (relative: string) => fs.readFileSync(path.join(ROOT, relative), "utf8");
 
 /* ---------------- 公共夹具 ---------------- */
 
@@ -961,4 +966,21 @@ test("未配置：extraUrls 带来商品 URL 也不发请求、不产出结果",
     assert.deepEqual(results, []);
     assert.equal(seen.length, 0, "三家未配置时零请求零结果");
   });
+});
+
+test("链接上限：统一常量为 8，三平台本地上限同值且来源解析不再硬编码", () => {
+  assert.equal(AFFILIATE_MAX_LINKS, 8);
+  const affiliateSource = readSource("src/lib/affiliate.ts");
+  assert.match(affiliateSource, /export const AFFILIATE_MAX_LINKS = 8;/);
+  assert.match(affiliateSource, /if \(out\.length >= AFFILIATE_MAX_LINKS\) break;/);
+  assert.doesNotMatch(affiliateSource, /out\.length >= 8\b/, "来源页解析不能保留硬编码 8");
+
+  // affiliate.ts 直接 import 三个平台模块，平台侧反向 import 会形成循环，保留本地值并在此锁定。
+  for (const source of ["src/lib/jd-union.ts", "src/lib/tb-union.ts", "src/lib/pdd-union.ts"]) {
+    const platformSource = readSource(source);
+    const captured = /const MAX_LINKS = (\d+);/.exec(platformSource);
+    assert.ok(captured, `${source} 应保留本地 MAX_LINKS 供测试锁定`);
+    assert.equal(Number(captured?.[1]), AFFILIATE_MAX_LINKS, source);
+    assert.doesNotMatch(platformSource, /from ["']\.\/affiliate\.ts["']/, `${source} 不能反向依赖`);
+  }
 });

@@ -35,6 +35,12 @@ import { isJingfenDetailUrl } from "./jd-union-pure.ts";
 
 export type AffiliateProvider = "jd" | "pdd" | "tb";
 
+/**
+ * 单帖转链上限：统一入口与三个平台共用同一数值。
+ * 平台侧因 affiliate.ts 反向依赖本模块，保留本地常量，由 tests/affiliate.test.ts 锁定同值。
+ */
+export const AFFILIATE_MAX_LINKS = 8;
+
 export type AffiliateLink = {
   provider: AffiliateProvider;
   rawUrl: string;
@@ -175,7 +181,7 @@ function sourceOrigins(urls: readonly (string | null | undefined)[] | undefined)
  * 来源站中转页 → 京东商品落地页。
  * 只处理与 sourceUrls 同源、路径形如 /link/<id> 或 /go/<id> 的链接；
  * 最终地址必须落在京东商品/活动页或京粉 detail 联盟商品页，否则丢弃。
- * 每帖最多尝试 8 条，和 MAX_LINKS 同口径，失败不写缓存、不阻断其它链接。
+ * 每帖最多尝试 AFFILIATE_MAX_LINKS 条，与平台转链上限同口径，失败不写缓存、不阻断其它链接。
  */
 async function resolveSourceRedirects(
   urls: readonly (string | null | undefined)[] | undefined,
@@ -186,7 +192,7 @@ async function resolveSourceRedirects(
   const out: string[] = [];
   const seen = new Set<string>();
   for (const value of urls) {
-    if (out.length >= 8) break;
+    if (out.length >= AFFILIATE_MAX_LINKS) break;
     const raw = String(value ?? "")
       .trim()
       .slice(0, 800);

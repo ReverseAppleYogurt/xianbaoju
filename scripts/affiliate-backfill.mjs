@@ -216,7 +216,7 @@ for (const row of rows) {
             )
           : insertLink.run(
               row.id,
-              result.rawUrl,
+              stripTrackingParams(result.rawUrl) || result.rawUrl,
               result.targetUrl,
               result.label,
               ...(HAS_PROVIDER ? [result.provider] : [])
