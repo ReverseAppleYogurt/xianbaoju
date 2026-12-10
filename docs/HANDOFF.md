@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=19d23e1 branch=handoff-refresh-20261210 generated=2026-12-10T06:57:21.219Z -->
-- 采集时间：`2026-12-10T06:57:21.219Z`
-- 采集时 HEAD：`19d23e1`（分支 `handoff-refresh-20261210`，上游 `未设置`）
+<!-- head=f9e5a0d branch=docs/handoff-refresh2-20261210 generated=2026-12-10T09:35:10.723Z -->
+- 采集时间：`2026-12-10T09:35:10.723Z`
+- 采集时 HEAD：`f9e5a0d`（分支 `docs/handoff-refresh2-20261210`，上游 `origin/master`，ahead 0 / behind 0）
 - 工作树：0 个改动（干净）
-- 本地最新验证：`artifacts/verify-20261210-064037.json` mode=`full` ok=`true` commit=`ce98963`；无失败步骤
+- 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
-  - `19d23e1` 2026-12-10 14:44:43 +0800 merge(docs): 第一百章 并发多会话的重复实现与冲突 PR 无 CI（PR #29）
-  - `4a12493` 2026-12-10 14:32:55 +0800 docs(experience): 第一百章 并发多会话的重复实现与冲突PR无CI（含中文百位章号支持）
-  - `a3a3198` 2026-12-10 14:23:28 +0800 merge: HANDOFF/PG/E2E ??(PR #28)
-  - `8b96670` 2026-12-10 14:22:58 +0800 merge(ci): 合并审计门禁解耦 #55（PR #27）
-  - `b0bf1a1` 2026-12-10 14:14:59 +0800 docs(index): 刷新经验索引（#55 入库，功能地图 12→13 份）
+  - `f9e5a0d` 2026-12-10 17:30:15 +0800 merge: docs ch101 (PR #33)
+  - `d039dd8` 2026-12-10 17:19:24 +0800 merge: docs ch101→ch102 重编号并同步经验索引（基线 379a6fc）
+  - `379a6fc` 2026-12-10 17:03:24 +0800 merge: ?? PR #34 ?????????(#55 ??????)
+  - `f0ebfcc` 2026-12-10 16:53:50 +0800 docs(experience): 记录第一百零一章 #55 门禁加固落地（审批先行/锚点收边/LF 补证）并同步经验索引
+  - `f3a7e43` 2026-12-10 16:50:51 +0800 merge: ?? PR #32 audit ???? trustFiles ??(#55 ?? PR-4)
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->
