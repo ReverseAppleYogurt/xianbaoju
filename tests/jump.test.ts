@@ -239,7 +239,7 @@ test("/jump 路由仍用 POST_ID_RE + resolveJumpTarget + 白名单跳转头（�
     src.includes("shouldBlockUpstreamJump(u, postId, monetizedTarget)"),
     "拦截判定必须复用 jump-link 纯函数"
   );
-  assert.ok(src.includes("new URL(`/p/${postId}`, req.url)"), "无推广目标时回详情页");
+  assert.ok(src.includes("redirectTo(`/p/${postId}`)"), "无推广目标时回详情页（相对 Location）");
   assert.match(src, /resolveJumpTarget\(u, postId, extraHosts\)/);
   assert.match(src, /NextResponse\.redirect\(target\.href, 302\)/);
   assert.match(src, /X-Robots-Tag/);
