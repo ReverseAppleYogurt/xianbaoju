@@ -226,6 +226,7 @@ export {
 /* ---------------- 正文短链解析 ---------------- */
 
 const MAX_CONTENT_CHARS = 20_000;
+// affiliate.ts 反向依赖本模块，不能反向 import；tests/affiliate.test.ts 锁定与 AFFILIATE_MAX_LINKS 同值。
 const MAX_LINKS = 8;
 const PRICE_TAIL_RE = /^([A-Za-z0-9]{7})(\d{1,3}\.\d{1,2})$/;
 const JD_SHORT_RE = /(?:https?:\/\/)?u\.jd\.com\/([A-Za-z0-9]{7,}(?:\.\d{1,2})?)/giu;

@@ -75,6 +75,11 @@ const SYMPTOMS = [
     "看落地形态与推广位归属，不看来源标签；scene1 只转活动页/京粉 detail，备份后 dry-run 再 apply，302 到 union-click 才算真验收",
   ],
   [
+    "多 Agent 续做已闭环的 P1 / 旧报告清单疑似过期 / 回填只覆盖 /link 不覆盖 /go",
+    "九十六",
+    "先用入口/出口/文档三路 Reader 核实已修项；候选 SQL 与解析正则必须成对，Validator 的 pass 挡不住逻辑盲区，独立 Reviewer 才挡得住",
+  ],
+  [
     "唯品会 PID / 联盟渠道配置 / 有 PID 但不能转链",
     "九十八",
     "PID 只是推广位；API 需机构账号 + 企业开发者 + 商务对接 + OAuth，先落配置与零请求可见性",

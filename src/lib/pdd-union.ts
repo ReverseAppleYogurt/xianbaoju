@@ -126,6 +126,7 @@ export function buildPddParams(
 /* ---------------- 正文链接解析 ---------------- */
 
 const MAX_CONTENT_CHARS = 20_000;
+// affiliate.ts 反向依赖本模块，不能反向 import；tests/affiliate.test.ts 锁定与 AFFILIATE_MAX_LINKS 同值。
 const MAX_LINKS = 8;
 const PDD_URL_RE =
   /https?:\/\/(?:[A-Za-z0-9-]+\.)*(?:pinduoduo\.com|yangkeduo\.com)\/[^\s"'<>，。！？、（）()【】]*/giu;

@@ -60,6 +60,7 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | 主线发布 | `master` @ `4448709` → 线上 `.deploy-anchor` | `.deploy-anchor`/`scheduled-deploy.last`/`bluegreen.active` 均为 `4448709`，health=200 | 回滚按 CD 手册；勿强推 master |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 | QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 与 19:00 OneBot 两条独立链路 | **19:00 已恢复（2026-12-10 00:02）**：NapCat `3000` 已监听，web 容器 TCP `ONEBOT_TCP_OPEN`，带 token 的 `get_status` 为 `status=ok/online=true`，dry-run 正常。**17:00 仍待恢复**：`.env.local` 缺 `QMSG_KEY/QMSG_GROUP` | 先读 `docs/BUG经验录.md` 第九十五章；19:00 补发必须 `DIGEST_SOURCE=manual`；17:00 需用户提供 Qmsg key 并确认群号 `1070858812` |
+| 存量回填相对链接还原（2026-12-09） | 隔离 worktree `xbj-commission-cont` 分支 `p1-continue-20261209` @ `7346412`（含 MAX_LINKS 统一与回填归一化，CI/Docker 待新 head 验证；基于 `3b0bc7f`，未合并） | **已实现、PR 外循环 CI/Docker 双绿、未合并未部署**：正文相对 `/link/<id>`、`/go/<id>` 按 `source_url` origin 还原进 `extraUrls`，`CANDIDATE_SQL` 补 `%/go/%`；测试 4/4、`tsc`/`eslint`/`prettier`/`diff --check` 全 0；PR #22 的 CI `48340376051` 与 Docker `48340376045` 同 head `92bd1c0` success，证据 `artifacts/verify-ci-92bd1c0.json`（mode=full、16/16、failed=0，锚点 `2da76a0` = PR merge_commit_sha）；E2E/CD 未跑 | 先读 `docs/BUG经验录.md` 第九十六章；旧分支 `commission-profit-maxlinks` 已落后主线，禁止继续叠加；主仓有并发会话脏文件，勿 `add -A`；新 head `7346412` 的 CI/Docker 需重新验证，未验证前不得部署 |
 
 **当前阻断：17:00 Qmsg 配置缺失（2026-12-10；19:00 OneBot 已恢复；部署链本身 `4448709` 四路全绿并已上线）**
 

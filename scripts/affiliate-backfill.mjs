@@ -79,6 +79,7 @@ const CANDIDATE_SQL = `
      AND (content LIKE '%u.jd.com%' OR content LIKE '%3.cn%'
        OR content LIKE '%item.jd.com%' OR content LIKE '%pro.jd.com%'
        OR content LIKE '%jingfen.jd.com%' OR content LIKE '%/link/%'
+       OR content LIKE '%/go/%'
        OR content LIKE '%pinduoduo.com%' OR content LIKE '%yangkeduo.com%'
        OR content LIKE '%taobao.com%' OR content LIKE '%tmall.com%' OR content LIKE '%tb.cn%')
    ORDER BY id DESC
@@ -107,6 +108,52 @@ const insertLink = db.prepare(
    VALUES (?, ?, ?, ?, 0${HAS_PROVIDER ? ", ?" : ""})`
 );
 
+// 正文里的同源中转页候选（相对 /link/<id>、/go/<id>，或已带绝对 URL 的同源中转页），
+// 按 source_url 的 origin 还原成绝对 URL 后交给 resolveSourceRedirects 跟随解析。
+// 只接受 http(s) 且能由 source_url 解析出的 origin；无效 origin 返回空数组（行为不变）。
+// 最多还原 8 条；affiliate.ts:189 的 8 条上限覆盖整个 extraUrls（含 source_url），
+// 不是在 source_url 之外另给 8 条；source_url 自身不算还原出的候选。
+const MAX_SOURCE_REDIRECTS = 8;
+const SOURCE_REDIRECT_PATH_RE = /^\/(?:link|go)\/\d+(?:\/|\?|$)/;
+const REDIRECT_TOKEN_RE =
+  /(https?:\/\/[^\s<>"'\u201c\u201d\u2018\u2019()]+|\/(?:link|go)\/\d+(?:[/?][^\s<>"'\u201c\u201d\u2018\u2019()]+)?)/g;
+
+function sourceRedirectCandidates(content, sourceUrl) {
+  let origin;
+  let sourceHref;
+  try {
+    const parsed = new URL(String(sourceUrl ?? "").trim());
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return [];
+    origin = parsed.origin;
+    sourceHref = parsed.href;
+  } catch {
+    return [];
+  }
+
+  const text = typeof content === "string" ? content : "";
+  if (!text) return [];
+
+  const out = [];
+  const seen = new Set([sourceHref]);
+  for (const match of text.matchAll(REDIRECT_TOKEN_RE)) {
+    if (out.length >= MAX_SOURCE_REDIRECTS) break;
+    const token = match[0].slice(0, 800);
+    let absolute;
+    try {
+      absolute = /^https?:\/\//i.test(token) ? new URL(token) : new URL(token, origin);
+    } catch {
+      continue;
+    }
+    if (absolute.protocol !== "http:" && absolute.protocol !== "https:") continue;
+    if (absolute.origin !== origin) continue;
+    if (!SOURCE_REDIRECT_PATH_RE.test(absolute.pathname)) continue;
+    if (seen.has(absolute.href)) continue;
+    seen.add(absolute.href);
+    out.push(absolute.href);
+  }
+  return out;
+}
+
 let converted = 0;
 let unresolved = 0;
 let failed = 0;
@@ -131,10 +178,11 @@ for (const row of rows) {
     continue;
   }
 
+  const sourceRedirects = sourceRedirectCandidates(row.content, row.source_url);
   const results = await convertAffiliateLinks(row.content, {
     postId: row.id,
     // 与 ingest 同口径：同源 /link/<id> 由 extraUrls 提供候选、sourceUrls 提供 origin，才允许跟随解析成京东商品页。
-    extraUrls: [row.source_url],
+    extraUrls: [...new Set([row.source_url, ...sourceRedirects])],
     sourceUrls: [row.source_url],
   });
   if (!results.length) {
@@ -168,7 +216,7 @@ for (const row of rows) {
             )
           : insertLink.run(
               row.id,
-              result.rawUrl,
+              stripTrackingParams(result.rawUrl) || result.rawUrl,
               result.targetUrl,
               result.label,
               ...(HAS_PROVIDER ? [result.provider] : [])
