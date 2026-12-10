@@ -941,3 +941,10 @@
 - **边界**：未改 `scripts/check-*`、`verify.mjs`、`tests/**`；未降低 `audit-level`；master 与每日仍全量审计；依赖变更 PR 仍在合并前阻断。
 - **残余风险**：① 依赖树已因新 advisory 变红时，master 的 CI 不再红，但当日巡检会报警——红点从 PR 移到巡检，需人跟进；② PR 只改 `package.json` 的 version/scripts 也会触发审计（偏保守，可接受）；③ audit step 与新增 workflow 不在 `check-diff-scope` 的 CI_ANCHORS / trustFiles 内，机器不防删改，只能靠人工审批；建议后续把二者纳入保护（需人批准判定器改动）。
 - **验收**：本地 `check-workflow-shell` / `check-constraints` / prettier 全绿；外循环以本 PR 的 CI + Docker 同 SHA 双绿为准。
+
+### 加固落地（2026-12-10）
+
+- **方案 B 已落地**：deps 检测收窄阻断时机（仅改动依赖清单的 PR 阻断）+ 新增 `.github/workflows/security-audit.yml` 承担 master push / 每日 / 手工触发的全量巡检，人类已给审批条目（`trustRootApprovals` 2026-12-10，expiresAt 2027-06-30）。
+- **PR-1（PR #31，基线 7bef666）**：deps 检测的 grep 放宽为 `(^|/)package(-lock)?\.json$`（修 monorepo 子目录漏判）；ci.yml 新增「经验索引门禁」step 跑 `node scripts/experience-index.mjs --check`；`--check` 升级为整文件与生成结果逐字节比对（不再是两行 marker 抽查）。
+- **PR-4（本段，审批条目 2026-12-10「审计门禁加固」）**：① `check-diff-scope.mjs` 的 `CI_ANCHORS` 新增三个锚点 `deps-detect` / `audit-prod` / `audit-full`，把 deps 检测 step 与两个阻断式 audit step 纳入整块逐字比对（篡改 `changed=true`、注入 run、降 `audit-level` 均被抓，负测已配齐）；② `verify-full` 锚点收边：next 从泛式「下一个 - name:」改为具体注释 `# 放行证据门禁`，切块不再吞并 audit steps（消除锚点重叠冲突）；③ `trustFiles` 追加 `.github/workflows/security-audit.yml` 与 `scripts/experience-index.mjs`（无审批改动必被抓，有基线审批放行，负测已配齐）；④ 修正 `ci.yml` 放行证据门禁注释的步数口径 14 → 16（verify.mjs 实际 16 步，check-evidence `REQUIRED_STEPS` 同为 16）；⑤ `check-diff-scope.negative.mjs` 夹具补两份新信任根文件并新增 6 条用例（3 条 ci.yml 锚点负测 + 2 条无审批负测 + 1 条审批放行正测）。
+- **残余风险清单（更新）**：① master 巡检红不阻断 CD——`security-audit.yml` 只是把红点报出来，CD 不看它的结果，需人跟进当日巡检报警；② `npm ci`、构建上下文/护栏/wf-shell/约束四个 step 与 `upload-artifact` 仍是 `CI_ANCHORS` / `trustFiles` 盲区，机器不防删改，只能靠人工审批；③ deps grep 放宽已修 monorepo 子目录 `package.json` 漏判（PR-1）；④ audit step 与 security-audit.yml、experience-index.mjs 已在本轮纳入锚点 / trustFiles 保护（原风险③关闭）。
