@@ -285,7 +285,8 @@ test("GET /api/scheduler 无凭证 → 401；带 token → 符合 Scheduler sche
 test("/go/{id} 未知 id 跳回首页", async () => {
   const res = await get("/go/999999");
   assert.equal(res.status, 302);
-  assert.equal(new URL(res.headers.get("location")!).pathname, "/");
+  // 站内 302 用相对 Location（反代下 req.url 可能是 0.0.0.0:3000）
+  assert.equal(res.headers.get("location"), "/");
 });
 
 test("/jump 正文短链中转：白名单 URL 302 到原地址、带 noindex", async () => {
@@ -300,7 +301,7 @@ test("/jump 非白名单域名 403、空 u 跳首页", async () => {
   assert.equal(bad.status, 403);
   const empty = await get("/jump");
   assert.equal(empty.status, 302);
-  assert.equal(new URL(empty.headers.get("location")!).pathname, "/");
+  assert.equal(empty.headers.get("location"), "/");
 });
 
 test("/jump 带合法 p 归因位透传到 X-Jump-Post，非法 p 被忽略", async () => {
@@ -346,7 +347,7 @@ test("/jump 合法 p + 上游联盟链且库内无我方推广链 → 回详情�
 
   const res = await get(`/jump?u=${encodeURIComponent(upstream)}&p=${postId}`);
   assert.equal(res.status, 302);
-  assert.equal(new URL(res.headers.get("location")!).pathname, `/p/${postId}`);
+  assert.equal(res.headers.get("location"), `/p/${postId}`);
   assert.equal(res.headers.get("x-jump-post"), null);
 });
 
