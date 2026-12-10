@@ -333,14 +333,21 @@ export async function getPost(id: number): Promise<PostDetail | undefined> {
     id,
   ]);
   if (!post) return undefined;
-  // 已转链的推广链接必须排在最前：详情页只用 links[0] 渲染按钮（src/app/(site)/p/[id]/page.tsx:75），
+  // 已转链的推广链接必须排在最前：详情页主按钮取 partitionCtaLinks 的 primary[0]
+  // （src/app/(site)/p/[id]/page.tsx 的 post-actions 段），
   // 之前按 id ASC 排序会让晚写入的转链行永远排第二 → 三平台转链在页面上完全不可见。
   post.links = await all<PostDetail["links"][number]>(
-    `SELECT id, label, target_url, clicks, clicks_clean, is_broken, checked_at
+    `SELECT id, label, target_url, provider, clicks, clicks_clean, is_broken, checked_at
      FROM post_links WHERE post_id = ?
      ORDER BY CASE WHEN provider <> '' THEN 0 ELSE 1 END, id ASC`,
     [id]
   );
+  // 详情页「有效转链」只算跳向我方推广链的干净点击：原文/聚合站点击对收益无意义
+  const monetized = await one<{ n: number }>(
+    `SELECT IFNULL(SUM(clicks_clean), 0) AS n FROM post_links WHERE post_id = ? AND provider <> ''`,
+    [id]
+  );
+  post.clicks_monetized = Number(monetized?.n ?? 0);
 
   const rows = await all<PostImage>(
     `SELECT id, url, width, height, sort, source FROM post_images

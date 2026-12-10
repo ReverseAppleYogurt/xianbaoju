@@ -7,17 +7,9 @@ import CopyButton from "@/components/copy-button";
 import PostGallery from "@/components/post-gallery";
 import PostDwellTracker from "@/components/post-dwell-tracker";
 import ShareButton from "@/components/share-button";
-import {
-  CLICK_COUNTER_CLEAN_NOTE,
-  getComments,
-  getPost,
-  getRelated,
-  isFavorited,
-  markRead,
-  rankPosts,
-} from "@/lib/queries";
+import { getComments, getPost, getRelated, isFavorited, markRead, rankPosts } from "@/lib/queries";
 import { renderContent } from "@/lib/html";
-import { expandTarget, monetizedLinks, stripExpandPlaceholder } from "@/lib/post-cta";
+import { expandTarget, partitionCtaLinks, stripExpandPlaceholder } from "@/lib/post-cta";
 import { imgProxyUrl } from "@/lib/img-proxy";
 import { money, relativeTime, shortStamp } from "@/lib/format";
 import { currentUser } from "@/lib/user-auth";
@@ -154,10 +146,13 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
     await markRead(user.id, post.id).catch(() => undefined);
   }
   const favorited = user ? await isFavorited(user.id, post.id) : false;
-  const links = monetizedLinks(post.links);
-  const link = links[0];
+  // 主按钮只给可结算链接（provider 非空/商品页）；聚合站与微博原文降级为文末「原文」入口
+  const { primary, source } = partitionCtaLinks(post.links);
+  const link = primary[0];
+  const sourceLink = source[0];
   const bodyContent = stripExpandPlaceholder(post.content);
-  const expand = expandTarget(post.links, post.content);
+  // 无主 CTA 时「展开全文」只能落在原文上，仍走 /go 归因与安全闸门
+  const expand = expandTarget(primary.length ? primary : source, post.content);
   const postUrl = `${SITE_URL}/p/${post.id}`;
   const leadImage = post.images[0]?.url || post.image;
   const imageUrl = absoluteImage(leadImage);
@@ -269,8 +264,11 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
             <span className="tag">
               <IconComment /> &nbsp;{post.comment_count} 评论
             </span>
-            <span className="dim" title={CLICK_COUNTER_CLEAN_NOTE}>
-              {post.clicks_clean} 次转链
+            <span
+              className="dim"
+              title={`干净点击 ${post.clicks_clean} 次，其中 ${post.clicks_monetized} 次跳转到我方推广链接`}
+            >
+              {post.clicks_monetized} 次有效转链
             </span>
             {post.author ? <span className="dim">作者：{post.author}</span> : null}
             {post.source_name ? <span className="dim">来源：{post.source_name}</span> : null}
@@ -320,7 +318,18 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
               <span className="tag">推广</span>
             </>
           ) : null}
-          {links.slice(1).map((extra) => (
+          {/* 没有可结算主 CTA 时，展开全文只能指向原文，降级成小字不再用按钮 */}
+          {!link && expand?.truncated ? (
+            <a
+              className="dim"
+              href={expand.href}
+              target="_blank"
+              rel="nofollow noopener noreferrer"
+            >
+              展开全文 · 查看原文 ↗
+            </a>
+          ) : null}
+          {primary.slice(1).map((extra) => (
             <a
               key={extra.id}
               className="btn btn-ghost"
@@ -331,8 +340,9 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
               <IconExternal /> {extra.label || "打开活动页"}
             </a>
           ))}
+          {!link ? <span className="dim">本条暂无直达链接，可复制标题到对应 App 搜索</span> : null}
           <CopyButton text={post.title} label="复制标题" />
-          {/* 复制站内 /go：provider 行已由 getPost 排到 links[0]，走它才能保留我方归因；原链仍只在「原文」入口提供。 */}
+          {/* 复制站内 /go：只有可结算主 CTA 才排到 primary[0]，走它才能保留我方归因；原链只在「原文」入口提供。 */}
           {link ? <CopyButton text={`${SITE_URL}/go/${link.id}`} label="复制链接" /> : null}
           <ShareButton title={post.title} url={postUrl} utmSource="share" utmMedium="post" />
           <form action={toggleFavoriteAction}>
@@ -341,6 +351,18 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
               {favorited ? "★ 已收藏" : "☆ 收藏"}
             </button>
           </form>
+          {/* 无主 CTA 且正文被截断时，上面的「展开全文」已经指向同一条原文，这里不再重复 */}
+          {sourceLink && (link || !expand?.truncated) ? (
+            <a
+              className="dim"
+              href={`/go/${sourceLink.id}`}
+              target="_blank"
+              rel="nofollow noopener noreferrer"
+              title="来源站原文，非本站推广链接"
+            >
+              {sourceLink.label || "查看原文"} ↗
+            </a>
+          ) : null}
           <Link className="btn btn-ghost" href={`/feedback?post=${post.id}`}>
             举报失效 / 反馈
           </Link>

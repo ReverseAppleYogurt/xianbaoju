@@ -119,6 +119,20 @@ export function linkLabel(platform: string | null | undefined, targetUrl: string
 }
 
 /**
+ * 主 CTA 判定：provider 非空（我方生成的推广链）或落地页是商品域且不是上游归因链。
+ * 聚合站/微博/上游联盟短链一律 false —— 它们只能作为「原文」次要入口。
+ * 空串/非法 URL 一律 false：脏 provider 行若 target_url 为空，不能渲染成主按钮（/go 会 403）。
+ */
+export function isMonetizableTarget(targetUrl: string, provider?: string | null): boolean {
+  // 尾点是合法 FQDN 写法，但与 renderContent 的归一化口径保持一致，避免两处判定打架
+  const host = safeHost(targetUrl).replace(/\.$/, "");
+  if (!host) return false;
+  if (typeof provider === "string" && provider.trim()) return true;
+  if (!isShopHost(host)) return false;
+  return !isUpstreamAffiliateLink(targetUrl);
+}
+
+/**
  * 从正文里挑一个「可直接点去商品页」的链接，挑不到返回 null。
  *
  * 明确排除：上游联盟归因链（u.jd.com / 3.cn / tb.cn / s.click.taobao.com / p.pinduoduo.com）、

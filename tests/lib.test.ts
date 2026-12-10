@@ -406,8 +406,10 @@ import {
   stripExpandPlaceholder,
   isTruncatedSnapshot,
   monetizedLinks,
+  partitionCtaLinks,
   expandTarget,
 } from "../src/lib/post-cta.ts";
+import { isMonetizableTarget } from "../src/lib/shop-link.ts";
 
 test("展开占位：必胜客类文本剥掉尾部「...展开」且保留主要文字", () => {
   const raw = "必胜客 59 元双人餐，两份主食加饮品，全国门店通用\n...展开";
@@ -494,4 +496,61 @@ test("展开目标：指向 /go/{第一条 id}，空链接返回 null，truncate
   });
   assert.equal(expandTarget([], "正常正文"), null);
   assert.equal(expandTarget(undefined, "正常正文"), null);
+});
+
+test("主 CTA 判定：provider 优先，其次干净商品页；上游点击域/聚合站/微博/非法 URL 一律 false", () => {
+  const cases: [string, string, boolean][] = [
+    ["https://union-click.jd.com/jdc?e=&p=x", "jd", true],
+    ["https://union-click.jd.com/jdc?e=&p=x", "", false],
+    ["https://item.jd.com/100012043978.html", "", true],
+    ["https://cjx8.com/post/1", "", false],
+    ["https://news.ixbk.net/x", "", false],
+    ["https://www.smzdm.com/p/1", "", false],
+    ["https://weibo.com/1", "", false],
+    ["https://p.pinduoduo.com/abc", "pdd", true],
+    ["not a url", "", false],
+  ];
+  for (const [url, provider, expected] of cases) {
+    assert.equal(isMonetizableTarget(url, provider), expected, `${provider || "(空)"} ${url}`);
+  }
+});
+
+test("CTA 分流：非法 id 丢弃、保持顺序、两类各截断到 limit，source 不含已转链行", () => {
+  const links = [
+    { id: 1, label: "京东推广", target_url: "https://u.jd.com/abc1234", provider: "jd" },
+    {
+      id: 2,
+      label: "京东商品页",
+      target_url: "https://item.jd.com/100012043978.html",
+      provider: "",
+    },
+    { id: 3, label: "聚合站", target_url: "https://cjx8.com/post/1" },
+    { id: 4, label: "微博原文", target_url: "https://weibo.com/1" },
+    { id: 0, label: "非法零", target_url: "https://item.jd.com/1.html" },
+    { id: -1, label: "非法负数", target_url: "https://item.jd.com/2.html" },
+  ];
+  const { primary, source } = partitionCtaLinks(links);
+  assert.deepEqual(
+    primary.map((link) => link.id),
+    [1, 2],
+    "主 CTA 只留已转链行与干净商品页，且保持入参顺序"
+  );
+  assert.deepEqual(
+    source.map((link) => link.id),
+    [3, 4],
+    "聚合站/微博进来源区，非法 id 被丢弃"
+  );
+  for (const link of source) {
+    assert.ok(!(link.provider && link.provider.trim()), `来源区不能出现已转链行：${link.id}`);
+  }
+
+  const limited = partitionCtaLinks(links, 1);
+  assert.equal(limited.primary.length, 1);
+  assert.equal(limited.source.length, 1);
+  assert.deepEqual(
+    limited.primary.map((link) => link.id),
+    [1]
+  );
+
+  assert.deepEqual(partitionCtaLinks(undefined), { primary: [], source: [] });
 });

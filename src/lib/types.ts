@@ -66,12 +66,15 @@ export type CommentFormState = {
 export type PostDetail = FeedPost & {
   /** 详情页始终读取干净口径计数 */
   clicks_clean: number;
+  /** 仅统计跳转到我方推广链接的干净点击（provider <> '' 的 post_links 行） */
+  clicks_monetized: number;
   /** 详情页图集（按 sort 升序）；无 post_images 行时回退 posts.image */
   images: PostImage[];
   links: {
     id: number;
     label: string;
     target_url: string;
+    provider: string;
     clicks: number;
     clicks_clean: number;
     is_broken: number;
