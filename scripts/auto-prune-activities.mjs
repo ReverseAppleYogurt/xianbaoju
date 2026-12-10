@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 /**
- * Automatic cleanup for PUBLISHED + EXPIRED activities (activities table only).
+ * Automatic cleanup for EXPIRED activities (activities table only).
  *
  *   node scripts/auto-prune-activities.mjs                    # DRY-RUN (default)
  *   node scripts/auto-prune-activities.mjs --apply            # write (cron calls this)
- *   node scripts/auto-prune-activities.mjs --retention-days=90
+ *   node scripts/auto-prune-activities.mjs --retention-days=0
  *   ACTIVITIES_PRUNE_ENABLED=0 node scripts/auto-prune-activities.mjs --apply
  *
- * Design rules (2026-11-20, user request: 已发布的过期活动自动清理):
- *  - Only is_active=1 rows: unpublished/withdrawn activities are out of scope.
+ * Design rules (2026-12-10, user request: 所有上架活动链接到期自动清理):
+ *  - All activity rows with a non-empty past end_at are in scope, including rows
+ *    that are already unlisted or kept only as history.
  *  - "Expired" means end_at < now - retentionDays; compare FULL timestamps.
- *  - DO NOT write is_active: /huodong splits live/ended by end_at; turning the
- *    flag off would wipe the archive section (see scripts/prune-activities.mjs).
- *    Physical delete of rows older than the retention window is the agreed cleanup.
+ *    RETENTION_DAYS=0 means cutoff=now: the next cron run deletes rows once expired.
+ *  - This script only physically deletes expired rows; it never writes the active
+ *    flag (/huodong splits live/ended by end_at, see scripts/prune-activities.mjs).
  *  - WAL online backup before delete; safe while web is serving, no stop-web needed.
  *  - Export rows to artifacts/ BEFORE delete; keep last 30 days of exports and
  *    7 days of backups so the cron loop cannot grow disk usage without bound.
@@ -26,13 +27,14 @@ const root = process.cwd();
 const file = path.resolve(root, process.env.DB_PATH ?? "data/zhxb.db");
 const apply = process.argv.includes("--apply");
 const retentionArg = process.argv.find((a) => a.startsWith("--retention-days="));
-const envDays = Number((process.env.ACTIVITIES_PRUNE_RETENTION_DAYS ?? "").trim());
+const envRaw = (process.env.ACTIVITIES_PRUNE_RETENTION_DAYS ?? "").trim();
+const envDays = envRaw === "" ? NaN : Number(envRaw);
 const parsedDays = retentionArg
   ? Number(retentionArg.split("=")[1])
-  : Number.isFinite(envDays) && envDays > 0
+  : Number.isFinite(envDays) && envDays >= 0
     ? envDays
     : 90;
-const retentionDays = Math.max(1, Number.isFinite(parsedDays) ? parsedDays : 90);
+const retentionDays = Math.max(0, Number.isFinite(parsedDays) ? parsedDays : 90);
 // Tolerate CRLF / trailing spaces from hand-edited .env.local: without trim,
 // "0\r" would silently keep deleting rows despite the documented kill switch.
 const enabled = (process.env.ACTIVITIES_PRUNE_ENABLED ?? "1").trim() !== "0";
@@ -53,7 +55,7 @@ const base = {
   retentionDays,
   cutoff,
   timezoneOffsetMinutes: offsetMin,
-  scope: "is_active=1 AND end_at < cutoff",
+  scope: "end_at < cutoff (all activity rows)",
 };
 if (!enabled) {
   console.log(
@@ -72,8 +74,8 @@ if (!fs.existsSync(file)) {
 
 const db = new Database(file, { readonly: !apply, fileMustExist: true });
 db.pragma("busy_timeout = 10000");
-// Read-only filter on is_active; this script never writes the flag.
-const where = "is_active = 1 AND end_at IS NOT NULL AND TRIM(end_at) <> '' AND end_at < ?";
+// Every row with a non-empty past end_at is in scope; this script never writes the flag.
+const where = "end_at IS NOT NULL AND TRIM(end_at) <> '' AND end_at < ?";
 const rows = db
   .prepare(`SELECT id, key, title, platform, end_at FROM activities WHERE ${where} ORDER BY id ASC`)
   .all(cutoff);

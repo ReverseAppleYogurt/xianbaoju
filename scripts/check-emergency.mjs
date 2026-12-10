@@ -82,9 +82,19 @@ if (process.argv.includes("--self-test")) {
       (t) => t.replace('process.argv.includes("--apply")', "true"),
     ],
     [
-      "auto-prune loses published-only filter",
+      "auto-prune loses end_at guard",
       "scripts/auto-prune-activities.mjs",
-      (t) => t.replace("is_active = 1 AND end_at IS NOT NULL", "end_at IS NOT NULL"),
+      (t) => t.replace("end_at IS NOT NULL AND TRIM(end_at) <> ''", "1=1"),
+    ],
+    [
+      "auto-prune clamps retention to 1 day",
+      "scripts/auto-prune-activities.mjs",
+      (t) => t.replace("Math.max(0,", "Math.max(1,"),
+    ],
+    [
+      "auto-prune treats absent retention env as zero",
+      "scripts/auto-prune-activities.mjs",
+      (t) => t.replace('envRaw === "" ? NaN', 'envRaw === "" ? 0'),
     ],
     [
       "auto-prune cron loses flock",
@@ -291,7 +301,15 @@ check(
   "auto-prune defaults to dry-run",
   autoPrune.includes('process.argv.includes("--apply")') && autoPrune.includes("dry-run")
 );
-check("auto-prune only targets published rows", autoPrune.includes("is_active = 1 AND end_at"));
+check(
+  "auto-prune targets all expired rows",
+  autoPrune.includes("end_at IS NOT NULL") && !autoPrune.includes("is_active = 1 AND end_at")
+);
+check("auto-prune allows zero-day retention", autoPrune.includes("Math.max(0,"));
+check(
+  "auto-prune absent retention env falls back to 90",
+  autoPrune.includes('envRaw === "" ? NaN') && autoPrune.includes("Math.max(0,")
+);
 check(
   "auto-prune never writes is_active",
   !autoPrune.includes("UPDATE activities") && !autoPrune.includes("is_active = 0")
