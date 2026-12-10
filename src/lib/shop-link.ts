@@ -37,8 +37,17 @@ const SHOP_HOSTS = [
  * 上游联盟自己的推广域：落成 target_url 等于替上游挣钱（我方 0 佣金），必须排除。
  * isUpstreamAffiliateUrl() 只认京东系（u.jd.com / 3.cn / jingfen），淘宝客与多多进宝的
  * 短链域要在这里单独挡：/go 的拦截同样只看京东系，provider 为空时会被直接放行。
+ * union-click.jd.com 是京东联盟真实点击域：只拦「provider 为空的存量上游链」——
+ * 本层仅影响 /go、/jump、pickShopLink、linkLabel 与 ingest fallback，都是 provider 判空之后
+ * 才生效的路径，不影响联盟网关返回值校验（jd-union.ts 走 isUpstreamAffiliateUrl，
+ * 我方 clickURL 落在 union-click.jd.com 时仍可正常通过 validateTargetUrl）。
  */
-const UPSTREAM_AFFILIATE_HOSTS = ["s.click.taobao.com", "uland.taobao.com", "p.pinduoduo.com"];
+const UPSTREAM_AFFILIATE_HOSTS = [
+  "s.click.taobao.com",
+  "uland.taobao.com",
+  "p.pinduoduo.com",
+  "union-click.jd.com",
+];
 /** 淘宝客短链是整域（m.tb.cn / tb.cn / h5.tb.cn），没有「商品页」形态 */
 const UPSTREAM_SHORT_DOMAINS = ["tb.cn"];
 
@@ -81,7 +90,8 @@ export function shopPlatformOf(targetUrl: string): string {
 export function isNonJdUpstreamAffiliateLink(rawUrl: string): boolean {
   const host = safeHost(rawUrl);
   if (!host) return false;
-  if (UPSTREAM_AFFILIATE_HOSTS.includes(host)) return true;
+  // 后缀匹配：union-click.jd.com 的子域（如 promo.union-click.jd.com）同样算上游点击域
+  if (UPSTREAM_AFFILIATE_HOSTS.some((domain) => hostMatches(host, domain))) return true;
   return UPSTREAM_SHORT_DOMAINS.some((domain) => hostMatches(host, domain));
 }
 

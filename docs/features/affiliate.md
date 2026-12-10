@@ -124,3 +124,15 @@ npm run affiliate:report -- --days 7         # 只读报表
 - 第三方聚合：大淘客主、好单库备；穿山甲是上游，API 有流量备案与佣金考核，不作个人起步方案。
 - 落地约束：短位归因参数需先设计到 `postId` 的映射；只把 H5 链接写入 `post_links`；未配置零请求；method 不猜；密钥只进服务端 env。
 - 完整决策与判据见 `docs/BUG经验录.md` 第九十九章。
+
+## 上游任意短链先解回官方页（2026-12-10）
+
+- **覆盖的入口域**：`src/lib/inbound-links.ts` 白名单 `3.cn / t.cn / dwz.cn / url.cn / suo.im / sourl.cn / w.url.cn`（后缀匹配、根路径不算），以及与 `sourceUrls` 同源的中转页（`/link|/go|/jump|/redirect/<数字>` 或 `/jump?u=`）。`u.jd.com / tb.cn / s.click.taobao.com / uland.taobao.com / p.pinduoduo.com` 不在 inbound 层跟随——它们仍由既有 provider 自行解析（`isProviderHandledUrl`），避免重复计费。
+- **零请求门控**：`jd/pdd/tb` 三家配置在 `convertAffiliateLinks` 顶层各读一次；`anyProvider` 全空时跳过整个 inbound 解析（resolver 0 次、transport 0 次）。resolver 默认仍是 `shortlink.ts:resolveShortLink`，测试离线靠顶层 `resolveShortLink` 注入。
+- **预算与并发**：每候选最多 1 次 resolver（1200ms 超时）；整轮 resolver 调用 ≤ `AFFILIATE_MAX_LINKS=8`（正文抽取 `extractInboundUrls(body, 8)` 先截断，超出直接放弃）；所有受控候选 `Promise.all` 并发解析、保序收集、单条失败只丢自己；resolver 还受共享 `budgetMs`（默认 8s）的 `boundedResolve` 约束。
+- **官方落地页白名单**：解析结果必须 `isOfficialAffiliateLanding` = `isAllowedUrl(u,[])` 且（京粉 `detail/<数字>.html` 例外放行，或 `isShopHost` 且非上游归因链）。上游归因链（`u.jd.com / 3.cn / tb.cn / s.click.taobao.com / uland.taobao.com / p.pinduoduo.com`）一律丢弃：**佣金必须归我方，绝不把上游联盟链当 target**。
+- **无网络优先**：已知短链 / 同源中转页先 `embeddedTargetOf` 解包 `?url=` / `?u=`（最多两层、>800 拒绝）；目标已是官方落地页就直接收集，不发 resolver 请求。
+- **`3.cn` 的两层分工**：`parseJdShortLinks` 对 `3.cn` 仍标记 `supported:false`（既有测试锁定，不猜 token）；inbound 层负责把 `3.cn` 短链跟随回官方页后再交给 provider。`isProviderHandledUrl` 对 `3.cn` 显式返回 false。
+- **union-click.jd.com 只拦存量展示链**：`shop-link.ts` 的 `UPSTREAM_AFFILIATE_HOSTS` 加入 `union-click.jd.com`（后缀匹配，子域同拦），只影响 `/go`、`/jump`、`pickShopLink`、`linkLabel` 与 ingest fallback——这些都是 `provider` 判空之后才生效的路径，`provider` 非空的自家推广行照常放行。联盟网关返回值校验走 `jd-union.ts:isUpstreamAffiliateUrl`，不受影响（我方 clickURL 可能就落在 `union-click.jd.com`）。`union.click.jd.com`（无连字符，既有测试占位域）不匹配。
+- **佣金边界（既定取舍）**：解析回主站数字 SKU（`item.jd.com/<数字>.html`）在 `sceneId=1` 下仍走 `scene2_required` 降级（不发网关、不产 `targetUrl`、保留原链）；淘宝正文同款转链权限受限（见「独立物料广告」一节）；拼多多未配置时零请求零结果。解析到非官方页（微博、聚合站等）不追加候选、不发网关。
+- 回填脚本 `scripts/affiliate-backfill.mjs` 的 `CANDIDATE_SQL` 增加 `'%://t.cn/%'` 等带协议前缀的短链域候选（避免 `%t.cn%` 误伤 `test.cn`），dry-run/apply 语义不变。

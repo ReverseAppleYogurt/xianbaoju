@@ -72,6 +72,7 @@ const enabledProviders = [
 // 候选只按「正文里有可转链形态」筛选，不再按帖 NOT EXISTS 排除：
 // 一条帖子部分链接已转、部分未转时，整帖排除会永久漏掉剩余链接。
 // 是否重复改为在下面逐条结果里按归一化 raw_url 判定（与 ingest.ts:415 同口径）。
+// 通用短链域按 `://域名/` 前缀匹配：`%t.cn%` 会误伤 test.cn / xxx.t.cn.com，带协议前缀才准。
 const CANDIDATE_SQL = `
   SELECT id, platform, title, content, ${SOURCE_URL_EXPR}
     FROM posts
@@ -81,7 +82,10 @@ const CANDIDATE_SQL = `
        OR content LIKE '%jingfen.jd.com%' OR content LIKE '%/link/%'
        OR content LIKE '%/go/%'
        OR content LIKE '%pinduoduo.com%' OR content LIKE '%yangkeduo.com%'
-       OR content LIKE '%taobao.com%' OR content LIKE '%tmall.com%' OR content LIKE '%tb.cn%')
+       OR content LIKE '%taobao.com%' OR content LIKE '%tmall.com%' OR content LIKE '%tb.cn%'
+       OR content LIKE '%://t.cn/%' OR content LIKE '%://dwz.cn/%'
+       OR content LIKE '%://url.cn/%' OR content LIKE '%://suo.im/%'
+       OR content LIKE '%://sourl.cn/%' OR content LIKE '%://w.url.cn/%')
    ORDER BY id DESC
    LIMIT ?
 `;
