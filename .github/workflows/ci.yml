@@ -34,6 +34,25 @@ jobs:
       - name: 安装依赖
         run: npm ci
 
+      # 2026-12-10 方案 B（#55）：外部 advisory 漂移不应把无关 PR 打红。
+      # 只有改动了依赖清单的 PR 才做阻断式审计；master push 与每日巡检交给 security-audit.yml。
+      # 必须放在 setup-node 之后：checkout 锚点按「下一个 - uses:」切块，插在中间会被判锚点被改。
+      - name: 检测依赖清单变更
+        id: deps
+        if: github.event_name == 'pull_request'
+        run: |
+          changed=true
+          if [ -n "${DIFF_BASE_SHA}" ]; then
+            if files=$(git diff --name-only "${DIFF_BASE_SHA}...HEAD" 2>/dev/null); then
+              if ! printf '%s\n' "$files" | grep -Eq '^package(-lock)?\.json$'; then
+                changed=false
+              fi
+            fi
+          fi
+          echo "deps_changed=$changed" >> "$GITHUB_OUTPUT"
+        env:
+          DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+
       # 构建上下文门禁：真实密钥不得进入 builder 镜像层，runner 不带全量 scripts
       - name: 构建上下文密钥门禁
         run: node scripts/check-build-context.mjs
@@ -86,12 +105,17 @@ jobs:
       # 放在外循环之后：先拿到功能验证结果，再做依赖漏洞门禁，
       # 避免上游新 advisory 让核心验证根本没跑就红。
       - name: 依赖漏洞审计（生产依赖）
-        if: always()
+        if: always() && github.event_name == 'pull_request' && steps.deps.outputs.deps_changed == 'true'
         run: npm audit --omit=dev --audit-level=moderate
 
       - name: 依赖漏洞审计（全量，含 dev）
-        if: always()
+        if: always() && github.event_name == 'pull_request' && steps.deps.outputs.deps_changed == 'true'
         run: npm audit --audit-level=moderate
+
+      # 2026-12-10 方案 B（#55）：上面两个 audit step 的阻断范围收窄到「改动依赖清单的 PR」；
+      # master push 与每日全量巡检由 security-audit.yml 负责。
+      # 注：本注释不能挪到 audit step 上方——放行证据门禁锚点按「下一个 - name:」切块，
+      # 那段位置属于 evidence-gate 锚点，改动会被 check-diff-scope 判为锚点被改。
 
       # 只上传结构化证据：完整 stdout/stderr 日志可能含路径与一次性口令，留在 runner 内
       - name: 上传可审计证据

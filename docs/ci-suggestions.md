@@ -928,3 +928,16 @@
 - **豁免风险**：把 audit 移出 PR 门禁会让新引入的**直接依赖漏洞**延迟发现；缓解是保留每日巡检 + `package-lock.json` 变更时强制跑一次 audit。升级 cheerio 需回归 `content-guard` / HTML 解析相关测试，避免 major 升级引入 XSS 面变化。`constraints.json` 的 `rules` 数组与检查严格度仅人类可改，AI 只出文本不落地。
 - **2026-12-10 修复落地**：PR #25（`a20afbc`，合并提交 `b689f5a`）只改 `package.json` + `package-lock.json`，把 `css-what` 覆盖到 `^8.1.0`；本地 `npm audit --audit-level=moderate` 仅剩 1 low（moderate+ 为 0）、`--omit=dev` 为 0；13 组代表性选择器（`:not`/`:has`/`nth-child`/属性/分组/子代/兄弟）在 6.2.2 与 8.1.0 下 `parse()` 输出逐字一致。css-what 8 为 ESM-only，依赖 Node>=22.12 的 require(ESM)；仓库 `engines` 已 ≥22.12、CI 与镜像均为 node 22。外循环：CI `48474063917` / Docker `48474063893` 同 SHA 双绿，`verify-*.json` 为 `mode=full/ok=true/failed=0`（16/16 步）、`gitCommit=8301819`；`diff-scope.json` 仅 2 文件且 `violations=[]`；独立 Validator 复核 `pass=true`（`artifacts/ci-auditfix-20261210.json`）。未改 `ci.yml`、未改 `scripts/check-*`、未改 `rules`、未动 `tests/**` 断言，也未放宽 `audit-level`。方案 A（audit 移出 PR 门禁）暂不采用，保留为「上游长期无兼容修复版」时的备选，交人决定。
 - **当前状态**：PR #24 已 rebase 到含修复的 master（`b689f5a`）并重跑外循环：`687cc77` 的 CI run `48475321009` 与 Docker run `48475321049` 同 SHA 双绿，审计步骤（step13/14）为 success；本次为纯文档，不部署。
+
+- **类问题治理**：依赖漂移阻断无关 PR 的结构性修复见 #55（2026-12-10 方案 B 落地）。
+
+---
+
+## #55 CI 建议单：把依赖审计从「PR 无条件阻断」解耦为「依赖变更阻断 + master/每日巡检」（2026-12-10，AI 提；已按用户选择落地 B）
+
+- **复发问题**：同类「外部 advisory 漂移让无关 PR 的 CI 变红」22 天内 4 次（#25 picomatch、#42 cross-spawn、#43 minimatch、#54 cheerio/css-what）。#54 只 override 了 css-what 单次漏洞，`ci.yml` 的 `if: always()` 全量审计仍无条件阻断 `pull_request`，类问题未解决。
+- **本轮方案（用户 2026-12-10 选择 B）**：PR 只在改动 `package.json` / `package-lock.json` 时做阻断式审计；master push、每日定时与手工触发由新增 `security-audit.yml` 全量巡检，失败即红并上传 JSON 证据。
+- **实现**：`ci.yml` 在 setup-node 之后新增 `id: deps` 检测 step，用已注入的 `DIFF_BASE_SHA` 跑 `git diff --name-only "${DIFF_BASE_SHA}...HEAD"`，命中 `^package(-lock)?\.json$` 才置 `deps_changed=false`；base 缺失或命令失败默认 `true`（fail-closed）。两个 audit step 改为 `always() && pull_request && deps_changed == 'true'`。新 workflow 触发条件为 `push: [master]` + `schedule: cron 17 3 * * *` + `workflow_dispatch`，只读权限、15 分钟超时。
+- **边界**：未改 `scripts/check-*`、`verify.mjs`、`tests/**`；未降低 `audit-level`；master 与每日仍全量审计；依赖变更 PR 仍在合并前阻断。
+- **残余风险**：① 依赖树已因新 advisory 变红时，master 的 CI 不再红，但当日巡检会报警——红点从 PR 移到巡检，需人跟进；② PR 只改 `package.json` 的 version/scripts 也会触发审计（偏保守，可接受）；③ audit step 与新增 workflow 不在 `check-diff-scope` 的 CI_ANCHORS / trustFiles 内，机器不防删改，只能靠人工审批；建议后续把二者纳入保护（需人批准判定器改动）。
+- **验收**：本地 `check-workflow-shell` / `check-constraints` / prettier 全绿；外循环以本 PR 的 CI + Docker 同 SHA 双绿为准。
