@@ -32,18 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=52acbe3 branch=feat/continue-20261210 generated=2026-12-10T06:11:03.709Z -->
-- 采集时间：`2026-12-10T06:11:03.709Z`
-- 采集时 HEAD：`52acbe3`（分支 `feat/continue-20261210`，上游 `origin/master`，ahead 1 / behind 0）
+<!-- head=19d23e1 branch=handoff-refresh-20261210 generated=2026-12-10T06:57:21.219Z -->
+- 采集时间：`2026-12-10T06:57:21.219Z`
+- 采集时 HEAD：`19d23e1`（分支 `handoff-refresh-20261210`，上游 `未设置`）
 - 工作树：0 个改动（干净）
-- 本地最新验证：`artifacts/verify-20261209-233203.json` mode=`quick` ok=`true` commit=`f71b825`；无失败步骤
+- 本地最新验证：`artifacts/verify-20261210-064037.json` mode=`full` ok=`true` commit=`ce98963`；无失败步骤
 - 最近提交：
-  - `52acbe3` 2026-12-10 14:11:02 +0800 chore: 对齐 PG activities 列并补后台活动页 E2E
-  - `d57f86f` 2026-12-10 13:40:45 +0800 merge(feat): ?? P1??/???PID/MAX_LINKS??/97.7?? ? master(PR #23)
-  - `c960307` 2026-12-10 13:26:30 +0800 style(test): 拆分超宽行以满足 prettier printWidth
-  - `5d48900` 2026-12-10 13:24:53 +0800 merge(activities): ???????????(PR #26)
-  - `29942b2` 2026-12-10 13:20:55 +0800 feat(activities): 增加官方标记、后台管理与前台筛选
-- 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
+  - `19d23e1` 2026-12-10 14:44:43 +0800 merge(docs): 第一百章 并发多会话的重复实现与冲突 PR 无 CI（PR #29）
+  - `4a12493` 2026-12-10 14:32:55 +0800 docs(experience): 第一百章 并发多会话的重复实现与冲突PR无CI（含中文百位章号支持）
+  - `a3a3198` 2026-12-10 14:23:28 +0800 merge: HANDOFF/PG/E2E ??(PR #28)
+  - `8b96670` 2026-12-10 14:22:58 +0800 merge(ci): 合并审计门禁解耦 #55（PR #27）
+  - `b0bf1a1` 2026-12-10 14:14:59 +0800 docs(index): 刷新经验索引（#55 入库，功能地图 12→13 份）
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->
