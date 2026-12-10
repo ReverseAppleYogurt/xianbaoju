@@ -5167,3 +5167,58 @@
 ### 100.9 一句话
 
 > 遇到「PR 没有 CI」先看 mergeable，遇到「同样的代码」先看 patch-id；冲突用合并基线解，不用硬 merge，更不要重复实现一遍。
+
+## 一百零一、#55 门禁加固落地：审批先行、锚点收边与 LF 等价补证（2026-12-10）
+
+> npm audit 的外部 advisory 漂移会把纯文档 PR 打红（#54/#55），解法是「依赖变更才阻断 + master 独立巡检」的方案 B；但解耦本身要落成 CI_ANCHORS 锚点与 trustFiles 信任根才不会被人改回去。本轮按「审批先行 → PR-1 → PR-4」两段式落地，全程六角色分离。核心经验：锚点收边要用具体文本、插入 step 前先查锚点切块、本地 CRLF 假红用 LF worktree 等价补证、注释步数要跟 REQUIRED_STEPS 同源。
+
+### 101.1 现象：方案 B 有了，但判定器还没冻结它
+
+PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加了 `steps.deps.outputs.deps_changed == 'true'` 条件，master push 与每日巡检交给新的 `security-audit.yml`。但仍有四处残余（#55 风险②③④⑤）：
+
+1. audit 两个 step 不在 `CI_ANCHORS` 锚点里——谁都可以把阻断条件偷偷删掉，机器不报。
+2. `security-audit.yml` 与 `scripts/experience-index.mjs` 不在 trustFiles——新增的巡检与索引判定器本身无审批保护。
+3. deps 检测 grep 是 `^package(-lock)?\.json$`——只匹配根目录，子目录 package.json（monorepo 场景）漏判。
+4. 放行证据门禁注释写「14 步齐全」，而 `verify.mjs` STEPS 实际 16 项——注释口径已漂移。
+
+### 101.2 流程：审批先行，两段式 PR，六角色分离
+
+- **审批先行**：PR #30 只改 `constraints.json`，在 `trustRootApprovals` 追加第 16 条（files=[ci.yml, security-audit.yml, check-diff-scope.mjs, check-diff-scope.negative.mjs, experience-index.mjs]，expiresAt 2027-06-30）。审批条目先合并进 master，后续 PR 的 base 才含审批，`check-diff-scope` 的 approvalCovers 才能放行——顺序颠倒必红。
+- **PR-1（item B+D，PR #31，head `40a3c96`）**：deps grep 放宽为 `(^|/)package(-lock)?\.json$`；`experience-index --check` 从「只比对两个标记」升级为整文件归一化比对（首个差异行号+两侧内容）；ci.yml 接线「经验索引门禁」step。
+- **PR-4（item A+C，PR #32，head `2d76842`）**：三锚点 + verify-full 收边 + trustFiles 两项 + negative 6 条新用例。
+- 每段都有独立 Validator（只读复核 + 独立重跑）与 Supervisor（只读监督），Coder/Validator/Supervisor 三方各自出证据目录。
+
+### 101.3 锚点设计：next 要用具体文本收边
+
+- `namedBlock` 的语义是「从 marker 起到 `\n + next` 为止切块」。verify-full 原来的 next 是泛式「下一个 `- name:`」，PR-1 插入新 step 后该泛式会把后续 step 全吞进切块，与新增 audit 锚点重叠。解法：把 verify-full 的 next 收边为具体注释 `      # 放行证据门禁`，切块只覆盖 verify step 本身。
+- **插入新 step 前必须先查现有锚点切块是否跨越插入区间**：PR-1 在「约束信任根基线门禁」与「外循环验证」之间插入前，逐个核对了 5 个锚点的 marker/next，确认无跨越才动手。这个检查不做的后果是锚点比对假红，且很难定位。
+
+### 101.4 negative 测试：夹具照现网复制，断言要做证伪性抽查
+
+- 夹具用 `gitShow(base:file)` 复制仓库现网文件，而不是手写最小夹具——否则「未改动时正测先红」，且现网文件重构时负测会跟着红提示同步。
+- 新增 6 条用例：deps `changed=true→false` 反转、audit-prod 注入 `echo tampered`、audit-level `moderate→low` 降级、两个新 trustFile 无审批改动被抓、1 条审批放行正测。对核心负测（audit-level 降级）做了**证伪性抽查**：把断言反转或删掉篡改注入，确认测试真的会失败——负测不证伪就可能是恒真空转。
+
+### 101.5 本地 CRLF 假红：一律 LF worktree 等价补证
+
+- 本机 `core.autocrlf=true` 检出 CRLF，而仓库 blob 是 LF：prettier（`endOfLine:"lf"`）、check-diff-scope 锚点逐字比对、negative 夹具全部假红。
+- 等价补证姿势：`git -c core.autocrlf=false worktree add --detach <sha>` 建临时 LF worktree，在那里跑逐字比对类验证，用完 `worktree remove`。CI（Linux LF）才是权威外循环。
+- 已知缺陷（建议单候选）：check-diff-scope.mjs 磁盘读工作树 vs `git show` 基线的 EOL 不对称；base==HEAD（无新提交）时回退根提交造成 497 文件假红。
+
+### 101.6 注释步数要跟 REQUIRED_STEPS 同源
+
+「14 步齐全」是历史口径。实测 `verify.mjs` STEPS 数组 16 项、`check-evidence.mjs` REQUIRED_STEPS 16 项，两侧 id 逐一相同。修正注释 14→16 时只改数字不动 run 逻辑，且核对 check-evidence 不会被牵连。教训：注释里的机器口径数字（步数/条数/阈值）每次动相关文件时都要跟代码同源核对一遍。
+
+### 101.7 本地合并后 GitHub PR 仍显示 open：用 merge API 收口
+
+本地 merge + push 让 master 包含了 PR head 后，GitHub 的 PR `merged` 字段**不会**自动翻转（merged 只在 merge 操作发生时设置）。用 `PUT /repos/{owner}/{repo}/pulls/{n}/merge` 调用一次，GitHub 检测到 head 已在 base 里，返回既有的 merge sha 并把 PR 正式标记 merged——审计链（PR 状态 = merged）就闭环了。
+
+### 101.8 放行证据
+
+- PR #31：CI verify + docker-verify 双 success @ `40a3c96`，merge sha `7bef666`。
+- PR #32：CI verify + docker-verify 双 success @ `2d76842`，merge sha `f3a7e43`。
+- 本地（LF worktree）：check-diff-scope `--base` 全 pass（4/4）、negative 50/50、workflow-shell 全过、constraints PASS、experience-index --check 0、prettier 全过。
+- 契约校验 `validate-agent-task.mjs --dir` 78 份 0 失败。
+
+### 101.9 一句话
+
+> 审批先合并、锚点用具体文本收边、插 step 前先查切块、负测要做证伪抽查、CRLF 假红用 LF worktree 补证、注释数字与代码同源核对。
