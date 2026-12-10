@@ -12,11 +12,11 @@
 
 ## 二、改代码（集中在 3 个文件）
 
-| 文件 | 改动 |
-|---|---|
-| `src/lib/db.ts` | 用 `pg.Pool` 替换 better-sqlite3 兼容层；`all/one/run/insert` 改为 async 查询；`insert` 用 `RETURNING id`；`flushNow()` 变空实现 |
-| `src/lib/queries.ts` | 占位符 `?` → `$1`；`IFNULL` → `COALESCE`；`date('now','localtime')` → `CURRENT_DATE`；布尔字段 0/1 → true/false |
-| `src/lib/seed.ts` / `defaults.ts` | `db.exec/db.run` 换成 pg client；`INSERT ... last_insert_rowid()` 改 `RETURNING id` |
+| 文件                              | 改动                                                                                                                             |
+| --------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `src/lib/db.ts`                   | 用 `pg.Pool` 替换 better-sqlite3 兼容层；`all/one/run/insert` 改为 async 查询；`insert` 用 `RETURNING id`；`flushNow()` 变空实现 |
+| `src/lib/queries.ts`              | 占位符 `?` → `$1`；`IFNULL` → `COALESCE`；`date('now','localtime')` → `CURRENT_DATE`；布尔字段 0/1 → true/false                  |
+| `src/lib/seed.ts` / `defaults.ts` | `db.exec/db.run` 换成 pg client；`INSERT ... last_insert_rowid()` 改 `RETURNING id`                                              |
 
 保持函数签名不变，页面与组件零改动——这是当初把 SQL 收在 `queries.ts` 的原因。
 
@@ -50,6 +50,23 @@ psql -d ciying -c "SELECT setval('posts_id_seq', (SELECT MAX(id) FROM posts));"
   - SSE 事件总线 `src/lib/bus.ts` → **Redis Pub/Sub**（多实例共享）
   - 读缓存 `src/lib/cache.ts` → Redis（可选）
 - 调度器仍只在一个实例开（`DISABLE_SCHEDULER=1` 其余实例），或改用外部 cron 打 `/api/worker/run`。
+
+### 结构差异只读巡检
+
+对仓库基线 `db/schema.postgres.sql` 与导出的实际 DDL 做纯文本巡检：不联网、不读 `.env*`、
+不连数据库、不写文件。
+
+```bash
+node scripts/check-pg-schema.mjs \
+  --expected db/schema.postgres.sql \
+  --actual /path/to/actual-schema.sql \
+  --json
+```
+
+该命令是 **report-only**：只要两个文件可读就恒 `exit 0`，差异写入报告但不接 CI block、
+不阻断构建或部署；用法错误或文件不可读才 `exit 2`。差异 id（如 `table_missing`、
+`column_diff`、`index_missing`）必须人工判读：SQLite/PG 方言差异与等价写法（如
+`TIMESTAMPTZ` 和 `TIMESTAMP WITH TIME ZONE`）都可能误报，不能直接当作迁移失败结论。
 
 ## 六、验收
 
