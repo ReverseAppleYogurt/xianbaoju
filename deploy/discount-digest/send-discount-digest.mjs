@@ -35,18 +35,28 @@ async function main() {
       import(pathToFileURL(path.join(root, "src/lib/post-validity.ts")).href),
     ]);
     const { rankByDiscount } = discount;
-    const { resolveQmsgConfig, formatQmsgTitle, sendQmsgGroup } = qmsg;
+    const {
+      resolveQmsgConfig,
+      resolveOnebotConfig,
+      buildDiscountMessage,
+      sendQmsgGroup,
+      sendOnebotGroup,
+    } = qmsg;
     const { stampMinutesAgo } = formatMod;
     const { INVALID_HIDE_SCORE } = validity;
 
-    const cfg = resolveQmsgConfig(process.env);
-    // dry-run 允许在没有凭证时验证选品与文本；真实发送必须拿到合法配置。
-    if (!cfg && !dryRun) {
+    const qmsgCfg = resolveQmsgConfig(process.env);
+    const onebotCfg = resolveOnebotConfig(process.env);
+    // dry-run 允许在没有凭证时验证选品与文本；真实发送必须至少有一条可用通道。
+    if (!qmsgCfg && !onebotCfg && !dryRun) {
       log(
-        "QMSG_KEY / QMSG_GROUP 未配置或格式不合法，本次不发送；请在 /srv/xianbaoju/.env.local 配置后 docker compose up -d --build 重启"
+        "QMSG_* / ONEBOT_* 均不可用，本次不发送；请在 /srv/xianbaoju/.env.local 配置后 docker compose --env-file .env.local up -d --build 重启"
       );
       // 配置遗漏必须让 cron 日志显示失败，否则每天「成功但不发消息」没人发现。
       return 2;
+    }
+    if (dryRun) {
+      log(`配置检查：qmsg=${qmsgCfg ? "可用" : "不可用"} onebot=${onebotCfg ? "可用" : "不可用"}`);
     }
 
     const dbPath = path.resolve(root, process.env.DB_PATH ?? "data/zhxb.db");
@@ -87,12 +97,12 @@ async function main() {
       return 0;
     }
 
-    const title = formatQmsgTitle(String(first.title ?? ""));
-    if (!title) {
+    const title = String(first.title ?? "");
+    const message = buildDiscountMessage(title);
+    if (!message) {
       log(`第一名 #${first.id} 标题清洗后为空（Qmsg 禁 URL/IPv4/连续数字），跳过`);
       return 0;
     }
-    const message = `线报局今日最划算：${title}`;
 
     if (dryRun) {
       log(`mode=DRY-RUN 候选=${rows.length} 第一名=#${first.id}`);
@@ -101,18 +111,38 @@ async function main() {
       return 0;
     }
 
-    const result = await sendQmsgGroup(message, cfg);
-    if (!result.ok) {
-      log(`发送失败：${result.error ?? "未知错误"}`);
+    let channel = "";
+    let messageId;
+    if (qmsgCfg) {
+      const qmsgResult = await sendQmsgGroup(message, qmsgCfg);
+      if (qmsgResult.ok) {
+        channel = "qmsg";
+        messageId = qmsgResult.msgId;
+      } else {
+        log(`Qmsg 发送失败：${qmsgResult.error ?? "未知错误"}`);
+      }
+    }
+    if (!channel && onebotCfg) {
+      const onebotResult = await sendOnebotGroup(message, onebotCfg);
+      if (onebotResult.ok) {
+        channel = "onebot";
+        messageId = onebotResult.messageId;
+      } else {
+        log(`OneBot 发送失败：${onebotResult.error ?? "未知错误"}`);
+      }
+    }
+    if (!channel) {
+      log("Qmsg 与 OneBot 均发送失败，本次不写幂等标记");
       return 1;
     }
 
     const stamp = stampMinutesAgo(0);
+    const idField = channel === "qmsg" ? "msgId" : "messageId";
     db.prepare("INSERT OR REPLACE INTO channels_meta (k, v) VALUES (?, ?)").run(
       sentKey,
-      JSON.stringify({ msgId: result.msgId, title, stamp })
+      JSON.stringify({ channel, [idField]: messageId, title, stamp })
     );
-    log(`发送成功 msgId=${result.msgId}；已写幂等标记 ${sentKey}`);
+    log(`发送成功 channel=${channel} ${idField}=${messageId}；已写幂等标记 ${sentKey}`);
     return 0;
   } catch (err) {
     log(`数据/运行错误：${errorText(err)}`);

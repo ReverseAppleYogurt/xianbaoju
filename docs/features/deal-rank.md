@@ -30,11 +30,11 @@ curl -sS https://xianbaoju.com/api/deal-rank
 
 ## 不变量（改动前必读）
 
-1. **只发标题**：正文固定为 `线报局今日最划算：${formatQmsgTitle(first.title)}`，不发链接、正文、图片，也不发群号。
+1. **只发标题**：文案统一由 `buildDiscountMessage(first.title)` 生成（内部复用 `formatQmsgTitle()` 清洗，输出 `线报局今日最划算：${清洗后标题}`），Qmsg 与 OneBot 回退共用同一文案；不发链接、正文、图片，也不发群号。
 2. **只发有可解析原价与券后价的第一名**：候选集为近 24h、`status=published`、未高置信过期、`invalid_score < INVALID_HIDE_SCORE` 且最多 20000 行；榜首只由 `rankByDiscount(rows, 1)` 决定。脚本不得自己再写一套价格解析/排序。
-3. **当日幂等**：键为 `discount_digest:sent:<Asia/Shanghai 的 YYYY-MM-DD>`，写在 `channels_meta`；已有且非 `--force` 必跳过，且只有 Qmsg 返回 `success: true` 且拿到有效 `msgId` 才写标记（值为 JSON，含 `msgId/title/stamp`）。
+3. **当日幂等**：键为 `discount_digest:sent:<Asia/Shanghai 的 YYYY-MM-DD>`，写在 `channels_meta`；已有且非 `--force` 必跳过。只有实际发送成功才写标记：Qmsg 返回 `success: true` 且拿到有效 `msgId`，或回退 OneBot 后返回 `status=ok`/`retcode=0` 且拿到有效 `message_id`；值为 JSON，含 `channel`/实际 id（`msgId` 或 `messageId`）/`title`/`stamp`。双通道都失败则退出 1，不写标记。
 4. **北京时间 17:00**：cron.d 用 `CRON_TZ=Asia/Shanghai`；脚本取日期也显式指定 `Asia/Shanghai`。脚本用 `flock` 防重入，拿不到锁退出 0。
-5. **key 不落日志**：`QMSG_KEY` 只从服务端 `process.env` 读取，不进代码、不进日志、不进 `docker exec -e`，错误返回只给脱敏文案；Qmsg 响应必须用 `success` 判断，`data` 是 `msgId` 不是成功标志。
+5. **凭证不落日志**：`QMSG_KEY` 与 `ONEBOT_TOKEN` 都只从服务端 `process.env` 读取，不进代码、不进日志、不进 `docker exec -e`，错误返回只给脱敏文案；Qmsg 响应必须用 `success` 判断，`data` 是 `msgId` 不是成功标志，OneBot 响应必须同时校验 `status=ok`/`retcode=0` 与有效 `message_id`。Qmsg 配置缺失或发送失败时回退 OneBot，仅 OneBot 时直走；双通道配置均不可用且非 dry-run 才返回退出码 2。
 
 ## 已知坑
 
@@ -42,7 +42,7 @@ curl -sS https://xianbaoju.com/api/deal-rank
 - `.env.example` 在本次 writeAllow 之外，不能写；`QMSG_KEY` / `QMSG_GROUP`（可选 `QMSG_API_BASE`，仅允许 `qmsg.zendee.cn` 及其子域，防 key 外泄）只写进生产 `/srv/xianbaoju/.env.local`，步骤与验收见 `docs/人工待办.md`。仅改环境变量本可 `up -d` 重启，但本轮 Dockerfile 新增了 COPY（镜像内需要新脚本与 `src/lib`），首次上线必须 `docker compose --env-file .env.local up -d --build`。
 - `/etc/cron.d/xianbaoju-discount-digest` 由 `deploy/setup-server.sh` 生成；手工改过会被下次重跑 setup-server.sh 覆盖，改脚本本体或 setup-server.sh 的 cron 块，不要只改 crontab。
 - 镜像必须同时复制 `deploy/digest/`、`deploy/discount-digest/` 与 `src/lib/`：日报脚本在容器内 import 四个 `src/lib/*.ts` 纯函数，而 standalone 产物不含 `src/`；任一 COPY 漏掉 cron 都会 `ERR_MODULE_NOT_FOUND`。本地 8 项门禁不覆盖容器内路径，必须在容器内跑一次 `--dry-run` 才算验收。
-- 未配置 QMSG_KEY/QMSG_GROUP 时真实发送返回退出码 2（不静默成功），日志会写明缺配置；dry-run 无凭证仍可验证选品与文案。
+- `QMSG_*` 与 `ONEBOT_*` 均不可用（缺失或格式非法）时，真实发送返回退出码 2（不静默成功），日志会写明双通道配置不可用；仅缺 `QMSG_*` 但有合法 `ONEBOT_*` 时直走 OneBot，Qmsg 配置存在但发送失败时回退 OneBot；两条通道都发送失败返回退出码 1 且不写幂等标记。dry-run 无凭证仍可验证选品与文案。
 - 文本显式到手价优先于库内 `price`（用户选定的口径）。若正文推荐位混入别的商品「券后价」而库内价不同，可能选错价；发现后由后台撤下或修数据，不要改成用库内价覆盖文本价。
 - `src/lib/discount.ts` 由另一 agent 按 `rankByDiscount(rows, limit?) -> RankedDeal[]` 接口提供；本轮该文件已落地，`tests/discount-rank.test.ts` 19/19 通过。本地未读生产 `data/**` 跑脚本 dry-run，容器内 dry-run 与真发仍按 `docs/人工待办.md` 验收。
-- 2026-12-09 故障：生产 `.env.local` 只有 `ONEBOT_*`、缺 `QMSG_KEY/QMSG_GROUP`，脚本在配置分支直接 `return 2`，日志显示 `QMSG_KEY / QMSG_GROUP 未配置或格式不合法`。这不是 Qmsg 业务失败，也不进入发送/幂等；补配置后必须 `docker compose --env-file .env.local up -d` 重建容器。详见 `docs/BUG经验录.md` 第九十五章。
+- 2026-12-09 故障：生产 `.env.local` 只有 `ONEBOT_*`、缺 `QMSG_KEY/QMSG_GROUP`，当时脚本在配置分支直接 `return 2`，日志显示 `QMSG_KEY / QMSG_GROUP 未配置或格式不合法`。这不是 Qmsg 业务失败，也不进入发送/幂等；补配置后必须 `docker compose --env-file .env.local up -d` 重建容器。已实现 OneBot 回退，待部署后真机验收（本轮改动尚未提交、未部署，不能据此认为生产 17:00 已恢复）。详见 `docs/BUG经验录.md` 第九十五章。

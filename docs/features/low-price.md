@@ -59,7 +59,7 @@ sudo tail -n 50 /var/log/xianbaoju-low-price-digest.log
 ## 不变量（改动前必读）
 
 1. **正文固定两段**：`线报局今日最低价：${清洗后的标题}\n${站点}/p/${id}`。标题去控制字符、折叠空白、按码点截 200 字；站点必须 `http(s)://` 开头且无空白/控制字符，链接原样拼接，不做 URL 编码；标题清洗后为空或站点不合法则跳过。
-2. **必须 `auto_escape=true`**：标题里的 CQ 码按纯文本发送，防止群消息注入。`src/lib/qq-notify.ts` 只在末尾追加 OneBot 函数，17:00 的 Qmsg 3.0 函数保持原样，不得顺手改动。
+2. **必须 `auto_escape=true`**：标题里的 CQ 码按纯文本发送，防止群消息注入。`src/lib/qq-notify.ts` 的 Qmsg 函数仍保留并优先用于 17:00，但已实现缺配置/失败回退 OneBot；不得删除 Qmsg，也不要再写「仅 Qmsg」或把回退路径改回单通道。
 3. **候选口径固定**：近 24h、`status='published'`、未高置信过期、`invalid_score < INVALID_HIDE_SCORE`、`price > 0`、`price_flag <> 'suspect'`，并 `JOIN channels` 排除孤儿帖；页面与 cron 共用 `lowPriceCandidatePredicate()`，**候选集不设 SQL LIMIT**，第一名只由完整候选集上的 `rankLowestPrices(rows, 1)` 决定。
 4. **成功判定严格**：HTTP 200 且 JSON `status === "ok"` 且 `retcode === 0` 且 `data.message_id` 为正整数；401/403 等非 200 直接失败。10 秒超时，错误文案只给固定脱敏串，绝不含 token 或完整 URL。
 5. **配置校验**：群号沿用 Qmsg 正则 `^[1-9]\d{4,11}$`；`ONEBOT_API_BASE` 默认 `http://host.docker.internal:5700`，明文 http 只允许 `localhost` / `127.0.0.1` / `::1` / `host.docker.internal`，其他域名必须 https；禁止 userinfo / query / hash，并去掉尾斜杠。`ONEBOT_TOKEN` 可为空。
@@ -68,7 +68,7 @@ sudo tail -n 50 /var/log/xianbaoju-low-price-digest.log
 
 ## 已知坑
 
-- Qmsg 3.0 禁 URL，已不再用于本任务；旧 Qmsg 函数仍服务 17:00 最划算日报，不要删除或改造。最低价日报依赖用户自建 OneBot，机器人必须先入群 `1070858812` 并启用 HTTP API。
+- Qmsg 3.0 禁 URL，已不再用于本任务；17:00 最划算日报仍优先使用保留的 Qmsg 函数，但 2026-12-10 已实现 Qmsg 缺配置/失败回退 OneBot，不要删除 Qmsg，也不要再写「仅 Qmsg」。最低价日报依赖用户自建 OneBot，机器人必须先入群 `1070858812` 并启用 HTTP API。
 - `host.docker.internal:5700` 是容器侧地址，需要 compose 的 `extra_hosts: ["host.docker.internal:host-gateway"]`（由部署编排负责）；机器人只监听 `127.0.0.1:5700` 时容器访问不到，必须监听 `0.0.0.0:5700` / docker 网关地址或在宿主做反代，并启用 token + 防火墙限制来源。若机器人跑在别的机器，必须走 https 域名，不能写明文 http 公网地址。
 - `.env.example` 在本次 writeAllow 之外，不能写；`ONEBOT_API_BASE` / `ONEBOT_TOKEN` / `ONEBOT_GROUP_ID` 只写进生产 `/srv/xianbaoju/.env.local`。`ONEBOT_TOKEN` 不通过 `docker exec -e` 传，避免出现在 `ps` 参数里。
 - `/etc/cron.d/xianbaoju-low-price-digest` 由 `deploy/setup-server.sh` 生成；手工改过会被下次重跑 setup-server.sh 覆盖，要改脚本本体或 setup-server.sh 的 cron 块。日志 touch/chmod 也在 setup-server.sh 里。
