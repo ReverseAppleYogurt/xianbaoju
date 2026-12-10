@@ -4,7 +4,7 @@
  * 记录（固定不变量，便于复现）：
  * - 固定种子 SEED = 0x20261210（mulberry32）
  * - 生成组数 CASE_COUNT = 24
- * - 每组业务断言 ASSERTIONS_PER_CASE = 25（另有 1 条断言计数自检）
+ * - 每组业务断言 ASSERTIONS_PER_CASE = 26（另有 1 条断言计数自检）
  * - 顶层用例数 = 24 组 + 1 个可复现性用例 = 25
  * - 全程零真实网络：gateway transport / resolveShortLink / assertPublic 全部注入
  */
@@ -31,7 +31,7 @@ import {
 
 const SEED = 0x20261210;
 const CASE_COUNT = 24;
-const ASSERTIONS_PER_CASE = 25;
+const ASSERTIONS_PER_CASE = 26;
 
 /* ---------------- 公共夹具（与 tests/affiliate.test.ts 同风格） ---------------- */
 
@@ -455,7 +455,7 @@ function resolverFor(spec: GeneratedCase, calls: string[]): ResolveShortLink {
   };
 }
 
-/* ---------------- 固定种子正文：每组 25 条断言 ---------------- */
+/* ---------------- 固定种子正文：每组 26 条断言 ---------------- */
 
 const CASES = generateCases();
 
@@ -473,7 +473,7 @@ for (const spec of CASES) {
     );
     checkEqual(tally, embeddedTargetOf(spec.wrapper), spec.wrapperTarget, "wrapper 无网络解包");
 
-    // 11 条主链路断言：上限 / 转化 / 上游归因 / 归一化去重 / 丢弃项 / 门控。
+    // 12 条主链路断言：上限 / 转化 / 解回落地页绑定 / 上游归因 / 归一化去重 / 丢弃项 / 门控。
     const gateway = recordingTransport((req) => gatewayResponse(req, spec.mode, spec.ourClickUrl));
     const resolverCalls: string[] = [];
     const results: AffiliateLink[] = await convertAffiliateLinks(spec.body, {
@@ -498,6 +498,11 @@ for (const spec of CASES) {
       tally,
       converted.some((link) => link.targetUrl === spec.ourClickUrl),
       "至少一条 target 是我方 clickURL"
+    );
+    check(
+      tally,
+      results.some((link) => link.rawUrl === spec.resolverMap.get(spec.tokens.known)),
+      "resolver 解回的官方落地页必须作为转链输入出现在结果中"
     );
     check(tally, new Set(keys).size === keys.length, "归一化去重后不能有重复行");
     check(
@@ -579,11 +584,11 @@ for (const spec of CASES) {
 
 /* ---------------- 可复现性用例 ---------------- */
 
-test("固定种子可复现：seed=0x20261210，24 组，每组 25 条断言，总计 25 个用例", () => {
+test("固定种子可复现：seed=0x20261210，24 组，每组 26 条断言，总计 25 个用例", () => {
   assert.deepEqual(generateCases(), CASES, "同一 SEED 必须生成完全一致的正文与映射");
   assert.equal(SEED, 0x20261210);
   assert.equal(CASES.length, 24);
-  assert.equal(ASSERTIONS_PER_CASE, 25);
+  assert.equal(ASSERTIONS_PER_CASE, 26);
   assert.equal(CASES.length + 1, 25, "24 组用例 + 1 个可复现性用例");
   assert.equal(new Set(CASES.map((item) => item.index)).size, CASES.length, "组号唯一");
 });
