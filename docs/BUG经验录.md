@@ -5293,3 +5293,69 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 102.10 一句话
 
 > 上游短链的正确姿势是跨账户两步：先解析回官方落地页（白名单窄、候选有硬上限、无网络解包优先），再用自有账号转链；union-click 这类「自家输出域」只能拦存量输入，绝不能进网关返回值校验。
+
+## 一百零三、把「写好的能力」真正推上线：PR 路线、随机用户模拟测试与线上只读验收（2026-12-10）
+
+> 第一百零二章留了一个尾巴：短链解回代码已在 `fb0dfd9`，但 PR 未开、CI/Docker/E2E/CD 未对同一 SHA 跑过，本地 139/139 不构成放行证据。本轮把这段收尾补齐——用 PR 绕过被并发 worktree 占用的 master，合并后补随机用户模拟测试与线上只读验收，最终以 `7d99580` 五路全绿 + 生产锚点对齐结案。本章只记「从代码写好到线上可验证」这一段的事实与判据，机制细节仍看 102 章。
+
+### 103.1 收尾目标与基线
+
+- 102 章结束态：功能提交 `fb0dfd9`（父 `1a18188`）已在 `origin/feat/continue-20261210`，PR 未开，四路流水线对该 SHA 未运行。
+- 本轮基线：`feat/continue-20261210` @ `6ef4c56`，提交链 `6ef4c56`（W1 补强）← `a4fa646`（fuzz）← `0220c70`（docs 刷新）← `3d10ae6`（merge `origin/master` `853fa66`）← `1a55483` ← `fb0dfd9`。
+- 角色仍按 Root / Coder / Tester / Validator / Reader 分离；任务契约 88 份全部通过校验（0 失败），校验器 self-test 14/14。
+- 目标不是「再写一遍代码」，而是把 102 章列的三条未覆盖项（PR/CI、测试接线、线上验收）逐条变成可复跑的现场证据。
+
+### 103.2 master 被别的 worktree 占用：不抢引用，改走 PR
+
+- 现场：`master` 被 `xbj-admin-gate` worktree 占用（`ac452dd`，且含他人改动）。任何 `checkout master` / `reset` / `update-ref` 都会踩到别人的工作树。
+- 做法：留在 `feat/continue-20261210`，`merge origin/master`（基线 `853fa66`，得合并提交 `3d10ae6`），在 feat 侧解决冲突后推分支，再开 PR #37 由 GitHub 端合并。
+- 结果：PR `mergeable=true`，`verify` / `docker-verify` 双 success，合并产出 `7d99580`（父为 `6ef4c56` + `853fa66`）；本地始终没有切换或改写 `master` 引用。
+- 可迁移判据：**一个本地分支被其他 worktree 检出时，它不是「你的」引用**——不要强抢，改在自有分支合并基线并走 PR，让远端完成合并；冲突解决发生在内容层，不发生在引用层。
+
+### 103.3 合并验收口径：功能内容保留，而不是 README 字面 blob 相等
+
+- 8 个功能文件中 7 个与 `fb0dfd9` 逐字节一致（`docs/features/affiliate.md`、`scripts/affiliate-backfill.mjs`、`src/lib/{affiliate,inbound-links,shop-link}.ts`、`tests/{affiliate,inbound-links}.test.ts`，blob 全同）。
+- `README.md` 合并后 blob `b4d4c56`，与 `fb0dfd9` 的 `5598009` 不等：master 的 `edd43c0`（#55 依赖审计巡检）非重叠地改了 README 的审计说明行，自动合并把 feat 的「204 例测试」行与 master 的审计行都保留了下来。
+- 判据：`git diff origin/master..HEAD -- README.md` 只有一个 hunk（`105 例` → `204 例`），即只有功能相关差异；若强行把 README 还原成 `fb0dfd9` 的 blob，PR 里就会**回退他人的 master 改动**。
+- 可迁移判据：合并验收要比「功能内容是否保留」，不是比「整文件 blob 是否等于功能提交」；**为一个文件的字面相等去回退别人的改动，是把 merge 变成 revert**。
+
+### 103.4 HANDOFF 自指延迟：合并提交内写不进自己的 SHA
+
+- `handoff-status.mjs --check` 允许「记录 HEAD 是现场 HEAD 的祖先」（因为写文档本身会让 HEAD 前进），但落后超过 20 个提交（`MAX_STALE_COMMITS=20`）会非 0 退出；合并提交无法在自己的树里记录自身 SHA。
+- 处置：先在合并提交里沿用父快照，合并完成后单独做一次**只动 `docs/HANDOFF.md`** 的提交，用 `handoff-status.mjs --write` 重新采集真实 HEAD。本轮链条即 `3d10ae6`（merge）→ `0220c70`（docs 刷新）。
+- 可迁移判据：**自指 SHA 只能靠「后置一次提交」解决**，别在 merge commit 里伪造；刷新提交保持纯文档，避免把代码和快照混在一个 diff 里。
+
+### 103.5 随机用户模拟测试：不变量比样例更重要
+
+- 新增 `tests/shortlink-fuzz.test.ts`：固定种子 `SEED=0x20261210` + 自带 `mulberry32`，24 组随机正文（jd / tb / pdd 三种模式轮转），每组 26 条断言，零触网（resolver / 网关全部注入 mock）。
+- 覆盖的不变量：① 输出 ≤ 8 条且去重；② `targetUrl` 不得是上游归因链；③ 主站数字 SKU 在 sceneId=1 下走 `scene2_required` 降级、零网关调用；④ 三家 provider 未配置时零请求；⑤ 非白名单短链域与非官方落地页不产生候选。
+- 定向单测总量：`inbound-links` 6/6 + `affiliate` 44/44 + `shortlink-fuzz` 25/25 = 75 例全绿（本轮复跑 exit 0）。
+- Validator 独立复核抓到 W1 弱断言：gateway mock 恒返回同一 `clickURL`，主场景「解回后转链」原先只断言「结果包含期望值」——在 mock 恒定输出下这可能是**恒真断言**；补一条 `results.some(r => r.rawUrl === resolverMap.get(tokens.known))`，把解回输入与转链输出真正绑定，断言计数 25 → 26。
+- 可迁移判据：**mock 恒返回固定值时，「包含期望值」类断言必须补一条「输入→输出」绑定**，否则测试只证明 mock 会返回常量。
+
+### 103.6 线上只读验收：先 resolve-only，再谈写库
+
+- 生产容器只带 `backup.mjs`，回填脚本在宿主机 `/srv/xianbaoju/scripts`；生产库仅 root 可读，必须走 sudo 宿主机 node：
+  `sudo -n env DB_PATH=/srv/xianbaoju/data/zhxb.db node --experimental-strip-types scripts/affiliate-backfill.mjs --resolve --limit 20`
+- 实测：候选 20 条，21 条 `u.jd.com` 短链全部跟随解回官方落地页（活动页 `pro.m.jd.com`、商品页 `item.jd.com`、券页 `jingfen.jd.com/item?u_act_p=coupon` 分类正确）；`converted=0 / unresolved=0 / failed=0 / duplicate=0`。
+- `converted=0` 不是失败：`--resolve` 只解回、不写库、不产推广链，写库必须显式 `--apply`；本轮刻意不做。
+- 可迁移判据：**线上验证先用只读模式拿真实输入**，确认解回形态与分类正确后，才讨论是否 `--apply` 写生产库（写前先备份、小批量）。
+
+### 103.7 放行证据：五路全绿 + 生产锚点对齐
+
+- PR #37：`mergeable=true`，checks `verify=success` / `docker-verify=success`，0 失败。
+- master @ `7d99580`：CI / Docker / E2E / Security audit / CD 五路 workflow 全部 success。
+- 生产锚点：`.deploy-anchor` `HEAD=7d99580 SOURCE=cd-7d99580 DEPLOYED_AT_UTC=2026-12-10T15:32:49Z`；`scheduled-deploy.last` `sha=7d99580 ok=1 window=113s active=ciying-web`；`bluegreen.active=ciying-web|3000`；健康检查本地 3000 与公网均 200。
+- 证据包：`artifacts/shortlink-deploy-verify-20261210.md`（本轮已落盘）。
+- 判据：**「合并绿」「部署绿」「线上锚点等于合并 SHA」三件事要分别取证**；`health=200` 只证明进程活着，锚点 SHA 才证明跑的是这一版。
+
+### 103.8 未覆盖项与建议
+
+1. **历史帖回填未做**：含 `3.cn` 等短链的存量帖要 `--apply` 才会写入我方推广行。建议先备份生产库，再小批量 `--apply --limit 50`，逐批核对 `converted` 与 302。
+2. **fuzz 与 inbound 测试未进 `npm test`**：`tests/shortlink-fuzz.test.ts`、`tests/inbound-links.test.ts` 不在 `package.json` 的 `scripts.test` 显式清单里，常规 `npm test` 不会跑。建议由人类决定是否接线（改 `package.json` 属受保护范围，本轮不动）。
+3. **短链白名单只有 7 个域**：`3.cn` / `t.cn` / `dwz.cn` / `url.cn` / `suo.im` / `sourl.cn` / `w.url.cn`，非白名单一律不跟随（防 SSRF）。若确有新域需求，建议按「安全评审 → 加白名单 → 补零请求/边界测试」的顺序扩展。
+4. **佣金到账未验证**：站内 302 到 `union-click` 只证明转链成功，佣金要 T+7 / T+15 按 `post_<id>` / `adzone` 报表对账。建议上线后按周对账，别把 302 当收入。
+
+### 103.9 一句话
+
+> 能力上线的收尾不在代码里：master 被别的 worktree 占着就走 PR，合并验收看「功能内容保留」而不是 README 字面 blob；自指 SHA 靠合并后一次纯文档提交补齐；随机测试要把输入绑定到输出，线上验收先用 resolve-only；最后用「PR 双绿 + master 五绿 + 生产锚点等于合并 SHA」三张证据结案。
