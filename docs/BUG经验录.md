@@ -5167,3 +5167,67 @@
 ### 100.9 一句话
 
 > 遇到「PR 没有 CI」先看 mergeable，遇到「同样的代码」先看 patch-id；冲突用合并基线解，不用硬 merge，更不要重复实现一遍。
+
+## 一百零一、上游任意短链的归一化：先解回官方落地页，再用自有账号转链（2026-12-10）
+
+> 存量正文里大量商品链接是上游短链（t.cn / dwz.cn / 3.cn / url.cn / suo.im / sourl.cn / w.url.cn）和来源站同源中转页，既不是可用落地页，也没法用自有联盟账号转链。修法是「跨账户」两步：先解析回官方落地页，再走自有联盟账号转链；同时 union-click.jd.com 只能进 shop-link 的存量拦截，绝不能进联盟网关的返回值校验，否则会拒掉自家 clickURL。
+
+### 101.1 现象：存量正文短链既打不开也转不了链
+
+- 转发文案 / 来源页把商品页塞进 t.cn、dwz.cn、url.cn、3.cn 这类短链，现状链路只解析 `u.jd.com`（provider 自行跟随）与来源站同源 `/link|/go/<数字>` 中转页。
+- 这类链接两个下场：给用户的是「上游中转页」而非商品页；给联盟的是「无法用自有账号归因的 URL」，佣金归上游。
+- 目标形态：**上游任意短链 → 解析到官方落地页 → 用自有联盟账号转链**。解析只认「能不能跟随、能不能无网络解包」的判定，佣金归属判定另算。
+
+### 101.2 设计：判定层与网络层分离 + 候选解析的硬上限
+
+- 新增 `src/lib/inbound-links.ts`：**纯函数判定层，零 env、零网络**，因此可被 `"use client"` 组件与 edge 侧安全引用；真正发请求的跟随放在 `affiliate.ts`。
+- 短链域白名单刻意窄（3.cn / t.cn / dwz.cn / url.cn / suo.im / sourl.cn / w.url.cn），只列真实见过的域，任意第三方 URL 一律不跟随；`u.jd.com` / `tb.cn` / `s.click.taobao.com` / `uland` / `p.pinduoduo.com` 不进白名单——这些由既有 provider 自行解析，本层再跟一次只会重复计费。
+- `resolveInboundCandidates` 的参数全部落成硬约束：
+  1. 候选 = 正文 URL 字面量（≤ `AFFILIATE_MAX_LINKS`=8）∪ `extraUrls`，正文在前、去重保序；
+  2. 无网络优先：已知短链 / 同源中转页先 `embeddedTargetOf` 解包 `?url=`（最多两层 wrapper），目标直接过官方落地页白名单就收集，不发请求；
+  3. 否则仅对「已知短链域或同源中转页」发起跟随，每候选最多 1 次 resolver、1200ms 超时，`Promise.all` 并发保序、单条失败只丢自己，**整轮 resolver 调用 ≤ 8 次硬上限**；
+  4. 解析结果必须落在官方落地页白名单（京东 item/pro/活动页、京粉 detail、淘系/拼多多商品页），上游归因链（u.jd.com / 3.cn / tb.cn / s.click / uland / p.pinduoduo）一律丢弃；
+  5. `stripTrackingParams` 归一化判重：utm/spm 差异不能产生两行转链输入。
+- 三家 provider 配置顶层一次读取；**未配置时保持零请求**，不因解析层升级而新增外呼。
+
+### 101.3 关键教训：union-click.jd.com 不能进 `isUpstreamAffiliateUrl`
+
+- `union-click.jd.com` 是京东联盟的**真实点击域**——自有账号转链成功的 clickURL 本身就落在这个域上。
+- 联盟网关 `validateTargetUrl` 走 `isUpstreamAffiliateUrl` 校验返回值：若把 union-click 纳入「上游归因链」全量拦截，**自家转链结果会被网关全部拒绝**，表现为「转链全部失败但本地测试绿」。
+- 正确落点：union-click 只进 `shop-link.ts` 的 `UPSTREAM_AFFILIATE_HOSTS`，且只拦「provider 判空之后的存量上游链」路径（`/go`、`/jump`、`pickShopLink`、`linkLabel`、ingest fallback）；`isNonJdUpstreamAffiliateLink` 后缀匹配连 `promo.union-click.jd.com` 这类子域一起挡。
+- 可迁移判据：**同一个域名在不同链路里身份不同**——对「存量外部输入」它是上游链要拦，对「自家网关输出」它是合法结果要放。拦截必须按链路分层，不能一个谓词管到底。
+
+### 101.4 判定口径的四个细节
+
+1. `3.cn` 明确 `isProviderHandledUrl=false`：它不是 provider 可解析的形态，必须由 inbound 层跟随；漏掉它会变成「既没人跟、也没人转」的死链。
+2. 正文 URL 截断正则排除 `\u4e00-\u9fff` 与 `jd-union.ts` 的 `JD_DIRECT_RE` 同口径：否则「…/A6abc今天10点开抢」会把中文吞进 URL，短链跟随必然失配。
+3. 已知短链域尾巴上的 `@昵称` 单独截断（`https://t.cn/A6abc@Tom`），但 query 里的 `@` 是合法字符不能误伤；path 为 `/` 的不算短链，避免误伤官网首页。
+4. 回填脚本 `affiliate-backfill.mjs` 的候选 SQL 补 6 个通用短链域时**带协议前缀 LIKE**（`http://suo.im/%` 形态），防 `test.cn` 之类子串误伤。
+
+### 101.5 测试卫生：既有断言零改动
+
+- 新增 `tests/inbound-links.test.ts` 6 例（抽取截断、@昵称、同源中转、两层解包、白名单边界）+ `tests/affiliate.test.ts` 8 例（候选上限、无网络解包、归一化判重、provider 互斥）。
+- 既有用例仅补**顶层 `resolveShortLink: async () => null` 注入**防触网——不在 CI 里发真实网络请求是硬规则；断言零删改，独立 Validator 逐 hunk 确认，且 `jd-union-pure.ts` 零 diff。
+
+### 101.6 过程经验：多角色契约与 429 重试
+
+- 本轮沿用 Root / Reader / Coder / Validator / Supervisor / Reporter 六角色，任务契约 6 份全部通过 `scripts/validate-agent-task.mjs --dir` 校验（exit 0）后才派发；Coder 与 Validator 不同实例，评审独立性保住。
+- 派发中途 API 连续 429：正确做法不是换角色硬猜，而是**换新 agent 实例重试同一任务**；重试实例从契约与已落盘的 Reader 产出续做，不重复调查。
+- Supervisor 复核出 2 处偏差（候选上限表述、SQL 误伤说明），Coder 修正后复检归零——监督发现的问题必须在同一轮闭环，不留到「下次注意」。
+
+### 101.7 证据与当前状态
+
+- 代码提交 `fb0dfd9`（8 文件，+694/-62）：`README.md` 测试计数 105→204、`docs/features/affiliate.md` 新章节、`scripts/affiliate-backfill.mjs`、`src/lib/affiliate.ts`、`src/lib/inbound-links.ts`、`src/lib/shop-link.ts`、两个测试文件。
+- 本地验收：定向 5 文件 139/139、回归 79/79 与 86/86、`npm run verify:constraints` PASS（4 条既有 cjx8 warn）、`tsc --noEmit` exit 0、prettier --check 通过、`node --check` 通过。
+- 已推送 `origin/feat/continue-20261210`；**该分支的 PR 尚未开出，CI/Docker/E2E/CD 对 `fb0dfd9` 尚未运行**——本地全绿不构成放行证据，合并前必须走干净 runner 四绿。
+- 本章文档按跨账户流程提交：独立 worktree 分支 → PR → 四 workflow 绿 → 合并 → HANDOFF 刷新。
+
+### 101.8 未覆盖项与建议
+
+1. **`fb0dfd9` 的 PR 未开、CI 未跑**：建议尽快开 PR（compare URL：`https://github.com/ReverseAppleYogurt/xianbaoju/compare/master...feat/continue-20261210`），等 CI/Docker/E2E 同 SHA 全绿再合并；佣金功能在合并部署前不会生效。
+2. **转链输入口径仍有边界**：京东只认 sceneId=1 的活动页 / 京粉 detail（sceneId=2 主站 SKU 无佣金是用户 2026-12-09 既定取舍，见 91 章）；淘宝需权限、拼多多未配置、api-contract 41 例本地 env 失败需生产构建由 CI 判定。
+3. **短链解析的可观测性**：目前解析失败只丢自己不落日志，建议后续给 `resolveInboundCandidates` 补计数指标（候选数 / 跟随数 / 落白名单数），否则线上「为什么没转链」仍要靠猜。
+
+### 101.9 一句话
+
+> 上游短链的正确姿势是跨账户两步：先解析回官方落地页（白名单窄、候选有硬上限、无网络解包优先），再用自有账号转链；union-click 这类「自家输出域」只能拦存量输入，绝不能进网关返回值校验。
