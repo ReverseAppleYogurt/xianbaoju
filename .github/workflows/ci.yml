@@ -44,7 +44,8 @@ jobs:
           changed=true
           if [ -n "${DIFF_BASE_SHA}" ]; then
             if files=$(git diff --name-only "${DIFF_BASE_SHA}...HEAD" 2>/dev/null); then
-              if ! printf '%s\n' "$files" | grep -Eq '^package(-lock)?\.json$'; then
+              # (^|/) 同时匹配根目录与子目录的 package.json / package-lock.json（monorepo 场景）
+              if ! printf '%s\n' "$files" | grep -Eq '(^|/)package(-lock)?\.json$'; then
                 changed=false
               fi
             fi
@@ -86,6 +87,11 @@ jobs:
         run: node scripts/check-constraints.mjs --json --out artifacts/constraints-trust-root.json
         env:
           DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+
+      # 2026-12-10 方案 D（#55 加固 PR-1）：经验索引与现场一致性机器校验。
+      # 经验文档（BUG经验录 / ci-suggestions / features）改动未同步 docs/EXPERIENCE-INDEX.md 时打红。
+      - name: 经验索引门禁
+        run: node scripts/experience-index.mjs --check
 
       # 外循环：单一入口跑完全部判定，并把每步退出码/耗时/日志落盘成 artifacts/。
       # 不再拆成多个 step —— 防止有人只重跑某一步就宣称"CI 绿"。
