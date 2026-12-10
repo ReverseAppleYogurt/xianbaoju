@@ -103,8 +103,10 @@ jobs:
           # 全局设置会透传给单测，让 freshDb() 种入演示数据导致 23 例假红。
 
       # 放行证据门禁（2026-11-16 扫描 B1）：verify --full 刚产出的证据包必须满足
-      # mode=full / ok / failed=0 / skipped=0 / 14 步齐全 / gitCommit==HEAD，
+      # mode=full / ok / failed=0 / skipped=0 / 16 步齐全 / gitCommit==HEAD，
       # 防止把 --only 或 0 字节证据当「全绿」。CI 内 git rev-parse 可用，锚点自洽。
+      # 2026-12-10（#55 加固 PR-4）：步数口径从 14 修正为 16（2026-12-07 找回密码
+      # E2E 纳入 --full 后 verify.mjs 实际 16 步，check-evidence REQUIRED_STEPS 同为 16）。
       - name: 放行证据门禁（四件套机器校验）
         run: node scripts/check-evidence.mjs
 
