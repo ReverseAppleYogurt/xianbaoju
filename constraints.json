@@ -299,6 +299,20 @@
         "expiresAt": "2027-06-30",
         "reason": "#55 audit 门禁与外部 advisory 漂移解耦（方案 B）：PR 只在改动 package.json/package-lock.json 时做阻断式审计，master push 与每日 schedule 由新增 security-audit.yml 全量巡检并留存 JSON 证据。只调整阻断时机，不降低 audit-level、不删除审计步骤、不放宽 rules 数组或 tests 断言。",
         "source": "用户 2026-12-10 在根治方案选择中明确选 B「仅依赖变更时阻断（推荐）」；本条目为人类授权留痕（ci.yml 的机器保护是 check-diff-scope 的 CI_ANCHORS 五块，audit step 不在其中）。"
+      },
+      {
+        "files": [
+          ".github/workflows/ci.yml",
+          ".github/workflows/security-audit.yml",
+          "scripts/check-diff-scope.mjs",
+          "scripts/check-diff-scope.negative.mjs",
+          "scripts/experience-index.mjs"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2026-12-10",
+        "expiresAt": "2027-06-30",
+        "reason": "审计门禁加固（#55 残余风险②③④⑤，只加强不放宽）：① 把 ci.yml 两个「依赖漏洞审计」step 纳入 check-diff-scope 的 CI_ANCHORS 逐字保护；② 把 security-audit.yml 与 experience-index.mjs 纳入 trustFiles；③ experience-index --check 由两行 marker 升级为整文件与生成结果逐字节比对；④ deps 检测支持子目录 package.json；⑤ 修正 evidence-gate 注释里的步数口径。不删除审计步骤、不降低 audit-level、不放宽 rules 数组或 tests 既有断言。",
+        "source": "用户 2026-12-10「按推荐继续。多 agent，Root/Reader/Coder/Validator/Supervisor/Reporter 全角色分离」明确要求按推荐继续；审批条目先单独提交并推送，判定器/工作流改动后提交，禁止同一提交自批。"
       }
     ],
     "mustExist": [
