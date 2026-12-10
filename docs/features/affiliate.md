@@ -115,3 +115,12 @@ npm run affiliate:report -- --days 7         # 只读报表
 - 自检：`npm run affiliate:check` 会打印「唯品会 已启用（PID 已配置；API 转链未接入）/ 未启用」；PID 按脱敏规则显示，不回显完整值。
 - 范围边界：本次只接入 PID 配置与可见性，不新增 `AffiliateProvider` 枚举、不改 `post_links` 语义、不调用唯品会 API，也不产生推广链接。媒体与推广位已在唯品会联盟后台审核通过，但完整 API 转链仍缺企业开发者认证、商务审核与 OAuth 授权，需另立变更。
 - 部署 env：需在本地 `.env.local` 与生产 `/srv/xianbaoju/.env.local` 设置上述两项；`.env.example` 同步待补（该文件属禁读路径，需人类确认后再改）。
+
+## 抖音联盟接入现状（2026-12-10）
+
+- 当前代码只识别抖音商品域：`src/lib/shop-link.ts` 的 `SHOP_HOSTS` / `HOST_PLATFORMS` 与 `src/lib/post-platforms.ts` 已有抖音映射；`src/lib/affiliate.ts:273` 的三路并行只有京东、拼多多、淘宝，没有抖音 provider。
+- 官方电商 CPS 在抖店开放平台/精选联盟开放平台，不在 `developer.open-douyin.com`；平台超管认证只给应用管理权，不等于电商 API 权限。
+- 个人主体：抖客工作台可实名入驻并手动转链；官方 API 需企业/个体工商户应用、权限包与抖客角色授权；服务商接口定向邀约，仅团长可申请自研接口。
+- 第三方聚合：大淘客主、好单库备；穿山甲是上游，API 有流量备案与佣金考核，不作个人起步方案。
+- 落地约束：短位归因参数需先设计到 `postId` 的映射；只把 H5 链接写入 `post_links`；未配置零请求；method 不猜；密钥只进服务端 env。
+- 完整决策与判据见 `docs/BUG经验录.md` 第九十九章。
