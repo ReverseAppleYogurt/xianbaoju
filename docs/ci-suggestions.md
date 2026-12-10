@@ -914,3 +914,16 @@
 - **建议约束**：① 落地统一备份入口 `deploy/backup-env.sh`：接收源 `.env.local`，用 `mktemp -d -p /srv/xianbaoju/.deploy-backup env-<ts>-XXXX` 生成目录、`install -m 600` 写入，stdout 只打印归档路径，禁止在 `$APP_DIR` 顶层留 `.env*`；配套文档（`AGENTS.md`/`docs/CD-AUTOMATION.md`）把「改线上 `.env` 前先备份」的命令换成该脚本。② 增强可诊断性：`verify-deployment.sh` 的 `check()` 在 FAIL 时打印 `env_leaks()` 命中的具体路径（不改白名单语义、不放宽门禁、不删负测），使下次复发从日志即可定位。③ 若人类认可，把「顶层禁止 `.env.local.bak-*`」写成 `constraints.json` 的 block 规则或 `scripts/backup-drill.mjs` 的前置检查（规则数组与检查严格度仅人类可改，AI 只出文本）。
 - **豁免风险**：备份脚本写 `.deploy-backup/env-*` 子目录会被现有 `env_leaks()` prune，合法；但须确保脚本本身不被 CD 包覆盖（顶层 `deploy/` 已在 CD 归档排除清单内，脚本需人工 scp 到服务器并 `chmod 755`）。诊断增强只打印路径不打印内容，避免密钥泄露；若路径含敏感词也应只输出 basename。禁止以「减少误报」为由把 `.env.local.bak-*` 加进白名单——那会掩盖真泄漏，违反 `constraints.json` 的「不放宽扫描严格度」。
 - **当前状态**：本次未改 `cd.yml` / `verify-deployment.sh` / `check-cd.mjs`（后两者属信任根，需先有审批条目）；现场归档与自检已做，建议单交人落地。证据：`artifacts/gh-codeql-workflow-20261209.md`、CD #103/#104 job 日志、SSH 现场输出。
+
+---
+
+## #54 CI 建议单：`npm audit` 阻断纯文档 PR，依赖漏洞第 4 次同类复发（2026-12-10，AI 提；交人落地）
+
+- **复发问题**：同类「外部 advisory 数据库新增漏洞导致 `ci.yml` 的 `npm audit --audit-level=moderate` 步骤红」第 4 次出现（前见 #25 picomatch、#42、#43 minimatch）。本次纯文档 PR #24（97.7 勘误，仅 `docs/BUG经验录.md` +7 行）触发 CI run `48469763173`，`verify` job step 13「依赖漏洞审计（生产依赖）」与 step 14「依赖漏洞审计（全量，含 dev）」exit 1，同一 run 的 Docker `48469763063` success，`verify-evidence` artifact 内 `verify-*.json` 为 `mode=full ok=true` 且无失败步骤——失败与文档改动无关，纯粹是 audit 上游数据变化。根因层级：外部依赖/供应链，非本仓库代码。
+- **现场证据**：本地 `npm audit --audit-level=moderate` 实测 `total=5 moderate=4 high=0 critical=0`：`cheerio`（直接依赖）`cheerio-select` `css-select` `css-what`；`cheerio` 修复需 **major** 升到 `0.22.0`（`isSemVerMajor=true`）。CI run `48469763173` / Docker run `48469763063`；证据 `artifacts/verify-ci-d4f7027.zip` 内 `verify-20261210-040959.json`。PR #24 https://github.com/ReverseAppleYogurt/xianbaoju/pull/24 。
+- **建议约束（三选一，推荐 A）**：
+  - **A（推荐）**：把 audit 从「阻断合并」降为「独立定时巡检 + 告警」。`ci.yml` 只在 `push master` 与 `schedule` 跑 `npm audit`，`pull_request` 不跑；新增独立 `security-audit.yml` 每日跑一次，红则开 issue/通知。理由：audit 依赖外部 advisory 库，随机日漂移，作为 PR 门禁会把所有纯文档/无关 PR 一起打红，放行信噪比低。
+  - **B**：升级 `cheerio` 到 `0.22.0`（major，API 破坏面需评估 `src/lib` 中 cheerio 用法与回归），并长期 `overrides` 锁定修复版；治标但每次上游新漏洞仍会复发。
+  - **C**：保持现状，把「audit 红」列为已知外部噪声，人工在放行时按 `verify-*.json ok=true` 豁免 audit 步骤，并在交付包留痕。风险：与 `constraints.json` boundaries「不得只凭局部证据放行」冲突，不推荐长期使用。
+- **豁免风险**：把 audit 移出 PR 门禁会让新引入的**直接依赖漏洞**延迟发现；缓解是保留每日巡检 + `package-lock.json` 变更时强制跑一次 audit。升级 cheerio 需回归 `content-guard` / HTML 解析相关测试，避免 major 升级引入 XSS 面变化。`constraints.json` 的 `rules` 数组与检查严格度仅人类可改，AI 只出文本不落地。
+- **当前状态**：本次未改 `ci.yml` / `package.json` / `package-lock.json`（外循环资产与依赖锁），仅记录建议单交人落地。PR #24 因该 audit 步骤保持 CI 红、Docker 绿；按规范不放行、不部署。
