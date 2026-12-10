@@ -1,4 +1,4 @@
-﻿# BUG 经验录
+# BUG 经验录
 
 > 按**根因模式**组织，不是按时间流水账。每条都来自本项目实测，附现象 → 根因 → 修复 → 可复用规则。
 > 目的：下次遇到相似症状时，先查这里，别再花一轮做同样的实验。
@@ -4817,6 +4817,70 @@
 - **跨会话同步**：`docs/HANDOFF.md` §2 已标记 19:00 恢复、17:00 仍阻断；`docs/人工待办.md` #25 已标记完成；IDE 项目记忆同步恢复证据与提交 SHA。
 - **教训**：「WebUI 显示登录成功」只是第一层；必须同时验容器监听、容器间 TCP、带鉴权的业务状态与 dry-run，四层都过才能说日报恢复。
 
+## 九十六、多 Agent 续做「已闭环」的 P1：先核实已修项，再让独立 Reviewer 查候选筛选与解析是否成对（2026-12-09）
+
+> 主线显示「无阻断、四路全绿」后，用户仍要求继续佣金链路 P1。表面看是「补几个链接入口」，实际先要证明哪些旧报告已过期；真正拦下交付的不是业务代码，而是 Reviewer 发现「候选 SQL 没筛 `/go/`，新加的 `/go/` 还原逻辑永远跑不到」。本章记录可复用的续做顺序与阻断判据。
+
+### 96.1 现象：交接说「无阻断」，旧报告仍列着 P1
+
+- `docs/HANDOFF.md` §2 标注 `4448709` 四路全绿、阻断为无；但 `artifacts/commission-continue-report-20261209.md` 仍列「相对 href、HTML 列表源、sourceUrls 仅京东、PDD 上游短链、淘宝 `/link` 无 postId」。
+- 旧报告写于并发会话提交之前：`MAX_LINKS` 的 supported 优先截断、OpenAPI 相对 href 按 origin 还原、`/jump` 上游拦截、RSS/feed 去裸链均已合入主线（`src/lib/jd-union.ts:325-334`、`src/lib/openapi-parse.ts:66-92`、`src/lib/jump-link.ts:43-70`）。
+- 教训：**交接快照只证明「主线状态」，不证明「旧报告的缺口仍未修」**；续做第一步必须是核实，而不是照着旧清单开工。
+
+### 96.2 核实的正确切法：按入口 / 出口 / 文档三分，而不是通读全库
+
+- 3 个只读 Reader 并行：入口侧（入库与转链输入）、出口侧（`/jump`、`/go`、RSS/feed、`/link`）、文档口径（HANDOFF、功能地图、经验录定策）。
+- 每条结论必须带 `file:line`，找不到就写「未找到（已检索 pattern）」，禁止用记忆补位。
+- 产出直接给出「已修勿重做」与「仍缺」两栏；本轮确认仍缺的是：存量回填只传 `row.source_url`、通用 `extractAnchorHrefs` 只收绝对 URL、HTML 列表源锚点丢失、`sourceUrls` 仅京东、PDD 上游链被过滤、feed 广告位与 SSE stream 无归因。
+
+### 96.3 选最小可落地项：不碰信任根、不碰用户定策、不需要凭据
+
+- 选中「存量回填从正文提取相对 `/link/<id>`、`/go/<id>`，按 `posts.source_url` 的 origin 还原后放进 `extraUrls`」：只改回填脚本与测试，`scripts` 与 `tests` 都在 `writeAllow`，不是信任根。
+- 明确不碰：`sceneId=2`（用户已定策）、淘宝正文同款转链（27939 形态不支持）、拼多多凭据、`ci-suggestions` #52/#53（信任根审批）、`tests/changelog.test.ts` 既有失败用例。
+- 这与第九十四章的线上回填不冲突：94 记录「怎么安全回填存量」，本章记录「回填脚本自身的相对链接覆盖怎么补」。
+
+### 96.4 实现要点：解析正则、候选筛选、上限与去重必须成对
+
+- 还原函数 `sourceRedirectCandidates`（`scripts/affiliate-backfill.mjs:111-155`）：只接受 http(s)、origin 来自 `source_url`、路径匹配 `^\/(?:link|go)\/\d+(?:\/|\?|$)`、source_url 自身不重复计数、最多 8 条、token 超长按 800 截断，与 `src/lib/affiliate.ts:180-220` 同口径。
+- `extraUrls = [...new Set([row.source_url, ...sourceRedirects])]`，`sourceUrls` 仍只 `[row.source_url]`；origin 只作信任锚，绝不扩大到任意外链。
+- **候选筛选必须与解析正则成对**：`CANDIDATE_SQL`（`scripts/affiliate-backfill.mjs:75-86`）只写了 `%/link/%` 时，正文仅含 `/go/<id>` 的帖子根本进不了循环，`/go/` 解析逻辑等于死代码。补 `OR content LIKE '%/go/%'` 后才闭环。
+- 回归测试要「端到端过 DB 候选」，不能只测纯函数：临时库 + 仅 mock `convertAffiliateLinks`，断言 mock 收到的 `opts.extraUrls/sourceUrls` 精确值（`tests/affiliate-backfill-coverage.test.ts:296-363`）。
+
+### 96.5 多 Agent 的阻断来自 Reviewer，不是 Validator
+
+- 编排：3 Reader + 独立 Supervisor 基线 → Coder（仅 2 个授权文件）→ Validator（只读 + 跑验收，与 Coder 不同 agent）→ 独立 Reviewer → Supervisor 终审；派发前 `validate-agent-task.mjs --dir` 6/6、`--self-test` 14/14。
+- Validator 首轮 `pass=true`、`blockers=[]`，5 条命令全 0；但独立 Reviewer 逐行读 diff 后抓到 P1：候选 SQL 缺 `%/go/%`，并指出两个新测试都靠 `/link/` 命中 SQL，无法暴露该问题（`tests/affiliate-backfill-coverage.test.ts:176-181,249`）。
+- 处置：同一 Coder 在授权文件内修复 + 补 `/go/`-only 端到端用例；Validator 重跑完整 diff 与 5 条命令仍全 0；Reviewer 终审 `severity=ok`。**Validator 的 pass 不是放行证据，独立 Reviewer 的「是否真的能跑到」才是**。
+- 这印证第九十四章 94.6 的结论：实现与校验分离之后，还要再加一层「找逻辑盲区」的独立评审，三者的失败模式不同。
+
+### 96.6 基线管理：落后 28 个提交的旧分支不能继续叠加
+
+- 旧 `commission-profit-maxlinks` 相对主线 behind 28，其 `MAX_LINKS` 修复已以等价提交进入主线；继续在旧分支上开发会把「已上线代码」重复实现一遍。
+- 正确做法：在隔离 worktree 从当前主线重建 `p1-continue-20261209`（基线 `c1d2339`），完成后再 `rebase` 到最新 `origin/feat/material-click-attribution`（本轮落到 `3b0bc7f`），保持单提交、可回滚。
+- 主仓库同一时间有并发会话的脏文件（`src/lib/vip-union.ts` 等 9 项），本轮一律不碰、不 `add -A`、不声称主仓干净；提交只用显式路径。
+
+### 96.7 放行边界：局部验收通过 ≠ 可以部署
+
+- 本轮证据：`node --experimental-strip-types --test tests/affiliate-backfill-coverage.test.ts` 4/4；`tsc --noEmit`、`eslint`、`prettier --check`、`git diff --check` 全 exit 0；测试文件 216 行新增、0 行删除；原样输出落盘 `artifacts/p1-backfill-verify-20261209.txt`。
+- 仍未跑 `npm run verify -- --full`，也没有同 SHA 的 `ci.yml`/`docker.yml` 双绿；因此**不得宣布放行、不得部署**。需要先把分支推送并走 PR / 干净 runner，再按 HANDOFF §5 四件套核对。
+- 2026-12-09 后续：分支推送后创建 PR #22；CI run `48340376051` 与 Docker run `48340376045` 的 head 均为 `92bd1c0`、结论均 success；CI 证据包 `artifacts/verify-ci-92bd1c0.json` 为 `mode=full`、16/16 步 exit 0、`summary.failed=0`，`environment.gitCommit=2da76a0` 即 PR 的 `merge_commit_sha`（GitHub 对 PR 事件检查 merge ref，不等于分支头）。这只是 CI/Docker 双绿，E2E/CD 未跑，仍未合并、未部署。
+- 这类「局部证据」只能证明改动本身可编译可测，不能替代外循环证据；把它写成「已验证通过」时必须限定范围。
+
+### 96.8 跨会话 / 跨程序 / 跨 Agent 的固定落点
+
+只在会话里说一遍不算记录。本章按以下六处落地，缺一处新 Agent 就可能看不到：
+
+1. **权威文本**：`docs/BUG经验录.md` 第九十六章（现象→判据→实现→阻断→边界）。
+2. **症状索引**：`scripts/experience-index.mjs` 的 `SYMPTOMS` 增加「多 Agent 续做已闭环 P1 / Reviewer 抓出候选筛选漏档」→ 九十六；再跑 `node scripts/experience-index.mjs --write` 生成 `docs/EXPERIENCE-INDEX.md`，两文件同提交。
+3. **总索引**：`docs/INDEX.md` 第 6 节「最近新增」补九十六。
+4. **交接现场**：`docs/HANDOFF.md` 第 2 节登记分支 `p1-continue-20261209` 的在飞状态与「未合并/未部署」边界。
+5. **代码可见性**：修复提交到独立分支并推送，其他 Agent / 程序通过 `git log`、diff 与 PR 看到，而不是只存在于某次会话。
+6. **IDE 记忆**：写一条项目记忆摘要，保证新会话开场即可检索到本章与分支锚点。
+
+### 96.9 一句话
+
+> 「已闭环」只说明主线没阻断，不代表旧报告的缺口都已修；续做先按入口/出口/文档核实，再选最小可落地项；候选筛选与解析正则必须成对，Validator 的 pass 挡不住逻辑盲区，独立 Reviewer 才挡得住；局部验收通过也要老实停在「未放行」。
+
 ## 九十七、返佣平台的取舍：先看真实内容盘子与开关，再谈第五家联盟（2026-12-10）
 
 > 用户问「除了 JD、淘宝、唯品会、拼多多，还要接哪些返佣平台」。只读盘点生产库与容器 env 后发现：四家里只有京东真在产出，其余三家「有凭据但开关为空 / 只有 PID / 只有物料位」；真正该补的不是平台数量，而是可转形态与权限。本章把「怎么判、按什么排序、个人能不能申请邀约接口」固化成可复用口径。
@@ -4904,3 +4968,132 @@
 ### 97.10 一句话
 
 > 平台数量不是收益来源，可转形态与权限才是；判断「接了哪家」看 `post_links.provider` 行数与 env 开关值，不看功能地图标题；个人能注册淘宝客，但邀约接口看的是日均 5 万点击 / 10 万付款与渠道类型，拿不到时用后台批量转链或服务商，别改 env 硬试。
+
+## 九十八、唯品会 PID 接入：先落渠道配置与可见性，别把「有 PID」当成「能转链」（2026-12-10）
+
+### 98.1 现象与误判
+
+- 用户提供唯品会联盟 PID `76ce2071055391eda1b7f7a5142ae6a0`，媒体 `209466 / 线报局`、推广位 `线报局网站` 已在唯品会后台审核通过，要求「接进线报局的唯品会渠道配置」。
+- 最容易犯的错：看到 PID 就以为能像京东/淘宝联盟一样直接转链。实际 PID 只是推广位标识；唯品会联盟 API 还需要机构账号、企业开发者认证、商务对接与 OAuth 授权，四者缺一不可。
+- 本轮只拿到 PID，没有 appkey/appsecret/回调，也没有确定要立即做完整 API，因此必须把「配置接入」与「API 转链」拆成两个范围，不能混做。
+
+### 98.2 平台门槛（现场核对）
+
+- `union.vip.com` 接入文档：渠道商与工具商均需「机构方式」接入；VOP 开发者认证必须选「企业开发者」；接入前必须与商务对接并主动联系审核，否则系统无法自动过审；账号类型注册后不可修改，注册错只能用新手机号重来。
+- API 2.0：搜索接口仅限传入合规 `Openid`，否则只返回约 10% 基础货池且无个性化排序；订单接口里 `chanTag` 需要媒体绑定过的 PID、`statParam` 需要审核通过的 appkey、`openId` 需要完成 OAuth 授权才会返回。
+- 结论：PID 只解决「推广位/归因」的一部分，不解决「能不能调接口」；没有企业主体与商务对接时，不应先写完整转链代码。
+
+### 98.3 决策：先做范围 A，不做范围 B
+
+- **范围 A（本轮）**：只接 PID 配置与可见性，零请求。不改 `AffiliateProvider` / `LABELS` / 第四个 provider task，不写 `post_links`，不调用唯品会 API。
+- **范围 B（后续）**：完整 API 转链。需要企业主体、appkey/appsecret、OAuth 回调、权限包与商务审核，另立变更，不在本轮偷跑。
+- **真实 PID 不进仓库**：仓库只留空占位，真实值由运维写部署机 `.env.local`；`.env.example` 属 `constraints.json` 的禁读路径且不在 `writeAllow`，本轮不改，避免被 `check-diff-scope` 拦下。
+
+### 98.4 实现落点
+
+- `src/lib/vip-union.ts`：新增 `readVipUnionConfig()`，只读 `process.env`；`VIP_UNION_ENABLED !== "1"` 或缺 `VIP_UNION_PID` 时返回 `null`，零网络、零副作用。
+- `scripts/affiliate-check.mjs`：`ENV_KEYS` 增加两个 VIP 键，配置解析增加「唯品会 已启用（PID 已配置；API 转链未接入）/ 未启用」；PID 沿用 `mask()` 脱敏。
+- `tests/affiliate.test.ts`：新增 1 个用例，覆盖未启用、只有 PID、只有开关、trim 后返回 PID 四种路径；夹具使用合成值，不写真实 PID。
+- `docs/features/affiliate.md`：新增唯品会配置章节，写明范围边界与「未配置 = 零请求」。
+- `deploy/generate-secrets.mjs`：只加 `VIP_UNION_ENABLED=` / `VIP_UNION_PID=` 空占位与注释，不放真实值。
+
+### 98.5 验证与独立复核
+
+- 本地：`tests/affiliate.test.ts` 35/35、`npm test` 800/800、`format:check` / `lint` / `typecheck` exit 0、`check-constraints` PASS、`check-diff-scope --base HEAD` 8/8、`npm run verify` quick 9/9（`mode=quick`，不能当放行证据）。
+- `affiliate:check` 实测输出：`VIP_UNION_PID 76ce***e6a0 (len=32)`、`唯品会 已启用（PID 已配置；API 转链未接入）`；京东未配置导致 exit 1 是既有门槛，不是本次回归。
+- 独立 Validator：`pass`。认为新增 `vip-union.ts` 不属过度实现，理由是与 jd/pdd/tb 的 `read*UnionConfig` 契约一致、可被 TS 测试直接复用、文件仅 23 行且无网络副作用；不盲从 Reader「可以不加文件」的结论。
+- 独立 Supervisor：`compliant`。确认只改 5 个授权文件、未碰并发会话的经验/索引文档、未改 rules/校验器/`.env.example`、未提交未部署；同时指出 800/800 日志在其核验时缺失，属于证据留存问题，不能算独立复核通过。
+- 证据：`artifacts/vip-pid-evidence-summary.txt`、`artifacts/vip-pid-npm-test.log`、`artifacts/verify-20261209-233203.json`。
+
+### 98.6 可复用规则
+
+1. **有 PID ≠ 能转链**：先查平台 API 的机构/企业/商务/OAuth 门槛，再决定是否写转链代码。
+2. **配置可见性 ≠ 网络调用**：没有 appkey 时只做 `null` 语义与状态展示，必须保持「未配置 = 零请求」。
+3. **真实渠道值不进仓库**：只在部署机 `.env.local`，仓库留空占位；测试夹具用合成值。
+4. **不要为了「看起来接好了」改 provider 联合类型**：新增 `AffiliateProvider`、`LABELS` 或第四个 task 会同时改变落库、`/go` 语义与既有断言，收益却为零。
+5. **跨会话可见性五处**：经验录、症状索引、总索引、功能地图、IDE 记忆；生成物必须与生成脚本同提交，不能只手改索引。
+
+### 98.7 未覆盖项与建议
+
+1. **未跑 `--full` / 远端 CI / Docker / E2E**：建议合并前用干净 runner 跑 `npm run verify -- --full`，并以 CI/Docker/E2E/CD 同 SHA 全绿作为放行条件；本地 `mode=quick` 不作放行证据。
+2. **未写生产 `.env.local`**：建议先备份 `/srv/xianbaoju/.env.local`，再写入 `VIP_UNION_ENABLED=1` 与 `VIP_UNION_PID=<真实值>`，`restart` 即可（不是 `NEXT_PUBLIC_*`，无需 rebuild），最后跑 `npm run affiliate:check` 验证脱敏输出。
+3. **未申请唯品会 API**：建议先发商务邮件确认类目费率、审核周期与默认 QPS/日调用上限，再决定是否补企业开发者认证与 OAuth 回调，不要先写代码等审核。
+4. **`.env.example` 未同步**：属于禁读且不在 `writeAllow`，建议人类明确批准后补两个空占位，或只保留 `deploy/generate-secrets.mjs` 的占位并文档说明。
+5. **PID 绑定状态需人工确认**：后台显示推广位已审核通过，但仍建议在「推广位管理」核对 PID 已绑定媒体；订单接口的 `chanTag` 依赖这一步。
+
+### 98.8 一句话
+
+> PID 只是推广位，不是转链接口；先把配置、脱敏与零请求不变量落稳，等企业主体、商务对接与 OAuth 齐了，再做真正的 API 转链。
+
+## 九十九、抖音联盟接入的权限幻觉：平台超管认证 ≠ 电商 API 可用，个人先走聚合通道（2026-12-10）
+
+### 99.1 现象：三句话把三件事混成一件
+
+- 用户说「已完成注册认证、资质认证，具备账户下所有应用的管理和经营权限」，并问「抖音如何接入」。
+- 这句话逐字对应抖音开放平台对**超级管理员**的定义：对企业账户下的资产管理和经营负责，具备该账户下所有应用的管理和经营权限。它证明的是**开发者账号/应用管理权**，不是**抖音电商 CPS API 的调用权**。
+- 紧接着的追问是「那我是个人是不是不能用」。真正需要拆开的不是「抖音能不能用」，而是三件事：**账号认证**、**抖客带货权限**、**电商 OpenAPI 权限**。三者不是同一张门票。
+
+### 99.2 平台与权限边界（官方口径）
+
+- 抖音开放平台（`developer.open-douyin.com`）管内容、小程序、移动应用、网站应用等能力；个人身份目前只支持创建小程序、小游戏、小玩法，企业/个体工商户身份才支持移动应用、网站应用（官方《开发者入驻常见问题》Q2/Q3）。
+- 抖音电商 CPS 的商品、转链、订单接口在抖店开放平台/精选联盟开放平台（`op.jinritemai.com`）与巨量百应/抖客体系（`douyinec.com`）下，不在内容开放平台。三个平台使用同一套开发者账号体系，但**业务权限不自动互通**。
+- 官方帮助中心明确：联盟开放服务商开放生态接口为**定向邀约制**，仅向精选联盟服务商（团长）开放；无团长权限不能申请自研接口。
+- 抖店自用型应用要求企业/个体工商户主体、软件著作权（著作权人、开发者账号主体、授权店铺主体三者一致）、系统功能说明书、源代码片段等；这不是「注册完就能调」的接口。
+- 抖客工作台本身允许个人/个体实名入驻：提交与抖音号实名一致的姓名和身份证号，完成合规考试、收款账户与选品广场分销权限后，可以**手动转链**。但「能手动转链」与「能拿 AppKey/Secret/access_token 做程序化转链」是两回事。
+
+### 99.3 个人/个体/企业三条路径
+
+1. **个人先验证收益**：`douyinec.com` 抖客工作台实名入驻 → 合规考试 100 分 → 开通聚合/支付宝/微信/海淘收款账户 → 开通选品广场商品分销 → 手动生成推广链接。优点是零开发、零主体成本；缺点是不能自动写入 `post_links`，也不能做站内自动转链。
+2. **升级个体工商户/企业再申请官方 API**：主体认证 → 抖店开放平台创建应用 → 软著与 ICP 备案 → 申请「联盟抖客分销」权限包 → 抖客角色授权拿新 Code → 建 PID → 调 `/buyin/kolProductShare` 或 `/buyin/doukeCommandParseAndShare`。这是最正规但成本最高的路。
+3. **第三方聚合通道**：个人可注册大淘客/好单库，用它们的接口做抖音商品解析与转链。优点是上线快；缺点是佣金被抽成、结算走第三方、接口能力受上游权限与平台政策影响。穿山甲电商联盟不是第三方聚合商，而是抖音电商联盟上游；其 API 有流量备案与「首月日均付款佣金 >500 元、次月 >2000 元」等考核，不适合作为个人起步方案。
+
+### 99.4 聚合通道选型：大淘客主、好单库备
+
+- **大淘客**：个人实名可注册，抖音商品搜索/榜单/详情/转链有公开文档；抖音权限不是注册即得，需要**用绑定在大淘客的 AppKey 联系客服人工开通**。适合做主通道。
+- **好单库**：个人可注册，抖音权限同样需客服开通；适合做备用和补 PDD/唯品会/活动。其抖音结算与归因口径需以开通后文档为准。
+- **穿山甲**：官方上游，适合有 App/流量备案能力的团队，不适合个人站点作为第一步。
+- 无论选哪家，先让客服书面确认三件事：抖音权限是否已开通、扣点/技术服务费比例、归因参数长度与结算周期。不要按「行业惯例」估算返现比例。
+
+### 99.5 线报局落地约束（若后续实现）
+
+- 当前代码只把抖音识别为平台：`src/lib/shop-link.ts` 的 `SHOP_HOSTS`/`HOST_PLATFORMS` 与 `src/lib/post-platforms.ts` 已有抖音映射；`src/lib/affiliate.ts:273` 的三路并行只有京东、拼多多、淘宝，没有抖音 provider。
+- 新增 provider 时必须保持「未配置 = 零请求」：`DY_DTK_ENABLED=1` 且 AppKey/Secret/必要参数齐全才启用，否则直接返回 null。
+- **归因位长度是硬约束**：现有 `post_<帖子ID>` 不能直接套用到只接受短位自定义参数的抖音转链；需要先设计短码到 `postId` 的映射并落库，否则订单回来对不上帖子。
+- **只把 H5 链接写入 `post_links`**：`z.douyin.com`、`v.buydouke.com` 这类 H5 可以做 302 目标；抖口令、二维码、`snssdk1128://` DeepLink 不能直接当 `/go` 的跳转目标，应另做展示或文案。
+- **method 不猜**：淘宝 `TB_UNION_METHOD` 已经踩过「权限批准 ≠ 目标形态可用」；抖音转链接口名、参数、返回字段必须以开通后文档为准。
+- **密钥只进服务端 env**：真实 AppSecret/access_token 不进仓库、不进测试夹具、不进日志；`.env.example` 属 `constraints.json` 的禁读路径且不在 `writeAllow`，不要擅自改。
+
+### 99.6 可迁移判据：五个问题判断「能不能接」
+
+1. 我拿到的是**账号管理权**，还是**某个业务权限包**？
+2. 这个接口属于哪个平台、哪个角色（达人/抖客/团长/服务商）、哪个应用类目？
+3. 权限包是否已批，还是只完成了主体认证/资质认证？
+4. 我有没有可用的 AppKey/Secret/access_token/PID，且知道它们的有效期与刷新方式？
+5. 目标物料形态（H5/口令/DeepLink）是否能被我现有的 `/go` 或 `post_links` 消费？
+
+五问里任一答案是「不确定」，就不应开始写转链代码；先补权限或改走聚合通道。
+
+### 99.7 跨账号 / 跨会话落点
+
+只在当前会话说一遍不算记录；本轮按六处落地，缺一处新账号就可能看不到：
+
+1. **权威文本**：本章（现象→平台边界→三条路径→聚合选型→实现约束→判据）。
+2. **症状索引**：`scripts/experience-index.mjs` 的 `SYMPTOMS` 增加「抖音联盟接入 / 平台超管认证后仍无 API 权限 / 个人能否接抖音」→ 九十九；再跑 `node scripts/experience-index.mjs --write` 生成 `docs/EXPERIENCE-INDEX.md`，两文件同提交。
+3. **总索引**：`docs/INDEX.md` 第 6 节「最近新增」补九十九。
+4. **功能地图**：`docs/features/affiliate.md` 增加「抖音联盟接入现状（2026-12-10）」，让改联盟代码的 Agent 先看到边界。
+5. **远端提交**：只 `git add` 上述文档与索引脚本的显式路径，提交并推送；其他账号通过 `git log`/diff 看到，而不是依赖某个 IDE 的本地记忆。
+6. **IDE 记忆的边界**：IDE 记忆通常只属于当前账号/当前工作区，不能假设另一个账号能读到；**跨账号的真值是 git 里的文档与提交**，记忆只能做本账号的加速层。
+
+本轮写入时现场：分支 `feat/material-click-attribution`、HEAD `91d70d3`；工作树有 `scripts/auto-prune-activities.mjs`、`scripts/check-emergency.mjs` 两个并发会话改动，本轮未触碰、未 `add -A`。
+
+### 99.8 未覆盖项与建议
+
+1. **未注册大淘客/未开通抖音权限**：建议先注册并让客服开通，再决定是否写代码；不要把「注册成功」当成「接口可用」。
+2. **扣点比例与短位归因参数未书面确认**：建议让客服给出扣点、结算周期、自定义参数长度与示例；没有这三项不排期。
+3. **未做代码改动、未跑 full/CI**：本章只记录决策与边界，不构成放行证据；后续实现需按 `npm run verify -- --full` 与 CI/Docker 同 SHA 全绿验收。
+4. **个人主体能否长期使用聚合抖音权限不确定**：建议先小规模跑通一单并核对后台佣金归属，再扩大；平台政策变化时以聚合商后台为准。
+5. **`.env.example` 未同步**：属禁读且不在 `writeAllow`，建议人类明确批准后再补空占位，或只在 `deploy/generate-secrets.mjs` 留占位并在文档说明。
+
+### 99.9 一句话
+
+> 平台超管认证只证明「这个账号能管应用」，不证明「这个应用能调电商 API」；个人先用抖客手动或第三方聚合验证收益，等主体、权限包、授权和归因位都齐了，再写自动转链。

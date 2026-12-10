@@ -2,8 +2,10 @@ import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import dnsPromises from "node:dns/promises";
+import fs from "node:fs";
+import path from "node:path";
 
-import { convertAffiliateLinks } from "../src/lib/affiliate.ts";
+import { AFFILIATE_MAX_LINKS, convertAffiliateLinks } from "../src/lib/affiliate.ts";
 import { convertJdShortLinks, parseJdShortLinks } from "../src/lib/jd-union.ts";
 import type { JdUnionConfig, Transport, TransportRequest } from "../src/lib/jd-union.ts";
 import {
@@ -22,7 +24,11 @@ import {
   signTopParams,
 } from "../src/lib/tb-union.ts";
 import type { TbUnionConfig } from "../src/lib/tb-union.ts";
+import { readVipUnionConfig } from "../src/lib/vip-union.ts";
 import { extractJdaUrl, isJdLandingPage, resolveShortLink } from "../src/lib/shortlink.ts";
+
+const ROOT = path.resolve(import.meta.dirname, "..");
+const readSource = (relative: string) => fs.readFileSync(path.join(ROOT, relative), "utf8");
 
 /* ---------------- 公共夹具 ---------------- */
 
@@ -89,6 +95,8 @@ const AFFILIATE_ENV_KEYS = [
   "TB_UNION_APP_SECRET",
   "TB_UNION_ADZONE_ID",
   "TB_UNION_METHOD",
+  "VIP_UNION_ENABLED",
+  "VIP_UNION_PID",
 ];
 
 async function withEnv<T>(vars: Record<string, string>, fn: () => T | Promise<T>): Promise<T> {
@@ -207,6 +215,24 @@ test("拼多多：未配置零请求；配置齐全才启用", async () => {
       assert.ok(config);
       assert.equal(config?.apiUrl, "https://gw-api.pinduoduo.com/api/router");
       assert.equal(config?.methodPromotion, "pdd.ddk.goods.promotion.url.generate");
+    }
+  );
+});
+
+test("唯品会：未启用或缺 PID 时禁用，启用后只暴露脱敏配置且零请求", async () => {
+  await withEnv({}, () => {
+    assert.equal(readVipUnionConfig(), null, "未启用必须禁用");
+  });
+  await withEnv({ VIP_UNION_PID: "0123456789abcdef0123456789abcdef" }, () => {
+    assert.equal(readVipUnionConfig(), null, "只有 PID 而没有开关也必须禁用");
+  });
+  await withEnv({ VIP_UNION_ENABLED: "1" }, () => {
+    assert.equal(readVipUnionConfig(), null, "只有开关而没有 PID 也必须禁用");
+  });
+  await withEnv(
+    { VIP_UNION_ENABLED: "1", VIP_UNION_PID: "  0123456789abcdef0123456789abcdef  " },
+    () => {
+      assert.deepEqual(readVipUnionConfig(), { pid: "0123456789abcdef0123456789abcdef" });
     }
   );
 });
@@ -961,4 +987,21 @@ test("未配置：extraUrls 带来商品 URL 也不发请求、不产出结果",
     assert.deepEqual(results, []);
     assert.equal(seen.length, 0, "三家未配置时零请求零结果");
   });
+});
+
+test("链接上限：统一常量为 8，三平台本地上限同值且来源解析不再硬编码", () => {
+  assert.equal(AFFILIATE_MAX_LINKS, 8);
+  const affiliateSource = readSource("src/lib/affiliate.ts");
+  assert.match(affiliateSource, /export const AFFILIATE_MAX_LINKS = 8;/);
+  assert.match(affiliateSource, /if \(out\.length >= AFFILIATE_MAX_LINKS\) break;/);
+  assert.doesNotMatch(affiliateSource, /out\.length >= 8\b/, "来源页解析不能保留硬编码 8");
+
+  // affiliate.ts 直接 import 三个平台模块，平台侧反向 import 会形成循环，保留本地值并在此锁定。
+  for (const source of ["src/lib/jd-union.ts", "src/lib/tb-union.ts", "src/lib/pdd-union.ts"]) {
+    const platformSource = readSource(source);
+    const captured = /const MAX_LINKS = (\d+);/.exec(platformSource);
+    assert.ok(captured, `${source} 应保留本地 MAX_LINKS 供测试锁定`);
+    assert.equal(Number(captured?.[1]), AFFILIATE_MAX_LINKS, source);
+    assert.doesNotMatch(platformSource, /from ["']\.\/affiliate\.ts["']/, `${source} 不能反向依赖`);
+  }
 });

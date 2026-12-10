@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=8b4446d branch=feat/material-click-attribution generated=2026-12-09T15:40:36.560Z -->
-- 采集时间：`2026-12-09T15:40:36.560Z`
-- 采集时 HEAD：`8b4446d`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 0 / behind 0）
-- 工作树：5 个改动（M deploy/generate-secrets.mjs、 M docs/features/affiliate.md、 M scripts/affiliate-check.mjs、 M tests/affiliate.test.ts、?? src/lib/vip-union.ts）
+<!-- head=25a4e4b branch=feat/material-click-attribution generated=2026-12-09T16:21:12.288Z -->
+- 采集时间：`2026-12-09T16:21:12.288Z`
+- 采集时 HEAD：`25a4e4b`（分支 `feat/material-click-attribution`，上游 `origin/feat/material-click-attribution`，ahead 1 / behind 0）
+- 工作树：0 个改动（干净）
 - 本地最新验证：`artifacts/verify-20261209-233203.json` mode=`quick` ok=`true` commit=`f71b825`；无失败步骤
 - 最近提交：
+  - `25a4e4b` 2026-12-10 00:20:51 +0800 feat(affiliate): 接入唯品会联盟 PID 配置
+  - `732152a` 2026-12-10 00:10:15 +0800 docs(experience): 补记 QQ 日报恢复实录与四层验收（95.9，2026-12-10）
+  - `08586be` 2026-12-10 00:03:22 +0800 docs(handoff): 标记 19:00 OneBot 已恢复（2026-12-10）
+  - `3b0bc7f` 2026-12-09 23:40:51 +0800 docs(handoff): 刷新现场快照至 8b4446d（2026-12-09）
   - `8b4446d` 2026-12-09 23:39:42 +0800 docs(experience): 记录 QQ 群日报连续静默第九十五章并同步跨会话入口（2026-12-09）
-  - `f71b825` 2026-12-09 23:30:49 +0800 docs(experience): 记录正文链接佣金判据与回填验收第九十四章（2026-12-09）
-  - `c1d2339` 2026-12-09 22:36:15 +0800 docs(handoff): 线上锚点同步为 4448709 并刷新现场快照（2026-12-09）
-  - `4448709` 2026-12-09 22:20:33 +0800 docs(experience): 经验索引补淘宝物料症状入口指向第九十三章（2026-12-09）
-  - `ab6a1ab` 2026-12-09 22:07:16 +0800 docs(experience): 记录第九十三章 27939 形态边界与淘宝物料广告位（2026-12-09）
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -60,6 +60,7 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | 主线发布 | `master` @ `4448709` → 线上 `.deploy-anchor` | `.deploy-anchor`/`scheduled-deploy.last`/`bluegreen.active` 均为 `4448709`，health=200 | 回滚按 CD 手册；勿强推 master |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 | QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 与 19:00 OneBot 两条独立链路 | **19:00 已恢复（2026-12-10 00:02）**：NapCat `3000` 已监听，web 容器 TCP `ONEBOT_TCP_OPEN`，带 token 的 `get_status` 为 `status=ok/online=true`，dry-run 正常。**17:00 仍待恢复**：`.env.local` 缺 `QMSG_KEY/QMSG_GROUP` | 先读 `docs/BUG经验录.md` 第九十五章；19:00 补发必须 `DIGEST_SOURCE=manual`；17:00 需用户提供 Qmsg key 并确认群号 `1070858812` |
+| 存量回填相对链接还原（2026-12-09） | 隔离 worktree `xbj-commission-cont` 分支 `p1-continue-20261209` @ `7346412`（含 MAX_LINKS 统一与回填归一化，CI/Docker 待新 head 验证；基于 `3b0bc7f`，未合并） | **已实现、PR 外循环 CI/Docker 双绿、未合并未部署**：正文相对 `/link/<id>`、`/go/<id>` 按 `source_url` origin 还原进 `extraUrls`，`CANDIDATE_SQL` 补 `%/go/%`；测试 4/4、`tsc`/`eslint`/`prettier`/`diff --check` 全 0；PR #22 的 CI `48340376051` 与 Docker `48340376045` 同 head `92bd1c0` success，证据 `artifacts/verify-ci-92bd1c0.json`（mode=full、16/16、failed=0，锚点 `2da76a0` = PR merge_commit_sha）；E2E/CD 未跑 | 先读 `docs/BUG经验录.md` 第九十六章；旧分支 `commission-profit-maxlinks` 已落后主线，禁止继续叠加；主仓有并发会话脏文件，勿 `add -A`；新 head `7346412` 的 CI/Docker 需重新验证，未验证前不得部署 |
 
 **当前阻断：17:00 Qmsg 配置缺失（2026-12-10；19:00 OneBot 已恢复；部署链本身 `4448709` 四路全绿并已上线）**
 
