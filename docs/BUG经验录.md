@@ -5097,3 +5097,73 @@
 ### 99.9 一句话
 
 > 平台超管认证只证明「这个账号能管应用」，不证明「这个应用能调电商 API」；个人先用抖客手动或第三方聚合验证收益，等主体、权限包、授权和归因位都齐了，再写自动转链。
+
+## 一百、并发多会话下的「重复实现」与「冲突 PR 无 CI」：先判 patch-id 与 mergeable，再动手（2026-12-10）
+
+> 一次「合并 feat→master」同时叠了三种假象：PR 长期没有 CI、两个会话把同一功能各写一遍、真正的红却是格式超宽行。结论：遇到「PR 没有 CI」先看 `mergeable`，遇到「同样的代码」先看 `git patch-id`；冲突用临时 worktree 合并基线解决，不硬 merge，更不要重复实现一遍。
+
+### 100.1 现象：三件事叠在一次合并里
+
+本轮要做的只是把 `feat/material-click-attribution` 合回 `master`，但打开 PR 后同时看到三件事：
+
+1. **PR #23 长期 `check_runs=0`**：重推、空提交都不触发 CI，第一反应是「GitHub Actions 坏了」。
+2. **同一功能被两个会话各实现一遍**：并发会话都在做「官方活动」功能，`f9f4e7d` 与 master 的 `29942b2` 文件集合与行数完全相同（12 文件 +462/-6），等于同一份补丁存在两份历史。
+3. **真正的 CI 红是格式**：`format` 步骤报 `tests/affiliate-backfill-coverage.test.ts:389` 显示宽度 103 > 100，与「没有 CI」是两件事。
+
+把三件事当成一件，就会得出错误结论（「平台坏了」「代码白写了」「改个换行就行」），所以先拆开。
+
+### 100.2 根因一：冲突 PR 没有 CI，是 GitHub 的设计不是故障
+
+- GitHub 对 `mergeable=false` 的 PR 会跳过 `pull_request` workflow：合并结果无法构造，workflow 就不跑，`check_runs` 一直是 0。
+- 仓库的 `ci.yml` 只监听 `push` 到 `master` 与 `pull_request`；往 feat 分支 push 本身不触发任何 workflow，所以「重推也不跑」并不能证明平台异常。
+- 对照证据：PR #24 `mergeable=true` 后立即触发 CI 与 Docker（run `48470965975` / `48470965904`）；PR #23 `mergeable=false` 期间没有任何 run。
+
+结论：不是平台坏，是这个 PR 与 base 冲突。先看 PR 页面的 `mergeable` 与冲突文件，再怀疑平台。
+
+### 100.3 根因二：并发会话重复实现，patch-id 证明两者等价
+
+- 两个会话各做一次「官方活动」，代码不同但语义相同。对两边提交跑 `git patch-id --stable`，得到同一个 patch-id `ecc39a09c3a6be24d998df535f0ba7a703b620e8`，说明两份 diff 逐行等价。
+- 再在 dry-run 里 `git merge --no-commit 5d48900 c960307`，无冲突：官方活动那段被自动消解，最终没有重复代码。
+
+结论：「同一改动被做两遍」不靠肉眼比对，用 patch-id 判等价，用 dry-run merge 验证能不能自动消解。
+
+### 100.4 修法：临时 worktree 合并基线，而不是硬 merge 冲突 PR
+
+- 不在原工作树硬 merge 冲突 PR，而是开一个临时 worktree，把 `origin/master` merge 进 feat，让冲突在可控环境里暴露。
+- 冲突只有 3 处，且都是**纯追加型文档**：95/96/97/98/99 章、97.7 的更正、`ci-suggestions #54`，全部保留（两侧都加，不删任何一边）。
+- 同时带入 master 上的 `css-what ^8.1.0` overrides，避免解冲突时把依赖修复丢掉。
+- 先 dry-run 再推：`merge --no-commit` 看完整结果，确认无重复代码、无丢失章节，再真正提交。
+
+### 100.5 「红」要拆成三类，不能混着修
+
+1. **冲突跳过**：`mergeable=false` → 没有 run。这不是红，是没跑。
+2. **步骤红**：`format` 步骤超宽行，`tests/affiliate-backfill-coverage.test.ts:389` 显示宽度 103 > 100。
+3. **外部 audit 红**：`cheerio` / `css-what` 一类上游漏洞，已由 `#54` / `#25` 处理，属于依赖升级问题，不是本次代码问题。
+
+本次 format 红**与 CRLF 无关**：仓库里的 blob 本来就是 LF，本机 `core.autocrlf=true` 只是检出时的假象。真因是 CJK 字符按 2 列显示宽度计算，103 列超了 100。用 node 读字节确认行尾与宽度，不要靠编辑器肉眼。
+
+### 100.6 放行与部署证据（只认跑出来的结果）
+
+- `c960307` 的 CI `48479576640` + Docker `48479576668` 双绿。
+- verify 证据 `mode=full`、`ok=true`、16/16 步 `exit 0`，`gitCommit=de82b93`（PR merge ref，与 head SHA 不同属惯例）。
+- PR #23 `merge_commit=d57f86f`。
+- 合并后 CI `48481368681` / Docker `48481368665` / E2E `48481368632` / CD `48481747773` 全部 success。
+- 线上：`.deploy-anchor` 的 `HEAD=d57f86f`、`bluegreen=ciying-web-g|3001`、`/api/health` 返回 200。
+
+### 100.7 可迁移判据：五个问题
+
+1. PR 没有 CI：先查 `mergeable` 与 base 冲突，别先怀疑平台。
+2. 同类改动：先 `git patch-id --stable` 比对已有提交，等价就别重复实现。
+3. 冲突 PR：用临时 worktree 合并基线解冲突，不硬 merge 冲突分支。
+4. CI 红：先分「无 run / 步骤红 / audit 外部漏洞」三类，再决定修什么。
+5. 超宽行与 CRLF：都用 node 读字节定位，别猜、别靠编辑器显示。
+
+### 100.8 未覆盖项与建议
+
+1. **97.9 第 4 条与 97.7 更正矛盾**：97.9 仍写「乱码未修」，建议补一句指向 97.7 的更正，避免读者按旧结论排查。
+2. **并发会话频繁改同一工作树**：本轮就出现了两个会话各写一遍，建议约定「同一 worktree 单写者」，或动手前先查远端是否已有等价提交。
+3. **中文百位章号是本次才补的脚本能力**：本章引入「百」位章号支持，同步修改 `scripts/experience-index.mjs` 与 `scripts/check-docs-structure.mjs`（后者属信任根，依赖 `constraints.json` 2026-12-07 未过期审批，`files` 含该文件，`expiresAt` 2026-12-31）；建议把 `experience-index --check` 接入 verify/CI，防止索引再次静默漂移。
+
+### 100.9 一句话
+
+> 遇到「PR 没有 CI」先看 mergeable，遇到「同样的代码」先看 patch-id；冲突用合并基线解，不用硬 merge，更不要重复实现一遍。

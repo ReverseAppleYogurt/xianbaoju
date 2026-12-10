@@ -77,6 +77,14 @@ run(
   "artifact-refs"
 );
 
+// 6) 百位章号：一百章重复必须被抓（验证 cnToArabic 支持「百」）
+run(
+  "百位章号重复被抓",
+  (b) => `${b}\n## 一百、测试百位章\n\n### 100.1 子节\n\n## 一百、重复百位章\n`,
+  id,
+  "buglog-chapters"
+);
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n结果: ${pass} pass / ${fail} fail`);
 process.exit(fail === 0 ? 0 : 1);

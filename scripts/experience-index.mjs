@@ -25,16 +25,27 @@ const doWrite = argv.includes("--write");
 const doCheck = argv.includes("--check");
 const asJson = argv.includes("--json");
 
-const cnDigit = { 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-const cnToArabic = (text) => {
-  if (text === "十") return 10;
-  const shi = text.indexOf("十");
-  if (shi >= 0) {
-    const tens = shi === 0 ? 1 : cnDigit[text[shi - 1]];
-    const ones = shi === text.length - 1 ? 0 : cnDigit[text[shi + 1]];
-    return tens * 10 + (ones || 0);
+const cnDigit = { 零: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
+const cnToArabic = (s) => {
+  if (typeof s !== "string" || !s) return -1;
+  let section = 0;
+  let number = 0;
+  for (const ch of s) {
+    if (ch === "百") {
+      section += (number || 1) * 100;
+      number = 0;
+    } else if (ch === "十") {
+      section += (number || 1) * 10;
+      number = 0;
+    } else if (ch === "零") {
+      /* placeholder */
+    } else {
+      const d = cnDigit[ch];
+      if (d === undefined) return -1;
+      number = d;
+    }
   }
-  return cnDigit[text] ?? -1;
+  return section + number;
 };
 
 // 症状 → 章节（章号写中文，便于直接 rg；不做语义猜测，只收录已确认存在的章）
@@ -94,13 +105,18 @@ const SYMPTOMS = [
     "九十九",
     "超管只是应用管理权；电商 API 在抖店/精选联盟侧，个人先走抖客手动或第三方聚合；大淘客主、好单库备、穿山甲是上游",
   ],
+  [
+    "PR 合并冲突 / 冲突 PR 没有 CI / 同一改动被两个会话重复实现",
+    "一百",
+    "先看 mergeable 与 patch-id 再动手；冲突 PR 用临时 worktree 合并基线解冲突，不硬 merge；重复实现先查远端是否已有等价提交",
+  ],
 ];
 
 const parseChapters = () => {
   const lines = fs.readFileSync(BUG, "utf8").split(/\r?\n/);
   const chapters = [];
   lines.forEach((line, index) => {
-    const match = line.match(/^##\s+([一二三四五六七八九十]+)、\s*(.+)$/);
+    const match = line.match(/^##\s+([一二三四五六七八九十百零]+)、\s*(.+)$/);
     if (!match) return;
     chapters.push({
       number: cnToArabic(match[1]),
