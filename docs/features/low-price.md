@@ -75,6 +75,7 @@ sudo tail -n 50 /var/log/xianbaoju-low-price-digest.log
 - 镜像必须复制 `deploy/low-price-digest/` 与 `src/lib/`（含 `price-rank.ts`）；`deploy/low-price-digest-cron.sh` 由宿主 cron 直接执行，不需要进镜像。脚本用 `node --experimental-strip-types` 动态 import 带 `.ts` 后缀的纯函数，本地静态检查不覆盖容器内路径，必须在容器内跑一次 `--dry-run` 才算验收。
 - `--force` 会真实发送并覆盖当前 source 的当日幂等标记；手动验收必须 `--source=manual`，否则会吞掉 19:00 cron 的名额。排障时确认群消息条数，不要连续执行。未配置时退出码 2 是故意的，不能改成静默成功。
 - 日报只送可结算推广链：`provider` 为空的原链即使能打开也不发（群里点开佣金归上游或根本没有佣金）。生产 2026-12-11 只读实测近 24h 候选 11,555 条、其中 3,468 条带京东推广链（0 条 is_broken=1），过滤后候选充足；若某天过滤后为 0，日报跳过并写日志，不要为「每天都有消息」改回 `/p/`。
+- **改 `deploy/low-price-digest/*.mjs` 不会随 CD 上线**：CD 归档包按安全策略排除顶层 `deploy/`，`src/lib` 却会随包更新。2026-12-11 实测漏手工安装时出现「新 `qq-notify.ts` + 旧脚本」：旧脚本把帖子 id 当推广链 id 传入，生成 `/go/<postId>` 错链。正确流程是 scp/install 到 `/srv/xianbaoju/deploy/low-price-digest/` 并备份旧文件，再 `docker compose --env-file .env.local up -d --build` 重建；验收以容器内 `--dry-run` 输出含 `推广链=<linkId>` 且消息为 `/go/<linkId>` 为准。
 - `SITE_URL` 若带 query/hash/空白会生成空消息并跳过，不会发出坏链接；日志不打印完整 URL，只说「SITE_URL 不合法」。
 - `src/lib/price-rank.ts` 是已落地的共用纯函数（`rankLowestPrices(rows, limit?)` 与 `lowPriceCandidatePredicate(alias?)`）；容器内若报找不到模块/导出，优先查 Dockerfile 是否漏拷 `src/lib/`，不要再按「依赖未就位」放过。
 - 2026-12-09 故障：NapCat 容器在、端口映射与 DNAT 规则也在，但容器内没有 `3000` 监听（只有 WebUI `6099`），web 容器探针 `host.docker.internal:5700` 返回 `ECONNREFUSED`，日报日志只显示 `发送失败：发送异常`。这是 QQ 登录态失效/OneBot HTTP 服务未启动，不是群号或鉴权错误；先扫码恢复，不要只重启 web 容器。详见 `docs/BUG经验录.md` 第九十五章。
