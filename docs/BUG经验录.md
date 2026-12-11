@@ -5691,3 +5691,56 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 112.9 一句话
 
 > 「必须能拿佣金」不是文案要求，而是选品条件：先证明这条链接属于我方、未失效，再决定发不发；没有证据就跳过，比发一条好看的详情页更负责。
+
+## 一百一十三、不提权前提下的转链获佣版图与「修复已上线≠cron 已停」的生产核对（2026-12-11）
+
+### 113.1 需求与边界
+
+- 用户要求：用多角色 Agent 分析京东联盟与淘宝联盟「转链获取佣金」的方法，**不再提升权限**，可用官网公开链接说明信息，然后继续待办。
+- 硬边界：不申请京东 sceneId=2、不申请淘宝 item.convert/general.link.convert 等邀约接口、不提工单、不轮换凭据（2026-12-09 / 12-11 既定决策）。
+- 派发 `artifacts/agent-tasks/aff-analysis-20261211/` 三个只读角色（代码 Reader、经验 Reader、独立 Reviewer），契约经 `validate-agent-task.mjs --dir` 校验 3/3 PASS；分析证据 `artifacts/affiliate-commission-analysis-20261211.md`。
+
+### 113.2 京东：sceneId=1 定策下的可获佣形态
+
+- 可获佣只有三类输入：`jingfen.jd.com/detail/<数字>.html` 联盟商品页、`pro(.m).jd.com/mall/active/<token>/` 活动页、以及落地到这两种形态的 `u.jd.com` 真短链（`src/lib/jd-union.ts:382-396`）。
+- 主站数字 SKU 与 `3.cn` 走 `scene2_required`：`canPromoteInScene('1','sku')===false`（`src/lib/jd-union-pure.ts:19-25`），在构造缓存 key 与调网关**之前**返回 unresolved，不发请求、不写 `post_links`、保留原链（`src/lib/jd-union.ts:600-606`）。
+- 归因位 `post_<id>` 只发 `subUnionId`、否则才发 `pid`，二者互斥（业务码 2001214）；`promotionCodeReq` 固定含 siteId/positionId/sceneId/materialId（`src/lib/jd-union.ts:194-204`）。
+- 官网口径（仅说明不申请）：京东 `promotion.common.get` 文档 `https://union.jd.com/openplatform/api/10421` 明示 sceneId 支持 1/2、2 需权限申请；`https://jos.jd.com/apilist?apiGroupId=531&apiId=15157` 列出 2001214/2001706/2001707 三类错误码。第三方镜像 `https://www.77nn.net/7313.html` 佐证 sceneId=2 才支持主站 SKU。
+
+### 113.3 淘宝：27939 物料广告位是唯一可获佣入口
+
+- `taobao.tbk.dg.material.optional.upgrade`（27939）是关键词搜索型接口，`q` 只来自固定品类白名单，用户搜索词不进接口；只传 item_id 报「参数 q 与 cat 不能都为空」(code=15)，物料 item_id 为加密串无法对齐正文数字 ID（`docs/features/affiliate.md:96`）。
+- 正文同款转链不可行：`item.convert` / `general.link.convert` 报 `code=11 = isv.permission-api-package-limit`（权限包不足，非签名、非 HTTP 错误），维持不申请（`src/lib/tb-union.ts:205-206`）。
+- 获佣经 HMAC token 302：`v1.<url>.<expiry>.tb-material.<category>.<sig>`，category 进 HMAC，签名只来自 LINK_TOKEN_SECRET（`src/lib/link-token.ts:204-219`）；`/link` 验签+静态白名单后 302 到带我方归因的 `uland.taobao.com`（`src/app/link/[token]/route.ts:32-47`）。
+- 官网口径（仅说明不申请）：`https://developer.alibaba.com/docs/api.htm?apiId=64759` 的升级版物料搜索接口标明 q 不支持入参淘宝联盟链接、数字 ID 商品链接需场景 ID2 权限；千牛公告 `https://qn.taobao.com/headline/news/10706379` 说明权限「登录联盟开放平台自主申请」、旧版物料接口下线。
+
+### 113.4 独立 Reviewer 的三处精度修正
+
+1. 「有归因位只发 siteId+positionId+subUnionId」不完整——`promotionCodeReq` 还固定含 sceneId、materialId；2001214 仅见代码注释无独立测试。
+2. 「用户已决定不再提升权限」在仓库代码/文档中无明文留痕，旧章节 93.7.4 / 97.9.3 仍保留「日后申请 item.convert / 中期评估服务商」路径——应标注为会话决策而非仓库结论。
+3. `uland.taobao.com` 不能一刀切列为「不得作 target」——本站物料广告位的推广 target 正是带我方归因 e 参数的 uland 链；判据是归因归属与 provider 是否我方生成，不是域名本身。
+
+### 113.5 P0：修复已上线 ≠ cron 已停
+
+- 只读核对发现生产 cron `/etc/cron.d/xianbaoju` 第 19 行 `0 4 * * * .../prune-noimage-cron.sh` 仍在，且 `/var/log/xianbaoju-prune.log`（1663 字节）记录 **2026-12-10T20:00:01Z 执行 APPLY**：posts 247978→243477、硬删 4501、跳过 0，连带 post_links 4732 / comments 313（`artifacts/p0-prune-readonly-20261211.txt`）。
+- 一度以为线上脚本是旧版：cron shell `prune-noimage-cron.sh` grep manual/draft/pinned 无命中。实则它是薄壳，豁免在它 `docker cp` 进容器的 `prune-noimage-posts.mjs` 里；线上该 mjs 的 SHA `1ad2c716` 与本地修复版完全一致，已含 `PRUNE_WHERE` 三类豁免（`artifacts/p0-cron-shell-full-20261211.txt`、`artifacts/p0-backup-path-20261211.txt`）。**判据：查逻辑要看最终执行的载荷文件，不是调度的薄壳。**
+- 真实残余风险不是「旧脚本」而是「每天仍会硬删、无 dry-run+人工核准」。用户授权后备份 `/etc/cron.d/xianbaoju.bak-p0-20261212T002859Z`，把第 19 行改为 `# P0-STOP-20261211 ...`，`bash -n` 语法 PASS，明天起不再自动删（`artifacts/p0-stop-cron-20261211.txt`）。
+- 删除清单在容器内 `/app/artifacts/prune-noimg-journal-1796932802088.jsonl`；宿主机备份 `/srv/xianbaoju/data/zhxb.db.bak-noimg-1796932803403`（930MB）。当前库只读 posts=255689、手工帖 379282 仍在，本次不可判定为误删手工帖。
+
+### 113.6 可迁移判据
+
+1. **可获佣版图按「输入形态」而非「平台标签」划分**：京东 sceneId=1 只认京粉 detail/活动页/落地短链；淘宝 27939 只做品类页广告位，正文同款是权限事实不是 bug。
+2. **官网链接只用于口径说明**：申请门槛与错误码能从公开文档读出来，但不构成提权动作；「知道怎么申请」与「决定不申请」可以并存。
+3. **查生产逻辑要顺着调度链走到载荷**：cron → shell → docker cp 的 mjs，豁免在末端；只 grep 第一层会得出「修复未上线」的假结论。
+4. **「修复已上线」与「风险已消除」是两个命题**：代码带豁免只降低误删概率，每天定时硬删本身仍需 cron 层的开关来止血；根治要改的是「是否会跑」，不只是「跑了删什么」。
+5. **独立 Reviewer 必须允许判 partially/unsupported**：本轮三处修正都来自「证据不足 / 措辞过宽 / 域名一刀切」，直接采纳进结论，而不是为求一致删掉异见。
+
+### 113.7 待办交接（未做项与去向）
+
+- 4 条修复分支（suggest-names cache / link 相对 Location / closeStore 缓存清零 / push-sse 竞态）已从 `origin/master@2adb285` cherry-pick 到 `merge/four-fixes-20261211`，41/41 测试、`verify:constraints`、`typecheck` 全绿，**未 push、未合并 master、未部署**（`artifacts/merge-four-fixes-tests-20261211.txt`、`artifacts/merge-four-fixes-gates-20261211.txt`）。建议打包一个 PR，由人决定合并顺序。
+- Qmsg 17:00 凭据/群号、品牌 logo/favicon/OG 图仍依赖用户提供。
+- 需恢复 prune 时，先给脚本加 dry-run+人工核准再取消 cron 注释，不建议直接恢复原行。
+
+### 113.8 一句话
+
+> 不提权不是「没办法」，而是把可获佣形态收敛到已批准的入口并做到极致；同时，生产风险要顺着调度链找到真正的载荷，修复上线和停止危险的定时任务必须分开确认。
