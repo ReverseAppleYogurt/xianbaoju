@@ -177,3 +177,28 @@ test("closeStore() 遇到 proxy 句柄 close 抛错仍完成清理且不向外�
     console.error = original;
   }
 });
+
+test("closeStore() 清零其余 globalThis 跨请求缓存键", async () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  const cacheKeys = [
+    "__zhxbPushRulesCache",
+    "__zhxbSuggestDict",
+    "__zhxbQuerySeen",
+    "__zhxbRl",
+    "__zhxbRlLruEvictions",
+    "__zhxbRlLruWarnAt",
+    "__zhxbLocks",
+    "__zhxbCaptchaFail",
+    "__zhxbSsePerIp",
+  ] as const;
+  for (const key of cacheKeys) {
+    g[key] = key === "__zhxbRlLruEvictions" || key === "__zhxbRlLruWarnAt" ? 7 : new Map();
+  }
+  for (const key of cacheKeys) {
+    assert.notEqual(g[key], undefined, `${key} 预置失败`);
+  }
+  await db.closeStore();
+  for (const key of cacheKeys) {
+    assert.equal(g[key], undefined, `${key} 应在 closeStore 后清空`);
+  }
+});

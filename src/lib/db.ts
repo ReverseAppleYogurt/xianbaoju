@@ -228,6 +228,19 @@ export async function closeStore(): Promise<void> {
   // GeoIP 句柄与索引/读缓存同属跨请求单例：换库/测试隔离时必须释放，
   // 否则 close 后 lookup 会抛 CLOSED，或新库仍命中旧实例（人工规则：closeStore 显式清零）。
   closeGeo();
+  // 其余跨请求单例缓存也必须在换库时清零，否则词表/规则最长旧值 10 分钟/5 秒，
+  // 限流桶、锁、验证码失败计数与 SSE 每 IP 计数会跨库残留（manual 规则要求 closeStore 显式清零）。
+  // 这里只取 globalThis 的本地视图逐个 delete，不 import 这些模块，避免反向 import db.ts 形成循环依赖。
+  const g = globalThis as unknown as Record<string, unknown>;
+  delete g.__zhxbPushRulesCache; // src/lib/push.ts：推送规则缓存
+  delete g.__zhxbSuggestDict; // src/lib/suggest.ts：建议词表
+  delete g.__zhxbQuerySeen; // src/lib/suggest.ts：搜索词去重
+  delete g.__zhxbRl; // src/lib/ratelimit.ts：限流桶
+  delete g.__zhxbRlLruEvictions; // src/lib/ratelimit.ts：LRU 淘汰计数
+  delete g.__zhxbRlLruWarnAt; // src/lib/ratelimit.ts：LRU 告警时间戳
+  delete g.__zhxbLocks; // src/lib/lock.ts：进程内锁表
+  delete g.__zhxbCaptchaFail; // src/lib/captcha-backoff.ts：验证码失败退避计数
+  delete g.__zhxbSsePerIp; // src/app/api/feed/stream/route.ts：SSE 每 IP 计数
   // proxy 只读句柄与 store 同属跨请求单例：换库/测试隔离时必须 close 并摘掉，
   // 否则 proxy 仍打旧库文件（Windows 上还会删库 EBUSY）。清理必须在 early return 之前。
   const proxyHandle = globalProxyDb.__zhxbProxyDb;
