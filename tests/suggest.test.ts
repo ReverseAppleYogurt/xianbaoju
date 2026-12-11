@@ -1,7 +1,71 @@
-import test from "node:test";
+import test, { after, before } from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { register } from "node:module";
 
 import { buildTermDictionary, collectPostText, rankSuggestions } from "../src/lib/suggest-core.ts";
+import { invalidateReadCache } from "../src/lib/cache.ts";
+import { stampMinutesAgo } from "../src/lib/format.ts";
+
+type DbModule = typeof import("../src/lib/db.ts");
+type SuggestModule = typeof import("../src/lib/suggest.ts");
+
+// src/ 内部 import 不带扩展名，测试进程补 .ts 解析钩子（同 tests/queries.test.ts）
+register("./support/loader.mjs", import.meta.url);
+
+const TMP_DIR = path.join(os.tmpdir(), `zhxb-suggest-${process.pid}-${Date.now()}`);
+const DB_FILE = path.join(TMP_DIR, "test.db");
+
+let db: DbModule;
+let suggestions: SuggestModule;
+let channelId = 0;
+let seq = 0;
+
+before(async () => {
+  // DB_PATH 必须在 import db.ts 之前设置：db.ts 里 DB_PATH 是模块级常量，只读一次
+  process.env.DB_PATH = DB_FILE;
+  delete process.env.SEED_DEMO;
+  fs.mkdirSync(TMP_DIR, { recursive: true });
+  db = await import("../src/lib/db.ts");
+  suggestions = await import("../src/lib/suggest.ts");
+});
+
+after(async () => {
+  if (db) await db.closeStore();
+  fs.rmSync(TMP_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+async function freshDb(): Promise<void> {
+  await db.closeStore();
+  for (const suffix of ["", "-wal", "-shm"]) {
+    fs.rmSync(`${DB_FILE}${suffix}`, { force: true, maxRetries: 10, retryDelay: 50 });
+  }
+  suggestions.clearSuggestCache();
+  seq = 0;
+  const row = await db.one<{ id: number }>("SELECT id FROM channels ORDER BY id ASC LIMIT 1");
+  channelId = Number(row?.id ?? 0);
+  assert.ok(channelId > 0, "空库初始化后应当有默认频道");
+}
+
+async function seedPost(title: string, platform: string): Promise<number> {
+  seq += 1;
+  const at = stampMinutesAgo(0);
+  return db.insert(
+    `INSERT INTO posts (channel_id, title, content, source_name, source_url, platform, status,
+       is_pinned, is_ad, hot, pv, published_at, fingerprint, created_at)
+     VALUES (?, ?, ?, '测试源', 'https://example.com/p', ?, 'published', 0, 0, 0, 0, ?, ?, ?)`,
+    [channelId, title, title, platform, at, `suggest-test-${seq}`, at]
+  );
+}
+
+type NamesCache = Map<string, { value: unknown; expiresAt: number }>;
+function namesCache(): NamesCache {
+  const g = globalThis as unknown as { __zhxbCache?: NamesCache };
+  if (!g.__zhxbCache) g.__zhxbCache = new Map();
+  return g.__zhxbCache;
+}
 
 test("词表：中文 n-gram 频次过滤、英文词独立门槛", () => {
   const titles = [
@@ -153,5 +217,48 @@ test("空输入：返回热门搜索词", () => {
       ["红包", "query"],
       ["抽纸", "query"],
     ]
+  );
+});
+
+test("suggestNames 查询缓存：命中不重扫、写失效后可重建（C5）", async () => {
+  // 可证伪点：去掉 suggestNames 的 cached() 包裹后本用例必红——
+  // ② 会重新执行全表 DISTINCT 拿到被改掉的平台名，缓存键 suggest:names 也不会存在；
+  // ③ 若失效路径不通，写入的新平台名不会在 suggest() 结果里出现。
+  await freshDb();
+  const firstPost = await seedPost("缓存测试首帖", "考拉海购");
+  assert.ok(firstPost > 0);
+
+  // ① 首次 suggest() 触发查询，平台名进入建议（kind=name，前缀匹配输入「考拉」）
+  const first = await suggestions.suggest("考拉");
+  assert.ok(
+    first.some((item) => item.kind === "name" && item.text === "考拉海购"),
+    "首次查询应拿到 posts.platform 里的平台名建议"
+  );
+  const cache = namesCache();
+  assert.ok(cache.has("suggest:names"), "首次查询应写入 globalThis 缓存键 suggest:names");
+
+  // ② 同一进程内第二次相同调用命中缓存，不再回源 SQL。
+  // 用 runNoCache 直接改库（它刻意不清读缓存），并清掉词表缓存避免干扰；
+  // 若 suggestNames 没被包裹，第二次会重新查库读到「唯品会」而不再返回「考拉海购」→ 断言失败。
+  await db.runNoCache("UPDATE posts SET platform = ? WHERE platform = ?", ["唯品会", "考拉海购"]);
+  suggestions.clearSuggestCache();
+  const second = await suggestions.suggest("考拉");
+  assert.ok(
+    second.some((item) => item.kind === "name" && item.text === "考拉海购"),
+    "第二次必须命中缓存返回旧平台名；若重新全表扫描会拿到改后的「唯品会」"
+  );
+
+  // ③ 调用 invalidateReadCache() 后再次 suggest() 能拿到新写入的平台名，证明失效路径通
+  invalidateReadCache();
+  assert.equal(cache.has("suggest:names"), false, "invalidateReadCache 应清掉 suggest:names 键");
+  const third = await suggestions.suggest("唯品");
+  assert.ok(
+    third.some((item) => item.kind === "name" && item.text === "唯品会"),
+    "失效后应重建缓存并拿到新写入的平台名"
+  );
+  assert.equal(
+    third.some((item) => item.kind === "name" && item.text === "考拉海购"),
+    false,
+    "失效后不应再返回旧平台名"
   );
 });
