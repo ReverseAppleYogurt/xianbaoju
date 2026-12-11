@@ -32,18 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=3d10ae6 branch=feat/continue-20261210 generated=2026-12-10T14:57:41.145Z -->
-- 采集时间：`2026-12-10T14:57:41.145Z`
-- 采集时 HEAD：`3d10ae6`（分支 `feat/continue-20261210`，上游 `origin/feat/continue-20261210`，ahead 23 / behind 0）
+<!-- head=66119c2 branch=master generated=2026-12-11T06:26:47.688Z -->
+- 采集时间：`2026-12-11T06:26:47.688Z`
+- 采集时 HEAD：`66119c2`（分支 `master`，ahead 0 / behind 0）
 - 工作树：0 个改动（干净）
-- 本地最新验证：`artifacts/verify-20261209-233203.json` mode=`quick` ok=`true` commit=`f71b825`；无失败步骤
+- 本地最新验证：`artifacts/verify-ci-66119c2.json` mode=`full` ok=`true` failed=`0` commit=`66119c2`；无失败步骤
 - 最近提交：
-  - `3d10ae6` 2026-12-10 22:55:03 +0800 merge(master): 同步 master 853fa66 并发改动，为短链解回能力开 PR
-  - `853fa66` 2026-12-10 17:40:35 +0800 merge: docs handoff refresh (PR #35)
-  - `9e071aa` 2026-12-10 17:35:47 +0800 docs: HANDOFF 刷新（ch102 合并 f9e5a0d 后）
-  - `f9e5a0d` 2026-12-10 17:30:15 +0800 merge: docs ch101 (PR #33)
-  - `d039dd8` 2026-12-10 17:19:24 +0800 merge: docs ch101→ch102 重编号并同步经验索引（基线 379a6fc）
-- 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
+  - `66119c2` 2026-12-11 11:07:59 +0800 fix(affiliate): honor candidate-level abort signal in boundedResolve
+  - `ca5e011` 2026-12-11 09:18:51 +0800 Merge PR #42: prune ?? manual/draft/pinned + ????
+  - `6d8f8a6` 2026-12-11 09:06:27 +0800 fix(prune): exempt manual/draft/pinned posts + add regression test
+  - `bbb6f31` 2026-12-11 08:27:52 +0800 Merge PR #41: 第一百零五章 全局工程管理与 Bug 扫描
+  - `cff398e` 2026-12-11 08:23:57 +0800 Merge remote-tracking branch 'origin/master' into docs/exp105-20261211
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->
@@ -56,8 +55,8 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 
 | 工作线 | 位置 | 状态 | 接手前必须确认 |
 | --- | --- | --- | --- |
-| 物料广告点击归因 / 佣金链接 | `master` @ `d57f86f`（2026-12-10，PR #23 合并；PR #26 `5d48900` 官方标记已并入） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿。淘宝联盟：27939 已批（2026-12-09 网关实测），物料广告位已启用（`TB_MATERIAL_ENABLED=1` + `TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade`，频道页品类筛选下真实渲染，`/link` token 302 到 uland）；正文同款转链不可行（27939 为关键词搜索型，无单商品直转） | 京东 `sceneId=2` 已定策不用（经验第九十一章）；淘宝收益归因以阿里妈妈后台报表为准（待核对）；拼多多仍未启用 |
-| 主线发布 | 线上锚点以 §0 的 `.deploy-anchor` / `scheduled-deploy.last` / `bluegreen.active` 现场输出为准（本文不再写死 SHA） | `master` 推进到 `d57f86f`（PR #23 合并）；切流与健康状态只认 §0 现场命令输出 | 回滚按 CD 手册；勿强推 master |
+| 物料广告点击归因 / 佣金链接 | `master` @ `66119c2`（2026-12-10，PR #23 合并；PR #26 `5d48900` 官方标记已并入） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿。淘宝联盟：27939 已批（2026-12-09 网关实测），物料广告位已启用（`TB_MATERIAL_ENABLED=1` + `TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade`，频道页品类筛选下真实渲染，`/link` token 302 到 uland）；正文同款转链不可行（27939 为关键词搜索型，无单商品直转）；2026-12-11：候选级 abort signal 修复 66119c2 已上线（CI/Docker/E2E/Security 四路绿，生产锚点=66119c2，health 200） | 京东 `sceneId=2` 已定策不用（经验第九十一章）；淘宝收益归因以阿里妈妈后台报表为准（待核对）；拼多多仍未启用 |
+| 主线发布 | 线上锚点以 §0 的 `.deploy-anchor` / `scheduled-deploy.last` / `bluegreen.active` 现场输出为准（本文不再写死 SHA） | `master` 推进到 `66119c2`（PR #23 合并）；切流与健康状态只认 §0 现场命令输出 | 回滚按 CD 手册；勿强推 master |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 | QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 优先 + OneBot 回退、19:00 OneBot 两条独立链路 | **19:00 已恢复（2026-12-10 00:02）**：NapCat `3000` 已监听，web 容器 TCP `ONEBOT_TCP_OPEN`，带 token 的 `get_status` 为 `status=ok/online=true`，dry-run 正常。**17:00 回退代码已实现（2026-12-10，未提交未部署）**：Qmsg 仍保留并优先使用，但缺配置/失败自动回退 OneBot；生产 `.env.local` 仍缺 `QMSG_*`（历史状态，2026-12-10 复核 0 命中），但 `ONEBOT_*` 已存在，不再因缺 Qmsg key 阻断 | 历史故障读 `docs/BUG经验录.md` 第九十五章；19:00 补发必须 `DIGEST_SOURCE=manual`；17:00 待部署后用 dry-run / `--force` / 立即重跑验收，不再要求用户提供 Qmsg key |
 

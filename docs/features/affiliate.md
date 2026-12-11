@@ -136,7 +136,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 
 - **覆盖的入口域**：`src/lib/inbound-links.ts` 白名单 `3.cn / t.cn / dwz.cn / url.cn / suo.im / sourl.cn / w.url.cn`（后缀匹配、根路径不算），以及与 `sourceUrls` 同源的中转页（`/link|/go|/jump|/redirect/<数字>` 或 `/jump?u=`）。`u.jd.com / tb.cn / s.click.taobao.com / uland.taobao.com / p.pinduoduo.com` 不在 inbound 层跟随——它们仍由既有 provider 自行解析（`isProviderHandledUrl`），避免重复计费。
 - **零请求门控**：`jd/pdd/tb` 三家配置在 `convertAffiliateLinks` 顶层各读一次；`anyProvider` 全空时跳过整个 inbound 解析（resolver 0 次、transport 0 次）。resolver 默认仍是 `shortlink.ts:resolveShortLink`，测试离线靠顶层 `resolveShortLink` 注入。
-- **预算与并发**：每候选最多 1 次 resolver（1200ms 超时）；整轮 resolver 调用 ≤ `AFFILIATE_MAX_LINKS=8`（正文抽取 `extractInboundUrls(body, 8)` 先截断，超出直接放弃）；所有受控候选 `Promise.all` 并发解析、保序收集、单条失败只丢自己；resolver 还受共享 `budgetMs`（默认 8s）的 `boundedResolve` 约束。
+- **预算与并发**：每候选最多 1 次 resolver（1200ms 超时）；整轮 resolver 调用 ≤ `AFFILIATE_MAX_LINKS=8`（正文抽取 `extractInboundUrls(body, 8)` 先截断，超出直接放弃）；所有受控候选 `Promise.all` 并发解析、保序收集、单条失败只丢自己；resolver 还受共享 `budgetMs`（默认 8s）的 `boundedResolve` 约束，候选级 signal 与整轮预算取更早到期者（`combineAbortSignals`，66119c2，2026-12-11），避免 1200ms 被整轮 8s 预算吞掉。
 - **官方落地页白名单**：解析结果必须 `isOfficialAffiliateLanding` = `isAllowedUrl(u,[])` 且（京粉 `detail/<数字>.html` 例外放行，或 `isShopHost` 且非上游归因链）。上游归因链（`u.jd.com / 3.cn / tb.cn / s.click.taobao.com / uland.taobao.com / p.pinduoduo.com`）一律丢弃：**佣金必须归我方，绝不把上游联盟链当 target**。
 - **无网络优先**：已知短链 / 同源中转页先 `embeddedTargetOf` 解包 `?url=` / `?u=`（最多两层、>800 拒绝）；目标已是官方落地页就直接收集，不发 resolver 请求。
 - **`3.cn` 的两层分工**：`parseJdShortLinks` 对 `3.cn` 仍标记 `supported:false`（既有测试锁定，不猜 token）；inbound 层负责把 `3.cn` 短链跟随回官方页后再交给 provider。`isProviderHandledUrl` 对 `3.cn` 显式返回 false。
