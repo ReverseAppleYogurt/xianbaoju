@@ -5625,3 +5625,69 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 110.9 一句话
 
 > 这轮最值钱的不是「又上线了一个修复」，而是证明了「线上全挂」有时只是自己的正则少匹配了两段——先复现、再定性，比急着修更重要。
+
+## 一百一十二、QQ 日报只发「已成功转链」的链接：可结算判据、无候选跳过与「CD 不打包 deploy/」的部署漂移（2026-12-11）
+
+### 112.1 需求与旧行为
+
+- 用户要求：QQ 发送的优惠信息，链接**必须成功转链且能获得佣金**，不能只是把人送到站内详情页。
+- 旧行为：19:00 OneBot 最低价日报正文固定为 `线报局今日最低价：${标题}\n${SITE_URL}/p/${postId}`。`/p/{id}` 是详情页，群友点开后是否再点 `/go` 完全不可控；若详情页主 CTA 缺失或用户复制原文，佣金归零。
+- 站内已有能力：`/go/{post_links.id}` 会 302 到我方联盟推广链并记录点击归因；详情页主 CTA 也只给 `provider` 非空的链接。日报缺的只是「选品与链接形态对齐」。
+
+### 112.2 机器判据：什么叫「已成功转链」
+
+- `post_links.provider <> ''` 表示这行是我方调用联盟接口生成/改写的推广链（`src/lib/affiliate-store.ts` 落库时才写 provider）；采集来的原链 provider 恒为空。
+- `post_links.is_broken = 0` 排除巡检标记失效的行；SQL 里必须同时带这两个条件，不能只凭「URL 能打开」判断可结算。
+- 生产 2026-12-11 只读实测：近 24h 低价候选 11,593 条，带 provider 链接 3,479 条（全为 `jd`，`is_broken=1` 为 0）。覆盖率约 30%，过滤后候选充足，不会出现「每天都没得发」。
+- 淘宝 item 级仍因权限包 `code=11` 无法转链（第一百零七、一百零九章）；所以日报实际可用的只有京东链接，这是权限事实，不是筛选 bug。
+
+### 112.3 实现落点
+
+- `src/lib/price-rank.ts`：新增 `pickDigestTarget(ranked)`，按调用方已排好的到手价顺序取第一条 `affiliate_link_id` 为正整数的候选；不重排、不改页面榜单口径。
+- `src/lib/qq-notify.ts`：`buildLowPriceMessage(title, site, linkId)` 生成 `${site}/go/${linkId}`；`linkId` 非法（0/负数/小数/非安全整数）直接返回空串，宁可不发也不发坏链。
+- `deploy/low-price-digest/send-low-price-digest.mjs`：查询增加相关子查询
+  `(SELECT l.id FROM post_links l WHERE l.post_id=p.id AND l.provider<>'' AND l.is_broken=0 ORDER BY l.id ASC LIMIT 1) AS affiliate_link_id`；
+  先 `rankLowestPrices(rows, rows.length)` 再 `pickDigestTarget`；没有可结算候选时当天跳过并写日志；幂等标记补 `postId/linkId`，dry-run 与成功日志都输出 `推广链=<id>`。
+- 测试：`tests/price-rank.test.ts` 覆盖跳过无链/非法 id/不重排；`tests/qq-notify.test.ts` 端到端 stub 真发，断言消息逐字为 `/go/5001`，并新增「provider 为空时跳过、不退发 `/p/`」用例。
+- 文档：`docs/features/low-price.md` 不变量改为 `/go/{linkId}` 且写明「不得改回 `/p/`」；`docs/人工待办.md` 验收口径同步。
+
+### 112.4 上线证据（同 SHA 24056ca）
+
+- 本地 quick verify：mode=quick / ok=true / failed=0 / 9 步全 exit=0，gitCommit=startedHead=endedHead=24056ca；相关单测 36/36。
+- 远端同 SHA：CI 48782641286、Docker 48782641230、E2E 48782641341、Security 48782641328、CD 48783164598 全部 success。
+- 线上锚点：`.deploy-anchor HEAD=24056ca`、`scheduled-deploy.last sha=24056ca ok=1`、`/api/health=200`。
+- 容器内 dry-run：`第一名=#400206 推广链=411839 到手价=0.01`，待发 `https://xianbaoju.com/go/411839`；`curl -D -` 实测 302，Location 落到 `union-click.jd.com`（我方京东推广链）。
+- 证据包：`artifacts/deploy-verify-digest-24056ca.txt`。
+
+### 112.5 部署漂移：CD 包排除顶层 `deploy/`
+
+- 首次 CD 部署后 dry-run 出现 `https://xianbaoju.com/go/400257`，而 400257 是**帖子 id**，不是 `post_links.id`；日志也缺少新增的 `推广链=` 字段。结论：容器里是「新 `src/lib` + 旧 `deploy/low-price-digest` 脚本」。
+- 根因：CD 归档包按安全策略**排除顶层 `deploy/`**（防止 CD 私钥改写 root 执行的部署脚本），而 `src/lib` 会随包更新。宿主机 `/srv/xianbaoju/deploy/low-price-digest/send-low-price-digest.mjs` 仍是 2026-12-07 版本，Docker build 从宿主机复制，旧脚本把帖子 id 当 linkId 传给新函数。
+- 修复：`scp` 到 `/tmp` → 备份旧文件到 `/srv/xianbaoju/.deploy-backup/<时间戳>/low-price-digest/` → `sudo install -D -m 644` 覆盖 → `docker compose --env-file .env.local up -d --build`（本轮 2m47s）→ 容器内 dry-run 复验。
+- 关键判据：**部署验收不能只看 CD success 与 anchor**。`deploy/` 下的 runtime 资源（cron 调用的 .mjs/.sh）与镜像内的 `src/lib` 来源不同，必须分别核对：容器内 `grep` 新标记 + `--dry-run` 实际输出。该坑已写入 `docs/features/low-price.md` 已知坑。
+
+### 112.6 验收方法（最小副作用）
+
+1. 选品看 dry-run：`docker exec -w /app -e DB_PATH=/app/data/zhxb.db -e SITE_URL=https://xianbaoju.com "$ACTIVE" node --experimental-strip-types low-price-digest/send-low-price-digest.mjs --dry-run`；要求出现 `推广链=<id>` 且 `推广链 != 帖子 id`。
+2. 落点看 302：`curl -s -D - -o /dev/null https://xianbaoju.com/go/<linkId>`，`Location` host 必须是 `union-click.jd.com` / `u.jd.com` 等**我方推广域**；若 302 回 `/p/` 说明命中了上游归因链拦截或链接行不可结算。
+3. 生产库只读核对用 `sqlite3.connect("file:...?mode=ro", uri=True)`，SQL 与脚本保持一致（provider 非空 + is_broken=0）。
+4. 未向真实 QQ 群发测试消息；需要立即验证时可加 `--source=manual --force`，但必须接受群里多一条消息。
+
+### 112.7 可迁移判据
+
+1. **外发渠道的链接必须与「可结算」强绑定**：能发 `/go` 就不发 `/p`；没有可结算候选就当天跳过，不为了「每天都有消息」退回详情页。
+2. 「成功转链」是数据判据（provider 非空 + 未失效），不是「URL 能打开」；采集原链、上游推广链都不算。
+3. 镜像包与宿主 `deploy/` 是两条交付链；任何 `deploy/` 下的 runtime 脚本改动，都要手工安装 + 重建 + 容器内复验。
+4. 看到「新库 + 旧脚本」的混合行为，先查文件来源与 mtime，不要先怀疑逻辑；错误链接 id 与帖子 id 混用是典型症状。
+5. 生产验收优先用只读 dry-run + 302 Location；真实群发是最后手段，不是默认手段。
+6. 同类问题第二次出现（部署资产漂移）应出 CI 建议单：例如 CD 检测到 `deploy/**` 变更时显式提示「需手工安装」，而不是静默跳过。
+
+### 112.8 边界与未做
+
+- 17:00「最划算」日报仍只发标题、不含链接（Qmsg 禁 URL），本轮未改，不涉及转链佣金。
+- 淘宝 item 级转链仍未开通（code=11，不申请）；日报可结算候选只有京东。
+- 未合并其他在飞分支；本章号取一百一十二，一百一十一章由 `docs/exp111-top5-fix-20261211` 占用，合并时需按序重编号。
+
+### 112.9 一句话
+
+> 「必须能拿佣金」不是文案要求，而是选品条件：先证明这条链接属于我方、未失效，再决定发不发；没有证据就跳过，比发一条好看的详情页更负责。
