@@ -5563,3 +5563,53 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 106.10 一句话
 
 > 这轮真正值钱的不是「加了几个按钮」，而是把审计里的三条伪结论证伪、把本机限流从「静默失败」改成「等槽重试」，并让批量回填在线上写锁面前能自己活下来。
+
+## 一百零七、淘宝「用户授权」文档突破不了转链 code=11：权限包与 sessionkey 是两套体系（2026-12-11）
+
+> 用户贴来淘宝开放平台的《用户授权介绍》《API 调用方法详解》《API 调用示例》，要求「继续淘宝转链」。真机只读复测确认：`item.convert` 的 `code=11` 是权限包不足，与签名、sessionkey 都无关；代码侧已正确覆盖这些文档的技术点。本章记录「怎么判、为什么两套授权不能互相救、以及剩下的只能是外部动作」。
+
+### 107.1 现象：文档指向「授权 + 签名」，现场卡在「权限包」
+
+- 用户文档核心是 OAuth 用户授权拿 `sessionkey`（access_token）、TOP 公共参数与 md5/hmac 签名、SDK 调用示例；隐含预期是「补上授权/签名就能转链」。
+- 2026-12-11 用生产 active 容器 `ciying-web-g` 的现有凭据对 `taobao.tbk.item.convert` 发最小请求（只读、密钥不出服务器），返回：`code=11 / sub_code=isv.permission-api-package-limit / msg=Insufficient isv permissions`。
+- `sub_msg` 的 scope 列表含 `27939`（已批的关键词物料权限），不含单品转链所需 scope。证据：`artifacts/tb-convert-probe-20261211.txt`。
+- 这是第九十三/九十七/一百零六章之后对同一结论的**真机复测**：把 106.8 的「本轮未重新实测」升级为「已实测复现」。
+
+### 107.2 判据：错误码阶段定位——签名错是 25，权限错是 11
+
+- TOP 平台错误码分层：`code=25 Invalid Signature`（签名算法/密钥错）、`code=26/27 Missing/Invalid Session`（session 缺失或过期）、`code=11 isv.permission-api-package-limit`（权限包不含该 API）。
+- 本次请求签名按 md5(secret + 字典序 k+v + secret) 大写生成，与 `src/lib/tb-union.ts:signTopParams` 一致；签名若错会先在 `code=25` 被拒，不可能走到 `code=11`。因此 `code=11` 证明签名已通过、卡在权限校验。
+- 文档自带的错误码表也写明：`isv.permission-api-package-limit` = 关联的包中不允许访问该 API，需按业务规则申请权限。文档本身就是反证。
+
+### 107.3 两套授权不能互相救：sessionkey ≠ 推广者权限包
+
+- 用户授权（OAuth / sessionkey）解决的是「读取被授权商家的私有数据」（商品、订单、买家信息），`sessionkey` 由 appkey + 授权账号生成，只对应该商家的数据。
+- 淘宝客 CPS 转链（`taobao.tbk.item.convert` / `general.link.convert`）是推广者侧接口，权限按 appkey 的权限包发放，靠 `adzone_id` 归因；它本就不需要商家 session。
+- 线报局转的是第三方公开商品链接（cjx8 / 各来源正文），没有任何商家会给它授权 sessionkey；即使拿到某个商家的 sessionkey，也只能读该商家数据，不能让 appkey 获得单品转链 scope。
+- 结论：把「用户授权」文档套到转链上是体系错配，不是参数没填对。这与第九十八章「有 PID ≠ 能转链」、第九十九章「超管认证 ≠ 电商 API 可用」同构。
+
+### 107.4 代码侧已覆盖文档技术点，无需改动
+
+- `signTopParams`（`src/lib/tb-union.ts:97`）实现 md5 大写签名；`buildTbParams`（`:112`）拼装 method/app_key/timestamp/format/v/sign_method/adzone_id，并在签名前放入 `relation_id` 归因位；`formatTopTimestamp`（`:108`）按 GMT+8 输出。这正是《API 调用方法详解》要求的全部公共参数与签名步骤。
+- `TB_UNION_SESSION` 已作为可选参数支持（`:85,131`）；本次证明它对 `code=11` 无效。
+- 因此「按文档改代码」不会改变结果；改签名算法（md5→hmac-sha256）同样无效——当前签名已通过校验。
+- 生产事实复核：`TB_UNION_ENABLED` / `TB_UNION_METHOD` 均为空，`post_links.provider='tb'` 行数 0，只有 `TB_MATERIAL_ENABLED=1` 的品类页物料位在跑（与九十七/一百零六章一致）。
+
+### 107.5 剩下的只能是外部动作（AI 无法代做）
+
+1. **申请邀约接口**：`item.convert` 类属邀约制，公开门槛为近 30 天日均点击 ≥ 5 万、日均付款金额 ≥ 10 万，且排除返利类/入口类渠道；不达标强行调用仍是 `code=11`。
+2. **联盟后台「万能转链」**：个人可用的单/批量转链工具，但覆盖不了 2 万帖/周的量级。
+3. **服务商**：用自有 PID 归因、合同写清佣金归属；不要用 2023 年已下线的「明文拼 pid+itemid」。
+4. 维持现状：京东转链 + 淘宝品类页物料广告位；淘宝正文同款 0 佣金是既定边界，不是 bug。
+
+### 107.6 可迁移清单
+
+1. 拿到平台文档先判「它解决哪一层」：授权/签名文档解决「能不能调、怎么调」，不解决「有没有权限调」。
+2. 权限类失败用错误码阶段定位：25=签名、26/27=session、11=权限包，别把 11 当参数或密钥问题反复试。
+3. 「scope 列表里有 A 没有 B」是权限包形态的直接证据：有 27939 物料权限不代表有单品转链权限。
+4. 用户授权的 sessionkey 与推广者权限包是两套体系，不能互相救；先看目标 API 属于哪一侧。
+5. 真机复测要落在证据文件（只回业务码、密钥不出服务器），再写进经验录；别把「未实测」的结论当「已实测」。
+
+### 107.7 一句话
+
+> 用户授权和签名文档解决的是「怎么调 API」，而 `code=11` 是「这个 appkey 根本没被允许调这个 API」；两套授权体系不能互相救，代码侧已做对，剩下的是申请邀约或后台批量转链这类外部动作。
