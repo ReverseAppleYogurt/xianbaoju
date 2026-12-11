@@ -102,8 +102,20 @@ hmac_owner=$(stat -c '%U:%G' "$HMAC_SECRET_FILE")
 hmac_mode=$(stat -c '%a' "$HMAC_SECRET_FILE")
 [ "$hmac_owner" = "root:root" ] && [ "$hmac_mode" = "600" ] ||
   { log "FAIL HMAC secret not root-only: owner=$hmac_owner mode=$hmac_mode"; exit 2; }
-hmac_secret=$(cat "$HMAC_SECRET_FILE")
-expected_hmac=$( { printf 'commit=%s\n' "$manifest_sha"; cat "$PKG"; } | openssl dgst -sha256 -hmac "$hmac_secret" -hex | awk '{print $NF}' )
+# HMAC 密钥不得进入 argv（ps 对同机用户可见）：从 root-only 文件读入环境变量，
+# 由 node:crypto 对 stdin 流式计算；口径不变，仍是 commit=<sha>\n + 包字节。
+NODE_BIN="${NODE_BIN:-/usr/local/bin/node}"
+[ -x "$NODE_BIN" ] || { log "FAIL node binary missing for HMAC: $NODE_BIN"; exit 2; }
+expected_hmac=$(HMAC_SECRET="$(cat "$HMAC_SECRET_FILE")" MANIFEST_SHA="$manifest_sha" "$NODE_BIN" -e '
+  const crypto = require("node:crypto");
+  const secret = process.env.HMAC_SECRET;
+  if (!secret) process.exit(2);
+  const h = crypto.createHmac("sha256", secret);
+  h.update("commit=" + process.env.MANIFEST_SHA + "\n");
+  process.stdin.on("data", (chunk) => h.update(chunk));
+  process.stdin.on("error", () => process.exit(2));
+  process.stdin.on("end", () => process.stdout.write(h.digest("hex") + "\n"));
+' < "$PKG")
 manifest_hmac=$(manifest_value hmac_sha256)
 [ -n "$manifest_hmac" ] && [ "$expected_hmac" = "$manifest_hmac" ] ||
   { log "FAIL package HMAC mismatch"; exit 2; }
@@ -226,7 +238,10 @@ date -u +%FT%TZ > "$MAINTENANCE"
 tar -czf "$CODE_BACKUP" \
   --exclude=./data --exclude=./node_modules --exclude=./.next \
   --exclude=./.deploy-backup --exclude=./backups \
+  --exclude='./.env*' --exclude='./deploy/.env.production' \
   -C "$APP_DIR" . || fail "code backup"
+# 备份含整棵代码树，必须 root-only，避免 .env 之外的敏感文件经 644 备份泄露。
+chmod 600 "$CODE_BACKUP" || fail "code backup chmod"
 docker images --no-trunc --format '{{.ID}}' ciying-xianbao:latest | head -1 > "$OLD_IMAGE"
 [ -s "$OLD_IMAGE" ] || fail "record previous image id"
 

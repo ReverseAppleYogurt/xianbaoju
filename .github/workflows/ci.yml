@@ -69,6 +69,10 @@ jobs:
       - name: Workflow shell 语法门禁
         run: node scripts/check-workflow-shell.mjs
 
+      # 2026-12-11：CD 信任链静态门禁独立接线（只读，不带 --out）。
+      - name: CD 静态门禁
+        run: node scripts/check-cd.mjs
+
       # 2026-11-22 约束下沉：改动路径必须落在 constraints.json 的
       # agentPathScope.writeAllow 内。独立前置门禁，不进 verify 的 14 步。
       # 基线取 push.before / PR base.sha；全 0 SHA 由脚本回退根提交（fail-closed）。

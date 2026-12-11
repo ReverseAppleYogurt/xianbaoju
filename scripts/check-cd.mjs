@@ -32,12 +32,20 @@ const PACKAGE_PATH_GUARD_NEEDLE =
   "'(^|/)(deploy|data|artifacts|\\.deploy-backup|\\.git)(/|$)|(^|/)\\.env|(^|/)\\.\\.(/|$)|^/|(^|/)docker-compose\\.yml$|(^|/)Dockerfile$'";
 const PACKAGE_LINK_GUARD_NEEDLE = "grep -Eq '^[lh]'";
 const HMAC_ENV_NEEDLE = "DEPLOY_PACKAGE_HMAC: ${{ secrets.DEPLOY_PACKAGE_HMAC }}";
-const HMAC_RUNNER_NEEDLE = 'openssl dgst -sha256 -hmac "$DEPLOY_PACKAGE_HMAC" -hex';
+// 2026-12-11：密钥不再进 openssl argv（ps 可见），改由 env + node:crypto 流式计算。
+const HMAC_RUNNER_NEEDLE = "const secret = process.env.DEPLOY_PACKAGE_HMAC;";
 const HMAC_MANIFEST_NEEDLE = "hmac_sha256=$pkg_hmac";
 const HMAC_SECRET_NEEDLE = "HMAC_SECRET_FILE=/etc/xianbaoju/cd-package.hmac";
 const HMAC_OWNER_NEEDLE = "hmac_owner=$(stat -c '%U:%G' \"$HMAC_SECRET_FILE\")";
 const HMAC_MODE_NEEDLE = "hmac_mode=$(stat -c '%a' \"$HMAC_SECRET_FILE\")";
-const HMAC_VERIFY_NEEDLE = 'openssl dgst -sha256 -hmac "$hmac_secret" -hex';
+const HMAC_VERIFY_NEEDLE = 'HMAC_SECRET="$(cat "$HMAC_SECRET_FILE")" MANIFEST_SHA="$manifest_sha"';
+const HMAC_ARGV_RE = /openssl\s+dgst[^\n]*(?:-hmac|-macopt)/i;
+const SECURITY_AUDIT_GATE_NEEDLE = "sa=$(wf_state security-audit.yml)";
+const SECURITY_AUDIT_MANIFEST_NEEDLE = "for wf in ci.yml docker.yml security-audit.yml; do";
+const DOCS_RANGE_NEEDLE = 'git rev-list --reverse "$anchor..$SHA"';
+const BACKUP_ENV_EXCLUDE_NEEDLE = "--exclude='./.env*'";
+const BACKUP_PROD_ENV_NEEDLE = "--exclude='./deploy/.env.production'";
+const BACKUP_CHMOD_NEEDLE = 'chmod 600 "$CODE_BACKUP"';
 const TRUSTED_COMPOSE_NEEDLE = "TRUSTED_COMPOSE=/etc/xianbaoju/docker-compose.yml";
 const COMPOSE_ARGS_NEEDLE =
   'COMPOSE_ARGS=(-f "$TRUSTED_COMPOSE" --project-directory "$APP_DIR" --env-file "$APP_DIR/.env.local")';
@@ -200,12 +208,28 @@ function runChecks(raw) {
     ),
     "需在同 SHA 上同时校验 CI 与 Docker 的 conclusion=success"
   );
+  // 2026-12-11：CI 绿但依赖审计红不得部署；security-audit 必须同 SHA 完成且成功，并写入 manifest。
+  check(
+    "gate-security-audit",
+    text.includes(SECURITY_AUDIT_GATE_NEEDLE) &&
+      text.includes(SECURITY_AUDIT_MANIFEST_NEEDLE) &&
+      /\[\s*"\$sa"\s*=\s*"success"\s*\]/.test(text),
+    "三绿门禁须包含 security-audit.yml 同 SHA success，且 manifest 记录该工作流证据"
+  );
 
   const concurrency = getBlock(lines, /^\s*concurrency\s*:/);
   check(
     "concurrency",
     concurrency.header >= 0 && /\bgroup\s*:/.test(concurrency.text),
     "需顶层 concurrency.group 防止并发部署"
+  );
+  // 2026-12-11：纯文档跳过不能再只看最新提交的父提交；必须从上次成功锚点到目标 SHA 逐提交判定。
+  check(
+    "docs-anchor-range",
+    text.includes(DOCS_RANGE_NEEDLE) &&
+      text.includes("/srv/xianbaoju/.deploy-anchor") &&
+      !/parent=\$\(git rev-parse "\$\{SHA\}\^"\)/.test(text),
+    "纯文档跳过须按上次成功部署锚点 → 目标 SHA 的提交区间逐提交判定"
   );
 
   check(
@@ -437,6 +461,11 @@ function runChecks(raw) {
     "CD 包必须由 GitHub Secret 的 HMAC 密钥绑定 commit 与包内容后写入 manifest"
   );
   check(
+    "package-hmac-no-argv",
+    !HMAC_ARGV_RE.test(text),
+    "runner 侧 HMAC 密钥不得经 openssl -hmac/-macopt 命令行参数传递"
+  );
+  check(
     "package-entry-guard",
     text.includes(PACKAGE_PATH_GUARD_NEEDLE) && text.includes(PACKAGE_LINK_GUARD_NEEDLE),
     "runner 侧必须拒绝 deploy/、compose/Dockerfile、绝对路径、.. 与符号/硬链接条目"
@@ -492,6 +521,13 @@ const GOOD = [
   "            RESULT=$(gh api \"repos/$GITHUB_REPOSITORY/actions/workflows/$WF/runs?head_sha=$SHA\" --jq '.workflow_runs[0].conclusion')",
   '            [ "$RESULT" = "success" ] || exit 1',
   "          done",
+  "          sa=$(wf_state security-audit.yml)",
+  "          for wf in ci.yml docker.yml security-audit.yml; do",
+  '            echo "$wf=$RESULT"',
+  "          done",
+  '          [ "$sa" = "success" ] || exit 1',
+  '          anchor=$(cat /srv/xianbaoju/.deploy-anchor)',
+  '          commits=$(git rev-list --reverse "$anchor..$SHA")',
   "      - name: 打包",
   "        env:",
   "          DEPLOY_PACKAGE_HMAC: ${{ secrets.DEPLOY_PACKAGE_HMAC }}",
@@ -501,7 +537,7 @@ const GOOD = [
   "          git -c core.autocrlf=false archive HEAD -- . ':(exclude).env*' ':(exclude)data/' ':(exclude)artifacts/' ':(exclude).git' ':(exclude)deploy/' ':(exclude)docker-compose.yml' ':(exclude)Dockerfile' | tar -x -C release",
   `          if tar -tzf "$PKG" | grep -Eq ${PACKAGE_PATH_GUARD_NEEDLE}; then exit 1; fi`,
   "          if tar -tvzf \"$PKG\" | grep -Eq '^[lh]'; then exit 1; fi",
-  '          pkg_hmac=$( { printf \'commit=%s\\n\' "$SHA"; cat "$PKG"; } | openssl dgst -sha256 -hmac "$DEPLOY_PACKAGE_HMAC" -hex | awk \'{print $NF}\' )',
+  '          pkg_hmac=$(node -e \'const crypto = require("node:crypto"); const secret = process.env.DEPLOY_PACKAGE_HMAC; if (!secret) process.exit(2); const h = crypto.createHmac("sha256", secret); h.update("commit=" + process.env.SHA + "\\n"); process.stdin.on("data", (chunk) => h.update(chunk)); process.stdin.on("error", () => process.exit(2)); process.stdin.on("end", () => process.stdout.write(h.digest("hex") + "\\n"));\' < "$PKG")',
   '          echo "hmac_sha256=$pkg_hmac"',
   "      - name: 部署与验收",
   "        env:",
@@ -563,12 +599,32 @@ const BAD_CASES = [
   ["gate-same-sha", (s) => s.replace("?head_sha=$SHA", "?per_page=1")],
   [
     "gate-ci-docker-green",
-    (s) => s.replace("for WF in ci.yml docker.yml; do", "for WF in ci.yml other.yml; do"),
+    // 三绿接线后 Dockerfile 证据同时出现在 WF 循环与 manifest 循环，两处都要退化才算真反例。
+    (s) =>
+      s
+        .replace("for WF in ci.yml docker.yml; do", "for WF in ci.yml other.yml; do")
+        .replace(SECURITY_AUDIT_MANIFEST_NEEDLE, "for wf in ci.yml other.yml security-audit.yml; do"),
+  ],
+  [
+    "gate-security-audit",
+    (s) => s.replace(SECURITY_AUDIT_GATE_NEEDLE, "sa=$(wf_state other.yml)"),
+  ],
+  [
+    "gate-security-audit",
+    (s) => s.replace(SECURITY_AUDIT_MANIFEST_NEEDLE, "for wf in ci.yml docker.yml; do"),
   ],
   [
     "concurrency",
     (s) =>
       s.replace("concurrency:\n  group: cd-${{ github.ref }}\n  cancel-in-progress: false\n", ""),
+  ],
+  [
+    "docs-anchor-range",
+    (s) =>
+      s.replace(
+        'commits=$(git rev-list --reverse "$anchor..$SHA")',
+        'parent=$(git rev-parse "${SHA}^")\n          commits=$(git diff --name-only "$parent" "$SHA")'
+      ),
   ],
   ["archive-autocrlf", (s) => s.replace("core.autocrlf=false", "core.autocrlf=true")],
   ["exclude-env", (s) => s.replace(":(exclude).env*", ":(exclude)README.md")],
@@ -719,6 +775,10 @@ const BAD_CASES = [
   ["package-hmac", (s) => s.replace(HMAC_ENV_NEEDLE, "DEPLOY_PACKAGE_HMAC: plain-value")],
   ["package-hmac", (s) => s.replace(HMAC_MANIFEST_NEEDLE, "hmac_digest=$pkg_hmac")],
   ["package-hmac", (s) => s.replace(HMAC_RUNNER_NEEDLE, 'openssl dgst -sha256 "$PKG"')],
+  [
+    "package-hmac-no-argv",
+    (s) => `${s}\n          openssl dgst -sha256 -hmac "$DEPLOY_PACKAGE_HMAC" "$PKG"\n`,
+  ],
   ["package-entry-guard", (s) => s.replace(PACKAGE_PATH_GUARD_NEEDLE, "'(^|/)data(/|$)'")],
   ["package-entry-guard", (s) => s.replace("grep -Eq '^[lh]'", "grep -Eq '^zz'")],
 ];
@@ -771,6 +831,17 @@ const DEPLOY_BAD_CASES = [
     (s) => s.replace(HMAC_SECRET_NEEDLE, 'HMAC_SECRET_FILE="/tmp/xbj-deploy/cd-package.hmac"'),
   ],
   ["deploy-package-hmac", (s) => s.replace(HMAC_VERIFY_NEEDLE, 'openssl dgst -sha256 "$PKG"')],
+  [
+    "deploy-package-hmac-no-argv",
+    (s) =>
+      `${s}\nexpected_hmac=$(printf '%s' "$manifest_sha" | openssl dgst -sha256 -hmac "$hmac_secret" -hex | awk '{print $NF}')\n`,
+  ],
+  ["deploy-backup-no-env", (s) => s.replace(BACKUP_ENV_EXCLUDE_NEEDLE, "--exclude='./.env.local'")],
+  [
+    "deploy-backup-no-env",
+    (s) => s.replace(BACKUP_PROD_ENV_NEEDLE, "--exclude='./deploy/README.md'"),
+  ],
+  ["deploy-backup-no-env", (s) => s.replace(BACKUP_CHMOD_NEEDLE, 'chmod 644 "$CODE_BACKUP"')],
   [
     "deploy-package-hmac",
     (s) =>
@@ -857,6 +928,18 @@ function runDeployChecks(raw) {
       text.includes(HMAC_VERIFY_NEEDLE) &&
       text.includes("manifest_hmac=$(manifest_value hmac_sha256)"),
     "服务端必须用硬编码 root-only HMAC 密钥验证 manifest 的 commit 绑定签名后才可解包"
+  );
+  check(
+    "deploy-package-hmac-no-argv",
+    !HMAC_ARGV_RE.test(text),
+    "服务端 HMAC 密钥不得经 openssl -hmac/-macopt 命令行参数传递"
+  );
+  check(
+    "deploy-backup-no-env",
+    text.includes(BACKUP_ENV_EXCLUDE_NEEDLE) &&
+      text.includes(BACKUP_PROD_ENV_NEEDLE) &&
+      text.includes(BACKUP_CHMOD_NEEDLE),
+    "代码备份须排除 .env* 与 deploy/.env.production，并在创建后 chmod 600"
   );
   check(
     "deploy-hmac-root-only",

@@ -74,7 +74,7 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: 双绿门禁（同一 SHA 的 ci.yml + docker.yml 均 success）
+      - name: 三绿门禁（同一 SHA 的 ci.yml + docker.yml + security-audit.yml 均 success）
         env:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.target.outputs.sha }}
@@ -98,21 +98,22 @@ jobs:
             printf '%s\n' "$state"
           }
 
-          # Docker 可能排在 CI 之后，缺 run 给有界等待；已判 failed 立即 fail。
+          # Docker / security-audit 可能排在 CI 之后，缺 run 给有界等待；已判 failed 立即 fail。
           # 等待窗口必须覆盖上游 workflow 的 30min 上限（见 BUG经验录 56.2），不能用 15min。
           deadline=$(( $(date +%s) + 2100 ))
           while :; do
             ci=$(wf_state ci.yml)
             docker=$(wf_state docker.yml)
-            echo "gate sha=$SHA ci.yml=$ci docker.yml=$docker"
-            if [ "$ci" = "success" ] && [ "$docker" = "success" ]; then break; fi
-            for s in "$ci" "$docker"; do
+            sa=$(wf_state security-audit.yml)
+            echo "gate sha=$SHA ci.yml=$ci docker.yml=$docker security-audit.yml=$sa"
+            if [ "$ci" = "success" ] && [ "$docker" = "success" ] && [ "$sa" = "success" ]; then break; fi
+            for s in "$ci" "$docker" "$sa"; do
               case "$s" in
-                failed|api-error) echo "::error::双绿门禁失败 state=$s"; exit 1 ;;
+                failed|api-error) echo "::error::三绿门禁失败 state=$s"; exit 1 ;;
               esac
             done
             if [ "$(date +%s)" -ge "$deadline" ]; then
-              echo "::error::双绿门禁超时 35min ci=$ci docker=$docker"; exit 1
+              echo "::error::三绿门禁超时 35min ci=$ci docker=$docker security-audit=$sa"; exit 1
             fi
             sleep 30
           done
@@ -120,8 +121,8 @@ jobs:
           # manifest 证据写盘：命名/内容沿用 docs/BUG经验录.md 32.3 的约定。
           : > "$RUNNER_TEMP/cd-manifest.txt"
           echo "commit=$SHA" >> "$RUNNER_TEMP/cd-manifest.txt"
-          echo "gate=ci.yml+docker.yml success head_sha=$SHA" >> "$RUNNER_TEMP/cd-manifest.txt"
-          for wf in ci.yml docker.yml; do
+          echo "gate=ci.yml+docker.yml+security-audit.yml success head_sha=$SHA" >> "$RUNNER_TEMP/cd-manifest.txt"
+          for wf in ci.yml docker.yml security-audit.yml; do
             gh api "$API/$wf/runs?head_sha=$SHA&per_page=100" \
               | jq -r --arg sha "$SHA" --arg wf "$wf" \
                   '[.workflow_runs[] | select(.head_sha == $sha and .status == "completed" and .conclusion == "success")][0]
@@ -130,32 +131,96 @@ jobs:
           done
           cat "$RUNNER_TEMP/cd-manifest.txt"
 
-      - name: 纯文档 / 空提交判定
+      - name: 纯文档 / 空提交判定（上次成功锚点 → 目标 SHA）
         id: docs
         env:
           SHA: ${{ steps.target.outputs.sha }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-          parent=$(git rev-parse "${SHA}^" 2>/dev/null || true)
-          if [ -z "$parent" ]; then
-            echo "::notice::根提交无父提交，按非纯文档处理"
+          # 只读服务器 .deploy-anchor / scheduled-deploy.last；锚点读不到时按非纯文档部署（fail-closed）。
+          : "${DEPLOY_SSH_KEY:?DEPLOY_SSH_KEY 未配置}"
+          : "${DEPLOY_HOST:?DEPLOY_HOST 未配置}"
+          : "${DEPLOY_USER:?DEPLOY_USER 未配置}"
+          key="$RUNNER_TEMP/xbj-docs-key"
+          kh="$RUNNER_TEMP/xbj-docs-known-hosts"
+          (umask 077; printf '%s\n' "$DEPLOY_SSH_KEY" > "$key")
+          chmod 600 "$key"
+          trap 'rm -f "$key" "$kh"' EXIT
+          ssh_opts=(-i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15)
+          if [ -n "${DEPLOY_KNOWN_HOSTS:-}" ]; then
+            (umask 077; printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$kh")
+            chmod 600 "$kh"
+            ssh_opts+=(-o UserKnownHostsFile="$kh" -o StrictHostKeyChecking=yes)
+          else
+            ssh_opts+=(-o StrictHostKeyChecking=accept-new)
+          fi
+          remote="${DEPLOY_USER}@${DEPLOY_HOST}"
+          # sudoers 只放行 install 到 evidence-<40hex> 固定路径；复制后由 deploy 用户本地读取。
+          stage="/tmp/xbj-deploy/evidence-$SHA"
+          anchor_file="$RUNNER_TEMP/docs-deploy-anchor"
+          last_file="$RUNNER_TEMP/docs-scheduled-deploy.last"
+          anchor=""
+          base=""
+          source=""
+          if ssh "${ssh_opts[@]}" "$remote" \
+              "sudo -n /usr/bin/install -d -m 755 '$stage' && \
+               sudo -n /usr/bin/install -m 644 /srv/xianbaoju/.deploy-anchor '$stage/deploy-anchor' && \
+               cat '$stage/deploy-anchor'" > "$anchor_file" 2>/dev/null; then
+            anchor=$(sed -n 's/^HEAD=\([0-9a-f]\{40\}\).*/\1/p' "$anchor_file" | head -n 1)
+            if [ -n "$anchor" ]; then base="$anchor"; source=".deploy-anchor"; fi
+          fi
+          if ssh "${ssh_opts[@]}" "$remote" \
+              "sudo -n /usr/bin/install -m 644 /var/lib/xianbaoju/scheduled-deploy.last '$stage/scheduled-deploy.last' && \
+               cat '$stage/scheduled-deploy.last'" > "$last_file" 2>/dev/null; then
+            last_sha=$(grep -Eo 'sha=[0-9a-f]{40} ok=1' "$last_file" | tail -n 1 | sed 's/^sha=//;s/ ok=1$//')
+            if [ -z "$base" ] && [ -n "$last_sha" ]; then base="$last_sha"; source="scheduled-deploy.last"; fi
+          fi
+          ssh "${ssh_opts[@]}" "$remote" "sudo -n /usr/bin/rm -rf '$stage'" >/dev/null 2>&1 || true
+          if [ -z "$base" ]; then
+            echo "::notice::无法读取上次成功部署锚点，按非纯文档处理并部署"
+            exit 0
+          fi
+          if ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "::notice::锚点 $base 不在本仓库历史，按非纯文档处理并部署"
+            exit 0
+          fi
+          if ! git merge-base --is-ancestor "$base" "$SHA"; then
+            echo "::notice::锚点 $base 非目标 $SHA 祖先，按非纯文档处理并部署"
+            exit 0
+          fi
+          anchor="$base"
+          commits=$(git rev-list --reverse "$anchor..$SHA")
+          echo "DOCS_RANGE anchor=$anchor source=$source target=$SHA"
+          if [ -n "$commits" ]; then printf 'COMMIT %s\n' $commits; fi
+          if [ -z "$commits" ]; then
+            echo "::notice::锚点与目标相同，无新增提交，跳过部署"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           # core.quotepath=false：docs/BUG经验录.md 这类中文路径不能被八进制转义误判。
-          changed=$(git -c core.quotepath=false diff --name-only "$parent" "$SHA")
-          if [ -z "$changed" ]; then
-            echo "::notice::空提交，跳过部署"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          non_doc=$(printf '%s\n' "$changed" | grep -Ev '^(docs/|[^/]+\.md$)' || true)
-          if [ -z "$non_doc" ]; then
-            echo "::notice::纯文档提交，跳过部署："
-            printf '%s\n' "$changed"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "部署提交，改动文件数：$(printf '%s\n' "$changed" | wc -l)"
-          fi
+          # 逐提交判定：区间内任一提交含非 docs/根 md 改动即部署，不能只看最新提交。
+          # -m --root 让合并提交与根提交也按各父提交展开，避免绕过判定。
+          for c in $commits; do
+            changed=$(git -c core.quotepath=false diff-tree -m --root --no-commit-id --name-only -r "$c")
+            if [ -z "$changed" ]; then
+              echo "COMMIT $c empty"
+              continue
+            fi
+            non_doc=$(printf '%s\n' "$changed" | grep -Ev '^(docs/|[^/]+\.md$)' || true)
+            if [ -n "$non_doc" ]; then
+              echo "COMMIT $c runtime-changed:"
+              printf '%s\n' "$non_doc"
+              echo "部署提交：区间内发现非文档改动"
+              exit 0
+            fi
+            echo "COMMIT $c docs-only"
+          done
+          echo "::notice::锚点 $anchor → $SHA 区间全为纯文档/空提交，跳过部署"
+          echo "skip=true" >> "$GITHUB_OUTPUT"
 
       - name: 跳过部署
         if: steps.docs.outputs.skip == 'true'
@@ -194,7 +259,18 @@ jobs:
           # HMAC 绑定 commit 与包内容：密钥只在 GitHub Secret 与服务器 root-only 文件中，
           # CD 私钥被盗也无法伪造一个能通过服务端验证的任意包。
           : "${DEPLOY_PACKAGE_HMAC:?DEPLOY_PACKAGE_HMAC 未配置}"
-          pkg_hmac=$( { printf 'commit=%s\n' "$SHA"; cat "$PKG"; } | openssl dgst -sha256 -hmac "$DEPLOY_PACKAGE_HMAC" -hex | awk '{print $NF}' )
+          # HMAC 密钥不得进入 argv（ps 对同机用户可见）：从 GitHub Secret 环境变量读入，
+          # 由 node:crypto 对 stdin 流式计算；口径不变，仍是 commit=<sha>\n + 包字节。
+          pkg_hmac=$(node -e '
+            const crypto = require("node:crypto");
+            const secret = process.env.DEPLOY_PACKAGE_HMAC;
+            if (!secret) process.exit(2);
+            const h = crypto.createHmac("sha256", secret);
+            h.update("commit=" + process.env.SHA + "\n");
+            process.stdin.on("data", (chunk) => h.update(chunk));
+            process.stdin.on("error", () => process.exit(2));
+            process.stdin.on("end", () => process.stdout.write(h.digest("hex") + "\n"));
+          ' < "$PKG")
           cp "$RUNNER_TEMP/cd-manifest.txt" "$MANIFEST"
           {
             echo "generatedAt=$(date -u +%FT%TZ)"
