@@ -7,8 +7,8 @@ import { register } from "node:module";
 
 import { invalidateReadCache } from "../src/lib/cache.ts";
 import { stamp } from "../src/lib/format.ts";
-import type { LowPriceCandidate } from "../src/lib/price-rank.ts";
-import { rankLowestPrices } from "../src/lib/price-rank.ts";
+import type { LowPriceCandidate, LowPriceDigestRow } from "../src/lib/price-rank.ts";
+import { pickDigestTarget, rankLowestPrices } from "../src/lib/price-rank.ts";
 import { rankByDiscount } from "../src/lib/discount.ts";
 
 type DbModule = typeof import("../src/lib/db.ts");
@@ -49,6 +49,10 @@ function makeRow(overrides: Partial<LowPriceCandidate> = {}): LowPriceCandidate 
     published_at: "2026-01-01T00:00:00.000Z",
     ...overrides,
   };
+}
+
+function makeDigestRow(overrides: Partial<LowPriceDigestRow> = {}): LowPriceDigestRow {
+  return { ...makeRow(), affiliate_link_id: null, ...overrides };
 }
 
 test("正常升序：按券后价从低到高，第一名最便宜", () => {
@@ -236,6 +240,43 @@ test("千分位只影响文本解析，数值精度不丢", () => {
 test("空数组与非数组输入返回空数组", () => {
   assert.deepEqual(rankLowestPrices([]), []);
   assert.deepEqual(rankLowestPrices(null as unknown as LowPriceCandidate[]), []);
+});
+
+test("日报选品：跳过没有可结算推广链的候选，取第一条有链的最低到手价", () => {
+  const ranked = rankLowestPrices(
+    [
+      makeDigestRow({ id: 1, price: 10 }),
+      makeDigestRow({ id: 2, price: 20, affiliate_link_id: 0 }),
+      makeDigestRow({ id: 3, price: 30, affiliate_link_id: 88 }),
+      makeDigestRow({ id: 4, price: 40, affiliate_link_id: 99 }),
+    ],
+    10
+  );
+  const target = pickDigestTarget(ranked);
+  assert.equal(target?.post.id, 3);
+  assert.equal(target?.linkId, 88);
+});
+
+test("日报选品：无推广链、非法 id 或非数组时返回 null", () => {
+  assert.equal(pickDigestTarget([]), null);
+  assert.equal(pickDigestTarget(null as unknown as LowPriceDigestRow[]), null);
+  assert.equal(
+    pickDigestTarget([
+      makeDigestRow({ id: 1, price: 10, affiliate_link_id: null }),
+      makeDigestRow({ id: 2, price: 20, affiliate_link_id: -5 }),
+      makeDigestRow({ id: 3, price: 30, affiliate_link_id: 1.5 }),
+    ]),
+    null
+  );
+});
+
+test("日报选品：不重排，严格按调用方给出的到手价顺序取第一条", () => {
+  const target = pickDigestTarget([
+    makeDigestRow({ id: 9, price: 99, affiliate_link_id: 7 }),
+    makeDigestRow({ id: 2, price: 2, affiliate_link_id: 5 }),
+  ]);
+  assert.equal(target?.post.id, 9);
+  assert.equal(target?.linkId, 7);
 });
 
 test("查询层不截断候选：第 20001 条真实最低价仍必须排第一", async () => {

@@ -74,3 +74,24 @@ export function rankLowestPrices(rows: LowPriceCandidate[], limit = 20): RankedL
   const max = Number.isFinite(limit) ? Math.max(0, Math.floor(limit)) : 0;
   return ranked.slice(0, max);
 }
+
+/** 日报选品输入：候选可带「可结算推广链」id（post_links.id，provider 非空且未失效） */
+export type LowPriceDigestRow = LowPriceCandidate & { affiliate_link_id?: number | null };
+
+/**
+ * 外发渠道（QQ 日报）的选品：必须是「已成功转链」的候选，否则群友点开也拿不到佣金。
+ * 调用方先按到手价排好序，这里只按顺序取第一条带有效推广链 id 的，不重排、不改页面口径。
+ */
+export function pickDigestTarget<T extends object>(
+  ranked: readonly T[]
+): { post: T & { affiliate_link_id?: number | null }; linkId: number } | null {
+  if (!Array.isArray(ranked)) return null;
+  for (const post of ranked) {
+    if (!post || typeof post !== "object") continue;
+    const linkId = Number((post as { affiliate_link_id?: unknown }).affiliate_link_id);
+    if (Number.isSafeInteger(linkId) && linkId > 0) {
+      return { post: post as T & { affiliate_link_id?: number | null }, linkId };
+    }
+  }
+  return null;
+}

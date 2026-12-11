@@ -188,13 +188,15 @@ test("OneBot 配置：默认宿主网关、群号校验与 http 白名单", () =
   );
 });
 
-test("最低价消息：标题清洗 + 原样站内链接，绝不 URL 编码破坏链接", () => {
+test("最低价消息：标题清洗 + 原样推广链（/go/），绝不 URL 编码破坏链接", () => {
   const msg = buildLowPriceMessage("  好货\n 限时 ", "https://xianbaoju.com", 297458);
-  assert.equal(msg, "线报局今日最低价：好货 限时\nhttps://xianbaoju.com/p/297458");
-  assert.equal(buildLowPriceMessage("好货", "https://xianbaoju.com/", 1).endsWith("/p/1"), true);
+  assert.equal(msg, "线报局今日最低价：好货 限时\nhttps://xianbaoju.com/go/297458");
+  assert.equal(buildLowPriceMessage("好货", "https://xianbaoju.com/", 1).endsWith("/go/1"), true);
   assert.equal(buildLowPriceMessage("   ", "https://xianbaoju.com", 1), "");
   assert.equal(buildLowPriceMessage("好货", "javascript:alert(1)", 1), "");
   assert.equal(buildLowPriceMessage("好货", "https://xianbaoju.com", 0), "");
+  assert.equal(buildLowPriceMessage("好货", "https://xianbaoju.com", -1), "");
+  assert.equal(buildLowPriceMessage("好货", "https://xianbaoju.com", 1.5), "");
   assert.ok(
     !buildLowPriceMessage("好".repeat(300), "https://xianbaoju.com", 1).includes("好".repeat(201))
   );
@@ -227,14 +229,14 @@ test("OneBot 发送：POST 形状、auto_escape、Bearer 与成功判定", async
   }) as unknown as typeof fetch;
   try {
     const cfg = { apiBase: "https://bot.example.com", token: "TOP_SECRET", groupId: "1070858812" };
-    const result = await sendOnebotGroup("线报局今日最低价：好货\nhttps://xianbaoju.com/p/1", cfg);
+    const result = await sendOnebotGroup("线报局今日最低价：好货\nhttps://xianbaoju.com/go/1", cfg);
     assert.deepEqual(result, { ok: true, messageId: 77 });
     assert.equal(url, "https://bot.example.com/send_group_msg");
     assert.equal(init.method, "POST");
     assert.equal(init.headers?.Authorization, "Bearer TOP_SECRET");
     assert.deepEqual(JSON.parse(init.body ?? "{}"), {
       group_id: 1070858812,
-      message: "线报局今日最低价：好货\nhttps://xianbaoju.com/p/1",
+      message: "线报局今日最低价：好货\nhttps://xianbaoju.com/go/1",
       auto_escape: true,
     });
   } finally {
@@ -287,7 +289,7 @@ test("最低价幂等键按触发源隔离，避免手动真发吞掉定时任�
   assert.notEqual(cronKey, manualKey);
 });
 
-test("最低价日报：手动真发不占用 cron 当日幂等键", async () => {
+test("最低价日报：只发可结算推广链，手动真发不占用 cron 当日幂等键", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "xbj-low-price-"));
   const dbPath = join(tmp, "zhxb.db");
   const db = new Database(dbPath);
@@ -308,6 +310,16 @@ test("最低价日报：手动真发不占用 cron 当日幂等键", async () =>
       invalid_score INTEGER NOT NULL DEFAULT 0
     );
     CREATE TABLE channels_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+    CREATE TABLE post_links (
+      id INTEGER PRIMARY KEY,
+      post_id INTEGER NOT NULL,
+      raw_url TEXT NOT NULL DEFAULT '',
+      target_url TEXT NOT NULL DEFAULT '',
+      label TEXT NOT NULL DEFAULT '',
+      clicks INTEGER NOT NULL DEFAULT 0,
+      is_broken INTEGER NOT NULL DEFAULT 0,
+      provider TEXT NOT NULL DEFAULT ''
+    );
   `);
   db.prepare("INSERT INTO channels (id) VALUES (1)").run();
   db.prepare(
@@ -315,16 +327,32 @@ test("最低价日报：手动真发不占用 cron 当日幂等键", async () =>
        (id, channel_id, title, price, status, published_at)
      VALUES (319370, 1, '测试好货', 0.01, 'published', ?)`
   ).run(stampMinutesAgo(5));
+  // 日报只送已成功转链的链接：没有 provider 行时必须跳过，所以验收数据要带一条京东推广链。
+  db.prepare(
+    `INSERT INTO post_links (id, post_id, raw_url, target_url, label, provider)
+     VALUES (5001, 319370, 'https://item.jd.com/1.html', 'https://u.jd.com/abc', '京东', 'jd')`
+  ).run();
 
   const date = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
   const cronKey = lowPriceDigestSentKey(date, "cron");
   const manualKey = lowPriceDigestSentKey(date, "manual");
   const legacyKey = `low_price_digest:sent:${date}`;
   let sendCount = 0;
-  const server = createServer((_req, res) => {
+  const messages: string[] = [];
+  const server = createServer((req, res) => {
     sendCount += 1;
-    res.writeHead(200, { "Content-Type": "application/json" });
-    res.end(JSON.stringify({ status: "ok", retcode: 0, data: { message_id: 1000 + sendCount } }));
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => (body += chunk));
+    req.on("end", () => {
+      try {
+        messages.push(String(JSON.parse(body).message ?? ""));
+      } catch {
+        messages.push("");
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "ok", retcode: 0, data: { message_id: 1000 + sendCount } }));
+    });
   });
 
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
@@ -367,6 +395,9 @@ test("最低价日报：手动真发不占用 cron 当日幂等键", async () =>
     assert.equal(manual.code, 0, manual.out);
     assert.match(manual.out, /source=manual/);
     assert.equal(sendCount, 1);
+    // 群消息必须落到可结算的 /go/{linkId}，而不是 /p/{postId} 详情页。
+    assert.equal(messages[0], "线报局今日最低价：测试好货\nhttps://xianbaoju.com/go/5001");
+    assert.match(manual.out, /linkId=5001/);
     assert.equal(hasKey(manualKey), true);
     assert.equal(hasKey(cronKey), false);
     assert.equal(hasKey(legacyKey), false);
@@ -387,6 +418,89 @@ test("最低价日报：手动真发不占用 cron 当日幂等键", async () =>
     await new Promise<void>((resolve, reject) =>
       server.close((err) => (err ? reject(err) : resolve()))
     );
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("最低价日报：没有可结算推广链时跳过，不退发详情页链接", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "xbj-low-price-"));
+  const dbPath = join(tmp, "zhxb.db");
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE channels (id INTEGER PRIMARY KEY);
+    CREATE TABLE posts (
+      id INTEGER PRIMARY KEY,
+      channel_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      content TEXT NOT NULL DEFAULT '',
+      coupon TEXT NOT NULL DEFAULT '',
+      price REAL NOT NULL,
+      price_flag TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL,
+      published_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL DEFAULT '',
+      expiry_confidence INTEGER NOT NULL DEFAULT 0,
+      invalid_score INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE channels_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+    CREATE TABLE post_links (
+      id INTEGER PRIMARY KEY,
+      post_id INTEGER NOT NULL,
+      raw_url TEXT NOT NULL DEFAULT '',
+      target_url TEXT NOT NULL DEFAULT '',
+      label TEXT NOT NULL DEFAULT '',
+      clicks INTEGER NOT NULL DEFAULT 0,
+      is_broken INTEGER NOT NULL DEFAULT 0,
+      provider TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  db.prepare("INSERT INTO channels (id) VALUES (1)").run();
+  db.prepare(
+    `INSERT INTO posts
+       (id, channel_id, title, price, status, published_at)
+     VALUES (319371, 1, '只有原链的好货', 0.01, 'published', ?)`
+  ).run(stampMinutesAgo(5));
+  // provider 为空＝采集来的原链，不能算「成功转链」。
+  db.prepare(
+    `INSERT INTO post_links (id, post_id, raw_url, target_url, label, provider)
+     VALUES (5002, 319371, 'https://item.jd.com/2.html', 'https://item.jd.com/2.html', '原链', '')`
+  ).run();
+
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const out = await new Promise<string>((resolve, reject) => {
+    const child = spawn(
+      process.execPath,
+      ["--experimental-strip-types", "deploy/low-price-digest/send-low-price-digest.mjs"],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          NODE_OPTIONS: "",
+          DB_PATH: dbPath,
+          SITE_URL: "https://xianbaoju.com",
+          ONEBOT_API_BASE: "http://127.0.0.1:9",
+          ONEBOT_GROUP_ID: "1070858812",
+          ONEBOT_TOKEN: "",
+          DIGEST_SOURCE: "manual",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      }
+    );
+    let text = "";
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => (text += chunk));
+    child.stderr?.on("data", (chunk: string) => (text += chunk));
+    child.on("error", reject);
+    child.on("close", () => resolve(text));
+  });
+
+  try {
+    assert.match(out, /可结算推广链/);
+    assert.match(out, /不发站内详情页链接/);
+    assert.ok(!out.includes("https://xianbaoju.com/p/"));
+  } finally {
+    db.close();
     rmSync(tmp, { recursive: true, force: true });
   }
 });

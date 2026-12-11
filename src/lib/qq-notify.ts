@@ -146,7 +146,11 @@ export function resolveOnebotConfig(
   return { apiBase, token, groupId };
 }
 
-export function buildLowPriceMessage(title: string, siteUrl: string, id: number): string {
+/**
+ * QQ 日报正文：链接必须是「已成功转链」的 post_links.id，生成站内 /go/{id}。
+ * /go 会 302 到我方联盟推广链（带点击归因）；发 /p/{id} 只落详情页，群里点开不保证产生佣金。
+ */
+export function buildLowPriceMessage(title: string, siteUrl: string, linkId: number): string {
   const cleaned = String(title ?? "")
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
     .replace(/\s+/g, " ")
@@ -161,10 +165,10 @@ export function buildLowPriceMessage(title: string, siteUrl: string, id: number)
     return "";
   }
   const site = rawSite.replace(/\/+$/, "");
-  const postId = Number(id);
-  if (!site || !Number.isSafeInteger(postId) || postId <= 0) return "";
+  const goId = Number(linkId);
+  if (!site || !Number.isSafeInteger(goId) || goId <= 0) return "";
 
-  return `线报局今日最低价：${safeTitle}\n${site}/p/${postId}`;
+  return `线报局今日最低价：${safeTitle}\n${site}/go/${goId}`;
 }
 
 export type LowPriceDigestSource = "cron" | "manual";

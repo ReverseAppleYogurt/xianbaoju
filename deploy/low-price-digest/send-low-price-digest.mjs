@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * 每天北京时间 19:00 把近 24h 最低价榜第一名的「标题 + 站内链接」推到 QQ 群。
+ * 每天北京时间 19:00 把近 24h 最低价榜第一名（且必须已成功转链）的
+ * 「标题 + 可结算推广链（站内 /go/{linkId}）」推到 QQ 群。
  *
  * 在 web 容器内跑：宿主 node_modules 不完整，且 .env.local 由 compose env_file 注入容器；
  * 宿主只注入 DB_PATH/SITE_URL，不通过 docker exec -e 传 ONEBOT_TOKEN（避免密钥出现在 ps 参数里）。
@@ -43,7 +44,7 @@ async function main() {
       import(pathToFileURL(path.join(root, "src/lib/format.ts")).href),
       import(pathToFileURL(path.join(root, "src/lib/post-validity.ts")).href),
     ]);
-    const { rankLowestPrices, lowPriceCandidatePredicate } = priceRank;
+    const { rankLowestPrices, lowPriceCandidatePredicate, pickDigestTarget } = priceRank;
     const { resolveOnebotConfig, buildLowPriceMessage, sendOnebotGroup, lowPriceDigestSentKey } =
       qmsg;
     const { stampMinutesAgo } = formatMod;
@@ -82,31 +83,42 @@ async function main() {
     const now = stampMinutesAgo(0);
     // 与页面同口径：JOIN channels 排除孤儿帖，候选集不设 LIMIT，
     // 否则库内价低但发布时间早的行会被截掉，真正券后价第一名就丢了。
+    // 额外带出「可结算推广链」id：日报只送已成功转链的候选，发 /p/ 详情页不保证佣金。
     const rows = db
       .prepare(
-        `SELECT p.id, p.title, p.content, p.coupon, p.price, p.price_flag, p.published_at
+        `SELECT p.id, p.title, p.content, p.coupon, p.price, p.price_flag, p.published_at,
+                (SELECT l.id FROM post_links l
+                  WHERE l.post_id = p.id AND l.provider <> '' AND l.is_broken = 0
+                  ORDER BY l.id ASC LIMIT 1) AS affiliate_link_id
            FROM posts p JOIN channels c ON c.id = p.channel_id
           WHERE ${lowPriceCandidatePredicate("p")}
           ORDER BY p.id DESC`
       )
       .all(since, now, INVALID_HIDE_SCORE);
 
-    const first = rankLowestPrices(rows, 1)?.[0];
-    if (!first) {
-      log(`近 24h 候选 ${rows.length} 条，但没有可解析到手价的第一名，跳过`);
+    const target = pickDigestTarget(rankLowestPrices(rows, rows.length));
+    if (!target) {
+      log(
+        `近 24h 候选 ${rows.length} 条，但没有任何一条带可结算推广链；` +
+          "不发站内详情页链接（否则群里点开拿不到佣金）"
+      );
       return 0;
     }
+    const first = target.post;
+    const linkId = target.linkId;
 
     const siteUrl = process.env.SITE_URL ?? "https://xianbaoju.com";
     const title = String(first.title ?? "");
-    const message = buildLowPriceMessage(title, siteUrl, Number(first.id));
+    const message = buildLowPriceMessage(title, siteUrl, linkId);
     if (!message) {
       log(`第一名 #${first.id} 标题清洗后为空或 SITE_URL 不合法，跳过`);
       return 0;
     }
 
     if (dryRun) {
-      log(`mode=DRY-RUN 候选=${rows.length} 第一名=#${first.id} 到手价=${first.finalPrice}`);
+      log(
+        `mode=DRY-RUN 候选=${rows.length} 第一名=#${first.id} 推广链=${linkId} 到手价=${first.finalPrice}`
+      );
       log(`将发送：${message.replace(/\n/g, "\\n")}`);
       log("未发送，未写幂等标记（去掉 --dry-run 即真实发送；--force 可覆盖当日标记）");
       return 0;
@@ -124,11 +136,16 @@ async function main() {
       JSON.stringify({
         messageId: result.messageId,
         title,
+        postId: first.id,
+        linkId,
         finalPrice: first.finalPrice,
         stamp,
       })
     );
-    log(`发送成功 source=${source} messageId=${result.messageId}；已写幂等标记 ${sentKey}`);
+    log(
+      `发送成功 source=${source} messageId=${result.messageId} postId=${first.id} linkId=${linkId}；` +
+        `已写幂等标记 ${sentKey}`
+    );
     return 0;
   } catch (err) {
     log(`数据/运行错误：${errorText(err)}`);
