@@ -146,6 +146,7 @@ export async function toggleChannelSubscribeAction(formData: FormData) {
   const rule = await findPushRule(user.id, "channel", channel.slug);
   if (rule) {
     await deletePushRule(user.id, rule.id);
+    invalidatePushRulesCache();
     revalidatePath(`/c/${channel.slug}`);
     redirect(`/c/${channel.slug}?unsub=1${suffix}`);
   } else {
@@ -154,6 +155,7 @@ export async function toggleChannelSubscribeAction(formData: FormData) {
       redirect(`/c/${channel.slug}?sub=limit${suffix}`);
     }
     await addPushRule({ userId: user.id, kind: "channel", value: channel.slug, minPrice: null });
+    invalidatePushRulesCache();
     revalidatePath(`/c/${channel.slug}`);
     redirect(`/c/${channel.slug}?sub=1${suffix}`);
   }
