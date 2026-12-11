@@ -3,6 +3,7 @@
  * 换 PG / Meilisearch 时只需要改这里的取数。
  */
 
+import { cached } from "./cache";
 import { all, getStore, one, runNoCache } from "./db";
 import { stamp } from "./format";
 import { tokenize } from "./fts";
@@ -34,13 +35,13 @@ const g = globalThis as unknown as {
 async function termDictionary(): Promise<Map<string, number>> {
   const countRow = await one<{ c: number }>("SELECT COUNT(*) AS c FROM posts");
   const postCount = Number(countRow?.c ?? 0);
-  const cached = g.__zhxbSuggestDict;
+  const cachedDict = g.__zhxbSuggestDict;
   const fresh =
-    cached &&
-    Date.now() - cached.builtAt < DICT_TTL_MS &&
-    Math.abs(cached.postCount - postCount) < 50;
+    cachedDict &&
+    Date.now() - cachedDict.builtAt < DICT_TTL_MS &&
+    Math.abs(cachedDict.postCount - postCount) < 50;
 
-  if (fresh) return cached.terms;
+  if (fresh) return cachedDict.terms;
 
   const rows = await all<{ title: string; content: string }>(
     "SELECT title, content FROM posts ORDER BY id DESC LIMIT ?",
@@ -51,14 +52,18 @@ async function termDictionary(): Promise<Map<string, number>> {
   return terms;
 }
 
+// posts.platform 无索引，逐字联想每次跑一遍全表 DISTINCT 太重。
+// 名称集合变化靠写路径 invalidateReadCache() 失效，TTL 只作漏失效/异常路径的兜底。
 async function suggestNames(): Promise<string[]> {
-  const rows = await all<{ name: string }>(
-    `SELECT name FROM channels WHERE is_active = 1
-     UNION
-     SELECT DISTINCT platform FROM posts WHERE platform <> ''
-     LIMIT 60`
-  );
-  return rows.map((row) => row.name).filter(Boolean);
+  return cached("suggest:names", 60_000, async () => {
+    const rows = await all<{ name: string }>(
+      `SELECT name FROM channels WHERE is_active = 1
+       UNION
+       SELECT DISTINCT platform FROM posts WHERE platform <> ''
+       LIMIT 60`
+    );
+    return rows.map((row) => row.name).filter(Boolean);
+  });
 }
 
 /**
