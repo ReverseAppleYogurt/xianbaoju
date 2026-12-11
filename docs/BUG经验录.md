@@ -5625,3 +5625,63 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 110.9 一句话
 
 > 这轮最值钱的不是「又上线了一个修复」，而是证明了「线上全挂」有时只是自己的正则少匹配了两段——先复现、再定性，比急着修更重要。
+
+## 一百一十一、从只读审计转入按优先级修复：审批从 base 读、判定器放宽的安全边界与「环境假红」三坑（2026-12-11）
+
+### 111.1 背景与结论先行
+
+- 上游任务：先对线报局做只读全局审计（三路 Reader + Reporter 独立复核），再按用户「按优先级和建议多agent多角色最快速度继续」的指令，把审计 Top5 里的 P1 修复落地。
+- 落地结论：基于 `origin/master@d0028ed` 建独立 worktree `xbj-fix-top5-20261211`（分支 `fix/top5-audit-20261211`），两个 Coder 写集不重叠并行实施，两个独立 Validator 复核，提交 `9355f60`（Top2）+ `1f0c4cb`（Top4/Top5）。**本地全部门禁幂等全绿、可证伪成立、无违规；未 push、未合并 master、未部署**，push/合并交人类决定。
+- 一句话教训：**只读审计的「建议」不等于可以动手；判定器/信任根改动必须先证明「放宽的是误判 bug、没放宽严格度」，并用可证伪演练自证。**
+
+### 111.2 审计三处常见误判（先在只读阶段定性，别带进修复）
+
+- **prune 误删「仍在丢数据」是错的**：日志确有 12-11 04:00 实删 4501 条（含 1 条 manual 帖 id=379282），但当前主库 `posts=249414`、379282 仍存在且 `image=''`，是已被并发会话从备份整体回补。定性应为「事件为真、已恢复、残余风险是修复脚本靠手工 scp 同步」。
+- **check-docs-structure「存量假红」是错的**：HANDOFF 里写因缺 zip 假红，但在**项目 cwd** 下实跑 `exit=0 PASS`；此前 `exit=1` 是 cwd 在临时脚本区导致 `docs/` 路径解析失败。**跑校验脚本必须先切到项目根**，否则把环境误用当成门禁失效。
+- **3000 端口 000「故障」是错的**：蓝绿 `active=ciying-web-g|3001`，3001 与公网 `/api/health` 均 200；3000 是 inactive 端口，000 是正常表现。判健康必须查 active 端口，不是固定 3000。
+
+### 111.3 审批门禁的真实语义：从 base 读 + 一对一指派
+
+- `check-diff-scope.mjs` 的 `approvalCovers(baseConfig, file, today)`（:198）从**基线**（base）读 `trustRootApprovals`，**本次提交往 constraints.json 塞审批不会被读到**——这是「防自批」的实现，也就是 AGENTS.md 第 6 节「审批条目先合并、判定器改动后合并」的机器真值。
+- 实测：`deploy/scheduled-deploy.sh`、`cd.yml`、`check-cd.mjs`、`setup-server.sh` 在 d0028ed 基线里**都已有有效人类审批**（exp 2026-12-31），所以直接改这些判定器/脚本**不算自批**；`package.json` 无审批（且不在 trustFiles），它的拦截来自 check-constraints 的逐字锁。
+- 派发契约 `validate-agent-task.mjs --dir`：**一个 validator 只能 verify 一个 coder**，`reviewer_task_id` 与 `verifies_task_id` 必须严格互指且 agent 不同。所以「3 个 coder 共用一个 validator」会被判 FAIL；且**改同一文件的 coder 必须合并成一人**（Top4 与 Top5 都要改 `scheduled-deploy.sh`，合并给一个 coder 才不写冲突）。
+
+### 111.4 check-constraints 的「逐字锁」其实是误判 bug（本轮唯一放宽判定器的点）
+
+- `scripts/check-constraints.mjs:109` 原文 `if (currentTestScript !== baseTestScript)` 是**严格字符串全等**，报错文案却写「测试列表不得删减」——语义与实现矛盾：**追加一个测试也会 FAIL**。
+- 修法（Top2）：改为「当前测试路径集合必须是基线的超集」——用 `testFileSet()` 按空白切出 `tests/*.test.ts` 集合，缺失任一基线路径即 FAIL（保留拦删减），当前是基线真超集则 PASS；**解析不到路径时退回逐字比对**（防止把命令改成非 test 形式来架空判定）。
+- 安全自证：`scripts/check-constraints.negative.mjs` **保留原「删减被抓」负测且零删除**，新增「追加应 PASS」正测；Root 亲自做可证伪演练——临时删掉 `tests/lib.test.ts` → `--base d0028ed` 立刻 `exit=1` 判红，`git checkout` 还原后工作树干净。证明放宽的是误判、没放宽严格度。
+- 接线本身：3 个空转测试 `prune-noimage-exempt` / `inbound-links` / `shortlink-fuzz` 追加进 `scripts.test`（83→86），直接跑 `node --experimental-strip-types --test ...` 32/32 pass。
+
+### 111.5 Top4/Top5 的补强方向（只增不减）
+
+- CD 信任链：`check-cd.mjs` 在 workflow 里引用数=0（死代码，本机 full 63/63 却从不进 CI）→ `ci.yml` 新增只读 step `node scripts/check-cd.mjs`，插在 CI_ANCHORS 五块安全锚点**之外**（check-diff-scope 7/7 佐证未被破坏）。
+- 双绿升三绿：`cd.yml` 由 ci+docker 改为 ci+docker+security-audit 同 SHA success；纯文档跳过由「只看最新提交 parent→SHA」改为「服务器锚点 → 目标 SHA 区间判定」（`git rev-list` 全区间 + `git diff-tree` 逐提交，锚点不可读/非祖先 fail-closed 部署）。
+- 备份明文密钥：`scheduled-deploy.sh` 的 CODE_BACKUP `tar` 原缺 `.env*` 排除（生产实测 644、含 `.env.local` + `deploy/.env.production` 明文）→ 加 `--exclude='./.env*'` 与 `--exclude='./deploy/.env.production'` + `chmod 600`。
+- HMAC 不进 argv：原 `openssl dgst -sha256 -hmac "$SECRET"` 密钥在 `/proc/<pid>/cmdline` 同机可读 → 改 `node:crypto` 的 `createHmac` 从 env 读密钥（`HMAC_SECRET=... node -e '<固定脚本>'`），摘要口径不变、密钥缺失 exit 2 fail-closed；同步改 check-cd needle 与负测（可证伪：回填 openssl -hmac 即判红）。
+
+### 111.6 环境假红三坑（验证时最容易误判为代码问题）
+
+1. **GIT_BIN 未设**：`check-constraints.negative.mjs` 需要 git，git 不在 PATH 时影子仓库 `git init` 失败 → 只跑出 7/19（FAIL）；设 `GIT_BIN=<PortableGit>\git.exe` 后 19/19 pass。**先确认负测依赖的外部二进制都在。**
+2. **cwd 不对**：文档/约束类脚本按相对路径读 `docs/`，在临时脚本区跑就报「文件不存在」假红；必须 `Push-Location <项目根>` 再跑。
+3. **npm 路径**：本机 `npm-cli.js` 不在 `node_modules/npm/bin`，`node npm-cli.js test` 会 `Cannot find module`；npm 实际在 `node\versions\22.23.4-6\npm.cmd`。直跑测试用 `node --experimental-strip-types --test <files>` 最省事。
+
+### 111.7 多角色分工（本轮实证）
+
+- Reader（d0028ed 基线精确摸底）→ Coder×2（Top2 / Top4+Top5，写集不重叠并行）→ Validator×2（独立复核 + 可证伪演练）。派发契约 `--dir` 8/8 PASS。
+- 价值点：Validator 独立核出「删除行仅 4 条 needle 同步/反例加强」、CI_ANCHORS 未破，并做了「去 .env 排除 / 回填 openssl -hmac 应判红」的可证伪推演——这些是 Coder 自述挡不住的第二层 QA。
+- 教训：Validator 也会超时（全量 npm test 跑太久），Root 必须在独立复跑里补齐关键证据（本例 Root 亲自跑了 19/19、`--base` PASS、删测试判红、三测试 32/32），不能把放行依据挂在单一 agent 的自述上。
+
+### 111.8 可迁移清单
+
+1. 审计结论进修复前先分三档：代码事实 / 可利用性 / 用户决策；「已恢复」「非假红」「非故障」要在只读阶段就用命令钉死。
+2. 改判定器/信任根前，先读它的**基线读取逻辑**（approvalCovers 从 base 读）确认是否自批；审批在基线里就合规，不在就要先合并审批。
+3. 声称「放宽判定器」时必须给「既有负测零删除 + 新正向负测 + Root 亲自可证伪演练判红」三件套，缺一不可。
+4. 派发契约记住两条硬约束：validator 与 coder 一对一互指；改同一文件的 coder 合并成一人。
+5. 验证跑挂先怀疑环境：GIT_BIN / cwd / npm 路径；环境假红不是代码失败。
+6. 只读审计的产出是「带 file:line 的清单」，不是「可以直接改」；实施必须另起 worktree、分层提交、独立验证。
+7. 用户要「最快速度」时，并行的是**写集不重叠**的 Coder 与独立 Validator；push/合并/部署这种有生产副作用的动作仍交人类拍板。
+
+### 111.9 一句话
+
+> 审计说「该修」不等于「能直接改」——先把判定器为什么拦、审批从哪读、负测会不会被误伤弄明白，再用一次「删了就该红」的演练自证，才好意思说「放宽的是 bug 不是严格度」。
