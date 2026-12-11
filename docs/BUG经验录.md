@@ -5563,3 +5563,65 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 106.10 一句话
 
 > 这轮真正值钱的不是「加了几个按钮」，而是把审计里的三条伪结论证伪、把本机限流从「静默失败」改成「等槽重试」，并让批量回填在线上写锁面前能自己活下来。
+
+## 一百一十、真机验收「转链能否抵达」与探测假阳性：完整 token 才可信，工具缺陷别当生产故障（2026-12-11）
+
+### 110.1 背景与结论先行
+
+- 任务：在不申请任何新 JD / 淘宝权限的前提下，把唯一未上线的转链代码（`66119c2`，boundResolve 候选级 120ms 级 signal 修复）合并上线，并真机测试京东、淘宝转链能否正常抵达。
+- 上线结论：`66119c2` 快进并入 master（`ca5e011..66119c2`），CI / Docker / E2E / Security 四路同 SHA 全绿，CD 自动部署，生产锚点 `.deploy-anchor HEAD=66119c2`、`scheduled-deploy.last ok=1`、health 200。
+- 真机结论：**京东部分抵达（主 CTA 可结算）、淘宝品类页可结算、正文按设计拦回**；过程中出现的「淘宝全量 302 到 `0.0.0.0:3000`」是**探测工具正则截断 token 造成的假阳性**，不是生产故障。
+- 一句话教训：**报故障之前先用完整输入复现；工具缺陷与生产故障要分开定性。**
+
+### 110.2 真机判据：什么算「抵达」
+
+- 可结算抵达：302 落到我方推广域——京东 `union-click.jd.com/jdc?...`、淘宝 `uland.taobao.com/coupon/edetail?...`；用 `curl -s -o /dev/null -D -`（不加 `-L`）看真实 `Location`，再 `curl -L -w '%{url_effective} %{http_code}'` 确认最终落点。
+- 不可结算 / 拦回：302 回详情页 `/p/<id>`（拦回，不替上游结算）；落地是上游归因链（`u.jd.com` / `3.cn` / `m.tb.cn` / `s.click.taobao.com`）；主站数字 SKU 在 `sceneId=1` 下 `scene2_required` 降级。
+- 302 只证明「转链成功 / 归因串带上」，**不等于佣金到账**；佣金按 `post_<id>` / `adzone` 在联盟后台 T+7/T+15 对账。
+
+### 110.3 京东实测：部分抵达，符合既有判据
+
+- `/p/388823` 主 CTA `/go/395092` → 302 `union-click.jd.com/jdc?...`，跟随到该域 200 —— 可结算。
+- `/jump?u=u.jd.com/m6RS0ny&p=388823` → 同一条我方推广链 —— 可结算。
+- 同帖其余 3 条 `/jump` 302 回 `/p/388823`（拦回）、`/go/395091` 跳来源页 `news.ixbk.net` —— 不可结算，属防呆 / 兜底，非故障。
+- 证据：`artifacts/jd-live-probe.txt`。
+
+### 110.4 淘宝实测与**探测假阳性**（本轮最重要的坑）
+
+- 真结论：品类页 `/c/baicai?category=beauty` 的 `/link/<完整token>` → 302 `https://uland.taobao.com/coupon/edetail?...` —— 可结算抵达；正文 `/p/388776` 的 `/jump?u=m.tb.cn...` → 302 回 `/p/388776` —— 按设计拦回（服务端无 item_id，既定取舍）。
+- 假阳性来源：`/link` token 的真实格式是 **6 段** `v1.<urlPart>.<expPart>.tb-material.<categoryPart>.<sig>`；探测脚本用的正则只匹配 4 段（`v1.<a>.<b>.<c>.<d>`），把 token 从 `tb-material` 处截断。截断后的 token 校验失败，走 `redirectHome`，于是所有请求都 302 到 `0.0.0.0:3000`，被误读成「全站转链故障」。
+- 纠正方法：用 `grep -oE '/link/v1\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.tb-material\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+'` 抓**完整 6 段**（长度约 891 字符），复现即正常 302 到 `uland`。证据：`artifacts/tb-live-probe.txt`。
+- 教训：**先核对 token / 参数格式与段数，再断言生产故障**；对「所有样本都失败」的现象，优先怀疑采集 / 正则 / 编码，而不是「线上全挂」。同一现象，Root 亲自用完整输入复现是分水岭。
+
+### 110.5 遗留隐患：`/link` 的 `redirectHome` 仍用 `req.url`
+
+- `/go`、`/jump` 已在 `f48c5f3` / `5e8c3b9` 改为相对 `Location`（`src/lib/redirect.ts` 的 `redirectTo`），但 `src/app/link/[token]/route.ts:12` 的 `redirectHome` 仍写 `new URL("/", req.url)`。
+- 后果：无效 / 过期 / 篡改 token 会 302 到内部绑定地址 `0.0.0.0:3000`（浏览器连接失败），而非站点首页。它**不影响有效 token 的正常转链**（有效 token 走 line 40 的 `allowedExternalUrl` 分支），属边缘路径低危隐患。
+- 这是「同类错误第二次出现」：`/go /jump` 修过、`/link` 遗漏。建议单列：改用 `redirectTo("/")`（相对 Location），并补「无效 token 的 Location 必须是 `/` 而非 `0.0.0.0`」的回归断言。本轮用户只要求「检查抵达」，故未擅自改生产代码。
+
+### 110.6 采纳建议时踩到的交接快照坑
+
+- 采纳「刷新 HANDOFF 锚点 + 补 affiliate 预算说明」时，在修复 worktree（分支 `fix/link-redirect-relative-*`）里跑 `handoff-status.mjs --write`，§1 的 `branch=` 被写成修复分支名。
+- 若原样提交到 master，master 上任何人跑 `handoff-status.mjs --check` 会因 `recordedBranch != state.branch` 必 exit 1，违反交接 SOP 第 1 步。
+- 正确做法：§1 必须描述**落地目标分支**（master）的现场。因 master 被其它 worktree 占用无法 checkout，采用等价修正：手改 §1 的 `branch=master`、`head=66119c2`、工作树/证据字段，并核验三条 check 条件（branch 匹配、head 是祖先、behind ≤ 20）。Validator 独立复核确认「落到 master 后 --check 会 exit 0」。
+- 教训：**自动生成块的分支上下文必须对齐落地分支**；`--write` 在非目标分支跑会产生「本地绿、落地红」的假绿。
+
+### 110.7 多角色分工（本轮实证有效）
+
+- Reader（判据）× 2（京东 / 淘宝探测）× Coder（文档改动）× Validator（两轮独立复核）：派发契约 `validate-agent-task.mjs --dir` 5/5 通过，实现与校验分离。
+- 价值点：Validator 第二轮**抓出并纠正了 §1 的 branch 副作用**——这是「实现者自检」挡不住、独立校验才挡得住的问题（同 96 章判据）。
+- 但也要清醒：淘宝探测 Reader 给出了「线上全挂」的错误结论，说明 **Reader 的结论同样要用完整输入复现证伪**，不能因为「多角色」就无条件信任。
+
+### 110.8 可迁移清单
+
+1. 真机验收先定判据：302 落我方推广域才算抵达；`curl -D -` 看真实 Location，`-L -w` 看最终落点。
+2. 「所有样本都失败」先查采集 / 正则 / 编码，别急着报生产故障；Root 用完整输入亲自复现是分水岭。
+3. 短链 / token 这类结构化串，先数段数再写正则；`/link` 是 6 段，截断即假阳性。
+4. 站内 302 一律相对 Location；`redirectHome` 这类「失败兜底」也要查，别只修正常路径（同类错误第二次就出建议单）。
+5. `handoff-status --write` 必须在落地目标分支上下文跑；非目标分支产出的是「本地绿、落地红」。
+6. 多角色能提高命中率，但不等于正确；独立校验要能证伪实现者结论。
+7. 权限边界不变：淘宝 item 级 code=11 不申请、京东 sceneId=2 不用，0 佣金是取舍不是 bug。
+
+### 110.9 一句话
+
+> 这轮最值钱的不是「又上线了一个修复」，而是证明了「线上全挂」有时只是自己的正则少匹配了两段——先复现、再定性，比急着修更重要。
