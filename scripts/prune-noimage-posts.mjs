@@ -12,6 +12,8 @@
  *
  * 安全约束（经独立评审加固）：
  * - 待删集合固定为 image 为空「且」无 post_images 的帖子 —— 有图集的帖子不动，避免图库变孤儿。
+ * - 豁免三类帖子：fingerprint LIKE 'manual-%'（手工活动帖）、status='draft'（草稿）、is_pinned=1（置顶）。
+ *   计数、子表统计、候选采集、逐条重校验共用同一个 PRUNE_WHERE，避免条件漂移。
  * - 每批删除前**逐条重校验**条件（TOCTOU 防护）：采集期间补了图/评论的帖子会被跳过，不误删。
  * - 每批把实际删除的 id 落盘到 --journal 文件，失败可按清单精确回滚。
  * - 删除前用 SQLite 在线备份 API 落一致快照（含 WAL）、chmod 600，失败即中止。
@@ -54,8 +56,8 @@ const flushOut = () => {
   }
 };
 
-// 待删条件：image 为空且无 post_images（与重校验共用同一 SQL 片段）
-const where = `(p.image is null or p.image='') and not exists(select 1 from post_images i where i.post_id=p.id)`;
+// 待删条件：image 为空且无 post_images，并豁免 manual/draft/pinned（四处共用同一 SQL 片段）
+export const PRUNE_WHERE = `(p.image is null or p.image='') and not exists(select 1 from post_images i where i.post_id=p.id) and (p.fingerprint is null or not (p.fingerprint like 'manual-%')) and (p.status is null or not (p.status = 'draft')) and (p.is_pinned is null or not (p.is_pinned = 1))`;
 const childTables = [
   "post_links",
   "link_clicks",
@@ -74,11 +76,11 @@ try {
   const sizeBefore = fs.statSync(file).size;
 
   const totalPosts = one("select count(*) n from posts").n;
-  const targets = one(`select count(*) n from posts p where ${where}`).n;
+  const targets = one(`select count(*) n from posts p where ${PRUNE_WHERE}`).n;
   const childCounts = {};
   for (const t of childTables) {
     const n = one(
-      `select count(*) n from ${t} where post_id in (select id from posts p where ${where})`
+      `select count(*) n from ${t} where post_id in (select id from posts p where ${PRUNE_WHERE})`
     ).n;
     childCounts[t] = n;
   }
@@ -131,10 +133,10 @@ try {
 
     // 逐批：先取候选 id，再在事务内**逐条重校验**条件（防并发补图/评论误删）
     const ids = db
-      .prepare(`select p.id from posts p where ${where} order by p.id`)
+      .prepare(`select p.id from posts p where ${PRUNE_WHERE} order by p.id`)
       .all()
       .map((r) => r.id);
-    const stillTarget = db.prepare(`select 1 from posts p where p.id=? and ${where}`);
+    const stillTarget = db.prepare(`select 1 from posts p where p.id=? and ${PRUNE_WHERE}`);
     const delChild = Object.fromEntries(
       childTables.map((t) => [t, db.prepare(`delete from ${t} where post_id = ?`)])
     );
