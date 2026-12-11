@@ -5619,6 +5619,14 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 判据：**`code=0` 只表示「请求被受理」，不等于「产出带我们 PID 归因的佣金链接」**。判定转链真伪必须同时看 `err_msg` 与归因字段（`adzone_id`/PID）。`spread.get` 输入域只认已淘客化的链接（54.2），输出又不带我们归因，不能当突破路径——至此淘宝正文同款 0 佣金是权限+归因双重闭环，不是漏调某个接口。
 - 一次踩坑：PowerShell 5.1 经 SSH 取中文 `sub_msg` 会因控制台编码出现乱码（首次 batch 文件里 `privilege.get`/`item.info.get` 的中文文案即如此），但业务码 `26`/`15` 准确；设 `[Console]::OutputEncoding=UTF8` 后正常。文档只引用业务码，不引用乱码文案。
 
-### 107.8 一句话
+### 107.8 全量 API 清单的正确用法：先跑权限矩阵，别照文档逐个申请
 
-> 用户授权和签名文档解决的是「怎么调 API」，而 `code=11` 是「这个 appkey 根本没被允许调这个 API」；四类转链接口全军覆没、`spread.get` 的 `code=0` 又是无归因的假绿，两套授权体系不能互相救，代码侧已做对，剩下的是申请邀约或后台批量转链这类外部动作。
+- 用户再贴一份文档：淘宝客服务端全量 API 列表（上百个方法）+ `taobao.tbk.dg.optimus.material`（物料精选）详细文档。文档底部标注该接口的权限组是「淘宝客【推广者】旧版物料接口合集」。
+- 对文档里此前未测的 9 个转链/物料接口逐个做权限探测（同一 appkey，只读，证据 `artifacts/tb-newapi-probe-20261211.txt`）：`item.share.convert`、`content.general.link.convert`、`tpwd.share.convert`（三个三方分成转链）、`dg.pailitao.widget.convert`、`dg.eshare.link.convert`、`dg.smart.assistant.link.convert`、`dg.optimus.material`、`shop.recommend.get`、`item.details.get`——**全部 `code=11 isv.permission-api-package-limit`**。
+- 关键印证：文档写「旧版物料接口合集」，但 `optimus.material` 实测仍 `code=11`；而我们唯一能调通的是 `material.optional.upgrade`（27939 升级版）。这从接口侧坐实 54.3 的结论——旧包 16516/16518/旧物料合集已被网关取代，**文档标注的权限组名 ≠ 这个 appkey 真有的权限**。
+- 权限粒度比文档描述更细：同属「商品详情」，`item.info.get`（简版）返回 `code=15`（有权限、业务无结果），`item.details.get`（详细版）返回 `code=11`（无权限）。不能按“同一功能族”推断权限。
+- 判据：**平台全量 API 清单是「可申请目录」，不是「本账号可用清单」**。拿到长清单不要望文生义逐个申请（白申请一个包还要等审核）；正确做法是用现有凭据对每个候选方法跑一遍最小请求，把返回 `code=11` 的直接排除，只对 `code=0`/`code=15`（真能调到）的方法继续看入参域与归因字段。9 个新接口全军覆没，把上轮「四类全 code=11」扩展成「13 个转链/物料接口全 code=11」，转链无权限已是穷举级结论。
+
+### 107.9 一句话
+
+> 用户授权和签名文档解决的是「怎么调 API」，而 `code=11` 是「这个 appkey 根本没被允许调这个 API」；四类转链接口与文档里另外九个转链/物料接口全军覆没、`spread.get` 的 `code=0` 又是无归因的假绿，两套授权体系不能互相救，代码侧已做对，剩下的是申请邀约或后台批量转链这类外部动作。
