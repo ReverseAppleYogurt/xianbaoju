@@ -8,9 +8,13 @@ import { clientIp } from "@/lib/req";
 export const dynamic = "force-dynamic";
 
 /** Every rejected path goes home; no reason, no token echo, no open redirect. */
-function redirectHome(req: NextRequest): NextResponse {
-  const res = NextResponse.redirect(new URL("/", req.url), 302);
-  res.headers.set("X-Robots-Tag", "noindex, nofollow");
+function redirectHome(): NextResponse {
+  // Location 只用站内相对路径：req.url / Host 头可被伪造，拼绝对地址会把用户带去错误 host。
+  // NextResponse.redirect() 强制绝对 URL，这里直接用 Response 头写相对 Location。
+  const res = new NextResponse(null, {
+    status: 302,
+    headers: { Location: "/", "X-Robots-Tag": "noindex, nofollow" },
+  });
   return res;
 }
 
@@ -27,15 +31,15 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ token: stri
     }
 
     const { token } = await ctx.params;
-    if (!token) return redirectHome(req);
+    if (!token) return redirectHome();
 
     const decoded = verifyAttributedLinkToken(token);
-    if (!decoded) return redirectHome(req);
+    if (!decoded) return redirectHome();
 
     // Static allowlist only: a DB-written source must never gain redirect rights
     // on this route. Redirect through the normalized href, never the raw payload.
     const target = allowedExternalUrl(decoded.targetUrl, []);
-    if (!target) return redirectHome(req);
+    if (!target) return redirectHome();
 
     const res = NextResponse.redirect(target.href, 302);
     res.headers.set("X-Robots-Tag", "noindex, nofollow");
@@ -47,6 +51,6 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ token: stri
     return res;
   } catch {
     // Defensive: any unexpected failure becomes a quiet home redirect, never a 500.
-    return redirectHome(req);
+    return redirectHome();
   }
 }
