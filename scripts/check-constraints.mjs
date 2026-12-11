@@ -94,6 +94,16 @@ function canonical(value) {
   };
   return JSON.stringify(norm(value));
 }
+/** 从测试命令里按空白切出 tests/*.test.ts 路径集合；不依赖额外库。 */
+function testFileSet(script) {
+  if (typeof script !== "string") return null;
+  return new Set(
+    script
+      .trim()
+      .split(/\s+/)
+      .filter((token) => /^tests\/[^\s]+\.test\.ts$/.test(token))
+  );
+}
 /** 信任根基线检查：rules 全等、writeAllow 未新增、forbidden 未削弱、mustExist 未删。 */
 function trustRootViolations(baseCfg, baseTestScript) {
   const cur = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
@@ -106,8 +116,20 @@ function trustRootViolations(baseCfg, baseTestScript) {
     } catch {
       currentTestScript = null;
     }
-    if (currentTestScript !== baseTestScript)
-      errs.push("package.json scripts.test 与基线不一致（测试列表不得删减）");
+    const baseTests = testFileSet(baseTestScript);
+    const currentTests = testFileSet(currentTestScript);
+    // 退化场景（基线或当前命令里没有可识别的测试路径）退回逐字比对，
+    // 避免空集合让"不得删减"失去意义；正常清单按路径集合做超集判定。
+    if (!baseTests?.size || !currentTests?.size) {
+      if (currentTestScript !== baseTestScript)
+        errs.push(
+          "package.json scripts.test 与基线不一致（测试列表删减；测试路径不可解析时按逐字比对）"
+        );
+    } else {
+      const missing = [...baseTests].filter((p) => !currentTests.has(p));
+      if (missing.length > 0)
+        errs.push(`package.json scripts.test 测试列表删减（缺失：${missing.join(", ")}）`);
+    }
   }
   const baseRules = baseCfg.rules ?? [];
   const curRules = cur.rules ?? [];

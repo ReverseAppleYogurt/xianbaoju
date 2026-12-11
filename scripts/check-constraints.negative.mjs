@@ -303,6 +303,17 @@ runTrustRootCase(
     pkg.scripts.test = "node --test tests/b.test.ts";
   }
 );
+runTrustRootCase(
+  "信任根：package.json 测试列表追加应 PASS",
+  () => {},
+  0,
+  undefined,
+  "sha",
+  undefined,
+  (pkg) => {
+    pkg.scripts.test = `${pkg.scripts.test} tests/new.test.ts`;
+  }
+);
 runTrustRootCase("信任根：base==HEAD fail-closed", () => {}, 2, undefined, "head", "base == HEAD");
 
 fs.rmSync(tmp, { recursive: true, force: true });
