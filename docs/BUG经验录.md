@@ -5610,6 +5610,15 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 4. 用户授权的 sessionkey 与推广者权限包是两套体系，不能互相救；先看目标 API 属于哪一侧。
 5. 真机复测要落在证据文件（只回业务码、密钥不出服务器），再写进经验录；别把「未实测」的结论当「已实测」。
 
-### 107.7 一句话
+### 107.7 批量探测闭环：四类转链全 code=11，`spread.get` 的 code=0 是假绿
 
-> 用户授权和签名文档解决的是「怎么调 API」，而 `code=11` 是「这个 appkey 根本没被允许调这个 API」；两套授权体系不能互相救，代码侧已做对，剩下的是申请邀约或后台批量转链这类外部动作。
+- 对 8 个 TOP 接口在宿主机做批量最小请求（凭据经 `docker exec printenv` 在服务器内存注入，不回显、不落盘；只回业务码与响应字段名）。证据：`artifacts/tb-batch-probe-20261211.txt`。
+- 单品转链 `item.convert`、通用转链 `dg.general.link.convert`、优惠券转链 `coupon.convert`、淘口令 `tpwd.convert` 全部返回 `code=11 isv.permission-api-package-limit`，`sub_msg` 的 scope 列表含 `27939`（关键词物料）但不含任何转链 scope。四类一起失败，排除了「某个方法名或参数没选对」的可能。
+- 三组对照证明签名/网关/权限体系本身是通的：`privilege.get` 需 session 时返回 `code=26 Missing session`（平台确实会区分 session 缺失）；`item.info.get` 返回 `code=15 sub_code=50001`（业务错误）；`material.optional.upgrade` 返回 `code=0` 且 `has_results=true`（27939 物料权限可用）。所以 `code=11` 是精确的「无该 API 权限」，不是配置问题。
+- `spread.get` 单独收口（证据：`artifacts/tb-spread-probe-20261211.txt`、`artifacts/tb-spread-fields-20261211.txt`）：首次误用 `url` 参数得到 `code=40 Missing required arguments:requests`（参数错，别和权限码混）；改用正确的 `requests` 参数后对普通商品链接与 taoke 链接都返回 `code=0`，但输出字段只有 `content`/`err_msg`，对普通商品链接 `err_msg=url invalid`、`content` 为空，且输出**不含我们的 `adzone_id`**。
+- 判据：**`code=0` 只表示「请求被受理」，不等于「产出带我们 PID 归因的佣金链接」**。判定转链真伪必须同时看 `err_msg` 与归因字段（`adzone_id`/PID）。`spread.get` 输入域只认已淘客化的链接（54.2），输出又不带我们归因，不能当突破路径——至此淘宝正文同款 0 佣金是权限+归因双重闭环，不是漏调某个接口。
+- 一次踩坑：PowerShell 5.1 经 SSH 取中文 `sub_msg` 会因控制台编码出现乱码（首次 batch 文件里 `privilege.get`/`item.info.get` 的中文文案即如此），但业务码 `26`/`15` 准确；设 `[Console]::OutputEncoding=UTF8` 后正常。文档只引用业务码，不引用乱码文案。
+
+### 107.8 一句话
+
+> 用户授权和签名文档解决的是「怎么调 API」，而 `code=11` 是「这个 appkey 根本没被允许调这个 API」；四类转链接口全军覆没、`spread.get` 的 `code=0` 又是无归因的假绿，两套授权体系不能互相救，代码侧已做对，剩下的是申请邀约或后台批量转链这类外部动作。
