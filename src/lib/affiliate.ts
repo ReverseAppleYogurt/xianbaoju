@@ -302,13 +302,29 @@ function boundedTransport(deadline: number, transport: Transport): Transport {
   };
 }
 
-/** 预算用尽的短链解析：不再发起新请求 */
+/** 任一输入 signal 先 abort 即 abort：Node 22 用内置 AbortSignal.any，缺失时用最小组合兜底 */
+function combineAbortSignals(...signals: AbortSignal[]): AbortSignal {
+  if (typeof AbortSignal.any === "function") return AbortSignal.any(signals);
+  const controller = new AbortController();
+  for (const signal of signals) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
+}
+
+/** 预算用尽的短链解析：不再发起新请求；候选级 signal 与整轮预算取更早到期者 */
 function boundedResolve(deadline: number, resolve: ResolveShortLink): ResolveShortLink {
-  // 只保留到期的剩余预算：调用方传进来的 signal 本身就是同一条预算链
-  return async (url) => {
+  return async (url, signal) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return null;
-    return resolve(url, AbortSignal.timeout(Math.max(300, remaining)));
+    const budgetSignal = AbortSignal.timeout(Math.max(300, remaining));
+    // 候选级 1200ms 不能被整轮 8s 预算吞掉：任一先到期就放弃等待 resolver。
+    const effective = signal ? combineAbortSignals(signal, budgetSignal) : budgetSignal;
+    return resolve(url, effective);
   };
 }
 

@@ -1245,3 +1245,52 @@ test("union-click.jd.com：isUpstreamAffiliateLink 拦截存量上游链，pickS
   );
   assert.equal(pickShopLink("好价 https://union-click.jd.com/jdc?e=1"), null);
 });
+
+test("上游短链：候选级 1200ms 超时不被整轮 8s 预算覆盖", async () => {
+  const { transport } = recordingTransport(() => ({ status: 200, text: OURS_CLICK }));
+  let captured: AbortSignal | undefined;
+  const started = Date.now();
+  await convertAffiliateLinks("https://t.cn/A6candSignal", {
+    postId: 991,
+    // 显式给足整轮预算：若实现丢弃候选级 signal，mock 收到的 signal 会到 8s 才 abort。
+    budgetMs: 8_000,
+    jd: {
+      config: JD_CONFIG,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    pdd: { config: null },
+    tb: { config: null },
+    resolveShortLink: async (_url, signal) => {
+      captured = signal;
+      return null;
+    },
+  });
+
+  assert.ok(captured, "inbound resolver 必须收到 signal");
+  const signal = captured as AbortSignal;
+  const abortAt = await new Promise<number | null>((resolve) => {
+    if (signal.aborted) {
+      resolve(Date.now() - started);
+      return;
+    }
+    // watchdog 同时是 ref'd timer：避免 timeout signal 的 unref timer 让进程提前退出。
+    const watchdog = setTimeout(() => resolve(null), 4000);
+    signal.addEventListener(
+      "abort",
+      () => {
+        clearTimeout(watchdog);
+        resolve(Date.now() - started);
+      },
+      { once: true }
+    );
+  });
+
+  assert.notEqual(abortAt, null, "候选级 signal 必须在 ~1200ms 到期，而不是整轮 8s 预算");
+  assert.ok(
+    (abortAt ?? 0) >= 900 && (abortAt ?? 0) <= 3000,
+    `候选级 signal 应在 ~1200ms 到期，实际 ${abortAt}ms`
+  );
+});
