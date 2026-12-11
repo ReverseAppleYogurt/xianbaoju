@@ -23,11 +23,11 @@ function perIp(): Map<string, number> {
 }
 
 export async function GET(req: NextRequest) {
+  const ip = await clientIp();
   if (subscriberCount() >= MAX_CLIENTS) {
     return new Response("too many connections", { status: 503 });
   }
 
-  const ip = await clientIp();
   const scoped = ip !== "local";
   const counts = perIp();
   // 未配 TRUST_PROXY 时所有人共用 "local"：per-IP 上限 6 会变成全站只能开 6 条 SSE。
