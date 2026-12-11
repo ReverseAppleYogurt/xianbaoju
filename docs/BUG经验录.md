@@ -5685,3 +5685,70 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 111.9 一句话
 
 > 审计说「该修」不等于「能直接改」——先把判定器为什么拦、审批从哪读、负测会不会被误伤弄明白，再用一次「删了就该红」的演练自证，才好意思说「放宽的是 bug 不是严格度」。
+
+## 一百一十二、多角色并行落地四项修复：Next 相对 Location 限制、跨库 globalThis 缓存、频道订阅缓存失效与 SSE 名额竞争（2026-12-11）
+
+### 112.1 背景与结论先行
+
+- 上游任务：用户 2026-12-11 要求「多角色agent继续，尽量多agent节省时间最快速完成」。
+- 落地方式：四个独立 worktree，四个「Coder / 独立 Validator」配对并行，Root 终审；每条契约先过 `validate-agent-task.mjs`（self-test 14/14，配对 `--dir` 全 OK）。四项修复本地各一个提交，**均未 push、未合并 master、未部署**（有生产副作用交人类）。
+- 一句话教训：**并行提速靠「写集不重叠 + 独立校验 + Root 亲自做破坏性反证」；破坏性动作不能外包给只读角色，Validator 拒绝改文件才是正确行为。**
+
+### 112.2 本轮四项修复与提交（均本地、未上线）
+
+| 分支 | 提交 | 改动 | 验收 |
+| --- | --- | --- | --- |
+| `perf/suggest-names-cache-20261211` | `5f09935` | `suggestNames()` 的无索引全表 `DISTINCT platform` 用仓内 `cached("suggest:names",60s)` 包裹（C5），写路径失效 | 41/41 |
+| `fix/link-relative-location-20261211` | `9ed7d30` | `/link` 拒绝路径 302 由 `new URL("/",req.url)` 改相对 `Location:"/"`，杜绝伪造 Host（P1，同类第二次） | 24/24 |
+| `fix/closeStore-cache-clear-20261211` | `7d1dc15` | `closeStore()` 在 early return 前清 9 个跨库 globalThis 键（C7），不 import 这些模块避免循环依赖 | 48/48 |
+| `fix/push-sse-race-20261211` | `628ff0a` | 频道页订阅/取消后补 `invalidatePushRulesCache()`（C6）；SSE 全局名额检查移到 `await clientIp()` 之后（C8） | 21/21 |
+
+每项均三方独立证据：Coder + 独立 Validator + Root 各自实跑测试、`check-constraints`、`tsc --noEmit` 全 exit 0；Root 另做破坏性可证伪（见 112.4）。
+
+### 112.3 Next 16 的 `NextResponse.redirect()` 拒绝相对 URL（本轮最硬的技术事实）
+
+- 实测 `next@16.4.6`：`NextResponse.redirect("/", 302)` 抛 `URL is malformed "/". Please use only absolute URLs`；实现是 `validateURL` → `new URL(String(url))`（无 base）。
+- 因此「站内相对 Location」不能走 `redirect()`，要直接构造：`new NextResponse(null, { status: 302, headers: { Location: "/", "X-Robots-Tag": "noindex, nofollow" } })`。这与仓内已修的 `src/app/api/theme/route.ts` 同款。
+- 副作用核对：构造器写法 `body=null`、`content-type=null` 与 `redirect()` 内部一致；不要为了相对 Location 去改 `redirect()` 入参或塞假 base。
+
+### 112.4 破坏性可证伪必须由 Root 执行，Validator 只读会（正确地）拒绝
+
+- Validator 角色 `write_paths` 必须为空，它拒绝「临时改文件做字面反证」是契约正确行为，只给静态证真 + 实跑全绿；不能因此判它失职，也不能伪造该步 exit。
+- Root 有写权限，必须亲自「改回旧代码 → 跑测试 → 精确恢复 → 确认 numstat 与提交前一致」。本轮四项分别得到 `# fail 1 / 1 / 2` 的判红后恢复全绿。
+- 放行依据不能挂在单一 agent 自述上；Validator 的哈希还原证明是强证据，但 Root 仍要自己再跑一遍。
+
+### 112.5 `git checkout -- <file>` 会还原到 HEAD，不是「撤销我刚才那次 Edit」
+
+- 本轮踩坑：修复尚未提交时，为还原反证用 `git checkout -- route.ts`，结果把**工作副本里的修复**一并还原成 HEAD 旧代码，测试从 24/24 变成 pass 11/fail 1。
+- 正确做法：要么**先 commit 再反证**，要么反证后用**精确反向 Edit** 恢复；`git checkout` 的语义是「从 index/HEAD 取」，不是撤销上一次编辑。
+- 判断：恢复后必须核对 `git diff --numstat` 与提交前一致，不能只看「测试绿了」。
+
+### 112.6 C8 的原始假设被证伪：per-IP 原子，只有全局跨 await
+
+- Reader 原假设「per-IP 读写间有 await」→ 实测 `:35` check 与 `:38` set 在同一个同步块、无 await，是原子的；真正的竞争窗口是全局 `subscriberCount() >= MAX_CLIENTS` 与 `ReadableStream.start` 内 `subscribe()` 被 `await clientIp()` 隔开。
+- 修法只把全局检查移到 await 之后、per-IP 之前，不动 per-IP 与 cleanup；影响面是资源消耗型（需多 IP 并发压同一微任务窗口），非越权/泄露。
+- 教训：下「并发竞争」结论前先读完整函数，确认每个 await 的真实位置。
+
+### 112.7 被拒绝的两个「性能优化」（看似优化、实为语义变更）
+
+- C1 `rankPostsUncached` 加 `published_at >= since`：会把「近 1h/6h 点击热榜」改成「近期发布热榜」，老帖有近期点击也应上榜 → 拒绝。
+- C3 `rankLowestPrices` 加 SQL `LIMIT`：`price-rank.ts` 已论证会漏真实最低价 → 拒绝。
+- 教训：性能建议先读代码与既有注释，确认不改变业务语义再实施；不能为降耗时牺牲正确性。
+
+### 112.8 并行期间的基线与章号漂移
+
+- `origin/master` 在并行期间从 `cf597ab` → `24056ca` → `e6b25a8`（并发会话的 digest 修复与文档）。前两分支基于旧基线，第三分支基于新基线，合并时需 rebase 对齐；报告里要写清各分支基线。
+- 新章号先扫**所有在飞 worktree** 的最高章：master 最高 110，未合并的 `docs/exp111-top5-fix-20261211` 已占 111；故本章取 **112** 并基于 ch111 分支续写，保持 110→111→112 连续，避免同号与文末同位置冲突。
+- 测试路径被 `check-constraints` 逐字锁：新增断言只能落在已登记文件（`security.test.ts` / `push-rules.test.ts` / `proxy-channel-404.test.ts` / `suggest.test.ts`），不得新增测试文件。
+
+### 112.9 可迁移清单与一句话
+
+1. 并行只并行**写集不重叠**的 Coder；每个 Coder 配**独立** Validator，契约 `--dir` 校验后再派发。
+2. 破坏性反证由 Root 做；Validator 拒绝改文件是正确行为，不要逼它破坏或替它伪造证据。
+3. 反证后别用 `git checkout` 还原未提交的修复，用精确反向 Edit，或先提交。
+4. Next 16 相对 Location 用 `new NextResponse(null,{...Location})`，不用 `redirect()`。
+5. 「竞争/性能」结论先读完整函数确认 await 位置与语义，再下判断。
+6. 并行前记录 `origin/master` 基线；新章号扫全部在飞 worktree 的最高章。
+7. 仍未做（交人类）：P0 prune cron、Top5 `1f0c4cb` 与本轮四分支的 push/合并/部署、订阅链接 Host 策略、Qmsg 凭据、CI 建议单下沉与 worktree/dependabot 治理。
+
+> 多 agent 提速的本质是「写集不重叠 + 独立校验 + Root 亲自反证」，不是把破坏性动作外包给只读角色；并行越猛，越要先把基线、章号与测试路径这些「共享资源」钉死。
