@@ -589,8 +589,40 @@ async function convertOne(
   const signer = deps.signer ?? signParams;
   const assertPublic = deps.assertPublic ?? defaultAssertPublic;
   const nowFn = deps.now ?? Date.now;
+  const subUnionId = deps.subUnionId;
 
   try {
+    // 2026-12-12：sceneId=1 下 u.jd.com 原链可直接作为联盟 materialId（只读探测 bizCode=200，
+    // clickURL 为 union-click.jd.com）。先于 resolver 尝试原链直传；失败静默回退既有落地页路径。
+    if (hit.token && config.sceneId === "1") {
+      const rawMaterialId = stripTrackingParams(rawUrl);
+      // 缓存键含原链 materialId + pid + sceneId + subUnionId，避免跨帖归因串链；
+      // raw| 前缀与落地页路径的 key 隔离。
+      const rawCacheKey = `jdunion:${sha256(
+        `raw|${rawMaterialId}|${config.pid}|${config.sceneId}|${subUnionId ?? ""}`
+      )}`;
+      try {
+        const rawTarget = await cacheFn(rawCacheKey, config.cacheTtlMs, async () => {
+          const promoted = await requestPromotion({
+            config,
+            materialId: rawMaterialId,
+            transport,
+            signer,
+            assertPublic,
+            isAllowed,
+            limit,
+            nowFn,
+            subUnionId,
+          });
+          if (!promoted) throw new Error("jd-union raw promotion failed");
+          return promoted;
+        });
+        if (rawTarget) return { rawUrl, status: "converted", targetUrl: rawTarget };
+      } catch {
+        // 原链直传失败：静默回退到落地页 → SKU/jingfen → canPromoteInScene 既有路径
+      }
+    }
+
     // 已经是最终商品/活动/京粉 detail 页时不再发 resolver 请求：
     // 既能少一跳，也避免把商品页继续跟到风控页。
     const directMaterial =
@@ -616,7 +648,6 @@ async function convertOne(
       return { rawUrl, status: "failed" };
     }
 
-    const subUnionId = deps.subUnionId;
     // 归因位必须进缓存 key：同商品不同帖子要拿到各自 subUnionId 的推广链接
     const cacheKey = `jdunion:${sha256(`${materialId}|${config.pid}|${config.sceneId}|${subUnionId ?? ""}`)}`;
     // cached() 会把 null 也写进缓存；改成失败即抛错，让 cached 的 finally 不落盘
