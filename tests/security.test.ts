@@ -2,6 +2,8 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { register } from "node:module";
+import { pathToFileURL } from "node:url";
 import { buildCsp, cspEnabled } from "../src/lib/csp.ts";
 import {
   isSafeColor,
@@ -226,4 +228,52 @@ test("邮件链接与新机初始化：只信被覆盖的 Host，setup 先装 up
     setup.includes("/etc/letsencrypt/renewal-hooks/deploy/xianbaoju-reload"),
     "webroot 模式必须安装续期 reload hook"
   );
+});
+
+test("转链拒绝路径的 302 Location 必须是站内相对 /，不得回显伪造 Host", async () => {
+  // 真实 route 用 @/ 别名与 Next 的扩展名省略写法；node --test 默认不解析。
+  // 注册最小 loader：只把 next/server 指向 next/server.js，并把 route 的四个依赖换成
+  // 触发拒绝路径的最小桩，从而让断言落在真实 GET -> redirectHome 的响应头上。
+  const loaderSource = `
+    export async function resolve(specifier, context, nextResolve) {
+      if (specifier === 'next/server') return nextResolve('next/server.js', context);
+      if (specifier.startsWith('@/lib/')) {
+        const name = specifier.slice(6);
+        const stubs = {
+          allowlist: 'export const allowedExternalUrl = () => null;',
+          'link-token': 'export const verifyAttributedLinkToken = () => null;',
+          'material-click.server': 'export const trackMaterialClickFromRequest = async () => {};',
+          ratelimit: 'export const rateLimit = () => ({ ok: true });',
+          req: 'export const clientIp = async () => "127.0.0.1";',
+        };
+        const source = stubs[name] ?? 'export {};';
+        return {
+          url: 'data:text/javascript,' + encodeURIComponent(source),
+          format: 'module',
+          shortCircuit: true,
+        };
+      }
+      return nextResolve(specifier, context);
+    }
+  `;
+  register(`data:text/javascript,${encodeURIComponent(loaderSource)}`);
+
+  const routeUrl = pathToFileURL(path.join(process.cwd(), "src/app/link/[token]/route.ts")).href;
+  const { GET } = (await import(routeUrl)) as {
+    GET: (req: unknown, ctx: { params: Promise<{ token: string }> }) => Promise<Response>;
+  };
+
+  // 伪造 Host / 内部地址：若实现回退到 new URL("/", req.url)，Location 会带 host。
+  const req = { url: "http://0.0.0.0:3000/link/xxx", headers: new Headers() };
+  const res = await GET(req, { params: Promise.resolve({ token: "definitely-invalid" }) });
+
+  assert.equal(res.status, 302, "拒绝路径必须仍是 302");
+  const location = res.headers.get("Location");
+  assert.equal(location, "/", "Location 必须是站内相对 /，不得带任何 host");
+  if (location !== null) {
+    assert.ok(!location.includes("://"), `Location 不得含协议：${location}`);
+    assert.ok(!location.startsWith("//"), `Location 不得是协议相对地址：${location}`);
+    assert.ok(!location.includes("0.0.0.0"), `Location 不得回显请求 Host：${location}`);
+  }
+  assert.equal(res.headers.get("X-Robots-Tag"), "noindex, nofollow", "noindex 头不能丢");
 });

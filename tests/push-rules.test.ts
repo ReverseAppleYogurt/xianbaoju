@@ -6,6 +6,8 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import { fileURLToPath } from "node:url";
 
 import {
   isPushRuleKind,
@@ -96,4 +98,60 @@ test("isPushRuleKind 只接受三种已知类型", () => {
   assert.equal(isPushRuleKind("channel"), true);
   assert.equal(isPushRuleKind("keyword"), true);
   assert.equal(isPushRuleKind("email"), false);
+});
+
+function readSource(relativePath: string): string {
+  return fs.readFileSync(fileURLToPath(new URL(relativePath, import.meta.url)), "utf8");
+}
+
+test("频道页订阅/取消写规则后必须失效 push 规则缓存", () => {
+  const source = readSource("../src/app/(site)/settings/notify/actions.ts");
+  const action = source.match(
+    /export async function toggleChannelSubscribeAction\([\s\S]*?\n\}/
+  )?.[0];
+  assert.ok(action, "必须能定位 toggleChannelSubscribeAction 源码");
+
+  const deleteAt = action.indexOf("await deletePushRule(");
+  assert.ok(deleteAt >= 0, "取消订阅分支必须写库");
+  const deleteEnd = action.indexOf(";", deleteAt);
+  assert.ok(deleteEnd > deleteAt, "deletePushRule 调用必须完整");
+  const elseAt = action.indexOf("} else {", deleteAt);
+  assert.ok(elseAt > deleteEnd, "必须能定位 if/else 分支边界");
+  assert.match(
+    action.slice(deleteEnd + 1, elseAt),
+    /invalidatePushRulesCache\(\)\s*;/,
+    "取消订阅后必须失效 push 规则缓存，否则 5s 内 webpush 仍按旧规则判定"
+  );
+
+  const addAt = action.indexOf("await addPushRule(");
+  assert.ok(addAt > elseAt, "订阅分支必须写库");
+  const addEnd = action.indexOf(";", addAt);
+  assert.ok(addEnd > addAt, "addPushRule 调用必须完整");
+  assert.match(
+    action.slice(addEnd + 1),
+    /invalidatePushRulesCache\(\)\s*;/,
+    "新增订阅后必须失效 push 规则缓存，否则 5s 内 webpush 仍按旧规则判定"
+  );
+});
+
+test("SSE 全局名额检查不得与 subscribe 跨 await 竞争", () => {
+  const source = readSource("../src/app/api/feed/stream/route.ts");
+  const ipAt = source.indexOf("await clientIp()");
+  assert.ok(ipAt >= 0, "必须能定位 clientIp 的 await");
+
+  const globalAt = source.indexOf("if (subscriberCount() >= MAX_CLIENTS)");
+  assert.ok(globalAt >= 0, "必须保留全局名额检查");
+  assert.ok(
+    globalAt > ipAt,
+    "全局 check 必须在 await clientIp() 之后，避免并发 GET 在 await 期间同时通过名额检查"
+  );
+
+  const perIpAt = source.indexOf("if (scoped && (counts.get(ip) ?? 0) >= MAX_PER_IP)");
+  assert.ok(perIpAt > globalAt, "全局 check 必须在 per-IP check+set 之前");
+  const subscribeAt = source.indexOf("unsubscribe = subscribe(", globalAt);
+  assert.ok(subscribeAt > globalAt, "必须能定位 start 内订阅调用");
+  assert.ok(
+    !/\bawait\b/.test(source.slice(globalAt, subscribeAt)),
+    "全局 check 到 subscribe 之间不得再出现 await"
+  );
 });
