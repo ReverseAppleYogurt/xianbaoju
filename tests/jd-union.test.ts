@@ -100,6 +100,15 @@ function baseDeps(overrides: Deps = {}): Deps {
   };
 }
 
+/**
+ * 2026-12-12 新增的 sceneId=1 原链直传分支会先打网关。以下存量用例要隔离的是
+ * resolver / isAllowed / 恶意输入本身，用「本地限流始终拒绝」让原链分支在发请求前
+ * 静默回退，从而保持原有断言（尤其是 transport 0 次）逐字不变。
+ */
+const RAW_DIRECT_BLOCKED: Pick<Deps, "rateLimit"> = {
+  rateLimit: () => ({ ok: false, remaining: 0, retryAfter: 1 }),
+};
+
 function makeTransport(
   handler: (
     req: TransportRequest,
@@ -468,7 +477,7 @@ test("恶意输入：100KB 正文、javascript:、userinfo、Unicode 混淆均�
     status: 200,
     text: clickResponse("https://union.click.jd.com/ok"),
   }));
-  const results = await convertJdShortLinks(big, baseDeps({ transport }));
+  const results = await convertJdShortLinks(big, baseDeps({ transport, ...RAW_DIRECT_BLOCKED }));
   assert.ok(Array.isArray(results));
   assert.equal(results[0]?.status, "unresolved");
   assert.equal(seen.length, 0, "恶意输入不产生任何对外请求");
@@ -480,7 +489,10 @@ test("降级：默认 resolveShortLink 为 no-op → unresolved，transport 0 �
     status: 200,
     text: clickResponse("https://union.click.jd.com/ok"),
   }));
-  const results = await convertJdShortLinks("https://u.jd.com/aaaaaaa", baseDeps({ transport }));
+  const results = await convertJdShortLinks(
+    "https://u.jd.com/aaaaaaa",
+    baseDeps({ transport, ...RAW_DIRECT_BLOCKED })
+  );
   assert.equal(results.length, 1);
   assert.equal(results[0]?.status, "unresolved");
   assert.equal(results[0]?.targetUrl, undefined);
@@ -497,6 +509,7 @@ test("注入 resolver：finalUrl 不过 isAllowedUrl 时 failed 且 transport 0 
     "https://u.jd.com/aaaaaaa",
     baseDeps({
       transport,
+      ...RAW_DIRECT_BLOCKED,
       resolveShortLink: async () => ({ finalUrl: "https://evil.example.com/12345678.html" }),
     })
   );
@@ -618,6 +631,7 @@ test("sceneId=1 + u.jd.com resolver 落到主站 SKU：resolver 可调用，但 
     "https://u.jd.com/aaaaaaa",
     baseDeps({
       transport,
+      ...RAW_DIRECT_BLOCKED,
       resolveShortLink: async (url) => {
         calls.push(url);
         return { finalUrl: FINAL_URL };
@@ -911,4 +925,86 @@ test("限流：等一个槽位后仍被拒绝 → failed，transport 0 次", asy
   );
   assert.equal(results[0]?.status, "failed");
   assert.equal(seen.length, 0);
+});
+
+/* 2026-12-12：sceneId=1 下 u.jd.com 原链直传（先于 resolver，落地 SKU 也不再拦） */
+test("原链直传：sceneId=1 的 u.jd.com 原链作 materialId 先打网关，resolver 返回主站 SKU 也 converted", async () => {
+  const raw = "https://u.jd.com/e6TwUtB";
+  const clickURL = "https://union-click.jd.com/raw-direct-ok";
+  const { transport, seen } = makeTransport(() => ({ status: 200, text: clickResponse(clickURL) }));
+  let resolveCalls = 0;
+
+  const results = await convertJdShortLinks(
+    `好价 ${raw} 速冲`,
+    baseDeps({
+      transport,
+      subUnionId: "post_42",
+      // 旧路径会把这条链跟到主站 SKU 并被 scene2_required 拦下；
+      // 这里仍 converted，证明原链直传先执行、resolver 根本没被调用。
+      resolveShortLink: async () => {
+        resolveCalls += 1;
+        return { finalUrl: FINAL_URL };
+      },
+    })
+  );
+
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, clickURL);
+  assert.equal(new URL(results[0]?.targetUrl ?? "").hostname, "union-click.jd.com");
+  assert.equal(resolveCalls, 0, "原链直传成功时不得再跟随短链");
+  assert.equal(seen.length, 1, "只打一次网关");
+
+  const params = new URLSearchParams(seen[0]?.body ?? "");
+  const payload = JSON.parse(params.get("360buy_param_json") ?? "{}") as {
+    promotionCodeReq: { materialId: string; sceneId: number; subUnionId?: string; pid?: string };
+  };
+  assert.ok(
+    payload.promotionCodeReq.materialId.includes("u.jd.com/e6TwUtB"),
+    "materialId 必须是 u.jd.com 原始短链"
+  );
+  assert.equal(payload.promotionCodeReq.sceneId, 1);
+  assert.equal(payload.promotionCodeReq.subUnionId, "post_42", "归因位与既有逻辑一致");
+  assert.equal(payload.promotionCodeReq.pid, undefined, "带 subUnionId 时不下发 pid");
+});
+
+test("回退：u.jd.com 原链直传失败后沿用落地页 jingfen 路径", async () => {
+  const raw = "https://u.jd.com/e6TwUtB";
+  const jingfen = "https://jingfen.jd.com/detail/123456789.html";
+  const clickURL = "https://union-click.jd.com/fallback-jingfen-ok";
+  const { transport, seen } = makeTransport((req) => {
+    const payload = JSON.parse(new URLSearchParams(req.body).get("360buy_param_json") ?? "{}") as {
+      promotionCodeReq: { materialId: string };
+    };
+    if (payload.promotionCodeReq.materialId.includes("u.jd.com")) {
+      // 原链直传返回业务码 2001214、无 clickURL → requestPromotion 视为失败
+      return {
+        status: 200,
+        text: JSON.stringify({ code: "0", result: JSON.stringify({ code: "2001214" }) }),
+      };
+    }
+    return { status: 200, text: clickResponse(clickURL) };
+  });
+  let resolveCalls = 0;
+
+  const results = await convertJdShortLinks(
+    raw,
+    baseDeps({
+      transport,
+      resolveShortLink: async (url) => {
+        resolveCalls += 1;
+        assert.equal(url, raw);
+        return { finalUrl: jingfen };
+      },
+    })
+  );
+
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, clickURL);
+  assert.equal(resolveCalls, 1, "原链失败后必须回退到 resolver");
+  assert.equal(seen.length, 2, "原链 1 次 + 回退 jingfen 1 次");
+
+  const firstPayload = new URLSearchParams(seen[0]?.body ?? "").get("360buy_param_json") ?? "";
+  const secondPayload = new URLSearchParams(seen[1]?.body ?? "").get("360buy_param_json") ?? "";
+  assert.ok(firstPayload.includes("u.jd.com/e6TwUtB"), "第一次请求必须是原链直传");
+  assert.ok(secondPayload.includes(jingfen), "第二次请求必须是回退后的京粉落地页");
 });
