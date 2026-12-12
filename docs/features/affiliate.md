@@ -33,7 +33,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 
 - 三家网关从未真联调（无凭据），`affiliate:check` 只证明「配置缺失」，不证明「链路可用」。
 - **本机令牌桶不是京东配额**：`JD_UNION_QPS` 默认 10（2026-12-11 从 2 调高）。旧值 2 在批量回填/多帖并发时会把「本机限流」直接记成 `failed`，实测 100 帖 dry-run 掉 93 条、调到 50 qps 后只剩不可转落地页的 ~19%。`requestPromotion` 现在遇到限流会按 `1/qps` 等一个槽位再申请一次（上限 1s），仍失败才记 `failed`。
-- **`failed` 不等于接口坏了**：抽样中剩余失败几乎都是 `v.m.jd.com/landpage/cartShare.action`（购物车分享）与 `jingfen.jd.com/item?u_act_p=coupon&q=<加密>`（加密券页），`extractJdMaterialId` 解不出商品，属正常损耗；真正可转的是京粉 `detail/<数字>.html` 与活动页。
+- **`failed` 不等于接口坏了**：抽样中剩余失败几乎都是 `v.m.jd.com/landpage/cartShare.action`（购物车分享）与 `jingfen.jd.com/item?u_act_p=coupon&q=<加密>`（加密券页），`extractJdMaterialId` 解不出商品，属正常损耗；真正可转的是京粉 `detail/<数字或加密ID>.html` 与活动页。
 - **回填脚本必须设 `busy_timeout`**：线上库与 web 进程共用同一个 SQLite 文件，better-sqlite3 默认 `busy_timeout=0`，写入撞上应用写锁会直接 `SQLITE_BUSY` 并中断整轮（实测 3000 帖批次跑到 966 行崩）。脚本已设 5000ms 并对单条写失败降级继续。
 - 京东必须显式提供 `JD_UNION_API_URL`，没有内置默认值。
 - 淘宝 `TB_UNION_METHOD` 必填、不猜；`TB_UNION_SESSION` 过期会返回业务错误而不是 HTTP 错误，报表只看 code/msg。
@@ -42,6 +42,12 @@ npm run affiliate:report -- --days 7         # 只读报表
 - 拼多多域名允许 `pinduoduo.com` / `yangkeduo.com`，但库内真实商品链接极少（正文多为聚合站详情页），转链前先确认真实商品链接比例。
 - 京东 `promotionCodeReq` 里 `pid` 与 `subUnionId` 互斥（真实网关业务码 `2001214`）：带 `post_<id>` 归因时只发 `siteId+positionId+subUnionId`，无归因位时才发 `pid`；不要把三段 PID 和 `subUnionId` 同时下发。
 - 京东 2024-12 起 `sceneId` 必填：`JD_UNION_SCENE_ID` 默认 `1`（只接受联盟商品 ID / `jingfen.jd.com/detail/<id>.html` 链接）；`2` 才支持主站 SKU，但需单独申请枚举权限，实测未开通时返回业务码 `2001706`。主站数字 SKU 用 `sceneId=1` 会返回 `2001707`。
+
+## 加密京粉 detail ID（2026-12-12 生产实证）
+
+- `sceneId=1` 也接受 `https://jingfen.jd.com/detail/<加密联盟商品ID>.html`：detail 段为数字 6–20 位或 base64url 风格长 ID（`[A-Za-z0-9_]{40,80}`）。只放宽 ID 形状，`jingfen.jd.com/item/abc`、`utm_medium=jingfen` 等仍拒绝。
+- 网关仍按商品当前推广状态判定，不是「加密 ID 都能转」：生产只读实证 40 个唯一加密 ID 中 39 个返回业务码 `2001104`「商品不在推广中」，仅 `SF4M9YtSAn1RYPmzxekrRYPmzxekr4_327oyiy9QuKUG6rsil` 成功返回我方 union-click 推广链。
+- 不扩权、不用上游归因链：不改 `sceneId`、`sceneId=2` 与主站 SKU 闸门，也不把 `u.jd.com` / `3.cn` 等上游链当推广输入；转链仍由我方账号调网关生成 `clickURL`。
 
 ## 主站 SKU 与 sceneId（2026-12-08，2026-12-09 定策）
 
@@ -56,7 +62,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 ## cjx8 内容 → 我方推广链接（2026-12-07）
 
 - OpenAPI 正文的 `<a href>` 在 `stripTags` 前由 `extractOpenapiAnchorHrefs()` 按来源页 origin 还原成绝对 URL，只放进 `affiliateUrls` 作为转链输入；不拼回 `posts.content`，正文/FTS/悬停预览语义不变。
-- `affiliateExtraUrls()` 现在放行精确的 `jingfen.jd.com/detail/<数字>.html`（sceneId=1 可下发的联盟商品链接）；`jingfen.jd.com/item/abc`、`utm_medium=jingfen` 等上游归因残留仍拒绝，`pickShopLink()` 也不把它当 `target_url` 展示。
+- `affiliateExtraUrls()` 现在放行精确的 `jingfen.jd.com/detail/<数字或加密ID>.html`（sceneId=1 可下发的联盟商品链接）；`jingfen.jd.com/item/abc`、`utm_medium=jingfen` 等上游归因残留仍拒绝，`pickShopLink()` 也不把它当 `target_url` 展示。
 - `convertAffiliateLinks()` 新增 `sourceUrls`：只对来源页同源、路径形如 `/link/<id>` 或 `/go/<id>` 的中转页做一次跟随解析；最终必须落在京东商品/活动页或京粉 detail 页。任意第三方链接不跟随，京东未配置时零请求。
 - `convertOne()` 对已是最终商品/活动/京粉 detail 页的输入不再调 resolver，减少一跳并避免跟到风控页；缓存 key 加入 `sceneId`，防止切换 1/2 后复用旧结果。
 - 仍受限（既定取舍）：主站数字 SKU / `3.cn` 不转我方推广链接；2026-12-09 用户决定不申请 `sceneId=2`，这些输入保持原链、`provider` 为空、零网关请求。收益只来自可转形态（京粉 detail、活动页、PDD/TB 配好后的形态）。不能把 cjx8 自带 `u.jd.com` 短链当收益来源——必须通过我方账号重新生成 `clickURL`。

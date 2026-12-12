@@ -244,10 +244,11 @@ const JD_DIRECT_RE =
   /https?:\/\/(?:item|pro)(?:\.m)?\.jd\.com\/[^\s"'<>，。！？、（）()【】\u4e00-\u9fff]*/giu;
 /**
  * 京粉联盟商品链接：sceneId=1 可直接转链的唯一形态。
- * 只认 /detail/<数字>.html，不认 /item/abc 或任何 utm_medium=jingfen 残留。
+ * detail 段与 isJingfenDetailUrl() 同形状：数字 6–20 位或 base64url 风格加密 ID；
+ * 不认 /item/abc 或任何 utm_medium=jingfen 残留。
  */
 const JD_JINGFEN_RE =
-  /https?:\/\/jingfen(?:\.m)?\.jd\.com\/detail\/\d{6,20}\.html(?:[/?][^\s"'<>，。！？、（）()【】\u4e00-\u9fff]*)?/giu;
+  /https?:\/\/jingfen(?:\.m)?\.jd\.com\/detail\/(?:\d{6,20}|[A-Za-z0-9_]{40,80})\.html(?:[/?][^\s"'<>，。！？、（）()【】\u4e00-\u9fff]*)?/giu;
 
 /**
  * 防「evil.com/u.jd.com/xxx」「evil.com/x?u=https://item.jd.com/1.html」这类
@@ -308,7 +309,7 @@ export function parseJdShortLinks(content: string): ParsedJdShortLink[] {
     candidates.push({ index, hit: { rawUrl: raw, token: null, supported: true } });
   }
 
-  // 京粉联盟商品链接：sceneId=1 可下发，但要严格限定 detail/<数字>.html，
+  // 京粉联盟商品链接：sceneId=1 可下发，但 detail 段仍限定数字 6–20 位或加密长 ID，
   // 既补上「联盟商品ID 入口」这个既有缺口，又不放开上游归因链。
   for (const match of text.matchAll(JD_JINGFEN_RE)) {
     const index = match.index ?? 0;
@@ -380,7 +381,7 @@ export function extractJdMaterialId(finalUrl: string): JdMaterialId | null {
   }
   if (url.protocol !== "https:" || url.username || url.password) return null;
   const host = url.hostname.toLowerCase();
-  // 京粉 detail/<数字>.html 是 sceneId=1 唯一可下发的京粉形态；
+  // 京粉 detail/<数字或加密长ID>.html 是 sceneId=1 唯一可下发的京粉形态；
   // 其余 jingfen 域路径仍是上游归因残留，继续拒绝。
   if (isJingfenDetailUrl(finalUrl)) {
     return { type: "jingfen", materialId: stripTrackingParams(finalUrl) };
