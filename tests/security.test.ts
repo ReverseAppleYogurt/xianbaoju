@@ -258,14 +258,9 @@ test("转链拒绝路径的 302 Location 必须是站内相对 /，不得回显�
   `;
   register(`data:text/javascript,${encodeURIComponent(loaderSource)}`);
 
-  const routeUrl = pathToFileURL(
-    path.join(process.cwd(), "src/app/link/[token]/route.ts")
-  ).href;
+  const routeUrl = pathToFileURL(path.join(process.cwd(), "src/app/link/[token]/route.ts")).href;
   const { GET } = (await import(routeUrl)) as {
-    GET: (
-      req: unknown,
-      ctx: { params: Promise<{ token: string }> }
-    ) => Promise<Response>;
+    GET: (req: unknown, ctx: { params: Promise<{ token: string }> }) => Promise<Response>;
   };
 
   // 伪造 Host / 内部地址：若实现回退到 new URL("/", req.url)，Location 会带 host。
