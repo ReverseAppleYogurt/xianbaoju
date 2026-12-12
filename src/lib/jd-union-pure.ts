@@ -50,8 +50,8 @@ export function isUpstreamAffiliateUrl(raw: string): boolean {
 
 /**
  * 京粉「联盟商品ID」落地页：sceneId=1 可直接下发给 promotion.common.get。
- * 必须精确到 /detail/<6-20位数字>.html，不能把 jingfen.jd.com/item/abc、
- * utm_medium=jingfen 等上游归因残留误判成可转链输入。
+ * detail 段只接受数字 6–20 位，或 base64url 风格加密 ID（[A-Za-z0-9_]{40,80}）；
+ * 仍禁止把 jingfen.jd.com/item/abc、utm_medium=jingfen 等上游归因残留误判成可转链输入。
  */
 export function isJingfenDetailUrl(raw: string): boolean {
   let url: URL;
@@ -63,7 +63,7 @@ export function isJingfenDetailUrl(raw: string): boolean {
   if (url.protocol !== "https:" || url.username || url.password) return false;
   const host = url.hostname.toLowerCase();
   if (host !== "jingfen.jd.com" && host !== "jingfen.m.jd.com") return false;
-  return /^\/detail\/\d{6,20}\.html\/?$/i.test(url.pathname);
+  return /^\/detail\/(?:\d{6,20}|[A-Za-z0-9_]{40,80})\.html\/?$/i.test(url.pathname);
 }
 
 /**

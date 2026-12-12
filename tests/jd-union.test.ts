@@ -212,6 +212,22 @@ test("parseJdShortLinks：京粉 detail/<数字>.html 作为 sceneId=1 可转输
   assert.deepEqual(parseJdShortLinks("https://jingfen.jd.com/item/abc"), []);
 });
 
+test("parseJdShortLinks：加密京粉 detail ID 作为 sceneId=1 可转输入", () => {
+  const raw =
+    "https://jingfen.jd.com/detail/SF4M9YtSAn1RYPmzxekrRYPmzxekr4_327oyiy9QuKUG6rsil.html";
+  assert.deepEqual(parseJdShortLinks(`好价 ${raw} 下单`), [
+    { rawUrl: raw, token: null, supported: true },
+  ]);
+  assert.deepEqual(parseJdShortLinks("https://jingfen.jd.com/detail/abc.html"), []);
+  assert.deepEqual(parseJdShortLinks("https://jingfen.jd.com/item/abc"), []);
+  assert.deepEqual(extractJdMaterialId(raw), {
+    type: "jingfen",
+    materialId: raw,
+  });
+  assert.equal(extractJdMaterialId("https://jingfen.jd.com/detail/abc.html"), null);
+  assert.equal(extractJdMaterialId("https://jingfen.jd.com/item/abc"), null);
+});
+
 test("短链解析：前 8 条不可转链时，第 9 条商品直链不被饿死", () => {
   const unsupported = Array.from({ length: 8 }, (_, i) => `https://3.cn/aaa000${i + 1}`);
   const sku = "https://item.jd.com/100207553379.html";
