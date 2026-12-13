@@ -5691,3 +5691,62 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 112.9 一句话
 
 > 「必须能拿佣金」不是文案要求，而是选品条件：先证明这条链接属于我方、未失效，再决定发不发；没有证据就跳过，比发一条好看的详情页更负责。
+
+## 一百一十六、海外「异常访问」取证先证伪：多为合规爬虫，防御要「精准反滥用 + 单一来源 robots」，上线走 fast-forward 到 master（2026-12-13）
+
+### 116.1 需求与初判
+
+- 用户诉求：服务器收到很多海外 IP 不正常访问，要「多 Agent 加固防御」、保证 GitHub 链路、升级防御、问「设置验证码或人机真人验证可行吗」。
+- 初判陷阱：先入为主把「海外 IP 多」当成攻击，直接上国家封禁或全站验证码。这一步如果错，会误伤 CD、SEO 与真实用户。
+
+### 116.2 取证先证伪：日志说明「不是攻击」
+
+- 取 `/var/log/nginx/xianbaoju.access.log` 最后 5000 条统计：`216.73.217.85` 一家 2247 条（45%）UA 是 `ClaudeBot/1.0`；其余是 `Googlebot`、`meta-webindexer`（Meta，57.141.16.0/24 段 700+）、`SemrushBot`、`ElevenlabsCrawler`，加个别 `CensysInspect` 扫 `/phpinfo.php`。
+- POST 请求只有 `/api/worker/run`、`/api/csp-report`、`/api/events`，**没有任何登录/注册爆破**；唯一后台探测是 `87.120.245.14 GET /boaform/admin/login.asp`（路由器漏洞盲扫，单发 308）。
+- `error.log` 的 `SSL_do_handshake() failed (bad key share)` 来自各类境外 IP，是 TLS 指纹探测（Shodan/Censys 类背景噪音），任何公网 IP 都有。
+- 结论：需要处理的是「爬虫吃带宽 + SSH 扫描噪音」，不是入侵。验证码对「抓页面」的爬虫无效，全站验证码得不偿失。
+
+### 116.3 精准反滥用（服务器层，即时生效）
+
+- fail2ban 新增 `xianbaoju-botseek` jail：自定义 filter 匹配漏洞探测路径（`phpinfo.php` / `cgi-bin/` / `boaform/` / `.env` / `wp-login.php` / `xmlrpc.php`，不限 308/404）与测绘 UA（CensysInspect 等）+ 4xx；`backend=polling` 读 nginx access.log，`maxretry=3 bantime=2h`。sshd jail 阈值 5→4、bantime 1h→2h。
+- nginx 443 块加一条 `location ~* ^/(?:phpinfo\.php|cgi-bin/|boaform/|\.env(?:\\.|$)|wp-login\.php|xmlrpc\.php) { return 404; }`。
+- **可证伪测试**（改前必做）：`fail2ban-regex <真实日志> <filter>` 正向命中扫描样本 3/3、负向 0/2（Googlebot/SemrushBot 抓 `/p/xxx` 的 404 不误伤）；nginx 改动先 `nginx -t` 通过才 reload。
+- 真机验收：首页/health/正文页仍 200，`/phpinfo.php`、`/.env` 404；80→301 正常，ACME 路径 404（未被 301 干扰），内部 `127.0.0.1` 探针 200。
+
+### 116.4 代码层纠偏：robots 是单一来源，不能另建 public 文件
+
+- Coder 初版新建 `public/robots.txt`，被独立 Validator 抓出两个问题：① 项目已有 `src/app/robots.ts` → `buildRobots()` 动态生成 robots，新增 public 静态文件会在 dev 下 `conflicting public file`、build 下遮蔽动态规则；② 初版把 GPTBot/ClaudeBot 写成拒绝，**与项目既定 GEO 策略相反**（`AI_SEARCH_CRAWLERS` 刻意放行换引用曝光，`tests/seo-geo.test.ts` 已锁定该语义）。
+- 纠偏：撤销 public/robots.txt，改在 `src/lib/seo-geo.ts` 的 `AI_TRAINING_CRAWLERS` 末尾**追加**本次取证确认「无引用价值」的 UA（SemrushBot / AhrefsBot / ElevenlabsCrawler / CensysInspect / meta-webindexer），放行组不变。
+- 判据：robots 新增/调整必须落到 `seo-geo.ts` 单一真值源；`public/robots.txt` 与 `src/app/robots.ts` 只能存在一个。
+
+### 116.5 独立校验抓到「行尾 CRLF 越界」
+
+- 功能逻辑全对（验证码顺序、放行策略、单一来源均通过），但 Validator 发现 `src/app/admin/actions.ts` 被整文件 LF→CRLF，diff 从 +5 膨胀成 588+/564-，`git diff --check` exit=2。
+- 修复由有写权限的 Root 做（Validator 只读、不能改，这是契约正确行为）：`[System.IO.File]::ReadAllText` 后 `-replace "\r\n","\n"`、以 `UTF8Encoding($false)` 写回；复检 CRLF=0、`git diff --check` exit=0、diff 收敛为 +5 行。
+- 教训：Windows 侧编辑工具很容易把整文件写成 CRLF；提交前必须 `git diff --stat` 看行数是否符合预期，`git diff --check` 必须 0。
+
+### 116.6 上线路径：stale 分支不可直接发，走 fast-forward 到 master
+
+- 主 checkout 在 stale 分支（`fix/prune-noimage-exempt-20261211`@6d8f8a6，落后 master 43 个提交），且 `master` 分支被另一个并发 worktree 占用，无法在主 checkout `git checkout master`。
+- 正确姿势：`git fetch origin` 确认 `origin/master` HEAD = 生产 `.deploy-anchor`（本例两者都 `5c3fa21`，SSH 现场核对）→ 从 `origin/master` 建新分支 → 把改动（stash）搬过去 → 在干净基线跑门禁 → `git push origin <branch>:master`，但**先 `--dry-run` 确认是纯 fast-forward**（`5c3fa21..0b57590` 两个点，无 forced）。
+- 门禁（master 基线）：`tsc --noEmit`、`eslint`、目标单测 17/17、`check-constraints --base <sha>`（本地必须 `GIT_BIN` 指向 git，否则「无法解析 HEAD」假红）、`check-diff-scope`（1 文件 1/1 pass）全绿才推。
+- 上线：同 SHA 五路（CI/Docker/E2E/Security/CD）全 success；`.deploy-anchor` 回写新 SHA，`scheduled-deploy.last ok=1`，蓝绿从 `g|3001` 切回主容器；robots.txt 线上确认新增 UA 已生效、放行组不变。
+
+### 116.7 用户选择改变实现范围（代码事实 ≠ 用户决策）
+
+- 用户先选「1 现在上线 + 3 撤下后台验证码」。后台验证码（B2）虽有独立校验通过，仍按用户决策 `git checkout --` 回退两文件，**不进本次提交**，只保留 robots 的 +5 行。
+- 判据：后台已有 `ADMIN_ALLOWED_IPS` 白名单把非白名单来源 `/admin*` 直接 404（连登录页都看不到），给后台加验证码边际收益低且增加管理员日常摩擦；用户评估后撤下是正确的产品决策，AI 不拿「代码已写好」倒逼上线。
+
+### 116.8 可迁移判据
+
+1. 「很多海外 IP」先做日志取证再定性：看 UA、看是否有 POST 爆破、看 error.log 是否为 TLS 探测噪音；多数是合规爬虫 + 背景扫描。
+2. 验证码只对「提交表单」有效，对「抓页面」的爬虫无效；把验证码加到全站或后台往往是负收益。
+3. 反爬/反扫描优先用 fail2ban 精准规则 + nginx 路径 404，且**必须做正负双向可证伪测试**，证明不误伤合规爬虫与正常 404。
+4. 国别封禁是下策：会误伤 GitHub Actions runner（22 端口）、Let's Encrypt ACME（80）、海外真实用户；若要收敛 22 端口，用 runner IP 白名单而非国家封禁。
+5. robots.txt 有多个来源（`public/robots.txt` 与 `src/app/robots.ts`）时只能留一个；调整爬虫策略落到 `seo-geo.ts` 单一真值源，别绕开既有放行组。
+6. Windows 编辑后必查 `git diff --stat` 行数与 `git diff --check`；CRLF 整文件改写是典型「功能对但 diff 炸」的坑。
+7. stale 本地分支不能直接发版：以 `origin/master` = 生产 `.deploy-anchor` 为基线，`--dry-run` 确认 fast-forward 再推 master；`--base` 类门禁本地假红常是 git 不在 PATH（设 `GIT_BIN`）。
+
+### 116.9 一句话
+
+> 「异常访问」先证伪再防御：合规爬虫别用验证码打，扫IP要精准封；robots 只留一个真值源，上线只认 fast-forward 到 master 且五路同 SHA 全绿。
