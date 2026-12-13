@@ -495,6 +495,36 @@ test("统一入口：只开京东时仅产出京东链接，按钮文案说清�
   assert.equal(results[0]?.label, "去京东购买");
 });
 
+test("统一入口：京东风控页（cfe / risk_handler）不被当作官方落地页直接收下", async () => {
+  // 来源站同源中转页的内层是 cfe 风控页：口径必须与 shortlink.ts 的 isJdLandingPage 对齐，
+  // 否则风控页挂在 jd.com 后缀上会被 isShopHost 当成「官方落地页」直接进转链候选。
+  const cfe = "https://cfe.m.jd.com/privatedomain/risk_handler/0310/?e=abc";
+  const wrapper = `https://www.cjx8.com/jump?u=${encodeURIComponent(cfe)}`;
+  const { transport, seen } = recordingTransport(() => ({ status: 500, text: "" }));
+  const resolved: string[] = [];
+  const results = await convertAffiliateLinks(`好价 ${wrapper} 速抢`, {
+    postId: 24907,
+    sourceUrls: ["https://www.cjx8.com/post/123"],
+    resolveShortLink: async (raw) => {
+      resolved.push(raw);
+      return { finalUrl: cfe };
+    },
+    jd: {
+      config: JD_CONFIG,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    pdd: { config: null },
+    tb: { config: null },
+  });
+  assert.deepEqual(results, [], "风控页不得产出转链结果");
+  // 未修前：内层 cfe 直接通过白名单被收下，resolver 一次都不调；修后必须交给 resolver 复核
+  assert.deepEqual(resolved, [wrapper], "内层是风控页时必须走 resolver 复核，不能直接当官方落地页");
+  assert.equal(seen.length, 0, "不得为风控页发起转链请求");
+});
+
 test("京东：sceneId=1 时主站 SKU 降级为 unresolved + reason，不发网关", async () => {
   // 生产当前 JD_UNION_SCENE_ID=1：主站数字 SKU 网关必然 2001707，转换层必须本地降级。
   const { transport, seen } = recordingTransport(() => ({

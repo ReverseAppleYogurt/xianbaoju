@@ -662,6 +662,34 @@ test("后台建帖：手填来源 URL 转链后原地升级，provider=jd 且只
   });
 });
 
+test("后台建帖：手填上游归因链（s.click.taobao.com）不落 post_links 行", async () => {
+  await freshDb();
+  await withJdEnv(async () => {
+    // 本用例只验证写库口径：显式关掉京东，确保 createPost 不发任何请求
+    delete process.env.JD_UNION_ENABLED;
+    const linkUrl = "https://s.click.taobao.com/xxxx";
+    await withFetchStub(
+      () => new Response("unexpected", { status: 500 }),
+      async (calls) => {
+        const id = await queries.createPost({
+          channelId,
+          title: "后台手填 淘宝客上游链 19.9元",
+          content: "手动录入的线报正文",
+          platform: "淘宝",
+          status: "published",
+          linkUrl,
+        });
+        assert.equal(calls.length, 0, "上游归因链不应触发任何网络请求");
+        assert.equal(
+          await countRows("SELECT COUNT(*) AS c FROM post_links WHERE post_id = ?", [id]),
+          0,
+          "provider 为空的上游链落库无意义：/go 会拦回详情页（与采集侧 safeLink 同一口径）"
+        );
+      }
+    );
+  });
+});
+
 test("正文回填：补齐正文后补一次转链，单帖只跑一轮预算", async () => {
   await freshDb();
   await withJdEnv(async () => {

@@ -28,7 +28,7 @@ import {
   type LowPriceCandidate,
   type RankedLowPrice,
 } from "./price-rank";
-import { linkLabel } from "./shop-link.ts";
+import { isNonJdUpstreamAffiliateLink, linkLabel } from "./shop-link.ts";
 import { EMPTY_FILTERS, MAX_PLATFORM, postFilterCacheKey, type PostFilters } from "./post-filters";
 import { LIST_POSTS_MAX_PAGE } from "./paging.ts";
 import type { PushRule } from "./push-rules";
@@ -963,8 +963,16 @@ export async function createPost(input: {
     ]
   );
   // 京东上游短链不落直达链接：未转链时不能把 u.jd.com / 3.cn 当成 target_url。
+  // 淘宝客/多多进宝的上游归因链（s.click.taobao.com / uland / tb.cn / p.pinduoduo.com）同理：
+  // 与采集侧 lib/ingest.ts 的 safeLink 同一口径（两者都排除），否则会写出一条 provider 空、
+  // 文案「查看原文详情」、点 /go 又被拦回详情页的死链行。
   // 同时要求过白名单：否则后台填个站外域名，点击时被 /go 判 403，变成死按钮。
-  if (input.linkUrl && !isJdShortLink(input.linkUrl) && isAllowedUrl(input.linkUrl, [])) {
+  if (
+    input.linkUrl &&
+    !isJdShortLink(input.linkUrl) &&
+    !isNonJdUpstreamAffiliateLink(input.linkUrl) &&
+    isAllowedUrl(input.linkUrl, [])
+  ) {
     await insert(
       `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks) VALUES (?, ?, ?, ?, 0)`,
       // 文案按落地页域名判定（与采集侧同一规则）：后台手填微博链接不能标成「京东直达链接」

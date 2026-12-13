@@ -192,6 +192,21 @@ function isOfficialAffiliateLanding(raw: string): boolean {
   if (!isAllowedUrl(raw, [])) return false;
   // 京粉 detail/<数字>.html 是 sceneId=1 唯一可下发的联盟商品页，单独放行
   if (isJingfenDetailUrl(raw)) return true;
+  // 京东风控页（cfe(.m).jd.com 或 path 含 risk_handler）不是商品落地页：
+  // 它挂在 jd.com 后缀上会被 isShopHost 放行，这里显式挡掉，口径与 shortlink.ts 的
+  // isJdLandingPage（path 含 risk_handler 直接 false）对齐；下游 extractJdMaterialId
+  // 本就会拒绝 cfe，提前拦截可避免风控页被当成官方落地页收进转链候选。
+  let url: URL | null = null;
+  try {
+    url = new URL(raw);
+  } catch {
+    url = null;
+  }
+  if (url) {
+    const host = url.hostname.toLowerCase();
+    if (/(^|\.)cfe(?:\.m)?\.jd\.com$/.test(host)) return false;
+    if (url.pathname.toLowerCase().includes("risk_handler")) return false;
+  }
   return isShopHost(safeHost(raw)) && !isUpstreamAffiliateLink(raw);
 }
 
