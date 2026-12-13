@@ -5691,3 +5691,77 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 112.9 一句话
 
 > 「必须能拿佣金」不是文案要求，而是选品条件：先证明这条链接属于我方、未失效，再决定发不发；没有证据就跳过，比发一条好看的详情页更负责。
+
+## 一百一十四、转链失败帖的处置：短链直传才是正解、物理删除造成删-采回流、隐藏信号才可持续（2026-12-13）
+
+> 本章号取一百一十四（一百一十三由 `docs/exp113-20261211` 分支占用，合并时按序重编号）。本轮为只读核查 + 一次经用户明确授权的物理删除 + 一个隐藏信号代码改动，全部围绕「cjx8 等源转不出佣金链的帖子怎么处理」。
+
+### 114.1 需求与三次决策
+
+- 用户先问「cjx8 站长说给的数据是最简单都可转的链接，为什么转不满」，再问「加密京粉 ID / 联盟商品 ID cjx8 数据里有没有」，再主张「上游给各种乱七八糟短链，要先转回官方链接再转」。
+- 最终决策链：① 把「失效帖」物理删除（先删无用的）；② 确认「彻底删除、不备份」；③ 亲见删完又被采集灌回后，改选「隐藏信号（可逆、不删帖）」。
+- 硬边界全程未变：不申请淘宝单品权限（code=11）、不启用京东 sceneId=2、不把上游归因链当 target_url。
+
+### 114.2 判据一：u.jd.com 短链本身就是联盟物料，网关直接能转（展开反而不可转）
+
+用生产真实凭据在生产容器内对**同一商品**（`u.jd.com/maeh1t4` 落地正是 `item.jd.com/100223000548.html`）做严格对照，调 `jd.union.open.promotion.common.get`：
+
+| 入参形态 | sceneId | 业务码 | 结果 |
+|---|---:|---:|---|
+| `https://u.jd.com/maeh1t4`（原始联盟短链直传） | 1 | 200 | success，出 union-click ✅ |
+| `https://item.jd.com/100223000548.html`（展开成官方主站页） | 1 | 2001707 | 不支持 SKUID 入参 ❌ |
+| 纯 SKU `100223000548` | 1 | 2001707 | 同上 ❌ |
+| 主站页/SKU（sceneId=2） | 2 | 2001706 | 无 sceneId 权限 ❌ |
+| 京粉加密 detail `jingfen.jd.com/detail/<加密ID>.html` | 1 | 200 | success ✅ |
+| h5static 活动页 `h5static.m.jd.com/mall/active/...` | 1 | 2001102 | materialId 链接无法识别 ❌ |
+
+**结论**：京东 2024-12-03 起开放平台只收「完整联盟商品 ID / 联盟链接」，**不收主站 SKU**。所以「先转回官方链接再转」是**反方向**——展开成 item.jd.com 恰好把它从可转的联盟物料变成网关拒收的 SKU。线上代码 `src/lib/jd-union.ts:566-632` 的 `convertOne()` 已是「短链直传优先、失败才回退 resolver」，方向正确。
+
+### 114.3 判据二：cjx8 数据里没有联盟商品 ID / 京粉加密 detail（按当前代数据）
+
+- 上游 OpenAPI 只返回 `id/title/content/category/platform/user/created_at`，无佣金链接/商品 ID/detail 字段。
+- 解析层 `src/lib/openapi-parse.ts` 会把 `<a href>` 明文保留进 `posts.content`、另抽 `affiliateUrls` 喂转链——**没丢字段**。
+- 生产只读实测：全库含 `jingfen.jd.com/detail/` 的 52 帖、43 个唯一加密 ID，**全部来自线报酷**（news.ixbk.net），**cjx8 来源 0 帖**。cjx8 的京东链接清一色 u.jd.com 短链。
+- 判据可复用：查 `posts` 里某来源 + `content LIKE '%jingfen.jd.com/detail/%'` 是否 >0，即可判该源是否会给加密 detail（上游会变，需重测）。
+
+### 114.4 判据三：物理删除对活跃采集源无效，必然删-采-删回流
+
+- 经用户确认「彻底删除、不备份」，用清单 sha256 锚定 + 逐条重校验 + 分批事务删了 16,056 帖（`status='published' AND content LIKE '%u.jd.com%' AND 无 jd provider`），子表 post_links/post_images/comments 等连带删，FTS 同步，13 秒完成。
+- 但 cjx8 每分钟采集，被删的源帖还在上游：**删完立刻被重新灌回**（复检时抽查帖已再次 EXISTS，剩余集合又被新采集补齐），形成删-采-删循环，且每轮制造 5-7 秒慢 WAL checkpoint。
+- 重要结论：**「转不出佣金链」≠「帖子无效」**。这批 16,056 帖里 16,044（99.9%）有图，是有效线报；2001104「商品不在推广中」是可逆状态（今天不行明天可能恢复）。物理删除不可逆、损失内容与 SEO 收录；隐藏可回滚。
+
+### 114.5 落地：隐藏信号替代物理删除（可逆、不回流）
+
+代码改动（分支 `feat/hide-jd-unconverted-20261213`，提交 `ebc37a0`，3 文件 +61/-2）：
+- `src/lib/post-validity.ts` 新增 `ValidityInput.jdUnconverted` 与 `JD_UNCONVERTED_WEIGHT=50`（等于隐藏阈值），仅在 `=== true` 时 +50；不从 previousReason 恢复（每次实时判定）。
+- `scripts/score-post-validity.mjs` SQL 计算 `jd_unconverted`：含 u.jd.com + 无 jd provider + `published_at<>'' AND published_at < 观察期截止`；`--jd-unconverted-days` 默认 7，新帖不受影响；参数化绑定。
+- `tests/post-validity.test.ts` 5 条行为断言（单独达阈值/默认不计/叠加 75/转 false 解除 25/不因 previousReason 残留）。
+- 复用的既有机制：`scoreValidity` 是单一来源，`score-post-validity` 每日 05:30 cron `--apply`，列表/搜索/热榜按 `invalid_score>=50` 过滤，**详情页仍可访问**（`queries.ts` 的 `getPost` 不过滤）。
+
+### 114.6 P0 删帖护栏（复用既有安全脚本事实）
+
+- 现有 `scripts/prune-noimage-posts.mjs` 已修好历史误删（`BUG经验录 21.3`：一次曾删 45,101 条）：豁免 `manual-%/draft/pinned`、逐条 TOCTOU 重校验、在线备份轮转、journal、12 次 busy 退避。
+- 生产 cron 现状：删帖 cron 已注释停用（`# P0-STOP-20261211`）；`30 5 * * * validity-score-cron.sh` 在跑（隐藏、不删）。
+- 判据：任何「按转链状态删帖」都属 P0 同类，**不得无签字 apply**；要删也必须先出可证伪清单（sha256 锚定）+ 备份/回滚方案交人签字，不得凭一句自然语言放宽。
+
+### 114.7 可迁移判据
+
+1. 「链接格式简单」≠「可转链」；「转不出佣金」≠「内容无效」。先分形态（联盟物料 vs 主站 SKU vs 活动页），再谈处置。
+2. 京东 sceneId=1 只收完整联盟物料；把 u.jd.com 展开成 item.jd.com 主站页 + 2001707 是政策封堵，不是 bug。短链直传优先是对的。
+3. 对**活跃采集源**做物理删除注定回流；要「长期不展示」用**可逆隐藏信号**（invalid_score），不要反复删。
+4. 删除类操作先量化「其中多少是有图/有效内容」；本轮 16,056 里 16,044 有图，正是不能盲删的证据。
+5. 「不备份」的用户授权要如实执行，但保留 journal（仅 ID）作审计；并明确告知不可逆。
+6. 隐藏信号加**观察期**（默认 7 天）避免误伤刚采集未异步转链的新帖；判定放脚本、纯函数只收布尔，保持单一来源可测。
+7. 生产只读核查套路：`sqlite3.connect("file:...?mode=ro", uri=True)` + base64 经 SSH 执行 + JSON `ensure_ascii=True`；容器 DB 在 `/app/data/zhxb.db`，active 容器名会随蓝绿变（`ciying-web` / `ciying-web-g`），先 `docker ps` 确认。
+8. 京东网关时间戳必须是 Asia/Shanghai（UTC+8），用 UTC 会返回 `code=8 timestamp 差异过大`。
+
+### 114.8 边界与未完
+
+- 隐藏信号分支未合并 master、未部署（合并触发 CI/CD 属生产副作用，待用户确认）。
+- 物理删除已执行且不可逆（无备份，用户明确要求）；删后又被采集回流，属于预期，正是改用隐藏的动因。
+- 淘宝 item 级 code=11 不申请、京东 sceneId=2 不用，边界不变。
+- 本章号 114 避开了被 `docs/exp113-20261211` 占用的 113，合并时按序重编号。
+
+### 114.9 一句话
+
+> 转链失败帖最贵的一课：不是「转链代码不够聪明」，而是「先搞错处置对象」——把可逆的权限状态当成可删的垃圾，物理删了又会被采集灌回；正确做法是短链直传、转不出就隐藏（可逆、留证据），而不是反复删。
