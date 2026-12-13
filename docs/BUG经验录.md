@@ -5691,3 +5691,69 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 112.9 一句话
 
 > 「必须能拿佣金」不是文案要求，而是选品条件：先证明这条链接属于我方、未失效，再决定发不发；没有证据就跳过，比发一条好看的详情页更负责。
+
+## 一百一十五、边界内「全转」的收口：部署锚点先校真、权限形态先证伪、四行回填也要全链证据（2026-12-13）
+
+### 115.1 触发与裁决
+
+- 用户转述上游说法「cjx8 给的数据最简单、都可转」，并追问为什么不全部转。最终裁决仍是**保持不提权**：不申请淘宝单品权限包、不启用京东 `sceneId=2`、不把上游归因链当 `target_url`，隐藏信号分支 `feat/hide-jd-unconverted-20261213` 也不合并。
+- 因此本轮目标不是「把字面 100% 转成」，而是把当前联盟权限内确实能转的候选精确收口，并用可回滚、可复核的证据说明剩余为什么不能转。
+- 角色边界：Root 编排 + 三路 Reader 独立核实现场/代码/证据 + Coder 产出临时回填脚本 + Validator 独立审查；未改产品代码、未改 `constraints.json`/校验器/测试，未提交、未推送、未部署。
+
+### 115.2 先校真：旧报告的锚点已经过期
+
+- 三路 Reader 独立核实：`origin/master`、生产 `.deploy-anchor` 同为 `5c3fa216c210752bc622d71df59dcacc9e00077a`；生产实际部署时间 `2026-12-13T03:59:33Z`。
+- 同 SHA 工作流：CI `49059991553`、Docker `49059991641`、E2E `49059991583`、Security `49059991594` 均 success；CD 先因磁盘护栏（11GB < 12GB）失败，清理后重跑 `49063675023` success。
+- 旧证据里写的 `830e569 / 未部署` 是部署前快照，不能拿来回答「现在线上是什么」。跨会话排障第一步必须是 `git ls-remote`/本地 `origin/master` + 服务器 `.deploy-anchor` + `/api/health` 三处对齐，而不是相信最近读到的报告。
+
+### 115.3 「格式简单」不等于「可转」
+
+- `cjx8.com/openapi/post` 原始字段只有 `id/title/content/category/platform/user/created_at`，没有佣金商品 ID、detail URL 或失效标记；正文 `<a href>` 会明文保留并进入转链候选，所以**不是入库丢了字段**（`src/lib/defaults.ts:535-546`、`src/lib/openapi-parse.ts`）。
+- cjx8 来源 65,658 帖中 31,065 帖有我方转链（47.3%），仍有 34,593 帖未转：淘宝系 11,162、`u.jd.com` 5,481、`3.cn` 637、拼多多 413、主站数字 SKU 9、京粉 detail 0。全库 43 个唯一加密 detail ID 全部来自线报酷，cjx8 来源命中 0。
+- 生产 `convertOne()` 在 `sceneId=1` 下已把 7 位以上 `u.jd.com` token 作为 `materialId` 直传网关（`src/lib/jd-union.ts:548-574`），这是不提权前提下对短链最强的转化尝试；不存在「没试过、又不提权就能转」的遗漏路径。
+- 网关侧硬边界：主站数字 SKU 在 sceneId=1 返回 `scene2_required`，切 sceneId=2 返回 `2001706` 无权限且会把现有可转链打成 failed；h5static 活动页 `2001102`；淘宝正文单品 `code=11 isv.permission-api-package-limit`；「商品不在推广中」`2001104`。这些都是权限/物料边界，不是代码 bug。
+- 所以「最简单」成立的是**格式统一**，`u.jd.com` 本身就是上游联盟推广短链；「都可转」不成立，因为能否转成我方推广链取决于落地物料形态和本站账号被允许的场景。
+
+### 115.4 四行回填也要全链证据
+
+- 最后一撮候选口径：published + 含 `u.jd.com`/`jingfen.jd.com`/`3.cn`/`item.jd.com`/`pro.jd.com` + 整帖无任何 provider，按 `id DESC` 有界取样；临时脚本 `artifacts/_fc_precise_backfill.mjs` 默认 dry-run，仅 `--apply` 写库，`target_url` 只写 `result.targetUrl`，绝不落上游原链。Validator 独立审查 `pass=true`、`node --check exit 0`。
+- 全量 dry-run：`converted=3 unresolved=99 failed=6 duplicate=0`；apply：`converted=4 写入=4 写失败=0`。多出的一条是执行期间并发采集新增的 #423622。
+- 新增四行：`597780/post 423622`、`597781/422915`、`597782/422865`、`597783/422735`；全部 `provider=jd`、`raw_host=u.jd.com`、`target_host=union-click.jd.com`。
+- 写前快照：`/srv/xianbaoju/backups/post_links-snapshot-fc-20261213T055533Z.jsonl.gz`（437,237 行全字段）。快照 diff：`added=4 removed=0 changed=1`；唯一 changed 行 `365260` 是并发点击 `clicks/clicks_clean 0→1`，不是本轮 UPDATE（本轮只 INSERT）。
+- `/go/597780`–`/go/597783` 均 302 到 `union-click.jd.com`。容器内 `/app/scripts/_fc_precise_backfill.mjs` 与宿主机 `/tmp/xbj-fc-202613` 已删，生产镜像/源码未改。
+- 判据：**边界内全量完成 ≠ 字面全转**。本轮对 635 个精确候选实证后只产出 4 行有效写入，剩余全是权限外或不可识别形态；小样本改动同样要快照、dry-run、apply、diff、302 五件套齐备。
+
+### 115.5 来源更名与覆盖率口径
+
+- 生产 `source_name` 里的「超级线报 · 官方接口」与旧名 `cjx8-openapi` 是同一个 cjx8 OpenAPI 源的前后改名，不是两个来源：旧最大 ID `36826` / 新最小 ID `36827` 连续，旧最后时间 `2026-11-09 21:50:05` / 新首批 `22:00:01` 相接，`source_url`/`fingerprint` 重叠为 0。
+- 旧报告里 `cjx8-openapi` 转链 0，容易被误读成「官方源不能转」；按同一源合并后，cjx8 覆盖率才是 47.3%。跨会话做来源对比时先查 ID 连续性与配置，不要按 `source_name` 字符串直接分组下结论。
+- 全库淘宝形态未转帖约 91,137：cjx8 来源仅 11,044（约 12%），news.ixbk.net 来源 80,093，smzdm 1。把「淘宝没转」归因到 cjx8 是口径错误；淘宝 item 级 `code=11` 是全账号权限边界。
+- 当前生产只读态势：posts≈261,292，`provider=jd`≈176,273，`provider=tb=0`，已转目标域 100% `union-click.jd.com`。部署后新增帖里，有京东短链的绝大多数已自动转链；「自动尝试」不等于「全部成功」，剩余仍由 backfill 兜底。
+
+### 115.6 上游失效清理的正确对照
+
+- cjx8 与线报酷都不逐条计算 URL 过期时间，也不对每条链接做 HEAD/GET 探测；共同做法是**列表按发布时间滚动 + 源站自己标失效**。
+- news.ixbk.net 首页约 100 条覆盖近 2 小时；源站失效条目打 CSS class `xb-st-dead`，本站已在 `fetchers.ts:394-517` 识别并通过 `post-validity.ts` 写 `source_dead +60`，过隐藏阈值 50。
+- cjx8 首页 50 条全在近 48 分钟内，滚动更激进；OpenAPI 无 `dead`/TTL 字段，且默认不回访详情页评论，因此本站拿不到源站失效信号，只能用文本截止时间、帖龄、无图评分兜底。
+- 生产 `expires_at` 非空仅 595/261,292（0.23%），`post_links.checked_at` 非空 0、`is_broken=1` 为 0：`linkcheck.ts` 已实现但从未在生产执行。是否给 stale 阈值/linkcheck cron 加策略属产品决策，本轮只给事实，不擅自改。
+- 不推荐对 43 万行 `post_links` 全量探测：请求量大、易触发目标站风控，联盟短链常年 302 也不等于失效；两家上游都没这么做。
+
+### 115.7 可迁移判据
+
+1. 任何「现在线上怎样」的判断，先对齐 `origin/master`、生产 `.deploy-anchor`、workflow 状态；旧报告只作历史参考。
+2. 面对「全部都转」，先把链接形态映射到网关场景码，再谈代码；sceneId=2/淘宝权限是用户决策边界，不能用技术成功率倒逼提权。
+3. 来源同名不同字符串要查 ID/时间连续性；`cjx8-openapi` 0 转是改名前的口径假象。
+4. 小到 4 行的写库也要全证据链：全字段快照 → dry-run → apply → 快照 diff（区分并发变更）→ `/go` 302 抽样 → 临时脚本清理。
+5. target_url 只写我方接口返回的推广链；上游短链、上游归因链、详情页都不能当可结算落地。
+6. 上游「清理」优先看源站标失效与时间滚动，不要默认自建 URL TTL 探测；cjx8 无 dead 字段是边界，不是待补字段。
+7. 经验章号要在目标基线所有在飞 worktree/分支里扫最大值；本章取一百一十五，一百一十三/一百一十四分别在未合并分支，索引缺口属正常。
+
+### 115.8 边界与未做
+
+- 未改产品代码、未改门禁/测试、未启用 `sceneId=2`、未申请淘宝单品权限、未合并隐藏信号分支、未接 linkcheck cron、未调整 stale 阈值。
+- 生产变更只有 4 行 `post_links`，有快照可回滚；字面 100% 全转在当前权限下不可达，除非用户撤回不提权裁决或上游改为提供完整联盟商品 ID/京粉 detail 字段（需先有一手证据并重放验证）。
+- 证据：临时脚本区 `artifacts/fullconvert-boundary-delivery-20261213.md`、`artifacts/cjx8-data-analysis-20261213.md`、`artifacts/upstream-cleanup-reference-20261213.md`、`artifacts/conversion-status-final-20261213.md`、`artifacts/backfill-closeout-20261213.md`。
+
+### 115.9 一句话
+
+> 「能转多少」由联盟权限和物料形态决定，不由来源名或链接格式决定；把边界内 4 行做实、把边界外为什么不能转讲清，比为了「全转」去提权或写上游归因链更负责。
