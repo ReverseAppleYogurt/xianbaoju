@@ -60,6 +60,11 @@ export const AI_TRAINING_CRAWLERS = [
   "anthropic-ai",
   "Google-Extended",
   "Applebot-Extended",
+  "SemrushBot",
+  "AhrefsBot",
+  "ElevenlabsCrawler",
+  "CensysInspect",
+  "meta-webindexer",
 ] as const;
 
 /** 既有屏蔽项保持不变；/go/ 是联盟跳转，/admin /api /settings /favorites 是薄内容或私有页 */
