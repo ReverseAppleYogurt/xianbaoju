@@ -24,7 +24,7 @@ import type {
   TransportResponse,
 } from "../src/lib/jd-union.ts";
 import { renderContent } from "../src/lib/html.ts";
-import { stripShopMention } from "../src/lib/jd-union-pure.ts";
+import { extractJdGatewayResult, stripShopMention } from "../src/lib/jd-union-pure.ts";
 
 const CONFIG: JdUnionConfig = {
   appKey: "test-app-key",
@@ -1007,4 +1007,56 @@ test("回退：u.jd.com 原链直传失败后沿用落地页 jingfen 路径", as
   const secondPayload = new URLSearchParams(seen[1]?.body ?? "").get("360buy_param_json") ?? "";
   assert.ok(firstPayload.includes("u.jd.com/e6TwUtB"), "第一次请求必须是原链直传");
   assert.ok(secondPayload.includes(jingfen), "第二次请求必须是回退后的京粉落地页");
+});
+
+/* 2026-12-13：网关失败诊断用的纯函数——真实行为断言（affiliate-check 的 code/message 来源） */
+test("网关响应提取：生产 responce 拼写 + getResult 字符串化 JSON 取到真实业务码", () => {
+  const raw = JSON.stringify({ code: "2001104", message: "商品不在推广中" });
+  const result = extractJdGatewayResult({
+    code: 0,
+    jd_union_open_promotion_common_get_responce: { getResult: raw },
+  });
+  assert.deepEqual(result, {
+    code: "2001104",
+    message: "商品不在推广中",
+    raw,
+  });
+});
+
+test("网关响应提取：标准 response 拼写 + result 字段同样取到 code/message", () => {
+  const raw = JSON.stringify({ code: "200", data: { clickURL: "https://union-click.jd.com/x" } });
+  const result = extractJdGatewayResult({
+    jd_union_open_promotion_common_get_response: { result: raw },
+  });
+  assert.equal(result?.code, "200");
+  assert.equal(result?.message, "");
+  assert.equal(result?.raw, raw);
+});
+
+test("网关响应提取：无匹配顶层 key（仅 error_response / 空对象 / 非对象）返回 null 且不抛错", () => {
+  assert.equal(extractJdGatewayResult({ error_response: { code: 21, zh_desc: "bad" } }), null);
+  assert.equal(extractJdGatewayResult({}), null);
+  assert.equal(extractJdGatewayResult(null), null);
+  assert.equal(extractJdGatewayResult("not an object"), null);
+});
+
+test("网关响应提取：responsce（多一个 s 的错误拼写）不得被当作有效响应体", () => {
+  const raw = JSON.stringify({ code: "9999999", message: "不应被识别" });
+  assert.equal(
+    extractJdGatewayResult({
+      jd_union_open_promotion_common_get_responsce: { getResult: raw },
+    }),
+    null
+  );
+});
+
+test("网关响应提取：内层是非 JSON 字符串时给出原始 message，不抛异常", () => {
+  const payload = {
+    jd_union_open_promotion_common_get_responce: { getResult: "网关直接返回纯文本错误" },
+  };
+  assert.deepEqual(extractJdGatewayResult(payload), {
+    code: "",
+    message: "网关直接返回纯文本错误",
+    raw: "网关直接返回纯文本错误",
+  });
 });

@@ -243,3 +243,70 @@ export function shouldProbe(targetUrl: string): boolean {
   if (isUpstreamAffiliateUrl(targetUrl)) return false;
   return true;
 }
+
+/* ---------------- 京东网关响应体提取（失败诊断用） ---------------- */
+
+/** 顶层 key 只认这两个字面量：生产曾把 response 拼成 responce（s→c），多余 s 的 responsce 不算 */
+const JD_GATEWAY_KEYS: ReadonlySet<string> = new Set([
+  "jd_union_open_promotion_common_get_response",
+  "jd_union_open_promotion_common_get_responce",
+]);
+
+export interface JdGatewayResult {
+  /** 业务码，可能是字符串 "2001104" / "200" */
+  code: string;
+  /** 业务文案；内层是纯文本而非 JSON 时也能拿到 */
+  message: string;
+  /** 内层原始值（字符串化 JSON 或对象），供 clickURL 等下游复用 */
+  raw: unknown;
+}
+
+/** 把内层值解析成 code/message；字符串不是合法 JSON 时当作原始 message，不抛异常 */
+function parseJdResultValue(raw: unknown): { code: string; message: string } {
+  let parsed = raw;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return { code: "", message: raw };
+    }
+  }
+  if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+    const inner = parsed as Record<string, unknown>;
+    return {
+      code: String(inner.code ?? ""),
+      message: String(inner.message ?? inner.msg ?? ""),
+    };
+  }
+  return { code: "", message: typeof parsed === "string" ? parsed : "" };
+}
+
+/**
+ * 从已解析的网关 payload 中鲁棒提取响应体，供 affiliate-check 的失败诊断使用。
+ *
+ * 兼容：顶层 `..._response` / `..._responce`（s→c 拼写）；内层 `getResult` / `result`
+ * 字段漂移；内层值为字符串化 JSON 或对象。只做定位与提取，不做成功判定（成功仍由
+ * parseClickUrl 递归找 clickURL 决定），不改任何全局状态。
+ *
+ * 找不到顶层响应体 key 返回 null；key 存在但内层字段缺失时返回空 code/message，
+ * 让调用方打印「网关 code=…」而不是「无法识别响应」。
+ */
+export function extractJdGatewayResult(payload: unknown): JdGatewayResult | null {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const record = payload as Record<string, unknown>;
+  const responseKey = Object.keys(record).find((key) => JD_GATEWAY_KEYS.has(key));
+  if (!responseKey) return null;
+
+  const body = record[responseKey];
+  const bodyRecord =
+    body && typeof body === "object" && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
+      : null;
+  let raw: unknown = body;
+  if (bodyRecord) {
+    if (bodyRecord.getResult !== undefined) raw = bodyRecord.getResult;
+    else if (bodyRecord.result !== undefined) raw = bodyRecord.result;
+  }
+  const { code, message } = parseJdResultValue(raw);
+  return { code, message, raw };
+}

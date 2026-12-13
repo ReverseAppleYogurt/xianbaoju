@@ -21,6 +21,7 @@ import {
   readJdUnionConfig,
   signParams,
 } from "../src/lib/jd-union.ts";
+import { extractJdGatewayResult } from "../src/lib/jd-union-pure.ts";
 import { readPddUnionConfig } from "../src/lib/pdd-union.ts";
 import { readTbUnionConfig } from "../src/lib/tb-union.ts";
 import { readVipUnionConfig } from "../src/lib/vip-union.ts";
@@ -151,29 +152,8 @@ try {
 }
 
 const errorResponse = payload && payload.error_response;
-// 京东历史上把 response 拼成 responce，两种都收
-const responseKey = payload
-  ? Object.keys(payload).find((k) => /^jd_union_open_promotion_common_get_respons?e$/.test(k))
-  : undefined;
-
-let innerCode = "";
-let innerMessage = "";
-if (responseKey && payload) {
-  let inner = payload[responseKey]?.result;
-  if (typeof inner === "string") {
-    try {
-      inner = JSON.parse(inner);
-    } catch {
-      /* 保持字符串 */
-    }
-  }
-  if (inner && typeof inner === "object") {
-    innerCode = String(inner.code ?? "");
-    innerMessage = String(inner.message ?? inner.msg ?? "");
-  } else if (typeof inner === "string") {
-    innerMessage = inner;
-  }
-}
+// 响应体定位/解析收敛到纯函数：兼容 responce 拼写与 getResult/result 字段漂移
+const gatewayResult = payload ? extractJdGatewayResult(payload) : null;
 
 // 成功判据只认「真的拿到了推广链接」：code=200 但 clickURL 为空、或 data 是字符串
 // 都算失败（后者由 parseClickUrl 递归解析，京东确实会把 data 塞成字符串化 JSON）。
@@ -191,9 +171,9 @@ if (errorResponse) {
   console.log(
     `结论：失败 code=${errorResponse.code} ${redact(errorResponse.zh_desc || errorResponse.en_desc || "")}`
   );
-} else if (responseKey) {
+} else if (gatewayResult) {
   console.log(
-    `结论：失败 网关 code=${innerCode || "(空)"} ${redact(innerMessage)}；未取到 clickURL`
+    `结论：失败 网关 code=${gatewayResult.code || "(空)"} ${redact(gatewayResult.message)}；未取到 clickURL`
   );
 } else {
   console.log(`结论：无法识别响应（HTTP ${status}）：${redact(text)}`);
