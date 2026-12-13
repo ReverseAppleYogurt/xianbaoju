@@ -5691,3 +5691,53 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 112.9 一句话
 
 > 「必须能拿佣金」不是文案要求，而是选品条件：先证明这条链接属于我方、未失效，再决定发不发；没有证据就跳过，比发一条好看的详情页更负责。
+
+## 一百一十四、点回详情页不是转链失败：上游归因链兜底、审计先对齐生产锚点、两处 P3 口径修复（2026-12-13）
+
+### 114.1 需求与背景
+
+- 承接「增量转链」与「正文淘宝短链点击后回到详情页」的判定问题，用户要求用多角色排查其他类似链接问题并落地修复。
+- 用户问：淘宝短链 `https://m.tb.cn/h.<token>` 点击后直接回到 `https://xianbaoju.com/p/{id}`，算成功还是失败？
+- 结论：按「转链拿佣金」算失败（没变成我方推广链），但按「产品行为」是预期内的正确拦截，不是 bug。
+
+### 114.2 「点回详情页」的正确判据
+
+- `src/app/jump/route.ts` 对上游归因链（u.jd.com / 3.cn / tb.cn / s.click.taobao.com / uland.taobao.com / p.pinduoduo.com）在「该帖库内无我方推广目标」时 302 回 `/p/{id}`，不替上游结算佣金。
+- 生产只读实测（post 425553）：正文 `下单:https://m.tb.cn/h.jEfJ7oS` 在 `post_links` 无对应行（全库 `provider=tb` 为 0），详情页把它渲染为 `/jump?u=...&p=425553`；带 `p` 点击 302 回 `/p/425553`，去掉 `p` 则 302 到原链——证明是「上游归因链 + 无我方目标」触发的拦截，而非链接损坏。
+- 判据：`provider` 为空 + 上游归因域 + 无我方推广目标 = 拦回详情页（by design）；只有存在 `provider` 非空的推广行时才 302 到 `union-click.jd.com` 等我方推广链。
+
+### 114.3 审计第一道闸：本地 HEAD 必须等于生产锚点
+
+- 本轮多角色只读审计报出两条「高危」：`item.m.jd.com`/`jingfen.jd.com` 漏走 `/jump`（P1 佣金流失）、`/go`、`/jump` 拦截回退用绝对 `Location`（P2 开放重定向）。
+- 生产实证全部证伪：本地 checkout 停在旧分支 `6d8f8a6`，而 `origin/master`/生产锚点 `5c3fa21` 领先 43 个提交；`173ea75` 已补 jingfen/item.m 白名单，`f48c5f3`/`de1fb98` 已把三路由改成 `redirectTo()` 相对 `Location`。
+- 判据：`git rev-parse HEAD` 与服务器 `.deploy-anchor HEAD` 不一致时，任何基于本地代码的「高危」都要先打问号；用 `git show <anchor>:<file>` 读生产版本，或直接 curl 线上行为，再定性。
+
+### 114.4 两处 P3 修复（分支 fix/link-audit-p3-20261213，基线 5c3fa21，提交 bee4123）
+
+- `affiliate.ts` `isOfficialAffiliateLanding`：显式排除 `cfe(.m).jd.com` 与 path 含 `risk_handler` 的风控页，口径对齐 `shortlink.isJdLandingPage`，避免风控页因挂 `jd.com` 后缀被 `isShopHost` 当官方落地页收入候选。
+- `queries.ts` `createPost`：落 `post_links` 条件补 `!isNonJdUpstreamAffiliateLink(input.linkUrl)`，与采集侧 `ingest.safeLink` 同口径，后台手填 s.click/uland/tb.cn/p.pinduoduo 不再写出 provider 空的死链行。
+- 两处都是纵深防御/一致性，非线上事故；下游 `extractJdMaterialId` 本就拒绝 cfe、`/go` 本就拦上游链，所以改前也无实际佣金损失。
+
+### 114.5 验证与可证伪
+
+- Coder/Validator 分离：契约 `artifacts/agent-tasks/p3fix-20261213`，`validate-agent-task.mjs` 2/2 通过（coder/validator 互指、不同 agent）。
+- 测试：affiliate 46/46、ingest 20/20、queries 33/33；`check-constraints` PASS；`tsc --noEmit` exit 0；`eslint` 0 error；`prettier` 通过。
+- 可证伪：Validator 在临时副本注释掉 `createPost` 的修复，新用例由 pass→fail（`expected 0, actual 1`），还原后复绿。
+- 回归面：`isNonJdUpstreamAffiliateLink` 精确/子域匹配，正常商品页（item.taobao.com / detail.tmall.com / item.jd.com）不误伤，仍落行。
+
+### 114.6 可迁移判据
+
+1. 看到「点回本站详情页」先分清：是拦截上游归因链（by design），还是链接/路由坏了；判据看 `provider` 与是否有我方推广目标，不看「有没有跳出去」。
+2. 只读审计前先对齐版本：本地 HEAD ≠ 生产锚点时，先 `git show <anchor>:<file>` 或 curl 线上，再下「高危」结论，否则会把已修的问题重复报 P1。
+3. 同一语义的判定散落多模块（`isOfficialAffiliateLanding` vs `isJdLandingPage`）时，口径不一致是长期隐患；即便下游有兜底，也应统一，避免未来兜底被改后裸奔。
+4. 采集侧与后台写库侧必须同一套「上游链不落库」谓词，否则手填入口成为漏网。
+
+### 114.7 边界与未做
+
+- 未 push/合并/部署；分支等 CI+Docker 双绿后由人类决定合并。
+- 淘宝 item 级转链仍受权限包 `code=11` 限制，不申请；`m.tb.cn` 正文链继续拦回详情页是既定取舍。
+- 章号取一百一十四；一百一十三由未合并的 `docs/exp113-20261211` 占用，合并时按序重编号。
+
+### 114.8 一句话
+
+> 「点回详情页」可能是拦截而不是故障；判断前先对齐生产锚点，别拿过期代码给已修的问题判 P1。
