@@ -77,3 +77,31 @@ test("上限 100：source_dead + 过期 + 3 条评论 + stale + 无图", () => {
   });
   assert.equal(r.score, 100);
 });
+
+test("jd_unconverted（含京东链无我方转链）→ 50，刚好达到隐藏阈值，可单独隐藏", () => {
+  const r = score({ jdUnconverted: true });
+  assert.equal(r.score, INVALID_HIDE_SCORE);
+  assert.equal(r.reason, "jd_unconverted");
+});
+
+test("jd_unconverted 默认 false：不传或传 false 均不计分（新帖不受影响）", () => {
+  assert.equal(score({}).score, 0);
+  assert.equal(score({ jdUnconverted: false }).score, 0);
+});
+
+test("jd_unconverted 可与 stale/无图叠加，且不再计分即解除（可逆）", () => {
+  const r = score({ jdUnconverted: true, publishedAt: "2026-08-01 10:00:00", hasImage: false });
+  assert.equal(r.score, 75);
+  assert.ok(r.reason.includes("jd_unconverted"));
+  // 回填出 jd provider 后脚本会传 false → 相关分项消失
+  assert.equal(
+    score({ jdUnconverted: false, publishedAt: "2026-08-01 10:00:00", hasImage: false }).score,
+    25
+  );
+});
+
+test("jd_unconverted 不因 previousReason 残留而保留（必须由当次实时判定置位）", () => {
+  const r = score({ jdUnconverted: false, previousReason: "jd_unconverted" });
+  assert.equal(r.score, 0);
+  assert.ok(!r.reason.includes("jd_unconverted"));
+});

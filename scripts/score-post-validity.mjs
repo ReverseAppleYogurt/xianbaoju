@@ -99,6 +99,12 @@ const staleCutoff = stamp(new Date(now.getTime() - 90 * 86_400_000));
 const DAY = 86_400_000;
 const freshCutoff = stamp(new Date(now.getTime() - DAY));
 
+// 「含京东短链但转不出我方推广链」的观察期（默认 7 天，可用 --jd-unconverted-days 覆盖）。
+// 只有发布已过观察期的帖子才计入 jd_unconverted，避免误伤刚采集、尚未来得及异步转链的新帖。
+const jdIdx = argv.indexOf("--jd-unconverted-days");
+const jdObserveDays = jdIdx >= 0 ? Number(argv[jdIdx + 1]) || 7 : 7;
+const jdObserveCutoff = stamp(new Date(now.getTime() - jdObserveDays * DAY));
+
 // 失效反馈词与权重都在 src/lib/post-validity.ts（单一来源）
 const deadCond = DEAD_WORDS.map(() => "content LIKE ?").join(" OR ");
 const deadRows = db
@@ -109,14 +115,19 @@ const deadMap = new Map(deadRows.map((r) => [r.post_id, r.n]));
 const where = incremental
   ? "status = 'published' AND (invalid_checked_at = '' OR invalid_checked_at < ?)"
   : "status = 'published'";
+// jd_unconverted：正文含 u.jd.com 且无我方 jd provider，且发布早于观察期截止（老空转帖才计分）。
 const rows = db
   .prepare(
     `SELECT p.id, p.title, p.expires_at, p.expiry_confidence, p.published_at, p.image,
             p.invalid_reason,
-            (SELECT COUNT(*) FROM post_images i WHERE i.post_id = p.id) AS imgs
+            (SELECT COUNT(*) FROM post_images i WHERE i.post_id = p.id) AS imgs,
+            CASE WHEN p.content LIKE '%u.jd.com%'
+                  AND NOT EXISTS (SELECT 1 FROM post_links pl WHERE pl.post_id = p.id AND pl.provider = 'jd')
+                  AND p.published_at <> '' AND p.published_at < ?
+                 THEN 1 ELSE 0 END AS jd_unconverted
        FROM posts p WHERE ${where} ORDER BY p.id`
   )
-  .all(...(incremental ? [freshCutoff] : []));
+  .all(jdObserveCutoff, ...(incremental ? [freshCutoff] : []));
 
 log(`[score-validity] mode=${apply ? "APPLY" : "DRY-RUN"} db=${file} threshold=${threshold}`);
 log(`  待评分=${rows.length}  评论失效帖=${deadMap.size}`);
@@ -161,6 +172,7 @@ const batch = db.transaction((slice) => {
         publishedAt: String(r.published_at ?? ""),
         hasImage: Boolean(r.image) || Number(r.imgs) > 0,
         commentDeadCount: deadMap.get(r.id) ?? 0,
+        jdUnconverted: Number(r.jd_unconverted ?? 0) === 1,
         previousReason: String(r.invalid_reason ?? ""),
       },
       nowStamp,
