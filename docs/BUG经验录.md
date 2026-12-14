@@ -5750,3 +5750,69 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 116.9 一句话
 
 > 「异常访问」先证伪再防御：合规爬虫别用验证码打，扫IP要精准封；robots 只留一个真值源，上线只认 fast-forward 到 master 且五路同 SHA 全绿。
+
+## 一百一十七、「商品不在推广中」的清理：先只读拿到业务码，再物理删帖 + 指纹黑名单止住删-采-删（2026-12-14）
+
+### 117.1 需求与口径确认
+
+- 用户指令：「商品不在推广中，让程序直接彻底删除，保持清理」。
+- 动手前确认两个不可逆点：① 只删网关明确 `2001104` 的帖（`sceneId=2` 未开的数字 SKU 不删）；② 加删除指纹黑名单，防止采集重灌。
+- 硬约束不变：不申请淘宝单品权限、不启用京东 `sceneId=2`、不把上游归因链写进 `target_url`、不放宽既有断言。
+
+### 117.2 先量化：库里没有「商品不在推广中」字段
+
+- `post_links` 只存成功转链的行（`provider<>''`），失败结果从不落库；所以「程序直接删」不能靠现成标记。
+- 只读探测（容器内用生产凭据、`sceneId=1`、未写库）：候选 = `published` + 正文含京东形态 + 无任何 `provider<>''` 行 + 非 manual/pinned，共 **717 帖**。
+- 对每帖调用生产同款 `convertAffiliateLinks`，再对未转成链接按场景规则单发网关读 `extractJdGatewayResult().code`。138 条待判链接分布：`2001104` 4、`2001905`（couponUrl 无效）2、`2001906`（优惠券已过期）3、`2001925`（礼金不支持再次转链）1、`shape`（3.cn 短链/数字 SKU，不发网关）128。
+- 严格口径（帖内全部待判链接都是 `2001104` 且无任何 converted）只有 **4 帖**：`425590`/`425573`（同款 `u.jd.com` 短链，两源）、`283326`/`144378`（京粉 detail 加密 ID）。
+- 判据：预估约 80 帖、实测 4 帖——先只读拿业务码再定清单，不用「形态 + 猜测」替代网关结论；`scene2_required` 是权限不是下架，`3.cn` 解析不出码就没有证据，券过期/礼金不属于「不在推广中」。
+
+### 117.3 删除指纹黑名单（migration v42）
+
+- `src/lib/migrations.ts` v42：`deleted_fingerprints(fingerprint TEXT PRIMARY KEY, reason TEXT NOT NULL DEFAULT '', deleted_at TEXT NOT NULL)`。
+- `src/lib/queries.ts`：`isDeletedFingerprint(fp)`，表不存在/查询失败一律返回 false（不阻断采集）。
+- `src/lib/ingest.ts`：算出 `fingerprint(sourceId, item)` 后、指纹去重之前先查黑名单，命中直接 `skipped++`。
+- `tests/ingest.test.ts` 新增用例：入库 → 删帖 + 写黑名单 → 同源同 URL 再 ingest，`added=0`、`skipped=1`。
+- 提交 `120e603`（4 文件 +78 行，纯新增）；本地 `constraints PASS`、`tsc` 0、`eslint` 0、`prettier` 通过、全量测试 846/846。
+
+### 117.4 为什么必须配黑名单（承接 12-13 教训）
+
+- 12-13 物理删过 16,056 条「含 u.jd.com 无转链」帖，实测几分钟内被每分钟采集原样灌回，形成删-采-删循环；且 99.9% 是带图有效内容。
+- 本次只删「网关明确 2001104」的极小集合，并把删除与黑名单写在同一个事务里：删帖的同时把 `fingerprint` 写入 `deleted_fingerprints`，之后同源同 URL 的条目在入库第一关被跳过。
+- 瞬时状态提醒：`2001104` 今天不在推广、明天可能恢复；本次按用户明确要求物理删除 4 帖，不可追溯，写前已做在线备份。
+
+### 117.5 上线路径：CD deploy 失败 → 手册手工上线
+
+- 本次代码改动 push 到 master（`120e603`）后：CI / Docker / E2E / Security 全 success，但 CD 的 deploy job 第 8 步「上传队列 → 蓝绿部署 → 验收」**failure**（run 49239238453），`.deploy-anchor` 仍为旧值 `4b02de5`，服务器源码与镜像均无落地痕迹。
+- 当前环境无 `GITHUB_TOKEN`，Actions job 日志接口 403，拿不到该步骤失败原因；不阻塞本次交付，转手册路径：
+  1. `scp` 3 个 `src/lib/*.ts` 到 `/tmp/xbj-deploy/src/lib/`；
+  2. 原文件备份到 `/srv/xianbaoju/.deploy-backup/<时间戳>/`，`sudo install -D -m 644` 覆盖；
+  3. `docker compose --env-file .env.local up -d --build` 后台构建（3-8 分钟），容器 healthy；
+  4. 校验 `deleted_fingerprints` 表存在（migration v42 已跑）、`/api/health` 200；
+  5. 回写 `.deploy-anchor`（`HEAD=120e603… SOURCE=manual-120e603…`），旧值另存 `.deploy-anchor.bak-manual-<时间戳>`。
+- 遗留：CD deploy job 第 8 步失败未查明，下次依赖 CD 的部署前需排查，否则每次手工兜底。
+
+### 117.6 删除执行与验证
+
+- 写前在线备份（`sqlite3` backup API）：`/srv/xianbaoju/.deploy-backup/20261214T081044Z/zhxb.db`（1,214,869,504 B，`chmod 600`）。
+- 脚本护栏（沿用 12-13 `afffail-delete.mjs`）：清单锚定 + 逐条重校验（`published`、无 `provider<>''` 行、非 manual/draft/pinned）+ 分批事务 + `SQLITE_BUSY` 指数退避 + journal + 写黑名单；默认 dry-run，`--apply` 才写。
+- dry-run：将删 4 / 跳过 0。apply：`posts 275,277 → 275,273`，子表 `post_links 4`、`post_images 4`，FTS 同步，黑名单新增 4，1 次 BUSY 重试后成功（跳过 0）。
+- 验证：`posts = posts_fts = 275,273`；4 个目标 id 与 4 个 fingerprint 在 posts 中均为 0 条；`deleted_fingerprints` 4 行；**3 分钟后复测**采集新增 25 帖，4 个 fingerprint 仍为 0（黑名单生效）；详情页 `/p/425590`、`/p/283326` 404；`/api/health` 200。
+
+### 117.7 两个操作坑
+
+1. **编辑工具整文件改行尾**：`migrations.ts` 被 Edit 写成 CRLF，diff 从几行膨胀成 +786/-764。没有直接再 Edit：`git reset --mixed HEAD~1` + `git checkout -- src/lib/migrations.ts` 还原，再用 Node 脚本按原文件行尾（检测到 LF）插入 v42 块，diff 收敛为 +22 行、纯新增。教训与 116.5 相同：Windows 侧提交前必看 `git diff --numstat`，任何「整文件变更」都要先怀疑行尾。
+2. **容器 `/tmp` 不跨部署**：部署重建容器后，之前上传的 `/tmp/notpromoted-list.jsonl` 消失；apply 前必须重新上传清单并再跑一次 dry-run。另：内联多行 `ssh "bash -c ..."` 会被 PowerShell 引号/转义打碎，复杂远程命令落成 `.sh` 经 base64 或 `scp` 传过去执行。
+
+### 117.8 可迁移判据
+
+1. 「让程序直接删」先问三件事：删哪一层（帖/链接行/隐藏）、范围（明确业务码 vs 形态猜测）、防重灌（活跃源会被重新采集）。
+2. 库里没有状态字段时，先只读探测定真值；网关业务码必须从响应内层 `getResult.code` 读，`HTTP 200`/顶层 `code=0` 不算成功。
+3. 物理删除活跃采集源的帖必须配指纹黑名单（同事务写入 `deleted_fingerprints`），否则删-采-删循环；黑名单查询失败要放行，不阻断正常采集。
+4. 删除脚本固定五件套：写前在线备份、清单锚定、逐条 TOCTOU 重校验、豁免 manual/draft/pinned、分批 + BUSY 退避 + journal。
+5. 验证「删干净 + 不回灌」要跨一个采集周期复测；只测删除后立即状态证明不了黑名单生效。
+6. 手动上线后要回写 `.deploy-anchor` 并备份旧值，同时如实记录 CD 失败遗留；CI 全绿不等于已部署，部署只认 `.deploy-anchor` 与服务器现场。
+
+### 117.9 一句话
+
+> 「商品不在推广中」先只读拿到业务码再删；删帖必须同事务写指纹黑名单止住删-采-删；CI 绿不等于上线，锚点只认服务器现场。
