@@ -32,17 +32,18 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=66119c2 branch=master generated=2026-12-11T06:26:47.688Z -->
-- 采集时间：`2026-12-11T06:26:47.688Z`
-- 采集时 HEAD：`66119c2`（分支 `master`，ahead 0 / behind 0）
+<!-- head=e3e2f98 branch=master generated=2026-12-14T15:03:27.213Z -->
+- 采集时间：`2026-12-14T15:03:27.213Z`
+- 采集时 HEAD：`e3e2f98`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
 - 工作树：0 个改动（干净）
-- 本地最新验证：`artifacts/verify-ci-66119c2.json` mode=`full` ok=`true` failed=`0` commit=`66119c2`；无失败步骤
+- 本地最新验证：`artifacts/verify-20261209-233203.json` mode=`quick` ok=`true` commit=`f71b825`；无失败步骤
 - 最近提交：
-  - `66119c2` 2026-12-11 11:07:59 +0800 fix(affiliate): honor candidate-level abort signal in boundedResolve
-  - `ca5e011` 2026-12-11 09:18:51 +0800 Merge PR #42: prune ?? manual/draft/pinned + ????
-  - `6d8f8a6` 2026-12-11 09:06:27 +0800 fix(prune): exempt manual/draft/pinned posts + add regression test
-  - `bbb6f31` 2026-12-11 08:27:52 +0800 Merge PR #41: 第一百零五章 全局工程管理与 Bug 扫描
-  - `cff398e` 2026-12-11 08:23:57 +0800 Merge remote-tracking branch 'origin/master' into docs/exp105-20261211
+  - `e3e2f98` 2026-12-14 17:23:15 +0800 docs(experience): ch117 purge 2001104 posts and deleted fingerprint blacklist (2026-12-14)
+  - `120e603` 2026-12-14 15:50:49 +0800 feat(ingest): block re-ingest of physically deleted posts
+  - `4b02de5` 2026-12-13 19:38:15 +0800 fix(affiliate): align cfe/risk_handler and admin upstream-link filters (P3)
+  - `dd6137b` 2026-12-13 18:04:25 +0800 docs(experience): 第一百一十六章 海外异常访问先证伪/精准反滥用/robots单一来源/fast-forward上线（2026-12-13）
+  - `0b57590` 2026-12-13 17:48:47 +0800 defense(robots): reject abusive/SEO-scraper UAs in AI_TRAINING_CRAWLERS
+- 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->
