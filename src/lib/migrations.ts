@@ -686,6 +686,28 @@ export const MIGRATIONS: Migration[] = [
     },
     sql: [`ALTER TABLE activities ADD COLUMN official INTEGER NOT NULL DEFAULT 0`],
   },
+  {
+    // 删除指纹黑名单（2026-12-14）：物理删帖时把 fingerprint 记进来，入库前命中即跳过。
+    // 没有这张表时，删掉的「商品不在推广中」帖会被 cjx8 每分钟采集原样重新入库，
+    // 形成删-采-删循环（2026-12-13 实测）。fingerprint 口径与 ingest.ts 的 fingerprint() 一致。
+    version: 42,
+    name: "deleted_fingerprints",
+    guard: (db) => {
+      try {
+        db.run("SELECT fingerprint FROM deleted_fingerprints LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [
+      `CREATE TABLE IF NOT EXISTS deleted_fingerprints (
+         fingerprint TEXT PRIMARY KEY,
+         reason TEXT NOT NULL DEFAULT '',
+         deleted_at TEXT NOT NULL
+       )`,
+    ],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

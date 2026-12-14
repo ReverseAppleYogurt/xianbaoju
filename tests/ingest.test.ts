@@ -128,6 +128,37 @@ test("入库：同一 URL 重复 ingest 只落一条（指纹去重）", async (
   assert.equal(await countRows("SELECT COUNT(*) AS c FROM post_links"), 1);
 });
 
+test("入库：删除指纹黑名单命中后同源同 URL 不再重新灌回", async () => {
+  await freshDb();
+  const items: RawItem[] = [
+    {
+      title: "京东商品已不在推广中的测试帖",
+      url: "https://jingfen.jd.com/detail/100012043978.html",
+      platform: "京东",
+    },
+  ];
+
+  const first = await ingestBatch(items);
+  assert.equal(first.added, 1);
+  const fp = String(
+    (await db.one<{ fingerprint: string }>("SELECT fingerprint FROM posts LIMIT 1"))?.fingerprint ??
+      ""
+  );
+  assert.ok(fp, "入库后应有 fingerprint");
+
+  // 模拟「物理删除 + 写黑名单」：删帖、把 fingerprint 记入 deleted_fingerprints
+  await db.run("DELETE FROM posts WHERE fingerprint = ?", [fp]);
+  await db.run(
+    "INSERT INTO deleted_fingerprints (fingerprint, reason, deleted_at) VALUES (?, ?, ?)",
+    [fp, "2001104_not_in_promotion", "2026-12-14 00:00:00"]
+  );
+
+  const second = await ingestBatch(items);
+  assert.equal(second.added, 0, "黑名单内的 fingerprint 不得重新入库");
+  assert.equal(second.skipped, 1);
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM posts"), 0);
+});
+
 test("转链入库：sceneId=1 时主站 SKU 不发网关、不写 provider（当前生产）", async () => {
   await freshDb();
   await withJdEnv(async () => {

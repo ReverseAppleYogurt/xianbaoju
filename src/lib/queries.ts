@@ -1293,6 +1293,24 @@ export async function getPostIdByFingerprint(fp: string): Promise<number | undef
   return row ? Number(row.id) : undefined;
 }
 
+/**
+ * 删除指纹黑名单：物理删掉的帖在这里留 fingerprint，入库前命中即跳过。
+ * 表由 migration v42 建；老库尚未迁移或读库失败一律当「不在名单」（返回 false），
+ * 不能因为黑名单查询失败就阻断正常采集。
+ */
+export async function isDeletedFingerprint(fp: string): Promise<boolean> {
+  if (!fp) return false;
+  try {
+    const row = await one<{ fingerprint: string }>(
+      `SELECT fingerprint FROM deleted_fingerprints WHERE fingerprint = ?`,
+      [fp]
+    );
+    return !!row;
+  } catch {
+    return false;
+  }
+}
+
 /* ---------------- ads ---------------- */
 
 export async function getActiveAds(): Promise<AdSlot[]> {

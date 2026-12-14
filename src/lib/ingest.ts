@@ -20,6 +20,7 @@ import {
   getSourcePostTitles,
   getSourcePostUrls,
   getSources,
+  isDeletedFingerprint,
   recordSourceRun,
 } from "./queries";
 import { stripTags } from "./html";
@@ -199,6 +200,12 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
     }
 
     const fp = fingerprint(sourceId, item);
+    // 黑名单优先：物理删除过的帖（如「商品不在推广中」）不再重新入库，
+    // 否则活跃源每分钟原样返回，删除后几秒就被灌回，形成删-采-删循环。
+    if (!seen.has(fp) && (await isDeletedFingerprint(fp))) {
+      skipped++;
+      continue;
+    }
     const sameSourceId = seen.has(fp) ? undefined : await getPostIdByFingerprint(fp);
     if (seen.has(fp) || sameSourceId) {
       // 同源同 URL 的老条目：早期入库时可能还没有作者，按本次列表项补一次频道归位
