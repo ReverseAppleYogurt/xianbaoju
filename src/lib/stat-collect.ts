@@ -131,7 +131,7 @@ export function isProbeUserAgent(ua: string | null | undefined): boolean {
  * 只按 UA 子串判断，匹配的都是公开爬虫标识；伪造 UA 仍可写入，属统计降噪非安全边界。
  */
 const CRAWLER_UA_RE =
-  /(?:Googlebot|Baiduspider|Bingbot|YandexBot|DuckDuckBot|Sogou|360Spider|YisouSpider|Slurp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|Bytespider|bingpreview|Google-InspectionTool|Google-Read-Aloud|chrome-lighthouse|GTmetrix|UptimeRobot|Datadog|NewRelicPinger|StatusCake|Pingdom|GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|PerplexityBot|Perplexity-User)/i;
+  /(?:Googlebot|Baiduspider|Bingbot|YandexBot|DuckDuckBot|Sogou|360Spider|YisouSpider|Slurp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|Bytespider|bingpreview|Google-InspectionTool|Google-Read-Aloud|chrome-lighthouse|GTmetrix|UptimeRobot|Datadog|NewRelicPinger|StatusCake|Pingdom|GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|PerplexityBot|Perplexity-User|meta-webindexer|CensysInspect|KeenableBot)/i;
 export function isCrawlerUserAgent(ua: string | null | undefined): boolean {
   if (!ua) return false;
   return CRAWLER_UA_RE.test(ua.trim());
@@ -177,6 +177,8 @@ const CRAWLER_BRANDS: Array<[RegExp, string]> = [
   [/newrelicpinger/i, "NewRelic"],
   [/statuscake/i, "StatusCake"],
   [/pingdom/i, "Pingdom"],
+  [/meta-webindexer/i, "Meta"],
+  [/censysinspect/i, "Censys"],
 ];
 
 export function crawlerBrand(ua: string | null | undefined): string {

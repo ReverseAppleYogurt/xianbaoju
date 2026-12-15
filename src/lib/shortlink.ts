@@ -10,6 +10,7 @@
  * 否则 302 到 169.254.169.254 会直接绕过字符串校验。
  */
 import { assertPublicUrlDeep } from "./ssrf.ts";
+import { readTextLimited } from "./read-text.ts";
 
 const UA =
   "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
@@ -129,7 +130,7 @@ export async function resolveShortLink(
     // 200：可能是 HTML 中转页（u.jd.com 就是这种）
     const contentType = (res.headers.get("content-type") || "").toLowerCase();
     if (contentType.includes("text/html")) {
-      const html = await res.text().catch(() => "");
+      const html = await readTextLimited(res).catch(() => "");
       const jda = extractJdaUrl(html);
       if (!jda) return fallback();
       const next = await safeNext(jda, true);

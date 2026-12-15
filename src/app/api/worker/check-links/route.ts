@@ -22,7 +22,10 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  const limit = Math.min(Number(req.nextUrl.searchParams.get("limit") ?? 25) || 25, 60);
+  const limit = Math.max(
+    1,
+    Math.min(Number(req.nextUrl.searchParams.get("limit") ?? 25) || 25, 60)
+  );
   const result = await checkLinks(limit);
   return NextResponse.json({ ok: true, ...result });
 }

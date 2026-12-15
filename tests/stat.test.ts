@@ -115,6 +115,26 @@ test("makeVisitorKey：稳定、定长、不含原始 ip/ua，按天变化", () 
   assert.notEqual(a, stat.makeVisitorKey({ ...input, day: "2026-01-04" }));
 });
 
+test("makePageviewVisitorKey：按设备大类去重、完整 UA 不落库、按天变化", () => {
+  const input = { ip: "203.0.113.42", device: "desktop", day: "2026-01-03" };
+  const a = stat.makePageviewVisitorKey(input);
+  // 同 ip + 同 device + 同 day → 同键（UA 轮换不再放大 UV）
+  assert.equal(a, stat.makePageviewVisitorKey(input));
+  // 不同设备大类 → 不同键
+  assert.notEqual(a, stat.makePageviewVisitorKey({ ...input, device: "mobile" }));
+  // 仍是 32 位 hex 摘要，device 原文不出现在键里
+  assert.match(a, /^[0-9a-f]{32}$/);
+  assert.ok(!a.includes(input.device));
+  // 按天轮换
+  assert.notEqual(a, stat.makePageviewVisitorKey({ ...input, day: "2026-01-04" }));
+  // 对照：通用 makeVisitorKey 仍按完整 UA 区分，语义未被专用键污染
+  const fullUa = { ip: input.ip, ua: "Mozilla/5.0 Chrome/122", day: input.day };
+  assert.notEqual(
+    stat.makeVisitorKey(fullUa),
+    stat.makeVisitorKey({ ...fullUa, ua: "Mozilla/5.0 Safari/605" })
+  );
+});
+
 test("todayStamp：UTC+8 墙钟时间，不受进程 TZ 影响", () => {
   assert.equal(stat.todayStamp(new Date("2026-01-02T16:30:45.000Z")), "2026-01-03 00:30:45");
   assert.equal(stat.todayStamp(new Date("2026-06-01T04:05:06.000Z")), "2026-06-01 12:05:06");

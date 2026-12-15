@@ -96,17 +96,19 @@ async function tick() {
         });
       }
     }
+
+    // 全自审：默认关闭（AUTO_REVIEW_ENABLED≠1 时函数立即返回，零副作用）；
+    // 与采集共用一轮 tick，失败不影响采集结果。
+    // 必须在 finally 之前 await：否则 running 锁会在自审完成前释放，
+    // 60s 定时器可在自审窗口内重入、重复调用 AI 并写重复审计日志。
+    try {
+      await runAutoReviewOnce();
+    } catch (err) {
+      console.error("[auto-review]", err);
+    }
   } finally {
     slot.state.lastResults = results;
     slot.state.running = false;
-  }
-
-  // 全自审：默认关闭（AUTO_REVIEW_ENABLED≠1 时函数立即返回，零副作用）；
-  // 与采集共用一轮 tick，失败不影响采集结果。
-  try {
-    await runAutoReviewOnce();
-  } catch (err) {
-    console.error("[auto-review]", err);
   }
 }
 

@@ -2,6 +2,7 @@ import type { RawItem } from "./fetchers";
 import type { Source } from "./types";
 import { one, run } from "./db.ts";
 import { allowPrivateSourcesForIngest, assertPublicUrlDeep } from "./ssrf.ts";
+import { readTextLimited } from "./read-text.ts";
 import {
   cnMinute,
   itemToRaw,
@@ -216,7 +217,7 @@ async function fetchMinute(
   }
   if (!res.ok) throw new Error(`openapi HTTP ${res.status}`);
 
-  const text = await res.text();
+  const text = await readTextLimited(res);
   let data: unknown;
   try {
     data = JSON.parse(text);

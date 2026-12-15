@@ -274,6 +274,30 @@ test("isCrawlerUserAgent：外部搜索引擎/抓取/监控 UA 不计 PV，真�
   assert.equal(collect.isCrawlerUserAgent("curl/7.88.1"), false);
 });
 
+test("isCrawlerUserAgent：取证确证但漏网的爬虫标识已纳入，既有规则与真人 UA 不受影响", () => {
+  for (const ua of [
+    "meta-webindexer/1.1",
+    "Mozilla/5.0 (compatible; meta-webindexer/1.1; +http://example.com/bot)",
+    "CensysInspect/1.1",
+    "Mozilla/5.0 (compatible; CensysInspect/1.1)",
+    "KeenableBot/1.0",
+  ]) {
+    assert.equal(collect.isCrawlerUserAgent(ua), true, ua);
+  }
+  assert.equal(collect.crawlerBrand("meta-webindexer/1.1"), "Meta");
+  assert.equal(collect.crawlerBrand("CensysInspect/1.1"), "Censys");
+  // 新规则不误伤既有爬虫：Googlebot 仍判定为爬虫且品牌短名不变
+  assert.equal(collect.isCrawlerUserAgent("Googlebot/2.1 (+http://www.google.com/bot.html)"), true);
+  assert.equal(collect.crawlerBrand("Googlebot/2.1"), "Google");
+  // 真人 Chrome UA 仍不是爬虫
+  assert.equal(
+    collect.isCrawlerUserAgent(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36"
+    ),
+    false
+  );
+});
+
 test("crawlerBrand：命中品牌短名，非爬虫/空值返回空串（UA 原文不落库的前提）", () => {
   assert.equal(collect.crawlerBrand("Googlebot/2.1 (+http://www.google.com/bot.html)"), "Google");
   assert.equal(collect.crawlerBrand("Google-InspectionTool/1.0"), "Google");

@@ -150,6 +150,23 @@ export function makeVisitorKey(input: { ip: string; ua: string; day: string }): 
 }
 
 /**
+ * pageview 专用 UV 去重键：用设备大类（device）替代完整 UA 作为派生输入，
+ * 这样同一 IP 下轮换 UA 的机器人不会再生成多个 visitor_key、虚增 UV。
+ * 委托 makeVisitorKey 复用同一盐与 HMAC 逻辑，不复制派生细节；完整 UA 仍不落库。
+ */
+export function makePageviewVisitorKey({
+  ip,
+  device,
+  day,
+}: {
+  ip: string;
+  device: string;
+  day: string;
+}): string {
+  return makeVisitorKey({ ip, ua: device, day });
+}
+
+/**
  * 跨天稳定访客键（留存分析用）：HMAC(ip|ua|week)，week 是 7 天轮换桶（非自然周）。
  * 隐私权衡：比 visitor_key（按天轮换）的可关联窗口放大到 ≤7 天，换取「本周第 N 天活跃」
  * 的留存口径；跨周不可关联、仍不可还原 IP/UA。仅 pageview 写入，登录/点击不写。

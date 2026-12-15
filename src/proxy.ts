@@ -8,8 +8,8 @@ import { clientIpFromHeaders } from "./lib/client-ip";
 import { buildCsp, cspDisabledReason, cspEnabled } from "./lib/csp";
 import {
   classifyTraffic,
+  makePageviewVisitorKey,
   makeStableVisitorKey,
-  makeVisitorKey,
   recordStat,
   todayStamp,
 } from "./lib/stat";
@@ -235,7 +235,11 @@ function collectPageview(req: NextRequest, pathname: string): void {
         // pathname 本身不含 query，token 不会落库
         path: pathname,
         channelSlug: channelMatch?.[1] ?? "",
-        visitorKey: makeVisitorKey({ ip, ua, day: todayStamp().slice(0, 10) }),
+        visitorKey: makePageviewVisitorKey({
+          ip,
+          device: classifyDevice(ua),
+          day: todayStamp().slice(0, 10),
+        }),
         // 周轮换稳定键：只在本自然周内可关联，供留存面板（详见 stat.ts makeStableVisitorKey）
         stableVisitorKey: makeStableVisitorKey({ ip, ua }),
         sourceType,
