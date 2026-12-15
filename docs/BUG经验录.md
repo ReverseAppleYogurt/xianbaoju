@@ -5816,3 +5816,52 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 117.9 一句话
 
 > 「商品不在推广中」先只读拿到业务码再删；删帖必须同事务写指纹黑名单止住删-采-删；CI 绿不等于上线，锚点只认服务器现场。
+
+## 一百一十八、把「能拿佣金」排在列表前面：判据复用、首屏与 SSE 增量同序、文档不变量同步（2026-12-15）
+
+### 118.1 需求与判据
+
+- 用户指令：「把成功转链能拿到佣金的内容排在不能转的上面，同时间，成功的优先往顶端排」。
+- 判据直接复用详情页 `clicks_monetized` 的口径：`EXISTS (SELECT 1 FROM post_links l WHERE l.post_id = p.id AND l.provider <> '')`。`provider<>''` 是我方转链（jd/tb/pdd），空串是采集原链；不新造标记、不改联盟权限边界（不申请淘宝单品权限、不启用京东 `sceneId=2`、不把上游归因链当 `target_url`）。
+- 「同时间成功的优先往顶端」落实为排序键顺序：置顶 > 可结算 > 发布时间 > id。置顶不变量保留；不能为了「可结算优先」把置顶帖压下去。
+
+### 118.2 排序落点与语义边界
+
+- `src/lib/queries.ts` 的 `feedSelect()` 增算 `AS monetizable`；`postOrderBy()` 分三支：
+  - 默认 `latest`：`p.is_pinned DESC, monetizable DESC, p.published_at DESC, p.id DESC`；
+  - 显式 `priceAsc`/`priceDesc`：价格仍是主键，`monetizable` 降为次级键；
+  - FTS：先按 `hits.score`（相关度）再按 `monetizable`，不推翻用户主动选择的排序语义。
+- 不能简单把 `monetizable DESC` 塞到所有分支最前：价格排序与搜索是用户显式选择的语义，隐式加「可结算优先」会静默改写结果；NULL 价排最后仍由 `PRICE_ORDER` 保证；FTS 沿用自算 `fts_rank`，未引入 SQL `bm25()`（约束块规则）。
+- 性能：`post_links(post_id)` 已有索引，`EXISTS` 相关子查询与 `feedSelect` 既有的 clicks / comment_count 子查询同级；未在百万级数据量下重新压测。
+
+### 118.3 真正的坑：首屏改了，SSE 增量会把顺序打乱
+
+- 首页是 SSR 首屏 + `/api/feed` 轮询 + `/api/feed/stream` SSE。只改服务端 ORDER BY，实时插入的新帖由客户端 `mergeFeedItems` 按 `published_at` 排，会插到可结算帖之前，用户看到的顺序与刷新后不一致。
+- 打通链路：`FeedPost.monetizable?`（`src/lib/types.ts`）→ `toFeedItems` 透传（`src/lib/feed-items.ts`）→ `FeedEvent.monetizable?`（`src/lib/bus.ts`）→ 三处 publish（`ingest.ts`、`app/admin/actions.ts`、`auto-review-runner.ts`）→ `mergeFeedItems` 排序（`src/lib/feed-merge.ts`，缺省按 0，置顶仍最高）。
+- 排序键必须一路带到客户端：这也是 `toFeedItems` 裁字段时唯一新增透传的字段（其余列表不用字段仍补默认值，避免 RSC flight 载荷膨胀）。
+
+### 118.4 测试与文档
+
+- `tests/queries.test.ts` 新增 2 例：老的可结算帖排在新的无转链帖之前（组内仍按时间倒序）、置顶帖即使不可结算仍排最前；同时断言 `listPosts` 返回 `monetizable` 0/1。
+- `tests/feed-merge.test.ts` 新增 2 例：增量合并的可结算优先与置顶不变量。目标测试 42/42、全量 `npm test` 850/850、typecheck 0、lint 0 error（3 既有 warning）、`verify:constraints` 0。
+- 本改动 3 个文件格式不合规，已单独 prettier 修正；仓库存量 11 个格式告警文件均不在本次 diff。
+- `docs/features/home.md` 不变量 1 原先写死「固定为 `is_pinned, published_at, id`」，属会误导下一次改动的过期口径，同提交更新为新排序并注明价格/FTS 分支差异。功能地图与代码不一致时以代码为准并同提交修正。
+
+### 118.5 本机 verify --full 的三处红，别当成 patch 失败
+
+- `build-context`：`git ls-files` 失败；把 PortableGit 的 `cmd` 加入 PATH 后转 exit 0。本机 node / git 均不在 PATH，验证前先把两个绝对路径目录放进 PATH。
+- `format`：11 个存量文件告警（`deploy/generate-secrets.mjs`、`scripts/check-emergency.mjs`、`src/lib/pdd-union.ts` 等），无一在本次 diff；只修本次改的文件，不越界改存量。
+- `build`：Turbopack 编译成功后在 TypeScript 阶段静默 exit 1，无错误行；清 `NODE_OPTIONS` 后仍失败。仓库历史 `build.log`（v0.9.11）同一形态；判定为本机存量构建环境阻断，冒烟/契约/E2E 因依赖 build 被跳过。据此不宣称放行、不写「已上线」，证据落 `artifacts/monetizable-rank-20261214/` 与 `artifacts/verify-20261214-235054.{json,log}`。
+
+### 118.6 可迁移判据
+
+1. 排序类需求先找全所有展示路径（SSR 首屏、搜索、价格排序、SSE/轮询增量），只改 SQL 的 `ORDER BY` 是半成品。
+2. 业务判据优先复用已有口径（此处 `provider<>''` 同时驱动详情页 `clicks_monetized`），避免两处口径漂移。
+3. 显式排序（价格 / 搜索相关度）的主键地位不可被隐式 boost 覆盖；新排序键只能降为次级键。
+4. 跨请求字段必须从 DB → DTO → 事件 → 客户端合并一路透传；可选字段缺省值要按「不 boost」处理。
+5. 功能地图里被改动的不变量必须同提交更新，否则下一位接手者按旧口径把代码改回去。
+6. 本机 `verify --full` 红时先分层：PATH 缺 git 造成 `build-context` 假红、存量格式告警、本机 build 静默失败都不是本次 patch 的失败；按历史 `build.log` 与 diff-scope 逐项证伪，不把环境红写成 patch 红，也不声称放行。
+
+### 118.7 一句话
+
+> 排序改动要同时改首屏 SQL 与 SSE 合并链路：判据复用 `provider<>''`，显式排序不被隐式 boost 覆盖，置顶与功能地图不变量不能破；本机 verify 的三类红逐项证伪，不伪造放行。
