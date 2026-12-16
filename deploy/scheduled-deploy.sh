@@ -222,6 +222,8 @@ fail() { log "FAIL $1"; rollback; exit 2; }
 
 # self-heal must not restart web while we swap backends
 date -u +%FT%TZ > "$MAINTENANCE"
+# 纵深兜底：任何退出路径都必须清掉维护标记，否则 self-heal 永久 SKIP（幂等）
+trap 'rm -f "$MAINTENANCE"' EXIT
 
 tar -czf "$CODE_BACKUP" \
   --exclude=./data --exclude=./node_modules --exclude=./.next \
@@ -234,8 +236,7 @@ docker images --no-trunc --format '{{.ID}}' ciying-xianbao:latest | head -1 > "$
 # owner/mode，避免 deploy 用户自备的包以 root 解出 setuid 文件形成提权。
 # tar -tvzf 第一列是 10 位权限串，第 4/7 位为 s/S 即 setuid/setgid。
 if tar -tvzf "$PKG" | awk '{ p = substr($1, 1, 10); if (substr(p,4,1) ~ /[sS]/ || substr(p,7,1) ~ /[sS]/) { print; found = 1 } } END { exit(found ? 0 : 1) }' | grep -q .; then
-  log "FAIL package contains setuid/setgid bits"
-  exit 2
+  fail "package contains setuid/setgid bits"
 fi
 # 不加 --keep-directory-symlink：tar 默认用真实目录替换既有目录符号链接，
 # 避免 APP_DIR 内遗留链接把 root 解包写出代码树。

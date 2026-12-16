@@ -161,6 +161,16 @@ async function sendBark(cfg: Config, p: PushPayload) {
   if (!res.ok) throw new Error(`Bark HTTP ${res.status}`);
 }
 
+/**
+ * ntfy 标题用 RFC 2047 encoded-word 传中文：
+ * Node 22 的 fetch 会拒绝原始非 ASCII 头值（ByteString / char > 255），
+ * 而 encodeURIComponent 会让 ntfy 端把中文显示成 %E4%B8%AD...。
+ * base64 字符集天然是 ASCII 且不含 CRLF，不会引入头注入。
+ */
+export function encodeNtfyTitle(title: string): string {
+  return `=?UTF-8?B?${Buffer.from(title, "utf8").toString("base64")}?=`;
+}
+
 async function sendNtfy(cfg: Config, p: PushPayload) {
   const topic = cfg.topic?.trim();
   if (!topic) throw new Error("缺少 ntfy topic");
@@ -168,7 +178,7 @@ async function sendNtfy(cfg: Config, p: PushPayload) {
   const res = await guardedFetch(`${server}/${encodeURIComponent(topic)}`, {
     method: "POST",
     headers: {
-      Title: encodeURIComponent(p.title),
+      Title: encodeNtfyTitle(p.title),
       Tags: "moneybag",
       Click: absolute(p.url),
     },
@@ -281,6 +291,11 @@ async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
       const status = (err as { statusCode?: number }).statusCode;
       if (status === 404 || status === 410) {
         await run(`DELETE FROM push_subscriptions WHERE endpoint = ?`, [sub.endpoint]);
+      } else {
+        // 只记状态码或错误名：endpoint / p256dh / auth 是推送凭据，绝不进日志
+        const name = (err as { name?: string }).name ?? "Error";
+        const reason = typeof status === "number" ? `HTTP ${status}` : name;
+        console.warn(`webpush 发送失败：${reason}`);
       }
     }
   }

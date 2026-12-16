@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { MIGRATIONS } from "../src/lib/migrations.ts";
+import { MIGRATIONS, runMigrations } from "../src/lib/migrations.ts";
+import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "../src/lib/schema.ts";
 import { openDatabase, type SqlJsCompat } from "../src/lib/sqlite-driver.ts";
+import type { Database } from "sql.js";
 
 /**
  * v21/v22（posts.expires_at / expiry_confidence）迁移的幂等性。
@@ -121,5 +123,24 @@ test("guard：老库缺列时返回 false（必须执行 ALTER）", () => {
   const db = oldDb();
   assert.equal(migration(21).guard?.(db as never), false);
   assert.equal(migration(22).guard?.(db as never), false);
+  db.close();
+});
+
+test("全新库：SCHEMA_SQL + runMigrations + POST_DEFAULTS_INDEX_SQL 后过期/失效索引都在", async () => {
+  // 复刻 db.ts:114/124/129/131 的真实调用顺序。全新库由 SCHEMA_SQL 直接建好
+  // expires_at/invalid_score，v21/v23 的 guard 会返回 true 跳过整条 sql 数组
+  // （含 CREATE INDEX），故两个部分索引只能由 POST_DEFAULTS_INDEX_SQL 兜底建出。
+  const db = openDatabase(":memory:");
+  db.run(SCHEMA_SQL);
+  await runMigrations(db as unknown as Database);
+  // 生产在 POST_DEFAULTS_INDEX_SQL 前还调用 ensureDefaults 补 post_links 两列；
+  // defaults.ts 含无扩展名 import 无法被 --experimental-strip-types 直接加载，
+  // 这里等价补列，保证本段索引 SQL 面对的表结构与生产一致。
+  db.run("ALTER TABLE post_links ADD COLUMN is_broken INTEGER NOT NULL DEFAULT 0");
+  db.run("ALTER TABLE post_links ADD COLUMN checked_at TEXT NOT NULL DEFAULT ''");
+  db.run(POST_DEFAULTS_INDEX_SQL);
+  const names = indexNames(db);
+  assert.ok(names.includes("idx_posts_expiry"));
+  assert.ok(names.includes("idx_posts_invalid"));
   db.close();
 });

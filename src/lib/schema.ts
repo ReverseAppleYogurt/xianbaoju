@@ -435,4 +435,9 @@ CREATE INDEX IF NOT EXISTS idx_links_broken ON post_links(is_broken, checked_at)
 CREATE INDEX IF NOT EXISTS idx_clicks_time ON link_clicks(created_at);
 CREATE INDEX IF NOT EXISTS idx_runs_time ON source_runs(started_at);
 CREATE INDEX IF NOT EXISTS idx_login_codes_created ON login_codes(created_at);
+-- 全新库的 SCHEMA_SQL 已直接建好 expires_at/invalid_score，v21/v23 迁移 guard 返回 true
+-- 会整段跳过 sql 数组（含建索引）；在此补齐，与 migrations.ts 的索引定义逐字一致。
+-- 老库已建过则 IF NOT EXISTS 成 no-op，无写放大（本段在 runMigrations 之后执行，列必然已存在）。
+CREATE INDEX IF NOT EXISTS idx_posts_expiry ON posts(expires_at) WHERE status = 'published' AND expires_at <> '';
+CREATE INDEX IF NOT EXISTS idx_posts_invalid ON posts(invalid_score) WHERE status = 'published';
 `;

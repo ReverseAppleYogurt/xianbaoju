@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 
-import { confirmByToken, pendingByToken } from "@/lib/email-subscribers";
+import { confirmByToken } from "@/lib/email-subscribers";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -12,16 +12,15 @@ export const runtime = "nodejs";
  */
 export async function GET(req: NextRequest) {
   const token = (req.nextUrl.searchParams.get("t") ?? "").trim();
+  // confirmByToken 对已确认 token 已幂等返回 true；false 就是无效/过期/已退订。
+  // 不能再拿 pendingByToken 兜底：那会让「未确认且已过期」显示确认成功，但 confirmed_at 并未写入。
   const ok = await confirmByToken(token).catch(() => false);
-  // 已确认过的重复点击也算成功（幂等），但已退订的 token 不再复活
-  const already = !ok && (await pendingByToken(token).catch(() => false));
 
-  const title = ok || already ? "订阅已确认" : "链接无效或已退订";
-  const body =
-    ok || already
-      ? `<h1>订阅已确认</h1><p>明天开始，每天早上会收到一封「今日精选」，只发最多人点开的 8 条线报。</p>
+  const title = ok ? "订阅已确认" : "链接无效或已退订";
+  const body = ok
+    ? `<h1>订阅已确认</h1><p>明天开始，每天早上会收到一封「今日精选」，只发最多人点开的 8 条线报。</p>
          <p style="color:#888;font-size:13px">不想看了？每封邮件底部都有一键退订。</p>`
-      : `<h1>链接无效或已退订</h1><p>确认链接不完整、已过期，或该邮箱已退订。可以回到订阅页重新提交。</p>`;
+    : `<h1>链接无效或已退订</h1><p>确认链接不完整、已过期，或该邮箱已退订。可以回到订阅页重新提交。</p>`;
 
   return new NextResponse(
     `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
@@ -32,7 +31,7 @@ export async function GET(req: NextRequest) {
 ${body}<p style="margin-top:24px"><a href="/" style="color:#1a6ee0">返回线报局</a></p>
 </body></html>`,
     {
-      status: ok || already ? 200 : 400,
+      status: ok ? 200 : 400,
       headers: {
         "Content-Type": "text/html; charset=utf-8",
         "Cache-Control": "no-store",

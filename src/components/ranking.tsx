@@ -31,6 +31,7 @@ export default function Ranking({ initial, limit = 20 }: { initial: RankRow[]; l
   useEffect(() => {
     if (cache.current[tab]) {
       setRows(cache.current[tab]);
+      setLoading(false);
       return;
     }
     let alive = true;

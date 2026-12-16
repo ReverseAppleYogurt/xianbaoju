@@ -180,3 +180,24 @@ test("订阅/退订共用 endpoint 白名单：只放行厂商推送域", async 
   assert.equal(allowed("http://fcm.googleapis.com/x"), false);
   assert.equal(allowed("not-a-url"), false);
 });
+
+test("ntfy 标题用 RFC 2047 base64 encoded-word：中文不 percent-encode，且不含 CRLF", async () => {
+  // push.ts 动态 import 必须在 before() 设置 DB_PATH 之后（同上一条测试）
+  const { encodeNtfyTitle } = await import("../src/lib/push.ts");
+  const prefix = "=?UTF-8?B?";
+  const decode = (encoded: string) =>
+    Buffer.from(encoded.slice(prefix.length, -2), "base64").toString("utf8");
+
+  const zh = "线报局：[显卡] 今日精选";
+  const encoded = encodeNtfyTitle(zh);
+  assert.ok(encoded.startsWith(prefix), `应有 RFC 2047 前缀，实际：${encoded}`);
+  assert.ok(encoded.endsWith("?="));
+  assert.equal(decode(encoded), zh, "base64 解码后必须还原中文原文");
+  assert.equal(encoded.includes("%"), false, "不能再把中文写成 %E4%B8%AD...");
+  assert.equal(/[\r\n]/.test(encoded), false, "base64 不含 CRLF，不能引入头注入");
+
+  const ascii = "Weekly digest 2026-12-16";
+  const asciiEncoded = encodeNtfyTitle(ascii);
+  assert.equal(decode(asciiEncoded), ascii, "ASCII 标题也应正确往返");
+  assert.equal(/[\r\n]/.test(asciiEncoded), false);
+});

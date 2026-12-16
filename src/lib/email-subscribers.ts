@@ -105,11 +105,21 @@ export async function confirmByToken(token: string): Promise<boolean> {
 /** token 是否有效且处于「待确认」状态（确认页渲染用）。 */
 export async function pendingByToken(token: string): Promise<boolean> {
   if (!/^[0-9a-f]{48}$/.test(token)) return false;
-  const row = await one<{ confirmed_at: string | null; unsubscribed_at: string | null }>(
-    `SELECT confirmed_at, unsubscribed_at FROM email_subscribers WHERE token = ?`,
-    [token]
+  const row = await one<{
+    confirmed_at: string | null;
+    unsubscribed_at: string | null;
+    created_at: string;
+  }>(`SELECT confirmed_at, unsubscribed_at, created_at FROM email_subscribers WHERE token = ?`, [
+    token,
+  ]);
+  // 与 confirmByToken / purgeUnconfirmed 同一口径：只有未退订、未确认且仍在 30 天
+  // 有效期内的 token 才算 pending，过期或已确认的都不应再显示成可确认状态
+  return Boolean(
+    row &&
+    !row.unsubscribed_at &&
+    !row.confirmed_at &&
+    row.created_at >= stampMinutesAgo(CONFIRM_TTL_DAYS * 24 * 60)
   );
-  return Boolean(row && !row.unsubscribed_at);
 }
 
 /** 退订（幂等）：只置 unsubscribed_at，行保留用于防止再次误发。 */

@@ -263,3 +263,25 @@ test("digest 模板：纯文本含退订链接，HTML 转义标题防注入", ()
   assert.match(html, /&lt;script&gt;/);
   assert.match(html, /unsubscribe\?t=abc/);
 });
+
+test("pendingByToken 只认有效且待确认：过期/已确认均 false，fresh 未确认仍 true", async () => {
+  await freshDb();
+  // 与「确认链接 30 天有效」同一口径：40 天前的未确认行视为已过期
+  const stale = await subs.subscribeEmail("stale-pending@example.com");
+  if (stale.status === "invalid") throw new Error("不应 invalid");
+  await db.run(`UPDATE email_subscribers SET created_at = ? WHERE email = ?`, [
+    new Date(Date.now() - 40 * 86_400_000 - 8 * 3600_000)
+      .toISOString()
+      .slice(0, 19)
+      .replace("T", " "),
+    "stale-pending@example.com",
+  ]);
+  assert.equal(await subs.pendingByToken(stale.token), false, "过期未确认 token 不再是 pending");
+
+  const fresh = await subs.subscribeEmail("fresh-pending@example.com");
+  if (fresh.status === "invalid") throw new Error("不应 invalid");
+  assert.equal(await subs.pendingByToken(fresh.token), true, "fresh 未确认仍为 pending");
+
+  assert.equal(await subs.confirmByToken(fresh.token), true);
+  assert.equal(await subs.pendingByToken(fresh.token), false, "已确认 token 不再是 pending");
+});
