@@ -5816,3 +5816,147 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 117.9 一句话
 
 > 「商品不在推广中」先只读拿到业务码再删；删帖必须同事务写指纹黑名单止住删-采-删；CI 绿不等于上线，锚点只认服务器现场。
+
+## 一百一十九、第二轮全局扫描的 6 处修复与上线：证伪优先、RFC 2047 头编码、guard 跳过整段 SQL、部署标记泄漏与同 SHA 证据（2026-12-16）
+
+### 119.1 扫描与证伪：10 候选 → 6 确认 / 2 证伪 / 2 在飞
+
+- 第一轮已覆盖采集/统计/转链等，第二轮针对第一轮未覆盖的四个域：前端交互、后台管理、通知订阅日报、DB 迁移与部署运行时。4 路只读 Reader + 2 路独立 Certify（A 组 admin/部署/迁移，B 组通知/前端）。
+- Reader 提出 10 条候选（P2×5 / P3×5），经独立证伪：6 条确认（3 P2 + 3 P3）、2 条证伪、2 条属在飞文件仅参考。
+- 证伪剔除 1：**admin 源调试页 SSRF 是假阳性**。真闸在 `fetchers.ts` 的 `assertPublicUrlDeep`（`fetchText` + 重定向逐跳 + cookie），`safeExternalHref` / `isAllowedUrl` 是 `/go` 转链白名单而不是抓取安全控制；套到采集源会把 `news.ixbk.net` 等合法源误杀。审计不能把相邻白名单当安全闸。
+- 证伪剔除 2：**post-dwell 漏报是假阳性**。项目未开 `cacheComponents`，App Router 动态段导航会重挂载页面，`sent` ref 不跨帖复用；不能把布局级 `key={pathname}` 外推到页面级组件。
+- 在飞文件 2 条（admin `actions.ts` enforce 自审缓存失效、`TYPE_LABEL` 原型链 500）只记录不碰，交并发会话。
+
+### 119.2 通知域三处
+
+- **ntfy 标题乱码（P2）**：`src/lib/push.ts:171` 原为 `Title: encodeURIComponent(p.title)`，ntfy 端把中文显示成 `%E4%B8%AD...`。根因是 Node 22 `fetch` 拒绝原始非 ASCII 头（ByteString / char>255），`encodeURIComponent` 是错误 workaround，**不能只删编码**（会让 fetch 抛错）。ntfy 官方支持 RFC 2047，改导出纯函数 `encodeNtfyTitle()` 返回 `=?UTF-8?B?<base64>?=`，base64 字符集天然无 CRLF 不引入头注入；Bark 的 URL 路径段编码不动。
+- **订阅过期 token 假成功（P2）**：`src/app/api/subscribe/confirm/route.ts` 的 `already = !ok && pendingByToken(token)` 是反逻辑——`confirmByToken` 对已确认 token 已幂等返回 true，`already` 唯一可达场景就是「未确认且已过期」。删除 `already`、三处 `ok || already` 改 `ok`；`src/lib/email-subscribers.ts:112` 的 `pendingByToken` 同步收紧为「未退订 + 未确认 + 30 天内」，与 `confirmByToken`/`purgeUnconfirmed` 同口径。
+- **WebPush 失败静默（P3）**：`src/lib/push.ts:280` catch 只处理 404/410；其余错误（401/413/429/网络）加脱敏 `console.warn`，只记状态码或 `err.name`，绝不打印 endpoint/keys/p256dh/auth；不改 404/410 删除逻辑与 `if(!ok) throw` 语义。
+
+### 119.3 基础设施域三处
+
+- **部署标记泄漏（P2）**：`deploy/scheduled-deploy.sh:237-238` 的 setuid/setgid 门命中后裸 `exit 2`，绕过 `fail()`→`rollback()`→`rm -f "$MAINTENANCE"`，维护标记与拒包双滞留、`self-heal.sh` 每次 SKIP。改为 `fail "package contains setuid/setgid bits"`，并在建标记后加 `trap 'rm -f "$MAINTENANCE"' EXIT` 兜底。该脚本属信任根文件，但基线 `e7bbca8` 已有未过期人类审批（`approvalCovers` 从 base 读，2026-12-31 到期），改它门禁合法；仍保持最小改动。
+- **全新库缺 2 索引（P3）**：`src/lib/migrations.ts:764` 的 guard=true 会跳过整条 sql 数组（含 CREATE INDEX）。全新库列由 `SCHEMA_SQL` 建好 → v21/v23 guard 返回 true → `idx_posts_expiry`/`idx_posts_invalid` 永不建。修法：把两条 `CREATE INDEX IF NOT EXISTS` 放进 `src/lib/schema.ts:428` 的 `POST_DEFAULTS_INDEX_SQL`（`db.ts:131` 在 `runMigrations` 之后执行，列必存在；老库已建则 no-op）。回归测试用内存库复刻「SCHEMA_SQL → runMigrations → 补 post_links 两列 → POST_DEFAULTS_INDEX_SQL」；Validator 在内存里剔除两条 CREATE INDEX 后断言必红，证明不是恒真空测试。
+- **ranking loading 卡 true（P3）**：`src/components/ranking.tsx:32` 缓存命中分支缺 `setLoading(false)`；从缓存 tab 切到未缓存 tab 再切回时，`alive=false` 让旧 fetch 的 `.finally` 不复位。补一行即可，无已登记组件测试框架，靠类型检查与容器产物核对。
+
+### 119.4 多角色契约与本地门禁
+
+- 角色契约：派发前 `validate-agent-task.mjs --dir` = `RESULT files=4 failed=0`（2 coder + 2 validator 一对一互指、agent 不同）；实现与校验分离。
+- 2 名独立 Validator 各复核 3 处，6/6 PASS；都做了可证伪而非橡皮图章。
+- 本地门禁：`verify:constraints` PASS（4 条既有 cjx8 warn）、`npm test` 851→rebase 后 860/860、typecheck 0、lint 0 error / 3 既有 warning、8 个改动 TS 文件 prettier 0、`git diff --check` 0、`check-diff-scope --json` `ok:true / violations:[]`。
+- 只改 9 个文件；主 checkout 的 11 个在飞脏文件未碰。Root 兜底修格式：notify coder 引入 `email-subscribers.ts` 1 处 prettier 告警，Root 机械格式化后复验测试/typecheck。
+
+### 119.5 并发推进、上线与同 SHA 证据
+
+- 推送时 `origin/master` 已被并发会话推进（e7bbca8 → 63c9320，affiliate 21 文件），把修复 rebase 到新基线（无冲突，9 文件无重叠）后重跑全部门禁再推；最终 `c962617` 快进 master。
+- 同 SHA 证据：CI `MODE=full OK=True 16/16 FAILED=0 GIT_COMMIT=c962617`；Docker、E2E、CD 均 success；`cd-meta` 的 target/ci/manifest/anchor 全对齐 `c962617`；`scheduled-deploy.last` `ok=1 active=ciying-web`；`verify-deployment RESULT: PASS`。
+- 真机只读验收：`/api/health` 200、首页与详情 200、`bluegreen.active=ciying-web|3000`、容器源码与 `.next` 产物确认改动已编入（含 ranking 编译形态 `d(!1)`）。
+- 网络：GitHub 443 曾持续 reset/超时，push 重试到恢复；`ls-remote` 瞬断时用推送回执 + CD 证据交叉确认远端 SHA，不把网络失败当代码失败。
+
+### 119.6 Security audit 红是外部 advisory，不是本次回归
+
+- `semver 7.0.0–7.8.5` moderate ReDoS（GHSA-rfgr-cjwv-66j6）导致 `npm audit --omit=dev --audit-level=moderate` 失败；上一版 master `63c9320` 的同一 Security audit 也失败，证明是外部 advisory 库更新后的存量问题，本轮未改依赖。
+- `constraints.json` 的放行硬门禁是 `ci.yml` + `docker.yml` 双绿与证据包锚点对齐；Security audit 属独立巡检（方案 B #55），红即留 JSON 证据。不要为让它变绿而擅自升级依赖；按流程提建议（lockfile 升 semver 7.8.6）。后续并发会话已在 `d15b408` 完成该修复。
+
+### 119.7 可迁移判据
+
+1. 审计候选必须独立证伪到真正的执行层（HTTP/DB）；相邻白名单、布局级 key 不能外推成页面级结论。
+2. 头编码先分「库拒绝原始 UTF-8」与「服务端要什么」：Node fetch 拒非 ASCII 头时用 RFC 2047 base64，不要删编码也不要 percent-encode。
+3. 迁移 guard 只查一列时，不要在同一 sql 数组混入别的 DDL；guard 命中会跳过整段数组，新库路径要有独立索引断言。
+4. 信任根文件改动前先查 base 里是否有未过期人类审批；有则合法但保持最小，没有则先补审批条目。
+5. 上线证据只认同 SHA 且四 SHA 对齐；并发推进 master 时先 rebase 重跑门禁再推。
+6. 外部 advisory 导致的 audit 红要与本次回归区分（对比上一版 master 的同一 run），不擅自升级依赖。
+7. 测试必须可证伪：内存里撤销修复后断言必红，才是有效回归测试。
+
+### 119.8 一句话
+
+> 第二轮扫描 10 候选证伪后修 6 处并上线 c962617：SSRF/dwell 假阳性靠核对执行层剔除；ntfy 用 RFC 2047、订阅删反逻辑 already、新库索引移出 guard、部署脚本 fail+trap、ranking 补 setLoading；同 SHA 四路绿 + 锚点对齐，Security audit 红是外部 semver advisory 非本次回归。
+
+## 一百二十、不提权转链收益扩容：只读多角色先证伪、淘宝物料扩面、京东定向回填 81 条与 semver 审计修复（2026-12-16）
+
+### 120.1 用户目标与边界
+
+- 2026-12-16 用户要求「多角色 agent，深度分析转链，不提权，如何实现京东、淘宝转链，给网站赚取佣金收入」；随后「同意，批准，多角色 agent 开工」「继续，然后汇报」「记录经验」。
+- 不提权红线保持不变：不申请淘宝权限包、不启用京东 `sceneId=2`、不把上游归因链（`u.jd.com`/`3.cn`/`m.tb.cn`/`s.click`/`uland`/`p.pinduoduo.com`）当 `target_url`、不猜 method、不改 `sceneId`、不放宽既有测试断言。
+- 可做的只有两条已跑通路径：京东 `sceneId=1` 的短链/活动页/京粉 detail 经 `promotion.common.get` 换我方 `union-click.jd.com`（`subUnionId=post_<id>`）；淘宝 27939 已批物料接口的独立广告位（`/c/<slug>` → `/link/<token>` → `uland.taobao.com`，adzone 归因）。
+
+### 120.2 只读多角色分析：Reviewer 把初稿「打回」的三类错误
+
+- 角色：5 个只读 Reader（京东链路 / 淘宝链路 / 站内触点 / 历史经验 / 生产只读）+ 独立 Reviewer + 独立 Supervisor；契约走 `validate-agent-task.mjs --dir`（8/8）。Root 只汇总、不改主项目、不写生产；生产查询用 `file:/srv/xianbaoju/data/zhxb.db?mode=ro` URI。
+- Reviewer 初判**不通过**并纠正：
+  1. 京东缺口「107,783 内容命中 − 106,954 = 829，主要来自 3.cn」口径错误：`content LIKE '%3.cn%'` 命中 625 帖 `tb3.cn` 噪声；合并 `jd.com ∪ 3.cn-like` 的真实缺口是 1,555 帖 = 可转 u/pro 形态 105 + 真实 `3.cn/` 88 + `tb3.cn` 615 + 上游 `union-click` 277 + item SKU 29 + 其余不可转/文本提及。覆盖率必须写分母（仅 `content LIKE '%jd.com%'` 时 99.23%，并集 98.57%）。
+  2. 把 `provider=''` 点击 1,686 次 vs `jd` 971 次当「最大 CTA 泄漏」证据错误：其中 1,701/1,706 次去来源页（news.ixbk / cjx8 / weibo / smzdm），商品域仅 5 次；`provider=''` 商品域行 1,677 行（JD 仅 13 行，大头是拼多多/淘宝未启用平台）。
+  3. `@昵称` / 全角标点对 `jingfen.jd.com/detail/<ID>.html` 实际**不影响**（正则止于 `.html`），受影响的只是 `item`/`pro` 直链（item 被丢弃、pro 的 materialId 被污染）；`u.jd.com` 8 位 token 是既有测试锁定拒绝，属形态边界而非「未验证假设」。
+- 判据：`content LIKE` 统计先查子串噪声域；点击数必须按 host 拆分；改代码前先用纯函数实测假设，不把 Reviewer 的「可能」写成事实。
+
+### 120.3 生产只读事实（2026-12-16 快照）
+
+- `posts≈298,966`、`post_links≈496,855`；`provider='jd'` 197,894 条 / 106,993 帖（target host 100% `union-click.jd.com`）；`provider='tb'=0`、`provider='pdd'=0`；内容含淘宝/天猫域 102,345 帖且 0 转化。
+- `stat_events` 中 `ui_click + extra LIKE '%tb-material%'` 仅 **9 次**（全部近 7 天、`target_type=link`、`path=/link`）；无曝光埋点，不能据此断言曝光低或 CTR 低。
+- 开关（只读非敏感键）：`JD_UNION_ENABLED=1`/`SCENE_ID=1`；`TB_UNION_ENABLED`/`METHOD` 为空；`TB_MATERIAL_ENABLED=1` + `METHOD=taobao.tbk.dg.material.optional.upgrade`；`PDD_UNION_ENABLED` 为空，且 `PDD_UNION_CLIENT_ID/CLIENT_SECRET/PID` 四个键存在但**值全为空**——「键存在」不等于「凭据就绪」，必须按掩码/长度查值，不能照文档写「凭据已齐只差开关」。
+- 生产锚点 `e7bbca8`（部署 2026-12-16T02:54:00Z）；当前镜像只打包 `scripts/backup.mjs`，不含 `scripts/affiliate-backfill.mjs`/`affiliate-report.mjs`；但容器内 `/app/src/lib/*.ts` 存在且 node v22.24.0 可用 `--experimental-strip-types` 直接 import（有 MODULE_TYPELESS 警告但能跑）。
+
+### 120.4 P0 上线：淘宝物料扩面 + 京东工具修补 + CTA 标签收口（提交 63c9320）
+
+- 淘宝物料位（同一 27939 已批接口，不新增权限）：
+  - `tb-material-keyword.ts`：新增静态 `CHANNEL_CATEGORIES`（频道 slug → 6 个白名单品类之一）与默认 `home`（家居收纳），`materialSlotForCategory/ForChannel/defaultMaterialSlot` 始终返回白名单 category+固定词；原始 slug/用户输入绝不进 API。
+  - 挂载面：频道 `/c/[slug]` 无 `?category=` 也渲染，从 Feed 之后移到 `FilterBar` 与 `Feed` 之间（首屏可见）且 `limit=8`；首页同样挂在 FilterBar 与 Feed 之间；搜索页仅 `category` 命中白名单时挂载且绝不传搜索词 `q`；详情页挂在 `</article>` 后、评论前（`limit=4`，支持 `?hideAds=1`）。
+  - 缓存内确定性轮换 `rotateTbMaterialPicks`（FNV-1a，无模块级状态）；缩略图仅在 `canOptimize(pictUrl)` 通过时经 `imgProxyUrl` 生成同源 `/api/img?u=&s=`（CSP 是 `img-src 'self' data:`，不能直连 alicdn）；缺/非法 `category` 时组件 fail-closed 返回 null（不请求、不产 legacy 无归因 token）；失败日志只输出固定前缀+错误类别（不打印 keyword/密钥/sign）。
+  - 修订了 `docs/features/affiliate.md` 原「搜索页不挂载」不变量（经用户批准），且 `hideAds` 仍整块不渲染、广告标注与 sponsored 保留。
+- 详情页「推广」标签：新增 `shouldShowPromotionTag(provider)`，只在 `provider` trim 非空时渲染；`isMonetizableTarget`/`partitionCtaLinks` 与 `tests/lib.test.ts` 既有断言未改（`post-detail.md` 正文口径本就包含商品域原链）。
+- 京东与工具：
+  - `parseJdShortLinks` 输入层对官方 host 做 `http→https` + `stripShopMention`（覆盖 `pro(.m).jd.com/mall/active/...` 尾部 `@昵称`）；`JD_DIRECT_RE`/`JD_JINGFEN_RE` 全角标点与 inbound 对齐；`extractJdMaterialId`/`isJingfenDetailUrl`/`isJdLandingPage` 的 https-only 断言零改动。
+  - `affiliate-backfill.mjs`：`%3.cn%` 收紧 `%://3.cn/%`（避开 `tb3.cn`），补 `item.m/pro.m/jingfen.m.jd.com`，`HAS_SOURCE_URL` 时同组匹配 `source_url`。
+  - `affiliate-check.mjs`：输出 `TB_MATERIAL_*` 状态；`JD_UNION_SCENE_ID=1` 未显式传 `AFFILIATE_TEST_MATERIAL` 时提示并 exit 2（不再默认拿主站 SKU 撞 2001707）。
+  - `affiliate-report.mjs`：订单查询 `v=2.0`/UTC → `v=1.0` + 北京时区 `formatJdTimestamp`。
+- 上线与验收：CI 49717638199 / Docker 49717638363 / E2E 49717638298 success；CD 49718021209 success，anchor `e7bbca8→63c9320`；生产内网只读验收首页 8 个唯一 `/link/` token、`/c/baicai`（无 category）8 个、`/p/462661` 4 个，三页 `?hideAds=1` 均 0 个；抽 token `/link/...` → 302 `uland.taobao.com`；公网首页 200。
+- 插曲：同 SHA 的 Security audit 49717638274 失败（`semver` via `sharp` 的 moderate ReDoS），与本轮未改依赖的提交无关，但必须后续修。
+
+### 120.5 P1 与并发 rebase：转化优先分层、扫描窗口、--ids、semver 修复（提交 d15b408）
+
+- `parseJdShortLinks` 截断分层：tier0（u.jd.com/活动/京粉 detail）→ tier1（item SKU）→ tier2（`3.cn` 等 unsupported），各层内按正文 index 返回、返回字段不变；8 条 SKU 不再饿死第 9 条可转活动/京粉。
+- `affiliate.ts`：`INBOUND_SCAN_LIMIT=64` 只扩大正文 URL 扫描窗口，仍只对 known shortener/同源中转页解析，resolver 调用硬上限保持 `AFFILIATE_MAX_LINKS=8`、输出上限不变。
+- `affiliate-backfill.mjs --ids`：逗号/空白分隔正整数、去重、≤500；非法/空/超限在 `new Database` 之前 exit 2；SQL 仅追加 `AND id IN (?,...)`，不绕过 `status='published'`/候选模式/幂等判重/LIMIT。
+- `package.json` overrides 增 `"semver": "^7.8.6"` + lockfile 解析 7.8.6（`sharp@0.35.5` 生产依赖链；同时把嵌套旧 semver 6.x 归一）；依赖变更触发 CI 的 npm audit 步骤并通过，Security audit 随之转绿。
+- 并发：推送 master 时 `non-fast-forward`（并发会话已推 `c962617`），先 `fetch` 确认无文件重叠后 `rebase origin/master`（无冲突），重跑门禁再快进推送；**绝不用 --force**。
+- 同 SHA 上线：CI 49738387711、Docker 49738388018、E2E 49738387754、Security audit 49738387656、CD 49738878405 全 success；anchor `c962617→d15b408`，active `ciying-web-g|3001`，health 200；本地完整测试 861/861。
+
+### 120.6 生产定向回填 205 → 81 条（写前快照 + 容器内执行 + 快照 diff）
+
+- 只读查询：`published`、无 `provider='jd'` 行、正文含 u.jd/pro(.m)/jingfen(.m) 或 `://3.cn/` → **205 帖**（u/pro/jingfen 119 + 3.cn 86）；ID 落盘 `artifacts/aff-p1-gap-ids.txt`。
+- 写前快照：`/var/lib/xianbaoju/xbj-aff-p1-post-links-before-20261216.json`（205 行全字段）；快照时 `post_links=501,088`，`provider='jd'=199,293`。
+- 执行通道：`docker cp /srv/xianbaoju/scripts/affiliate-backfill.mjs ciying-web-g:/app/scripts/...`，host/容器 SHA256 一致（`229ecde3...`），`docker exec -w /app -e DB_PATH=/app/data/zhxb.db ciying-web-g node --experimental-strip-types ... --ids ... --limit 500`（容器 env 内 `JD_UNION_ENABLED=1`/`SCENE_ID=1`）；完成后 `rm` 容器副本（`/app/scripts` 只剩 `backup.mjs`）。
+- 结果：
+  - dry-run：`converted=76 unresolved=109 failed=12 duplicate=0`（未写库）。
+  - `--apply`：**`converted=81 unresolved=104 failed=12 duplicate=0 写入=81 写失败=0`**。
+  - 写后快照 diff：受影响帖 `post_links` 205→286 行，**新增 81 行、修改 0 行**，全部 `provider='jd'` 且 target host=`union-click.jd.com`（81/81）。
+  - 抽样 `/go/661636`、`/go/661637`、`/go/661638` 均 302 → `union-click.jd.com`（localhost 请求被统计排除）。
+  - 残量 104 unresolved + 12 failed（scene2_required 主站 SKU、3.cn 落到 SKU/非活动页、2001104 等）不盲重试、不改 sceneId。
+- dry-run 76 vs apply 81 的差异来自两次运行之间商品推广状态/并发新帖变化，报告以 apply 与快照 diff 为准。
+- 对账报表真机只读：容器内跑 `affiliate-report.mjs --days 7`，配置段显示京东启用、PDD/TB 未启用；本地账 `已转链=199,375 / 累计点击=2,754`；京东订单段返回「近 7 天没有订单（或接口未返回 skuList）」，**未出现网关报错**；空结果不能证明零成交，需联盟后台按 `post_<id>` 核对（或再查响应 wrapper/skuList 结构）。
+
+### 120.7 操作坑与细节
+
+- PowerShell 5.1 不支持 `ConvertFrom-Json -AsHashtable`；本地 npm 需用 `node_modules/npm/bin/npm-cli.js` 绝对路径；worktree 的 `node_modules` 是 junction 指向主项目，`npm install --package-lock-only --ignore-scripts` 只改 lockfile，避免污染共享 node_modules。
+- 远端复杂脚本用 base64 经 stdin 进 `bash -s` / `docker exec -i sh -s`，或 Python base64 → `python3 -`；PowerShell 引号/转义与中文编码会打碎内联 SSH 命令，输出以 ASCII JSON/退出码为准。
+- 容器内 `node --experimental-strip-types` 可直接 import `/app/src/lib/*.ts`（仅警告 `MODULE_TYPELESS_PACKAGE_JSON`），是生产回填/报表免改镜像的可行通道；但生产镜像默认只带 `backup.mjs`，需 docker cp 并事后清理。
+- CD 蓝绿切换期间 active 先指向新容器、anchor 后更新；以 `.deploy-anchor` + `/api/health` 最终状态为准，不要在切换窗口误判失败。
+- 主 checkout 有 11 个并发未提交文件，本轮全程在独立 worktree 操作、未触碰主 checkout；文档章号取 120（118/119 在各自 docs 分支），且 docs 分支基于 origin/docs/exp119（含 790ca88）避免与 ch119 冲突。
+
+### 120.8 可迁移判据
+
+1. 「键存在」≠「已配置」：生产 env 先看键值与长度（掩码），别照历史文档写「凭据已齐」。
+2. `content LIKE '%3.cn%'` 会命中 `tb3.cn`；任何域名 LIKE 统计都要查子串噪声，覆盖率必须写分母。
+3. 点击数按 host 拆分：`provider=''` 点击大头是来源页原文，不是商品 CTA 泄漏；`isMonetizableTarget` 的商品域空 provider 口径被测试与文档锁定，改 UI 标签不等于改判定。
+4. 先用独立 Reviewer 证伪只读分析，再立项改代码；不变量（搜索页挂载/固定词来源）要先改文档并取得人工批准。
+5. 提曝光优先在既有已批接口内改挂载位置/条数/轮换/静态固定词映射；广告归因类目必须随 token 传入，缺 category 要 fail-closed。
+6. CSP `img-src 'self' data:` 下，外部商品缩略图必须走同源 `/api/img` 代理；直连 alicdn 会全破图。
+7. 生产回填固定套路：只读查缺口 → 写前快照受影响行 → `--ids` 定向 + dry-run → apply → 快照 diff（新增/修改/目标 host）→ `/go` 302 抽样 → 清理容器临时脚本；`--ids` 仍受既有 WHERE 约束。
+8. 依赖审计与代码回归分开定性；override 修复 `semver` 后 CI audit 与 Security audit 才转绿；推送前 `fetch` + `rebase`，并发推进 master 时绝不 force。
+9. 对账报表参数修复（v1.0 + 北京时间）只证明请求不再报错，不证明有成交；空结果要回后台核对后再下结论。
+
+### 120.9 证据与残量
+
+- 代码提交：`63c9320`（P0，21 文件）、`d15b408`（P1 + semver，9 文件）；CI/Docker/E2E/Security/CD run ID 见 §120.4–§120.5。
+- 证据文件：`artifacts/affiliate-deep-analysis-20261216.md`、`artifacts/affiliate-impl-20261216-evidence.md`、`artifacts/affiliate-p1-20261216-evidence.md`、`artifacts/aff-p1-gap-ids.txt`、`artifacts/aff-p1-gap-ids.json`；任务契约目录 `artifacts/agent-tasks/aff-deep-20261216/`、`aff-impl-20261216/`、`aff-p1-20261216/`。
+- 残量：拼多多 4 个 env 键为空（待人类提供凭据后备份 env→开开关→单条 dry-run）；剩余 P1（3.cn 原短链 `/jump` 别名匹配需新存储/迁移、CTA primary 上限与 `is_broken` 次级排序、`clicksMonetized` 指标与后台标签）；京东订单报表空结果需后台核对；`scripts/affiliate-backfill.mjs --ids` 只处理 u/pro/jingfen 与 3.cn 当前形态，不覆盖未验证的 3.cn 直传等假设。
