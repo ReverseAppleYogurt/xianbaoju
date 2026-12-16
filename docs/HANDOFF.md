@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=e3e2f98 branch=master generated=2026-12-14T15:03:27.213Z -->
-- 采集时间：`2026-12-14T15:03:27.213Z`
-- 采集时 HEAD：`e3e2f98`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+<!-- head=e65d8af branch=master generated=2026-12-16T12:01:21.965Z -->
+- 采集时间：`2026-12-16T12:01:21.965Z`
+- 采集时 HEAD：`e65d8af`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
 - 工作树：0 个改动（干净）
-- 本地最新验证：`artifacts/verify-20261209-233203.json` mode=`quick` ok=`true` commit=`f71b825`；无失败步骤
+- 本地最新验证：`artifacts/verify-20261214-235054.json` mode=`full` ok=`false` commit=`ae007da`；失败步骤：format(1)、build(1)
 - 最近提交：
-  - `e3e2f98` 2026-12-14 17:23:15 +0800 docs(experience): ch117 purge 2001104 posts and deleted fingerprint blacklist (2026-12-14)
-  - `120e603` 2026-12-14 15:50:49 +0800 feat(ingest): block re-ingest of physically deleted posts
-  - `4b02de5` 2026-12-13 19:38:15 +0800 fix(affiliate): align cfe/risk_handler and admin upstream-link filters (P3)
-  - `dd6137b` 2026-12-13 18:04:25 +0800 docs(experience): 第一百一十六章 海外异常访问先证伪/精准反滥用/robots单一来源/fast-forward上线（2026-12-13）
-  - `0b57590` 2026-12-13 17:48:47 +0800 defense(robots): reject abusive/SEO-scraper UAs in AI_TRAINING_CRAWLERS
+  - `e65d8af` 2026-12-16 19:53:25 +0800 docs(experience): ch121 global audit, perf index fix and governance inventory
+  - `a04306c` 2026-12-16 19:50:38 +0800 Merge branch 'docs/exp118-monetizable-rank-20261215' into docs/exp118-120-merge-20261216
+  - `7232347` 2026-12-16 19:49:12 +0800 Merge branch 'docs/exp120-affiliate-revenue-20261216' into docs/exp118-120-merge-20261216
+  - `bc0c678` 2026-12-16 19:47:30 +0800 fix(audit): monetizable index perf, feed state/cursor, host allowlist, admin hardening
+  - `59bde7b` 2026-12-16 18:10:30 +0800 feat(feed): monetizable-first default ranking and SSE parity
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
