@@ -6008,3 +6008,50 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 代码提交：`63c9320`（P0，21 文件）、`d15b408`（P1 + semver，9 文件）；CI/Docker/E2E/Security/CD run ID 见 §120.4–§120.5。
 - 证据文件：`artifacts/affiliate-deep-analysis-20261216.md`、`artifacts/affiliate-impl-20261216-evidence.md`、`artifacts/affiliate-p1-20261216-evidence.md`、`artifacts/aff-p1-gap-ids.txt`、`artifacts/aff-p1-gap-ids.json`；任务契约目录 `artifacts/agent-tasks/aff-deep-20261216/`、`aff-impl-20261216/`、`aff-p1-20261216/`。
 - 残量：拼多多 4 个 env 键为空（待人类提供凭据后备份 env→开开关→单条 dry-run）；剩余 P1（3.cn 原短链 `/jump` 别名匹配需新存储/迁移、CTA primary 上限与 `is_broken` 次级排序、`clicksMonetized` 指标与后台标签）；京东订单报表空结果需后台核对；`scripts/affiliate-backfill.mjs --ids` 只处理 u/pro/jingfen 与 3.cn 当前形态，不覆盖未验证的 3.cn 直传等假设。
+
+## 一百二十一、再一轮全局工程管理 / Bug 扫描 / 性能优化：排序索引回归、软导航状态与游标、Host 白名单、后台原型链与迁移触发器（2026-12-16）
+
+### 121.1 开工与多角色分工
+
+- 开工前读规则与经验（AGENT-CODING-STANDARD v3.1 / AGENTS / constraints / HANDOFF / 经验录第 105 章方法：只读审计先证伪到执行层，生产事实与代码事实分开）。
+- 角色契约目录 `artifacts/agent-tasks/global-audit-20261216`，`validate-agent-task.mjs --dir` 10/10 PASS：4 个只读 Reader（治理 / 数据与性能 / 安全与后端 / Web 与 SEO）+ 3 组 Coder↔Validator 互指修复线；3 个独立 Validator 全部 PASS。
+- 审计基线从 `origin/master 59bde7b` 开始；顺手补推了上一轮被 GitHub 443 阻断的 ch118 排序提交（59bde7b 同 SHA CI/Docker/E2E/Security/CD 全 success）。修复提交 `bc0c678`。
+
+### 121.2 P1 性能回归：新排序键把旧索引变成全表排序
+
+- 59bde7b 把列表默认排序改成 `is_pinned DESC, monetizable DESC, published_at DESC, id DESC`，但 `monetizable` 是 `feedSelect` 里的相关 `EXISTS` 计算列，SQLite 无法用 `idx_posts_status_pin` 满足排序，退化为扫描全部 published 行 + 4 个相关子查询 + TEMP B-TREE。20k/30k 内存基准实测慢 50–100 倍。
+- 修法：`posts.monetizable INTEGER NOT NULL DEFAULT 0` 物化列；migrations v43 guard 探列、ALTER + 从 `post_links.provider <> ''` 回填；`POST_DEFAULTS_INDEX_SQL`（新老库开机必执行）建三条幂等索引 `idx_posts_status_pin_mon` / `idx_posts_channel_pin_mon` / `idx_posts_status_id` 与三个触发器（AFTER INSERT / AFTER UPDATE OF provider,post_id / AFTER DELETE 按帖子重算 EXISTS），避免 guard 跳过迁移 SQL 时漏建索引/触发器；`feedSelect` 改 `p.monetizable AS monetizable`、排序改 `p.monetizable DESC`。
+- 实测：20k 帖 63.47ms → 0.43ms（149x），30k 帖 102.49ms → 0.44ms（236x）；EXPLAIN 走 `idx_posts_status_pin_mon` 无 TEMP B-TREE；频道查询命中 `idx_posts_channel_pin_mon`；物化值与旧 EXISTS 全表口径 mismatch=0。
+- `rankPostsUncached` 把每行 3 次相关子查询（含重复 clean COUNT）改为窗口内 `link_clicks` 一次 GROUP BY + LEFT JOIN，结果逐字段一致（30k 基准 28.42ms → 26.57ms）。`listPosts` 缓存键先规范化 page（防止 page>200 变体膨胀缓存键）。
+
+### 121.3 前端 / 实时链路与安全后台修复
+
+- Feed 软导航状态不重置（P1）：Next 同动态段/同路由软导航保留客户端状态，items 只初始化一次导致频道 A→B、搜索词 A→B 仍显示旧列表；三处 `<Feed>` 加路由语义 key（home/channel/search + effectivePage + slug/q + postFilterQuery）。
+- 轮询游标错位：`since = items[0].id` 在新排序下可能是置顶老帖/旧可转链帖，导致每 10s 重复拉 50 条 + pill 虚增循环；改单调 `maxIdRef`（初始为 initialItems 最大 id，applyIncoming 只增不减），pill 只计合并后实际可见新增 id。
+- 详情页 /p/[id] 软导航：PostGallery / PostDwellTracker / CommentForm 加 `key={post.id}`，防止 sent ref、失败图记录与表单状态串帖。
+- 性能：侧栏 `SideLink` 的 Next Link 设 `prefetch={false}`（25+ force-dynamic 页面首屏预取放大）；proxy 的 collectPageview 跳过 RSC 预取/软导航请求（_rsc、rsc=1、Next-Router-Prefetch、Purpose/Sec-Purpose prefetch），新增纯函数 isRscOrPrefetchRequest 单测。
+- 安全：订阅确认/退订邮件链接 Host 头可被伪造 → 新增 `src/lib/site-origin.ts` 白名单（配置站点域名 + xianbaoju.com/www + 仅开发环境 localhost），伪造/畸形 Host 回退配置地址，保留按 x-forwarded-proto 生成 http/https 的行为；删除 notify 页匿名可见 /admin/push 链接。
+- 后台：runAutoReviewAction 补 refreshAll() 失效读缓存；sources/push 三处 TYPE_LABEL 改 Object.hasOwn；addSourceAction/addPushChannelAction 加 type 白名单校验（与页面选项/推送实现支持类型逐一对齐）。
+- 其他正确性：post-facts 的 channel.url 改用 channel_slug（修复 /p/:id.facts.json 频道链接 404）；robots BLOCKED_PATHS 加 /link/；llms-full 头部排序文案补齐；resolveFeedbackReport 成功后 persist + invalidateReadCache；toggleFavorite 改单事务原子切换；score-post-validity 评论失效统计只计 status='published'；affiliate-backfill --ids 默认 LIMIT 取指定 ids 数（上限 500）。
+
+### 121.4 治理盘点与待人类决策
+
+- 47 个 worktree、5 个脏（主 checkout 11 个 ch118 遗留副本已被 59bde7b 取代；其余 4 个历史在飞）、20 个旧干净 worktree 可回收；19 条本地未合并分支（5 条补丁已在 master、1 条仅文档、1 条被取代、feat/hide-jd-unconverted 真未合并、fix/top5-audit 触信任根不应盲合）。
+- docs 分支 exp118/exp119/exp120 已合入 `docs/exp118-120-merge-20261216`（合并 exp120 含 ch119，再合 exp118，冲突处章节号排序 118→119→120 并 `experience-index --write` 重生成索引 112 章）；旧文档分支 107/108/109/111/112/113/114/115 补救/废弃需人类拍板。
+- 18 条 trustRootApprovals 均 2026-12-31 到期，需人类在年底前续批；check-ps1 / check-security-headers / check-test-imports / check-deploy-preflight / check-pg-schema 正向未接 CI，handoff-status 未接门禁；服务器 deploy/scheduled-deploy.sh 是否同步 c962617 缺证据（CD 不打包 deploy/）。
+- 未修记录：匿名两票举报（换 UA 即可）可把任意已发布帖转人工；验证码 kind 可由客户端选择降级；cron 锁/状态文件可预测路径（deploy 信任根）；push subscribe 参数校验不足；无状态会话登出/改密不吊销旧 cookie；DNS rebinding TOCTOU；llms/sitemap 先截断后过滤；RSS 含广告帖；rank 非法 window 软 404；sidebar activeSlug 未传；Ranking 错误缓存空列表；SearchBox 竞态；TbMaterialPicks 无 Suspense 等。
+
+### 121.5 可迁移判据
+
+1. 排序键从计算列换成物化列时要同步：旧库回填迁移 + 写入触发器 + 新老库都必执行的索引段 + EXPLAIN 回归断言；guard 只探列会跳过整段迁移 SQL，索引/触发器必须放在开机必执行段。
+2. 无命中缓存的列表查询性能必须在 20k/30k 级真实数据量下看 EXPLAIN 与耗时，小库测试（数条数据）永远抓不到 TEMP B-TREE 回归。
+3. Next App Router 同路由/同动态段软导航不会重建客户端组件：列表、表单、计数器都要用语义 key 或显式 prop 同步，SSR 只改 props 不够。
+4. 增量轮询游标必须是单调最大 id，不能取展示排序首条（置顶/加权排序后首位可能更旧）；pill 计数要按合并后可见集合计算。
+5. 任何用请求 Host 拼绝对链接（邮件/回调）都要域名白名单，Host 字符集校验不等于可信；保留协议时仍需按可信域名回退配置。
+6. 下游数据口径修复（如评论 spam）要同步所有统计脚本的 WHERE；原型链对象查表用 Object.hasOwn，写入侧白名单永远比渲染兜底更根本。
+
+### 121.6 证据与残量
+
+- 代码提交：`bc0c678`（28 文件 +821/-52，含新增 src/lib/site-origin.ts）；同 SHA CI 49789351693 / Docker 49789352076 / E2E 49789351908 / Security 49789352007 / CD 49789900350 全 success。
+- 本地集成态：`artifacts/global-audit-20261216/integrated-full-test.log` 882/882 pass；check-constraints PASS；tsc/eslint/prettier/diff-check exit 0；三组 Validator 独立 PASS（契约与证据见 `artifacts/agent-tasks/global-audit-20261216/` 与 `artifacts/global-audit-20261216/report.md`）。
+- 残量：v43 迁移依赖老库已有 post_links.provider 列（当前线上满足）；rankPosts 极端分布略慢于旧写法；触发器假定无 INSERT OR REPLACE；主 checkout 11 个脏文件与旧 worktree/分支清理待授权；trustRootApprovals 续批待人类。
