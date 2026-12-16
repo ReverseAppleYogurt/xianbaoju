@@ -286,7 +286,7 @@ export default async function AdminSources({
                     </span>
                   )}
                 </td>
-                <td>{TYPE_LABEL[s.type] ?? s.type}</td>
+                <td>{Object.hasOwn(TYPE_LABEL, s.type) ? TYPE_LABEL[s.type] : s.type}</td>
                 <td>{s.channel_name}</td>
                 <td className="mono">{s.interval_min}min</td>
                 <td className="dim">

@@ -18,6 +18,7 @@ export interface PostFactInput {
   title: string;
   content: string;
   channel_name?: string | null;
+  channel_slug?: string | null;
   platform?: string | null;
   price?: number | string | null;
   coupon?: string | null;
@@ -88,7 +89,10 @@ export function buildPostFacts(post: PostFactInput, site: string): PostFacts {
     channel: post.channel_name
       ? {
           name: mdSafe(post.channel_name),
-          url: `${root}/c/${encodeURIComponent(mdSafe(post.channel_name))}`,
+          // 优先用真实频道 slug 生成 /c/<slug>；旧调用未传 slug 时退回频道名编码
+          url: `${root}/c/${encodeURIComponent(
+            mdSafe(post.channel_slug ?? "") || mdSafe(post.channel_name)
+          )}`,
         }
       : null,
     platform: post.platform ? mdSafe(post.platform) : null,

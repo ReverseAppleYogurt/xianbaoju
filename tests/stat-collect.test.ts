@@ -237,6 +237,45 @@ test("isProbeUserAgent：自家脚本与健康检查 UA 不计 PV，真实浏览
   }
 });
 
+test("isRscOrPrefetchRequest：跳过 RSC 预取/软导航请求，真实页面请求不受影响", () => {
+  const check = (query: string, headers: Record<string, string>) =>
+    collect.isRscOrPrefetchRequest(new URLSearchParams(query), new Headers(headers));
+
+  // 正常页面访问（无 RSC 信号）必须继续计 PV
+  assert.equal(check("", { "user-agent": "Mozilla/5.0 Chrome/122" }), false);
+  assert.equal(check("page=2&q=deals", {}), false);
+  assert.equal(collect.isRscOrPrefetchRequest(null, null), false);
+  assert.equal(
+    check("", { rsc: "0", "Next-Router-Prefetch": "0", Purpose: "navigational" }),
+    false
+  );
+
+  // 软导航 / 预取信号
+  assert.equal(check("_rsc=abc123", {}), true, "_rsc 查询参数");
+  assert.equal(check("page=2&_rsc=xyz", {}), true, "带其它参数的 _rsc");
+  assert.equal(check("", { rsc: "1" }), true, "rsc 请求头");
+  assert.equal(check("", { "Next-Router-Prefetch": "1" }), true, "Next-Router-Prefetch 头");
+  assert.equal(check("", { Purpose: "prefetch" }), true, "Purpose: prefetch");
+  assert.equal(check("", { "Sec-Purpose": "prefetch;prerender" }), true, "Sec-Purpose prefetch");
+});
+
+test("isRscOrPrefetchRequest：判定接线在 proxy 的 pageview recordStat 之前早退", () => {
+  const proxySrc = fs.readFileSync(new URL("../src/proxy.ts", import.meta.url), "utf8");
+  const matched = proxySrc.match(/function collectPageview\([\s\S]*?\n\}/);
+  assert.ok(matched, "proxy 必须保留 collectPageview 函数");
+  const body = matched[0];
+  const rscIdx = body.indexOf("isRscOrPrefetchRequest(req.nextUrl.searchParams, req.headers)");
+  const recordIdx = body.indexOf("recordStat(");
+  assert.ok(rscIdx >= 0, "必须调用共享的 isRscOrPrefetchRequest 判定");
+  assert.ok(recordIdx >= 0, "豁免后仍应保留 recordStat 写入");
+  assert.ok(rscIdx < recordIdx, "RSC/预取豁免必须发生在 recordStat 之前");
+  assert.match(
+    body,
+    /if \(isRscOrPrefetchRequest\(req\.nextUrl\.searchParams, req\.headers\)\) return;/,
+    "判定必须是带 return 的早退"
+  );
+});
+
 test("isCrawlerUserAgent：外部搜索引擎/抓取/监控 UA 不计 PV，真实浏览器与自家探针不受影响", () => {
   for (const ua of [
     "Googlebot/2.1 (+http://www.google.com/bot.html)",

@@ -29,6 +29,9 @@ CREATE TABLE IF NOT EXISTS posts (
   coupon TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'published',
   is_pinned INTEGER NOT NULL DEFAULT 0,
+  -- 可结算转链标记（2026-12-16）：任一 post_links.provider<>'' 即 1，
+  -- 由 post_links 上的触发器实时维护；列表默认排序键（见 queries.ts MONETIZABLE_ORDER）
+  monetizable INTEGER NOT NULL DEFAULT 0,
   is_ad INTEGER NOT NULL DEFAULT 0,
   hot INTEGER NOT NULL DEFAULT 0,
   pv INTEGER NOT NULL DEFAULT 0,
@@ -440,4 +443,24 @@ CREATE INDEX IF NOT EXISTS idx_login_codes_created ON login_codes(created_at);
 -- 老库已建过则 IF NOT EXISTS 成 no-op，无写放大（本段在 runMigrations 之后执行，列必然已存在）。
 CREATE INDEX IF NOT EXISTS idx_posts_expiry ON posts(expires_at) WHERE status = 'published' AND expires_at <> '';
 CREATE INDEX IF NOT EXISTS idx_posts_invalid ON posts(invalid_score) WHERE status = 'published';
+-- 列表默认排序（is_pinned DESC, monetizable DESC, published_at DESC, id DESC）必须能直接走索引，
+-- 否则 20k/30k 行会全表扫 + TEMP B-TREE（2026-12-16 实测慢 50-100 倍）。
+-- 新库/老库都由本段统一建：老库的 monetizable 列由 migrations v43 在 runMigrations 阶段补齐，
+-- 本段在 runMigrations + ensureDefaults 之后执行，列必然已存在。
+CREATE INDEX IF NOT EXISTS idx_posts_status_pin_mon ON posts(status, is_pinned DESC, monetizable DESC, published_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_channel_pin_mon ON posts(channel_id, status, is_pinned DESC, monetizable DESC, published_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_status_id ON posts(status, id DESC);
+-- 维护 posts.monetizable：读路径不再做 EXISTS 子查询，写入时按帖重算（每次只更新对应 post）。
+-- provider='' 的原链不算可结算；删除最后一条转链行后必须回落 0（不能只增不减）；
+-- 更新 post_id 换帖时新旧两帖都要重算；UPDATE OF provider, post_id 不覆盖高频的 clicks 更新。
+CREATE TRIGGER IF NOT EXISTS post_links_mon_ai AFTER INSERT ON post_links BEGIN
+  UPDATE posts SET monetizable = CASE WHEN EXISTS (SELECT 1 FROM post_links WHERE post_id = NEW.post_id AND provider <> '') THEN 1 ELSE 0 END WHERE id = NEW.post_id;
+END;
+CREATE TRIGGER IF NOT EXISTS post_links_mon_au AFTER UPDATE OF provider, post_id ON post_links BEGIN
+  UPDATE posts SET monetizable = CASE WHEN EXISTS (SELECT 1 FROM post_links WHERE post_id = NEW.post_id AND provider <> '') THEN 1 ELSE 0 END WHERE id = NEW.post_id;
+  UPDATE posts SET monetizable = CASE WHEN EXISTS (SELECT 1 FROM post_links WHERE post_id = OLD.post_id AND provider <> '') THEN 1 ELSE 0 END WHERE id = OLD.post_id AND OLD.post_id <> NEW.post_id;
+END;
+CREATE TRIGGER IF NOT EXISTS post_links_mon_ad AFTER DELETE ON post_links BEGIN
+  UPDATE posts SET monetizable = CASE WHEN EXISTS (SELECT 1 FROM post_links WHERE post_id = OLD.post_id AND provider <> '') THEN 1 ELSE 0 END WHERE id = OLD.post_id;
+END;
 `;

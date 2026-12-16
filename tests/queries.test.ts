@@ -937,3 +937,146 @@ test("活动管理：官方 / 上下架开关写库后立即在查询可见", as
     "下架活动不应再出现在前台 live 结果"
   );
 });
+
+test("monetizable 物化列：post_links 触发器覆盖 insert/update provider/换帖/删除最后一条", async () => {
+  await freshDb();
+  const a = await seedPost({ title: "触发帖 A" });
+  const b = await seedPost({ title: "触发帖 B" });
+  const mon = async (id: number) =>
+    Number(
+      (await db.one<{ m: number }>("SELECT monetizable AS m FROM posts WHERE id = ?", [id]))?.m ??
+        -1
+    );
+
+  assert.equal(await mon(a), 0, "新帖默认不可结算");
+  await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, provider)
+     VALUES (?, 'https://item.jd.com/1.html', 'https://item.jd.com/1.html', '直达链接', '')`,
+    [a]
+  );
+  assert.equal(await mon(a), 0, "provider='' 的原链不得误置 1");
+
+  const jd1 = await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, provider)
+     VALUES (?, 'https://u.jd.com/x', 'https://union-click.jd.com/x', '去京东购买', 'jd')`,
+    [a]
+  );
+  assert.equal(await mon(a), 1, "插入 provider 非空行应置 1");
+  await db.run(`UPDATE post_links SET provider = '' WHERE id = ?`, [jd1]);
+  assert.equal(await mon(a), 0, "provider 清空后应回落 0");
+  await db.run(`UPDATE post_links SET provider = 'pdd' WHERE id = ?`, [jd1]);
+  assert.equal(await mon(a), 1, "provider 由空改非空应重新置 1");
+
+  const jd2 = await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, provider)
+     VALUES (?, 'https://u.jd.com/y', 'https://union-click.jd.com/y', '去京东购买', 'jd')`,
+    [a]
+  );
+  await db.run(`DELETE FROM post_links WHERE id = ?`, [jd1]);
+  assert.equal(await mon(a), 1, "删除一条后仍有另一条 provider 非空，保持 1");
+  await db.run(`DELETE FROM post_links WHERE id = ?`, [jd2]);
+  assert.equal(await mon(a), 0, "删除最后一条转链行后必须回落 0");
+
+  const moving = await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, provider)
+     VALUES (?, 'https://u.jd.com/z', 'https://union-click.jd.com/z', '去京东购买', 'jd')`,
+    [a]
+  );
+  assert.equal(await mon(a), 1);
+  await db.run(`UPDATE post_links SET post_id = ? WHERE id = ?`, [b, moving]);
+  assert.equal(await mon(a), 0, "换帖后旧帖应回落 0");
+  assert.equal(await mon(b), 1, "换帖后新帖应置 1");
+});
+
+test("列表排序：monetizable 索引生效，默认排序无 TEMP B-TREE 且字段与物化列一致", async () => {
+  await freshDb();
+  const cols = await db.all<{ name: string }>("PRAGMA table_info(posts)");
+  assert.ok(
+    cols.some((col) => col.name === "monetizable"),
+    "posts 应有 monetizable 列"
+  );
+  const indexes = new Set(
+    (
+      await db.all<{ name: string }>(
+        "SELECT name FROM sqlite_master WHERE type = 'index' AND name LIKE 'idx_%'"
+      )
+    ).map((row) => row.name)
+  );
+  for (const name of [
+    "idx_posts_status_pin_mon",
+    "idx_posts_channel_pin_mon",
+    "idx_posts_status_id",
+  ]) {
+    assert.ok(indexes.has(name), `缺少索引 ${name}`);
+  }
+
+  const oldMonetized = await seedPost({
+    title: "老的可转链线报",
+    publishedAt: stampMinutesAgo(60),
+  });
+  const newPlain = await seedPost({ title: "新的普通线报", publishedAt: stampMinutesAgo(1) });
+  await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, provider)
+     VALUES (?, 'https://u.jd.com/x', 'https://union-click.jd.com/x', '去京东购买', 'jd')`,
+    [oldMonetized]
+  );
+
+  const list = await queries.listPosts({ pageSize: 50 });
+  assert.deepEqual(idsOf(list.items), [oldMonetized, newPlain], "可结算帖优先于更新的普通帖");
+  assert.equal(list.items.find((p) => p.id === oldMonetized)?.monetizable, 1);
+  assert.equal(list.items.find((p) => p.id === newPlain)?.monetizable, 0);
+  assert.equal((await queries.getPost(oldMonetized))?.monetizable, 1, "getPost 复用物化列");
+
+  const plan = await db.all<{ detail: string }>(
+    `EXPLAIN QUERY PLAN
+     SELECT p.id FROM posts p JOIN channels c ON c.id = p.channel_id
+      WHERE p.status = 'published'
+        AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > '2030-01-01 00:00:00')
+        AND p.invalid_score < 50
+      ORDER BY p.is_pinned DESC, p.monetizable DESC, p.published_at DESC, p.id DESC
+      LIMIT 50 OFFSET 0`
+  );
+  const planText = plan.map((row) => String(row.detail)).join("\n");
+  assert.doesNotMatch(planText, /USE TEMP B-TREE/, planText);
+  assert.match(planText, /idx_posts_status_pin_mon/, planText);
+});
+
+test("失效举报处理：成功后失效读缓存，列表立即不再返回已撤下帖", async () => {
+  await freshDb();
+  const id = await seedPost({ title: "缓存撤帖测试", status: "published" });
+  const before = await queries.listPosts({ pageSize: 50 });
+  assert.ok(
+    before.items.some((p) => p.id === id),
+    "撤帖前列表应包含该帖（同时填充 5s 读缓存）"
+  );
+  const fid = await db.insert(
+    `INSERT INTO feedback (content, post_id, status, created_at) VALUES (?, ?, 'open', ?)`,
+    ["举报：券已失效", id, stampMinutesAgo(0)]
+  );
+  assert.equal(await queries.resolveFeedbackReport(fid, id), true);
+  const after = await queries.listPosts({ pageSize: 50 });
+  assert.equal(
+    after.items.some((p) => p.id === id),
+    false,
+    "resolveFeedbackReport 必须主动清读缓存，不能等 TTL 过期"
+  );
+});
+
+test("收藏切换：并发/重复调用不撞 UNIQUE，返回切换后状态且落库一致", async () => {
+  await freshDb();
+  const postId = await seedPost({ title: "收藏并发测试" });
+  const results = await Promise.all(
+    Array.from({ length: 5 }, () => queries.toggleFavorite(42, postId))
+  );
+  assert.deepEqual(results, [true, false, true, false, true], "同一事务内切换应串行交替");
+  assert.equal(await queries.isFavorited(42, postId), true);
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM favorites WHERE user_id = ? AND post_id = ?", [
+      42,
+      postId,
+    ]),
+    1
+  );
+  assert.equal(await queries.toggleFavorite(42, postId), false, "再次切换应取消收藏");
+  assert.equal(await queries.isFavorited(42, postId), false);
+});

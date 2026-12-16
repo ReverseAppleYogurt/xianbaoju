@@ -145,6 +145,7 @@ export default async function HomePage({
           />
 
           <Feed
+            key={`home|${effectivePage}|${postFilterQuery(filters)}`}
             items={toFeedItems(items)}
             ad={filters.hideAds ? undefined : ads[0]}
             total={total}

@@ -19,6 +19,11 @@ import {
   assertPublicUrl,
   assertPublicUrlDeep,
 } from "../src/lib/ssrf.ts";
+import {
+  hostHeaderHostname,
+  isAllowedSiteHost,
+  resolveSiteOrigin,
+} from "../src/lib/site-origin.ts";
 
 test("外链协议白名单：只放行结构合法的 http(s) 绝对地址", () => {
   assert.equal(isSafeExternalHref("https://u.jd.com/abc?x=1"), true);
@@ -276,4 +281,108 @@ test("转链拒绝路径的 302 Location 必须是站内相对 /，不得回显�
     assert.ok(!location.includes("0.0.0.0"), `Location 不得回显请求 Host：${location}`);
   }
   assert.equal(res.headers.get("X-Robots-Tag"), "noindex, nofollow", "noindex 头不能丢");
+});
+
+test("邮件链接站点根：只信白名单 Host，保留请求协议，伪造 Host 回退配置", () => {
+  const base = {
+    siteUrl: "https://xianbaoju.com",
+    publicSiteUrl: "https://www.xianbaoju.com",
+    nodeEnv: "production",
+  };
+
+  // 合法域名保留按 x-forwarded-proto 选协议的行为；默认（无/非 https）必须回 http（线上只有 80）
+  assert.equal(resolveSiteOrigin({ ...base, host: "xianbaoju.com" }), "http://xianbaoju.com");
+  assert.equal(
+    resolveSiteOrigin({ ...base, host: "www.xianbaoju.com", forwardedProto: "http" }),
+    "http://www.xianbaoju.com"
+  );
+  assert.equal(
+    resolveSiteOrigin({ ...base, host: "xianbaoju.com", forwardedProto: "https" }),
+    "https://xianbaoju.com"
+  );
+  // 可带端口，比对用 hostname 小写
+  assert.equal(
+    resolveSiteOrigin({ ...base, host: "XIANBAOJU.COM:8080" }),
+    "http://XIANBAOJU.COM:8080"
+  );
+  // 配置站点 URL 的 hostname 同样放行
+  assert.equal(
+    resolveSiteOrigin({
+      host: "staging.example.com",
+      siteUrl: "https://Staging.Example.com/",
+      publicSiteUrl: "",
+      nodeEnv: "production",
+    }),
+    "http://staging.example.com"
+  );
+
+  // 伪造 Host：字符集不合法或不在白名单，一律回退配置地址
+  for (const bad of [
+    "evil.example",
+    "xianbaoju.com.evil.example",
+    "evil-xianbaoju.com",
+    "evil.example:80",
+    "xianbaoju.com@evil.example",
+    "evil.example/xianbaoju.com",
+    "localhost:3000",
+    "127.0.0.1:3000",
+  ]) {
+    assert.equal(
+      resolveSiteOrigin({ ...base, host: bad, forwardedProto: "https", nodeEnv: "production" }),
+      "https://xianbaoju.com",
+      `伪造 Host 必须回退配置：${bad}`
+    );
+  }
+  // 原型链键名也不能混过 Host 校验
+  for (const bad of ["constructor", "toString", "__proto__"]) {
+    assert.equal(isAllowedSiteHost(bad, base), false, `原型链键不得放行：${bad}`);
+  }
+  assert.equal(hostHeaderHostname("xianbaoju.com:443"), "xianbaoju.com");
+  assert.equal(hostHeaderHostname("bad host"), null);
+
+  // 回退顺序：SITE_URL || NEXT_PUBLIC_SITE_URL || http://localhost:3000，去尾斜杠
+  assert.equal(
+    resolveSiteOrigin({
+      host: "evil.example",
+      siteUrl: "http://a.example/",
+      publicSiteUrl: "https://b.example",
+    }),
+    "http://a.example"
+  );
+  assert.equal(
+    resolveSiteOrigin({ host: "evil.example", siteUrl: "", publicSiteUrl: "https://b.example///" }),
+    "https://b.example"
+  );
+  assert.equal(resolveSiteOrigin({ host: "evil.example" }), "http://localhost:3000");
+
+  // 开发环境放行本机 Host；生产 / 未显式声明 development 一律拒绝
+  for (const host of ["localhost", "localhost:3000", "127.0.0.1", "127.0.0.1:3000", "::1"]) {
+    assert.equal(
+      resolveSiteOrigin({ host, nodeEnv: "development" }),
+      `http://${host}`,
+      `开发环境应放行本机 Host：${host}`
+    );
+    assert.equal(
+      resolveSiteOrigin({
+        host,
+        nodeEnv: "production",
+        publicSiteUrl: "https://xianbaoju.com",
+      }),
+      "https://xianbaoju.com",
+      `生产环境不得放行本机 Host：${host}`
+    );
+    assert.equal(
+      resolveSiteOrigin({ host, publicSiteUrl: "https://xianbaoju.com" }),
+      "https://xianbaoju.com",
+      `未声明 development 时按生产处理：${host}`
+    );
+  }
+
+  // actions.ts 必须委托给纯函数模块，不能自己信任任意 Host
+  const subscribe = fs.readFileSync(
+    path.join(process.cwd(), "src/app/(site)/subscribe/actions.ts"),
+    "utf8"
+  );
+  assert.match(subscribe, /import\s+\{\s*resolveSiteOrigin\s*\}\s+from\s+"@\/lib\/site-origin"/);
+  assert.doesNotMatch(subscribe, /return\s+`\$\{proto\}:\/\/\$\{host\}`/);
 });

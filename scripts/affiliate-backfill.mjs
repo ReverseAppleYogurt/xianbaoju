@@ -96,7 +96,10 @@ const RESOLVE_ONLY = has("--resolve");
 // 只处理「整帖还没有任何 provider 行」的帖子：用于定向补存量积压。
 // 注意这是整帖粒度：部分链接已转的帖子会被跳过，剩余链接仍留给常规回填。
 const ONLY_MISSING = has("--only-missing");
-const LIMIT = Math.max(1, Number(valueOf("--limit", "50")) || 50);
+// 定向 --ids 未显式给 --limit 时默认取指定 ids 数量（仍受 MAX_TARGET_IDS=500 上限约束），
+// 否则 --ids 超过 50 个会被默认 LIMIT 50 静默截断；显式 --limit 保持原口径。
+const DEFAULT_LIMIT = TARGET_IDS ? Math.min(TARGET_IDS.length, MAX_TARGET_IDS) : 50;
+const LIMIT = has("--limit") ? Math.max(1, Number(valueOf("--limit", "50")) || 50) : DEFAULT_LIMIT;
 const DB_PATH = process.env.DB_PATH || path.join("data", "zhxb.db");
 
 const db = new Database(DB_PATH, { readonly: !APPLY });

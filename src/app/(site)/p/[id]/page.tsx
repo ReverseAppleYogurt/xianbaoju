@@ -310,9 +310,9 @@ export default async function PostPage({
           dangerouslySetInnerHTML={{ __html: renderContent(bodyContent, post.id) }}
         />
 
-        <PostGallery images={galleryImages} alt={post.title} alts={galleryAlts} />
+        <PostGallery key={post.id} images={galleryImages} alt={post.title} alts={galleryAlts} />
 
-        <PostDwellTracker postId={post.id} />
+        <PostDwellTracker key={post.id} postId={post.id} />
         <div className="post-actions">
           {link ? (
             <>
@@ -409,7 +409,7 @@ export default async function PostPage({
       <section style={{ paddingTop: 22 }}>
         <div className="section-title">评论（{comments.length}）</div>
 
-        <CommentForm postId={post.id} />
+        <CommentForm key={post.id} postId={post.id} />
 
         {comments.some((c) => c.source && c.source !== "site") ? (
           <p className="comment-source-note">

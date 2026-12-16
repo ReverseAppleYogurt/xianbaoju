@@ -96,6 +96,7 @@ export default async function SearchPage({
       ) : null}
 
       <Feed
+        key={`search|${q}|${effectivePage}|${postFilterQuery(filters)}`}
         items={toFeedItems(items)}
         total={total}
         pageSize={PAGE_SIZE}

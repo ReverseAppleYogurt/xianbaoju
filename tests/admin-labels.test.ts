@@ -75,3 +75,96 @@ test("SECURITY_LABELS 文案保持原样（captcha-hardening.test.ts 直接读�
   assert.match(analytics, /captcha_fail: "验证码失败"/);
   assert.match(analytics, /captcha_block: "验证码冷却拦截"/);
 });
+
+test("后台 TYPE_LABEL 改为自有键判断，原型链键回退原值不炸渲染", () => {
+  const sourcesPage = read("src/app/admin/(protected)/sources/page.tsx");
+  const pushPage = read("src/app/admin/(protected)/push/page.tsx");
+
+  // 旧的 `TYPE_LABEL[x] ?? x` 会对 constructor/toString 取到继承函数导致渲染异常
+  assert.doesNotMatch(sourcesPage, /TYPE_LABEL\[[^\]]+\]\s*\?\?/);
+  assert.doesNotMatch(pushPage, /TYPE_LABEL\[[^\]]+\]\s*\?\?/);
+  assert.match(
+    sourcesPage,
+    /Object\.hasOwn\(TYPE_LABEL, s\.type\) \? TYPE_LABEL\[s\.type\] : s\.type/
+  );
+  assert.match(
+    pushPage,
+    /Object\.hasOwn\(TYPE_LABEL, c\.type\) \? TYPE_LABEL\[c\.type\] : c\.type/
+  );
+  assert.match(
+    pushPage,
+    /Object\.hasOwn\(TYPE_LABEL, l\.type\) \? TYPE_LABEL\[l\.type\] : l\.type/
+  );
+
+  for (const name of ["constructor", "toString", "valueOf", "__proto__"]) {
+    const label = Object.hasOwn({ bark: "Bark" }, name) ? "Bark" : name;
+    assert.equal(label, name, `非自有键必须回退原值：${name}`);
+  }
+});
+
+test("后台写入白名单：采集源/推送类型与页面选项一致，非法值不落库", () => {
+  const adminActions = read("src/app/admin/actions.ts");
+  const sourcesPage = read("src/app/admin/(protected)/sources/page.tsx");
+  const pushPage = read("src/app/admin/(protected)/push/page.tsx");
+
+  const extractSet = (name: string): string[] => {
+    const m = new RegExp(`const ${name} = new Set\\(\\[([^\\]]*)\\]\\)`).exec(adminActions);
+    assert.ok(m, `actions.ts 缺少 ${name}`);
+    return (m[1].match(/"([^"]+)"/g) ?? []).map((s) => s.slice(1, -1)).sort();
+  };
+
+  // sources 页面下拉选项即可用 source type 全集
+  const sourceOptions = [...sourcesPage.matchAll(/<option value="([^"]+)">/g)]
+    .map((m) => m[1])
+    .sort();
+  assert.deepEqual(extractSet("ALLOWED_SOURCE_TYPES"), sourceOptions);
+  assert.ok(sourceOptions.includes("html") && sourceOptions.includes("rss"));
+  assert.ok(sourceOptions.includes("json") && sourceOptions.includes("weibo"));
+  assert.ok(sourceOptions.includes("demo"));
+
+  // push 页面 TYPE_LABEL 键与 push.ts 分发类型一致
+  const pushBlock =
+    /const TYPE_LABEL: Record<string, string> = \{([\s\S]*?)\};/.exec(pushPage)?.[1] ?? "";
+  const pushTypes = [...pushBlock.matchAll(/^\s*([a-z]+):/gm)].map((m) => m[1]).sort();
+  assert.deepEqual(extractSet("ALLOWED_PUSH_TYPES"), pushTypes);
+  assert.ok(pushTypes.includes("bark") && pushTypes.includes("webpush"));
+
+  const bodyOf = (fn: string): string => {
+    const start = adminActions.indexOf(`export async function ${fn}`);
+    assert.ok(start >= 0, `actions.ts 缺少 ${fn}`);
+    const end = adminActions.indexOf("export async function ", start + 1);
+    return adminActions.slice(start, end < 0 ? undefined : end);
+  };
+
+  const addSource = bodyOf("addSourceAction");
+  assert.match(
+    addSource,
+    /if \(!ALLOWED_SOURCE_TYPES\.has\(type\)\) redirect\("\/admin\/sources\?error=invalid"\);/
+  );
+  assert.ok(
+    addSource.indexOf("ALLOWED_SOURCE_TYPES.has(type)") < addSource.indexOf("createSource(")
+  );
+  assert.ok(
+    addSource.indexOf("ALLOWED_SOURCE_TYPES.has(type)") <
+      addSource.indexOf('redirect("/admin/sources?error=invalid")')
+  );
+
+  const addPush = bodyOf("addPushChannelAction");
+  assert.match(addPush, /if \(!ALLOWED_PUSH_TYPES\.has\(type\)\) return;/);
+  assert.ok(
+    addPush.indexOf("ALLOWED_PUSH_TYPES.has(type)") < addPush.indexOf("createPushChannel(")
+  );
+});
+
+test("runAutoReviewAction 除 revalidatePath 外同时 refreshAll 失效缓存", () => {
+  const adminActions = read("src/app/admin/actions.ts");
+  const start = adminActions.indexOf("export async function runAutoReviewAction");
+  assert.ok(start >= 0);
+  const end = adminActions.indexOf("export async function ", start + 1);
+  const body = adminActions.slice(start, end < 0 ? undefined : end);
+  assert.match(body, /await runAutoReviewOnce\(true\);/);
+  assert.match(body, /refreshAll\(\);/);
+  assert.match(body, /revalidatePath\("\/admin"\);/);
+  assert.match(body, /revalidatePath\("\/admin\/auto-review"\);/);
+  assert.ok(body.indexOf("refreshAll();") > body.indexOf("runAutoReviewOnce(true)"));
+});

@@ -67,9 +67,10 @@ export const AI_TRAINING_CRAWLERS = [
   "meta-webindexer",
 ] as const;
 
-/** 既有屏蔽项保持不变；/go/ 是联盟跳转，/admin /api /settings /favorites 是薄内容或私有页 */
+/** 既有屏蔽项保持不变；/go/ 与 /link/ 是联盟跳转，/admin /api /settings /favorites 是薄内容或私有页 */
 export const BLOCKED_PATHS = [
   "/go/",
+  "/link/",
   "/jump",
   "/admin",
   "/api/",
@@ -488,7 +489,7 @@ export function buildLlmsFullText(site: string, ctx: LlmsContext): string {
   const root = normalizeSite(site);
   const header = `# ${SITE_NAME} · 完整线报清单
 
-> 本文件是 llms.txt 的扩展版，含站点排序后的前 ${ctx.latest.length} 条非推广线报（置顶优先），不代表全部已发布内容。
+> 本文件是 llms.txt 的扩展版，含站点排序后的前 ${ctx.latest.length} 条非推广线报（按站点排序：置顶优先，其次可转链优先，其次按发布时间），不代表全部已发布内容。
 > 站点：${root} · 站点已发布（含推广位）${ctx.posts} 条 · 今日新增 ${ctx.today} 条
 > 生成时间（UTC）：${ctx.generatedAt.toISOString()}
 > 价格有时效性，引用请标注时间并核对下单页；禁止批量再分发。

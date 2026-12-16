@@ -26,6 +26,7 @@ import {
   isCrawlerUserAgent,
   isExcludedStatIp,
   isProbeUserAgent,
+  isRscOrPrefetchRequest,
   parsePostProxySegment,
   POST_ID_RE,
   postIdCeiling,
@@ -181,6 +182,8 @@ function collectPageview(req: NextRequest, pathname: string): void {
     if (verifyAdminSessionToken(req.cookies.get(ADMIN_COOKIE_NAME)?.value)) return;
     // 保留字面量形式：stat-collect.test 的守护断言按源码顺序校验豁免先于 recordStat
     if (isProbeUserAgent(req.headers.get("user-agent"))) return;
+    // RSC 预取 / 软导航载荷不是真实页面访问，不计 PV（判定为纯函数，可单测）
+    if (isRscOrPrefetchRequest(req.nextUrl.searchParams, req.headers)) return;
     const ua = req.headers.get("user-agent") ?? "";
     // 爬虫不再静默丢弃：记一条 crawler 事件（品牌名进 source），供后台爬虫画像。
     // 每 IP 节流防表膨胀：120/min——正常引擎抓取可达每秒数页，10/min 会严重低估。

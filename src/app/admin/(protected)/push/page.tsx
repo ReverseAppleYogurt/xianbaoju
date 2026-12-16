@@ -96,7 +96,7 @@ export default async function AdminPush({
                   </span>
                 )}
               </td>
-              <td>{TYPE_LABEL[c.type] ?? c.type}</td>
+              <td>{Object.hasOwn(TYPE_LABEL, c.type) ? TYPE_LABEL[c.type] : c.type}</td>
               <td
                 className="mono dim"
                 style={{ maxWidth: 320, overflow: "hidden", textOverflow: "ellipsis" }}
@@ -186,7 +186,7 @@ export default async function AdminPush({
           {logs.map((l) => (
             <tr key={l.id}>
               <td>{l.name ?? "—"}</td>
-              <td>{TYPE_LABEL[l.type] ?? l.type}</td>
+              <td>{Object.hasOwn(TYPE_LABEL, l.type) ? TYPE_LABEL[l.type] : l.type}</td>
               <td>
                 <span className={`tag ${l.status === "ok" ? "tag-green" : "tag-red"}`}>
                   {l.status === "ok" ? "成功" : "失败"}

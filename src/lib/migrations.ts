@@ -708,6 +708,28 @@ export const MIGRATIONS: Migration[] = [
        )`,
     ],
   },
+  {
+    // 可结算转链标记（2026-12-16）：59bde7b 在 feedSelect 里用 EXISTS(post_links) 当排序键，
+    // SQLite 无法走索引，20k/30k 行实测慢 50-100 倍（全量扫 + TEMP B-TREE）。
+    // 物化成 posts.monetizable 列，列表默认排序即可直接命中索引；存量行在此回填。
+    // 新库 SCHEMA_SQL 已含该列，guard 返回 true 跳过整段 sql；索引与触发器在
+    // POST_DEFAULTS_INDEX_SQL 里幂等创建（新库/老库都生效，不依赖本迁移是否被跳过）。
+    version: 43,
+    name: "posts_monetizable",
+    guard: (db) => {
+      try {
+        db.run("SELECT monetizable FROM posts LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [
+      `ALTER TABLE posts ADD COLUMN monetizable INTEGER NOT NULL DEFAULT 0`,
+      `UPDATE posts SET monetizable = 1
+        WHERE EXISTS (SELECT 1 FROM post_links l WHERE l.post_id = posts.id AND l.provider <> '')`,
+    ],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

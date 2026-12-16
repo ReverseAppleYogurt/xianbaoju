@@ -43,6 +43,30 @@ test("事实块：字段净化、价格口径与来源安全", () => {
   );
 });
 
+test("频道链接：优先用 channel_slug 生成 /c/<slug>，缺 slug 时回退频道名编码", () => {
+  const withSlug = buildPostFacts(
+    { ...sample, channel_slug: "jd-deals" },
+    "https://xianbaoju.com/"
+  );
+  assert.equal(withSlug.channel?.name, "好价");
+  assert.equal(withSlug.channel?.url, "https://xianbaoju.com/c/jd-deals");
+
+  const fallback = buildPostFacts(sample, "https://xianbaoju.com");
+  assert.equal(
+    fallback.channel?.url,
+    `https://xianbaoju.com/c/${encodeURIComponent("好价")}`,
+    "缺 channel_slug 时保持旧 name 编码回退"
+  );
+
+  const unsafe = buildPostFacts(
+    { ...sample, channel_slug: "bad slug/../<script>" },
+    "https://xianbaoju.com"
+  );
+  assert.ok(unsafe.channel?.url.startsWith("https://xianbaoju.com/c/"));
+  assert.ok(!unsafe.channel?.url.includes("<script>"));
+  assert.ok(!unsafe.channel?.url.includes("script"));
+});
+
 test("Markdown：包含稳定入口与事实，不输出 HTML/站内跳转", () => {
   const facts = buildPostFacts(sample, "https://xianbaoju.com");
   const md = postMarkdown(facts, sample.content);

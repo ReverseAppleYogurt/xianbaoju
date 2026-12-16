@@ -53,7 +53,7 @@ const feedSelect = (extra = "") => `
   SELECT p.*,${extra}
     c.name AS channel_name, c.prefix AS channel_prefix,
     c.color AS channel_color, c.slug AS channel_slug,
-    EXISTS (SELECT 1 FROM post_links ml WHERE ml.post_id = p.id AND ml.provider <> '') AS monetizable,
+    p.monetizable AS monetizable,
     (SELECT COUNT(*) FROM comments cm WHERE cm.post_id = p.id AND cm.status = 'published') AS comment_count,
     (SELECT IFNULL(SUM(l.clicks), 0) FROM post_links l WHERE l.post_id = p.id) AS clicks,
     (SELECT IFNULL(SUM(l.clicks_clean), 0) FROM post_links l WHERE l.post_id = p.id) AS clicks_clean
@@ -91,7 +91,7 @@ const PRICE_ORDER = {
   priceDesc: `CASE WHEN p.price IS NULL THEN 1 ELSE 0 END ASC, p.price DESC`,
 } as const;
 
-const MONETIZABLE_ORDER = "monetizable DESC";
+const MONETIZABLE_ORDER = "p.monetizable DESC";
 
 function postOrderBy(sort: PostFilters["sort"], fts = false): string {
   const price = sort === "priceAsc" || sort === "priceDesc" ? PRICE_ORDER[sort] : "";
@@ -155,9 +155,12 @@ export async function listPosts(opts: {
   // 关键词进缓存键前先截断：否则 `/search?q=很长的串` 每个变体都会生成一个永不命中的键
   const q = (opts.q ?? "").trim().slice(0, 40);
   const filters = opts.filters ?? EMPTY_FILTERS;
+  // 页码先封顶 + 取整再进缓存键：否则 `?page=2.5` / `?page=999999` / 缺省 1 会各自占一份
+  // 相同语义的缓存，也与 listPostsUncached 的 OFFSET 口径保持同一真值。
+  const page = Math.min(Math.max(1, Math.floor(opts.page ?? 1)), LIST_POSTS_MAX_PAGE);
   // 筛选维度必须进缓存键，否则「只看京东」和「全部」会命中同一份列表
-  const key = `posts:${opts.slug ?? ""}:${q}:${opts.page ?? 1}:${opts.pageSize ?? PAGE_SIZE}:${postFilterCacheKey(filters)}:${opts.includeExpired ? "all" : "live"}`;
-  return cached(key, 5_000, () => listPostsUncached({ ...opts, q, filters }));
+  const key = `posts:${opts.slug ?? ""}:${q}:${page}:${opts.pageSize ?? PAGE_SIZE}:${postFilterCacheKey(filters)}:${opts.includeExpired ? "all" : "live"}`;
+  return cached(key, 5_000, () => listPostsUncached({ ...opts, page, q, filters }));
 }
 
 async function listPostsUncached(opts: {
@@ -418,19 +421,29 @@ function rankPostsUncached(window: RankWindow, since: string) {
     window_clicks_clean: number;
     score: number;
   }>(
+    // window_clicks / window_clicks_clean 由窗口内 link_clicks 一次聚合（GROUP BY post_id）后 LEFT JOIN：
+    // 旧写法每行跑 3 次相关子查询，其中 clean COUNT 还在 SELECT 里重复写了两遍。
+    // 口径不变：window_clicks 计全部点击、window_clicks_clean 仅 is_clean=1、score 公式不变。
     `SELECT p.id, p.title, p.hot, p.pv, p.pv_clean,
             c.prefix AS channel_prefix, c.color AS channel_color, c.name AS channel_name,
-            (SELECT COUNT(*) FROM link_clicks lc WHERE lc.post_id = p.id AND lc.created_at >= ?) AS window_clicks,
-            (SELECT COUNT(*) FROM link_clicks lc WHERE lc.post_id = p.id AND lc.created_at >= ? AND lc.is_clean = 1) AS window_clicks_clean,
-            (SELECT COUNT(*) FROM link_clicks lc WHERE lc.post_id = p.id AND lc.created_at >= ? AND lc.is_clean = 1) * 3
-              + p.hot * 2 + p.pv_clean * 0.02 AS score
+            IFNULL(w.window_clicks, 0) AS window_clicks,
+            IFNULL(w.window_clicks_clean, 0) AS window_clicks_clean,
+            IFNULL(w.window_clicks_clean, 0) * 3 + p.hot * 2 + p.pv_clean * 0.02 AS score
      FROM posts p JOIN channels c ON c.id = p.channel_id
+     LEFT JOIN (
+       SELECT post_id,
+              COUNT(*) AS window_clicks,
+              SUM(CASE WHEN is_clean = 1 THEN 1 ELSE 0 END) AS window_clicks_clean
+         FROM link_clicks
+        WHERE created_at >= ?
+        GROUP BY post_id
+     ) w ON w.post_id = p.id
      WHERE p.status = 'published'
        AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)
        AND p.invalid_score < ?
      ORDER BY score DESC
      LIMIT 20`,
-    [since, since, since, stamp(), INVALID_HIDE_SCORE]
+    [since, stamp(), INVALID_HIDE_SCORE]
   );
 }
 
@@ -863,7 +876,7 @@ export async function resolveFeedbackReport(feedbackId: number, postId: number):
   // 两条条件 UPDATE 放进同一同步事务：任意一条影响 0 行就整体回滚，
   // 杜绝「反馈关了但帖子没撤」的半写，也让返回值反映真实撤帖结果。
   const store = await getStore();
-  return store.compat.raw.transaction(() => {
+  const resolved = store.compat.raw.transaction(() => {
     const db = store.compat.raw;
     const feedbackChanged = db
       .prepare(
@@ -881,6 +894,13 @@ export async function resolveFeedbackReport(feedbackId: number, postId: number):
     if (!postChanged) throw new Error("反馈指向的帖子已不在 published/draft，回滚关单");
     return true;
   })();
+  // 直接走 raw 事务不会经过 run/insert 的收口：撤帖会改变列表/计数，必须显式落盘 + 清读缓存，
+  // 不能只依赖页面层 revalidatePath（缓存里还会继续返回已撤下的帖）。
+  if (resolved) {
+    persist(store);
+    invalidateReadCache();
+  }
+  return resolved;
 }
 
 export async function recentFeedbackExists(content: string, minutes = 10): Promise<boolean> {
@@ -1749,20 +1769,26 @@ export async function consumeLoginCode(
 }
 
 export async function toggleFavorite(userId: number, postId: number): Promise<boolean> {
-  const exists = await one<{ c: number }>(
-    `SELECT COUNT(*) AS c FROM favorites WHERE user_id = ? AND post_id = ?`,
-    [userId, postId]
-  );
-  if (Number(exists?.c ?? 0) > 0) {
-    await run(`DELETE FROM favorites WHERE user_id = ? AND post_id = ?`, [userId, postId]);
-    return false;
-  }
-  await run(`INSERT INTO favorites (user_id, post_id, created_at) VALUES (?, ?, ?)`, [
-    userId,
-    postId,
-    stampMinutesAgo(0),
-  ]);
-  return true;
+  // 判断 + 写入/删除必须是同一个同步事务：旧写法先 await SELECT 再 await INSERT，
+  // 并发两次点击会同时看到「未收藏」并各插一行，后到者直接撞 favorites 主键 UNIQUE 报错。
+  // better-sqlite3 的 transaction 回调同步执行，同一连接上天然串行，返回「切换后是否已收藏」。
+  const store = await getStore();
+  const favorited = store.compat.raw.transaction(() => {
+    const db = store.compat.raw;
+    const removed = db
+      .prepare(`DELETE FROM favorites WHERE user_id = ? AND post_id = ?`)
+      .run(userId, postId).changes;
+    if (removed > 0) return false;
+    db.prepare(`INSERT INTO favorites (user_id, post_id, created_at) VALUES (?, ?, ?)`).run(
+      userId,
+      postId,
+      stampMinutesAgo(0)
+    );
+    return true;
+  })();
+  persist(store);
+  invalidateReadCache();
+  return favorited;
 }
 
 export async function isFavorited(userId: number, postId: number): Promise<boolean> {

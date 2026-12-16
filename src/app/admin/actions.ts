@@ -51,6 +51,12 @@ function refreshAll() {
   revalidatePath("/rank/1h");
 }
 
+/** 采集源类型白名单：与 /admin/sources 页面选项保持一致，挡掉异常 type 落库 */
+const ALLOWED_SOURCE_TYPES = new Set(["demo", "rss", "json", "html", "weibo"]);
+
+/** 推送通道类型白名单：与 /admin/push 页面及 push.ts 分发实现保持一致 */
+const ALLOWED_PUSH_TYPES = new Set(["bark", "ntfy", "dingtalk", "feishu", "wecom", "webpush"]);
+
 /** SQLite 唯一约束冲突 → 回表单页提示 duplicate，其余按 invalid 处理 */
 function isUniqueError(err: unknown): boolean {
   return err instanceof Error && /UNIQUE constraint failed/i.test(err.message);
@@ -160,6 +166,7 @@ export async function runAutoReviewAction() {
   await requireAdminAction();
   const { runAutoReviewOnce } = await import("@/lib/auto-review-runner");
   await runAutoReviewOnce(true);
+  refreshAll();
   revalidatePath("/admin");
   revalidatePath("/admin/auto-review");
 }
@@ -372,6 +379,7 @@ export async function addSourceAction(formData: FormData) {
   const intervalMin = Number(formData.get("intervalMin") ?? 30);
   const config = String(formData.get("config") ?? "").trim() || "{}";
 
+  if (!ALLOWED_SOURCE_TYPES.has(type)) redirect("/admin/sources?error=invalid");
   // sources.url 会进入 /go 的动态跳转白名单，必须归一化后写入
   const sourceHref = safeExternalHref(url);
   if (url && !sourceHref) redirect("/admin/sources?error=invalid");
@@ -426,6 +434,7 @@ export async function addPushChannelAction(formData: FormData) {
   const config = String(formData.get("config") ?? "").trim() || "{}";
 
   if (!name) return;
+  if (!ALLOWED_PUSH_TYPES.has(type)) return;
   let parsed: unknown;
   try {
     parsed = JSON.parse(config);

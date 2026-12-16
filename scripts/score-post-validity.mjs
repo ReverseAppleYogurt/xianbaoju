@@ -100,9 +100,13 @@ const DAY = 86_400_000;
 const freshCutoff = stamp(new Date(now.getTime() - DAY));
 
 // 失效反馈词与权重都在 src/lib/post-validity.ts（单一来源）
+// 评论口径与 getComments/feedSelect 一致：只统计 status='published' 的评论，
+// 被隐藏/待审的评论不能成为「评论失效」依据。
 const deadCond = DEAD_WORDS.map(() => "content LIKE ?").join(" OR ");
 const deadRows = db
-  .prepare(`SELECT post_id, COUNT(*) n FROM comments WHERE (${deadCond}) GROUP BY post_id`)
+  .prepare(
+    `SELECT post_id, COUNT(*) n FROM comments WHERE status = 'published' AND (${deadCond}) GROUP BY post_id`
+  )
   .all(...DEAD_WORDS.map((w) => `%${w}%`));
 const deadMap = new Map(deadRows.map((r) => [r.post_id, r.n]));
 

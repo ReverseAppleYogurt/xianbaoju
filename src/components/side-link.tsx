@@ -22,7 +22,7 @@ export default function SideLink({
   children: ReactNode;
 }) {
   return (
-    <Link href={href} className={className} title={title} rel={rel}>
+    <Link href={href} className={className} title={title} rel={rel} prefetch={false}>
       {children}
     </Link>
   );

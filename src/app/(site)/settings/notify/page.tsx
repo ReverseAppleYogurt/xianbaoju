@@ -213,9 +213,6 @@ export default async function NotifySettings({
           <Link className="btn" href="/push">
             查看配置文档
           </Link>
-          <Link className="btn" href="/admin/push">
-            管理推送通道
-          </Link>
           {user ? null : (
             <Link className="btn btn-primary" href="/login?next=/settings/notify">
               登录后绑定

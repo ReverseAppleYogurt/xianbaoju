@@ -192,6 +192,7 @@ export default async function ChannelPage({
       />
 
       <Feed
+        key={`channel|${channel.slug}|${effectivePage}|${postFilterQuery(filters)}`}
         items={toFeedItems(items)}
         total={total}
         pageSize={PAGE_SIZE}

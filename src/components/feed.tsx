@@ -18,6 +18,15 @@ const STALE_MS = 90 * 24 * 60 * 60 * 1000;
 /** SSE 为主、轮询兜底：写库后最长 POLL_MS 内补齐，防 SSE 静默丢事件 */
 const POLL_MS = 10_000;
 
+/** 见过的最大帖子 id：轮询游标不能用列表首位 id（首位可能是置顶老帖或可转链旧帖） */
+function maxPostId(items: FeedPost[]): number {
+  let max = 0;
+  for (const p of items) {
+    if (p.id > max) max = p.id;
+  }
+  return max;
+}
+
 function loadRead(): number[] {
   try {
     const raw = localStorage.getItem(READ_KEY);
@@ -76,6 +85,11 @@ export default function Feed({
   useEffect(() => {
     itemsRef.current = items;
   }, [items]);
+  /**
+   * 轮询游标：记住已见过的最大 id。父级按路由语义给 <Feed> 设 key，
+   * 频道/搜索/页码/筛选变化时组件重建，这里随之按新的 initialItems 重新初始化。
+   */
+  const maxIdRef = useRef(maxPostId(initialItems));
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pillTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -180,6 +194,10 @@ export default function Feed({
     const applyIncoming = (incoming: FeedPost[]) => {
       if (!incoming.length) return;
 
+      // 游标只前进不后退：即使这批新帖因排序被挤出可见列表，后续轮询也不能重复拉取
+      const maxIncoming = maxPostId(incoming);
+      if (maxIncoming > maxIdRef.current) maxIdRef.current = maxIncoming;
+
       const prev = itemsRef.current;
       const seen = new Set(prev.map((p) => p.id));
       const fresh = incoming.filter((p) => !seen.has(p.id));
@@ -190,7 +208,13 @@ export default function Feed({
       itemsRef.current = next;
       setItems(next);
 
-      setPill((n) => n + fresh.length);
+      // 只统计合并后仍留在可见列表里的新增 id：被 mergeFeedItems 按 pageSize 截掉的
+      // 条目用户看不到，不能每轮都虚增「N 条新线报」
+      const visible = new Set(next.map((p) => p.id));
+      const visibleNew = fresh.filter((p) => visible.has(p.id)).length;
+      if (!visibleNew) return;
+
+      setPill((n) => n + visibleNew);
       if (pillTimer.current) clearTimeout(pillTimer.current);
       pillTimer.current = setTimeout(() => setPill(0), 8000);
     };
@@ -198,10 +222,13 @@ export default function Feed({
     /** 连接建立后先拉一次补齐空窗，再按 POLL_MS 常驻兜底（SSE 正常时也跑） */
     const refresh = async () => {
       try {
-        const since = itemsRef.current[0]?.id ?? 0;
-        const res = await fetch(`/api/feed?since=${since}${channel ? `&channel=${channel}` : ""}`, {
-          cache: "no-store",
-        });
+        const since = maxIdRef.current;
+        const res = await fetch(
+          `/api/feed?since=${since}${channel ? `&channel=${encodeURIComponent(channel)}` : ""}`,
+          {
+            cache: "no-store",
+          }
+        );
         const data = (await res.json()) as { items: FeedPost[] };
         applyIncoming(data.items ?? []);
       } catch {

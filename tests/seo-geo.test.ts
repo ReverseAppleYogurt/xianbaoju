@@ -194,6 +194,15 @@ test("llms-full.txt：带摘要且剥掉外链明文", () => {
   assert.ok(text.includes("摘要："));
   assert.ok(!text.includes("https://example.com"));
   assert.ok(text.includes("好价 速来"));
+  // 头部排序文案与 buildLlmsText / listPosts 口径一致，不得只写「置顶优先」
+  assert.ok(text.includes("按站点排序：置顶优先，其次可转链优先，其次按发布时间"));
+  assert.ok(text.includes("可转链优先"));
+});
+
+test("robots：/link/ 中转路径与 /go/ 一并 disallow", () => {
+  const generic = buildRobots(SITE).rules.find((r) => r.userAgent === "*");
+  assert.ok(generic?.disallow?.includes("/link/"), "robots 必须 disallow /link/");
+  assert.ok((BLOCKED_PATHS as readonly string[]).includes("/link/"), "BLOCKED_PATHS 应包含 /link/");
 });
 
 test("llms 单行与文本净化：控制字符、双向覆写符、零宽字符", () => {

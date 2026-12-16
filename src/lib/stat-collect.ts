@@ -111,6 +111,28 @@ export function shouldCollectPv(pathname: string, method: string): boolean {
 }
 
 /**
+ * RSC 预取 / 软导航请求判定：
+ * Next 的 <Link> 默认 prefetch、客户端路由切换都会发带 `_rsc` 查询参数或 RSC 请求头的载荷，
+ * 它们不是真实页面访问，计入 PV 会重复放大统计（一次点击/悬停触发多次 RSC 渲染）。
+ * 仅按请求信号判定，不依赖 Next 内部实现；纯函数便于单测。
+ */
+export function isRscOrPrefetchRequest(
+  searchParams: { has(name: string): boolean } | null | undefined,
+  headers: { get(name: string): string | null | undefined } | null | undefined
+): boolean {
+  if (searchParams?.has("_rsc")) return true;
+  if (!headers) return false;
+  if ((headers.get("rsc") ?? "").trim() === "1") return true;
+  const nextPrefetch = (headers.get("next-router-prefetch") ?? "").trim().toLowerCase();
+  if (nextPrefetch && nextPrefetch !== "0" && nextPrefetch !== "false") return true;
+  for (const name of ["purpose", "sec-purpose"]) {
+    const value = (headers.get(name) ?? "").toLowerCase();
+    if (value.includes("prefetch")) return true;
+  }
+  return false;
+}
+
+/**
  * 探针/机器人 UA 过滤：自家脚本会把 PV/UV 灌水（2026-11-20 实测自家探针曾占当日 PV 的 98%）。
  * 覆盖：self-heal / 部署验收的 curl；smoke 的 xianbaoju-smoke；loadtest 的 zhxb-loadtest；
  * soak / check-security-headers 用的 Node 原生 fetch（undici / node）；验收脚本的 python-urllib。

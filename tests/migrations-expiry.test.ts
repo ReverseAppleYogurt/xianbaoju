@@ -144,3 +144,121 @@ test("全新库：SCHEMA_SQL + runMigrations + POST_DEFAULTS_INDEX_SQL 后过期
   assert.ok(names.includes("idx_posts_invalid"));
   db.close();
 });
+
+function triggerNames(db: SqlJsCompat): string[] {
+  const res = db.exec("SELECT name FROM sqlite_master WHERE type = 'trigger'");
+  if (!res.length) return [];
+  return res[0].values.map((v) => String(v[0]));
+}
+
+/** 模拟 v43 之前的老库：完整 SCHEMA_SQL 去掉 posts.monetizable 列 */
+function legacyMonetizableDb(): SqlJsCompat {
+  const legacy = SCHEMA_SQL.replace(/^\s*monetizable INTEGER NOT NULL DEFAULT 0,?\r?\n/m, "");
+  assert.notEqual(legacy, SCHEMA_SQL, "SCHEMA_SQL 应包含 posts.monetizable 列");
+  const db = openDatabase(":memory:");
+  db.raw.exec(legacy);
+  return db;
+}
+
+test("v43：老库回填 monetizable（仅 provider 非空置 1），迁移幂等且补索引/触发器", async () => {
+  const db = legacyMonetizableDb();
+  assert.equal(columnNames(db).includes("monetizable"), false, "老库初始不应有 monetizable");
+  db.run(
+    `INSERT INTO posts (id, channel_id, title, published_at, created_at) VALUES
+       (1, 1, '有转链', '2026-12-16 08:00:00', '2026-12-16 08:00:00'),
+       (2, 1, '只有原链', '2026-12-16 10:00:00', '2026-12-16 10:00:00'),
+       (3, 1, '无链接', '2026-12-16 09:00:00', '2026-12-16 09:00:00')`
+  );
+  db.run(
+    `INSERT INTO post_links (post_id, raw_url, target_url, provider) VALUES
+       (1, 'https://u.jd.com/a', 'https://union-click.jd.com/a', 'jd'),
+       (2, 'https://item.jd.com/2.html', 'https://item.jd.com/2.html', '')`
+  );
+
+  const m = migration(43);
+  assert.equal(m.name, "posts_monetizable");
+  assert.equal(m.guard?.(db as never), false, "老库缺列时 guard 必须返回 false");
+  const first = await runMigrations(db as unknown as Database);
+  assert.ok(first.applied.includes(43), "老库应应用 v43");
+  assert.equal(m.guard?.(db as never), true, "迁移后 guard 应返回 true");
+  assert.ok(columnNames(db).includes("monetizable"));
+
+  const res = db.exec("SELECT id, monetizable FROM posts ORDER BY id");
+  assert.deepEqual(
+    res[0].values.map((row) => [Number(row[0]), Number(row[1])]),
+    [
+      [1, 1],
+      [2, 0],
+      [3, 0],
+    ],
+    "provider 非空回填 1，provider='' 与无链接保持 0"
+  );
+  const second = await runMigrations(db as unknown as Database);
+  assert.deepEqual(second.applied, [], "二次执行 runMigrations 必须幂等");
+
+  // 生产在 POST_DEFAULTS_INDEX_SQL 前还会补 post_links 两列（见 db.ts / defaults.ts）
+  db.run("ALTER TABLE post_links ADD COLUMN is_broken INTEGER NOT NULL DEFAULT 0");
+  db.run("ALTER TABLE post_links ADD COLUMN checked_at TEXT NOT NULL DEFAULT ''");
+  db.run(POST_DEFAULTS_INDEX_SQL);
+  const names = indexNames(db);
+  for (const name of [
+    "idx_posts_status_pin_mon",
+    "idx_posts_channel_pin_mon",
+    "idx_posts_status_id",
+  ]) {
+    assert.ok(names.includes(name), `缺少索引 ${name}`);
+  }
+  for (const name of ["post_links_mon_ai", "post_links_mon_au", "post_links_mon_ad"]) {
+    assert.ok(triggerNames(db).includes(name), `缺少触发器 ${name}`);
+  }
+
+  // 迁移路径：索引让默认排序不再出现 TEMP B-TREE，且 monetizable 优先于发布时间
+  const order = db.exec(
+    `SELECT id FROM posts WHERE status = 'published'
+      ORDER BY is_pinned DESC, monetizable DESC, published_at DESC, id DESC`
+  );
+  assert.deepEqual(
+    order[0].values.map((row) => Number(row[0])),
+    [1, 2, 3],
+    "有转链的老帖排在普通新帖之前，组内按发布时间倒序"
+  );
+  const plan = db.exec(
+    `EXPLAIN QUERY PLAN SELECT p.id FROM posts p JOIN channels c ON c.id = p.channel_id
+      WHERE p.status = 'published'
+      ORDER BY p.is_pinned DESC, p.monetizable DESC, p.published_at DESC, p.id DESC
+      LIMIT 50 OFFSET 0`
+  );
+  const planText = plan[0].values.map((row) => String(row[row.length - 1])).join("\n");
+  assert.doesNotMatch(planText, /USE TEMP B-TREE/, planText);
+  assert.match(planText, /idx_posts_status_pin_mon/, planText);
+
+  // 老库迁移后触发器同样生效：清空 provider 立即回落 0
+  db.run("UPDATE post_links SET provider = '' WHERE post_id = 1");
+  const after = db.exec("SELECT monetizable FROM posts WHERE id = 1");
+  assert.equal(Number(after[0].values[0][0]), 0);
+  db.close();
+});
+
+test("全新库：SCHEMA_SQL 自带 monetizable，v43 guard 为 true，POST_DEFAULTS 建出索引/触发器", async () => {
+  const db = openDatabase(":memory:");
+  db.raw.exec(SCHEMA_SQL);
+  assert.ok(columnNames(db).includes("monetizable"), "新库 posts 应有 monetizable 列");
+  assert.equal(migration(43).guard?.(db as never), true, "新库 guard 应跳过 ALTER");
+  const res = await runMigrations(db as unknown as Database);
+  assert.deepEqual(res.applied.length > 0, true);
+  db.run("ALTER TABLE post_links ADD COLUMN is_broken INTEGER NOT NULL DEFAULT 0");
+  db.run("ALTER TABLE post_links ADD COLUMN checked_at TEXT NOT NULL DEFAULT ''");
+  db.run(POST_DEFAULTS_INDEX_SQL);
+  const names = indexNames(db);
+  for (const name of [
+    "idx_posts_status_pin_mon",
+    "idx_posts_channel_pin_mon",
+    "idx_posts_status_id",
+  ]) {
+    assert.ok(names.includes(name), `缺少索引 ${name}`);
+  }
+  for (const name of ["post_links_mon_ai", "post_links_mon_au", "post_links_mon_ad"]) {
+    assert.ok(triggerNames(db).includes(name), `缺少触发器 ${name}`);
+  }
+  db.close();
+});
