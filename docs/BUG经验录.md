@@ -5816,3 +5816,58 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 117.9 一句话
 
 > 「商品不在推广中」先只读拿到业务码再删；删帖必须同事务写指纹黑名单止住删-采-删；CI 绿不等于上线，锚点只认服务器现场。
+
+## 一百一十九、第二轮全局扫描的 6 处修复与上线：证伪优先、RFC 2047 头编码、guard 跳过整段 SQL、部署标记泄漏与同 SHA 证据（2026-12-16）
+
+### 119.1 扫描与证伪：10 候选 → 6 确认 / 2 证伪 / 2 在飞
+
+- 第一轮已覆盖采集/统计/转链等，第二轮针对第一轮未覆盖的四个域：前端交互、后台管理、通知订阅日报、DB 迁移与部署运行时。4 路只读 Reader + 2 路独立 Certify（A 组 admin/部署/迁移，B 组通知/前端）。
+- Reader 提出 10 条候选（P2×5 / P3×5），经独立证伪：6 条确认（3 P2 + 3 P3）、2 条证伪、2 条属在飞文件仅参考。
+- 证伪剔除 1：**admin 源调试页 SSRF 是假阳性**。真闸在 `fetchers.ts` 的 `assertPublicUrlDeep`（`fetchText` + 重定向逐跳 + cookie），`safeExternalHref` / `isAllowedUrl` 是 `/go` 转链白名单而不是抓取安全控制；套到采集源会把 `news.ixbk.net` 等合法源误杀。审计不能把相邻白名单当安全闸。
+- 证伪剔除 2：**post-dwell 漏报是假阳性**。项目未开 `cacheComponents`，App Router 动态段导航会重挂载页面，`sent` ref 不跨帖复用；不能把布局级 `key={pathname}` 外推到页面级组件。
+- 在飞文件 2 条（admin `actions.ts` enforce 自审缓存失效、`TYPE_LABEL` 原型链 500）只记录不碰，交并发会话。
+
+### 119.2 通知域三处
+
+- **ntfy 标题乱码（P2）**：`src/lib/push.ts:171` 原为 `Title: encodeURIComponent(p.title)`，ntfy 端把中文显示成 `%E4%B8%AD...`。根因是 Node 22 `fetch` 拒绝原始非 ASCII 头（ByteString / char>255），`encodeURIComponent` 是错误 workaround，**不能只删编码**（会让 fetch 抛错）。ntfy 官方支持 RFC 2047，改导出纯函数 `encodeNtfyTitle()` 返回 `=?UTF-8?B?<base64>?=`，base64 字符集天然无 CRLF 不引入头注入；Bark 的 URL 路径段编码不动。
+- **订阅过期 token 假成功（P2）**：`src/app/api/subscribe/confirm/route.ts` 的 `already = !ok && pendingByToken(token)` 是反逻辑——`confirmByToken` 对已确认 token 已幂等返回 true，`already` 唯一可达场景就是「未确认且已过期」。删除 `already`、三处 `ok || already` 改 `ok`；`src/lib/email-subscribers.ts:112` 的 `pendingByToken` 同步收紧为「未退订 + 未确认 + 30 天内」，与 `confirmByToken`/`purgeUnconfirmed` 同口径。
+- **WebPush 失败静默（P3）**：`src/lib/push.ts:280` catch 只处理 404/410；其余错误（401/413/429/网络）加脱敏 `console.warn`，只记状态码或 `err.name`，绝不打印 endpoint/keys/p256dh/auth；不改 404/410 删除逻辑与 `if(!ok) throw` 语义。
+
+### 119.3 基础设施域三处
+
+- **部署标记泄漏（P2）**：`deploy/scheduled-deploy.sh:237-238` 的 setuid/setgid 门命中后裸 `exit 2`，绕过 `fail()`→`rollback()`→`rm -f "$MAINTENANCE"`，维护标记与拒包双滞留、`self-heal.sh` 每次 SKIP。改为 `fail "package contains setuid/setgid bits"`，并在建标记后加 `trap 'rm -f "$MAINTENANCE"' EXIT` 兜底。该脚本属信任根文件，但基线 `e7bbca8` 已有未过期人类审批（`approvalCovers` 从 base 读，2026-12-31 到期），改它门禁合法；仍保持最小改动。
+- **全新库缺 2 索引（P3）**：`src/lib/migrations.ts:764` 的 guard=true 会跳过整条 sql 数组（含 CREATE INDEX）。全新库列由 `SCHEMA_SQL` 建好 → v21/v23 guard 返回 true → `idx_posts_expiry`/`idx_posts_invalid` 永不建。修法：把两条 `CREATE INDEX IF NOT EXISTS` 放进 `src/lib/schema.ts:428` 的 `POST_DEFAULTS_INDEX_SQL`（`db.ts:131` 在 `runMigrations` 之后执行，列必存在；老库已建则 no-op）。回归测试用内存库复刻「SCHEMA_SQL → runMigrations → 补 post_links 两列 → POST_DEFAULTS_INDEX_SQL」；Validator 在内存里剔除两条 CREATE INDEX 后断言必红，证明不是恒真空测试。
+- **ranking loading 卡 true（P3）**：`src/components/ranking.tsx:32` 缓存命中分支缺 `setLoading(false)`；从缓存 tab 切到未缓存 tab 再切回时，`alive=false` 让旧 fetch 的 `.finally` 不复位。补一行即可，无已登记组件测试框架，靠类型检查与容器产物核对。
+
+### 119.4 多角色契约与本地门禁
+
+- 角色契约：派发前 `validate-agent-task.mjs --dir` = `RESULT files=4 failed=0`（2 coder + 2 validator 一对一互指、agent 不同）；实现与校验分离。
+- 2 名独立 Validator 各复核 3 处，6/6 PASS；都做了可证伪而非橡皮图章。
+- 本地门禁：`verify:constraints` PASS（4 条既有 cjx8 warn）、`npm test` 851→rebase 后 860/860、typecheck 0、lint 0 error / 3 既有 warning、8 个改动 TS 文件 prettier 0、`git diff --check` 0、`check-diff-scope --json` `ok:true / violations:[]`。
+- 只改 9 个文件；主 checkout 的 11 个在飞脏文件未碰。Root 兜底修格式：notify coder 引入 `email-subscribers.ts` 1 处 prettier 告警，Root 机械格式化后复验测试/typecheck。
+
+### 119.5 并发推进、上线与同 SHA 证据
+
+- 推送时 `origin/master` 已被并发会话推进（e7bbca8 → 63c9320，affiliate 21 文件），把修复 rebase 到新基线（无冲突，9 文件无重叠）后重跑全部门禁再推；最终 `c962617` 快进 master。
+- 同 SHA 证据：CI `MODE=full OK=True 16/16 FAILED=0 GIT_COMMIT=c962617`；Docker、E2E、CD 均 success；`cd-meta` 的 target/ci/manifest/anchor 全对齐 `c962617`；`scheduled-deploy.last` `ok=1 active=ciying-web`；`verify-deployment RESULT: PASS`。
+- 真机只读验收：`/api/health` 200、首页与详情 200、`bluegreen.active=ciying-web|3000`、容器源码与 `.next` 产物确认改动已编入（含 ranking 编译形态 `d(!1)`）。
+- 网络：GitHub 443 曾持续 reset/超时，push 重试到恢复；`ls-remote` 瞬断时用推送回执 + CD 证据交叉确认远端 SHA，不把网络失败当代码失败。
+
+### 119.6 Security audit 红是外部 advisory，不是本次回归
+
+- `semver 7.0.0–7.8.5` moderate ReDoS（GHSA-rfgr-cjwv-66j6）导致 `npm audit --omit=dev --audit-level=moderate` 失败；上一版 master `63c9320` 的同一 Security audit 也失败，证明是外部 advisory 库更新后的存量问题，本轮未改依赖。
+- `constraints.json` 的放行硬门禁是 `ci.yml` + `docker.yml` 双绿与证据包锚点对齐；Security audit 属独立巡检（方案 B #55），红即留 JSON 证据。不要为让它变绿而擅自升级依赖；按流程提建议（lockfile 升 semver 7.8.6）。后续并发会话已在 `d15b408` 完成该修复。
+
+### 119.7 可迁移判据
+
+1. 审计候选必须独立证伪到真正的执行层（HTTP/DB）；相邻白名单、布局级 key 不能外推成页面级结论。
+2. 头编码先分「库拒绝原始 UTF-8」与「服务端要什么」：Node fetch 拒非 ASCII 头时用 RFC 2047 base64，不要删编码也不要 percent-encode。
+3. 迁移 guard 只查一列时，不要在同一 sql 数组混入别的 DDL；guard 命中会跳过整段数组，新库路径要有独立索引断言。
+4. 信任根文件改动前先查 base 里是否有未过期人类审批；有则合法但保持最小，没有则先补审批条目。
+5. 上线证据只认同 SHA 且四 SHA 对齐；并发推进 master 时先 rebase 重跑门禁再推。
+6. 外部 advisory 导致的 audit 红要与本次回归区分（对比上一版 master 的同一 run），不擅自升级依赖。
+7. 测试必须可证伪：内存里撤销修复后断言必红，才是有效回归测试。
+
+### 119.8 一句话
+
+> 第二轮扫描 10 候选证伪后修 6 处并上线 c962617：SSRF/dwell 假阳性靠核对执行层剔除；ntfy 用 RFC 2047、订阅删反逻辑 already、新库索引移出 guard、部署脚本 fail+trap、ranking 补 setLoading；同 SHA 四路绿 + 锚点对齐，Security audit 红是外部 semver advisory 非本次回归。
