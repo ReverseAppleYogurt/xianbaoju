@@ -17,7 +17,7 @@ npm run seo:audit          # 首页元信息、sitemap、robots、JSON-LD 结构
 
 ## 不变量（改动前必读）
 
-1. **列表排序固定为 `p.is_pinned DESC, p.published_at DESC, p.id DESC`**（`queries.ts:54-60`、`:204`）。任何文档/文案不得写成「按发布时间倒序」。
+1. **默认列表排序为 `p.is_pinned DESC, monetizable DESC, p.published_at DESC, p.id DESC`**（`queries.ts` 的 `feedSelect` / `postOrderBy`）：置顶仍最高；`monetizable=1` 表示存在我方转链（`post_links.provider <> ''`，与详情页 `clicks_monetized` 同口径），这类帖子排在普通帖之前，组内按发布时间 / id 倒序。显式价格排序保留价格为主键、全文检索保留相关度 `hits.score` 为主键，转链只作次级键，不覆盖用户主动选择的排序语义。SSE 增量与轮询结果经 `mergeFeedItems` 按同一口径插入（字段由 `toFeedItems` 与 `FeedEvent` 透传）。任何文档/文案不得写成「纯按发布时间倒序」。
 2. **每页 50 条**（`PAGE_SIZE = 50`，`queries.ts:43`），页码参数名 `page`，页码上限 200（`:127`、`:200`）。改这两个数字必须同步 `tests/paging.test.ts` 与分页组件断言。
 3. **首页是零图单行 SSR**：`Feed` 不渲染缩略图；`post_images` 只服务详情页。恢复首页配图会直接拉低 LCP 与首屏条数。
 4. **频道横栏只显示前 16 个 `post_count > 0` 的频道**（`page.tsx:85`）。

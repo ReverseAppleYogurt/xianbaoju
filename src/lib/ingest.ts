@@ -455,6 +455,7 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
         hot: post.hot,
         published_at: post.published_at,
         comment_count: post.comment_count,
+        monetizable: post.monetizable,
       });
       if (input.push !== false) {
         try {

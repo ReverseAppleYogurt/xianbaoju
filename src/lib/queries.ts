@@ -53,6 +53,7 @@ const feedSelect = (extra = "") => `
   SELECT p.*,${extra}
     c.name AS channel_name, c.prefix AS channel_prefix,
     c.color AS channel_color, c.slug AS channel_slug,
+    EXISTS (SELECT 1 FROM post_links ml WHERE ml.post_id = p.id AND ml.provider <> '') AS monetizable,
     (SELECT COUNT(*) FROM comments cm WHERE cm.post_id = p.id AND cm.status = 'published') AS comment_count,
     (SELECT IFNULL(SUM(l.clicks), 0) FROM post_links l WHERE l.post_id = p.id) AS clicks,
     (SELECT IFNULL(SUM(l.clicks_clean), 0) FROM post_links l WHERE l.post_id = p.id) AS clicks_clean
@@ -81,19 +82,26 @@ export { INVALID_HIDE_SCORE };
 
 /**
  * 列表排序统一构造：NULL 价永远排最后，置顶帖仍在最前。
- * FTS 分支保留原有 fts_rank 自算分（hits.score）作次级排序，不引入 SQL bm25() 函数。
+ * 默认（latest）把「有我方转链、能拿佣金」的帖子排在普通帖之前，组内仍按发布时间/ id 倒序；
+ * 显式价格排序与全文检索分别保留价格 / hits.score 作主键，转链只作次级键，
+ * 不覆盖用户主动选择的排序语义。FTS 沿用 fts_rank 自算分，不引入 SQL bm25() 函数。
  */
 const PRICE_ORDER = {
   priceAsc: `CASE WHEN p.price IS NULL THEN 1 ELSE 0 END ASC, p.price ASC`,
   priceDesc: `CASE WHEN p.price IS NULL THEN 1 ELSE 0 END ASC, p.price DESC`,
 } as const;
 
+const MONETIZABLE_ORDER = "monetizable DESC";
+
 function postOrderBy(sort: PostFilters["sort"], fts = false): string {
   const price = sort === "priceAsc" || sort === "priceDesc" ? PRICE_ORDER[sort] : "";
-  const tail = fts
-    ? `hits.score DESC, p.published_at DESC, p.id DESC`
-    : `p.published_at DESC, p.id DESC`;
-  return `p.is_pinned DESC${price ? `, ${price}` : ""}, ${tail}`;
+  if (fts) {
+    return `p.is_pinned DESC${price ? `, ${price}` : ""}, hits.score DESC, ${MONETIZABLE_ORDER}, p.published_at DESC, p.id DESC`;
+  }
+  if (price) {
+    return `p.is_pinned DESC, ${price}, ${MONETIZABLE_ORDER}, p.published_at DESC, p.id DESC`;
+  }
+  return `p.is_pinned DESC, ${MONETIZABLE_ORDER}, p.published_at DESC, p.id DESC`;
 }
 
 /** LIKE 通配符转义：用户输入的 % / _ / \ 必须当字面量，配合 SQL 里的 ESCAPE '\' */

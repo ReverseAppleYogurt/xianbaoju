@@ -11,6 +11,8 @@ export type FeedEvent = {
   hot: number;
   published_at: string;
   comment_count: number;
+  /** 是否有我方转链（0/1），与列表排序同口径；缺省按 0 处理 */
+  monetizable?: number;
 };
 
 type Listener = (event: FeedEvent) => void;

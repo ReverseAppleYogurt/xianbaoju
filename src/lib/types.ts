@@ -43,6 +43,12 @@ export type FeedPost = {
    * 列表裁字段的 toFeedItems 不传该值，故这里保留可选；getPost 返回的 PostDetail 收窄为必填。
    */
   clicks_clean?: number;
+  /**
+   * 是否存在我方转链行（post_links.provider <> ''），0/1。
+   * 列表排序用它把「能拿佣金」的内容排在不能转的内容之前；
+   * SSE 事件与首屏都带该字段，保证实时插入同序。
+   */
+  monetizable?: number;
 };
 
 export type PostImage = {

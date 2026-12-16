@@ -39,6 +39,8 @@ export function toFeedItems(posts: FeedPost[]): FeedPost[] {
     channel_prefix: p.channel_prefix,
     channel_color: p.channel_color,
     comment_count: p.comment_count,
+    // 排序键必须透传：客户端 mergeFeedItems 靠它把新到的可结算帖插到正确位置
+    monetizable: p.monetizable,
     // ---- 列表不用的字段：补默认值，避免整行数据进 flight ----
     channel_id: 0,
     channel_name: p.channel_name, // 可读频道名，供列表 tooltip 使用

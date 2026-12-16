@@ -364,8 +364,9 @@ export interface LlmsContext {
 
 /**
  * llms.txt 不再只是目录：给 AI 引擎一批可直接引用的实体化事实（标题 / 频道 / 平台 / 价格 / 时间 / 原文链接）。
- * 排序口径必须与 listPosts 一致：站点按 is_pinned DESC, published_at DESC, id DESC，
- * 因此文案不声称「严格按发布时间倒序」，置顶帖可能排在前面。
+ * 排序口径必须与 listPosts 一致：置顶优先（is_pinned DESC）、其次可转链优先（monetizable DESC，
+ * 即 post_links.provider <> '' 存在）、其次 published_at DESC、id DESC，
+ * 因此文案不声称「严格按发布时间倒序」，置顶帖与可转链帖可能排在前面。
  */
 export function buildLlmsText(site: string, ctx: LlmsContext): string {
   const root = normalizeSite(site);
@@ -399,7 +400,7 @@ export function buildLlmsText(site: string, ctx: LlmsContext): string {
 ## 频道
 ${channelLines.join("\n")}
 
-## 最近线报（${ctx.latest.length} 条，按站点排序：置顶优先，其次按发布时间）
+## 最近线报（${ctx.latest.length} 条，按站点排序：置顶优先，其次可转链优先，其次按发布时间）
 本清单只列站点排序后的前 ${ctx.latest.length} 条非推广线报，是截断结果，不代表全部已发布内容；完整清单见 ${root}/llms-full.txt。
 ${latestLines.join("\n")}
 

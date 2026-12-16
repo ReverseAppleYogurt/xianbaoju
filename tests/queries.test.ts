@@ -297,6 +297,69 @@ test("详情页链接排序：已转链（provider 非空）的行必须排在 l
   assert.equal(post?.links[0]?.target_url, "https://u.jd.com/ours123");
 });
 
+test("列表排序：有我方转链的帖子排在无转链帖之前，组内仍按发布时间倒序", async () => {
+  await freshDb();
+  const oldMonetized = await seedPost({
+    title: "老的可转链线报",
+    publishedAt: stampMinutesAgo(60),
+  });
+  const newPlain = await seedPost({
+    title: "新的不可转链线报",
+    publishedAt: stampMinutesAgo(1),
+  });
+  const midPlain = await seedPost({
+    title: "中等不可转链线报",
+    publishedAt: stampMinutesAgo(30),
+  });
+  const newestMonetized = await seedPost({
+    title: "最新可转链线报",
+    publishedAt: stampMinutesAgo(0),
+  });
+
+  for (const id of [oldMonetized, newestMonetized]) {
+    await db.insert(
+      `INSERT INTO post_links (post_id, raw_url, target_url, label, provider)
+       VALUES (?, 'https://u.jd.com/x', 'https://union-click.jd.com/x', '去京东购买', 'jd')`,
+      [id]
+    );
+  }
+  await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, provider)
+     VALUES (?, 'https://item.jd.com/1.html', 'https://item.jd.com/1.html', '直达链接', '')`,
+    [newPlain]
+  );
+
+  const list = await queries.listPosts({ pageSize: 50 });
+  assert.deepEqual(
+    idsOf(list.items),
+    [newestMonetized, oldMonetized, newPlain, midPlain],
+    "可结算帖整体在前，组内按发布时间倒序"
+  );
+  assert.equal(list.items.find((p) => p.id === oldMonetized)?.monetizable, 1);
+  assert.equal(list.items.find((p) => p.id === newPlain)?.monetizable, 0);
+});
+
+test("列表排序：置顶帖仍排最前，即使它没有我方转链", async () => {
+  await freshDb();
+  const pinned = await seedPost({
+    title: "置顶无转链线报",
+    publishedAt: stampMinutesAgo(120),
+  });
+  await db.run("UPDATE posts SET is_pinned = 1 WHERE id = ?", [pinned]);
+  const monetized = await seedPost({
+    title: "可转链线报",
+    publishedAt: stampMinutesAgo(1),
+  });
+  await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, provider)
+     VALUES (?, 'https://u.jd.com/x', 'https://union-click.jd.com/x', '去京东购买', 'jd')`,
+    [monetized]
+  );
+
+  const list = await queries.listPosts({ pageSize: 50 });
+  assert.deepEqual(idsOf(list.items), [pinned, monetized]);
+});
+
 test("验证码：同一码只能消费一次，发新码不废掉旧码", async () => {
   await freshDb();
   const email = `code-${Date.now()}@example.com`;

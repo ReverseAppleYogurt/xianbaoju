@@ -52,6 +52,7 @@ export async function publishDemoPost() {
       hot: post.hot,
       published_at: post.published_at,
       comment_count: post.comment_count,
+      monetizable: post.monetizable,
     });
     try {
       await dispatchPost(post);

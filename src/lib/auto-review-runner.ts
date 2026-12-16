@@ -186,6 +186,7 @@ export async function runAutoReviewOnce(force = false): Promise<AutoReviewRunRes
           hot: post.hot,
           published_at: post.published_at,
           comment_count: post.comment_count,
+          monetizable: post.monetizable,
         });
       }
     }
