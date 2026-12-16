@@ -3,7 +3,12 @@
  *
  * 用法（在项目根执行）：
  *   npm run affiliate:check
- *   AFFILIATE_TEST_MATERIAL=https://item.jd.com/100012043978.html npm run affiliate:check
+ *   AFFILIATE_TEST_MATERIAL=https://jingfen.jd.com/detail/123456789.html npm run affiliate:check
+ *   AFFILIATE_TEST_MATERIAL=https://pro.jd.com/mall/active/<ID>/index.html npm run affiliate:check
+ *
+ * 默认物料：仅 sceneId=2 回落到主站 SKU（https://item.jd.com/100012043978.html）；
+ * sceneId=1 下主站 SKU 固定返回业务码 2001707，未显式传 AFFILIATE_TEST_MATERIAL 时
+ * 直接提示并以 exit 2 退出，不发网关请求。
  *
  * 京东会真实调用一次 jd.union.open.promotion.common.get（消耗 1 次配额）：
  *   - 成功：打印生成的推广链接（截断），说明凭据 + 权限 + 站点/推广位全部就绪；
@@ -23,6 +28,7 @@ import {
 } from "../src/lib/jd-union.ts";
 import { extractJdGatewayResult } from "../src/lib/jd-union-pure.ts";
 import { readPddUnionConfig } from "../src/lib/pdd-union.ts";
+import { readTbMaterialConfig } from "../src/lib/tb-material.ts";
 import { readTbUnionConfig } from "../src/lib/tb-union.ts";
 import { readVipUnionConfig } from "../src/lib/vip-union.ts";
 
@@ -37,9 +43,12 @@ const ENV_KEYS = [
   "JD_UNION_SCENE_ID",
   "VIP_UNION_ENABLED",
   "VIP_UNION_PID",
+  "TB_MATERIAL_ENABLED",
+  "TB_MATERIAL_METHOD",
 ];
 
 const jd = readJdUnionConfig();
+const tbMaterial = readTbMaterialConfig();
 
 const mask = (value) => {
   const v = String(value ?? "").trim();
@@ -86,6 +95,9 @@ console.log(`淘宝   ${readTbUnionConfig() ? "已启用" : "未启用（缺项�
 console.log(
   `唯品会 ${readVipUnionConfig() ? "已启用（PID 已配置；API 转链未接入）" : "未启用（缺项或 VIP_UNION_ENABLED≠1）"}`
 );
+console.log(
+  `淘宝物料 ${tbMaterial ? "已启用" : "未启用（缺项或 TB_MATERIAL_ENABLED≠1 / TB_MATERIAL_METHOD 未设置）"}`
+);
 
 if (!jd) {
   console.log(
@@ -94,8 +106,16 @@ if (!jd) {
   process.exit(1);
 }
 
-const material =
-  (process.env.AFFILIATE_TEST_MATERIAL || "").trim() || "https://item.jd.com/100012043978.html";
+const explicitMaterial = (process.env.AFFILIATE_TEST_MATERIAL || "").trim();
+if (!explicitMaterial && jd.sceneId === "1") {
+  console.log(
+    "\nsceneId=1 下主站 SKU 固定返回业务码 2001707；请显式传 AFFILIATE_TEST_MATERIAL，" +
+      "如 https://jingfen.jd.com/detail/<ID>.html 或 https://pro.jd.com/mall/active/<ID>/index.html。"
+  );
+  console.log("未发网关请求，退出。");
+  process.exit(2);
+}
+const material = explicitMaterial || "https://item.jd.com/100012043978.html";
 console.log(`\n=== 京东真实转链（物料 ${material}）===`);
 console.log(`api      ${jd.apiUrl}`);
 console.log(`appKey   ${mask(jd.appKey)}`);

@@ -407,6 +407,7 @@ import {
   isTruncatedSnapshot,
   monetizedLinks,
   partitionCtaLinks,
+  shouldShowPromotionTag,
   expandTarget,
 } from "../src/lib/post-cta.ts";
 import { isMonetizableTarget } from "../src/lib/shop-link.ts";
@@ -553,4 +554,15 @@ test("CTA 分流：非法 id 丢弃、保持顺序、两类各截断到 limit，
   );
 
   assert.deepEqual(partitionCtaLinks(undefined), { primary: [], source: [] });
+});
+
+test("推广标签判定：仅 provider 去空白后非空才算推广链", () => {
+  assert.equal(shouldShowPromotionTag("jd"), true);
+  assert.equal(shouldShowPromotionTag(" tb "), true);
+  assert.equal(shouldShowPromotionTag("pdd"), true);
+  assert.equal(shouldShowPromotionTag(""), false);
+  assert.equal(shouldShowPromotionTag("   "), false);
+  assert.equal(shouldShowPromotionTag("\t\n"), false);
+  assert.equal(shouldShowPromotionTag(undefined), false);
+  assert.equal(shouldShowPromotionTag(null), false);
 });

@@ -90,6 +90,14 @@ export function partitionCtaLinks<T extends PostCtaLink>(
 }
 
 /**
+ * 详情页 CTA 是否显示「推广」标签：只有 provider 非空（我方生成的联盟推广链）才算推广；
+ * 干净商品落地页虽可作主 CTA，但没有我方推广参数，不能标「推广」。
+ */
+export function shouldShowPromotionTag(provider?: string | null): boolean {
+  return typeof provider === "string" && provider.trim().length > 0;
+}
+
+/**
  * 「展开全文」链接目标：只走站内 /go/{id}（带点击归因、白名单与 robots 屏蔽），
  * 没有 post_links 行时返回 null —— 不直连外链，避免绕过 /go 的安全闸门。
  */

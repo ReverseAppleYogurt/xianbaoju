@@ -180,8 +180,9 @@ export function signParams(params: Record<string, string>, secret: string): stri
  * 京东网关要求 timestamp 为北京时间 `yyyy-MM-dd HH:mm:ss`。
  * 显式按 UTC+8 计算，不依赖宿主时区：生产容器默认 TZ=UTC，
  * 直接 toISOString() 会差 8 小时，被网关判成 timestamp 非法/签名不匹配。
+ * 导出供 scripts/affiliate-report.mjs 等对账脚本复用同一口径。
  */
-function formatTimestamp(ms: number): string {
+export function formatJdTimestamp(ms: number): string {
   return new Date(ms + 8 * 3_600_000).toISOString().replace("T", " ").slice(0, 19);
 }
 
@@ -208,7 +209,7 @@ export function buildPromotionParams(
   const unsigned: Record<string, string> = {
     method: "jd.union.open.promotion.common.get",
     app_key: config.appKey,
-    timestamp: opts.timestamp ?? formatTimestamp(Date.now()),
+    timestamp: opts.timestamp ?? formatJdTimestamp(Date.now()),
     format: "json",
     // 京东联盟必须 v=1.0：实测 v=2.0 下全部 jd.union.open.* 返回 code=15「不存在的方法名」
     v: "1.0",
@@ -241,14 +242,14 @@ const CN3_SHORT_RE = /(?:https?:\/\/)?3\.cn\/[A-Za-z0-9._~-]+/giu;
  * 整条链接既选不上也转不了链。
  */
 const JD_DIRECT_RE =
-  /https?:\/\/(?:item|pro)(?:\.m)?\.jd\.com\/[^\s"'<>，。！？、（）()【】\u4e00-\u9fff]*/giu;
+  /https?:\/\/(?:item|pro)(?:\.m)?\.jd\.com\/[^\s"'<>()（）【】「」『』，。！？、；：\u201c\u201d\u2018\u2019\u4e00-\u9fff]*/giu;
 /**
  * 京粉联盟商品链接：sceneId=1 可直接转链的唯一形态。
  * detail 段与 isJingfenDetailUrl() 同形状：数字 6–20 位或 base64url 风格加密 ID；
  * 不认 /item/abc 或任何 utm_medium=jingfen 残留。
  */
 const JD_JINGFEN_RE =
-  /https?:\/\/jingfen(?:\.m)?\.jd\.com\/detail\/(?:\d{6,20}|[A-Za-z0-9_]{40,80})\.html(?:[/?][^\s"'<>，。！？、（）()【】\u4e00-\u9fff]*)?/giu;
+  /https?:\/\/jingfen(?:\.m)?\.jd\.com\/detail\/(?:\d{6,20}|[A-Za-z0-9_]{40,80})\.html(?:[/?][^\s"'<>()（）【】「」『』，。！？、；：\u201c\u201d\u2018\u2019\u4e00-\u9fff]*)?/giu;
 
 /**
  * 防「evil.com/u.jd.com/xxx」「evil.com/x?u=https://item.jd.com/1.html」这类
@@ -304,7 +305,11 @@ export function parseJdShortLinks(content: string): ParsedJdShortLink[] {
     const index = match.index ?? 0;
     // 同 short 链：防止「https://evil.com/x?u=https://item.jd.com/1.html」里的内层链被当成正文链接
     if (embeddedInOtherUrl(text, index)) continue;
-    const raw = match[0].replace(/[.,;:]+$/, "");
+    // 仅解析输入层把 http 官方直链归一化为 https（正则已限定 item/pro(.m).jd.com），
+    // 校验函数 extractJdMaterialId 仍保持 https-only；尾部 @昵称 先截再校验。
+    const raw = stripShopMention(
+      match[0].replace(/[.,;:]+$/, "").replace(/^http:\/\//i, "https://")
+    );
     if (!extractJdMaterialId(raw)) continue;
     candidates.push({ index, hit: { rawUrl: raw, token: null, supported: true } });
   }
@@ -314,7 +319,10 @@ export function parseJdShortLinks(content: string): ParsedJdShortLink[] {
   for (const match of text.matchAll(JD_JINGFEN_RE)) {
     const index = match.index ?? 0;
     if (embeddedInOtherUrl(text, index)) continue;
-    const raw = match[0].replace(/[.,;:]+$/, "");
+    // 同直链：只在解析输入层归一化 http→https，isJingfenDetailUrl 校验不变。
+    const raw = stripShopMention(
+      match[0].replace(/[.,;:]+$/, "").replace(/^http:\/\//i, "https://")
+    );
     if (!isJingfenDetailUrl(raw)) continue;
     candidates.push({ index, hit: { rawUrl: raw, token: null, supported: true } });
   }
@@ -539,7 +547,7 @@ async function requestPromotion(args: RequestArgs): Promise<string | null> {
     await assertPublic(config.apiUrl);
 
     const params = buildPromotionParams(config, materialId, {
-      timestamp: formatTimestamp(nowFn()),
+      timestamp: formatJdTimestamp(nowFn()),
       signer,
       subUnionId: args.subUnionId,
     });

@@ -1060,3 +1060,108 @@ test("网关响应提取：内层是非 JSON 字符串时给出原始 message，
     raw: "网关直接返回纯文本错误",
   });
 });
+
+/* 2026-12-16：http 官方链解析层归一化 + 活动页 @昵称/全角标点截断 */
+test("parseJdShortLinks：http 官方 item/pro/jingfen 在解析层归一化为 https", () => {
+  assert.deepEqual(parseJdShortLinks("好价 http://item.jd.com/100012043978.html 速冲"), [
+    { rawUrl: "https://item.jd.com/100012043978.html", token: null, supported: true },
+  ]);
+  assert.deepEqual(
+    parseJdShortLinks("活动 http://pro.jd.com/mall/active/AbC_123/index.html 速冲"),
+    [{ rawUrl: "https://pro.jd.com/mall/active/AbC_123/index.html", token: null, supported: true }]
+  );
+  assert.deepEqual(parseJdShortLinks("京粉 http://jingfen.jd.com/detail/123456789.html 速冲"), [
+    { rawUrl: "https://jingfen.jd.com/detail/123456789.html", token: null, supported: true },
+  ]);
+  // 校验函数本身仍是 https-only：归一化只发生在解析输入层，不放宽 extractJdMaterialId
+  assert.equal(extractJdMaterialId("http://item.jd.com/100012043978.html"), null);
+  assert.equal(extractJdMaterialId("http://pro.jd.com/mall/active/AbC_123/index.html"), null);
+  assert.equal(extractJdMaterialId("http://jingfen.jd.com/detail/123456789.html"), null);
+});
+
+test("parseJdShortLinks：item/pro 活动页尾部 @Tom 正确截断，pro materialId 干净", () => {
+  const itemHits = parseJdShortLinks("好价 https://item.jd.com/100012043978.html@Tom 速冲");
+  assert.deepEqual(
+    itemHits.map((h) => h.rawUrl),
+    ["https://item.jd.com/100012043978.html"]
+  );
+  assert.deepEqual(extractJdMaterialId(itemHits[0]?.rawUrl ?? ""), {
+    type: "sku",
+    materialId: "https://item.jd.com/100012043978.html",
+  });
+
+  const proUrl = "https://pro.jd.com/mall/active/AbC_123/index.html";
+  const proHits = parseJdShortLinks(`活动 ${proUrl}@Tom 拍1件`);
+  assert.deepEqual(
+    proHits.map((h) => h.rawUrl),
+    [proUrl]
+  );
+  assert.deepEqual(extractJdMaterialId(proHits[0]?.rawUrl ?? ""), {
+    type: "activity",
+    materialId: proUrl,
+  });
+  assert.equal(stripShopMention(`${proUrl}@Tom`), proUrl);
+  assert.equal(
+    stripShopMention("https://pro.m.jd.com/mall/active/zzzzzz9999/@Tom"),
+    "https://pro.m.jd.com/mall/active/zzzzzz9999/"
+  );
+});
+
+test("parseJdShortLinks：全角标点不再污染 item/pro/jingfen 直链", () => {
+  const item = parseJdShortLinks("好价 https://item.jd.com/100012043978.html；下一档");
+  assert.deepEqual(
+    item.map((h) => h.rawUrl),
+    ["https://item.jd.com/100012043978.html"]
+  );
+  assert.deepEqual(extractJdMaterialId(item[0]?.rawUrl ?? ""), {
+    type: "sku",
+    materialId: "https://item.jd.com/100012043978.html",
+  });
+
+  const proUrl = "https://pro.jd.com/mall/active/AbC_123/index.html";
+  for (const punct of ["；", "：", "」", "』", "”", "’"]) {
+    const hits = parseJdShortLinks(`活动 ${proUrl}${punct}下一档`);
+    assert.deepEqual(
+      hits.map((h) => h.rawUrl),
+      [proUrl],
+      punct
+    );
+    assert.deepEqual(
+      extractJdMaterialId(hits[0]?.rawUrl ?? ""),
+      { type: "activity", materialId: proUrl },
+      punct
+    );
+  }
+  const quoted = parseJdShortLinks("“https://item.jd.com/100012043978.html”");
+  assert.deepEqual(
+    quoted.map((h) => h.rawUrl),
+    ["https://item.jd.com/100012043978.html"]
+  );
+});
+
+test("parseJdShortLinks：jingfen detail 紧贴 @ 或全角标点仍干净", () => {
+  assert.deepEqual(
+    parseJdShortLinks("好价 https://jingfen.jd.com/detail/123456789.html@Tom 速冲").map(
+      (h) => h.rawUrl
+    ),
+    ["https://jingfen.jd.com/detail/123456789.html"]
+  );
+  assert.deepEqual(
+    parseJdShortLinks("好价 https://jingfen.jd.com/detail/123456789.html；下一档").map(
+      (h) => h.rawUrl
+    ),
+    ["https://jingfen.jd.com/detail/123456789.html"]
+  );
+  assert.deepEqual(
+    parseJdShortLinks("好价 https://jingfen.jd.com/detail/123456789.html?x=1；下一档").map(
+      (h) => h.rawUrl
+    ),
+    ["https://jingfen.jd.com/detail/123456789.html?x=1"]
+  );
+});
+
+test("formatJdTimestamp：UTC+8 yyyy-MM-dd HH:mm:ss（对账脚本复用）", async () => {
+  const { formatJdTimestamp } = await import("../src/lib/jd-union.ts");
+  assert.equal(formatJdTimestamp(0), "1970-01-01 08:00:00");
+  assert.equal(formatJdTimestamp(Date.UTC(2026, 11, 16, 0, 0, 0)), "2026-12-16 08:00:00");
+});

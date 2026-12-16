@@ -1,9 +1,18 @@
-import test from "node:test";
+import test, { mock } from "node:test";
 import assert from "node:assert/strict";
 
 import type { Transport, TransportRequest } from "../src/lib/jd-union.ts";
+import { normalizeCategory } from "../src/lib/post-categories.ts";
+import {
+  DEFAULT_MATERIAL_CATEGORY,
+  defaultMaterialSlot,
+  materialKeywordForCategory,
+  materialSlotForCategory,
+  materialSlotForChannel,
+} from "../src/lib/tb-material-keyword.ts";
 import {
   readTbMaterialConfig,
+  rotateTbMaterialPicks,
   searchTbMaterials,
   type TbMaterialConfig,
 } from "../src/lib/tb-material.ts";
@@ -256,4 +265,166 @@ test("物料精选：同 keyword 命中缓存，换 keyword 或配置才重新�
     rateLimit: allowAll,
   });
   assert.equal(seen.length, 3, "配置变更必须换缓存键（配置指纹生效）");
+});
+
+/* ---------------- 固定品类词与物料位选择 ---------------- */
+
+test("物料品类词：保留既有白名单语义，未知/空白/非字符串返回空串", () => {
+  assert.equal(materialKeywordForCategory("food"), "零食");
+  assert.equal(materialKeywordForCategory("baby"), "母婴用品");
+  assert.equal(materialKeywordForCategory("appliance"), "小家电");
+  assert.equal(materialKeywordForCategory("digital"), "数码配件");
+  assert.equal(materialKeywordForCategory("home"), "家居收纳");
+  assert.equal(materialKeywordForCategory("beauty"), "美妆护肤");
+  assert.equal(materialKeywordForCategory(" FOOD "), "零食", "沿用 trim + 小写语义");
+  assert.equal(materialKeywordForCategory("unknown"), "");
+  assert.equal(materialKeywordForCategory("__proto__"), "");
+  assert.equal(materialKeywordForCategory(""), "");
+  assert.equal(materialKeywordForCategory(null), "");
+  assert.equal(materialKeywordForCategory(undefined), "");
+});
+
+test("物料位：materialSlotForCategory 仅接受白名单品类，category 可被 normalizeCategory 接受", () => {
+  const table: Array<[string, string]> = [
+    ["food", "零食"],
+    ["baby", "母婴用品"],
+    ["appliance", "小家电"],
+    ["digital", "数码配件"],
+    ["home", "家居收纳"],
+    ["beauty", "美妆护肤"],
+  ];
+  for (const [category, keyword] of table) {
+    const slot = materialSlotForCategory(category);
+    assert.deepEqual(slot, { category, keyword });
+    assert.equal(normalizeCategory(slot?.category), category, "归因品类必须过白名单");
+  }
+  assert.deepEqual(materialSlotForCategory(" FOOD "), { category: "food", keyword: "零食" });
+  for (const bad of ["", "   ", "unknown", "../evil", "__proto__", null, undefined]) {
+    assert.equal(materialSlotForCategory(bad), null, `非法品类必须返回 null：${String(bad)}`);
+  }
+});
+
+test("物料位：materialSlotForChannel 优先合法 category > 静态 slug 映射 > 默认品类", () => {
+  // 合法 category 永远优先于 slug 映射
+  assert.deepEqual(materialSlotForChannel("sspai", "food"), {
+    category: "food",
+    keyword: "零食",
+  });
+  // 静态 slug 映射（非法/缺失 category 时生效）
+  assert.deepEqual(materialSlotForChannel("sspai", ""), {
+    category: "digital",
+    keyword: "数码配件",
+  });
+  assert.deepEqual(materialSlotForChannel("youhui", null), { category: "food", keyword: "零食" });
+  assert.deepEqual(materialSlotForChannel("tianya", undefined), {
+    category: "home",
+    keyword: "家居收纳",
+  });
+  assert.deepEqual(materialSlotForChannel("yaorao", "bogus"), {
+    category: "beauty",
+    keyword: "美妆护肤",
+  });
+  assert.deepEqual(materialSlotForChannel("xindruila", ""), {
+    category: "baby",
+    keyword: "母婴用品",
+  });
+  assert.deepEqual(materialSlotForChannel("guangmang", ""), {
+    category: "food",
+    keyword: "零食",
+  });
+  assert.deepEqual(materialSlotForChannel("baijia", ""), {
+    category: "beauty",
+    keyword: "美妆护肤",
+  });
+  assert.deepEqual(materialSlotForChannel("mogui", ""), {
+    category: "appliance",
+    keyword: "小家电",
+  });
+
+  // 未知 slug / 原型键回退默认，且原始 slug 绝不回显进 category 或 keyword
+  const fallback = materialSlotForChannel("unknown-channel-slug", "not-a-category");
+  assert.deepEqual(fallback, defaultMaterialSlot());
+  assert.ok(!fallback.category.includes("unknown"));
+  assert.ok(!fallback.keyword.includes("unknown"));
+  assert.deepEqual(materialSlotForChannel("__proto__", ""), defaultMaterialSlot());
+  assert.deepEqual(materialSlotForChannel(null, undefined), defaultMaterialSlot());
+  assert.equal(normalizeCategory(fallback.category), "home");
+});
+
+test("物料位：defaultMaterialSlot 固定为 home 白名单品类并返回新对象", () => {
+  assert.equal(DEFAULT_MATERIAL_CATEGORY, "home");
+  const slot = defaultMaterialSlot();
+  assert.equal(slot.category, "home");
+  assert.equal(slot.keyword, "家居收纳");
+  assert.equal(materialKeywordForCategory(slot.category), slot.keyword);
+  assert.equal(normalizeCategory(slot.category), "home");
+
+  slot.category = "food";
+  assert.equal(defaultMaterialSlot().category, "home", "每次返回新对象，调用方改不到默认值");
+});
+
+/* ---------------- 确定性轮换 ---------------- */
+
+test("物料轮换：rotateTbMaterialPicks 确定性、不重复、边界与空 seed 保持原顺序", () => {
+  const picks = ["a", "b", "c", "d", "e"];
+  assert.deepEqual(rotateTbMaterialPicks([], 3, "home:1"), []);
+  assert.deepEqual(rotateTbMaterialPicks(picks, 0, "home:1"), []);
+  assert.deepEqual(rotateTbMaterialPicks(picks, -2, "home:1"), []);
+  assert.deepEqual(rotateTbMaterialPicks(picks, 3, ""), ["a", "b", "c"]);
+  assert.deepEqual(rotateTbMaterialPicks(picks, 3, "   "), ["a", "b", "c"]);
+
+  const first = rotateTbMaterialPicks(picks, 3, "channel:sspai:1");
+  const second = rotateTbMaterialPicks(picks, 3, "channel:sspai:1");
+  assert.deepEqual(first, second, "同 seed 必得同一结果");
+  assert.equal(first.length, 3);
+  assert.equal(new Set(first).size, 3, "结果不得重复");
+  const start = picks.indexOf(first[0]);
+  assert.ok(start >= 0);
+  first.forEach((value, i) => {
+    assert.equal(value, picks[(start + i) % picks.length], "必须是环形连续取数");
+  });
+
+  const all = rotateTbMaterialPicks(picks, 99, "post:42");
+  assert.equal(all.length, picks.length, "count 超过长度最多返回全部，不重复");
+  assert.deepEqual([...all].sort(), [...picks].sort());
+
+  const starts = new Set(
+    Array.from({ length: 12 }, (_, i) => rotateTbMaterialPicks(picks, 1, `p:${i}`)[0])
+  );
+  assert.ok(starts.size > 1, "不同 seed 应轮换出不同起点");
+
+  assert.deepEqual(picks, ["a", "b", "c", "d", "e"], "不得修改入参数组");
+});
+
+/* ---------------- 失败日志脱敏 ---------------- */
+
+test("物料精选：失败分支输出脱敏日志，不泄露密钥/签名/查询词且仍返回 []", async () => {
+  const warn = mock.method(console, "warn", () => {});
+  try {
+    const keyword = "脱敏测试-私密搜索词";
+    const leaky = recordingTransport(() => {
+      throw new Error(
+        `app_key=${CONFIG.appKey}&q=${keyword}&sign=deadbeef&app_secret=${CONFIG.appSecret}`
+      );
+    });
+    assert.deepEqual(
+      await searchTbMaterials(keyword, {
+        config: CONFIG,
+        transport: leaky.transport,
+        cached: noCache,
+        rateLimit: allowAll,
+      }),
+      []
+    );
+    assert.ok(warn.mock.calls.length >= 1, "失败必须落诊断日志");
+    const logged = warn.mock.calls.map((call) => String(call.arguments[0] ?? "")).join("\n");
+    assert.ok(logged.includes("[tb-material]"), "固定前缀");
+    assert.ok(!logged.includes(CONFIG.appSecret), "不得泄露 appSecret");
+    assert.ok(!logged.includes(CONFIG.appKey), "不得泄露 appKey");
+    assert.ok(!logged.includes(keyword), "不得泄露查询词");
+    assert.ok(!logged.includes("deadbeef"), "不得泄露签名");
+    assert.ok(!logged.includes("sign="), "不得打印请求参数");
+  } finally {
+    warn.mock.restore();
+  }
 });

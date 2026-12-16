@@ -3,8 +3,10 @@ import { headers } from "next/headers";
 import Feed from "@/components/feed";
 import FilterBar from "@/components/filter-bar";
 import Pagination from "@/components/pagination";
+import TbMaterialPicks from "@/components/tb-material-picks";
 import { getPlatforms, listPosts, PAGE_SIZE } from "@/lib/queries";
 import { hasPostFilters, parsePostFilters, postFilterQuery } from "@/lib/post-filters";
+import { materialSlotForCategory } from "@/lib/tb-material-keyword";
 import { toFeedItems } from "@/lib/feed-items";
 import { clientIpFromHeaders } from "@/lib/client-ip";
 import { recordSearchQuery } from "@/lib/suggest";
@@ -55,6 +57,8 @@ export default async function SearchPage({
   });
   // 没搜索词也没筛选条件时保持原来的空态，避免把 /search 变成第二个首页
   const showResults = q !== "" || hasPostFilters(filters);
+  // 搜索页只在合法品类筛选下挂载物料位：只用白名单品类固定词，搜索词 q 绝不传给物料接口。
+  const materialSlot = materialSlotForCategory(filters.category);
 
   const [result, platforms] = await Promise.all([
     showResults
@@ -80,6 +84,16 @@ export default async function SearchPage({
       </div>
 
       <FilterBar base="/search" q={q} filters={filters} platforms={platforms} total={total} />
+
+      {materialSlot ? (
+        <TbMaterialPicks
+          keyword={materialSlot.keyword}
+          category={materialSlot.category}
+          hideAds={Boolean(filters.hideAds)}
+          limit={8}
+          rotationKey={`search:${effectivePage}`}
+        />
+      ) : null}
 
       <Feed
         items={toFeedItems(items)}

@@ -88,19 +88,41 @@ if (ONLY_MISSING && !HAS_PROVIDER) {
   console.error("--only-missing 需要 post_links.provider 列；老库请先启动一次应用再跑。");
   process.exit(2);
 }
+// 正文与 source_url 共用同一组候选模式：短链/通用短链域按 `://域名/` 前缀匹配，
+// `%3.cn%` 收紧为 `%://3.cn/%` 避免 tb3.cn 假阳性；`.m` 移动域单独列出。
+const CANDIDATE_PATTERNS = [
+  "%u.jd.com%",
+  "%://3.cn/%",
+  "%item.jd.com%",
+  "%item.m.jd.com%",
+  "%pro.jd.com%",
+  "%pro.m.jd.com%",
+  "%jingfen.jd.com%",
+  "%jingfen.m.jd.com%",
+  "%/link/%",
+  "%/go/%",
+  "%pinduoduo.com%",
+  "%yangkeduo.com%",
+  "%taobao.com%",
+  "%tmall.com%",
+  "%tb.cn%",
+  "%://t.cn/%",
+  "%://dwz.cn/%",
+  "%://url.cn/%",
+  "%://suo.im/%",
+  "%://sourl.cn/%",
+  "%://w.url.cn/%",
+];
+const CONTENT_CANDIDATE_SQL = CANDIDATE_PATTERNS.map((p) => `content LIKE '${p}'`).join(" OR ");
+// 老库可能没有 source_url 列：不能拼该条件，否则 WHERE 直接报 no such column。
+const SOURCE_URL_CANDIDATE_SQL = HAS_SOURCE_URL
+  ? ` OR ${CANDIDATE_PATTERNS.map((p) => `source_url LIKE '${p}'`).join(" OR ")}`
+  : "";
 const CANDIDATE_SQL = `
   SELECT id, platform, title, content, ${SOURCE_URL_EXPR}
     FROM posts
    WHERE status = 'published'
-     AND (content LIKE '%u.jd.com%' OR content LIKE '%3.cn%'
-       OR content LIKE '%item.jd.com%' OR content LIKE '%pro.jd.com%'
-       OR content LIKE '%jingfen.jd.com%' OR content LIKE '%/link/%'
-       OR content LIKE '%/go/%'
-       OR content LIKE '%pinduoduo.com%' OR content LIKE '%yangkeduo.com%'
-       OR content LIKE '%taobao.com%' OR content LIKE '%tmall.com%' OR content LIKE '%tb.cn%'
-       OR content LIKE '%://t.cn/%' OR content LIKE '%://dwz.cn/%'
-       OR content LIKE '%://url.cn/%' OR content LIKE '%://suo.im/%'
-       OR content LIKE '%://sourl.cn/%' OR content LIKE '%://w.url.cn/%')
+     AND (${CONTENT_CANDIDATE_SQL}${SOURCE_URL_CANDIDATE_SQL})
      ${ONLY_MISSING_SQL}
    ORDER BY id DESC
    LIMIT ?

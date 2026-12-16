@@ -436,3 +436,127 @@ test("回填 APPLY：新增行 raw_url 归一化，不落 utm/spm/fragment", () 
 
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
+
+test("回填候选：content 仅含 jingfen.m/item.m/pro.m 或 source_url 可转帖能进候选，tb3.cn 噪声不入选", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xbj-affiliate-backfill-candidates-"));
+  const dbPath = path.join(dir, "test.db");
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE posts (
+      id INTEGER PRIMARY KEY,
+      platform TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      source_url TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'published'
+    );
+    CREATE TABLE post_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER NOT NULL,
+      raw_url TEXT NOT NULL,
+      target_url TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT '直达链接',
+      clicks INTEGER NOT NULL DEFAULT 0,
+      provider TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  const insert = db.prepare(
+    "INSERT INTO posts (id, title, content, source_url) VALUES (?, ?, ?, ?)"
+  );
+  insert.run(1, "jingfen-m-content", "https://jingfen.m.jd.com/detail/123456789.html", "");
+  insert.run(2, "item-m-content", "https://item.m.jd.com/product/100012043978.html", "");
+  insert.run(3, "pro-m-content", "https://pro.m.jd.com/mall/active/AbC_123/index.html", "");
+  insert.run(
+    4,
+    "source-url-only",
+    "正文没有任何候选关键词",
+    "https://pro.jd.com/mall/active/AbC_123/index.html"
+  );
+  insert.run(5, "tb3cn-noise", "参考 tb3.cn/abcdef 不是京东短链", "");
+  insert.run(6, "tb3cn-source-noise", "纯文字", "https://tb3.cn/abcdef");
+  db.close();
+
+  const optsPath = path.join(dir, "opts.jsonl");
+  const result = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "--experimental-test-module-mocks", runner, "--limit", "50"],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        MOCK_AFFILIATE_RESULTS: "[]",
+        MOCK_AFFILIATE_OPTS_OUT: optsPath,
+      },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /候选=4/, "仅 jingfen.m/item.m/pro.m 与 source_url 可转帖进入候选");
+  for (const id of [1, 2, 3, 4]) {
+    assert.match(result.stdout, new RegExp(`#${id} 无可转链接`), `#${id} 应在候选中`);
+  }
+  assert.doesNotMatch(result.stdout, /#5 /, "tb3.cn 子串噪声不得仅因 3.cn 子串进候选");
+  assert.doesNotMatch(result.stdout, /#6 /, "source_url 的 tb3.cn 同样不得进候选");
+
+  const optsLines = fs
+    .readFileSync(optsPath, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.equal(optsLines.length, 4, "每个候选帖调用一次 convertAffiliateLinks");
+  const sourceOnly = optsLines.find((o) => o.postId === 4);
+  assert.deepEqual(sourceOnly?.sourceUrls, ["https://pro.jd.com/mall/active/AbC_123/index.html"]);
+
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+test("回填候选：老库无 source_url 列时不拼 source_url 条件，脚本仍可运行", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xbj-affiliate-backfill-legacy-"));
+  const dbPath = path.join(dir, "test.db");
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE posts (
+      id INTEGER PRIMARY KEY,
+      platform TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'published'
+    );
+    CREATE TABLE post_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER NOT NULL,
+      raw_url TEXT NOT NULL,
+      target_url TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT '直达链接',
+      clicks INTEGER NOT NULL DEFAULT 0,
+      provider TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  db.prepare("INSERT INTO posts (id, title, content) VALUES (?, ?, ?)").run(
+    1,
+    "legacy-jingfen-m",
+    "https://jingfen.m.jd.com/detail/123456789.html"
+  );
+  db.close();
+
+  const result = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "--experimental-test-module-mocks", runner, "--limit", "50"],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        MOCK_AFFILIATE_RESULTS: "[]",
+      },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /候选=1/);
+  assert.match(result.stdout, /#1 无可转链接/);
+
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});

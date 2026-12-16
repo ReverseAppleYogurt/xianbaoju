@@ -7,9 +7,16 @@ import CopyButton from "@/components/copy-button";
 import PostGallery from "@/components/post-gallery";
 import PostDwellTracker from "@/components/post-dwell-tracker";
 import ShareButton from "@/components/share-button";
+import TbMaterialPicks from "@/components/tb-material-picks";
 import { getComments, getPost, getRelated, isFavorited, markRead, rankPosts } from "@/lib/queries";
 import { renderContent } from "@/lib/html";
-import { expandTarget, partitionCtaLinks, stripExpandPlaceholder } from "@/lib/post-cta";
+import {
+  expandTarget,
+  partitionCtaLinks,
+  shouldShowPromotionTag,
+  stripExpandPlaceholder,
+} from "@/lib/post-cta";
+import { defaultMaterialSlot } from "@/lib/tb-material-keyword";
 import { imgProxyUrl } from "@/lib/img-proxy";
 import { money, relativeTime, shortStamp } from "@/lib/format";
 import { currentUser } from "@/lib/user-auth";
@@ -113,12 +120,25 @@ export async function generateMetadata({
   };
 }
 
-export default async function PostPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
+export default async function PostPage({
+  params,
+  searchParams,
+}: {
+  params: Promise<{ id: string }>;
+  searchParams?: Promise<{ hideAds?: string | string[] }>;
+}) {
+  const [{ id }, sp] = await Promise.all([
+    params,
+    searchParams ?? Promise.resolve<{ hideAds?: string | string[] }>({}),
+  ]);
   const postId = parsePostId(id);
   if (!postId) notFound();
   const post = await getPostOnce(postId);
   if (!post) notFound();
+  const hideAdsRaw = Array.isArray(sp?.hideAds) ? sp.hideAds[0] : sp?.hideAds;
+  const hideAds = hideAdsRaw === "1";
+  // 详情页物料位固定用默认白名单品类与固定推广词，不读取正文/搜索词/URL 参数
+  const materialSlot = defaultMaterialSlot();
 
   // 生产 CSP 用 nonce 放行内联 JSON-LD；开发环境没有 CSP，取不到也不影响
   const nonce = (await headers()).get("x-nonce") ?? undefined;
@@ -315,7 +335,8 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
                   <IconExternal /> 展开全文 · 查看完整内容
                 </a>
               ) : null}
-              <span className="tag">推广</span>
+              {/* 只有 provider 非空（我方联盟推广链）才标「推广」；干净商品页主 CTA 不标 */}
+              {shouldShowPromotionTag(link.provider) ? <span className="tag">推广</span> : null}
             </>
           ) : null}
           {/* 没有可结算主 CTA 时，展开全文只能指向原文，降级成小字不再用按钮 */}
@@ -374,6 +395,16 @@ export default async function PostPage({ params }: { params: Promise<{ id: strin
           </Link>
         </div>
       </article>
+
+      {/* 「相关好物 · 广告」独立位：固定默认白名单品类词，不声称与正文同款；
+          hideAds=1 或未配置 TB_MATERIAL_ENABLED 时组件返回 null（零请求零输出） */}
+      <TbMaterialPicks
+        keyword={materialSlot.keyword}
+        category={materialSlot.category}
+        hideAds={hideAds}
+        limit={4}
+        rotationKey={`post:${post.id}`}
+      />
 
       <section style={{ paddingTop: 22 }}>
         <div className="section-title">评论（{comments.length}）</div>

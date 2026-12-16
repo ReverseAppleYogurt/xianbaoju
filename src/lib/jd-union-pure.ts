@@ -160,6 +160,9 @@ function looksLikeQueryMention(prefix: URL): boolean {
 /** 京东主站商品直链 path：`/100012043978.html` */
 const JD_ITEM_PATH_RE = /^\/\d{6,20}\.html\/?$/;
 
+/** 京东活动页 path：`/mall/active/<6-64 位 ID>/...`（与 extractJdMaterialId / isJdLandingPage 同口径） */
+const JD_ACTIVITY_PATH_RE = /^\/mall\/active\/[A-Za-z0-9_-]{6,64}\//i;
+
 /** 短链 token path：`/mgj0y5t`、`/h.jQc8iSU`；排除 `item.htm(l)` 这类页面路径 */
 const SHORT_TOKEN_PATH_RE = /^\/[A-Za-z0-9._-]{6,}\/?$/;
 
@@ -169,8 +172,9 @@ const SHORT_TOKEN_PATH_RE = /^\/[A-Za-z0-9._-]{6,}\/?$/;
  * 背景：`@` 属于 URL 合法字符（userinfo 用），`https://u.jd.com/mgj0y5t@Tom`
  * 会被整条当成 URL，`/jump` 302 到带 `%40` 的错链。这里只处理白名单 host，
  * 且按 pathname/searchParams 结构判断：query 里必须有 6 位以上商品 ID，且 `@` 前的
- * 最后一项是 share/spm/abbucket 等追踪参数或含分隔符的长值；path 必须是京东商品直链
- * 或短链 token。`item.jd.com/1.html?x=a@b`、`item.htm?id=1&x=a@b` 这类合法 query 原样保留。
+ * 最后一项是 share/spm/abbucket 等追踪参数或含分隔符的长值；path 必须是京东商品直链、
+ * 京东活动页（`/mall/active/<id>/...`）或短链 token。`item.jd.com/1.html?x=a@b`、
+ * `item.htm?id=1&x=a@b` 这类合法 query 原样保留。
  *
  * 返回值必须是入参前缀：调用方会用 `raw.slice(result.length)` 把剩余文本还原进正文。
  */
@@ -214,9 +218,12 @@ export function stripShopMention(raw: string): string {
 
   const path = prefix.pathname;
   const is3cn = host === "3.cn" || host.endsWith(".3.cn");
+  const isProHost = host === "pro.jd.com" || host === "pro.m.jd.com";
   const isTailLink =
     (is3cn && path.length > 1) ||
     JD_ITEM_PATH_RE.test(path) ||
+    // pro(.m).jd.com/mall/active/<id>/... 活动页尾部 `@Tom` 同样按提及截断
+    (isProHost && JD_ACTIVITY_PATH_RE.test(path)) ||
     // 排除 item.htm(l)：`item.taobao.com/item.htm@张三` 不是商品链接
     (SHORT_TOKEN_PATH_RE.test(path) && !/\.html?$/i.test(path));
   return isTailLink ? before : raw;

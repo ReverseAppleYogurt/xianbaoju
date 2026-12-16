@@ -17,7 +17,12 @@ import path from "node:path";
 
 import Database from "better-sqlite3";
 
-import { createFetchTransport, readJdUnionConfig, signParams } from "../src/lib/jd-union.ts";
+import {
+  createFetchTransport,
+  formatJdTimestamp,
+  readJdUnionConfig,
+  signParams,
+} from "../src/lib/jd-union.ts";
 import { readPddUnionConfig, signPddParams } from "../src/lib/pdd-union.ts";
 import { readTbUnionConfig } from "../src/lib/tb-union.ts";
 
@@ -102,6 +107,7 @@ if (clickTop.length) {
 }
 
 /* 3. 京东订单 */
+/** 京东订单查询时间窗 `yyyyMMddHH`（UTC+8） */
 function fmtHour(ms) {
   const d = new Date(ms + 8 * 3600_000);
   return d.toISOString().replace(/[-:T]/g, "").slice(0, 10);
@@ -127,9 +133,10 @@ async function jdOrders() {
   const unsigned = {
     method: "jd.union.open.order.row.query",
     app_key: jd.appKey,
-    timestamp: new Date(now).toISOString().replace("T", " ").slice(0, 19),
+    // 与 jd-union.ts 一致：timestamp 必须是北京时间；v=2.0 实测 404 / code=15，必须 v=1.0
+    timestamp: formatJdTimestamp(now),
     format: "json",
-    v: "2.0",
+    v: "1.0",
     sign_method: "md5",
     "360buy_param_json": JSON.stringify({ orderReq }),
   };

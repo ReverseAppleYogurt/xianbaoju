@@ -24,7 +24,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 2. **详情页只渲染 `links[0]`**，因此 `getPost` 必须 `ORDER BY CASE WHEN provider <> '' THEN 0 ELSE 1 END, id ASC`（`src/lib/queries.ts:238`）。删掉这个排序会让转链按钮永久不可见。
 3. **`provider` 非空 = 我方生成的推广链**（`schema.ts:61` 默认 `''`）。`/go` 只拦「`provider` 为空且目标是上游联盟域」的链接（`route.ts:60-69`），一律把 `u.jd.com` 当上游拦回会误杀京东 clickURL。
 4. **短链解析必须防内嵌误判**：`embeddedInOtherUrl`（`jd-union.ts:252-258`）保证 `evil.com/u.jd.com/xxx`、`evil.com/x?u=https://item.jd.com/1.html` 不被当成正文链接。改动正则后必须跑 `tests/golden-snapshot.test.ts` 的 `links-embedded-in-other-url`。
-5. **直链也要转**：`JD_DIRECT_RE`（`jd-union.ts:239-240`）负责 `item/pro.jd.com/<id>.html`，且字符类排除汉字与全角，避免「…html今天10点开抢」把中文吞进 URL。
+5. **直链也要转**：`JD_DIRECT_RE`（`jd-union.ts`）负责 `item/pro(.m).jd.com` 直链，字符类排除汉字与全角标点（与 `inbound-links.ts` 对齐）；解析入口对京东官方 host 做 http→https 与 `@昵称` 截断（`stripShopMention` 覆盖 item 直链与 `pro(.m).jd.com/mall/active/...` 活动页；京粉 detail 紧贴 `@` 本来就不受影响），底层 `extractJdMaterialId` / `isJingfenDetailUrl` / `isJdLandingPage` 的 https-only 校验保持不变。
 6. **`3.cn` 仍标记 `supported:false`**：不猜 token，被既有测试锁定。要改先改测试口径（人工评审）。
 7. **`MAX_LINKS=8` 截断前先保留可转链候选**：`3.cn` 等 `supported:false` 输入不能占满额度饿死第 9 条商品直链；选中后仍按正文顺序返回，展示与既有断言口径不变。
 8. `/go` 的跳转目标必须过 `allowedExternalUrl` + 动态源白名单（`route.ts:71-82`），失败 403；每次跳转 `trackClick`（`:84-95`）。
@@ -88,7 +88,10 @@ npm run affiliate:report -- --days 7         # 只读报表
 
 ## 独立物料广告与不透明跳转（2026-12-07）
 
-- 入口：`src/lib/tb-material.ts` 的 `searchTbMaterials()` 取淘宝联盟物料；`src/components/tb-material-picks.tsx` 渲染频道页「相关好物 · 广告」；`src/lib/tb-material-keyword.ts` 只做固定类目白名单映射；`src/app/(site)/c/[slug]/page.tsx` 在 `<Feed>` 与分页之间挂载。
+- 入口：`src/lib/tb-material.ts` 的 `searchTbMaterials()` 取淘宝联盟物料；`src/components/tb-material-picks.tsx` 渲染「相关好物 · 广告」；`src/lib/tb-material-keyword.ts` 提供静态固定类目白名单映射；挂载面为频道页 `/c/[slug]`、首页 `/`、搜索页 `/search`（仅 `category` 命中白名单时）与详情页 `/p/[id]`，均在 Feed/正文前（频道/首页/搜索 `limit=8`、详情 `limit=4`，按 `rotationKey` 在缓存结果内确定性轮换）。
+- 首页/频道/搜索挂载位置在 `FilterBar` 与 `Feed` 之间（首屏可见），详情页在 `</article>` 之后、评论区之前；`hideAds` 为真时组件返回 null（零请求零输出）。
+- 缩略图：仅当 `pick.pictUrl` 过 `canOptimize`（`image-hosts.ts` 白名单，alicdn 在内）时经 `imgProxyUrl` 生成同源 `/api/img?u=&s=`（CSP 是 `img-src 'self' data:`，禁止直连外链图床）；原生 `<img>` + `loading="lazy"`，失败只显示文字不阻断广告位。
+- 轮换：纯函数 `rotateTbMaterialPicks(picks, count, seed)`（FNV-1a 确定性起点，环形取数，无模块级状态）；`rotationKey` 形如 `channel:<slug>:<page>` / `home:<page>` / `search:<page>` / `post:<id>`。
 - 跳转：`src/lib/link-token.ts` 签发/校验 HMAC token，`src/app/link/[token]/route.ts` 校验后 302 到推广目标；URL 里看不到 PID、推广参数和明文目标，形式与 `/go/<id>` 一样不透明。
 - token 语义：旧格式为 `base64url(UTF-8 目标 URL) + "." + 36 进制过期时间`，新归因格式为 `v1.<url>.<expiry>.tb-material.<category>.<sig>`，其中 `category` 必须是白名单类目且参与 HMAC；`sig = base64url(HMAC-SHA256(key, payload))`。base64url 是**可逆混淆，不是加密**：它隐藏肉眼可见的 PID / 推广参数，并靠 HMAC 防篡改；但任何持有链接的人都能解码出目标 URL，不能拿它当机密。需要强隐藏时必须改成服务端查表或真加密。
 - 命令：`node --experimental-strip-types --test tests/link-token.test.ts tests/tb-material.test.ts tests/material-click.test.ts`（通过 `pretest` 随 `npm test` 执行，不触碰受保护的 `scripts.test`）。
@@ -98,9 +101,9 @@ npm run affiliate:report -- --days 7         # 只读报表
 1. 未配置 = 零请求零输出：`TB_MATERIAL_ENABLED !== "1"` 或 `TB_MATERIAL_METHOD` 为空时 `readTbMaterialConfig()` 返回 null，组件渲染 null，不发任何上游请求。
 2. 生产必须设置 `LINK_TOKEN_SECRET`；缺失时只用 `globalThis` 上的进程随机值兜底并告警，重启后旧 token 全部失效。禁止改成 `NEXT_PUBLIC_*` 或硬编码密钥。
 3. `/link/<token>` 先验 HMAC、有效期、 payload 形状与归因类目白名单，再让目标 URL 过 `allowedExternalUrl(target, [])` 静态白名单；不得读取动态源白名单来放宽此路由。任何失败 fail-closed，不回显目标，响应带 `X-Robots-Tag: noindex, nofollow`。
-4. 上游查询词只来自 `materialKeywordForCategory(filters.category)` 的固定白名单（食品/母婴/家电/数码/家居/美妆）；用户搜索框的 `q` 不进物料 API，搜索页当前不挂载该组件。
+4. 上游查询词只来自 `tb-material-keyword.ts` 的固定白名单映射（食品/母婴/家电/数码/家居/美妆 6 词）：`filters.category` 优先；无 category 时由静态 `CHANNEL_CATEGORIES`（频道 slug → 固定品类键）或 `DEFAULT_MATERIAL_CATEGORY="home"` 兜底；搜索页只在 `filters.category` 命中白名单时挂载。**任何用户搜索词 `q`、原始 slug 或未知字符串都不得进入物料 API 或 token 归因类目。** 组件缺失/非法 `category` 时 fail-closed 返回 null（不发起请求、不生成无归因 legacy token）；所有挂载点必须同时传 `materialSlotFor*` 返回的白名单 `category`。
 5. 物料卡是独立广告，不是正文同款；卡片固定标注「广告 · 淘宝联盟提供 · 与本文内容无对应关系」，`hideAds` 为真时整块不渲染。禁止把正文数字商品 ID 硬映射成物料 `item_id`。
-6. 推广 URL 的协议相对形式 `//host/path` 统一补 https，优先券后链接，非法 host 直接过滤；签名/解析/网络错误一律降级为空数组，不阻断频道页。
+6. 推广 URL 的协议相对形式 `//host/path` 统一补 https，优先券后链接，非法 host 直接过滤；签名/解析/网络错误一律降级为空数组，不阻断页面；失败分支 `console.warn` 只输出 `[tb-material] fetch failed: <固定错误类别>`，绝不打印 keyword/appKey/appSecret/sign（成功但空结果仍按 TTL 缓存）。
 7. 缓存走 `cached()`，配置指纹只落 sha256 前缀；不引入模块级可变缓存，不 import `db.ts`，依赖可注入供离线测试。
 8. 站内点击归因口径：点击经 `/link/<token>` 时写 `stat_events`，`kind=ui_click`、`target_type=link`、`channel_slug=类目`、`extra={feature:'tb-material',category}`（`category` 为频道类目）；它只用于统计广告位点击，与正文 `trackClick` 隔离。签名 payload 不含 `postId`，不要从 URL 反推成交；真实佣金一律以淘宝联盟报表为准。
 
@@ -148,4 +151,5 @@ npm run affiliate:report -- --days 7         # 只读报表
 - **`3.cn` 的两层分工**：`parseJdShortLinks` 对 `3.cn` 仍标记 `supported:false`（既有测试锁定，不猜 token）；inbound 层负责把 `3.cn` 短链跟随回官方页后再交给 provider。`isProviderHandledUrl` 对 `3.cn` 显式返回 false。
 - **union-click.jd.com 只拦存量展示链**：`shop-link.ts` 的 `UPSTREAM_AFFILIATE_HOSTS` 加入 `union-click.jd.com`（后缀匹配，子域同拦），只影响 `/go`、`/jump`、`pickShopLink`、`linkLabel` 与 ingest fallback——这些都是 `provider` 判空之后才生效的路径，`provider` 非空的自家推广行照常放行。联盟网关返回值校验走 `jd-union.ts:isUpstreamAffiliateUrl`，不受影响（我方 clickURL 可能就落在 `union-click.jd.com`）。`union.click.jd.com`（无连字符，既有测试占位域）不匹配。
 - **佣金边界（既定取舍）**：解析回主站数字 SKU（`item.jd.com/<数字>.html`）在 `sceneId=1` 下仍走 `scene2_required` 降级（不发网关、不产 `targetUrl`、保留原链）；淘宝正文同款转链权限受限（见「独立物料广告」一节）；拼多多未配置时零请求零结果。解析到非官方页（微博、聚合站等）不追加候选、不发网关。
-- 回填脚本 `scripts/affiliate-backfill.mjs` 的 `CANDIDATE_SQL` 增加 `'%://t.cn/%'` 等带协议前缀的短链域候选（避免 `%t.cn%` 误伤 `test.cn`），dry-run/apply 语义不变。
+- 回填脚本 `scripts/affiliate-backfill.mjs` 的 `CANDIDATE_SQL` 模式集中在静态 `CANDIDATE_PATTERNS`：通用短链域带 `%://<domain>/%` 前缀避免误伤（`3.cn` 收紧为 `%://3.cn/%`，不再命中 `tb3.cn`），并覆盖 `item.m/pro.m/jingfen.m.jd.com`；`HAS_SOURCE_URL` 时同组模式也匹配 `source_url`（老库无该列不拼条件），dry-run/apply 语义不变。已全部 converted 的帖子仍会被扫描（复用幂等判重跳过），后续如做预筛需保留二次运行 `converted=0 duplicate>0` 断言。
+- 自检与对账工具：`scripts/affiliate-check.mjs` 在 `JD_UNION_SCENE_ID=1` 且未显式传 `AFFILIATE_TEST_MATERIAL` 时打印指引并以 exit 2 退出（不再默认用主站 SKU 撞 2001707）；同时输出 `TB_MATERIAL_*` 配置状态。`scripts/affiliate-report.mjs` 的京东订单查询使用 `v=1.0` + 北京时间 `formatJdTimestamp()`（与 `jd-union.ts` 实测口径一致；尚未用真实凭据联调订单接口）。

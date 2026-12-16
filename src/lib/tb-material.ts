@@ -228,6 +228,48 @@ function parsePicks(
 }
 
 /**
+ * 确定性轮换：用 FNV-1a 32 位哈希把 seed 映射为起点，环形取 count 条。
+ * - 纯函数、无模块级可变缓存；同 seed 必得同一顺序；
+ * - 结果不重复，count 超过长度时最多返回全部；
+ * - count <= 0 或空数组返回 []；seed 为空（含纯空白）按原顺序取前 count。
+ */
+export function rotateTbMaterialPicks<T>(picks: readonly T[], count: number, seed: string): T[] {
+  if (!Array.isArray(picks) || picks.length === 0) return [];
+  if (!Number.isFinite(count)) return [];
+  const want = Math.floor(count);
+  if (want <= 0) return [];
+
+  const take = Math.min(want, picks.length);
+  const rawSeed = typeof seed === "string" ? seed : "";
+  if (!rawSeed.trim()) return picks.slice(0, take);
+
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < rawSeed.length; i++) {
+    hash ^= rawSeed.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  const start = (hash >>> 0) % picks.length;
+  const out: T[] = [];
+  for (let i = 0; i < take; i++) out.push(picks[(start + i) % picks.length]);
+  return out;
+}
+
+/** 固定错误文案白名单：只允许自己的固定串或错误构造名进入日志，绝不带请求参数/密钥/签名。 */
+function materialErrorLabel(err: unknown): string {
+  if (err instanceof Error) {
+    if (
+      err.message === "tb material rate limited" ||
+      err.message === "tb material http error" ||
+      err.message === "tb material api error"
+    ) {
+      return err.message;
+    }
+    return /^[A-Za-z][A-Za-z0-9]*$/.test(err.name) ? err.name : "Error";
+  }
+  return typeof err;
+}
+
+/**
  * 搜索物料并产出广告候选。任何异常都降级为 []：广告位不能拖慢或阻断页面。
  */
 export async function searchTbMaterials(
@@ -279,7 +321,9 @@ export async function searchTbMaterials(
       if (hasBusinessError(payload)) throw new Error("tb material api error");
       return parsePicks(payload, isAllowed);
     });
-  } catch {
+  } catch (err) {
+    // 脱敏诊断：固定前缀 + 错误类别；绝不打印 keyword、appKey、appSecret 或 sign。
+    console.warn(`[tb-material] fetch failed: ${materialErrorLabel(err)}`);
     return [];
   }
 }

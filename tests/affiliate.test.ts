@@ -1324,3 +1324,39 @@ test("上游短链：候选级 1200ms 超时不被整轮 8s 预算覆盖", async
     `候选级 signal 应在 ~1200ms 到期，实际 ${abortAt}ms`
   );
 });
+
+test("统一入口：http 活动页/京粉 detail 带尾部 @Tom 与全角标点，归一化为 https 后完成转链", async () => {
+  const activity = "https://pro.jd.com/mall/active/AbC_123/index.html";
+  const jingfen = "https://jingfen.jd.com/detail/123456789.html";
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: OURS_CLICK }));
+  let resolveCalls = 0;
+  const results = await convertAffiliateLinks(
+    "活动 http://pro.jd.com/mall/active/AbC_123/index.html@Tom；京粉 http://jingfen.jd.com/detail/123456789.html；",
+    {
+      postId: 21,
+      jd: {
+        config: { ...JD_CONFIG, sceneId: "1" },
+        transport,
+        cached: noCache,
+        rateLimit: allowAll,
+        assertPublic: async () => {},
+        resolveShortLink: async () => {
+          resolveCalls += 1;
+          return null;
+        },
+      },
+      pdd: { config: null },
+      tb: { config: null },
+    }
+  );
+
+  assert.equal(resolveCalls, 0, "已是最终活动页/京粉 detail，不再发跟随请求");
+  assert.deepEqual(
+    results.map((r) => ({ rawUrl: r.rawUrl, status: r.status, targetUrl: r.targetUrl })),
+    [
+      { rawUrl: activity, status: "converted", targetUrl: "https://union.click.jd.com/ours" },
+      { rawUrl: jingfen, status: "converted", targetUrl: "https://union.click.jd.com/ours" },
+    ]
+  );
+  assert.equal(seen.length, 2, "两个可转物料各打一次网关");
+});

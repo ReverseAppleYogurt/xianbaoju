@@ -6,7 +6,7 @@ import FilterBar from "@/components/filter-bar";
 import Pagination from "@/components/pagination";
 import Ranking from "@/components/ranking";
 import TbMaterialPicks from "@/components/tb-material-picks";
-import { materialKeywordForCategory } from "@/lib/tb-material-keyword";
+import { materialSlotForChannel } from "@/lib/tb-material-keyword";
 import {
   findPushRule,
   getActiveAds,
@@ -118,6 +118,10 @@ export default async function ChannelPage({
     )
   );
 
+  // 「相关好物 · 广告」固定白名单品类与固定推广词：优先合法 category，其次静态 slug 映射，最后默认品类；
+  // 原始 slug 与任何用户输入都不会进入物料接口。
+  const materialSlot = materialSlotForChannel(channel.slug, filters.category);
+
   return (
     <>
       <script
@@ -177,6 +181,16 @@ export default async function ChannelPage({
         total={total}
       />
 
+      {/* 「相关好物 · 广告」独立位（首屏：筛选条与信息流之间）：只用白名单品类固定词；
+          未配置 TB_MATERIAL_ENABLED 或 hideAds 时组件返回 null（零请求零输出） */}
+      <TbMaterialPicks
+        keyword={materialSlot.keyword}
+        category={materialSlot.category}
+        hideAds={Boolean(filters.hideAds)}
+        limit={8}
+        rotationKey={`channel:${channel.slug}:${effectivePage}`}
+      />
+
       <Feed
         items={toFeedItems(items)}
         total={total}
@@ -187,14 +201,6 @@ export default async function ChannelPage({
         // 增量接口 /api/feed 不带筛选条件：开着 SSE 会把不符合条件的淘宝/超价
         // 新帖插进筛选结果，服务端筛选会被静默污染，因此筛选时关掉实时追加。
         liveEnabled={!hasPostFilters(filters)}
-      />
-
-      {/* 「相关好物 · 广告」独立位：只用白名单品类固定词，不传用户搜索词；
-          未配置 TB_MATERIAL_ENABLED 或 hideAds 时组件返回 null（零请求零输出） */}
-      <TbMaterialPicks
-        keyword={materialKeywordForCategory(filters.category)}
-        hideAds={Boolean(filters.hideAds)}
-        category={filters.category}
       />
 
       <Pagination

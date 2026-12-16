@@ -6,6 +6,7 @@ import Feed from "@/components/feed";
 import FilterBar from "@/components/filter-bar";
 import Pagination from "@/components/pagination";
 import Ranking from "@/components/ranking";
+import TbMaterialPicks from "@/components/tb-material-picks";
 import {
   getActiveAds,
   getChannels,
@@ -16,6 +17,7 @@ import {
 } from "@/lib/queries";
 import { toFeedItems } from "@/lib/feed-items";
 import { hasPostFilters, parsePostFilters, postFilterQuery } from "@/lib/post-filters";
+import { defaultMaterialSlot, materialSlotForCategory } from "@/lib/tb-material-keyword";
 import { SITE_NAME, SITE_URL, itemListJsonLd, jsonLdSafe } from "@/lib/seo-geo";
 
 export const dynamic = "force-dynamic";
@@ -95,6 +97,8 @@ export default async function HomePage({
       rankPosts("1h").catch(() => []),
     ]);
   const topChannels = channels.filter((c) => c.post_count > 0).slice(0, 16);
+  // 首页物料位：有合法品类筛选用对应固定词，否则用默认白名单品类（用户输入永不进物料接口）
+  const materialSlot = materialSlotForCategory(filters.category) ?? defaultMaterialSlot();
   // 列表页 ItemList：放 body 流、带与 CSP 同一 nonce，走唯一 jsonLdSafe 入口
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   const itemList = jsonLdSafe(
@@ -130,6 +134,15 @@ export default async function HomePage({
           />
 
           <FilterBar base="/" filters={filters} platforms={platforms} total={total} />
+
+          {/* 「相关好物 · 广告」独立位（筛选条与信息流之间）：固定白名单品类词，hideAds 时零输出 */}
+          <TbMaterialPicks
+            keyword={materialSlot.keyword}
+            category={materialSlot.category}
+            hideAds={Boolean(filters.hideAds)}
+            limit={8}
+            rotationKey={`home:${effectivePage}`}
+          />
 
           <Feed
             items={toFeedItems(items)}
