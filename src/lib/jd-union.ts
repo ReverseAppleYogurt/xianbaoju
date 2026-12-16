@@ -335,15 +335,28 @@ export function parseJdShortLinks(content: string): ParsedJdShortLink[] {
     return true;
   });
 
-  // 截断前先按「能否转链」分层：3.cn 等 supported:false 输入天然不可结算，
-  // 不能让它们占满 MAX_LINKS 而饿死后面的商品直链/短链。选中后仍按正文顺序返回，
-  // 保持 pickShopLink 与既有测试看到的顺序不变。
-  const supported = unique.filter((candidate) => candidate.hit.supported);
-  const unsupported = unique.filter((candidate) => !candidate.hit.supported);
-  const unsupportedQuota = Math.max(0, MAX_LINKS - Math.min(supported.length, MAX_LINKS));
-  const picked = [...supported.slice(0, MAX_LINKS), ...unsupported.slice(0, unsupportedQuota)].sort(
-    (a, b) => a.index - b.index
-  );
+  // 截断前先按「能否转链」分三层，选中后仍按正文顺序返回（保持 pickShopLink 与既有测试的顺序）：
+  // - tier 0：可转优先——u.jd.com 短链（token 非空）、pro(.m).jd.com 活动页、jingfen(.m).jd.com detail；
+  // - tier 1：item(.m).jd.com SKU 直链——sceneId=1 下会被 scene2_required 拦，但 sceneId=2 可转，保留；
+  // - tier 2：supported:false（3.cn 等），天然不可结算，只在还有名额时补位。
+  // 不能让不可转链或仅在 sceneId=2 可转的输入占满 MAX_LINKS 而饿死后面的活动页/京粉/短链。
+  const tier0: typeof unique = [];
+  const tier1: typeof unique = [];
+  const tier2: typeof unique = [];
+  for (const candidate of unique) {
+    if (!candidate.hit.supported) tier2.push(candidate);
+    else if (extractJdMaterialId(candidate.hit.rawUrl)?.type === "sku") tier1.push(candidate);
+    else tier0.push(candidate);
+  }
+  const picked: typeof unique = [];
+  let remaining = MAX_LINKS;
+  for (const bucket of [tier0, tier1, tier2]) {
+    if (remaining <= 0) break;
+    const take = bucket.slice(0, remaining);
+    picked.push(...take);
+    remaining -= take.length;
+  }
+  picked.sort((a, b) => a.index - b.index);
   return picked.map((candidate) => candidate.hit);
 }
 

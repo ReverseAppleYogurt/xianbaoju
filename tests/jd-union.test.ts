@@ -1165,3 +1165,35 @@ test("formatJdTimestamp：UTC+8 yyyy-MM-dd HH:mm:ss（对账脚本复用）", as
   assert.equal(formatJdTimestamp(0), "1970-01-01 08:00:00");
   assert.equal(formatJdTimestamp(Date.UTC(2026, 11, 16, 0, 0, 0)), "2026-12-16 08:00:00");
 });
+
+/* 2026-12-16：可转优先分层——SKU 直链（tier 1）不得饿死活动页/京粉 detail（tier 0） */
+test("parseJdShortLinks：8 条 SKU 直链后仍保留 pro 活动页与京粉 detail，结果按正文顺序", () => {
+  const skus = Array.from({ length: 8 }, (_, i) => `https://item.jd.com/${100000000 + i + 1}.html`);
+  const activity = "https://pro.jd.com/mall/active/AbC_123/index.html";
+  const jingfen = "https://jingfen.jd.com/detail/123456789.html";
+  const content = [...skus, activity, jingfen].join(" ");
+  const hits = parseJdShortLinks(content);
+
+  assert.equal(hits.length, 8, "单帖上限仍为 8 条");
+  assert.ok(hits.every((hit) => hit.supported));
+  assert.ok(
+    hits.some((hit) => hit.rawUrl === activity),
+    "tier0 活动页不得被前面的 8 条 SKU 挤出"
+  );
+  assert.ok(
+    hits.some((hit) => hit.rawUrl === jingfen),
+    "tier0 京粉 detail 不得被前面的 8 条 SKU 挤出"
+  );
+  // tier0 先占 2 个名额，剩余 6 个给 tier1 的前 6 条 SKU；最终按正文 index 升序返回
+  assert.deepEqual(
+    hits.map((hit) => hit.rawUrl),
+    [...skus.slice(0, 6), activity, jingfen]
+  );
+  const order = [...skus, activity, jingfen];
+  const indexes = hits.map((hit) => order.indexOf(hit.rawUrl));
+  assert.deepEqual(
+    indexes,
+    [...indexes].sort((a, b) => a - b),
+    "返回顺序必须按正文 index 升序"
+  );
+});

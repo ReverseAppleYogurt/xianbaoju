@@ -5,6 +5,10 @@
  *   node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-backfill.mjs --resolve --limit 20
  *   node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-backfill.mjs --limit 50
  *   node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-backfill.mjs --limit 50 --apply
+ *   node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-backfill.mjs --ids 123,456 --apply
+ *
+ * 定向参数：
+ *   --ids 123,456  只处理指定帖子 id（正整数，逗号/空白分隔，去重，最多 500 个）；仍受 published/候选模式约束
  *
  * 三种模式：
  *   --resolve  只解析短链（不需要任何联盟凭据），验证 u.jd.com → item.jd.com 这一步是否通
@@ -28,6 +32,64 @@ const valueOf = (name, fallback) => {
   const i = argv.indexOf(name);
   return i >= 0 && argv[i + 1] ? argv[i + 1] : fallback;
 };
+
+/**
+ * 定向回填：--ids 123,456（支持逗号/空白分隔，也兼容 --ids=123,456）。
+ * 只接受正整数并去重；非法输入、空值或去重后数量 > 500 直接 exit 2，
+ * 此时不打开数据库、不发请求、不写库。未传 --ids 返回 null，SQL 与行为保持原样。
+ */
+const MAX_TARGET_IDS = 500;
+const parseTargetIds = () => {
+  const rawValues = [];
+  let found = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--ids") {
+      found = true;
+      // 逗号/空白分隔：吃掉后面所有非 --flag 参数（`--ids 2,3`、`--ids "2 3"`、`--ids 2 3` 均可）
+      let j = i + 1;
+      while (j < argv.length && !argv[j].startsWith("--")) {
+        rawValues.push(argv[j]);
+        j++;
+      }
+      i = j - 1;
+    } else if (arg.startsWith("--ids=")) {
+      found = true;
+      rawValues.push(arg.slice("--ids=".length));
+    }
+  }
+  if (!found) return null;
+  const tokens = rawValues
+    .join(",")
+    .split(/[,\s]+/)
+    .filter(Boolean);
+  if (!tokens.length) {
+    console.error(
+      "--ids 参数非法：不能为空。用法：--ids 123,456（正整数，逗号/空白分隔，最多 500 个）"
+    );
+    process.exit(2);
+  }
+  const ids = [];
+  const seen = new Set();
+  for (const token of tokens) {
+    if (!/^[1-9]\d*$/.test(token) || !Number.isSafeInteger(Number(token))) {
+      console.error(
+        `--ids 参数非法：${JSON.stringify(token)} 不是正整数。用法：--ids 123,456（正整数，逗号/空白分隔，最多 500 个）`
+      );
+      process.exit(2);
+    }
+    const id = Number(token);
+    if (seen.has(id)) continue;
+    seen.add(id);
+    ids.push(id);
+  }
+  if (ids.length > MAX_TARGET_IDS) {
+    console.error(`--ids 数量过多：${ids.length} 个，最多 ${MAX_TARGET_IDS} 个。`);
+    process.exit(2);
+  }
+  return ids;
+};
+const TARGET_IDS = parseTargetIds();
 
 const APPLY = has("--apply");
 const RESOLVE_ONLY = has("--resolve");
@@ -118,20 +180,25 @@ const CONTENT_CANDIDATE_SQL = CANDIDATE_PATTERNS.map((p) => `content LIKE '${p}'
 const SOURCE_URL_CANDIDATE_SQL = HAS_SOURCE_URL
   ? ` OR ${CANDIDATE_PATTERNS.map((p) => `source_url LIKE '${p}'`).join(" OR ")}`
   : "";
+// 定向 --ids：只在 WHERE 追加 id IN (?,...)，仍受 status='published' 与候选链接模式约束，
+// 不允许绕过任何既有条件；未传 --ids 时为空串，SQL 与行为完全不变。
+const TARGET_IDS_SQL = TARGET_IDS ? `AND id IN (${TARGET_IDS.map(() => "?").join(", ")})` : "";
 const CANDIDATE_SQL = `
   SELECT id, platform, title, content, ${SOURCE_URL_EXPR}
     FROM posts
    WHERE status = 'published'
      AND (${CONTENT_CANDIDATE_SQL}${SOURCE_URL_CANDIDATE_SQL})
      ${ONLY_MISSING_SQL}
+     ${TARGET_IDS_SQL}
    ORDER BY id DESC
    LIMIT ?
 `;
 
-const rows = db.prepare(CANDIDATE_SQL).all(LIMIT);
+const rows = db.prepare(CANDIDATE_SQL).all(...(TARGET_IDS ? [...TARGET_IDS, LIMIT] : [LIMIT]));
 console.log(
   `模式=${RESOLVE_ONLY ? "resolve-only" : APPLY ? "APPLY" : "dry-run"}` +
-    `${ONLY_MISSING ? "+only-missing" : ""}  库=${DB_PATH}  候选=${rows.length}` +
+    `${ONLY_MISSING ? "+only-missing" : ""}${TARGET_IDS ? `  定向ids=${TARGET_IDS.length}` : ""}` +
+    `  库=${DB_PATH}  候选=${rows.length}` +
     `${HAS_PROVIDER ? "" : "（老库无 provider 列，按 label 过滤）"}`
 );
 

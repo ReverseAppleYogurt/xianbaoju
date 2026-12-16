@@ -14,6 +14,7 @@ npm run affiliate:check                      # 只打印配置是否就绪（不
 npm run affiliate:backfill                   # 默认 dry-run
 npm run affiliate:backfill -- --resolve      # 只解析短链，不需要凭据
 npm run affiliate:backfill -- --only-missing --limit 1000   # 只补「整帖还没有 provider 行」的存量积压
+npm run affiliate:backfill -- --ids 463923,463049 --limit 500  # 定向只处理指定帖子 id（正整数、≤500、仍受候选/status 约束）
 npm run affiliate:backfill -- --apply        # 写库（需 provider 列存在）
 npm run affiliate:report -- --days 7         # 只读报表
 ```
@@ -26,7 +27,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 4. **短链解析必须防内嵌误判**：`embeddedInOtherUrl`（`jd-union.ts:252-258`）保证 `evil.com/u.jd.com/xxx`、`evil.com/x?u=https://item.jd.com/1.html` 不被当成正文链接。改动正则后必须跑 `tests/golden-snapshot.test.ts` 的 `links-embedded-in-other-url`。
 5. **直链也要转**：`JD_DIRECT_RE`（`jd-union.ts`）负责 `item/pro(.m).jd.com` 直链，字符类排除汉字与全角标点（与 `inbound-links.ts` 对齐）；解析入口对京东官方 host 做 http→https 与 `@昵称` 截断（`stripShopMention` 覆盖 item 直链与 `pro(.m).jd.com/mall/active/...` 活动页；京粉 detail 紧贴 `@` 本来就不受影响），底层 `extractJdMaterialId` / `isJingfenDetailUrl` / `isJdLandingPage` 的 https-only 校验保持不变。
 6. **`3.cn` 仍标记 `supported:false`**：不猜 token，被既有测试锁定。要改先改测试口径（人工评审）。
-7. **`MAX_LINKS=8` 截断前先保留可转链候选**：`3.cn` 等 `supported:false` 输入不能占满额度饿死第 9 条商品直链；选中后仍按正文顺序返回，展示与既有断言口径不变。
+7. **`MAX_LINKS=8` 截断前按可转优先级分层**：tier0 为 sceneId=1 可转形态（u.jd.com 短链、`pro(.m).jd.com` 活动页、京粉 detail），tier1 为 `item(.m).jd.com` SKU 直链，tier2 为 `supported:false`（`3.cn` 等）；选满 8 条后仍按正文顺序返回，展示与既有断言口径不变。
 8. `/go` 的跳转目标必须过 `allowedExternalUrl` + 动态源白名单（`route.ts:71-82`），失败 403；每次跳转 `trackClick`（`:84-95`）。
 
 ## 已知坑
@@ -145,11 +146,11 @@ npm run affiliate:report -- --days 7         # 只读报表
 
 - **覆盖的入口域**：`src/lib/inbound-links.ts` 白名单 `3.cn / t.cn / dwz.cn / url.cn / suo.im / sourl.cn / w.url.cn`（后缀匹配、根路径不算），以及与 `sourceUrls` 同源的中转页（`/link|/go|/jump|/redirect/<数字>` 或 `/jump?u=`）。`u.jd.com / tb.cn / s.click.taobao.com / uland.taobao.com / p.pinduoduo.com` 不在 inbound 层跟随——它们仍由既有 provider 自行解析（`isProviderHandledUrl`），避免重复计费。
 - **零请求门控**：`jd/pdd/tb` 三家配置在 `convertAffiliateLinks` 顶层各读一次；`anyProvider` 全空时跳过整个 inbound 解析（resolver 0 次、transport 0 次）。resolver 默认仍是 `shortlink.ts:resolveShortLink`，测试离线靠顶层 `resolveShortLink` 注入。
-- **预算与并发**：每候选最多 1 次 resolver（1200ms 超时）；整轮 resolver 调用 ≤ `AFFILIATE_MAX_LINKS=8`（正文抽取 `extractInboundUrls(body, 8)` 先截断，超出直接放弃）；所有受控候选 `Promise.all` 并发解析、保序收集、单条失败只丢自己；resolver 还受共享 `budgetMs`（默认 8s）的 `boundedResolve` 约束，候选级 signal 与整轮预算取更早到期者（`combineAbortSignals`，66119c2，2026-12-11），避免 1200ms 被整轮 8s 预算吞掉。
+- **预算与并发**：每候选最多 1 次 resolver（1200ms 超时）；整轮 resolver 调用 ≤ `AFFILIATE_MAX_LINKS=8`（正文抽取窗口 `extractInboundUrls(body, INBOUND_SCAN_LIMIT=64)` 先扫描更多 URL，再只对已知短链/同源中转页等受控候选发起解析，仍最多 8 次）；所有受控候选 `Promise.all` 并发解析、保序收集、单条失败只丢自己；resolver 还受共享 `budgetMs`（默认 8s）的 `boundedResolve` 约束，候选级 signal 与整轮预算取更早到期者（`combineAbortSignals`，66119c2，2026-12-11），避免 1200ms 被整轮 8s 预算吞掉。
 - **官方落地页白名单**：解析结果必须 `isOfficialAffiliateLanding` = `isAllowedUrl(u,[])` 且（京粉 `detail/<数字>.html` 例外放行，或 `isShopHost` 且非上游归因链）。上游归因链（`u.jd.com / 3.cn / tb.cn / s.click.taobao.com / uland.taobao.com / p.pinduoduo.com`）一律丢弃：**佣金必须归我方，绝不把上游联盟链当 target**。
 - **无网络优先**：已知短链 / 同源中转页先 `embeddedTargetOf` 解包 `?url=` / `?u=`（最多两层、>800 拒绝）；目标已是官方落地页就直接收集，不发 resolver 请求。
 - **`3.cn` 的两层分工**：`parseJdShortLinks` 对 `3.cn` 仍标记 `supported:false`（既有测试锁定，不猜 token）；inbound 层负责把 `3.cn` 短链跟随回官方页后再交给 provider。`isProviderHandledUrl` 对 `3.cn` 显式返回 false。
 - **union-click.jd.com 只拦存量展示链**：`shop-link.ts` 的 `UPSTREAM_AFFILIATE_HOSTS` 加入 `union-click.jd.com`（后缀匹配，子域同拦），只影响 `/go`、`/jump`、`pickShopLink`、`linkLabel` 与 ingest fallback——这些都是 `provider` 判空之后才生效的路径，`provider` 非空的自家推广行照常放行。联盟网关返回值校验走 `jd-union.ts:isUpstreamAffiliateUrl`，不受影响（我方 clickURL 可能就落在 `union-click.jd.com`）。`union.click.jd.com`（无连字符，既有测试占位域）不匹配。
 - **佣金边界（既定取舍）**：解析回主站数字 SKU（`item.jd.com/<数字>.html`）在 `sceneId=1` 下仍走 `scene2_required` 降级（不发网关、不产 `targetUrl`、保留原链）；淘宝正文同款转链权限受限（见「独立物料广告」一节）；拼多多未配置时零请求零结果。解析到非官方页（微博、聚合站等）不追加候选、不发网关。
-- 回填脚本 `scripts/affiliate-backfill.mjs` 的 `CANDIDATE_SQL` 模式集中在静态 `CANDIDATE_PATTERNS`：通用短链域带 `%://<domain>/%` 前缀避免误伤（`3.cn` 收紧为 `%://3.cn/%`，不再命中 `tb3.cn`），并覆盖 `item.m/pro.m/jingfen.m.jd.com`；`HAS_SOURCE_URL` 时同组模式也匹配 `source_url`（老库无该列不拼条件），dry-run/apply 语义不变。已全部 converted 的帖子仍会被扫描（复用幂等判重跳过），后续如做预筛需保留二次运行 `converted=0 duplicate>0` 断言。
+- 回填脚本 `scripts/affiliate-backfill.mjs` 的 `CANDIDATE_SQL` 模式集中在静态 `CANDIDATE_PATTERNS`：通用短链域带 `%://<domain>/%` 前缀避免误伤（`3.cn` 收紧为 `%://3.cn/%`，不再命中 `tb3.cn`），并覆盖 `item.m/pro.m/jingfen.m.jd.com`；`HAS_SOURCE_URL` 时同组模式也匹配 `source_url`（老库无该列不拼条件），dry-run/apply 语义不变。支持 `--ids` 定向参数（逗号/空白分隔正整数、去重、≤500；非法/空/超限在打开数据库前 exit 2），仅追加 `AND id IN (?,...)`，不绕过 `status='published'` 等既有条件与幂等判重。已全部 converted 的帖子仍会被扫描（复用幂等判重跳过），后续如做预筛需保留二次运行 `converted=0 duplicate>0` 断言。
 - 自检与对账工具：`scripts/affiliate-check.mjs` 在 `JD_UNION_SCENE_ID=1` 且未显式传 `AFFILIATE_TEST_MATERIAL` 时打印指引并以 exit 2 退出（不再默认用主站 SKU 撞 2001707）；同时输出 `TB_MATERIAL_*` 配置状态。`scripts/affiliate-report.mjs` 的京东订单查询使用 `v=1.0` + 北京时间 `formatJdTimestamp()`（与 `jd-union.ts` 实测口径一致；尚未用真实凭据联调订单接口）。

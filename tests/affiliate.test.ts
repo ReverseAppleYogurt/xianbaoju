@@ -1360,3 +1360,36 @@ test("统一入口：http 活动页/京粉 detail 带尾部 @Tom 与全角标点
   );
   assert.equal(seen.length, 2, "两个可转物料各打一次网关");
 });
+
+/* 2026-12-16：正文扫描窗口放宽到 64，前 8 个普通链接不能把后面的 3.cn 挤出候选 */
+test("上游短链：正文前 8 个普通链接后接 3.cn，仍能解析并转我方推广链", async () => {
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: OURS_CLICK }));
+  const activity = "https://pro.jd.com/mall/active/AbC_123/index.html";
+  const normal = Array.from({ length: 8 }, (_, i) => `https://example${i}.com/a`);
+  const resolvedUrls: string[] = [];
+  const results = await convertAffiliateLinks([...normal, "https://3.cn/abc123"].join(" "), {
+    postId: 18,
+    jd: {
+      config: { ...JD_CONFIG, sceneId: "1" },
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    pdd: { config: null },
+    tb: { config: null },
+    resolveShortLink: async (url) => {
+      resolvedUrls.push(url);
+      return { finalUrl: activity };
+    },
+  });
+
+  assert.ok(resolvedUrls.includes("https://3.cn/abc123"), "第 9 条 3.cn 必须进入 resolver 候选");
+  assert.deepEqual(resolvedUrls, ["https://3.cn/abc123"], "普通链接不得触发 resolver");
+  const converted = results.filter((link) => link.status === "converted");
+  assert.equal(converted.length, 1);
+  assert.equal(converted[0]?.provider, "jd");
+  assert.equal(converted[0]?.rawUrl, activity);
+  assert.equal(converted[0]?.targetUrl, "https://union.click.jd.com/ours");
+  assert.equal(seen.length, 1, "只为我方活动页打一次网关");
+});

@@ -50,6 +50,14 @@ export type AffiliateProvider = "jd" | "pdd" | "tb";
  */
 export const AFFILIATE_MAX_LINKS = 8;
 
+/**
+ * 正文 URL 扫描窗口：只限制 extractInboundUrls 扫描多少条正文 URL，不等于 resolver/输出上限。
+ * 正文前 8 个普通链接（example.com 等）不参与 inbound 解析，若只扫 8 条会把后面的 3.cn
+ * 等短链直接挤出候选；放大到 64 后由 evaluate 的 controlled 过滤筛掉普通链接，
+ * resolver 调用与最终产出仍由 AFFILIATE_MAX_LINKS=8 硬限制。
+ */
+const INBOUND_SCAN_LIMIT = 64;
+
 export type AffiliateLink = {
   provider: AffiliateProvider;
   rawUrl: string;
@@ -227,8 +235,8 @@ function isProviderHandledUrl(raw: string): boolean {
 /**
  * 上游正文 / 来源页里的任意短链（t.cn、dwz.cn、3.cn 等）与同源中转页 → 官方落地页。
  *
- * 候选 = 正文 URL 字面量（extractInboundUrls，≤ AFFILIATE_MAX_LINKS）∪ opts.extraUrls，正文在前。
- * 每条候选最多 1 次 resolver，整轮 resolver 调用 ≤ AFFILIATE_MAX_LINKS：
+ * 候选 = 正文 URL 字面量（extractInboundUrls，扫描窗口 INBOUND_SCAN_LIMIT=64）∪ opts.extraUrls，正文在前。
+ * 每条候选最多 1 次 resolver，整轮 resolver 调用 ≤ AFFILIATE_MAX_LINKS（输出同样 ≤ AFFILIATE_MAX_LINKS）：
  * 1. 无网络优先：已知短链 / 同源中转页先 `embeddedTargetOf` 解包 `?url=`，
  *    目标直接过 `isOfficialAffiliateLanding` 就收集，不发请求；
  * 2. 否则仅对「已知短链域或同源中转页」发起跟随（1200ms 超时），全部并发、保序收集，
@@ -251,7 +259,7 @@ async function resolveInboundCandidates(
     seenCandidate.add(raw);
     candidates.push(raw);
   };
-  for (const url of extractInboundUrls(body, AFFILIATE_MAX_LINKS)) pushCandidate(url);
+  for (const url of extractInboundUrls(body, INBOUND_SCAN_LIMIT)) pushCandidate(url);
   if (Array.isArray(extraUrls)) {
     for (const value of extraUrls) pushCandidate(String(value ?? ""));
   }

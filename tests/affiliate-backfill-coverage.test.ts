@@ -560,3 +560,180 @@ test("回填候选：老库无 source_url 列时不拼 source_url 条件，脚�
 
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
+
+const createBackfillDb = (dbPath: string, ids: number[], rawUrl: string) => {
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE posts (
+      id INTEGER PRIMARY KEY,
+      platform TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      source_url TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'published'
+    );
+    CREATE TABLE post_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      post_id INTEGER NOT NULL,
+      raw_url TEXT NOT NULL,
+      target_url TEXT NOT NULL,
+      label TEXT NOT NULL DEFAULT '直达链接',
+      clicks INTEGER NOT NULL DEFAULT 0,
+      provider TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  const insertPost = db.prepare(
+    "INSERT INTO posts (id, title, content, source_url) VALUES (?, ?, ?, ?)"
+  );
+  const insertLink = db.prepare(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, provider)
+     VALUES (?, ?, ?, ?, ?)`
+  );
+  for (const id of ids) {
+    insertPost.run(id, `候选帖${id}`, rawUrl, "");
+    insertLink.run(id, rawUrl, rawUrl, "直达链接", "");
+  }
+  db.close();
+};
+
+test("回填 --ids：只处理指定 id 的帖子并写库，其余帖子 post_links 不变", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xbj-affiliate-backfill-ids-"));
+  const dbPath = path.join(dir, "test.db");
+  const rawUrl = "https://item.jd.com/222.html";
+  createBackfillDb(dbPath, [1, 2, 3], rawUrl);
+  const optsPath = path.join(dir, "opts.jsonl");
+
+  const result = spawnSync(
+    process.execPath,
+    [
+      "--experimental-strip-types",
+      "--experimental-test-module-mocks",
+      runner,
+      "--ids",
+      "2",
+      "--apply",
+      "--limit",
+      "50",
+    ],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        MOCK_AFFILIATE_RESULTS: JSON.stringify([
+          {
+            rawUrl,
+            status: "converted",
+            targetUrl: "https://item.jd.com/promoted-222.html",
+            label: "去京东购买",
+            provider: "jd",
+          },
+        ]),
+        MOCK_AFFILIATE_OPTS_OUT: optsPath,
+      },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /候选=1/, "只选中 --ids 指定的候选帖");
+  assert.match(result.stdout, /定向ids=1/, "启动日志包含 ids 数量");
+  assert.match(result.stdout, /#2 \[jd\]/, "应处理并转换 #2");
+  assert.doesNotMatch(result.stdout, /#1\b/, "不得处理 #1");
+  assert.doesNotMatch(result.stdout, /#3\b/, "不得处理 #3");
+
+  const optsLines = fs
+    .readFileSync(optsPath, "utf8")
+    .trim()
+    .split("\n")
+    .filter(Boolean)
+    .map((line) => JSON.parse(line));
+  assert.equal(optsLines.length, 1);
+  assert.equal(optsLines[0].postId, 2, "只对 #2 调用转链");
+
+  type LinkRow = { post_id: number; target_url: string; provider: string };
+  const verify = new Database(dbPath, { readonly: true });
+  const links = verify
+    .prepare("SELECT post_id, target_url, provider FROM post_links ORDER BY post_id")
+    .all() as LinkRow[];
+  verify.close();
+  assert.equal(links.length, 3, "不回填时不应新增链接行");
+  const byPost = new Map<number, LinkRow>(links.map((link) => [link.post_id, link]));
+  assert.equal(byPost.get(1)?.target_url, rawUrl, "#1 的 post_links 不得被改写");
+  assert.equal(byPost.get(1)?.provider, "");
+  assert.equal(byPost.get(3)?.target_url, rawUrl, "#3 的 post_links 不得被改写");
+  assert.equal(byPost.get(3)?.provider, "");
+  assert.equal(byPost.get(2)?.target_url, "https://item.jd.com/promoted-222.html");
+  assert.equal(byPost.get(2)?.provider, "jd");
+
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+test("回填 --ids：非法输入/空值/超量 exit 2，不发请求不写库", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xbj-affiliate-backfill-ids-bad-"));
+  const dbPath = path.join(dir, "test.db");
+  const rawUrl = "https://item.jd.com/222.html";
+  createBackfillDb(dbPath, [1, 2, 3], rawUrl);
+  const optsPath = path.join(dir, "opts.jsonl");
+  const tooMany = Array.from({ length: 501 }, (_, i) => i + 1).join(",");
+
+  const cases: string[][] = [
+    ["--ids", "abc"],
+    ["--ids", "1,abc"],
+    ["--ids", "0"],
+    ["--ids"],
+    ["--ids", "--apply"],
+    ["--ids", tooMany],
+  ];
+  for (const args of cases) {
+    const result = spawnSync(
+      process.execPath,
+      [
+        "--experimental-strip-types",
+        "--experimental-test-module-mocks",
+        runner,
+        "--apply",
+        "--limit",
+        "50",
+        ...args,
+      ],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          DB_PATH: dbPath,
+          MOCK_AFFILIATE_RESULTS: JSON.stringify([
+            {
+              rawUrl,
+              status: "converted",
+              targetUrl: "https://item.jd.com/promoted-222.html",
+              label: "去京东购买",
+              provider: "jd",
+            },
+          ]),
+          MOCK_AFFILIATE_OPTS_OUT: optsPath,
+        },
+        encoding: "utf8",
+      }
+    );
+    assert.equal(
+      result.status,
+      2,
+      `${args.join(" ")} 必须 exit 2：${result.stderr || result.stdout}`
+    );
+    assert.match(result.stderr, /--ids/, `${args.join(" ")} 必须打印明确错误`);
+  }
+
+  assert.equal(fs.existsSync(optsPath), false, "非法 --ids 不得调用转链");
+  const verify = new Database(dbPath, { readonly: true });
+  const links = verify
+    .prepare("SELECT post_id, target_url, provider FROM post_links ORDER BY post_id")
+    .all();
+  verify.close();
+  assert.equal(links.length, 3);
+  for (const link of links) {
+    assert.equal(link.target_url, rawUrl, "非法 --ids 不得写库");
+    assert.equal(link.provider, "");
+  }
+
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
