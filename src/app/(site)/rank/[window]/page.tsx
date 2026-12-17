@@ -12,8 +12,8 @@ const META: Record<RankWindow, { label: string; desc: string }> = {
   "6h": { label: "六小时排行", desc: "最近 6 小时转链点击与热度综合排名" },
 };
 
-function normalize(raw: string): RankWindow {
-  return raw === "3h" || raw === "6h" ? raw : "1h";
+function isRankWindow(raw: string): raw is RankWindow {
+  return raw === "1h" || raw === "3h" || raw === "6h";
 }
 
 export async function generateMetadata({
@@ -22,18 +22,19 @@ export async function generateMetadata({
   params: Promise<{ window: string }>;
 }): Promise<Metadata> {
   const { window } = await params;
-  const key = normalize(window);
+  // 非法窗口直接 404：不能归一化成 1h 再给出可索引 canonical（会制造重复页）
+  if (!isRankWindow(window)) notFound();
   return {
-    title: META[key].label,
-    description: `${META[key].label}：${META[key].desc}。`,
-    alternates: { canonical: `/rank/${key}` },
+    title: META[window].label,
+    description: `${META[window].label}：${META[window].desc}。`,
+    alternates: { canonical: `/rank/${window}` },
   };
 }
 
 export default async function RankPage({ params }: { params: Promise<{ window: string }> }) {
   const { window } = await params;
-  if (!["1h", "3h", "6h"].includes(window)) notFound();
-  const key = normalize(window);
+  if (!isRankWindow(window)) notFound();
+  const key = window;
   const rows = await rankPosts(key);
 
   return (

@@ -14,6 +14,7 @@ import {
   recordCaptchaSubjectFailure,
 } from "../src/lib/captcha-backoff.ts";
 import { verifyCaptchaChallenge } from "../src/lib/captcha-challenge.ts";
+import { decodeCaptchaTicket, encodeCaptchaTicket } from "../src/lib/captcha.ts";
 import { makeHumanTicket, verifyHumanTicket } from "../src/lib/human-ticket-core.ts";
 import { ipPrefix, uaClass } from "../src/lib/req-fingerprint.ts";
 
@@ -201,4 +202,48 @@ test("算术题备用挑战：统一票据链路，无答案泄露旁路", () =>
   assert.match(login, /verifyCaptchaFromFormData\(formData\)/);
   assert.match(guard, /verifyCaptchaFromFormData\(formData\)/);
   assert.doesNotMatch(route, /issueHumanCookie/);
+});
+
+test("验证码票据类型绑定：前缀编解码往返，旧无前缀票据按 graphic 兼容", () => {
+  const id = "AbC_123-xyz";
+  assert.equal(encodeCaptchaTicket(id, "graphic"), `g:${id}`);
+  assert.equal(encodeCaptchaTicket(id, "math"), `m:${id}`);
+  assert.deepEqual(decodeCaptchaTicket(`g:${id}`), { id, kind: "graphic" });
+  assert.deepEqual(decodeCaptchaTicket(`m:${id}`), { id, kind: "math" });
+  // 旧版本 cookie 只有裸 id：必须按 graphic 处理，不能误判成 math
+  assert.deepEqual(decodeCaptchaTicket(id), { id, kind: "graphic" });
+  assert.deepEqual(decodeCaptchaTicket("legacy-ticket"), {
+    id: "legacy-ticket",
+    kind: "graphic",
+  });
+  assert.equal(decodeCaptchaTicket(""), null);
+  assert.equal(decodeCaptchaTicket(null), null);
+  assert.equal(decodeCaptchaTicket(undefined), null);
+  // 前缀为空 id 的畸形票据解出空 id，由 verifyCaptchaChallenge 按 missing 早退
+  assert.deepEqual(decodeCaptchaTicket("g:"), { id: "", kind: "graphic" });
+  assert.deepEqual(decodeCaptchaTicket("m:"), { id: "", kind: "math" });
+});
+
+test("验证码类型由服务端票据决定：两个出图路由写类型前缀，校验端不读表单字段", () => {
+  const server = read("src/lib/captcha-challenge-server.ts");
+  const graphicRoute = read("src/app/api/captcha/route.ts");
+  const mathRoute = read("src/app/api/captcha/math/route.ts");
+
+  assert.match(graphicRoute, /encodeCaptchaTicket\(id,\s*"graphic"\)/);
+  assert.match(mathRoute, /encodeCaptchaTicket\(id,\s*"math"\)/);
+  // 校验端必须从 cookie 解码类型与真实 id，绝不引用表单里的类型字段
+  assert.match(server, /decodeCaptchaTicket\(/);
+  assert.match(server, /rules:\s*kind === "math" \? mathCaptchaRules : graphicCaptchaRules/);
+  assert.match(server, /ticket:\s*decoded\?\.id/);
+  assert.doesNotMatch(server, /CAPTCHA_KIND_FIELD/);
+  assert.doesNotMatch(server, /parseCaptchaKind/);
+  assert.doesNotMatch(server, /captcha-kind/);
+  assert.doesNotMatch(server, /formData\.get\(["']captcha-kind["']\)/);
+  // 保持调用点签名不变
+  assert.match(server, /export async function verifyCaptchaFromFormData\(formData: FormData\)/);
+  // 客户端 UI 仍可继续使用表单字段提示与 parse 导出
+  assert.match(
+    read("src/lib/captcha.ts"),
+    /export\s*\{[\s\S]*parseCaptchaKind[\s\S]*encodeCaptchaTicket/
+  );
 });

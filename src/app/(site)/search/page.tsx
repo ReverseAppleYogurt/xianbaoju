@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import { headers } from "next/headers";
 import Feed from "@/components/feed";
 import FilterBar from "@/components/filter-bar";
@@ -86,13 +87,16 @@ export default async function SearchPage({
       <FilterBar base="/search" q={q} filters={filters} platforms={platforms} total={total} />
 
       {materialSlot ? (
-        <TbMaterialPicks
-          keyword={materialSlot.keyword}
-          category={materialSlot.category}
-          hideAds={Boolean(filters.hideAds)}
-          limit={8}
-          rotationKey={`search:${effectivePage}`}
-        />
+        // 外部物料接口走 Suspense 流式补充，慢请求不阻塞搜索结果主内容
+        <Suspense fallback={null}>
+          <TbMaterialPicks
+            keyword={materialSlot.keyword}
+            category={materialSlot.category}
+            hideAds={Boolean(filters.hideAds)}
+            limit={8}
+            rotationKey={`search:${effectivePage}`}
+          />
+        </Suspense>
       ) : null}
 
       <Feed

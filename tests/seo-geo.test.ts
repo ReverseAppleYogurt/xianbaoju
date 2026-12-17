@@ -286,3 +286,149 @@ test("describePost：事实串超预算/无事实/极小 limit 时严格封顶",
     assert.ok(s.length <= tiny, `limit=${tiny} 超预算：${s.length}`);
   }
 });
+
+/* 2026-12-16 全局审计：RSS/LLM/sitemap 广告过滤、favicon 相对跳转、排行 404、侧栏高亮、物料位 Suspense */
+test("RSS / llms / llms-full / sitemap：统一走 hideAds SQL 过滤，不再后置过滤广告", () => {
+  const routes = {
+    rss: "../src/app/rss.xml/route.ts",
+    llms: "../src/app/llms.txt/route.ts",
+    llmsFull: "../src/app/llms-full.txt/route.ts",
+    sitemap: "../src/app/sitemap.xml/route.ts",
+  } as const;
+  for (const [name, rel] of Object.entries(routes)) {
+    const source = readFileSync(new URL(rel, import.meta.url), "utf8");
+    assert.match(
+      source,
+      /import \{ EMPTY_FILTERS \} from "@\/lib\/post-filters"/,
+      `${name} 应导入 EMPTY_FILTERS`
+    );
+    assert.match(
+      source,
+      /filters:\s*\{\s*\.\.\.EMPTY_FILTERS,\s*hideAds:\s*true\s*\}/,
+      `${name} 应传 filters: { ...EMPTY_FILTERS, hideAds: true }`
+    );
+  }
+  const llms = readFileSync(new URL(routes.llms, import.meta.url), "utf8");
+  const llmsFull = readFileSync(new URL(routes.llmsFull, import.meta.url), "utf8");
+  const sitemap = readFileSync(new URL(routes.sitemap, import.meta.url), "utf8");
+  assert.doesNotMatch(llms, /p\.is_ad/, "llms.txt 不应再保留后置 is_ad 过滤");
+  assert.doesNotMatch(llmsFull, /p\.is_ad/, "llms-full.txt 不应再保留后置 is_ad 过滤");
+  assert.doesNotMatch(
+    sitemap,
+    /\.filter\(\(p\)\s*=>\s*!p\.is_ad\)/,
+    "sitemap 不应再保留后置 !is_ad 过滤"
+  );
+});
+
+test("favicon.ico：相对 Location 跳转，不把 request.url 主机固化进静态响应", () => {
+  const source = readFileSync(new URL("../src/app/favicon.ico/route.ts", import.meta.url), "utf8");
+  assert.match(source, /export const dynamic = "force-static"/);
+  assert.match(source, /Location:\s*"\/icon\.svg"/);
+  assert.doesNotMatch(source, /request\.url/);
+  assert.doesNotMatch(source, /GET\(\s*request/, "handler 不应再接收/使用 request");
+});
+
+test("/rank/[window]：非法窗口在 metadata 阶段直接 notFound，不归一化成 1h 可索引页", () => {
+  const source = readFileSync(
+    new URL("../src/app/(site)/rank/[window]/page.tsx", import.meta.url),
+    "utf8"
+  );
+  const metaStart = source.indexOf("export async function generateMetadata");
+  const pageStart = source.indexOf("export default async function RankPage");
+  assert.ok(metaStart >= 0 && pageStart > metaStart, "应保留 generateMetadata 与页面组件");
+  const meta = source.slice(metaStart, pageStart);
+  assert.match(meta, /if \(!isRankWindow\(window\)\) notFound\(\)/, "metadata 必须先校验窗口");
+  assert.match(meta, /canonical:\s*`\/rank\/\$\{window\}`/, "canonical 必须使用已校验的 window");
+  assert.doesNotMatch(source, /normalize\(/, "不得再把非法窗口归一化成 1h");
+});
+
+test("侧栏高亮：layout 从 x-pathname 解析 /c/:slug 并传给 Sidebar", () => {
+  const source = readFileSync(new URL("../src/app/(site)/layout.tsx", import.meta.url), "utf8");
+  assert.match(source, /import \{ headers \} from "next\/headers"/);
+  assert.match(source, /\(await headers\(\)\)\.get\("x-pathname"\)/);
+  assert.ok(source.includes("/^\\/c\\/([^/]+)\\/?$/"), "应按 /c/:slug 解析 activeSlug");
+  assert.match(source, /<Sidebar channels=\{sidebarChannels\} activeSlug=\{activeSlug\} \/>/);
+  assert.match(source, /export const dynamic = "force-dynamic"/, "layout 必须保持动态渲染");
+});
+
+test("外部物料位四页均用 Suspense 隔离，hideAds 与 props 不变", () => {
+  const pages = [
+    {
+      rel: "../src/app/(site)/page.tsx",
+      props: [
+        "keyword={materialSlot.keyword}",
+        "hideAds={Boolean(filters.hideAds)}",
+        "rotationKey={`home:${effectivePage}`}",
+      ],
+    },
+    {
+      rel: "../src/app/(site)/c/[slug]/page.tsx",
+      props: [
+        "keyword={materialSlot.keyword}",
+        "hideAds={Boolean(filters.hideAds)}",
+        "rotationKey={`channel:${channel.slug}:${effectivePage}`}",
+      ],
+    },
+    {
+      rel: "../src/app/(site)/search/page.tsx",
+      props: [
+        "keyword={materialSlot.keyword}",
+        "hideAds={Boolean(filters.hideAds)}",
+        "rotationKey={`search:${effectivePage}`}",
+      ],
+    },
+    {
+      rel: "../src/app/(site)/p/[id]/page.tsx",
+      props: [
+        "keyword={materialSlot.keyword}",
+        "hideAds={hideAds}",
+        "rotationKey={`post:${post.id}`}",
+      ],
+    },
+  ];
+  for (const page of pages) {
+    const source = readFileSync(new URL(page.rel, import.meta.url), "utf8");
+    assert.match(source, /import \{ (?:Suspense|cache, Suspense|Suspense, cache) \} from "react"/);
+    const start = source.indexOf("<TbMaterialPicks");
+    assert.ok(start > 0, `${page.rel} 应保留 TbMaterialPicks`);
+    const before = source.slice(Math.max(0, start - 200), start);
+    assert.match(
+      before,
+      /<Suspense fallback=\{null\}>\s*$/,
+      `${page.rel} 物料位必须紧邻包在 Suspense 内`
+    );
+    assert.ok(source.indexOf("</Suspense>", start) > start, `${page.rel} 缺少 Suspense 闭合标签`);
+    for (const prop of page.props) {
+      assert.ok(source.includes(prop), `${page.rel} 物料位 props 不可变更：缺 ${prop}`);
+    }
+  }
+});
+
+test("sitemap 分片与 sitemap-index：统一 hideAds SQL 过滤，无后置 filter 且口径一致", () => {
+  const shard = readFileSync(
+    new URL("../src/app/sitemap/posts/[page]/route.ts", import.meta.url),
+    "utf8"
+  );
+  assert.match(shard, /import \{ EMPTY_FILTERS \} from "@\/lib\/post-filters"/);
+  assert.match(
+    shard,
+    /listPosts\(\{[\s\S]*?filters:\s*\{\s*\.\.\.EMPTY_FILTERS,\s*hideAds:\s*true\s*\}/,
+    "分片查询必须走 hideAds SQL 过滤"
+  );
+  assert.doesNotMatch(shard, /p\.is_ad/, "分片路由不应再有后置 is_ad 过滤");
+  assert.doesNotMatch(shard, /\.filter\(\(p\)\s*=>\s*!p\.is_ad\)/, "不得保留后置 !is_ad 过滤");
+
+  const index = readFileSync(
+    new URL("../src/app/sitemap-index.xml/route.ts", import.meta.url),
+    "utf8"
+  );
+  assert.match(index, /import \{ EMPTY_FILTERS \} from "@\/lib\/post-filters"/);
+  assert.match(
+    index,
+    /queryPosts\(\{[\s\S]*?\.\.\.opts[\s\S]*?filters:\s*\{\s*\.\.\.EMPTY_FILTERS,\s*hideAds:\s*true\s*\}/,
+    "sitemap-index 的 total 统计必须与主表/分片同样在 SQL 层隐藏广告"
+  );
+  assert.match(index, /listPosts\(\{ page: 1, pageSize: 1 \}\)/, "仍通过列表 total 计算分片数");
+  assert.match(index, /buildSitemapIndex\(SITE_URL, total\)/);
+  assert.doesNotMatch(index, /p\.is_ad/, "索引路由不应再依赖后置 is_ad 过滤");
+});

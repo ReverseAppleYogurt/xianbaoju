@@ -3,6 +3,7 @@ import { all, one, run, runNoCache } from "./db";
 import { stamp, stampMinutesAgo } from "./format";
 import { lookupProvinceCity } from "./geoip";
 import { isExcludedStatIp } from "./stat-collect.ts";
+import { ipPrefix } from "./req-fingerprint.ts";
 import {
   classifyDevice,
   classifyRegion,
@@ -184,11 +185,20 @@ export function makeStableVisitorKey(input: { ip: string; ua: string }): string 
 }
 
 /**
- * 反馈者去重键（2026-12-05）：HMAC(ip|ua|固定标识)，不轮换，可跨天判断「同一个人是否举报过同一帖」。
- * 只存摘要、不存 IP/UA 原文；盐复用 STAT_VISITOR_SALT / ADMIN_SECRET，轮换盐会让历史去重失效但不会泄露身份。
+ * 反馈者去重键（2026-12-05，2026-12-16 加固）：只按 IP 粗粒度前缀（IPv4 /24、IPv6 /48）
+ * 派生 HMAC(前缀|固定标识)，不轮换，可跨天判断「同一个人是否举报过同一帖」。
+ *
+ * 为什么去掉 UA：UA 是客户端可随意改写且每次请求都能换的字符串，HMAC(ip|ua|…)
+ * 会让同 IP 换 UA 即得到新键，攻击者可反复举报凑满「2 个不同人」把帖转回人工队列；
+ * 前缀粒度也避免 IPv6 地址轮换绕过。只存摘要、不存 IP/UA 原文；盐复用
+ * STAT_VISITOR_SALT / ADMIN_SECRET，轮换盐会让历史去重失效但不会泄露身份。
  */
-export function makeFeedbackReporterKey(input: { ip: string; ua: string }): string {
-  return makeVisitorKey({ ip: input.ip, ua: input.ua, day: "feedback-reporter" });
+export function makeFeedbackReporterKey(input: { ip: string }): string {
+  return makeVisitorKey({
+    ip: ipPrefix(input.ip),
+    ua: "feedback-reporter",
+    day: "feedback-reporter",
+  });
 }
 
 /**

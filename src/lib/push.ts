@@ -55,6 +55,42 @@ const PUSH_SUBSCRIBE_HOSTS = [
   ".notify.windows.com",
 ];
 
+const PUSH_KEY_BASE64URL_RE = /^[A-Za-z0-9_-]+$/;
+
+/**
+ * 严格 base64url 解码：只接受 base64url 字符集（可带末尾 "=" 填充，容忍标准 padding），
+ * 拒绝空串、内部填充、超长输入与非规范长度。Buffer.from(..., "base64url") 对非法字符
+ * 是静默忽略的，所以必须先做字符集/长度白名单，否则 "!!!" 之类也能「解码成功」。
+ */
+function decodePushKeyBase64Url(raw: unknown): Buffer | null {
+  if (typeof raw !== "string") return null;
+  // 真实 p256dh 87 字符、auth 22 字符；512 上限足够宽容又能挡住超大垃圾负载
+  if (raw.length === 0 || raw.length > 512) return null;
+  let value = raw;
+  const padding = value.match(/=+$/);
+  if (padding) {
+    if (padding[0].length > 2) return null;
+    // 带填充时必须符合标准 base64 的 4 字符对齐
+    if (raw.length % 4 !== 0) return null;
+    value = value.slice(0, -padding[0].length);
+  }
+  if (!value || !PUSH_KEY_BASE64URL_RE.test(value) || value.length % 4 === 1) return null;
+  return Buffer.from(value, "base64url");
+}
+
+/**
+ * Web Push 订阅密钥材料校验（POST /api/push/subscribe 入库前调用）。
+ * 标准 RFC 8292/Web Push：p256dh = 未压缩 P-256 公钥（65 字节，首字节 0x04），
+ * auth = 16 字节共享认证密钥；两者在 JSON 里都是 base64url。
+ * 只校验格式/长度，不做曲线点合法性证明（发送端 web-push 会再处理）。
+ */
+export function isValidPushSubscriptionKeyMaterial(p256dh: unknown, auth: unknown): boolean {
+  const publicKey = decodePushKeyBase64Url(p256dh);
+  if (!publicKey || publicKey.length !== 65 || publicKey[0] !== 0x04) return false;
+  const authSecret = decodePushKeyBase64Url(auth);
+  return Boolean(authSecret && authSecret.length === 16);
+}
+
 export function isAllowedPushSubscriptionEndpoint(endpoint: string): boolean {
   if (!endpoint.startsWith("https://") || endpoint.length > 600) return false;
   let host: string;

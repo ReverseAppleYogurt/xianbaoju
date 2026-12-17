@@ -4,11 +4,12 @@
  */
 export const dynamic = "force-static";
 
-export function GET(request: Request) {
+export function GET() {
   return new Response(null, {
     status: 308,
     headers: {
-      Location: new URL("/icon.svg", request.url).toString(),
+      // 用相对地址：force-static 下从请求构造绝对 URL 可能把构建期的 localhost 固化进 Location
+      Location: "/icon.svg",
       "Cache-Control": "public, max-age=86400",
     },
   });

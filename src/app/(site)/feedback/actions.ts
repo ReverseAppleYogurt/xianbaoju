@@ -78,12 +78,12 @@ export async function submitFeedbackAction(formData: FormData) {
     postId: targetPost ? postId : 0,
   });
   // 2026-12-05 策略：前置不再人工审核；同一帖满 2 个不同人举报才把对应帖转回人工队列。
-  // 只存 HMAC(ip|ua|固定标识) 摘要，不存原始 IP/UA；同人反复举报只算一次。
+  // 2026-12-16 加固：去重键只按 IP 前缀（/24 或 IPv6 /48）派生，不再混入可随意更换的 UA，
+  // 否则同 IP 换 UA 即可重复计数凑满 2 票。只存 HMAC 摘要，不存原始 IP/UA；同人反复举报只算一次。
   if (targetPost) {
-    const ua = (await headers()).get("user-agent") ?? "";
     await applyFeedbackReport({
       postId,
-      reporterKey: makeFeedbackReporterKey({ ip, ua }),
+      reporterKey: makeFeedbackReporterKey({ ip }),
       feedbackId,
     });
   }

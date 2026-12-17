@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 import Link from "next/link";
 import { headers } from "next/headers";
 import ChannelBar from "@/components/channel-bar";
@@ -135,14 +136,17 @@ export default async function HomePage({
 
           <FilterBar base="/" filters={filters} platforms={platforms} total={total} />
 
-          {/* 「相关好物 · 广告」独立位（筛选条与信息流之间）：固定白名单品类词，hideAds 时零输出 */}
-          <TbMaterialPicks
-            keyword={materialSlot.keyword}
-            category={materialSlot.category}
-            hideAds={Boolean(filters.hideAds)}
-            limit={8}
-            rotationKey={`home:${effectivePage}`}
-          />
+          {/* 「相关好物 · 广告」独立位（筛选条与信息流之间）：固定白名单品类词，hideAds 时零输出；
+              外部物料接口走 Suspense 流式补充，慢请求不阻塞主内容首屏 */}
+          <Suspense fallback={null}>
+            <TbMaterialPicks
+              keyword={materialSlot.keyword}
+              category={materialSlot.category}
+              hideAds={Boolean(filters.hideAds)}
+              limit={8}
+              rotationKey={`home:${effectivePage}`}
+            />
+          </Suspense>
 
           <Feed
             key={`home|${effectivePage}|${postFilterQuery(filters)}`}

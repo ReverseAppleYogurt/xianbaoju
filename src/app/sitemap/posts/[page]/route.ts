@@ -1,4 +1,5 @@
 import { listPosts } from "@/lib/queries";
+import { EMPTY_FILTERS } from "@/lib/post-filters";
 import {
   SITEMAP_MAX_EXTRA_PAGES,
   SITEMAP_PAGE_SIZE,
@@ -23,19 +24,21 @@ export async function GET(_req: Request, ctx: { params: Promise<{ page: string }
     return new Response("Not Found", { status: 404, headers: { "Cache-Control": "no-store" } });
   }
 
-  const { items } = await listPosts({ page: page + 1, pageSize: SITEMAP_PAGE_SIZE });
+  // 与主表同口径：推广位在 SQL 层排除，分片边界与主表一致，不会再出现先取 5000 条再过滤导致的错位
+  const { items } = await listPosts({
+    page: page + 1,
+    pageSize: SITEMAP_PAGE_SIZE,
+    filters: { ...EMPTY_FILTERS, hideAds: true },
+  });
 
   const xml = buildUrlset(
     SITE_URL,
-    // 与主表同口径：推广位不进 sitemap（SEO 审计 M1）
-    items
-      .filter((p) => !p.is_ad)
-      .map((p) => ({
-        path: `/p/${p.id}`,
-        priority: "0.6",
-        changefreq: "never",
-        lastmod: isoDay(p.published_at),
-      }))
+    items.map((p) => ({
+      path: `/p/${p.id}`,
+      priority: "0.6",
+      changefreq: "never",
+      lastmod: isoDay(p.published_at),
+    }))
   );
   // 已被索引声明但内容为空的分片必须返回 200 + 空 urlset：
   // 返回 404（且非 XML）会让 Search Console 直接报 sitemap 读取失败。

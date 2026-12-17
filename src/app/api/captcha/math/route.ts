@@ -1,6 +1,11 @@
 import { randomBytes } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
-import { CAPTCHA_COOKIE, CAPTCHA_TTL_MINUTES, CAPTCHA_TTL_MS } from "@/lib/captcha";
+import {
+  CAPTCHA_COOKIE,
+  CAPTCHA_TTL_MINUTES,
+  CAPTCHA_TTL_MS,
+  encodeCaptchaTicket,
+} from "@/lib/captcha";
 import { resolveCaptchaCookieSecure } from "@/lib/captcha-http";
 import { buildMathCaptchaSvg, generateMathCaptcha } from "@/lib/math-captcha";
 import { checkCaptchaLimit } from "@/lib/login-limits";
@@ -34,7 +39,8 @@ export async function GET(req: NextRequest) {
       "X-Content-Type-Options": "nosniff",
     },
   });
-  res.cookies.set(CAPTCHA_COOKIE, id, {
+  // 票据带类型前缀（m:<id>）：服务端按票据类型选算术规则，不接受表单切换类型
+  res.cookies.set(CAPTCHA_COOKIE, encodeCaptchaTicket(id, "math"), {
     httpOnly: true,
     sameSite: "lax",
     secure: resolveCaptchaCookieSecure(req),

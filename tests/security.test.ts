@@ -25,6 +25,9 @@ import {
   resolveSiteOrigin,
 } from "../src/lib/site-origin.ts";
 
+// stat.ts 等源码使用无扩展名相对导入；node --experimental-strip-types 直跑需要补 .ts 的钩子
+register("./support/loader.mjs", import.meta.url);
+
 test("外链协议白名单：只放行结构合法的 http(s) 绝对地址", () => {
   assert.equal(isSafeExternalHref("https://u.jd.com/abc?x=1"), true);
   assert.equal(isSafeExternalHref("http://example.com/a"), true);
@@ -385,4 +388,54 @@ test("邮件链接站点根：只信白名单 Host，保留请求协议，伪造
   );
   assert.match(subscribe, /import\s+\{\s*resolveSiteOrigin\s*\}\s+from\s+"@\/lib\/site-origin"/);
   assert.doesNotMatch(subscribe, /return\s+`\$\{proto\}:\/\/\$\{host\}`/);
+});
+
+test("反馈去重键只按 IP 前缀派生：换 UA 不会得到新 key，跨网段才变化", async () => {
+  const { makeFeedbackReporterKey } = await import("../src/lib/stat.ts");
+  const base = makeFeedbackReporterKey({ ip: "43.143.21.3" });
+  assert.match(base, /^[0-9a-f]{32}$/, "只落 HMAC 摘要，不落原始 IP/UA");
+
+  // 同一 IP 重复调用稳定；/24 内不同 IP 归一到同一前缀
+  assert.equal(makeFeedbackReporterKey({ ip: "43.143.21.3" }), base);
+  assert.equal(
+    makeFeedbackReporterKey({ ip: "43.143.21.99" }),
+    base,
+    "同一 /24 前缀应视为同一反馈者"
+  );
+  // 旧调用方即使仍夹带 ua 字段也不能影响结果：UA 是可随意更换的客户端输入
+  const withUaA = makeFeedbackReporterKey({ ip: "43.143.21.3", ua: "UA-A" } as unknown as {
+    ip: string;
+  });
+  const withUaB = makeFeedbackReporterKey({ ip: "43.143.21.3", ua: "UA-B" } as unknown as {
+    ip: string;
+  });
+  assert.equal(withUaA, base, "同 IP 换 UA 不得产生不同 key");
+  assert.equal(withUaB, base, "同 IP 换 UA 不得产生不同 key");
+
+  // 不同网段即不同反馈者
+  const otherSubnet = makeFeedbackReporterKey({ ip: "43.143.22.3" });
+  assert.notEqual(otherSubnet, base);
+  // IPv6 按 /48 归并：地址轮换不产生新 key
+  assert.equal(
+    makeFeedbackReporterKey({ ip: "2001:db8:1234::1" }),
+    makeFeedbackReporterKey({ ip: "2001:db8:1234:ffff::2" })
+  );
+  assert.notEqual(
+    makeFeedbackReporterKey({ ip: "2001:db8:1234::1" }),
+    makeFeedbackReporterKey({ ip: "2001:db8:abcd::1" })
+  );
+
+  // 实现侧确认不再读取 UA；调用点同步为新签名
+  const statSrc = fs.readFileSync(path.join(process.cwd(), "src/lib/stat.ts"), "utf8");
+  const fnStart = statSrc.indexOf("export function makeFeedbackReporterKey");
+  assert.ok(fnStart >= 0);
+  const fnBlock = statSrc.slice(fnStart, statSrc.indexOf("\n}", fnStart) + 2);
+  assert.match(fnBlock, /ipPrefix\(input\.ip\)/);
+  assert.doesNotMatch(fnBlock, /input\.ua/);
+  const feedbackAction = fs.readFileSync(
+    path.join(process.cwd(), "src/app/(site)/feedback/actions.ts"),
+    "utf8"
+  );
+  assert.match(feedbackAction, /makeFeedbackReporterKey\(\{\s*ip\s*\}\)/);
+  assert.doesNotMatch(feedbackAction, /makeFeedbackReporterKey\(\{\s*ip,\s*ua\s*\}\)/);
 });

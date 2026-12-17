@@ -25,6 +25,10 @@ function SearchBoxInput({ initial }: { initial: string }) {
   const listId = useId();
   const wrapRef = useRef<HTMLDivElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // 递增序号标记最新一次请求：失焦/改词/卸载后旧响应一律作废，不能回写建议列表
+  const seqRef = useRef(0);
+  // 焦点也必须用 ref 记录：onBlur 同步置 false，避免微任务里的迟到响应抢在重渲染之前回写
+  const focusedRef = useRef(false);
 
   const [value, setValue] = useState(initial);
   const [items, setItems] = useState<string[]>([]);
@@ -35,16 +39,25 @@ function SearchBoxInput({ initial }: { initial: string }) {
   useEffect(() => {
     if (!focused) return;
     const q = value.trim();
+    let ctrl: AbortController | null = null;
     const timer = setTimeout(async () => {
       abortRef.current?.abort();
-      const ctrl = new AbortController();
-      abortRef.current = ctrl;
+      const controller = new AbortController();
+      ctrl = controller;
+      abortRef.current = controller;
+      const seq = ++seqRef.current;
+      // 响应返回时校验：请求未取消、仍是最新一次、输入框仍聚焦；任一不满足即丢弃
+      const stale = () =>
+        controller.signal.aborted || seq !== seqRef.current || !focusedRef.current;
       try {
         const res = await fetch(`/api/suggest?q=${encodeURIComponent(q)}`, {
-          signal: ctrl.signal,
+          signal: controller.signal,
         });
+        if (stale()) return;
         if (!res.ok) return;
         const data = (await res.json()) as { items?: { text?: string }[] };
+        // res.json() 也是异步点：解析期间可能已失焦或发起了新请求，必须再校验一次
+        if (stale()) return;
         const next = (data.items ?? [])
           .map((item) => String(item.text ?? ""))
           .filter(Boolean)
@@ -56,7 +69,15 @@ function SearchBoxInput({ initial }: { initial: string }) {
         /* 请求被取消或网络错误：保持现有列表 */
       }
     }, 140);
-    return () => clearTimeout(timer);
+    return () => {
+      clearTimeout(timer);
+      // 值变化 / 失焦 / 卸载：中止在途请求并作废旧序号，迟到响应不得 setItems/setOpen
+      seqRef.current += 1;
+      if (ctrl) {
+        ctrl.abort();
+        if (abortRef.current === ctrl) abortRef.current = null;
+      }
+    };
   }, [value, focused]);
 
   // 点空白处收起
@@ -106,8 +127,19 @@ function SearchBoxInput({ initial }: { initial: string }) {
           name="q"
           value={value}
           onChange={(e) => setValue(e.target.value)}
-          onFocus={() => setFocused(true)}
-          onBlur={() => setFocused(false)}
+          onFocus={() => {
+            focusedRef.current = true;
+            setFocused(true);
+          }}
+          onBlur={() => {
+            // 失焦立即中止在途建议请求并作废序号：迟到的响应不能把下拉重新撑开。
+            // 下拉项用 onMouseDown + preventDefault 选择，不依赖 blur 后的 click，不会被这里破坏。
+            focusedRef.current = false;
+            seqRef.current += 1;
+            abortRef.current?.abort();
+            abortRef.current = null;
+            setFocused(false);
+          }}
           onKeyDown={onKeyDown}
           placeholder="搜线报：京东 / 纸巾 / 红包…"
           aria-label="搜索线报"

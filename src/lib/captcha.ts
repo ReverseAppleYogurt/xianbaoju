@@ -17,7 +17,14 @@ export const CAPTCHA_TTL_MINUTES = 3;
 export const CAPTCHA_LENGTH = 4;
 export const CAPTCHA_CHARSET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
-export { CAPTCHA_KIND_FIELD, parseCaptchaKind, type CaptchaKind } from "./captcha-shared.ts";
+export {
+  CAPTCHA_KIND_FIELD,
+  parseCaptchaKind,
+  encodeCaptchaTicket,
+  decodeCaptchaTicket,
+  type CaptchaKind,
+  type CaptchaTicket,
+} from "./captcha-shared.ts";
 
 export function randomCaptchaCode(): string {
   let out = "";

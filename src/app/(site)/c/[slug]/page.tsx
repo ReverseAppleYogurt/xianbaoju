@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { cache } from "react";
+import { Suspense, cache } from "react";
 import { notFound } from "next/navigation";
 import Feed from "@/components/feed";
 import FilterBar from "@/components/filter-bar";
@@ -182,14 +182,17 @@ export default async function ChannelPage({
       />
 
       {/* 「相关好物 · 广告」独立位（首屏：筛选条与信息流之间）：只用白名单品类固定词；
-          未配置 TB_MATERIAL_ENABLED 或 hideAds 时组件返回 null（零请求零输出） */}
-      <TbMaterialPicks
-        keyword={materialSlot.keyword}
-        category={materialSlot.category}
-        hideAds={Boolean(filters.hideAds)}
-        limit={8}
-        rotationKey={`channel:${channel.slug}:${effectivePage}`}
-      />
+          未配置 TB_MATERIAL_ENABLED 或 hideAds 时组件返回 null（零请求零输出）；
+          Suspense 隔离外部物料接口，慢请求不阻塞频道主内容 */}
+      <Suspense fallback={null}>
+        <TbMaterialPicks
+          keyword={materialSlot.keyword}
+          category={materialSlot.category}
+          hideAds={Boolean(filters.hideAds)}
+          limit={8}
+          rotationKey={`channel:${channel.slug}:${effectivePage}`}
+        />
+      </Suspense>
 
       <Feed
         key={`channel|${channel.slug}|${effectivePage}|${postFilterQuery(filters)}`}

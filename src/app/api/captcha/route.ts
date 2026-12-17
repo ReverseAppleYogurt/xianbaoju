@@ -1,6 +1,12 @@
 import { randomBytes } from "node:crypto";
 import { NextResponse, type NextRequest } from "next/server";
-import { CAPTCHA_COOKIE, CAPTCHA_TTL_MS, buildCaptchaSvg, randomCaptchaCode } from "@/lib/captcha";
+import {
+  CAPTCHA_COOKIE,
+  CAPTCHA_TTL_MS,
+  buildCaptchaSvg,
+  encodeCaptchaTicket,
+  randomCaptchaCode,
+} from "@/lib/captcha";
 import { resolveCaptchaCookieSecure } from "@/lib/captcha-http";
 import { insertCaptcha } from "@/lib/queries";
 import { checkCaptchaLimit } from "@/lib/login-limits";
@@ -41,7 +47,8 @@ export async function GET(req: NextRequest) {
       "X-Content-Type-Options": "nosniff",
     },
   });
-  res.cookies.set(CAPTCHA_COOKIE, id, {
+  // 票据带类型前缀（g:<id>）：服务端按票据类型选校验规则，表单 captcha-kind 不作数
+  res.cookies.set(CAPTCHA_COOKIE, encodeCaptchaTicket(id, "graphic"), {
     httpOnly: true,
     sameSite: "lax",
     // 只有本次请求确实走 https 才带 Secure；纯 HTTP 部署必须能存下票据 cookie

@@ -1,4 +1,5 @@
 import { getChannels, listPosts } from "@/lib/queries";
+import { EMPTY_FILTERS } from "@/lib/post-filters";
 import { SITEMAP_PAGE_SIZE, SITE_URL, buildUrlset, isoDay, type SitemapEntry } from "@/lib/seo-geo";
 
 export const dynamic = "force-dynamic";
@@ -8,7 +9,12 @@ export async function GET() {
   // 避免库增长后大量详情页掉出索引（原先硬上限 5000 是隐形天花板）。
   const [channels, { items }] = await Promise.all([
     getChannels(),
-    listPosts({ page: 1, pageSize: SITEMAP_PAGE_SIZE }),
+    // 推广位不进 sitemap：走 hideAds SQL 过滤，避免广告占掉 5000 条配额（SEO 审计 M1）
+    listPosts({
+      page: 1,
+      pageSize: SITEMAP_PAGE_SIZE,
+      filters: { ...EMPTY_FILTERS, hideAds: true },
+    }),
   ]);
 
   // 静态页与频道页不写 lastmod：此前用请求时间/当天日期会让搜索引擎误判整站每天更新，
@@ -39,16 +45,13 @@ export async function GET() {
       priority: "0.7",
       changefreq: "hourly",
     })),
-    // 推广位不进 sitemap：搜索结果里给广告让位既伤用户体验也拉低质量分（SEO 审计 M1）
-    ...items
-      .filter((p) => !p.is_ad)
-      .map((p) => ({
-        path: `/p/${p.id}`,
-        priority: "0.6",
-        changefreq: "never",
-        // 只用日期，不带时区后缀：本地时间串直接拼 T 会被当成 UTC，造成 8 小时偏差
-        lastmod: isoDay(p.published_at),
-      })),
+    ...items.map((p) => ({
+      path: `/p/${p.id}`,
+      priority: "0.6",
+      changefreq: "never",
+      // 只用日期，不带时区后缀：本地时间串直接拼 T 会被当成 UTC，造成 8 小时偏差
+      lastmod: isoDay(p.published_at),
+    })),
   ];
 
   return new Response(buildUrlset(SITE_URL, entries), {

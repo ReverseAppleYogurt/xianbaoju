@@ -48,6 +48,8 @@ import { rateLimit } from "./lib/ratelimit";
  */
 
 const REPORTING_ENDPOINTS = 'csp-endpoint="/api/csp-report"';
+/** 排行页只允许三个固定窗口；其余值不能归一化成 1h 给搜索引擎造重复页 */
+const RANK_WINDOW_RE = /^(?:1h|3h|6h)$/;
 
 function applyCspHeaders(res: NextResponse, policy: string): NextResponse {
   const reason = cspDisabledReason();
@@ -305,6 +307,7 @@ export function proxy(req: NextRequest) {
   const { pathname } = req.nextUrl;
   const matched = /^\/p\/([^/]+)\/?$/.exec(pathname);
   const channelMatched = /^\/c\/([^/]+)\/?$/.exec(pathname);
+  const rankMatched = /^\/rank\/([^/]+)\/?$/.exec(pathname);
 
   // 请求体上限与 CSP 头都要在所有早退分支生效，先生成策略
   const nonce = crypto.randomUUID().replace(/-/g, "");
@@ -386,6 +389,12 @@ export function proxy(req: NextRequest) {
     (!CHANNEL_SLUG_RE.test(channelMatched[1]) || !channelExists(channelMatched[1]))
   ) {
     recordSecEvent(req, pathname, "bad_channel_slug");
+    return applyCspHeaders(hardNotFoundNoIndex(req, requestHeaders), policy);
+  }
+  // 排行窗口也在流式开始前校验：非法窗口走真 404 + noindex,nofollow（与频道分支同口径），
+  // 页面层 generateMetadata 的 notFound() 只作为兜底；合法 1h/3h/6h 不受影响。
+  if (rankMatched && !RANK_WINDOW_RE.test(rankMatched[1])) {
+    recordSecEvent(req, pathname, "bad_rank_window");
     return applyCspHeaders(hardNotFoundNoIndex(req, requestHeaders), policy);
   }
 

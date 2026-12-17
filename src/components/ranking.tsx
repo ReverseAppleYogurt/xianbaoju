@@ -26,30 +26,52 @@ export default function Ranking({ initial, limit = 20 }: { initial: RankRow[]; l
   const [tab, setTab] = useState<RankWindow>("1h");
   const [rows, setRows] = useState<RankRow[]>(initial);
   const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(false);
+  // 重试时递增：即使当前 tab 已在 cache 里被清掉，也能强制 effect 重新发起请求
+  const [reloadToken, setReloadToken] = useState(0);
   const cache = useRef<Record<string, RankRow[]>>({ "1h": initial });
 
   useEffect(() => {
     if (cache.current[tab]) {
       setRows(cache.current[tab]);
+      setError(false);
       setLoading(false);
       return;
     }
     let alive = true;
     setLoading(true);
+    setError(false);
     fetch(`/api/rank?window=${tab}`, { cache: "no-store" })
-      .then((r) => r.json())
-      .then((data: { items?: RankRow[] }) => {
-        if (!alive) return;
-        const items = data.items ?? [];
-        cache.current[tab] = items;
-        setRows(items);
+      .then(async (r) => {
+        // 非 2xx 不能当空排行：抛给 catch 显示错误态，且不写缓存
+        if (!r.ok) throw new Error(`rank http ${r.status}`);
+        return (await r.json()) as { items?: RankRow[] };
       })
-      .catch(() => undefined)
+      .then((data) => {
+        if (!alive) return;
+        // items 缺失/类型不对同样视为失败，绝不能用 [] 把错误缓存 1 小时
+        if (!Array.isArray(data?.items)) throw new Error("rank payload missing items");
+        cache.current[tab] = data.items;
+        setRows(data.items);
+        setError(false);
+      })
+      .catch(() => {
+        if (!alive) return;
+        // 失败不写 cache：保留错误态与重试按钮，稍后点击可重新拉取
+        setError(true);
+      })
       .finally(() => alive && setLoading(false));
     return () => {
       alive = false;
     };
-  }, [tab]);
+  }, [tab, reloadToken]);
+
+  const retry = () => {
+    // 只清当前 tab 的缓存（含初始 1h），避免把错误结果或旧数据继续当命中
+    delete cache.current[tab];
+    setError(false);
+    setReloadToken((n) => n + 1);
+  };
 
   const visible = rows.slice(0, Math.max(0, limit));
 
@@ -70,20 +92,36 @@ export default function Ranking({ initial, limit = 20 }: { initial: RankRow[]; l
           ))}
         </div>
       </div>
-      <ul className="rank-list" style={{ opacity: loading ? 0.5 : 1 }}>
-        {visible.map((row, index) => (
-          <li key={row.id}>
-            <Link href={`/p/${row.id}`} target="_blank" rel="noopener">
-              <span className={`rank-no${index < 3 ? ` r${index + 1}` : ""}`}>{index + 1}</span>
-              <b className="prefix" style={{ color: row.channel_color, marginRight: 2 }}>
-                {row.channel_prefix}
-              </b>
-              <span className="rank-title">{row.title}</span>
-              <span className="rank-hot">{row.window_clicks_clean} 点</span>
-            </Link>
+      <ul className="rank-list" aria-busy={loading} style={{ opacity: loading ? 0.5 : 1 }}>
+        {error && !loading ? (
+          <li className="empty" role="alert">
+            排行加载失败，
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={retry}
+              style={{ marginLeft: 6, padding: "2px 8px", fontSize: 12 }}
+            >
+              重试
+            </button>
           </li>
-        ))}
-        {visible.length === 0 && <li className="empty">窗口内暂无数据</li>}
+        ) : (
+          <>
+            {visible.map((row, index) => (
+              <li key={row.id}>
+                <Link href={`/p/${row.id}`} target="_blank" rel="noopener">
+                  <span className={`rank-no${index < 3 ? ` r${index + 1}` : ""}`}>{index + 1}</span>
+                  <b className="prefix" style={{ color: row.channel_color, marginRight: 2 }}>
+                    {row.channel_prefix}
+                  </b>
+                  <span className="rank-title">{row.title}</span>
+                  <span className="rank-hot">{row.window_clicks_clean} 点</span>
+                </Link>
+              </li>
+            ))}
+            {visible.length === 0 && <li className="empty">窗口内暂无数据</li>}
+          </>
+        )}
       </ul>
     </section>
   );

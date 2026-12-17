@@ -4,7 +4,7 @@ import {
   getPushSubscriptionOwner,
   savePushSubscription,
 } from "@/lib/queries";
-import { isAllowedPushSubscriptionEndpoint } from "@/lib/push";
+import { isAllowedPushSubscriptionEndpoint, isValidPushSubscriptionKeyMaterial } from "@/lib/push";
 import { currentUser } from "@/lib/user-auth";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
@@ -44,6 +44,11 @@ export async function POST(req: NextRequest) {
   }
   if (!isAllowedPushSubscriptionEndpoint(body.endpoint)) {
     return badRequest("订阅地址不合法");
+  }
+  // 密钥材料格式/长度校验：p256dh 必须是合法的 65 字节未压缩 P-256 公钥（0x04 开头），
+  // auth 必须是 16 字节 base64url；否则任意垃圾串都会被写进库并拖到发送阶段才失败。
+  if (!isValidPushSubscriptionKeyMaterial(body.keys.p256dh, body.keys.auth)) {
+    return badRequest("订阅信息不合法");
   }
 
   const user = await currentUser();

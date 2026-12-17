@@ -1,4 +1,5 @@
 import { listPosts } from "@/lib/queries";
+import { EMPTY_FILTERS } from "@/lib/post-filters";
 import { absoluteJumpLinks, escapeXml, renderContent } from "@/lib/html";
 import { plainSummary } from "@/lib/seo-geo";
 
@@ -15,7 +16,12 @@ const SITE = process.env.NEXT_PUBLIC_SITE_URL || process.env.SITE_URL || "http:/
  * 正文与标题一律 escapeXml（不用 CDATA，避免内容里的 ]]> 破坏 XML）。
  */
 export async function GET() {
-  const { items } = await listPosts({ page: 1, pageSize: 100 });
+  // 广告帖不进 RSS：走 listPosts 的 hideAds SQL 过滤，total 与输出条数同一口径
+  const { items } = await listPosts({
+    page: 1,
+    pageSize: 100,
+    filters: { ...EMPTY_FILTERS, hideAds: true },
+  });
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:content="http://purl.org/rss/1.0/modules/content/">

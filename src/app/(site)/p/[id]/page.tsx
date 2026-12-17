@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { cache } from "react";
+import { Suspense, cache } from "react";
 import { headers } from "next/headers";
 import Link from "next/link";
 import { notFound } from "next/navigation";
@@ -397,14 +397,17 @@ export default async function PostPage({
       </article>
 
       {/* 「相关好物 · 广告」独立位：固定默认白名单品类词，不声称与正文同款；
-          hideAds=1 或未配置 TB_MATERIAL_ENABLED 时组件返回 null（零请求零输出） */}
-      <TbMaterialPicks
-        keyword={materialSlot.keyword}
-        category={materialSlot.category}
-        hideAds={hideAds}
-        limit={4}
-        rotationKey={`post:${post.id}`}
-      />
+          hideAds=1 或未配置 TB_MATERIAL_ENABLED 时组件返回 null（零请求零输出）；
+          Suspense 隔离外部物料接口，慢请求不阻塞正文首屏 */}
+      <Suspense fallback={null}>
+        <TbMaterialPicks
+          keyword={materialSlot.keyword}
+          category={materialSlot.category}
+          hideAds={hideAds}
+          limit={4}
+          rotationKey={`post:${post.id}`}
+        />
+      </Suspense>
 
       <section style={{ paddingTop: 22 }}>
         <div className="section-title">评论（{comments.length}）</div>

@@ -1,4 +1,5 @@
 import { getChannels, getStats, listPosts } from "@/lib/queries";
+import { EMPTY_FILTERS } from "@/lib/post-filters";
 import { SITE_URL, buildLlmsText } from "@/lib/seo-geo";
 
 export const dynamic = "force-dynamic";
@@ -10,15 +11,16 @@ export async function GET() {
   const [channels, stats, { items }] = await Promise.all([
     getChannels(),
     getStats(),
-    listPosts({ page: 1, pageSize: LLMS_LATEST }),
+    // 广告位是运营内容，不进 AI 引用清单；在 SQL 层过滤，避免先取 30 条再被广告占位
+    listPosts({ page: 1, pageSize: LLMS_LATEST, filters: { ...EMPTY_FILTERS, hideAds: true } }),
   ]);
 
   const text = buildLlmsText(SITE_URL, {
     posts: stats.posts,
     today: stats.today,
     channels,
-    // 广告位是运营内容，不进 AI 引用清单；排序与 listPosts 一致（置顶优先）
-    latest: items.filter((p) => Number(p.is_ad) !== 1),
+    // 排序与 listPosts 一致（置顶优先）
+    latest: items,
     generatedAt: new Date(),
   });
 

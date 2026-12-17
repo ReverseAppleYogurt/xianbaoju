@@ -1,3 +1,4 @@
+import { headers } from "next/headers";
 import BackToTop from "@/components/back-to-top";
 import ClickTracker from "@/components/click-tracker";
 import Footer from "@/components/footer";
@@ -9,6 +10,9 @@ export const dynamic = "force-dynamic";
 
 export default async function SiteLayout({ children }: { children: React.ReactNode }) {
   const channels = await getChannels();
+  // proxy 已把真实 pathname 覆盖写入 x-pathname：仅 /c/<slug> 页面高亮侧栏对应频道
+  const pathname = (await headers()).get("x-pathname") ?? "";
+  const activeSlug = /^\/c\/([^/]+)\/?$/.exec(pathname)?.[1];
   // 侧栏只需要 6 个字段：description / id / sort / is_active 不往 flight 里塞。
   // layout 在每一页都会渲染，省下的字节是逐页重复的。
   const sidebarChannels = channels.map((c) => ({
@@ -27,7 +31,7 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
       </a>
       <Masthead />
       <div className="layout">
-        <Sidebar channels={sidebarChannels} />
+        <Sidebar channels={sidebarChannels} activeSlug={activeSlug} />
         <main className="main" id="main-content">
           {children}
         </main>

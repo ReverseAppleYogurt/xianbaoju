@@ -201,3 +201,72 @@ test("ntfy 标题用 RFC 2047 base64 encoded-word：中文不 percent-encode，�
   assert.equal(decode(asciiEncoded), ascii, "ASCII 标题也应正确往返");
   assert.equal(/[\r\n]/.test(asciiEncoded), false);
 });
+
+test("订阅密钥材料校验：p256dh 65 字节 0x04 开头、auth 16 字节 base64url", async () => {
+  const { isValidPushSubscriptionKeyMaterial: valid, isAllowedPushSubscriptionEndpoint: allowed } =
+    await import("../src/lib/push.ts");
+
+  // 真实 Web Push 订阅形状：未压缩 P-256 公钥 65 字节（0x04 || X || Y），auth 16 字节
+  const pub = Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64, 0x7a)]);
+  const auth = Buffer.alloc(16, 0x5c);
+  const pubUrl = pub.toString("base64url");
+  const authUrl = auth.toString("base64url");
+  const padded = (buf: Buffer) => buf.toString("base64").replace(/\+/g, "-").replace(/\//g, "_");
+
+  assert.equal(pubUrl.length, 87);
+  assert.equal(authUrl.length, 22);
+  assert.equal(valid(pubUrl, authUrl), true, "标准无填充 base64url 应放行");
+  assert.equal(valid(padded(pub), padded(auth)), true, "带 = 填充的 base64url 应容忍");
+
+  // p256dh 非法：字符集、长度、首字节
+  const badPub = [
+    "",
+    "not base64url!",
+    `${pubUrl.slice(0, -1)}!`,
+    `${pubUrl.slice(0, -1)}+`, // 标准 base64 的 + 不在 base64url 字符集
+    `${pubUrl.slice(0, -1)}/`, // 标准 base64 的 / 不在 base64url 字符集
+    Buffer.alloc(64, 0x04).toString("base64url"), // 64 字节，少 1 字节
+    Buffer.concat([Buffer.from([0x04]), Buffer.alloc(64, 0x7a), Buffer.from([0x00])]).toString(
+      "base64url"
+    ), // 66 字节
+    Buffer.concat([Buffer.from([0x05]), Buffer.alloc(64, 0x7a)]).toString("base64url"), // 首字节非 0x04
+    "A".repeat(513), // 超长输入
+    `${pubUrl}==`, // 87 + 2 不是 4 的倍数 / 填充超过规范
+  ];
+  for (const candidate of badPub) {
+    assert.equal(valid(candidate, authUrl), false, `非法 p256dh 应拒绝：${candidate.slice(0, 16)}`);
+  }
+  // 畸形填充：中途出现 = 或超过规范的两个 =
+  assert.equal(valid(`${pubUrl.slice(0, 20)}=${pubUrl.slice(20)}`, authUrl), false);
+  assert.equal(valid(`${pubUrl.slice(0, -2)}===`, authUrl), false);
+
+  // auth 非法：长度、字符集、类型
+  const badAuth = [
+    "",
+    Buffer.alloc(15, 0x5c).toString("base64url"),
+    Buffer.alloc(17, 0x5c).toString("base64url"),
+    `${authUrl.slice(0, -1)}+`,
+    `${authUrl.slice(0, 10)}=${authUrl.slice(10)}`,
+    null,
+    42,
+  ];
+  for (const candidate of badAuth) {
+    assert.equal(valid(pubUrl, candidate), false, `非法 auth 应拒绝：${String(candidate)}`);
+  }
+  assert.equal(valid(null, authUrl), false);
+  assert.equal(valid(undefined, authUrl), false);
+  assert.equal(valid(123, authUrl), false);
+
+  // endpoint 仍需 https + 长度上限；/api/push/subscribe 必须接入密钥校验
+  assert.equal(allowed("https://fcm.googleapis.com/" + "x".repeat(700)), false);
+  assert.equal(allowed("https://fcm.googleapis.com/fcm/send/" + "x".repeat(1200)), false);
+  const routeSrc = fs.readFileSync(
+    path.join(process.cwd(), "src/app/api/push/subscribe/route.ts"),
+    "utf8"
+  );
+  assert.match(
+    routeSrc,
+    /isValidPushSubscriptionKeyMaterial\(body\.keys\.p256dh, body\.keys\.auth\)/
+  );
+  assert.match(routeSrc, /badRequest\("订阅信息不合法"\)/);
+});
