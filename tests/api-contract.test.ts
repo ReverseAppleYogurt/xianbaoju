@@ -305,8 +305,9 @@ test("/jump 非白名单域名 403、空 u 跳首页", async () => {
 });
 
 test("/jump 带合法 p 归因位透传到 X-Jump-Post，非法 p 被忽略", async () => {
-  // 干净 CI 的 contract.db 没有 provider 行，上游联盟链 + 合法 p 会被新拦截回详情页。
-  // 显式种一条「我方已转链」记录，让本用例继续覆盖「有推广链 → 正常透传 X-Jump-Post」。
+  // 显式种一条「我方已转链」记录，才能覆盖「有推广链 → 跳我方推广目标且透传 X-Jump-Post」。
+  // （2026-12-14 起无推广行的上游链也放行原链；合法 postId 仍会透传 X-Jump-Post，
+  //  只是无 promo 胜出、不记点击，见下一用例。）
   // 本地 data/zhxb.db 恰好有行会假绿，这里先删再插以保证两种环境前缀一致。
   const db = new Database(path.join(tmpDir, "contract.db"));
   try {
@@ -334,7 +335,7 @@ test("/jump 带合法 p 归因位透传到 X-Jump-Post，非法 p 被忽略", as
   assert.equal(bad.headers.get("x-jump-post"), null);
 });
 
-test("/jump 合法 p + 上游联盟链且库内无我方推广链 → 回详情页、不透传 X-Jump-Post", async () => {
+test("/jump 合法 p + 上游联盟链且库内无我方推广链 → 放行原链、仍透传 X-Jump-Post（2026-12-14 口径）", async () => {
   const postId = 987654321;
   const upstream = "https://u.jd.com/9zzzzzzz";
   // 防本地 data/zhxb.db 里恰好有该帖脏行造成假绿；CI 干净库上这是空操作。
@@ -347,8 +348,11 @@ test("/jump 合法 p + 上游联盟链且库内无我方推广链 → 回详情�
 
   const res = await get(`/jump?u=${encodeURIComponent(upstream)}&p=${postId}`);
   assert.equal(res.status, 302);
-  assert.equal(res.headers.get("location"), `/p/${postId}`);
-  assert.equal(res.headers.get("x-jump-post"), null);
+  // 2026-12-14 起不再拦回详情页：无我方推广行时保持上游原链放行（仍过白名单；佣金归上游）。
+  assert.equal(res.headers.get("location"), upstream);
+  // 合法 postId 照常透传 X-Jump-Post（route.ts 对任意合法 postId 都设置该头）；
+  // 但无我方推广链胜出，不记点击。
+  assert.equal(res.headers.get("x-jump-post"), String(postId));
 });
 
 test("RSS / sitemap 内容类型正确", async () => {

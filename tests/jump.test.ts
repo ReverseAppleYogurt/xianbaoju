@@ -180,20 +180,27 @@ test("/jump：查库失败降级跳原链（不 500）", async () => {
   assert.equal(target.href, "https://m.tb.cn/h.jQc8iSU");
 });
 
-test("/jump：合法 postId + 上游归因链且库内无推广链 → 拦截回 /p/<id>", async () => {
+test("/jump：合法 postId + 上游归因链且库内无推广链 → 保持原链放行且仍过白名单（2026-12-14 口径）", async () => {
   await freshDb();
   const upstream = "https://u.jd.com/abc12345";
   // provider 为空的上游行不算「已转链的推广目标」
   await addLink({ postId: 9, rawUrl: upstream, targetUrl: upstream });
   assert.equal(await jump.findMonetizedJumpTarget(9, upstream), null);
 
-  assert.equal(jump.shouldBlockUpstreamJump(upstream, 9, null), true);
-  assert.equal(jump.shouldBlockUpstreamJump("https://m.tb.cn/h.jQc8iSU", 9, null), true);
-  assert.equal(jump.shouldBlockUpstreamJump("https://p.pinduoduo.com/abc", 9, null), true);
-  assert.equal(
-    jump.shouldBlockUpstreamJump("https://item.jd.com/1.html?utm_campaign=upstream", 9, null),
-    true
-  );
+  // 路由已不再按上游归因链拦回详情页；resolveJumpTarget 仍过白名单闸门，
+  // 无我方 promo 行时保持原链放行（佣金归上游，用户 2026-12-14 明确不介意）。
+  for (const u of [
+    upstream,
+    "https://m.tb.cn/h.jQc8iSU",
+    "https://p.pinduoduo.com/abc",
+    "https://item.jd.com/1.html?utm_campaign=upstream",
+  ]) {
+    const target = await jump.resolveJumpTarget(u, 9, []);
+    assert.ok(target, `${u} 应在白名单内放行`);
+    assert.equal(target.href, u);
+  }
+  // 放行不等于放开白名单：非白名单原链仍不能借 /jump 中转
+  assert.equal(await jump.resolveJumpTarget("https://evil.example.com/x", 9, []), null);
 });
 
 test("/jump：同帖已有推广链时不拦截，仍解析到推广链", async () => {
@@ -230,19 +237,20 @@ test("/jump：非法 / 无 postId、非上游链保持原行为（不拦截，�
 test("/jump 路由仍用 POST_ID_RE + resolveJumpTarget + 白名单跳转头（源码锁定）", () => {
   const src = fs.readFileSync(new URL("../src/app/jump/route.ts", import.meta.url), "utf8");
   assert.match(src, /POST_ID_RE/);
-  assert.ok(src.includes("isUpstreamAffiliateLink(u)"), "路由必须识别上游归因链");
-  assert.ok(
-    src.includes("findMonetizedJumpTarget(postId, u, extraHosts)"),
-    "拦截前必须按白名单口径查同帖推广目标"
-  );
-  assert.ok(
-    src.includes("shouldBlockUpstreamJump(u, postId, monetizedTarget)"),
-    "拦截判定必须复用 jump-link 纯函数"
-  );
-  assert.ok(src.includes("redirectTo(`/p/${postId}`)"), "无推广目标时回详情页（相对 Location）");
   assert.match(src, /resolveJumpTarget\(u, postId, extraHosts\)/);
+  // 2026-12-14：无 promo 行时保持原链放行（仍过白名单），路由不得再拦回详情页
+  assert.ok(
+    !src.includes("shouldBlockUpstreamJump("),
+    "路由不得再调用 shouldBlockUpstreamJump 拦回详情页"
+  );
+  assert.ok(!src.includes("isUpstreamAffiliateLink"), "路由不得再按上游归因链拦截");
+  assert.ok(
+    !src.includes("redirectTo(`/p/${postId}`)"),
+    "路由不得存在 302 回 /p/<postId> 的拦截分支"
+  );
   assert.match(src, /NextResponse\.redirect\(target\.href, 302\)/);
   assert.match(src, /X-Robots-Tag/);
+  assert.match(src, /X-Jump-Post/);
   assert.doesNotMatch(src, /convertAffiliateLinks|fetch\(/, "跳转期不能调用联盟 API 或联网");
 
   const page = fs.readFileSync(
@@ -396,7 +404,7 @@ test("/jump：排除 IP 时 trackClick 早退，不写计数与事件", async ()
   assert.equal(Number(event?.c), 0);
 });
 
-test("/jump：上游链的脏 provider 目标不算合法推广目标，拦截仍生效（G1）", async () => {
+test("/jump：上游链的脏 provider 目标不算合法推广目标，回落原链（G1）", async () => {
   await freshDb();
   const upstream = "https://u.jd.com/abc12345";
   const dirtyTarget = "https://evil.example.com/steal";
@@ -404,7 +412,11 @@ test("/jump：上游链的脏 provider 目标不算合法推广目标，拦截�
 
   const monetized = await jump.findMonetizedJumpTarget(13, upstream, []);
   assert.equal(monetized, null, "脏 provider 目标不能算库内合法推广目标");
-  assert.equal(jump.shouldBlockUpstreamJump(upstream, 13, monetized), true);
+  // 脏目标不过白名单 → resolveJumpTarget 必须回落原链放行，不能 302 到 evil
+  // （2026-12-14 口径下不再拦回详情页）。
+  const upstreamFallback = await jump.resolveJumpTarget(upstream, 13, []);
+  assert.ok(upstreamFallback);
+  assert.equal(upstreamFallback.href, upstream);
 
   // extraHosts 明确放宽时才认这个域名，证明白名单口径确实贯穿到查库这一步
   assert.equal(await jump.findMonetizedJumpTarget(13, upstream, ["evil.example.com"]), dirtyTarget);
@@ -459,15 +471,12 @@ test("/jump：同帖多条归一化匹配行，首行脏目标不饿死后续合
   });
 });
 
-test("/jump 路由：extraHosts 先加载，再供上游拦截与推广解析复用（源码锁定）", () => {
+test("/jump 路由：extraHosts 先加载，再供白名单放行解析复用（源码锁定）", () => {
   const src = fs.readFileSync(new URL("../src/app/jump/route.ts", import.meta.url), "utf8");
   const hostsAt = src.indexOf("extraHosts = (await getSourceHosts())");
-  const monetizedAt = src.indexOf("findMonetizedJumpTarget(postId, u, extraHosts)");
-  const blockAt = src.indexOf("shouldBlockUpstreamJump(u, postId, monetizedTarget)");
   const resolveAt = src.indexOf("resolveJumpTarget(u, postId, extraHosts)");
   assert.ok(hostsAt >= 0, "extraHosts 必须先加载");
-  assert.ok(monetizedAt >= 0, "拦截前必须以 extraHosts 口径查推广目标");
-  assert.ok(blockAt >= 0);
-  assert.ok(resolveAt >= 0);
-  assert.ok(hostsAt < monetizedAt && monetizedAt < blockAt && blockAt < resolveAt);
+  assert.ok(resolveAt >= 0, "放行解析必须复用 extraHosts 白名单口径");
+  assert.ok(hostsAt < resolveAt, "extraHosts 必须在 resolveJumpTarget 之前加载");
+  assert.ok(!src.includes("findMonetizedJumpTarget"), "路由不再单独查推广目标做拦截判定");
 });

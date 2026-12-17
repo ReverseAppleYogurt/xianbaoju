@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { getLink, getSourceHosts, trackClick } from "@/lib/queries";
 import { allowedExternalUrl } from "@/lib/allowlist";
-import { isUpstreamAffiliateLink } from "@/lib/shop-link";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { clientIpFromHeaders } from "@/lib/client-ip";
@@ -52,22 +51,10 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
     return redirectTo("/");
   }
 
-  // 存量库里可能还留着未转链的上游推广短链：只拦截，不改库、不 trackClick。
-  // 但 provider 非空表示这条是「我们自己调用联盟接口生成的推广链接」——
-  // 京东联盟的 clickURL 本身就是 u.jd.com 形态，不区分来源会把自家收益也拦掉。
-  // 用 isUpstreamAffiliateLink 统一判定（覆盖京东系 + 淘宝客 s.click.taobao.com/uland/tb.cn
-  // 与多多进宝 p.pinduoduo.com），provider 为空的上游归因链一律拦回详情页，
-  // 否则佣金归上游且站内还记一次点击（2026-11-17 扫描 H2）。
-  if (!link.provider && isUpstreamAffiliateLink(link.target_url)) {
-    console.warn(
-      JSON.stringify({
-        event: "upstream_affiliate_blocked",
-        linkId: link.id,
-        postId: link.post_id,
-      })
-    );
-    return redirectTo(`/p/${link.post_id}`);
-  }
+  // 2026-12-14 口径（用户授权，默认直接放行）：provider 为空的上游归因链不再拦回
+  // 详情页（`upstream_affiliate_blocked` 日志随之不再产生），保持原链放行、照常记点击，
+  // 佣金归上游用户明确不介意。放行后仍走下面的 allowedExternalUrl 白名单闸门：
+  // 非白名单域名 403，userinfo/端口/反斜杠伪装照旧被挡，开放重定向不变。
 
   let extraHosts: string[] = [];
   try {

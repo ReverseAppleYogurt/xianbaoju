@@ -386,7 +386,7 @@ test("按钮文案：以落地页域名为准，聚合站标原文、电商站�
   const { linkLabel } = await import("../src/lib/shop-link.ts");
   // 微博帖子贴了京东商品：文案必须是京东，不能是「微博直达链接」
   assert.equal(linkLabel("微博", "https://item.jd.com/1.html"), "京东直达链接");
-  // 上游短链不是商品页：/go 会拦回详情页，文案不能写成「京东直达链接」
+  // 上游短链不是商品页（2026-12-14 起 /go 点击按原链放行、仍过白名单，但文案仍按落地页域名判），文案不能写成「京东直达链接」
   assert.equal(linkLabel("", "https://u.jd.com/ours123"), "查看原文详情");
   assert.equal(linkLabel("京东", "https://m.tb.cn/h.abc123"), "查看原文详情");
   assert.equal(linkLabel("京东", "https://www.cjx8.com/post/123"), "查看原文详情");
@@ -714,7 +714,7 @@ test("后台建帖：手填上游归因链（s.click.taobao.com）不落 post_li
         assert.equal(
           await countRows("SELECT COUNT(*) AS c FROM post_links WHERE post_id = ?", [id]),
           0,
-          "provider 为空的上游链落库无意义：/go 会拦回详情页（与采集侧 safeLink 同一口径）"
+          "provider 为空的上游链落库无意义（与采集侧 safeLink 同一口径；2026-12-14 起 /go 点击放行原链、由白名单闸门兜底）"
         );
       }
     );

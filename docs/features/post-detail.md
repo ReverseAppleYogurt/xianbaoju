@@ -39,5 +39,5 @@ npm run e2e                                    # 详情页交互（灯箱、评�
 - **评论可能为空且属预期**：cjx8 详情页回访已按决策熔断（`src/lib/cjx8-comment-sync.ts:59`，`CJX8_DETAIL_FETCH_DISABLED=1`），采集时也不再同步（`src/lib/ingest.ts:311`、`:324-332` 打 `cjx8_comment_sync_skipped`）。不要把它当 bug 去「修」成抓 HTML 或加 cron。
 - 图集只收 https：http 图床会在入库时被丢弃（`src/lib/post-images.ts:72-90`）。上游换域名后「图没了」先查这里再看代理。
 - 搜狗/豆瓣代理图会被解包成内层原图（`post-images.ts:39-70`）；内层是 http 时退回外层 https 代理地址，不是丢弃。
-- 详情页正文里的 `union-click.jd.com`、`jingfen.jd.com`、`item.m.jd.com` 与 `u.jd.com`（含 `/jda?p=` 这类非 7 位 token）在有 postId 时都改写为 `/jump?u=...&p=`：库里没有我方推广行时 `/jump` 会拦回详情页，用户观感是「点了没反应」，这是「不替上游结算佣金」的既定取舍；要观测这类死点击，看 `/jump` 是否补 `upstream_affiliate_blocked` 日志（目前只有 `/go` 有）。
+- 详情页正文里的 `union-click.jd.com`、`jingfen.jd.com`、`item.m.jd.com` 与 `u.jd.com`（含 `/jda?p=` 这类非 7 位 token）在有 postId 时都改写为 `/jump?u=...&p=`。**2026-12-14 起口径**（用户授权「转不了的保持原有链接」、默认直接放行）：库里没有我方推广行时，上游归因链保持原链 302 放行（佣金归上游，用户明确不介意），不再拦回详情页；放行仍须过 `resolveJumpTarget` 白名单闸门（非白名单 403、脏推广链回落原链）。同帖有我方推广行（`provider <> ''`）时仍优先跳我方推广链。`upstream_affiliate_blocked` 日志（原仅 `/go` 产生）不再产生。
 - 灯箱支持滚轮缩放（1–4 倍）、指针拖拽与循环切图（`post-gallery.tsx`），改 `overflow` 锁时要成对释放，否则整页无法滚动；点图片两侧空白切图依赖舞台的 `click`，拖拽超过 4px 时须抑制这次 click。灯箱 `z-index: 2100` 必须高于 sticky 顶栏(100) 与上班模式退出条(2000)，否则右上关闭按钮会被盖住点不到。

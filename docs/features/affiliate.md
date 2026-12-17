@@ -23,7 +23,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 
 1. **未配置 = 零请求**：三平台各自 `*_ENABLED=1` 且必填项全非空才启用（`.env.example:130-134`）。缺凭据时必须静默跳过，不能抛错阻断采集。
 2. **详情页只渲染 `links[0]`**，因此 `getPost` 必须 `ORDER BY CASE WHEN provider <> '' THEN 0 ELSE 1 END, id ASC`（`src/lib/queries.ts:238`）。删掉这个排序会让转链按钮永久不可见。
-3. **`provider` 非空 = 我方生成的推广链**（`schema.ts:61` 默认 `''`）。`/go` 只拦「`provider` 为空且目标是上游联盟域」的链接（`route.ts:60-69`），一律把 `u.jd.com` 当上游拦回会误杀京东 clickURL。
+3. **`provider` 非空 = 我方生成的推广链**（`schema.ts:61` 默认 `''`）。2026-12-14 起 `/go` **不再**按上游归因链拦回详情页：`provider` 为空、目标为上游联盟域的存量行也保持原链 302 放行（用户授权「转不了的保持原有链接」、默认直接放行，佣金归上游），仍须过 `allowedExternalUrl` + 动态源白名单闸门（非白名单 403）；`upstream_affiliate_blocked` 日志不再产生。`provider` 字段仍用于区分「我方推广行」优先展示/排序（`getPost`）与推广口径判定。
 4. **短链解析必须防内嵌误判**：`embeddedInOtherUrl`（`jd-union.ts:252-258`）保证 `evil.com/u.jd.com/xxx`、`evil.com/x?u=https://item.jd.com/1.html` 不被当成正文链接。改动正则后必须跑 `tests/golden-snapshot.test.ts` 的 `links-embedded-in-other-url`。
 5. **直链也要转**：`JD_DIRECT_RE`（`jd-union.ts`）负责 `item/pro(.m).jd.com` 直链，字符类排除汉字与全角标点（与 `inbound-links.ts` 对齐）；解析入口对京东官方 host 做 http→https 与 `@昵称` 截断（`stripShopMention` 覆盖 item 直链与 `pro(.m).jd.com/mall/active/...` 活动页；京粉 detail 紧贴 `@` 本来就不受影响），底层 `extractJdMaterialId` / `isJingfenDetailUrl` / `isJdLandingPage` 的 https-only 校验保持不变。
 6. **`3.cn` 仍标记 `supported:false`**：不猜 token，被既有测试锁定。要改先改测试口径（人工评审）。
@@ -78,11 +78,11 @@ npm run affiliate:report -- --days 7         # 只读报表
 
 ## 正文 /jump 归因（2026-12-08）
 
-- 正文链接经 `/jump?u=...&p=<postId>` 中转：若原链仍是上游联盟归因链（如 `u.jd.com`），且同帖没有已落库的我方推广行（`post_links.provider <> ''`），302 回 `/p/<postId>`，不替上游结算佣金；有推广行时才跳我方 `target_url`，并透传 `X-Jump-Post`。
-- 点击记账只认「本次 302 确实由库内推广行胜出」：推广行命中、推广目标过白名单且等于实际跳转目标时才调用 `trackClick`；上游拦截 / 403 / 429 / 空 `u` / 脏推广链回落都不记，统计失败吞掉不影响跳转。
-- **2026-12-11 补口**：`renderContent` 的 `POST_JUMP_JD_HOSTS` 增加 `union-click.jd.com`、`jingfen.jd.com`、`item.m.jd.com`，并对有 postId 的 `u.jd.com` 任意 path（含 `/jda?p=` 非 7 位 token）统一走 `/jump`。此前这些形态在正文里是 `<a href="原链">` 直连，等于把上游点击链原样送出；现在全部经 `/jump` 的 provider 闸门，无我方推广行则拦回详情页。`opts.jumpJdShortWithoutPost:false`（活动页）仍然一律直连，不生成带 `p` 的假中转。
+- 正文链接经 `/jump?u=...&p=<postId>` 中转：若原链仍是上游联盟归因链（如 `u.jd.com`）且同帖没有已落库的我方推广行（`post_links.provider <> ''`），**2026-12-14 起**（用户授权「转不了的保持原有链接」、默认直接放行）保持原链 302 放行、不记点击，不再 302 回 `/p/<postId>`（佣金归上游，用户明确不介意）；放行仍过 `resolveJumpTarget` 白名单闸门（非白名单 403、脏推广链回落原链）。有我方推广行且目标过白名单时跳我方 `target_url`；合法 postId 的 302 响应都会透传 `X-Jump-Post`（放行原链时亦然）。
+- 点击记账只认「本次 302 确实由库内推广行胜出」：推广行命中、推广目标过白名单且等于实际跳转目标时才调用 `trackClick`；放行上游原链 / 403 / 429 / 空 `u` / 脏推广链回落都不记，统计失败吞掉不影响跳转。
+- **2026-12-11 补口**：`renderContent` 的 `POST_JUMP_JD_HOSTS` 增加 `union-click.jd.com`、`jingfen.jd.com`、`item.m.jd.com`，并对有 postId 的 `u.jd.com` 任意 path（含 `/jda?p=` 非 7 位 token）统一走 `/jump`。此前这些形态在正文里是 `<a href="原链">` 直连，等于把上游点击链原样送出；现在全部经 `/jump` 的 provider 闸门（2026-12-14 起无我方推广行时保持原链放行、仍过白名单）。`opts.jumpJdShortWithoutPost:false`（活动页）仍然一律直连，不生成带 `p` 的假中转。
 - 详情页主按钮改为「只给可结算链接」：`partitionCtaLinks` 用 `isMonetizableTarget` 分流，聚合站/微博/上游链降级成文末小字「查看原文」；详见 `docs/features/post-detail.md` 不变量 3。
-- **站内 302 用相对 Location**（`src/lib/redirect.ts`）：反代下 `req.url` 可能是内部地址（实测 `https://0.0.0.0:3000/...`），`new URL(path, req.url)` 会把用户送到 0.0.0.0。`/jump` 与 `/go` 的「拦回详情页」「非法参数回首页」都改用 `redirectTo(path)`；外部目标仍走 `NextResponse.redirect(target.href, 302)`。
+- **站内 302 用相对 Location**（`src/lib/redirect.ts`）：反代下 `req.url` 可能是内部地址（实测 `https://0.0.0.0:3000/...`），`new URL(path, req.url)` 会把用户送到 0.0.0.0。`/jump` 与 `/go` 的「非法参数 / 查无行回首页」都改用 `redirectTo(path)`（2026-12-14 起上游链不再拦回详情页，回 `/p/<id>` 分支已删除）；外部目标仍走 `NextResponse.redirect(target.href, 302)`。
 - 活动页没有帖子上下文，`renderContent` 传 `opts.jumpJdShortWithoutPost: false` 直连京东短链原链，不生成无 `p` 的假中转；正文与其他调用方默认行为不变。
 - 尾部 `@` / `@昵称` 统一由纯函数 `stripShopMention()`（`src/lib/jd-union-pure.ts`）截断：渲染、`parseTbLinks` / `parsePddLinks` 入库解析、`stripTrackingParams` 共用，避免正文显示干净而 `raw_url` 仍带 `@Tom`；`stripTrackingParams` 先截再解析，`affiliate-store.ts` / `jump-link.ts` 的归一化键因此与干净 URL 收敛到同一行。只处理商品/短链 host（`u.jd.com`、`3.cn`、`taobao.com`、`yangkeduo.com` 等），按 pathname/searchParams 结构判断（query 需带 6 位以上商品 ID，path 需是京东商品直链或短链 token）；ID 后 query 值为 `share_*` / `spm` / `abbucket` 等追踪参数，或长度 ≥6 且含 `_`、`.`、`-` 的长值时按提及截断，`?id=1&x=a@b` 这类短值合法 query 里的 `@` 保留。
 - **边界**：`stat_events` 只证明站内发生过点击，不等于成交；收益一律以联盟报表按 `post_N` 对账为准。详见 `docs/BUG经验录.md` 第八十四章。
@@ -150,7 +150,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 - **官方落地页白名单**：解析结果必须 `isOfficialAffiliateLanding` = `isAllowedUrl(u,[])` 且（京粉 `detail/<数字>.html` 例外放行，或 `isShopHost` 且非上游归因链）。上游归因链（`u.jd.com / 3.cn / tb.cn / s.click.taobao.com / uland.taobao.com / p.pinduoduo.com`）一律丢弃：**佣金必须归我方，绝不把上游联盟链当 target**。
 - **无网络优先**：已知短链 / 同源中转页先 `embeddedTargetOf` 解包 `?url=` / `?u=`（最多两层、>800 拒绝）；目标已是官方落地页就直接收集，不发 resolver 请求。
 - **`3.cn` 的两层分工**：`parseJdShortLinks` 对 `3.cn` 仍标记 `supported:false`（既有测试锁定，不猜 token）；inbound 层负责把 `3.cn` 短链跟随回官方页后再交给 provider。`isProviderHandledUrl` 对 `3.cn` 显式返回 false。
-- **union-click.jd.com 只拦存量展示链**：`shop-link.ts` 的 `UPSTREAM_AFFILIATE_HOSTS` 加入 `union-click.jd.com`（后缀匹配，子域同拦），只影响 `/go`、`/jump`、`pickShopLink`、`linkLabel` 与 ingest fallback——这些都是 `provider` 判空之后才生效的路径，`provider` 非空的自家推广行照常放行。联盟网关返回值校验走 `jd-union.ts:isUpstreamAffiliateUrl`，不受影响（我方 clickURL 可能就落在 `union-click.jd.com`）。`union.click.jd.com`（无连字符，既有测试占位域）不匹配。
+- **union-click.jd.com 只拦存量展示链**：`shop-link.ts` 的 `UPSTREAM_AFFILIATE_HOSTS` 加入 `union-click.jd.com`（后缀匹配，子域同拦），影响 `pickShopLink`、`linkLabel` 与 ingest fallback（三者均在 `provider` 判空之后生效，`provider` 非空的自家推广行照常放行）；2026-12-14 起 `/go`、`/jump` 不再调用 `isUpstreamAffiliateLink` 拦截回详情页。联盟网关返回值校验走 `jd-union.ts:isUpstreamAffiliateUrl`，不受影响（我方 clickURL 可能就落在 `union-click.jd.com`）。`union.click.jd.com`（无连字符，既有测试占位域）不匹配。
 - **佣金边界（既定取舍）**：解析回主站数字 SKU（`item.jd.com/<数字>.html`）在 `sceneId=1` 下仍走 `scene2_required` 降级（不发网关、不产 `targetUrl`、保留原链）；淘宝正文同款转链权限受限（见「独立物料广告」一节）；拼多多未配置时零请求零结果。解析到非官方页（微博、聚合站等）不追加候选、不发网关。
 - 回填脚本 `scripts/affiliate-backfill.mjs` 的 `CANDIDATE_SQL` 模式集中在静态 `CANDIDATE_PATTERNS`：通用短链域带 `%://<domain>/%` 前缀避免误伤（`3.cn` 收紧为 `%://3.cn/%`，不再命中 `tb3.cn`），并覆盖 `item.m/pro.m/jingfen.m.jd.com`；`HAS_SOURCE_URL` 时同组模式也匹配 `source_url`（老库无该列不拼条件），dry-run/apply 语义不变。支持 `--ids` 定向参数（逗号/空白分隔正整数、去重、≤500；非法/空/超限在打开数据库前 exit 2），仅追加 `AND id IN (?,...)`，不绕过 `status='published'` 等既有条件与幂等判重。已全部 converted 的帖子仍会被扫描（复用幂等判重跳过），后续如做预筛需保留二次运行 `converted=0 duplicate>0` 断言。
 - 自检与对账工具：`scripts/affiliate-check.mjs` 在 `JD_UNION_SCENE_ID=1` 且未显式传 `AFFILIATE_TEST_MATERIAL` 时打印指引并以 exit 2 退出（不再默认用主站 SKU 撞 2001707）；同时输出 `TB_MATERIAL_*` 配置状态。`scripts/affiliate-report.mjs` 的京东订单查询使用 `v=1.0` + 北京时间 `formatJdTimestamp()`（与 `jd-union.ts` 实测口径一致；尚未用真实凭据联调订单接口）。

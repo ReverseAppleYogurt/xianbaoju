@@ -1,12 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
-import {
-  findMonetizedJumpTarget,
-  findWinningJumpLink,
-  resolveJumpTarget,
-  shouldBlockUpstreamJump,
-} from "@/lib/jump-link";
+import { findWinningJumpLink, resolveJumpTarget } from "@/lib/jump-link";
 import { getSourceHosts, trackClick } from "@/lib/queries";
-import { isUpstreamAffiliateLink } from "@/lib/shop-link";
 import { redirectTo } from "@/lib/redirect";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
@@ -64,16 +58,11 @@ export async function GET(req: NextRequest) {
     /* 读源失败只走静态白名单 */
   }
 
-  // /go 同款上游归因链兜底：详情页链接带 p、原链仍是上游联盟短链，且该帖
-  // 库内无合法推广目标时，直接回详情页，不替上游结算佣金。
-  // 旧口径查库不传白名单，脏 provider 行会被误判为「有推广目标」而放行上游链；
-  // 现在与 resolveJumpTarget 同口径。
-  if (postId && isUpstreamAffiliateLink(u)) {
-    const monetizedTarget = await findMonetizedJumpTarget(postId, u, extraHosts);
-    if (shouldBlockUpstreamJump(u, postId, monetizedTarget)) {
-      return redirectTo(`/p/${postId}`);
-    }
-  }
+  // 2026-12-14 口径（用户授权，默认直接放行）：转不了的上游归因链保持原链放行，
+  // 不再拦回 /p/<postId>（佣金归上游，用户明确不介意）。
+  // 放行后仍严格走下面的 resolveJumpTarget 白名单闸门：非白名单域名 403、脏推广链
+  // 回落原链，开放重定向与 userinfo/端口伪装照旧被 allowlist 挡住。
+  // 有我方 promo 行时 resolveJumpTarget 仍优先替换为推广链（佣金仍优先归我方）。
 
   // 归一化匹配 + 白名单二次闸门 + 查库失败降级，全部收在 jump-link 里。
   const target = await resolveJumpTarget(u, postId, extraHosts);
@@ -81,8 +70,8 @@ export async function GET(req: NextRequest) {
     return new NextResponse("目标域名不在白名单内", { status: 403 });
   }
 
-  // 只有本次 302 确实由库内推广链胜出才记点击；上游拦截 / 403 / 429 / 空 u /
-  // 脏推广链回落原链都不记。统计失败不能影响跳转，口径与 /go 一致。
+  // 只有本次 302 确实由库内推广链胜出才记点击；403 / 429 / 空 u /
+  // 脏推广链回落原链都不记（放行原链也不记）。统计失败不能影响跳转，口径与 /go 一致。
   try {
     if (postId) {
       const promo = await findWinningJumpLink(u, postId, target, extraHosts);
