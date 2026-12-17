@@ -22,12 +22,18 @@ function readCode(email: string, purpose: "login" | "reset"): string | undefined
   }
 }
 
+/** 从 zh_cap cookie 原始值取 captchas.id（strips g:/m: 类型前缀；旧无前缀票据兼容）。 */
+function captchaRowId(raw: string): string {
+  return raw.replace(/^[gm]:/, "");
+}
+
 function readCaptchaCode(id: string): string | undefined {
   const dbPath = path.join(process.cwd(), "data", "e2e.db");
   const db = new Database(dbPath, { readonly: true });
   try {
-    const row = db.prepare("SELECT code FROM captchas WHERE id = ? AND used = 0").get(id) as
-      { code?: string } | undefined;
+    const row = db
+      .prepare("SELECT code FROM captchas WHERE id = ? AND used = 0")
+      .get(captchaRowId(id)) as { code?: string } | undefined;
     return row?.code;
   } finally {
     db.close();

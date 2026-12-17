@@ -43,13 +43,20 @@ async function requestLoginCode(page: Page, email: string, mode: "code" | "regis
   return code;
 }
 
+/** 从 zh_cap cookie 原始值取 captchas.id：2026-12-16 起票据带类型前缀（g:<id> / m:<id>），
+ * 查库前必须 strip；无前缀旧票据保持不变。保留原始值给「回填 cookie / 比较 cookie 变化」用。 */
+function captchaRowId(raw: string): string {
+  return raw.replace(/^[gm]:/, "");
+}
+
 /** 图形验证码只从「当前浏览器持有的票据 id」读答案，避免并行/残留票据误判。 */
 function readCaptchaCode(id: string): string | undefined {
   const dbPath = path.join(process.cwd(), "data", "e2e.db");
   const db = new Database(dbPath, { readonly: true });
   try {
-    const row = db.prepare("SELECT code FROM captchas WHERE id = ? AND used = 0").get(id) as
-      { code?: string } | undefined;
+    const row = db
+      .prepare("SELECT code FROM captchas WHERE id = ? AND used = 0")
+      .get(captchaRowId(id)) as { code?: string } | undefined;
     return row?.code;
   } finally {
     db.close();
@@ -91,7 +98,7 @@ function readCaptchaUsed(id: string): number | undefined {
   const dbPath = path.join(process.cwd(), "data", "e2e.db");
   const db = new Database(dbPath, { readonly: true });
   try {
-    const row = db.prepare("SELECT used FROM captchas WHERE id = ?").get(id) as
+    const row = db.prepare("SELECT used FROM captchas WHERE id = ?").get(captchaRowId(id)) as
       { used?: number } | undefined;
     return row?.used;
   } finally {

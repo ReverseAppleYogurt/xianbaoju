@@ -2,13 +2,19 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { test, expect } from "./fixtures";
 
+/** 从 zh_cap cookie 原始值取 captchas.id（strips g:/m: 类型前缀；旧无前缀票据兼容）。 */
+function captchaRowId(raw: string): string {
+  return raw.replace(/^[gm]:/, "");
+}
+
 /** 按当前浏览器 zh_cap 票据读算术题答案；答案只存在服务端。 */
 function readMathAnswer(ticket: string): string | undefined {
   const dbPath = path.join(process.cwd(), "data", "e2e.db");
   const db = new Database(dbPath, { readonly: true });
   try {
-    const row = db.prepare("SELECT code FROM captchas WHERE id = ? AND used = 0").get(ticket) as
-      { code?: string } | undefined;
+    const row = db
+      .prepare("SELECT code FROM captchas WHERE id = ? AND used = 0")
+      .get(captchaRowId(ticket)) as { code?: string } | undefined;
     return row?.code;
   } finally {
     db.close();
