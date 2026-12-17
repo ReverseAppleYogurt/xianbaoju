@@ -2,9 +2,17 @@ import path from "node:path";
 import Database from "better-sqlite3";
 import { test, expect } from "./fixtures";
 
-/** 从 zh_cap cookie 原始值取 captchas.id（strips g:/m: 类型前缀；旧无前缀票据兼容）。 */
+/** 从 zh_cap cookie 原始值取 captchas.id：票据带类型前缀（g./m.；历史 g: 经 Next
+ * ResponseCookies encodeURIComponent 后可能显示为 g%3A），先 decodeURIComponent
+ * 再剥离 [gm][.:]；非法转义保持原样，旧无前缀票据兼容。 */
 function captchaRowId(raw: string): string {
-  return raw.replace(/^[gm]:/, "");
+  let value = raw;
+  try {
+    value = decodeURIComponent(raw);
+  } catch {
+    /* 非法 % 序列保持原样 */
+  }
+  return value.replace(/^[gm][.:]/, "");
 }
 
 /** 按当前浏览器 zh_cap 票据读算术题答案；答案只存在服务端。 */

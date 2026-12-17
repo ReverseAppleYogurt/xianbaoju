@@ -206,8 +206,14 @@ test("算术题备用挑战：统一票据链路，无答案泄露旁路", () =>
 
 test("验证码票据类型绑定：前缀编解码往返，旧无前缀票据按 graphic 兼容", () => {
   const id = "AbC_123-xyz";
-  assert.equal(encodeCaptchaTicket(id, "graphic"), `g:${id}`);
-  assert.equal(encodeCaptchaTicket(id, "math"), `m:${id}`);
+  assert.equal(encodeCaptchaTicket(id, "graphic"), `g.${id}`);
+  assert.equal(encodeCaptchaTicket(id, "math"), `m.${id}`);
+  // 分隔符 "." 必须不被 cookie 序列化的 encodeURIComponent 转义（":" 会变成 %3A 导致 E2E 读错）
+  assert.equal(encodeURIComponent(encodeCaptchaTicket(id, "graphic")), `g.${id}`);
+  assert.equal(encodeURIComponent(encodeCaptchaTicket(id, "math")), `m.${id}`);
+  assert.deepEqual(decodeCaptchaTicket(`g.${id}`), { id, kind: "graphic" });
+  assert.deepEqual(decodeCaptchaTicket(`m.${id}`), { id, kind: "math" });
+  // 兼容曾使用过的冒号写法（历史/在途票据）：g: / m: 仍按对应类型解码
   assert.deepEqual(decodeCaptchaTicket(`g:${id}`), { id, kind: "graphic" });
   assert.deepEqual(decodeCaptchaTicket(`m:${id}`), { id, kind: "math" });
   // 旧版本 cookie 只有裸 id：必须按 graphic 处理，不能误判成 math
@@ -220,6 +226,8 @@ test("验证码票据类型绑定：前缀编解码往返，旧无前缀票据�
   assert.equal(decodeCaptchaTicket(null), null);
   assert.equal(decodeCaptchaTicket(undefined), null);
   // 前缀为空 id 的畸形票据解出空 id，由 verifyCaptchaChallenge 按 missing 早退
+  assert.deepEqual(decodeCaptchaTicket("g."), { id: "", kind: "graphic" });
+  assert.deepEqual(decodeCaptchaTicket("m."), { id: "", kind: "math" });
   assert.deepEqual(decodeCaptchaTicket("g:"), { id: "", kind: "graphic" });
   assert.deepEqual(decodeCaptchaTicket("m:"), { id: "", kind: "math" });
 });

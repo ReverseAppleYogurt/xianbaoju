@@ -39,7 +39,7 @@ export async function GET(req: NextRequest) {
       "X-Content-Type-Options": "nosniff",
     },
   });
-  // 票据带类型前缀（m:<id>）：服务端按票据类型选算术规则，不接受表单切换类型
+  // 票据带类型前缀（m.<id>）：服务端按票据类型选算术规则，不接受表单切换类型
   res.cookies.set(CAPTCHA_COOKIE, encodeCaptchaTicket(id, "math"), {
     httpOnly: true,
     sameSite: "lax",

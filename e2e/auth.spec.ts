@@ -43,10 +43,19 @@ async function requestLoginCode(page: Page, email: string, mode: "code" | "regis
   return code;
 }
 
-/** 从 zh_cap cookie 原始值取 captchas.id：2026-12-16 起票据带类型前缀（g:<id> / m:<id>），
- * 查库前必须 strip；无前缀旧票据保持不变。保留原始值给「回填 cookie / 比较 cookie 变化」用。 */
+/** 从 zh_cap cookie 原始值取 captchas.id：票据带类型前缀（g.<id> / m.<id>），查库前必须 strip。
+ * Next ResponseCookies 会对 cookie 值做 encodeURIComponent：新分隔符 "." 不被转义，
+ * 但历史/在途票据的 ":" 会以 "%3A" 形态出现在浏览器 cookie 里，故先 decodeURIComponent
+ * （非法转义则保持原样）再剥离 [gm][.:]，同时兼容无前缀旧票据。保留原始值给
+ * 「回填 cookie / 比较 cookie 变化」用。 */
 function captchaRowId(raw: string): string {
-  return raw.replace(/^[gm]:/, "");
+  let value = raw;
+  try {
+    value = decodeURIComponent(raw);
+  } catch {
+    /* 非法 % 序列保持原样，仍按未编码前缀剥离 */
+  }
+  return value.replace(/^[gm][.:]/, "");
 }
 
 /** 图形验证码只从「当前浏览器持有的票据 id」读答案，避免并行/残留票据误判。 */

@@ -13,9 +13,17 @@ import { test, expect } from "./fixtures";
  * 不复用 fixtures 的 errors：dev 模式的 HMR WebSocket 噪声不属于产品缺陷。
  */
 
-/** 从 zh_cap cookie 原始值取 captchas.id（strips g:/m: 类型前缀；旧无前缀票据兼容）。 */
+/** 从 zh_cap cookie 原始值取 captchas.id：票据带类型前缀（g./m.；历史 g: 经 Next
+ * ResponseCookies encodeURIComponent 后可能显示为 g%3A），先 decodeURIComponent
+ * 再剥离 [gm][.:]；非法转义保持原样，旧无前缀票据兼容。 */
 function captchaRowId(raw: string): string {
-  return raw.replace(/^[gm]:/, "");
+  let value = raw;
+  try {
+    value = decodeURIComponent(raw);
+  } catch {
+    /* 非法 % 序列保持原样 */
+  }
+  return value.replace(/^[gm][.:]/, "");
 }
 
 /** 按当前浏览器持有的 zh_cap 票据读答案，避免并行/残留票据导致猜错图。 */

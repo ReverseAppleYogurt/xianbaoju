@@ -47,7 +47,7 @@ export async function GET(req: NextRequest) {
       "X-Content-Type-Options": "nosniff",
     },
   });
-  // 票据带类型前缀（g:<id>）：服务端按票据类型选校验规则，表单 captcha-kind 不作数
+  // 票据带类型前缀（g.<id>）：服务端按票据类型选校验规则，表单 captcha-kind 不作数
   res.cookies.set(CAPTCHA_COOKIE, encodeCaptchaTicket(id, "graphic"), {
     httpOnly: true,
     sameSite: "lax",
