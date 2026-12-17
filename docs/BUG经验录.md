@@ -6055,3 +6055,52 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 代码提交：`bc0c678`（28 文件 +821/-52，含新增 src/lib/site-origin.ts）；同 SHA CI 49789351693 / Docker 49789352076 / E2E 49789351908 / Security 49789352007 / CD 49789900350 全 success。
 - 本地集成态：`artifacts/global-audit-20261216/integrated-full-test.log` 882/882 pass；check-constraints PASS；tsc/eslint/prettier/diff-check exit 0；三组 Validator 独立 PASS（契约与证据见 `artifacts/agent-tasks/global-audit-20261216/` 与 `artifacts/global-audit-20261216/report.md`）。
 - 残量：v43 迁移依赖老库已有 post_links.provider 列（当前线上满足）；rankPosts 极端分布略慢于旧写法；触发器假定无 INSERT OR REPLACE；主 checkout 11 个脏文件与旧 worktree/分支清理待授权；trustRootApprovals 续批待人类。
+
+## 一百二十二、京东剩余帖子多角色回填：先对齐线上锚点、`--ids` 不绕过约束、写前快照与 link id 抽样（2026-12-17）
+
+> 用户在确认「不介意跳去上游」（`provider=''` 上游归因链经 `/go`/`/jump` 直接放行、不再回弹详情页，已由并发会话 `7e51044` 上线）后，要求「先多角色 agent 继续做京东剩余帖子的回填」。本轮为纯生产数据写库：不部署、不改代码、不提权。记录「缺口怎么算、怎么安全回填、302 抽样为什么用 link id 而不是 post id、并发写入差额怎么隔离」。
+
+### 122.1 开工三步与现场对齐
+- 三步齐全：经验记忆 + 第 120/94 章回填经验、规则主链（AGENT-CODING-STANDARD v3.1 / 工作区与项目 AGENTS / constraints / HANDOFF / INDEX / EXPERIENCE-INDEX）、多角色契约 `validate-agent-task.mjs --dir` 3/3 PASS（Reader 只读 + Root 写库 + 独立 Validator 只读，Coder↔Validator 互指）。
+- **现场锚点必须先看**：本会话摘要里线上是 `d15b408`，但现场 `git log`/`git ls-remote`/生产 `.deploy-anchor` 三者已前进到 `7e51044`（`fix(links): remove self-bounce for upstream affiliate links`，正好落实用户上一句「跳去也可以、不介意」）。文档/SUMMARY 里的 SHA 只能是线索，动手前一律以命令输出为准。
+- 生产 active=`ciying-web-g|3001`、health 200；回填前后锚点保持 `7e51044` 不变（纯数据写库不触发部署）。
+
+### 122.2 缺口口径：宽筛候选 ≠ 可转结论
+- 只读 SQL 口径：`status='published'` 且同帖无 `provider='jd'` 行，正文含 `://u.jd.com/` / `://pro(.m).jd.com/` / `://jingfen(.m).jd.com/` / `://3.cn/`（带协议+尾斜杠避开 `tb3.cn` 噪声）→ 并集 **192 帖**（u.jd 92 / 3.cn 97 / pro.m 4 / jingfen 6）。
+- Reader（只读）复核口径可靠：`affiliate-backfill.mjs` 的 `--ids` 只追加 `AND id IN (...)` 参数化占位符，与 `status='published'`、候选模式、幂等判重是 AND 并列，不 OR 不替换；正整数/Set 去重/≤500，非法在开库前 exit 2；`busy_timeout=5000`；目标只取网关 clickURL（`validateTargetUrl` 过滤上游链），确认「宽筛+严判」安全。
+- 但候选数是**上限**：Reader 预判 converted 远小于 192（3.cn 多 unresolved、jingfen 加密 ID 多 2001104、u.jd 约半数 PLUS/券/直播页、pro.m 高转化），与结果吻合。**不要把候选数当回填预期或成功率分母**。
+
+### 122.3 回填执行链：快照 → dry-run → apply → diff → 302 → 清理
+- 写前快照：192 帖 post_links 全字段 dump 到 `/var/lib/xianbaoju/xbj-aff-p2-post-links-before-20261217.json`（192 行），ids 落盘 `xbj-aff-p2-ids.txt`；写前 `provider='jd'` 全表=207,407。**无快照不 apply**。
+- 脚本传输踩坑：生产镜像只带 `scripts/backup.mjs`，需 scp 到 `/tmp/xbj-deploy/` 再 `sudo docker cp` 进容器。`/tmp/xbj-deploy` 属 CD 用户 `deploy`、ubuntu scp 被拒（`Permission denied`）→ `sudo chown` 后才通；docker 命令必须 `sudo -n`（否则 `permission denied ... docker.sock`）。本地/服务器/容器三处 SHA256 一致才执行。
+- dry-run（`--ids <192> --limit 500`，未写库）：`converted=81 unresolved=117 failed=10 duplicate=0`。
+- apply（同参 + `--apply`）：`converted=79 unresolved=117 failed=12 duplicate=0 写入=79 写失败=0` EXIT=0。dry-run 81 vs apply 79 的 2 条差来自两次运行间商品推广状态/并发波动，**以 apply + 快照 diff 为准**。
+- 写后 diff：post_links 行 192→271，新增 79、修改 0，79/79 全部 `provider='jd'` 且 target host=`union-click.jd.com`。
+- 清理：`docker exec rm` 容器内副本，`/app/scripts/` 只剩 `backup.mjs`。
+
+### 122.4 验收抽样的坑：`/go/[id]` 是 link id，不是 post id
+- `/go/[id]` 查的是 `post_links.id`（`src/app/go/[id]/route.ts:34,49` `getLink(linkId)` → `link.target_url`），不是 `posts.id`。抽样若拿 post id 去请求：老帖恰好 link id == post id 时蒙对（本轮前 4 个），post id 与 link id 不等的帖会落到「查无行 → 回首页/详情页」被误判为失败（本轮 #360516 一次假失败）。
+- 正确做法：从写后快照 diff 的 `added` 行里取真实 `id` 字段作抽样 key。取 8 个新增 link id（681375–681382）请求 `/go/<link_id>`，8/8 code=302 且 host=`union-click.jd.com`。
+- Windows 侧构造远端 bash 一律 base64 经 stdin 传（`PowerShell -Command` 里 `%{http_code}` 被当管道变量、双引号嵌套被吃、`$ID` 被展开导致 `unbound variable`），脚本落成 `.sh` 文件读字节转 base64 最稳。
+
+### 122.5 并发写入差额隔离
+- 全表 `provider='jd'` 行数在几分钟内从 207,407 → 207,538（+131），而本轮 added=79，差额看似对不上。
+- 隔离方法：限定「这 192 帖范围内」的 jd 行数恰好 =79（=apply 写入 =diff added），差额全部落在 192 帖之外、来自并发采集持续入库。**本轮贡献用「范围内精确计数」锁定，不用全表增量顶替**；全表总数只作背景，不作本轮战果。
+
+### 122.6 独立 Validator 判定与风险
+- 独立 Validator 只读核验 pass=true：四个 79（apply converted / 写入 / diff added / jd_added）对齐、modified=0、302 用 link id 正确、上游链未作 target、清理与锚点未变红线均满足。
+- 它同时指出证据归档缺口并已补齐：dry-run 输出、基于落盘快照重算的 diff（`calc_diff_from_snapshots.py`）、差额隔离（`verify_delta.py`）、清理/锚点/health 原始输出全部落盘，`coder-evidence.md` 汇总全链；三契约推进到终态（reader=done、coder/validator=validated）后重跑 `--dir` 仍 3/3 EXIT=0。
+- 风险如实列：**302/utm 只证明跳转目标 host，不等于成交**；残量 117 unresolved + 12 failed（scene2_required 主站 SKU、2001104 商品不在推广中、3.cn 落 SKU、加密券页/购物车分享）不盲重试、不改 sceneId；收益须在京东联盟后台按 `post_<id>` 对账。
+
+### 122.7 可迁移判据
+1. 摘要/文档里的线上 SHA 是线索不是事实；回填/部署前用 `git log` + `git ls-remote` + 生产 `.deploy-anchor` 三处对齐当前锚点，冲突以命令输出为准。
+2. 定向回填的候选数是宽筛上限，先用只读 Reader 复核 `--ids` 只追加 `AND id IN (...)`、不绕过 status/幂等、`busy_timeout` 已设，再据形态预判可转比例，别拿候选数当成功率。
+3. 生产回填固定链：写前全字段快照 → SHA256 三处一致 → dry-run → apply → 快照 diff（新增/修改/target host）→ 302 抽样 → 清理容器脚本；无快照不 apply。
+4. 抽样 `/go/<id>` 必须用 `post_links.id`（link id），不是 post id；从 diff 的 added 行取 id，避免假失败。
+5. 并发采集下的全表增量不是本轮战果；用「目标帖范围内精确计数」隔离本轮贡献，差额明确归因到范围外并发写入。
+6. 证据必须可审计：dry-run/diff/delta/抽样/清理/锚点原始输出全部落盘，dry-run 与 apply 的差异以 apply+diff 为准，并给 Validator 独立复核机会；归档缺口要补齐后才宣称完成。
+
+### 122.8 证据与残量
+- 角色契约与证据：`artifacts/agent-tasks/jd-backfill-20261217/`（三个终态契约 JSON、`coder-evidence.md`、`apply.log`、`diff-recalc.log`、`go302-sample.log`、`delta-verify.log`、快照脚本与取样脚本）；缺口只读统计 `artifacts/aff-report-20261216/gap-query.py`。
+- 结果：净增 79 条我方京东推广行（`union-click.jd.com`），modified=0；生产锚点保持 `7e51044`，health 200；未部署、未改代码、未提权。
+- 残量待办（交人）：京东订单报表按 `post_<id>` 后台对账；117+12 残量不盲重试；拼多多 4 个 env 键为空待人类提供凭据后再评估。
