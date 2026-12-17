@@ -6055,3 +6055,60 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 代码提交：`bc0c678`（28 文件 +821/-52，含新增 src/lib/site-origin.ts）；同 SHA CI 49789351693 / Docker 49789352076 / E2E 49789351908 / Security 49789352007 / CD 49789900350 全 success。
 - 本地集成态：`artifacts/global-audit-20261216/integrated-full-test.log` 882/882 pass；check-constraints PASS；tsc/eslint/prettier/diff-check exit 0；三组 Validator 独立 PASS（契约与证据见 `artifacts/agent-tasks/global-audit-20261216/` 与 `artifacts/global-audit-20261216/report.md`）。
 - 残量：v43 迁移依赖老库已有 post_links.provider 列（当前线上满足）；rankPosts 极端分布略慢于旧写法；触发器假定无 INSERT OR REPLACE；主 checkout 11 个脏文件与旧 worktree/分支清理待授权；trustRootApprovals 续批待人类。
+
+## 一百二十二、HANDOFF 快照刷新里的证据冲突裁决：脚本只刷 §1、在飞状态按证据收紧，GitHub 443 推送有界重试（2026-12-17）
+
+### 122.1 开工与角色契约
+
+- 开工三步不能跳：先读全局/项目记忆与 `docs/EXPERIENCE-INDEX.md`（按症状定位，不按章号通读）；再读 AGENT-CODING-STANDARD v3.1 + 工作区/项目 AGENTS + constraints + `docs/INDEX.md`；最后 Coder/Validator 契约先过 `validate-agent-task.mjs --dir`，本轮 2/2 PASS 才动笔。
+- 角色边界：Root 协调与裁决、Coder 只写文档三件套（`BUG经验录.md` / `EXPERIENCE-INDEX.md` / `INDEX.md`）、Validator 只读独立校验（不改任何文件）。三份任务契约落 `artifacts/agent-tasks/exp122-handoff-20261217`。
+- 基线：独立 worktree `xbj-exp122-handoff-20261217`、分支 `docs/exp122-handoff-refresh-20261217`、回滚点 `6c9a9d0`；主 checkout 保持不碰。
+
+### 122.2 HANDOFF §1 只由脚本刷新
+
+- 现场：主 checkout 干净，HEAD 与 `origin/master` 均为 `1e4750fe2e28b5850704ca37b05a6f2f10140621`。
+- HANDOFF §1 原记录 `e65d8af`，落后 5 个提交，但 `handoff-status.mjs --check` 仍为 0（阈值 20 个提交才报警）——"检查通过"不等于"快照最新"。
+- 做法：一律 `node scripts/handoff-status.mjs --write` 把生成区块刷到 `1e4750f`；不手改脚本生成的 §1，否则下次 `--write` 会抹掉手改并在 `--check` 里漂移。
+
+### 122.3 §2 证据冲突时收紧措辞（记忆 vs 生产指纹）
+
+- 更新旧的"17:00 回退待部署"时撞上证据冲突：项目记忆写 Qmsg 缺失/失败回退 OneBot 已上线；同期审计 `artifacts/audit-global-20261211/onebot-fallback-drift-20261211.md` 证明 master 与部署锚点都含回退代码，但生产容器脚本仍是 12-07 旧版、脚本 `grep -i onebot` 无命中——代码在库、未在生产生效。
+- 裁决：文档采用中性且更保守口径——"代码已入 master 并曾进入部署锚点，生产实际生效待现场复核"；引用漂移证据，不写"17:00 已闭环/已上线/自动回退已生效"。
+- 接手动作写进文档：核对 active 容器脚本 hash/mtime、`ONEBOT_*` / `QMSG_*` 键名（只列键名，不打印值）、当日日志与幂等键。
+- 教训：记忆与生产指纹冲突时以可复核的生产指纹为准并收紧措辞，不能用记忆把"在飞"写成"已闭环"。
+
+### 122.4 五路 workflow 与纯文档提交边界（1e4750f vs 6c9a9d0）
+
+- `1e4750f` 五路 workflow 全绿：CI 49978256736 / Docker 49978256836 / E2E 49978256713 / Security 49978256998 / CD 49978649870。
+- 生产 `.deploy-anchor`：HEAD=`1e4750f`、`DEPLOYED_AT_UTC=2026-12-17T04:57:28Z`、active=`ciying-web|3000`，3000 `/api/health` 200。
+- `6c9a9d0` 只是随后那笔纯文档 HANDOFF 提交，不能写成新上线锚点；线上仍以 `1e4750f` 为准，纯文档提交不触发重新部署。
+
+### 122.5 GitHub 443 有界重试与远端核对降级
+
+- 提交：`git add -- docs/HANDOFF.md` 显式单文件；commit `6c9a9d08a4039bc3e44fe4cc40fa271732af02ae`（`docs(handoff): refresh state to 1e4750f/master`，1 file changed, 18+/16-）。
+- GitHub 443 前两次 push 均 Connection reset；用 HTTP/1.1 有界重试，第 4 次成功，回执 `1e4750f..6c9a9d0 master -> master`；本地 HEAD 与 `origin/master` 跟踪引用均为 `6c9a9d0`。
+- 随后 `ls-remote` 3 次都被连接失败/重置阻断；不把 `ls-remote` 失败写成推送失败，也不因重试就放宽网络门禁。推送成功以 push 回执 + 本地跟踪引用为准，远端复核失败单独记为残量。
+
+### 122.6 本地 check-docs-structure 存量红的分层
+
+- 本地 `verify:constraints` PASS（4 条既有 cjx8 warn）；`handoff-status --check` 0、`experience-index --check` 0、Prettier 0、`git diff --check` 0。
+- `check-docs-structure.mjs` FAIL 1 项（`line-refs`）：经验录里对 `src/app/jump/route.ts` 第 104 行的引用超出该文件实际行数（99），属于未改文件前就存在的存量假红，与本轮改动无关，单独标注不放宽。
+- 工作树无 `artifacts/` 时 `artifact-refs` SKIP（证据被 .gitignore 忽略），不是"缺证据"。
+- Coder 主动报出项目记忆与同期生产指纹的冲突；Root 据生产指纹收紧措辞后，独立 Validator 判定 PASS，复核门禁仍全绿。
+
+### 122.7 可迁移判据
+
+1. HANDOFF §1 这类生成区块只由脚本刷新；`--check` 通过只保证未超阈值，不等于快照最新，落后提交要主动 `--write`。
+2. 记忆与生产指纹冲突时以可复核的生产证据为准，把在飞状态写成"待现场复核"，宁可保守也不写"已闭环/已生效"。
+3. 上线锚点取包含功能且已部署的 SHA；其后的纯文档提交不是新部署锚点，不触发重新部署。
+4. 推送成功以 push 回执 + 本地跟踪引用为准；`ls-remote` 等远端复核失败单独降级记录，不冒充推送失败、不放宽网络门禁。
+5. GitHub 443/Connection reset 用有界 HTTP/1.1 重试，次数与退避写清，不无限重试也不改全局配置。
+6. 本地门禁失败要分层：存量假红（未改文件既有的 FAIL）与本轮新增 FAIL 分开标注，SKIP 项说明触发条件，不用"全绿"掩盖。
+7. 证据冲突与阻断项分开记："无已授权代码阻断"不等于无待办，7 项待人工决策/动作逐条保留，不写成已完成。
+
+### 122.8 证据与残量
+
+- 证据：`artifacts/handoff-refresh-20261217/{baseline-gates,coder-gates,release,push-retry,remote-verify}.txt`（临时工作区）；本轮经验证据 `artifacts/exp122-handoff-20261217/`。
+- 未做：未做生产 SSH 复核（active 容器脚本 hash/mtime、键名与日志未现场核）；未直接确认远端 `ls-remote`（3 次连接失败/重置）。
+- 7 项待人工：trustRootApprovals 续期（2026-12-31 到期）、旧 worktree/分支破坏性清理、服务器 `deploy/scheduled-deploy.sh` 同步确认（CD 不打包 `deploy/`）、PDD 凭据/开关激活、无状态会话吊销设计、DNS rebinding connection-layer TOCTOU 修复、cron lock/status 文件迁移到 root-owned 目录——均未写成已完成。
+- 残量：§2 回退是否在生产生效仍待现场证据；`check-docs-structure` 存量红未处理（非本轮引入）；线上继续以 `1e4750f` 为锚点。
