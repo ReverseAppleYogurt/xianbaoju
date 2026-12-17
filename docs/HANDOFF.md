@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=e65d8af branch=master generated=2026-12-16T12:01:21.965Z -->
-- 采集时间：`2026-12-16T12:01:21.965Z`
-- 采集时 HEAD：`e65d8af`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+<!-- head=1e4750f branch=master generated=2026-12-17T05:12:36.485Z -->
+- 采集时间：`2026-12-17T05:12:36.485Z`
+- 采集时 HEAD：`1e4750f`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
 - 工作树：0 个改动（干净）
 - 本地最新验证：`artifacts/verify-20261214-235054.json` mode=`full` ok=`false` commit=`ae007da`；失败步骤：format(1)、build(1)
 - 最近提交：
-  - `e65d8af` 2026-12-16 19:53:25 +0800 docs(experience): ch121 global audit, perf index fix and governance inventory
-  - `a04306c` 2026-12-16 19:50:38 +0800 Merge branch 'docs/exp118-monetizable-rank-20261215' into docs/exp118-120-merge-20261216
-  - `7232347` 2026-12-16 19:49:12 +0800 Merge branch 'docs/exp120-affiliate-revenue-20261216' into docs/exp118-120-merge-20261216
-  - `bc0c678` 2026-12-16 19:47:30 +0800 fix(audit): monetizable index perf, feed state/cursor, host allowlist, admin hardening
-  - `59bde7b` 2026-12-16 18:10:30 +0800 feat(feed): monetizable-first default ranking and SSE parity
+  - `1e4750f` 2026-12-17 12:45:49 +0800 fix(captcha): use dot-delimited ticket prefix safe for cookie encoding
+  - `f8b43c2` 2026-12-17 12:37:43 +0800 test(e2e): strip captcha ticket kind prefix for db lookup; sync admin docs
+  - `d35a223` 2026-12-17 12:27:30 +0800 fix(security): bind captcha kind to ticket, IP-only feedback key, push key validation; ui/seo edge fixes
+  - `7e51044` 2026-12-17 10:36:27 +0800 fix(links): remove self-bounce for upstream affiliate links
+  - `c322b7d` 2026-12-16 20:01:35 +0800 docs(handoff): refresh state to e65d8af/master
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -57,17 +57,19 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | 工作线 | 位置 | 状态 | 接手前必须确认 |
 | --- | --- | --- | --- |
 | 物料广告点击归因 / 佣金链接 | `master` @ `66119c2`（2026-12-10，PR #23 合并；PR #26 `5d48900` 官方标记已并入） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿。淘宝联盟：27939 已批（2026-12-09 网关实测），物料广告位已启用（`TB_MATERIAL_ENABLED=1` + `TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade`，频道页品类筛选下真实渲染，`/link` token 302 到 uland）；正文同款转链不可行（27939 为关键词搜索型，无单商品直转）；2026-12-11：候选级 abort signal 修复 66119c2 已上线（CI/Docker/E2E/Security 四路绿，生产锚点=66119c2，health 200） | 京东 `sceneId=2` 已定策不用（经验第九十一章）；淘宝收益归因以阿里妈妈后台报表为准（待核对）；拼多多仍未启用 |
-| 主线发布 | 线上锚点以 §0 的 `.deploy-anchor` / `scheduled-deploy.last` / `bluegreen.active` 现场输出为准（本文不再写死 SHA） | `master` 推进到 `66119c2`（PR #23 合并）；切流与健康状态只认 §0 现场命令输出 | 回滚按 CD 手册；勿强推 master |
+| 主线发布 | `master` @ `1e4750f`（2026-12-17；线上真实锚点仍以 §0 现场输出为准） | 已部署：同 SHA CI `49978256736` / Docker `49978256836` / E2E `49978256713` / Security `49978256998` / CD `49978649870` 全 success；生产 `.deploy-anchor` HEAD=`1e4750f`、`DEPLOYED_AT_UTC=2026-12-17T04:57:28Z`、active=`ciying-web\|3000`、3000 `/api/health` 200；本地 checkout 干净并跟踪 `origin/master` | 回滚按 CD 手册；勿强推 master |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
-| QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 优先 + OneBot 回退、19:00 OneBot 两条独立链路 | **19:00 已恢复（2026-12-10 00:02）**：NapCat `3000` 已监听，web 容器 TCP `ONEBOT_TCP_OPEN`，带 token 的 `get_status` 为 `status=ok/online=true`，dry-run 正常。**17:00 回退代码已实现（2026-12-10，未提交未部署）**：Qmsg 仍保留并优先使用，但缺配置/失败自动回退 OneBot；生产 `.env.local` 仍缺 `QMSG_*`（历史状态，2026-12-10 复核 0 命中），但 `ONEBOT_*` 已存在，不再因缺 Qmsg key 阻断 | 历史故障读 `docs/BUG经验录.md` 第九十五章；19:00 补发必须 `DIGEST_SOURCE=manual`；17:00 待部署后用 dry-run / `--force` / 立即重跑验收，不再要求用户提供 Qmsg key |
+| QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 优先 + OneBot 回退、19:00 OneBot 两条独立链路 | **代码已入 master 并曾进入部署锚点，但生产实际生效待现场复核**：2026-12-11 同期只读审计发现生产容器 `discount-digest/send-discount-digest.mjs` 仍是 12-07 旧版（sha256 前缀 `149f03d0`、无 onebot 命中），当时回退未实际生效；此后是否被常规部署自然修复尚无新证据。19:00 此前已恢复（2026-12-10 00:02）。两者均不列为当前已授权代码阻断，但接手前不得把 17:00 回退当作已验证生效。 | 历史故障读 `docs/BUG经验录.md` 第九十五章；漂移证据见 `artifacts/audit-global-20261211/onebot-fallback-drift-20261211.md`；接手先按 §0 SSH 核对 active 容器内脚本 hash/mtime、`ONEBOT_*`/`QMSG_*` 键名（不打印值）、当日日志与幂等键；19:00 补发必须 `DIGEST_SOURCE=manual`；不再要求用户提供 Qmsg key |
 
-**当前阻断：17:00 回退代码待部署验收（2026-12-10 核对：`/srv/xianbaoju/.env.local` 中 `QMSG_*` 仍缺（历史状态，只查变量名未读值），但 `ONEBOT_*` 已存在；19:00 OneBot 已恢复；历史部署链四路全绿并已上线，不含本次回退改动，线上锚点按 §0 现场核对）**
+**当前阻断：无已授权代码阻断；以下仅待人工决策/动作，不在本轮授权范围**
 
-- 同 SHA 工作流（历史锚点，2026-12-09 采集）：CI `48322706818`、Docker `48322706943`、E2E `48322706788`、CD `48323279862` 均 success；CD `14:23:38Z` 触发，生产 `14:32:20Z` 切流完成。
-- CI 证据包：`5c19af8` 的 `artifacts/verify-ci-5c19af8.json`（`mode=full`、`ok=true`、`failed=0`、16/16 步 exit=0）保留作代码版本证据；其后的纯文档与索引脚本提交远端四路 success，本地 `experience-index --check`、`check-docs-structure`、prettier、`check-diff-scope` 当时全过（2026-12-09 历史结论；当前 `check-docs-structure` 因本机缺 `artifacts/verify-ci-d4f7027.zip` 为存量假红，见 `docs/ci-suggestions.md:923`）。
-- 生产证据（2026-12-09T14:32Z 采集）：`.deploy-anchor` 的 HEAD 与 `SOURCE=cd-<sha>` 同源，`scheduled-deploy.last ok=1 window=130s active=ciying-web-g`，`bluegreen.active=ciying-web-g|3001`，`127.0.0.1:3001/api/health` 与 `https://xianbaoju.com/api/health` 均 200；具体 SHA 以 §0 现场输出为准。
-- 本轮上线链：`f6fd700`（首版）→ `15cf5df`（v0.9.38 发布提交，带上 `cc1e905` 的代码）→ `7ada481`（`@昵称` 截断统一）→ `5c19af8`（按 path/query 结构区分合法 `@`）→ `ab6a1ab`（经验第九十三章）→ 后续文档提交（经验索引症状入口）。多次都因 CD 只看末次提交而需要非文档提交才能部署，已在 `docs/ci-suggestions.md` #52 记二次复发。
-- 本地 `next build` 异常仍未定性，但干净 runner 的 CI/Docker 已用同一 SHA 全绿；本地失败不作为放行阻断，也不写成“本地全绿”。
+- trustRootApprovals 续期（现有 2026-12-31 到期）；
+- 旧 worktree/分支破坏性清理；
+- 服务器 `deploy/scheduled-deploy.sh` 同步确认（CD 不打包 `deploy/`）；
+- PDD 凭据/开关激活；
+- 无状态会话吊销设计；
+- DNS rebinding connection-layer TOCTOU 修复；
+- cron lock/status 文件迁移到 root-owned 目录。
 
 ---
 
