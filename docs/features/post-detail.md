@@ -23,6 +23,7 @@ npm run e2e                                    # 详情页交互（灯箱、评�
 1. **图集 SQL 固定**：`WHERE post_id = ? AND status = 'ok' ORDER BY sort ASC, id ASC LIMIT 9`（`queries.ts:242-247`），取回后还要过 `isStorableImage`（`:248`）。
 2. **老帖回退只有一个分支**：`post_images` 为空时回退 `posts.image` 成单元素图集，且必须同样过 `isStorableImage`（`:249-256`）。历史上 `posts.image` 是绕过 `post_images` 校验的旁路，别重新打开它。
 3. **主按钮只给可结算链接**：`partitionCtaLinks(post.links)`（`src/lib/post-cta.ts`）按 `isMonetizableTarget`（`src/lib/shop-link.ts`）分成 `primary` / `source`；`primary[0]` 才是 `btn-primary`（`page.tsx` 的 post-actions 段）。聚合站（cjx8/news.ixbk/smzdm）、微博与上游联盟链一律进 `source`，降级成文末 `dim` 小字「查看原文」。判定口径：`provider` 非空（我方推广链）或落地页是商品域且非上游归因链；空串/非法 `target_url` 一律 false（否则 `/go` 会 403）。`getPost` 必须让 `provider <> ''` 的转链行排最前（`queries.ts` 的 `ORDER BY CASE WHEN provider <> '' ...`），否则主按钮拿不到转链行。
+   - 同 provider + 同展示文案的多条 CTA 只渲染排序最前一条：`partitionCtaLinks` 后先过 `dedupeCtaByLabel(primary)`（文案 `trim` 后比较，`label` 为空回退 `url:target_url`），`btn-primary` 取去重后首条、其余同文案不再进 `btn-ghost`；不同文案仍保留多条（`v0.9.24` 起「多条可变现转链入口」是有意设计，上限 3），只按用户可见文案去重、不按 URL 去重，避免丢变现机会。回归判据：`/p/517926` 操作栏从 3 个同文案「去京东购买」按钮降为 1 个。
    - 「推广」标签只在 `shouldShowPromotionTag(link.provider)` 为真（`provider` trim 非空）时渲染；`provider` 为空的商品域直达主按钮不标「推广」，按钮结构与 `rel` 不变。
    - 没有 `primary` 时不再渲染醒目的出站按钮：只保留 `dim` 原文入口 + 「本条暂无直达链接」提示；「复制链接」也只在有 `primary` 时出现。
    - 详情页点击数展示 `post.clicks_monetized`（只算 `provider <> ''` 行的 `clicks_clean`），`title` 里同时给出含原文点击的 `clicks_clean`，避免把「离开本站」的点击算成转链。

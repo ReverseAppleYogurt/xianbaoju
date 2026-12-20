@@ -11,6 +11,7 @@ import TbMaterialPicks from "@/components/tb-material-picks";
 import { getComments, getPost, getRelated, isFavorited, markRead, rankPosts } from "@/lib/queries";
 import { renderContent } from "@/lib/html";
 import {
+  dedupeCtaByLabel,
   expandTarget,
   partitionCtaLinks,
   shouldShowPromotionTag,
@@ -168,7 +169,9 @@ export default async function PostPage({
   const favorited = user ? await isFavorited(user.id, post.id) : false;
   // 主按钮只给可结算链接（provider 非空/商品页）；聚合站与微博原文降级为文末「原文」入口
   const { primary, source } = partitionCtaLinks(post.links);
-  const link = primary[0];
+  // 同 provider + 同展示文案的多条推广链只留首条，避免按钮区出现多个一模一样的按钮
+  const dedupedPrimary = dedupeCtaByLabel(primary);
+  const link = dedupedPrimary[0];
   const sourceLink = source[0];
   const bodyContent = stripExpandPlaceholder(post.content);
   // 无主 CTA 时「展开全文」只能落在原文上，仍走 /go 归因与安全闸门
@@ -350,7 +353,7 @@ export default async function PostPage({
               展开全文 · 查看原文 ↗
             </a>
           ) : null}
-          {primary.slice(1).map((extra) => (
+          {dedupedPrimary.slice(1).map((extra) => (
             <a
               key={extra.id}
               className="btn btn-ghost"

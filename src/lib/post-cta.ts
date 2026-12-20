@@ -90,6 +90,28 @@ export function partitionCtaLinks<T extends PostCtaLink>(
 }
 
 /**
+ * 按用户可见文案去重：同一 provider + 同一展示文案只保留排序最前一条，保持原顺序且不修改入参。
+ *
+ * 判据是「用户可见文案重复才算重复」，不是 URL 重复：不同 target_url 不因 URL 去重而丢变现机会
+ * （v0.9.24 起多条可变现转链入口是有意设计，同文案的多条推广链保留首条即可，不同文案仍全部保留）。
+ * key = `${provider ?? ""}\u0000${normalizedLabel}`；normalizedLabel = String(label ?? "").trim()。
+ * label 为空时回退用 `url:${target_url ?? ""}` 作 key，避免把不同无文案链接误合并成一条。
+ */
+export function dedupeCtaByLabel<T extends PostCtaLink>(links: readonly T[]): T[] {
+  const seen = new Set<string>();
+  const result: T[] = [];
+  for (const link of links) {
+    const normalizedLabel = String(link.label ?? "").trim();
+    const labelKey = normalizedLabel || `url:${link.target_url ?? ""}`;
+    const key = `${link.provider ?? ""}\u0000${labelKey}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push(link);
+  }
+  return result;
+}
+
+/**
  * 详情页 CTA 是否显示「推广」标签：只有 provider 非空（我方生成的联盟推广链）才算推广；
  * 干净商品落地页虽可作主 CTA，但没有我方推广参数，不能标「推广」。
  */

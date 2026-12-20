@@ -407,6 +407,7 @@ import {
   isTruncatedSnapshot,
   monetizedLinks,
   partitionCtaLinks,
+  dedupeCtaByLabel,
   shouldShowPromotionTag,
   expandTarget,
 } from "../src/lib/post-cta.ts";
@@ -554,6 +555,45 @@ test("CTA 分流：非法 id 丢弃、保持顺序、两类各截断到 limit，
   );
 
   assert.deepEqual(partitionCtaLinks(undefined), { primary: [], source: [] });
+});
+
+test("CTA 同文案去重：同 provider+同文案只留首条，不同文案与无文案按 URL 回退各自保留，入参不变", () => {
+  const links = [
+    {
+      id: 1,
+      label: "去京东购买",
+      target_url: "https://union-click.jd.com/jdc?p=1",
+      provider: "jd",
+    },
+    {
+      id: 2,
+      label: "去京东购买",
+      target_url: "https://union-click.jd.com/jdc?p=2",
+      provider: "jd",
+    },
+    {
+      id: 3,
+      label: "去京东购买",
+      target_url: "https://union-click.jd.com/jdc?p=3",
+      provider: "jd",
+    },
+    {
+      id: 4,
+      label: "去淘宝购买",
+      target_url: "https://uland.taobao.com/x",
+      provider: "tb",
+    },
+    { id: 5, label: "", target_url: "https://union-click.jd.com/jdc?a=1", provider: "jd" },
+    { id: 6, label: "   ", target_url: "https://union-click.jd.com/jdc?a=2", provider: "jd" },
+  ];
+  const before = links.map((link) => ({ ...link }));
+  assert.deepEqual(
+    dedupeCtaByLabel(links).map((link) => link.id),
+    [1, 4, 5, 6],
+    "同 provider+同文案只留首条；不同文案与不同 URL 的无文案链接都保留，顺序不变"
+  );
+  assert.deepEqual(links, before, "不得修改入参数组");
+  assert.deepEqual(dedupeCtaByLabel([]), [], "空数组返回空数组");
 });
 
 test("推广标签判定：仅 provider 去空白后非空才算推广链", () => {

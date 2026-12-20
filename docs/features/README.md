@@ -14,7 +14,7 @@
 | 功能               | 文档                | 一句话                                                                                   |
 | ------------------ | ------------------- | ---------------------------------------------------------------------------------------- |
 | 首页列表           | `home.md`           | 零图单行 SSR、50 条/页、频道横栏、置顶优先                                               |
-| 详情页             | `post-detail.md`    | 多图图集、转链按钮只渲染 links[0]、CSP nonce JSON-LD                                     |
+| 详情页             | `post-detail.md`    | 多图图集、CTA 按 provider+文案去重后多条渲染（首条 btn-primary/其余 btn-ghost，上限 3）、CSP nonce JSON-LD |
 | 采集入库           | `ingest.md`         | 指纹去重、ensureDefaults 覆盖 config、cjx8 详情页已熔断                                  |
 | 联盟转链           | `affiliate.md`      | 三平台并行、provider 优先排序、/go 拦截、/link 不透明跳转与频道页物料广告                |
 | 后台               | `admin.md`          | Server Action + requireAdmin、IP 闸门、会话 epoch 吊销                                   |
