@@ -6096,3 +6096,57 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 证据目录 `artifacts/cta-dedup-20261220/`：`final-report.md`（结论与现场事实）、`root-final-gates.txt`（Root 复跑门禁：verify:constraints=0、test=0 / 896/896 pass、typecheck=0、lint=0、format=0、diff_check=0）、`coder-diff.txt`（完整 diff，5 文件 +69/-3）、`probe-links.out`（生产只读链接查询，ssh_exit=0）；角色契约与 Validator 结论见 `artifacts/agent-tasks/cta-dedup-20261220/`。
 - 修复分支 `fix/cta-label-dedupe-20261220`、本地 commit `cb4efb0`、基线 `6c9a9d0`；当时未 push、未部署（推送 / CI / 部署链如后续完成，以现场为准），线上页面仍是三按钮。
 - 残量与未覆盖：未跑 `verify --full`、CI/Docker 双绿与 E2E，不宣布放行或上线；范围外文档债 `docs/features/affiliate.md:25` 仍有「只渲染 `links[0]`」旧字面描述（本次授权范围外未改）；三条推广行仍留在 `post_links`，展示去重不改库、不删变现入口。
+
+## 一百二十六、备份 0644 复制窗口根因修复与 CD 纯文档跳过复发：生产门禁失败先查事实、权限从创建起保证（2026-12-21）
+
+### 126.1 开工与多角色分工
+
+- 用户「批准按建议继续 请继续执行未完成的任务」后开工：先读规则入口链与既有证据，再基于 `origin/master@cb4efb0` 新建 worktree `xbj-backup-umask-20261221` / 分支 `fix/backup-umask-20261221`；基线 `git diff cb4efb0..HEAD` 最终 8 文件 +136/-6。
+- 角色契约 `artifacts/agent-tasks/backup-umask-20261221/`（Reader / Coder / Validator），`validate-agent-task.mjs --dir` 3/3 PASS、自测 14/14；独立 Validator（Explore agent）两轮只读复核均 `pass=true`。
+- 本机沙箱禁止 worktree 的 `node_modules` junction（`不可信装入点`），改用 `robocopy` 实际复制主项目 `node_modules`（约 600MB / 2.7 万文件，59s）；本机 `git` 实际位于 `C:\Users\Administrator\AppData\Local\Programs\WorkBuddy\versions\5.13.2\resources\vendor\PortableGit\cmd\git.exe`（旧 `\.workbuddy\binaries\PortableGit\...` 已不存在），`node` 用 `\.workbuddy\binaries\node\versions\22.23.4-6\node.exe`。
+
+### 126.2 生产失败先查事实：644 来自备份「复制窗口」而非长期配置
+
+- 上一轮部署 `cb4efb0` 后首次 `verify-deployment.sh` FAIL 在 `backup files not world/group readable`，临时 `chmod 600` 转绿（见 125 章）；本轮把根因查清。
+- 生产只读 recon：`ciying-backup` 日志 18:55:51「开始备份」→ 19:54:35「已备份到」，大库在磁盘 I/O 竞争下在线复制耗时约 1 小时；验收时刻目标文件仍在复制中、权限 644。容器内 `scripts/backup.mjs` 确有 `fs.chmodSync(dest, 0o600)`，但它在 `handle.backup(dest)` **完成之后**才执行；better-sqlite3 在线备份先按进程默认 umask(022) 建出 0644 目标。
+- `deploy/verify-deployment.sh` 判据是 `! find backups -name 'zhxb-*.db' -perm /077 -print -quit | grep -q .`；备份目录 `700`、属 `lxd:docker`（999:999）。
+- 另一事实：`ciying-backup` 容器运行旧镜像 `be1ac978...`；`deploy/scheduled-deploy.sh` 只 `build web web-g backup` 并 `up -d --no-deps --wait "$STANDBY_SERVICE"` 启动蓝绿 standby web，**不会重建 backup sidecar**，所以新脚本要手动重建容器才生效。
+
+### 126.3 修复与可证伪边界
+
+- `scripts/backup.mjs`：在创建任何文件前 `process.umask(0o077)`，让进行中的 `zhxb-*.db` 与 SQLite 附属文件（`-journal` 等）从创建起即 0600；保留完成后的 `fs.chmodSync(dest, 0o600)` 作兜底。
+- `e629c8d` 追加 `fs.chmodSync(dir, 0o700)`：`mkdirSync(mode:0o700)` 只对新建目录生效，已存在目录被放宽为 0755 也不会自动收紧，需显式收回（对齐验收的 `backups dir 700/999`）。
+- `tests/backup-drill.test.ts` 新增 3 条（共 8 条，既有断言零改动）：① 源码顺序断言 `process.umask(0o077)` 早于 `handle.backup(dest)`、保留 `chmodSync(dest,0o600)`；② 实际执行脚本生成 `zhxb-*.db`（非 win32 断言 mode 0600）；③ 已存在目录被收紧 0700（非 win32 断言）。
+- Root 可证伪演练（证据 `root-gates-falsify.txt`）：临时移除 `process.umask(0o077)` → 测试 `fail 1`（第 6 条顺序断言）→ `git checkout -- scripts/backup.mjs` 恢复 → 7/7 pass、工作树干净；最终 8/8 pass。
+- 边界：Windows 下 `fs.statSync().mode & 0o777` 恒为 `666`（`chmodSync` 也只影响只读位），所以 POSIX mode 断言由 `process.platform !== "win32"` 守卫、由 Linux CI 与生产实测覆盖；第 7 条只检查完成后 mode（有 `chmodSync` 兜底），抓不住「窗口期 0644」回归，真正的回归防线是第 6 条源码顺序断言 + 生产实测——这是可接受的文本断言脆弱性，重构 `backup.mjs` 时需同步维护。
+
+### 126.4 CD 纯文档跳过复发（#52）：CD success ≠ 部署发生
+
+- 首次推送把 5 个提交一起推到 master（含 merge 带入的 `b465a05`）：`origin/master = aef4109`（末提交只改 `docs/features/affiliate.md`）。同 SHA 非 CD 工作流全 success（CI `50806727972`、Docker `50806727966`、E2E `50806727930`、Security audit `50806727925`），但 CD run `50807216024` success 且 step6「跳过部署」、step7 打包 / step8 部署 / step9 归档全部 **skipped**，生产仍停在 `cb4efb0`。
+- 根因 = `docs/ci-suggestions.md` **#52 已知未落地问题复发**：`cd.yml` 的「纯文档 / 空提交判定」只取 `parent = SHA^` 与 `SHA` 做 `git diff`，只看推送的**最新提交**，不看推送区间；当推送末尾是纯 docs 提交时，会静默跳过前面代码提交的部署。
+- 处理：追加一个非文档提交 `e629c8d`（备份目录收紧 0700 加固）并快进推送 master，CD 才真正执行部署。
+- 判据：**CD success 也要看 step7/8 是否 skipped，并核对生产 `.deploy-anchor` / `scheduled-deploy.last` / `health`**；不能只看 workflow 结论。`#52` 根因未修（属人类落地项），本次仅以非文档提交规避。
+
+### 126.5 部署与生产实测
+
+- 同 SHA `e629c8daf74f22ab75048622ad03bdf68179a586`：CI `50807822159`、Docker `50807821951`、E2E `50807821972`、Security audit `50807821949`、CD `50808275175` 全 success；CD step7 打包 + step8 部署/验收 success，`window=143s`。
+- 生产：`.deploy-anchor HEAD=e629c8d... DEPLOYED_AT_UTC=2026-12-21T13:20:48Z SOURCE=cd-e629c8d...`；`scheduled-deploy.last` 末条 `sha=e629c8d... ok=1 window=143s active=ciying-web`；`bluegreen.active=ciying-web|3000`；`health_3000=200`；`/p/517926` 同标签「去京东购买」= 1（`/go/752962`）。
+- 重建 backup 容器：`cd /srv/xianbaoju && docker compose -f /etc/xianbaoju/docker-compose.yml --project-directory /srv/xianbaoju --env-file /srv/xianbaoju/.env.local up -d --no-deps --force-recreate backup` → 容器 image `0398f80f...`（=latest），容器内 `/app/scripts/backup.mjs:15` 为 `process.umask(0o077);`，`restarts=0`。
+- 重建立即触发一次备份：进行中 `zhxb-2026-12-21_13-22-17.db` 为 `600 999:999`、目录 `700 999:999`；此窗口内运行 `verify-deployment.sh` 输出 `PASS backup files not world/group readable` / `RESULT: PASS`（原失败场景转绿）；备份随后成功完成（1.74GB，`600`，进程退出）。
+- 磁盘：部署后 `df` 9.5G；`docker builder prune -af`（Build Cache 32 项 / 账面 5.412GB）+ `docker image prune -f`（回收 831.3MB）后 `df` = 14G 可用（备份完成后仍 14G）。
+
+### 126.6 可迁移判据
+
+1. 验收门禁 FAIL 先查生产与代码事实（「进行中的备份文件是 0644」vs「权限长期配错」），修根因（从创建起 0600）而不是靠 chmod 掩盖。
+2. 安全权限要在对象**创建时**保证（进程 umask 077 / 预创建 0600）；完成后 chmod 只是兜底，兜不住复制窗口。
+3. `mkdir(mode)` 不管已存在目录，要显式 `chmod`；与验收判据（dir 700 / file 600）对齐。
+4. 蓝绿部署不重建 backup sidecar；改 `scripts/backup.mjs` 后必须手动 `up -d --no-deps --force-recreate backup` 并实测进行中窗口。
+5. CD success ≠ 部署发生：必须核对 step7/8 未 skipped、`.deploy-anchor`、`scheduled-deploy.last`；推送末尾避免纯 docs 提交（#52 未修前），必要时追加非文档提交。
+6. 无 token 时可复用队列里 CI 已签名包 + root 同款 `scheduled-deploy.sh --now`（上一轮已验证），绝不伪造 HMAC 或放宽门禁。
+7. 本机沙箱禁止 worktree junction 时用 `robocopy` 复制 `node_modules`；跨平台权限测试用 `platform !== "win32"` 守卫，由 Linux CI/生产补足。
+
+### 126.7 证据与残量
+
+- 证据目录 `artifacts/backup-perm-20261221/`：`final-report.md`、`root-gates-falsify.txt`、`recon.txt`、`disk-recon.txt`、`push-master.log`、`push-master2.log`、`poll-runs.txt`、`poll-runs2.txt`、`wait-cd.txt`、`prod-after-cd.txt`、`recreate-backup.txt`、`verify-during-backup.txt`、`backup-done-check.txt`、`backup-done-check2.txt`、`cta-check.txt`、`docker-df.txt`；上一轮的 `backup-perm-diag.txt` 在 `artifacts/cta-dedup-20261220/`。角色契约与 Validator 结论见 `artifacts/agent-tasks/backup-umask-20261221/`。
+- 分支 `fix/backup-umask-20261221`：`a36f971` → `d3c79d5`（merge `docs/exp125-cta-dedupe-20261220`）→ `294b8e3` → `aef4109` → `e629c8d`；`origin/master=e629c8d`，与生产锚点一致。
+- 残量/待人类：① `docs/ci-suggestions.md` #52 未修（CD 纯文档判定只看 `SHA^..SHA`）；② backup sidecar 不随蓝绿重建（`deploy/scheduled-deploy.sh` 为信任根未改，改它需审批）；③ `trustRootApprovals` 18 条 2026-12-31 到期需续批；④ 其他在飞工作树 `xbj-fix-web01-20261220`（WEB-01 RSS 广告过滤未提交；`route.ts` 导出非路由函数有 Next 构建风险）与 `xbj-exp123-20261220`（docs 未提交）保持原状未触碰；⑤ 三条推广行仍留 `post_links`（展示去重不改库）。
