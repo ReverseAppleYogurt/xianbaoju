@@ -6055,3 +6055,44 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 代码提交：`bc0c678`（28 文件 +821/-52，含新增 src/lib/site-origin.ts）；同 SHA CI 49789351693 / Docker 49789352076 / E2E 49789351908 / Security 49789352007 / CD 49789900350 全 success。
 - 本地集成态：`artifacts/global-audit-20261216/integrated-full-test.log` 882/882 pass；check-constraints PASS；tsc/eslint/prettier/diff-check exit 0；三组 Validator 独立 PASS（契约与证据见 `artifacts/agent-tasks/global-audit-20261216/` 与 `artifacts/global-audit-20261216/report.md`）。
 - 残量：v43 迁移依赖老库已有 post_links.provider 列（当前线上满足）；rankPosts 极端分布略慢于旧写法；触发器假定无 INSERT OR REPLACE；主 checkout 11 个脏文件与旧 worktree/分支清理待授权；trustRootApprovals 续批待人类。
+
+## 一百二十五、详情页同文案 CTA 按钮去重：多条可变现入口是有意设计，按可见文案去重而非 URL（2026-12-20）
+
+### 125.1 开工与多角色分工
+
+- 开工先读规则与经验（AGENT-CODING-STANDARD v3.1 / 线报局 AGENTS / constraints / docs/INDEX.md 入口链 / 经验录第 121 章方法）：先分清「数据源重复」与「渲染重复」，生产事实与代码事实分开取证。
+- 角色契约目录 `artifacts/agent-tasks/cta-dedup-20261220`，`validate-agent-task.mjs --dir` 3/3 PASS：Reader（只读生产 post_links 与代码链路）+ Coder（实现去重）+ Validator（独立校验）；三角色自测 14/14，独立 Validator pass=true。
+- 基线 `6c9a9d0`，修复分支 `fix/cta-label-dedupe-20261220`，本地 commit `cb4efb0`（当时未 push、未部署）。本轮只把多角色修复记录为经验，信任根脚本只读调用、未编辑。
+
+### 125.2 现象与根因（现场只读 prod post_links）
+
+- 用户贴 `/p/517926` 截图：操作栏出现三个一模一样的「去京东购买」按钮。
+- 只读生产查询（base64 `.sh` 经 ssh stdin，证据 `probe-links.out`）：`752962`/`752963`/`752964` 三条 `provider='jd'`、label 全为「去京东购买」，但 `target_url` 是三个各不相同的 `union-click.jd.com` 推广链；`752961` 为「查看原文详情」（provider 空）。
+- 根因：`src/lib/post-cta.ts:75-90` 的 `partitionCtaLinks`（limit=3）把三条全放进 `primary`；详情页 `page.tsx:320` 渲 `btn-primary` 取 `primary[0]`，`page.tsx:353` 再对 `primary.slice(1)` 渲两个 `btn-ghost`，文案相同故视觉重复。`752961` 进 `source`，降级为文末小字，不参与按钮区。
+
+### 125.3 去重判据与实现（dedupeCtaByLabel）
+
+- 关键判据：v0.9.24 的 `CHANGELOG.md:162` 明确「详情页补齐多条可变现转链入口」是有意设计，因此不能删 `primary.slice(1)`，也不能把 `limit` 降为 1。三条 `target_url` 各不相同，按 URL 去重会丢变现机会，故按「用户可见文案」去重。
+- 新增导出纯函数 `dedupeCtaByLabel(links)`：key = `${provider ?? ""}\u0000${label.trim()}`，label 为空时回退 `url:${target_url}`；保留首条、保序、不改入参。
+- `page.tsx` 主按钮与 ghost 按钮统一改用 `dedupedPrimary`；`expandTarget` 仍用原始 `primary`（去重只作用于展示，不改变展开目标判定）。
+
+### 125.4 文档同步与测试
+
+- `tests/lib.test.ts` 新增一条去重单测：同文案只留首条、不同文案保留、无文案按 URL 区分、入参不变、空数组；既有断言零改动。
+- 文档同提交修正：`docs/features/post-detail.md` 不变量 3 增加去重判据；`README.md:17` 把过时的「只渲染 `links[0]`」改正为新口径。
+- 多角色：`validate-agent-task.mjs --dir` 3/3 PASS、自测 14/14；独立 Validator pass=true。本地门禁 verify:constraints=0、test=0（896/896 pass）、typecheck=0、lint=0（3 既有 warn）、format:check=0、`git diff --check`=0。
+
+### 125.5 可迁移判据
+
+1. 多个同文案按钮先查是数据源重复还是渲染重复，别急着删功能。
+2. 历史 CHANGELOG / 功能地图标注「有意设计多条入口」时，修复只能去重同文案，不能删功能或降 `limit`。
+3. 按用户可见文案去重而非 URL，避免丢变现机会。
+4. key 含 provider + `trim(label)`，空 label 回退 `url:target_url` 防误合并。
+5. 生产只读查询（base64 `.sh` 经 ssh stdin）先拿 label / target_url 事实再判去重键。
+6. 功能地图与代码同提交修正，过期字面描述一并改。
+
+### 125.6 证据与残量
+
+- 证据目录 `artifacts/cta-dedup-20261220/`：`final-report.md`（结论与现场事实）、`root-final-gates.txt`（Root 复跑门禁：verify:constraints=0、test=0 / 896/896 pass、typecheck=0、lint=0、format=0、diff_check=0）、`coder-diff.txt`（完整 diff，5 文件 +69/-3）、`probe-links.out`（生产只读链接查询，ssh_exit=0）；角色契约与 Validator 结论见 `artifacts/agent-tasks/cta-dedup-20261220/`。
+- 修复分支 `fix/cta-label-dedupe-20261220`、本地 commit `cb4efb0`、基线 `6c9a9d0`；当时未 push、未部署（推送 / CI / 部署链如后续完成，以现场为准），线上页面仍是三按钮。
+- 残量与未覆盖：未跑 `verify --full`、CI/Docker 双绿与 E2E，不宣布放行或上线；范围外文档债 `docs/features/affiliate.md:25` 仍有「只渲染 `links[0]`」旧字面描述（本次授权范围外未改）；三条推广行仍留在 `post_links`，展示去重不改库、不删变现入口。
