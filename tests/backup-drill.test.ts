@@ -190,3 +190,18 @@ test("备份脚本：实际执行生成 zhxb-*.db 备份", () => {
     );
   }
 });
+
+test("备份脚本：已存在的备份目录会被显式收紧为 0700", () => {
+  const dir = path.join(TMP_DIR, `backup-dir-mode-${Date.now()}`);
+  fs.mkdirSync(dir, { recursive: true });
+  if (process.platform !== "win32") fs.chmodSync(dir, 0o755);
+  const result = spawnSync(process.execPath, [path.join(root, "scripts/backup.mjs")], {
+    cwd: root,
+    env: { ...process.env, DB_PATH: DB_FILE, BACKUP_DIR: dir },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(dir).mode & 0o777, 0o700, "已存在的备份目录也必须收紧为 0700");
+  }
+});

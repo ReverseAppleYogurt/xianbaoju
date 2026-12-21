@@ -17,7 +17,7 @@ npm run db:drill -- --out-dir=artifacts            # 恢复演练
 
 1. **备份文件从创建起就是 0600**：`scripts/backup.mjs` 在 `handle.backup(dest)` 之前执行 `process.umask(0o077)`，让在线复制进行中的 `zhxb-*.db` 与 SQLite 附属文件创建即 0600；末尾 `fs.chmodSync(dest, 0o600)` 仅作完成后兜底。默认 umask 022 会让复制窗口（生产大库可达数十分钟）出现 0644 文件，`verify-deployment.sh` 判 FAIL，部署验收随之失败。对应测试：`tests/backup-drill.test.ts` 的「备份脚本」两条用例。
 2. **必须走 SQLite 在线备份 API**（`handle.backup(dest)`），不能改回 `copyFileSync`：WAL 模式下最新写入还在 `-wal`，只复制主库会得到落后或不一致的快照。
-3. 只保留最近 7 份 `zhxb-*.db`；`./data` 对 backup sidecar 只读挂载（`:ro`），备份进程改不到业务库。
+3. 备份目录必须 0700（`mkdirSync` 的 mode 只对新建生效，脚本每次显式 `chmodSync(dir, 0o700)` 收紧已存在目录），只保留最近 7 份 `zhxb-*.db`；`./data` 对 backup sidecar 只读挂载（`:ro`），备份进程改不到业务库。
 
 ## 已知坑
 

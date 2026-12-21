@@ -30,6 +30,9 @@ if (!fs.existsSync(src)) {
 }
 
 fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+// mkdir 的 mode 只在新建时生效：已存在的目录即使被放宽为 0755 也不会自动收紧，
+// 这里显式收回 0700，与 verify-deployment.sh 的「backups dir 700/999」判据对齐。
+fs.chmodSync(dir, 0o700);
 
 const stamp = new Date().toISOString().replace(/[:.]/g, "-").replace("T", "_").slice(0, 19);
 const dest = path.join(dir, `zhxb-${stamp}.db`);
