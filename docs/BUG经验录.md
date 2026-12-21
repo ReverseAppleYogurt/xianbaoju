@@ -6104,3 +6104,35 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 角色契约与证据：`artifacts/agent-tasks/jd-backfill-20261217/`（三个终态契约 JSON、`coder-evidence.md`、`apply.log`、`diff-recalc.log`、`go302-sample.log`、`delta-verify.log`、快照脚本与取样脚本）；缺口只读统计 `artifacts/aff-report-20261216/gap-query.py`。
 - 结果：净增 79 条我方京东推广行（`union-click.jd.com`），modified=0；生产锚点保持 `7e51044`，health 200；未部署、未改代码、未提权。
 - 残量待办（交人）：京东订单报表按 `post_<id>` 后台对账；117+12 残量不盲重试；拼多多 4 个 env 键为空待人类提供凭据后再评估。
+
+## 一百二十四、首页「相关好物 · 广告」置底：可见物料位与后台推广位分开、顺序断言与防 -1 假绿（2026-12-20）
+
+> 用户发来首页截图并要求「首页广告放到最底下」。先辨清是哪一种「广告」：截图顶部 9 条带图「相关好物 · 广告」是淘宝物料位 `TbMaterialPicks`（`src/components/tb-material-picks.tsx`），不是 Feed 内由后台配置的单条「推广」行。本轮只把首页 `src/app/(site)/page.tsx` 里的整块物料位移到分页之后，不动 Feed 内单条推广位，也不动其他页面的物料位。代码改动留在主项目工作树未提交/未推送/未部署，本文只记录经验与证据。
+
+### 124.1 需求识别与范围
+- 截图顶部带图的「相关好物 · 广告」= 淘宝物料位 `TbMaterialPicks`（`src/components/tb-material-picks.tsx`），与 Feed 内由后台配置的单条「推广」行（`getActiveAds` / `ad.position`）是两套东西：数据源、语义、既有断言都不同，不能混为一谈。
+- 本轮只动一处：`src/app/(site)/page.tsx` 的 `TbMaterialPicks` 整块，从 `FilterBar` 与 `Feed` 之间移到 `Pagination` 之后、`home-stream` 闭合之前（首页信息流最底部）。
+- 未动：Feed 内 `getActiveAds` / `ad.position` 单条推广位；频道页 / 搜索页 / 详情页的物料位（各有自身语义与既有断言），不借「置底」一并改。
+
+### 124.2 实现：整块后移，props 与语义不变
+- 整块 `<Suspense fallback={null}><TbMaterialPicks ... /></Suspense>` 原样后移，props 完全不变：`keyword={materialSlot.keyword}`、`category={materialSlot.category}`、`hideAds={Boolean(filters.hideAds)}`、`limit={8}`、``rotationKey={`home:${effectivePage}`}``；只更新注释描述为「首页信息流最底部，分页之后」。
+- 既有语义全部保留：`hideAds` 时零输出、未配置时零请求、`Suspense` 流式补充、首页零图单行不变量均不变。
+- 文档同步：`docs/features/home.md` 不变量 11 的挂载位置改为「Feed 与 Pagination 之后（首页信息流最底部）」。
+
+### 124.3 位置回归测试与防 `-1` 假绿
+- 在 `tests/seo-geo.test.ts` 新增位置回归测试（新增 +25/-0）；既有「外部物料位四页均用 Suspense 隔离，hideAds 与 props 不变」测试完整保留、未改。
+- 初版测试只断言 `picksAt > paginationAt`。隐患：若 `Pagination` 被误删，`indexOf` 返回 `-1`，`picksAt > -1` 对任意正数恒真，断言假绿。
+- 补上 `assert.ok(paginationAt > 0)`（同时已有 `feedAt > 0`、`picksAt > 0`），并复核 `Suspense` 紧邻与 5 个 props 齐全。
+- 可迁移判据：源码顺序断言必须同时断言被比较的锚点存在（`> 0`）；`indexOf` 的 `-1` 永远小于正数，只比大小等于没测「删除」。
+
+### 124.4 多角色契约与验证
+- 角色契约：`scripts/validate-agent-task.mjs --dir` 2/2 PASS，Coder `coder-home-ad-bottom` 与 Validator `validator-home-ad-bottom` 互指且为不同 agent。
+- 写前基线：`npm run verify:constraints` PASS（4 条既有 cjx8 warn）、`tests/seo-geo.test.ts` 24/24。
+- 改后：`tests/seo-geo.test.ts` 25/25、全量 `npm test` 896/896、`tsc --noEmit` exit 0、eslint 0 error / 3 条既有 warning（`affiliate.test.ts`、`qq-digest-fetch-stub.mjs`、`ingest.test.ts`，均不在本次 diff）、prettier check 通过、`check-constraints` PASS（4 条既有 warn）、`git diff --check` 通过；独立 Validator 只读复核 `pass=true`。
+- 证据落盘：临时脚本区 `artifacts/home-ad-bottom-20261220/evidence.md`，契约目录 `artifacts/agent-tasks/home-ad-bottom-20261220/`。
+
+### 124.5 未上线口径、残量与未覆盖项
+- 代码改动只在主项目工作树，未提交、未推送、未部署：HEAD 仍 `6c9a9d0`，3 个 M 文件（`src/app/(site)/page.tsx`、`tests/seo-geo.test.ts`、`docs/features/home.md`）。**不得宣称线上生效**；线上首页截图需部署后才会变化。
+- 本次经验文档提交只落在 docs 分支 `docs/exp124-home-ad-bottom-20261220`，不合并 master；章号取 124（并行会话在写 123），避免重号。
+- 文档基线 `check-docs-structure` 已有 1 条存量 FAIL（`BUG经验录.md` 中对 `src/app/jump/route.ts` 的行号引用超出当前 docs 工作树文件行数），与本轮无关；本轮不得新增其他 FAIL。
+- 未覆盖项：未跑 `verify --full`、CI / Docker workflow、E2E 与真机截图；未宣称放行上线。
