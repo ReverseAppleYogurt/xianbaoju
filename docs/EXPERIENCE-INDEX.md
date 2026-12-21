@@ -215,13 +215,14 @@
 | 54 | CI 建议单：`npm audit` 阻断纯文档 PR，依赖漏洞第 4 次同类复发（2026-12-10，AI 提；交人落地） | 920 |
 | 55 | CI 建议单：把依赖审计从「PR 无条件阻断」解耦为「依赖变更阻断 + master/每日巡检」（2026-12-10，AI 提；已按用户选择落地 B） | 936 |
 
-## 4. 功能地图（共 13 份）
+## 4. 功能地图（共 14 份）
 
 | 文件 | 标题 |
 | --- | --- |
 | docs/features/README.md | Feature Map（功能地图） |
 | docs/features/admin.md | 后台（`/admin`） |
 | docs/features/affiliate.md | 联盟转链（affiliate） |
+| docs/features/backup.md | 备份与恢复（backup） |
 | docs/features/content-guard.md | 用户内容围栏（content-guard） |
 | docs/features/deal-rank.md | 最划算榜与 QQ 群日报 |
 | docs/features/footprints.md | 用户足迹（`/footprints`） |
