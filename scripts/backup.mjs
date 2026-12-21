@@ -7,6 +7,13 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 
+// 备份文件（含在线复制进行中的目标与 SQLite 附属文件）必须从创建起就是 0600：
+// better-sqlite3 的 online backup 先按进程 umask（默认 022）建出 0644 目标，
+// 整库复制（大库可达数十分钟）结束后才 chmod 0600；这个窗口里同机低权用户可读，
+// 部署验收 verify-deployment.sh 的「backup files not world/group readable」也会 FAIL。
+// 在创建任何文件前把 umask 收到 077，末尾的 chmodSync 仍保留作兜底。
+process.umask(0o077);
+
 const root = process.cwd();
 // 必须跟随 DB_PATH：容器里是 /app/data/zhxb.db，硬编码会在改库名后「找不到文件」直接退出
 const src = process.env.DB_PATH

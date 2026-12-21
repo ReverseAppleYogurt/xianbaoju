@@ -22,7 +22,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 ## 不变量（改动前必读）
 
 1. **未配置 = 零请求**：三平台各自 `*_ENABLED=1` 且必填项全非空才启用（`.env.example:130-134`）。缺凭据时必须静默跳过，不能抛错阻断采集。
-2. **详情页只渲染 `links[0]`**，因此 `getPost` 必须 `ORDER BY CASE WHEN provider <> '' THEN 0 ELSE 1 END, id ASC`（`src/lib/queries.ts:238`）。删掉这个排序会让转链按钮永久不可见。
+2. **详情页主 CTA 按可见文案去重后渲染多条**（`dedupeCtaByLabel`，`src/lib/post-cta.ts`；按 `provider + trim(label)` 只保留排序最前一条，最多 3 条，首条 `btn-primary`、其余 `btn-ghost`；v0.9.24 起多条可变现入口是有意设计），因此 `getPost` 仍须 `ORDER BY CASE WHEN provider <> '' THEN 0 ELSE 1 END, id ASC`（`src/lib/queries.ts`）保证推广行优先。删掉该排序会让推广行被普通链接挤出主 CTA。
 3. **`provider` 非空 = 我方生成的推广链**（`schema.ts:61` 默认 `''`）。2026-12-14 起 `/go` **不再**按上游归因链拦回详情页：`provider` 为空、目标为上游联盟域的存量行也保持原链 302 放行（用户授权「转不了的保持原有链接」、默认直接放行，佣金归上游），仍须过 `allowedExternalUrl` + 动态源白名单闸门（非白名单 403）；`upstream_affiliate_blocked` 日志不再产生。`provider` 字段仍用于区分「我方推广行」优先展示/排序（`getPost`）与推广口径判定。
 4. **短链解析必须防内嵌误判**：`embeddedInOtherUrl`（`jd-union.ts:252-258`）保证 `evil.com/u.jd.com/xxx`、`evil.com/x?u=https://item.jd.com/1.html` 不被当成正文链接。改动正则后必须跑 `tests/golden-snapshot.test.ts` 的 `links-embedded-in-other-url`。
 5. **直链也要转**：`JD_DIRECT_RE`（`jd-union.ts`）负责 `item/pro(.m).jd.com` 直链，字符类排除汉字与全角标点（与 `inbound-links.ts` 对齐）；解析入口对京东官方 host 做 http→https 与 `@昵称` 截断（`stripShopMention` 覆盖 item 直链与 `pro(.m).jd.com/mall/active/...` 活动页；京粉 detail 紧贴 `@` 本来就不受影响），底层 `extractJdMaterialId` / `isJingfenDetailUrl` / `isJdLandingPage` 的 https-only 校验保持不变。

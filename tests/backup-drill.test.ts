@@ -155,3 +155,38 @@ test("备份选择：显式 --backup 覆盖自动选择并打印审计（#45 负
   assert.equal(report.backupPath, explicit, "显式 --backup 必须覆盖自动选择");
   assert.ok(report.backupBytes > 0);
 });
+
+// 备份目标文件必须从创建起就是 0600：在线备份完成前是复制窗口，此期间若为 0644，
+// deploy/verify-deployment.sh 的「backup files not world/group readable」会判 FAIL。
+test("备份脚本：umask(0o077) 早于 handle.backup，保留 chmodSync 兜底", () => {
+  const src = fs.readFileSync(path.join(root, "scripts/backup.mjs"), "utf8");
+  const umaskAt = src.search(/process\.umask\(\s*0o077\s*\)/);
+  const backupAt = src.indexOf("handle.backup(dest)");
+  const chmodAt = src.indexOf("fs.chmodSync(dest, 0o600)");
+  assert.ok(umaskAt >= 0, "backup.mjs 必须在创建备份文件前设置 process.umask(0o077)");
+  assert.ok(backupAt > umaskAt, "process.umask(0o077) 必须早于 handle.backup(dest)");
+  assert.ok(chmodAt > backupAt, "保留 fs.chmodSync(dest, 0o600) 作为完成后的兜底");
+});
+
+test("备份脚本：实际执行生成 zhxb-*.db 备份", () => {
+  const dir = path.join(TMP_DIR, `backup-make-${Date.now()}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const result = spawnSync(process.execPath, [path.join(root, "scripts/backup.mjs")], {
+    cwd: root,
+    env: { ...process.env, DB_PATH: DB_FILE, BACKUP_DIR: dir },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const made = fs
+    .readdirSync(dir)
+    .filter((f) => /^zhxb-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.db$/.test(f));
+  assert.equal(made.length, 1, "应生成一份 zhxb-<时间戳>.db 备份");
+  assert.ok(fs.statSync(path.join(dir, made[0])).size > 0, "备份文件不应为空");
+  if (process.platform !== "win32") {
+    assert.equal(
+      fs.statSync(path.join(dir, made[0])).mode & 0o777,
+      0o600,
+      "备份文件权限必须是 0600"
+    );
+  }
+});
