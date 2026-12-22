@@ -42,11 +42,33 @@ export async function subscribeAction(
     return { ok: false, message: "邮件服务暂未就绪，请稍后再试或改用 RSS。" };
   }
 
-  const outcome = await subscribeEmail(email, channel).catch(() => ({
-    status: "invalid" as const,
-  }));
-  if (outcome.status === "invalid") {
+  // 统一文案：不区分「新订阅 / 已订阅 / 已退订」，防止被用来枚举某邮箱是否订阅过本站
+  const okMessage =
+    "如果该邮箱可用，你会收到一封确认邮件；点邮件里的「确认订阅」即完成（30 天内有效）。";
+
+  let outcome: Awaited<ReturnType<typeof subscribeEmail>>;
+  try {
+    outcome = await subscribeEmail(email, channel);
+  } catch (err) {
+    const code = (err as { code?: unknown })?.code;
+    const reason = err instanceof Error ? err.message : String(err);
+    if (code === "SQLITE_CONSTRAINT_UNIQUE" || /UNIQUE constraint failed/i.test(reason)) {
+      // 唯一约束冲突说明另一路已成功写入并会发确认信；按统一成功口径返回，
+      // 不能吞成 status:"invalid" 的「订阅失败」假失败，也不重复发信。
+      return { ok: true, message: okMessage };
+    }
+    // 其他 DB 故障保留通用提示，与入口的「邮箱格式不正确」分开；日志不记 PII/token
+    console.warn(
+      JSON.stringify({
+        event: "subscribe_write_failed",
+        errorType: err instanceof Error ? err.name : "unknown",
+      })
+    );
     return { ok: false, message: "订阅失败，请稍后再试。" };
+  }
+  if (outcome.status === "invalid") {
+    // 格式错误已在入口拦截；此处仅作类型收窄兜底，不复用 DB 故障文案
+    return { ok: false, message: "邮箱格式不正确，请检查后重试。" };
   }
 
   // 已确认用户不重复发确认信（否则邮箱里会堆同样的邮件）
@@ -54,11 +76,7 @@ export async function subscribeAction(
     void sendConfirmMail(email, outcome.token);
   }
 
-  // 统一文案：不区分「新订阅 / 已订阅 / 已退订」，防止被用来枚举某邮箱是否订阅过本站
-  return {
-    ok: true,
-    message: "如果该邮箱可用，你会收到一封确认邮件；点邮件里的「确认订阅」即完成（30 天内有效）。",
-  };
+  return { ok: true, message: okMessage };
 }
 
 async function sendConfirmMail(email: string, token: string): Promise<void> {

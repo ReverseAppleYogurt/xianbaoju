@@ -40,6 +40,14 @@ export async function subscribeEmail(
   const email = normalizeEmail(rawEmail);
   if (!email) return { status: "invalid" };
   const now = stampMinutesAgo(0);
+  const token = randomBytes(24).toString("hex");
+  // 原子占坑：先 SELECT 再 INSERT 在并发下两路都看不到对方，后一路必撞 UNIQUE(email)。
+  // ON CONFLICT DO NOTHING 后读回胜出行的 token，保证同邮箱并发两路都 resolve 且 token 相等。
+  await run(
+    `INSERT INTO email_subscribers (email, token, channel_slug, created_at)
+     VALUES (?, ?, ?, ?) ON CONFLICT(email) DO NOTHING`,
+    [email, token, channelSlug.slice(0, 120), now]
+  );
   const existing = await one<{
     id: number;
     token: string;
@@ -48,28 +56,21 @@ export async function subscribeEmail(
   }>(`SELECT id, token, confirmed_at, unsubscribed_at FROM email_subscribers WHERE email = ?`, [
     email,
   ]);
+  // 理论不可达：UNIQUE 冲突必有胜出行；不静默返回假成功（不泄漏邮箱到日志）
+  if (!existing) throw new Error("订阅写入后未找到记录");
 
-  if (existing) {
-    if (!existing.confirmed_at) {
-      // 未确认：重发确认信（token 不变）
-      return { status: "pending", token: existing.token };
-    }
-    if (!existing.unsubscribed_at) return { status: "already", token: existing.token };
-    // 退订过又想回来：清空退订标记、刷新 created_at（重新开始 30 天确认计时，
-    // 否则老行会被 purgeUnconfirmed 当成「长期未确认」删掉，刚发的链接点开即失效）
-    await run(
-      `UPDATE email_subscribers SET unsubscribed_at = NULL, confirmed_at = NULL, created_at = ? WHERE id = ?`,
-      [now, existing.id]
-    );
-    return { status: "resubscribe", token: existing.token };
+  if (!existing.confirmed_at) {
+    // 未确认（新订阅或已存在的待确认行）：重发确认信（token 不变）
+    return { status: "pending", token: existing.token };
   }
-
-  const token = randomBytes(24).toString("hex");
+  if (!existing.unsubscribed_at) return { status: "already", token: existing.token };
+  // 退订过又想回来：清空退订标记、刷新 created_at（重新开始 30 天确认计时，
+  // 否则老行会被 purgeUnconfirmed 当成「长期未确认」删掉，刚发的链接点开即失效）
   await run(
-    `INSERT INTO email_subscribers (email, token, channel_slug, created_at) VALUES (?, ?, ?, ?)`,
-    [email, token, channelSlug.slice(0, 120), now]
+    `UPDATE email_subscribers SET unsubscribed_at = NULL, confirmed_at = NULL, created_at = ? WHERE id = ?`,
+    [now, existing.id]
   );
-  return { status: "pending", token };
+  return { status: "resubscribe", token: existing.token };
 }
 
 /** 确认链接有效期（天）：与「未确认 30 天清理」同一窗口，避免文案与实现不一致。 */

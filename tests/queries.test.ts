@@ -1080,3 +1080,22 @@ test("收藏切换：并发/重复调用不撞 UNIQUE，返回切换后状态且
   assert.equal(await queries.toggleFavorite(42, postId), false, "再次切换应取消收藏");
   assert.equal(await queries.isFavorited(42, postId), false);
 });
+
+test("getStats：套 cached('stats', 10_000) 命中缓存，写路径失效后立即重算（PERF-02）", async () => {
+  await freshDb();
+  const g = globalThis as unknown as { __zhxbCache?: Map<string, unknown> };
+  const before = await queries.getStats();
+  assert.equal(g.__zhxbCache?.has("stats"), true, "getStats 应写入 stats 缓存键");
+
+  // 用不清缓存的写绕过失效，验证 TTL 内确实命中缓存而非每次全表 COUNT
+  await db.runNoCache(
+    `INSERT INTO comments (post_id, author, content, status, created_at)
+     VALUES (1, 'tester', '缓存命中验证', 'published', ?)`,
+    [stampMinutesAgo(0)]
+  );
+  assert.deepEqual(await queries.getStats(), before, "TTL 内应命中缓存");
+
+  invalidateReadCache();
+  const after = await queries.getStats();
+  assert.equal(after.comments, before.comments + 1, "失效后必须立即重算");
+});
