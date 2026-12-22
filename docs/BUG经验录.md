@@ -4098,7 +4098,7 @@
 
 - **现象**：正文链接渲染成 `/jump?u=<上游联盟链>&p=<id>` 后，`u.jd.com` 一类上游归因链被当成普通白名单目标直接 302 出去；同帖其实已有我方转链行（`post_links.provider <> ''`），点击却被上游结算。
 - **根因**：`/jump` 只有「原链过白名单 → 查库换推广目标」单流程，缺了 `/go/[id]` 已有的上游归因链兜底判定：原链是上游联盟链时，没命中我方目标也应拦截，而不是照原链放行。
-- **做法**（提交 `a5b1894`）：带合法 `p`、原链是上游联盟链、且同帖没有已落库我方推广目标时，302 回 `/p/<id>`；有 provider 行时才跳我方 `target_url`，并透传 `X-Jump-Post` 响应头（`src/app/jump/route.ts:62`、`src/app/jump/route.ts:104`）。判定收进纯函数 `shouldBlockUpstreamJump`（`src/lib/jump-link.ts:103`），不改既有 `findMonetizedJumpTarget` 语义。
+- **做法**（提交 `a5b1894`）：带合法 `p`、原链是上游联盟链、且同帖没有已落库我方推广目标时，302 回 `/p/<id>`；有 provider 行时才跳我方 `target_url`，并透传 `X-Jump-Post` 响应头（`src/app/jump/route.ts:62`、`src/app/jump/route.ts:82`）。判定收进纯函数 `shouldBlockUpstreamJump`（`src/lib/jump-link.ts:103`），不改既有 `findMonetizedJumpTarget` 语义。
 - **教训**：**白名单放行 ≠ 收益归属正确**；上游归因链是「技术上可跳、经济上不能跳」的链接，拦截口径必须与 `/go` 对齐，且判定要能被单测直接调用。
 
 ### 84.3 干净库契约：本地有行假绿，CI 无行假红
