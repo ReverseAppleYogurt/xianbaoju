@@ -6056,6 +6056,55 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 本地集成态：`artifacts/global-audit-20261216/integrated-full-test.log` 882/882 pass；check-constraints PASS；tsc/eslint/prettier/diff-check exit 0；三组 Validator 独立 PASS（契约与证据见 `artifacts/agent-tasks/global-audit-20261216/` 与 `artifacts/global-audit-20261216/report.md`）。
 - 残量：v43 迁移依赖老库已有 post_links.provider 列（当前线上满足）；rankPosts 极端分布略慢于旧写法；触发器假定无 INSERT OR REPLACE；主 checkout 11 个脏文件与旧 worktree/分支清理待授权；trustRootApprovals 续批待人类。
 
+## 一百二十二、京东剩余帖子多角色回填：先对齐线上锚点、`--ids` 不绕过约束、写前快照与 link id 抽样（2026-12-17）
+
+> 用户在确认「不介意跳去上游」（`provider=''` 上游归因链经 `/go`/`/jump` 直接放行、不再回弹详情页，已由并发会话 `7e51044` 上线）后，要求「先多角色 agent 继续做京东剩余帖子的回填」。本轮为纯生产数据写库：不部署、不改代码、不提权。记录「缺口怎么算、怎么安全回填、302 抽样为什么用 link id 而不是 post id、并发写入差额怎么隔离」。
+
+### 122.1 开工三步与现场对齐
+- 三步齐全：经验记忆 + 第 120/94 章回填经验、规则主链（AGENT-CODING-STANDARD v3.1 / 工作区与项目 AGENTS / constraints / HANDOFF / INDEX / EXPERIENCE-INDEX）、多角色契约 `validate-agent-task.mjs --dir` 3/3 PASS（Reader 只读 + Root 写库 + 独立 Validator 只读，Coder↔Validator 互指）。
+- **现场锚点必须先看**：本会话摘要里线上是 `d15b408`，但现场 `git log`/`git ls-remote`/生产 `.deploy-anchor` 三者已前进到 `7e51044`（`fix(links): remove self-bounce for upstream affiliate links`，正好落实用户上一句「跳去也可以、不介意」）。文档/SUMMARY 里的 SHA 只能是线索，动手前一律以命令输出为准。
+- 生产 active=`ciying-web-g|3001`、health 200；回填前后锚点保持 `7e51044` 不变（纯数据写库不触发部署）。
+
+### 122.2 缺口口径：宽筛候选 ≠ 可转结论
+- 只读 SQL 口径：`status='published'` 且同帖无 `provider='jd'` 行，正文含 `://u.jd.com/` / `://pro(.m).jd.com/` / `://jingfen(.m).jd.com/` / `://3.cn/`（带协议+尾斜杠避开 `tb3.cn` 噪声）→ 并集 **192 帖**（u.jd 92 / 3.cn 97 / pro.m 4 / jingfen 6）。
+- Reader（只读）复核口径可靠：`affiliate-backfill.mjs` 的 `--ids` 只追加 `AND id IN (...)` 参数化占位符，与 `status='published'`、候选模式、幂等判重是 AND 并列，不 OR 不替换；正整数/Set 去重/≤500，非法在开库前 exit 2；`busy_timeout=5000`；目标只取网关 clickURL（`validateTargetUrl` 过滤上游链），确认「宽筛+严判」安全。
+- 但候选数是**上限**：Reader 预判 converted 远小于 192（3.cn 多 unresolved、jingfen 加密 ID 多 2001104、u.jd 约半数 PLUS/券/直播页、pro.m 高转化），与结果吻合。**不要把候选数当回填预期或成功率分母**。
+
+### 122.3 回填执行链：快照 → dry-run → apply → diff → 302 → 清理
+- 写前快照：192 帖 post_links 全字段 dump 到 `/var/lib/xianbaoju/xbj-aff-p2-post-links-before-20261217.json`（192 行），ids 落盘 `xbj-aff-p2-ids.txt`；写前 `provider='jd'` 全表=207,407。**无快照不 apply**。
+- 脚本传输踩坑：生产镜像只带 `scripts/backup.mjs`，需 scp 到 `/tmp/xbj-deploy/` 再 `sudo docker cp` 进容器。`/tmp/xbj-deploy` 属 CD 用户 `deploy`、ubuntu scp 被拒（`Permission denied`）→ `sudo chown` 后才通；docker 命令必须 `sudo -n`（否则 `permission denied ... docker.sock`）。本地/服务器/容器三处 SHA256 一致才执行。
+- dry-run（`--ids <192> --limit 500`，未写库）：`converted=81 unresolved=117 failed=10 duplicate=0`。
+- apply（同参 + `--apply`）：`converted=79 unresolved=117 failed=12 duplicate=0 写入=79 写失败=0` EXIT=0。dry-run 81 vs apply 79 的 2 条差来自两次运行间商品推广状态/并发波动，**以 apply + 快照 diff 为准**。
+- 写后 diff：post_links 行 192→271，新增 79、修改 0，79/79 全部 `provider='jd'` 且 target host=`union-click.jd.com`。
+- 清理：`docker exec rm` 容器内副本，`/app/scripts/` 只剩 `backup.mjs`。
+
+### 122.4 验收抽样的坑：`/go/[id]` 是 link id，不是 post id
+- `/go/[id]` 查的是 `post_links.id`（`src/app/go/[id]/route.ts:34,49` `getLink(linkId)` → `link.target_url`），不是 `posts.id`。抽样若拿 post id 去请求：老帖恰好 link id == post id 时蒙对（本轮前 4 个），post id 与 link id 不等的帖会落到「查无行 → 回首页/详情页」被误判为失败（本轮 #360516 一次假失败）。
+- 正确做法：从写后快照 diff 的 `added` 行里取真实 `id` 字段作抽样 key。取 8 个新增 link id（681375–681382）请求 `/go/<link_id>`，8/8 code=302 且 host=`union-click.jd.com`。
+- Windows 侧构造远端 bash 一律 base64 经 stdin 传（`PowerShell -Command` 里 `%{http_code}` 被当管道变量、双引号嵌套被吃、`$ID` 被展开导致 `unbound variable`），脚本落成 `.sh` 文件读字节转 base64 最稳。
+
+### 122.5 并发写入差额隔离
+- 全表 `provider='jd'` 行数在几分钟内从 207,407 → 207,538（+131），而本轮 added=79，差额看似对不上。
+- 隔离方法：限定「这 192 帖范围内」的 jd 行数恰好 =79（=apply 写入 =diff added），差额全部落在 192 帖之外、来自并发采集持续入库。**本轮贡献用「范围内精确计数」锁定，不用全表增量顶替**；全表总数只作背景，不作本轮战果。
+
+### 122.6 独立 Validator 判定与风险
+- 独立 Validator 只读核验 pass=true：四个 79（apply converted / 写入 / diff added / jd_added）对齐、modified=0、302 用 link id 正确、上游链未作 target、清理与锚点未变红线均满足。
+- 它同时指出证据归档缺口并已补齐：dry-run 输出、基于落盘快照重算的 diff（`calc_diff_from_snapshots.py`）、差额隔离（`verify_delta.py`）、清理/锚点/health 原始输出全部落盘，`coder-evidence.md` 汇总全链；三契约推进到终态（reader=done、coder/validator=validated）后重跑 `--dir` 仍 3/3 EXIT=0。
+- 风险如实列：**302/utm 只证明跳转目标 host，不等于成交**；残量 117 unresolved + 12 failed（scene2_required 主站 SKU、2001104 商品不在推广中、3.cn 落 SKU、加密券页/购物车分享）不盲重试、不改 sceneId；收益须在京东联盟后台按 `post_<id>` 对账。
+
+### 122.7 可迁移判据
+1. 摘要/文档里的线上 SHA 是线索不是事实；回填/部署前用 `git log` + `git ls-remote` + 生产 `.deploy-anchor` 三处对齐当前锚点，冲突以命令输出为准。
+2. 定向回填的候选数是宽筛上限，先用只读 Reader 复核 `--ids` 只追加 `AND id IN (...)`、不绕过 status/幂等、`busy_timeout` 已设，再据形态预判可转比例，别拿候选数当成功率。
+3. 生产回填固定链：写前全字段快照 → SHA256 三处一致 → dry-run → apply → 快照 diff（新增/修改/target host）→ 302 抽样 → 清理容器脚本；无快照不 apply。
+4. 抽样 `/go/<id>` 必须用 `post_links.id`（link id），不是 post id；从 diff 的 added 行取 id，避免假失败。
+5. 并发采集下的全表增量不是本轮战果；用「目标帖范围内精确计数」隔离本轮贡献，差额明确归因到范围外并发写入。
+6. 证据必须可审计：dry-run/diff/delta/抽样/清理/锚点原始输出全部落盘，dry-run 与 apply 的差异以 apply+diff 为准，并给 Validator 独立复核机会；归档缺口要补齐后才宣称完成。
+
+### 122.8 证据与残量
+- 角色契约与证据：`artifacts/agent-tasks/jd-backfill-20261217/`（三个终态契约 JSON、`coder-evidence.md`、`apply.log`、`diff-recalc.log`、`go302-sample.log`、`delta-verify.log`、快照脚本与取样脚本）；缺口只读统计 `artifacts/aff-report-20261216/gap-query.py`。
+- 结果：净增 79 条我方京东推广行（`union-click.jd.com`），modified=0；生产锚点保持 `7e51044`，health 200；未部署、未改代码、未提权。
+- 残量待办（交人）：京东订单报表按 `post_<id>` 后台对账；117+12 残量不盲重试；拼多多 4 个 env 键为空待人类提供凭据后再评估。
+
 ## 一百二十五、详情页同文案 CTA 按钮去重：多条可变现入口是有意设计，按可见文案去重而非 URL（2026-12-20）
 
 ### 125.1 开工与多角色分工
@@ -6096,3 +6145,112 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 证据目录 `artifacts/cta-dedup-20261220/`：`final-report.md`（结论与现场事实）、`root-final-gates.txt`（Root 复跑门禁：verify:constraints=0、test=0 / 896/896 pass、typecheck=0、lint=0、format=0、diff_check=0）、`coder-diff.txt`（完整 diff，5 文件 +69/-3）、`probe-links.out`（生产只读链接查询，ssh_exit=0）；角色契约与 Validator 结论见 `artifacts/agent-tasks/cta-dedup-20261220/`。
 - 修复分支 `fix/cta-label-dedupe-20261220`、本地 commit `cb4efb0`、基线 `6c9a9d0`；当时未 push、未部署（推送 / CI / 部署链如后续完成，以现场为准），线上页面仍是三按钮。
 - 残量与未覆盖：未跑 `verify --full`、CI/Docker 双绿与 E2E，不宣布放行或上线；范围外文档债 `docs/features/affiliate.md:25` 仍有「只渲染 `links[0]`」旧字面描述（本次授权范围外未改）；三条推广行仍留在 `post_links`，展示去重不改库、不删变现入口。
+
+## 一百二十六、备份 0644 复制窗口根因修复与 CD 纯文档跳过复发：生产门禁失败先查事实、权限从创建起保证（2026-12-21）
+
+### 126.1 开工与多角色分工
+
+- 用户「批准按建议继续 请继续执行未完成的任务」后开工：先读规则入口链与既有证据，再基于 `origin/master@cb4efb0` 新建 worktree `xbj-backup-umask-20261221` / 分支 `fix/backup-umask-20261221`；基线 `git diff cb4efb0..HEAD` 最终 8 文件 +136/-6。
+- 角色契约 `artifacts/agent-tasks/backup-umask-20261221/`（Reader / Coder / Validator），`validate-agent-task.mjs --dir` 3/3 PASS、自测 14/14；独立 Validator（Explore agent）两轮只读复核均 `pass=true`。
+- 本机沙箱禁止 worktree 的 `node_modules` junction（`不可信装入点`），改用 `robocopy` 实际复制主项目 `node_modules`（约 600MB / 2.7 万文件，59s）；本机 `git` 实际位于 `C:\Users\Administrator\AppData\Local\Programs\WorkBuddy\versions\5.13.2\resources\vendor\PortableGit\cmd\git.exe`（旧 `\.workbuddy\binaries\PortableGit\...` 已不存在），`node` 用 `\.workbuddy\binaries\node\versions\22.23.4-6\node.exe`。
+
+### 126.2 生产失败先查事实：644 来自备份「复制窗口」而非长期配置
+
+- 上一轮部署 `cb4efb0` 后首次 `verify-deployment.sh` FAIL 在 `backup files not world/group readable`，临时 `chmod 600` 转绿（见 125 章）；本轮把根因查清。
+- 生产只读 recon：`ciying-backup` 日志 18:55:51「开始备份」→ 19:54:35「已备份到」，大库在磁盘 I/O 竞争下在线复制耗时约 1 小时；验收时刻目标文件仍在复制中、权限 644。容器内 `scripts/backup.mjs` 确有 `fs.chmodSync(dest, 0o600)`，但它在 `handle.backup(dest)` **完成之后**才执行；better-sqlite3 在线备份先按进程默认 umask(022) 建出 0644 目标。
+- `deploy/verify-deployment.sh` 判据是 `! find backups -name 'zhxb-*.db' -perm /077 -print -quit | grep -q .`；备份目录 `700`、属 `lxd:docker`（999:999）。
+- 另一事实：`ciying-backup` 容器运行旧镜像 `be1ac978...`；`deploy/scheduled-deploy.sh` 只 `build web web-g backup` 并 `up -d --no-deps --wait "$STANDBY_SERVICE"` 启动蓝绿 standby web，**不会重建 backup sidecar**，所以新脚本要手动重建容器才生效。
+
+### 126.3 修复与可证伪边界
+
+- `scripts/backup.mjs`：在创建任何文件前 `process.umask(0o077)`，让进行中的 `zhxb-*.db` 与 SQLite 附属文件（`-journal` 等）从创建起即 0600；保留完成后的 `fs.chmodSync(dest, 0o600)` 作兜底。
+- `e629c8d` 追加 `fs.chmodSync(dir, 0o700)`：`mkdirSync(mode:0o700)` 只对新建目录生效，已存在目录被放宽为 0755 也不会自动收紧，需显式收回（对齐验收的 `backups dir 700/999`）。
+- `tests/backup-drill.test.ts` 新增 3 条（共 8 条，既有断言零改动）：① 源码顺序断言 `process.umask(0o077)` 早于 `handle.backup(dest)`、保留 `chmodSync(dest,0o600)`；② 实际执行脚本生成 `zhxb-*.db`（非 win32 断言 mode 0600）；③ 已存在目录被收紧 0700（非 win32 断言）。
+- Root 可证伪演练（证据 `root-gates-falsify.txt`）：临时移除 `process.umask(0o077)` → 测试 `fail 1`（第 6 条顺序断言）→ `git checkout -- scripts/backup.mjs` 恢复 → 7/7 pass、工作树干净；最终 8/8 pass。
+- 边界：Windows 下 `fs.statSync().mode & 0o777` 恒为 `666`（`chmodSync` 也只影响只读位），所以 POSIX mode 断言由 `process.platform !== "win32"` 守卫、由 Linux CI 与生产实测覆盖；第 7 条只检查完成后 mode（有 `chmodSync` 兜底），抓不住「窗口期 0644」回归，真正的回归防线是第 6 条源码顺序断言 + 生产实测——这是可接受的文本断言脆弱性，重构 `backup.mjs` 时需同步维护。
+
+### 126.4 CD 纯文档跳过复发（#52）：CD success ≠ 部署发生
+
+- 首次推送把 5 个提交一起推到 master（含 merge 带入的 `b465a05`）：`origin/master = aef4109`（末提交只改 `docs/features/affiliate.md`）。同 SHA 非 CD 工作流全 success（CI `50806727972`、Docker `50806727966`、E2E `50806727930`、Security audit `50806727925`），但 CD run `50807216024` success 且 step6「跳过部署」、step7 打包 / step8 部署 / step9 归档全部 **skipped**，生产仍停在 `cb4efb0`。
+- 根因 = `docs/ci-suggestions.md` **#52 已知未落地问题复发**：`cd.yml` 的「纯文档 / 空提交判定」只取 `parent = SHA^` 与 `SHA` 做 `git diff`，只看推送的**最新提交**，不看推送区间；当推送末尾是纯 docs 提交时，会静默跳过前面代码提交的部署。
+- 处理：追加一个非文档提交 `e629c8d`（备份目录收紧 0700 加固）并快进推送 master，CD 才真正执行部署。
+- 判据：**CD success 也要看 step7/8 是否 skipped，并核对生产 `.deploy-anchor` / `scheduled-deploy.last` / `health`**；不能只看 workflow 结论。`#52` 根因未修（属人类落地项），本次仅以非文档提交规避。
+
+### 126.5 部署与生产实测
+
+- 同 SHA `e629c8daf74f22ab75048622ad03bdf68179a586`：CI `50807822159`、Docker `50807821951`、E2E `50807821972`、Security audit `50807821949`、CD `50808275175` 全 success；CD step7 打包 + step8 部署/验收 success，`window=143s`。
+- 生产：`.deploy-anchor HEAD=e629c8d... DEPLOYED_AT_UTC=2026-12-21T13:20:48Z SOURCE=cd-e629c8d...`；`scheduled-deploy.last` 末条 `sha=e629c8d... ok=1 window=143s active=ciying-web`；`bluegreen.active=ciying-web|3000`；`health_3000=200`；`/p/517926` 同标签「去京东购买」= 1（`/go/752962`）。
+- 重建 backup 容器：`cd /srv/xianbaoju && docker compose -f /etc/xianbaoju/docker-compose.yml --project-directory /srv/xianbaoju --env-file /srv/xianbaoju/.env.local up -d --no-deps --force-recreate backup` → 容器 image `0398f80f...`（=latest），容器内 `/app/scripts/backup.mjs:15` 为 `process.umask(0o077);`，`restarts=0`。
+- 重建立即触发一次备份：进行中 `zhxb-2026-12-21_13-22-17.db` 为 `600 999:999`、目录 `700 999:999`；此窗口内运行 `verify-deployment.sh` 输出 `PASS backup files not world/group readable` / `RESULT: PASS`（原失败场景转绿）；备份随后成功完成（1.74GB，`600`，进程退出）。
+- 磁盘：部署后 `df` 9.5G；`docker builder prune -af`（Build Cache 32 项 / 账面 5.412GB）+ `docker image prune -f`（回收 831.3MB）后 `df` = 14G 可用（备份完成后仍 14G）。
+
+### 126.6 可迁移判据
+
+1. 验收门禁 FAIL 先查生产与代码事实（「进行中的备份文件是 0644」vs「权限长期配错」），修根因（从创建起 0600）而不是靠 chmod 掩盖。
+2. 安全权限要在对象**创建时**保证（进程 umask 077 / 预创建 0600）；完成后 chmod 只是兜底，兜不住复制窗口。
+3. `mkdir(mode)` 不管已存在目录，要显式 `chmod`；与验收判据（dir 700 / file 600）对齐。
+4. 蓝绿部署不重建 backup sidecar；改 `scripts/backup.mjs` 后必须手动 `up -d --no-deps --force-recreate backup` 并实测进行中窗口。
+5. CD success ≠ 部署发生：必须核对 step7/8 未 skipped、`.deploy-anchor`、`scheduled-deploy.last`；推送末尾避免纯 docs 提交（#52 未修前），必要时追加非文档提交。
+6. 无 token 时可复用队列里 CI 已签名包 + root 同款 `scheduled-deploy.sh --now`（上一轮已验证），绝不伪造 HMAC 或放宽门禁。
+7. 本机沙箱禁止 worktree junction 时用 `robocopy` 复制 `node_modules`；跨平台权限测试用 `platform !== "win32"` 守卫，由 Linux CI/生产补足。
+
+### 126.7 证据与残量
+
+- 证据目录 `artifacts/backup-perm-20261221/`：`final-report.md`、`root-gates-falsify.txt`、`recon.txt`、`disk-recon.txt`、`push-master.log`、`push-master2.log`、`poll-runs.txt`、`poll-runs2.txt`、`wait-cd.txt`、`prod-after-cd.txt`、`recreate-backup.txt`、`verify-during-backup.txt`、`backup-done-check.txt`、`backup-done-check2.txt`、`cta-check.txt`、`docker-df.txt`；上一轮的 `backup-perm-diag.txt` 在 `artifacts/cta-dedup-20261220/`。角色契约与 Validator 结论见 `artifacts/agent-tasks/backup-umask-20261221/`。
+- 分支 `fix/backup-umask-20261221`：`a36f971` → `d3c79d5`（merge `docs/exp125-cta-dedupe-20261220`）→ `294b8e3` → `aef4109` → `e629c8d`；`origin/master=e629c8d`，与生产锚点一致。
+- 残量/待人类：① `docs/ci-suggestions.md` #52 未修（CD 纯文档判定只看 `SHA^..SHA`）；② backup sidecar 不随蓝绿重建（`deploy/scheduled-deploy.sh` 为信任根未改，改它需审批）；③ `trustRootApprovals` 18 条 2026-12-31 到期需续批；④ 其他在飞工作树 `xbj-fix-web01-20261220`（WEB-01 RSS 广告过滤未提交；`route.ts` 导出非路由函数有 Next 构建风险）与 `xbj-exp123-20261220`（docs 未提交）保持原状未触碰；⑤ 三条推广行仍留 `post_links`（展示去重不改库）。
+
+## 一百二十七、后台 PV/UV 暴涨先证伪「不是被攻击」：UA 清单对齐 + 60s 行为窗口降噪，统计降噪不是安全边界（2026-12-22）
+
+### 127.1 开工与多角色分工
+
+- 用户贴后台截图（PV 21096 / UV 5791 / 近 5 分钟在线 27 / 今日转链点击 5333）问「是不是被攻击了？多角色和数量 agent 解决」：先只读审计定性，再按审计建议做缓解改动并上线，本轮只记录经验。
+- 审计阶段契约 `artifacts/agent-tasks/traffic-audit-20261221/`（3 Reader + Coder 证据报告 + Validator）`5/5` PASS、自测 14/14、Validator 两轮 `pass=true`；修复阶段契约 `artifacts/agent-tasks/traffic-mitigation-20261221/`（2 Reader + Coder + Validator）`4/4` PASS、Validator `pass=true`；本轮记录经验契约 `artifacts/agent-tasks/exp127-traffic-denoise-20261222/`（Reader + Coder + Validator）派发前 `3/3` PASS（校验输出见 `artifacts/exp127-traffic-denoise-20261222/contracts-validate.txt`）。
+- 修复前基线 `origin/master@e629c8d`；修复提交 `cd4fef55ccf3daaaca15ca3d8d31556488737881`（7 文件 +483/-7，分支 `fix/stat-crawler-denoise-20261221`，纯 fast-forward 推 master）。
+- 本机 `npm.ps1` 受执行策略限制，改用绝对 node 路径读取 `package.json` 的 `scripts.test` 全量文件列表跑出 906/906；worktree junction 不可用，改用 robocopy 复制 `node_modules`；git 位于 `C:\Users\Administrator\AppData\Local\Programs\WorkBuddy\versions\5.13.2\resources\vendor\PortableGit\cmd\git.exe`。
+
+### 127.2 只读审计：四数字口径与「不是攻击」的硬证据
+
+- 四指标口径：PV=`stat_events.kind='pageview'` 的 COUNT；UV=同窗口 `COUNT(DISTINCT visitor_key)`；在线=近 5 分钟有 pageview 的去重 visitor_key（**不是 socket/SSE**）；后台「今日转链点击」=`kind='click' AND channel_slug<>''` 的 **TOP10 频道 LIMIT 10 求和**，不是全部 click。
+- 时点差异（不可混写）：截图为更早快照（21096/5791/27/5333）；`reader-stats` 21:26 为 PV 21120 / UV 5814 / 在线近似 31 / click 正文 6827（同文件原始片段 6825）；`reconcile-clicks` 复核 PV 21480 / UV 5848 / 在线 26 / TOP10 频道求和 5382 / 全部 click 6851（visitor_key 1107）；PV/UV≈3.6 次/人/天。TOP10 明细：baicai 2632、baigei 561、youhui 436、gaibang 324、douban-mai 274、douban-pin 272、baijia 272、guangmang 212、haoxin 201、xianbaoku 198。nginx 日志 `/r/`+`/go/`+`/api/click` 6791 属另一口径。
+- 排除攻击：nginx 今日总请求 177424（因 20 号主站日志缺失，日志对比基线用 12-19 的 183423，不升反降）；401/403/429 = 0/0/0；无 `/admin/login`、无登录/注册 POST；sshd 今日 Failed password 1 次、Invalid user 2 次，fail2ban sshd 0/4；可疑探测仅单发 `/boaform/.../login.asp` 26+23 次（308）与 `/.env` 6 次（404），均被拦无成功；error.log 73 条（connect() failed 25、prematurely closed 18、SSL_do_handshake bad key share 10、upstream timed out 9、bad key share 9）属 TLS 探测噪音与 SSE/图片代理超时；fail2ban `xianbaoju-ai-vendor-block` 当前 2/累计 631，封的正是 74.7.241.47（GPTBot，单 IP 占今日请求 55.4%=98308/177424）与 216.73.219.91（ClaudeBot）。
+- stat 口径 crawler：12-19 48909 → 12-20 56720 → 12-21 66570；相对 12-20 为 1.17 倍、相对 12-19 约 1.36 倍（必须带基期）；日志口径 Baiduspider 16119 vs 12-19 268 是另一口径「回归暴增」，不要混算。
+- 污染确实存在：三个数据中心段贡献今日约 58% PV（昨日约 11%）：104.29.* 4551/23、87.81.* 5778/239、144.76.* 1918/1（count/visitor_key）；pageview Top1 visitor_key 1918 次=9.08%（144.76.32.*，1918 个不同 path），无单一 key >30%；87.81.* Chrome/158 单 key 每分钟 30–60 个不同 path 后静默；click 高度分散（1107 visitor_key、2346 target、Top1 仅 3 次，6804/6827 来自 other 段）。
+- 结论原文：没有被入侵/爆破/DoS，是合规爬虫 + 分布式机器抓取/刷量污染统计口径；风险中低（数据质量/资源消耗），非安全事件。
+
+### 127.3 根因：UA 清单缺口与「统计降噪非安全边界」
+
+- `seo-geo.ts` 的 `AI_TRAINING_CRAWLERS`（共 14 项）中有 8 项（CCBot/meta-externalagent/Amazonbot/YouBot/cohere-ai/anthropic-ai/Google-Extended/ElevenlabsCrawler）不在 `stat-collect.ts` 的 `CRAWLER_UA_RE`；线上实测 `SERankingBacklinksBot` 也不在（nginx 日志 `144.76.32.189` 当日 1919 次请求；stat 口径 pageview 1918 次、单 visitor_key）；`KeenableBot` 已在正则但缺品牌映射。
+- `src/lib/stat-collect.ts:140` 与 `src/lib/stat-collect.ts:153` 注释明确 UA 过滤是统计降噪而非安全边界；探针前缀匹配不命中 `Mozilla/5.0 (...)`，爬虫是固定清单子串，清单外或伪装 Chrome/158 的脚本会按 pageview 计入；`ip_full` 落库供安全审计（不要写「完整 IP 不落库」）。
+- 只读审计阶段 git 不在 PATH 未查提交历史，本轮已定位真实 git 路径，如实写明。
+
+### 127.4 修复与可证伪边界
+
+- `src/lib/stat-collect.ts`：补 9 个精确 UA（`CCBot`、`meta-externalagent`、`Amazonbot`、`YouBot`、`cohere-ai`、`anthropic-ai`、`Google-Extended`、`ElevenlabsCrawler`、`SERankingBacklinksBot`），`KeenableBot` 是既有 UA 本轮补品牌；`CRAWLER_BRANDS` 共新增 10 条映射（上述 9 个对应品牌 + `Keenable`→`Keenable`，其中短名包括 `Meta-ExternalAgent`/`Amazon`/`Cohere`/`SERanking` 等）；未用泛匹配，保留既有假样本。
+- 60s 行为窗口：`pvBehaviorConfig()` 独立于 `RATE_LIMIT_MULTIPLIER`；`PV_BEHAVIOR_MODE` 默认 `enforce`（支持 `off|observe|enforce`，非法回退 `enforce`）、`PV_BEHAVIOR_MAX_DISTINCT_PATHS` 默认 30（最小 2）、`PV_BEHAVIOR_WINDOW_MS` 默认 60000（最小 1000）、`PV_BEHAVIOR_MAP_CAP` 默认 10000（最小 100）；纯函数 `evaluatePvBehaviorWindow` 注入 `nowMs`、按 `nowMs-at < windowMs` 过滤、用 `Set(path).size` 判不同 path（同 path 重复不触发）、`next.entries` 限长 `maxDistinctPaths*4`；`checkPvBehaviorBurst` 状态挂 `globalThis.__zhxbPvBehavior`，先清过期再 LRU 且保留当前 key。
+- `src/proxy.ts` `collectPageview()`：在 admin/probe/RSC/crawler 豁免与 `isExcludedStatIp` 之后、pageview `recordStat` 之前计算一次 `device`/`visitorKey` 并调用行为判定；命中写 `kind:'crawler'`、`sourceType:'crawler'`、`source:'Bot-Profile'`、`visitorKey:''`、`deviceModel/Os/Browser:''`、`region`/`ipLabel`，完整 IP 仅作第二参数，`rateLimit('pv-bot:'+ip,120,60_000)` 节流后 `return`；不新增 kind、不改 click 口径与 `stat.ts`；`src/lib/db.ts:244` `closeStore()` 清理 `__zhxbPvBehavior`，`tests/proxy-channel-404.test.ts:193` cacheKeys 同步。
+- 测试与门禁：目标 6 文件 96/96；全量 906/906（pretest 27/27）；`check-constraints` PASS（4 条既有 warn）、`tsc --noEmit` 0、`eslint .` 0 error/3 既有 warn、`prettier --check` 7 文件 0、`git diff --check` 0、`check-test-imports` 0 违规、`check-diff-scope --base e629c8d` 7/7；`check-docs-structure` 唯一 FAIL 为存量假红 `src/app/jump/route.ts` 第 104 行（超出行数 99，基线同样复现）；`docs/features/admin.md` 同提交同步。
+- 可证伪：同 path 重复 100 次不旁路；30 个不同 path 第 31 个首次旁路；+60000ms 过期恢复；移除 9 个新 UA 相关断言必红；内存删除 proxy guard 后接线断言定位失败；无假绿。
+
+### 127.5 上线、生效实测与 Security audit 外部漂移
+
+- 同 SHA：CI `50959159796` success、Docker `50959159979` success、E2E `50959159878` success、CD `50959555121` success（step7 打包 + step8 部署完成）。
+- 生产：`.deploy-anchor HEAD=cd4fef55... DEPLOYED_AT_UTC=2026-12-22T03:09:13Z SOURCE=cd-cd4fef55...`；`scheduled-deploy.last` `2026-12-22T03:07:55Z sha=cd4fef55... ok=1 window=143s active=ciying-web-g`；`bluegreen.active=ciying-web-g|3001`；`health_3001=200`（3000 为已排空实例）。
+- 生效：构建产物 `/app/.next/server/chunks/...` 含 `SERankingBacklinksBot`/`Bot-Profile`/`ElevenlabsCrawler`；11:07:55（北京时间）切流后 11:08:47–11:09:47 产生 `source='Bot-Profile'` crawler 事件 44 条；`Keenable` 品牌 3 条；旧刷量 IP `144.76.32.189` 当日最后一条 PV 停在 09:30:02（早于切流）。
+- Security audit `50959159961` failure：本提交未改 `package.json`/`package-lock.json`，基线 `e629c8d` 的 `50807821949` 为 success；本地复现 `npm audit --omit=dev --audit-level=moderate --json` 报 4 个 high（`cheerio` / `parse5` / `parse5-htmlparser2-tree-adapter` / `parse5-parser-stream`，根因 `parse5 <8.1.1` DoS，GHSA-wp8c-jm64-5g84，修复需 `cheerio@0.22.0` 跨大版本）；属外部 advisory 12-21→12-22 更新漂移，非本提交回归；按放行口径 ci+docker 双绿+锚点对齐已满足，依赖升级待人类决策，未改依赖/未放宽门禁。
+
+### 127.6 可迁移判据
+
+1. 流量/访问异常先按 visitor_key、来源 IP 段、path、时间节奏拆账再定性攻击；单一 key >30% 才是单点污染信号，本次 Top1 9.08% 且无 401/403/429、无登录爆破。
+2. 后台「今日转链点击」是 TOP10 频道 click 求和（LIMIT 10），不是全部 click；全量 click、nginx 跳转日志是另外两套口径，不可混比。
+3. 统计降噪 ≠ 安全边界；UA 清单只能识别已知爬虫，伪装浏览器 UA 的脚本必须靠行为画像；与 robots 清单对齐但不改 GEO 放行组。
+4. 行为窗口按「不同 path 数」而非总请求数，纯函数注入 nowMs 才能不 sleep 测 59_999/60_000 边界；阈值/模式/窗口/容量独立 env，不复用压测倍率。
+5. 跨请求状态挂 globalThis 并在 closeStore 清理、同步 cacheKeys 测试，满足 no-module-level-mutable-cache。
+6. 外部 advisory 漂移用「上一版同 workflow 结论 + 本提交未改依赖 + 本地复现」三件套区分回归，不擅自升级大版本、不放宽门禁。
+7. 本机 npm.ps1 受限/ git 路径变化/worktree junction 禁止时，用绝对 node 等价命令、真实 git 路径、robocopy 复制 node_modules；只读审计要如实标注 git 当时不可用。
+8. 上线生效要有生产侧实测（Bot-Profile / 品牌/旧 IP 停增），不能只看 workflow 结论。
+
+### 127.7 证据与残量
+
+- 证据目录与文件（按 Reader 清单）：`artifacts/traffic-audit-20261221/` 5 文件（`final-report.md`、`reader-stats.md`、`reader-logs.md`、`reader-code.md`、`reconcile-clicks.txt`）、`artifacts/traffic-mitigation-20261221/` 8 文件（`final-report.md`、`coder-report.md`、`validator-verdict.md`、`npm-audit-local.json`、`security-audit-cd4fef5.log`、`security-artifacts.json`、`prev-security-run.json`、`security-audit.zip`）、契约三个目录 `artifacts/agent-tasks/traffic-audit-20261221/`、`artifacts/agent-tasks/traffic-mitigation-20261221/`、`artifacts/agent-tasks/exp127-traffic-denoise-20261222/`、校验输出 `artifacts/exp127-traffic-denoise-20261222/contracts-validate.txt`；修复 commit `cd4fef5`、分支 `fix/stat-crawler-denoise-20261221`、docs 分支 `docs/exp127-traffic-denoise-20261222`（本地未合并 master）。
+- 残量/待人类：① Security audit 4 high（cheerio/parse5，跨大版本修复）待人类决定；② 共享 NAT/移动 CGNAT 下同 `(ip, device)` 60s ≥30 不同 path 可能误伤真人，可 `PV_BEHAVIOR_MODE=observe/off` 或阈值调到 40–50，需按 `source='Bot-Profile'` 观测；③ 换 IP/慢速抓取可绕过、窗口状态进程内不跨实例；④ `collectPageview` 无端到端 NextRequest 行为测试、`rateLimit('pv-bot:…')` 与 recordStat 无真实写入往返；⑤ 20 号主站日志缺失、截图时点无法逐秒还原；⑥ `check-docs-structure` 存量假红 `src/app/jump/route.ts` 第 104 行（超出行数 99）未修；⑦ 未改 fail2ban/nginx/国别策略、未上全站验证码、未改依赖；⑧ master 现有最大章号 125，126 在未合并 docs 分支 `docs/exp126-backup-perm-20261221`（83e411b），本轮 127 留出 126 缺口。

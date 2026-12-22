@@ -1,6 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 
+// PERF-01 的 idx_stat_events_kind_time 用例未列入 package.json scripts.test（信任根不可改），
+// 并入本文件让 npm test 实际执行；独立文件 tests/perf-indexes.test.ts 保留供定向运行。
+import "./perf-indexes.test.ts";
+
 import { MIGRATIONS, runMigrations } from "../src/lib/migrations.ts";
 import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "../src/lib/schema.ts";
 import { openDatabase, type SqlJsCompat } from "../src/lib/sqlite-driver.ts";

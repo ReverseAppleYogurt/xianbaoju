@@ -3,7 +3,7 @@
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { addComment, commentExistsRecent, toggleFavorite } from "@/lib/queries";
+import { addCommentIfNotRecent, toggleFavorite } from "@/lib/queries";
 import { currentUser } from "@/lib/user-auth";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
@@ -75,11 +75,10 @@ export async function addCommentAction(
   if (authorProblem) return fail(authorProblem, fields);
   const contentProblem = findContentProblem(content);
   if (contentProblem) return fail(contentProblem, fields);
-  if (await commentExistsRecent(postId, content, 10)) {
+  // 去重检查与写入必须在同一同步事务里（CON-01）：先查后写之间有 await，并发两次会各插一行
+  if (!(await addCommentIfNotRecent(postId, author, content, 10))) {
     return fail("10 分钟内已发表过相同评论。", fields);
   }
-
-  await addComment(postId, author, content);
   revalidatePath(`/p/${postId}`);
   return { ok: true };
 }

@@ -1,6 +1,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { register } from "node:module";
 import { judgePost, isPriceAnomaly, hasBadLink, type AiJudge } from "../src/lib/auto-review.ts";
+import { stampMinutesAgo } from "../src/lib/format.ts";
 
 const base = { platform: "", price: null as number | null, content: "" };
 
@@ -181,5 +187,117 @@ test("【价格】标注是硬信号：采集线报常见格式自动放行", as
     const v = await judgePost({ ...base, title, content: "", price: null });
     assert.equal(v.action, "approve", `【价格】应自动放行：${title}`);
     assert.equal(v.signal.deal, true);
+  }
+});
+
+/* ---------- 2026-12-22 CON-02 并发互斥回归 ---------- */
+
+test("并发互斥：同时触发两轮自审只调用一次 AI、只写一条审计日志（CON-02）", async () => {
+  // auto-review-runner.ts 内部 import 无扩展名（./db 等），必须注册 loader 后再动态加载
+  register("./support/loader.mjs", import.meta.url);
+
+  const tmpDir = path.join(os.tmpdir(), `zhxb-autoreview-${process.pid}-${Date.now()}`);
+  const dbFile = path.join(tmpDir, "test.db");
+  const envKeys = [
+    "DB_PATH",
+    "SEED_DEMO",
+    "AUTO_REVIEW_ENABLED",
+    "AUTO_REVIEW_MODE",
+    "AUTO_REVIEW_LIMIT",
+    "AI_API_KEY",
+    "AI_BASE_URL",
+    "AI_MODEL",
+    "PREPUBLISH_MANUAL_REVIEW",
+  ] as const;
+  const savedEnv: Record<string, string | undefined> = {};
+  for (const key of envKeys) savedEnv[key] = process.env[key];
+
+  let aiCalls = 0;
+  const server = http.createServer((req, res) => {
+    if (req.method === "POST" && req.url === "/v1/chat/completions") {
+      aiCalls += 1;
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { content: "approve" } }] }));
+      });
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  let db: typeof import("../src/lib/db.ts") | undefined;
+  try {
+    fs.mkdirSync(tmpDir, { recursive: true });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+    const addr = server.address();
+    assert.ok(addr && typeof addr === "object", "本地 AI stub 应拿到监听端口");
+    const port = addr.port;
+
+    process.env.DB_PATH = dbFile;
+    delete process.env.SEED_DEMO;
+    delete process.env.PREPUBLISH_MANUAL_REVIEW;
+    delete process.env.AUTO_REVIEW_LIMIT;
+    delete process.env.AI_MODEL;
+    process.env.AUTO_REVIEW_ENABLED = "1";
+    process.env.AUTO_REVIEW_MODE = "shadow";
+    process.env.AI_API_KEY = "dummy";
+    process.env.AI_BASE_URL = `http://127.0.0.1:${port}/v1`;
+
+    db = await import("../src/lib/db.ts");
+    const runner = await import("../src/lib/auto-review-runner.ts");
+    const channel = await db.one<{ id: number }>("SELECT id FROM channels ORDER BY id ASC LIMIT 1");
+    assert.ok(channel && channel.id > 0, "新库应有默认频道");
+    const at = stampMinutesAgo(0);
+    // 模糊标题 + 无价格：规则层判 keep 并交给 AI 复判（走 /chat/completions）
+    await db.insert(
+      `INSERT INTO posts (channel_id, title, content, source_name, source_url, platform,
+         price, status, is_pinned, is_ad, hot, pv, published_at, fingerprint, created_at)
+       VALUES (?, ?, ?, '测试源', '', '', NULL, 'draft', 0, 0, 0, 0, ?, ?, ?)`,
+      [
+        channel.id,
+        "森马官方旗舰店羽绒服合集男女同款冬季保暖外套",
+        "信息不足待 AI 复判",
+        at,
+        `autoreview-race-${Date.now()}`,
+        at,
+      ]
+    );
+    const pending = await db.one<{ c: number }>(
+      `SELECT COUNT(*) AS c FROM posts WHERE status = 'draft' AND reviewed_at = ''`
+    );
+    assert.equal(Number(pending?.c ?? 0), 1, "应恰好有 1 条待审 draft");
+
+    const [first, second] = await Promise.all([
+      runner.runAutoReviewOnce(true),
+      runner.runAutoReviewOnce(true),
+    ]);
+    assert.equal(aiCalls, 1, "并发两轮自审只应调用一次 AI（无互斥时会变成 2 次）");
+    assert.equal(
+      await db
+        .one<{ c: number }>("SELECT COUNT(*) AS c FROM auto_review_log")
+        .then((row) => Number(row?.c ?? 0)),
+      1,
+      "并发两轮只应写一条审计日志"
+    );
+    assert.equal(
+      [first, second].filter((r) => r.scanned > 0).length,
+      1,
+      "只有拿到锁的一轮会扫描，另一轮直接返回空结果"
+    );
+    assert.equal(first.mode, "shadow");
+    assert.equal(second.mode, "shadow");
+    assert.equal(first.engine, "rule+ai");
+  } finally {
+    if (db) await db.closeStore();
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections?.();
+    });
+    for (const key of envKeys) {
+      if (savedEnv[key] === undefined) delete process.env[key];
+      else process.env[key] = savedEnv[key];
+    }
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
