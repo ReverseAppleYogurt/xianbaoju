@@ -739,9 +739,7 @@ export const MIGRATIONS: Migration[] = [
     // 启动时必应用本条补齐索引，不会因 guard 命中跳过整段 sql。
     version: 44,
     name: "stat_events_kind_time_index",
-    sql: [
-      `CREATE INDEX IF NOT EXISTS idx_stat_events_kind_time ON stat_events (kind, created_at)`,
-    ],
+    sql: [`CREATE INDEX IF NOT EXISTS idx_stat_events_kind_time ON stat_events (kind, created_at)`],
   },
 ];
 

@@ -72,7 +72,11 @@ test("全新库：SCHEMA_SQL 建出 (kind, created_at) 索引且 EXPLAIN 命中"
   db.raw.exec(POST_DEFAULTS_INDEX_SQL);
 
   assert.ok(indexNames(db, "stat_events").includes(INDEX_NAME), "新库缺少复合索引");
-  assert.deepEqual(indexColumns(db, INDEX_NAME), ["kind", "created_at"], "索引列序必须为 kind, created_at");
+  assert.deepEqual(
+    indexColumns(db, INDEX_NAME),
+    ["kind", "created_at"],
+    "索引列序必须为 kind, created_at"
+  );
 
   const plan = planText(db, KIND_TIME_QUERY);
   assert.match(plan, new RegExp(INDEX_NAME), `未按 kind+created_at 走索引：\n${plan}`);
@@ -87,7 +91,9 @@ test("已有库迁移：v43 老库缺该索引时应用 v44 补齐，重复运�
   assert.notEqual(legacy, SCHEMA_SQL, "应能从 SCHEMA_SQL 中摘除新索引以模拟老库");
   const db = openDatabase(":memory:");
   db.raw.exec(legacy);
-  db.raw.exec(`CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`);
+  db.raw.exec(
+    `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`
+  );
   for (let version = 1; version <= 43; version++) {
     db.run(`INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)`, [
       version,
@@ -95,7 +101,11 @@ test("已有库迁移：v43 老库缺该索引时应用 v44 补齐，重复运�
       "2026-12-22 00:00:00",
     ]);
   }
-  assert.equal(indexNames(db, "stat_events").includes(INDEX_NAME), false, "模拟老库初始不应有该索引");
+  assert.equal(
+    indexNames(db, "stat_events").includes(INDEX_NAME),
+    false,
+    "模拟老库初始不应有该索引"
+  );
 
   const first = await runMigrations(db as unknown as Database);
   assert.deepEqual(first.applied, [44], "老库必须应用 v44 补索引");
