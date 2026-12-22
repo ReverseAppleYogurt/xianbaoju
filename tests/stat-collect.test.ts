@@ -337,6 +337,68 @@ test("isCrawlerUserAgent：取证确证但漏网的爬虫标识已纳入，既�
   );
 });
 
+test("isCrawlerUserAgent ⇒ crawlerBrand 非空：清单内每个标识都有无空格短名", () => {
+  const src = fs.readFileSync(new URL("../src/lib/stat-collect.ts", import.meta.url), "utf8");
+  const matched = src.match(/const CRAWLER_UA_RE =\s*\/\(\?:([^/]+)\)\/i;/);
+  assert.ok(matched, "必须能解析 CRAWLER_UA_RE 标识清单");
+  const tokens = matched[1].split("|").map((token) => token.replace(/^\(\?:|\)$/g, ""));
+  assert.ok(tokens.length >= 50, "爬虫标识清单不应意外变空");
+  for (const token of tokens) {
+    const ua = `Mozilla/5.0 (compatible; ${token}/1.0)`;
+    assert.equal(collect.isCrawlerUserAgent(ua), true, token);
+    const brand = collect.crawlerBrand(ua);
+    assert.notEqual(brand, "", `${token} 缺少品牌短名`);
+    assert.ok(!brand.includes(" "), `${token} 品牌含空格：${brand}`);
+  }
+});
+
+test("新增 9 个精确爬虫 UA 与 KeenableBot 品牌对齐，既有假样本不误伤", () => {
+  const cases: Array<[string, string]> = [
+    ["Mozilla/5.0 (compatible; CCBot/2.0; +https://commoncrawl.org/faq/)", "CCBot"],
+    [
+      "meta-externalagent/1.1 (+https://developers.facebook.com/docs/sharing/webmasters/crawler)",
+      "Meta-ExternalAgent",
+    ],
+    [
+      "Mozilla/5.0 (compatible; Amazonbot/0.1; +https://developer.amazon.com/support/amazonbot)",
+      "Amazon",
+    ],
+    ["Mozilla/5.0 (compatible; YouBot/1.0; +https://you.com/youbot)", "YouBot"],
+    ["cohere-ai/1.0", "Cohere"],
+    ["Mozilla/5.0 (compatible; anthropic-ai/1.0)", "Anthropic"],
+    ["Google-Extended/1.0", "Google-Extended"],
+    ["ElevenlabsCrawler/1.0", "ElevenlabsCrawler"],
+    ["SERankingBacklinksBot/1.0", "SERanking"],
+    ["KeenableBot/1.0", "Keenable"],
+  ];
+  for (const [ua, brand] of cases) {
+    assert.equal(collect.isCrawlerUserAgent(ua), true, ua);
+    assert.equal(collect.crawlerBrand(ua), brand, ua);
+    assert.ok(brand.length > 0 && !brand.includes(" "), brand);
+  }
+  // 既有 6 个 AI_SEARCH_CRAWLERS 品牌映射不能漂移
+  assert.equal(collect.crawlerBrand("GPTBot/1.2"), "OpenAI");
+  assert.equal(collect.crawlerBrand("OAI-SearchBot/1.0"), "OpenAI");
+  assert.equal(collect.crawlerBrand("ChatGPT-User/1.0"), "ChatGPT-User");
+  assert.equal(collect.crawlerBrand("ClaudeBot/1.0"), "Anthropic");
+  assert.equal(collect.crawlerBrand("Claude-Web/1.0"), "Anthropic");
+  assert.equal(collect.crawlerBrand("PerplexityBot/1.0"), "Perplexity");
+  // 禁止泛匹配 bot/crawler：既有假样本与真人 UA 必须保持放行
+  for (const ua of [
+    null,
+    undefined,
+    "",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Safari/605.1",
+    "Mozilla/5.0 (compatible; MyBot curl/7.88.1)",
+    "nodejs-client/1.0",
+    "my-xianbaoju/1.0",
+  ]) {
+    assert.equal(collect.isCrawlerUserAgent(ua), false, String(ua));
+    assert.equal(collect.crawlerBrand(ua), "", String(ua));
+  }
+});
+
 test("crawlerBrand：命中品牌短名，非爬虫/空值返回空串（UA 原文不落库的前提）", () => {
   assert.equal(collect.crawlerBrand("Googlebot/2.1 (+http://www.google.com/bot.html)"), "Google");
   assert.equal(collect.crawlerBrand("Google-InspectionTool/1.0"), "Google");
@@ -702,5 +764,239 @@ test("proxy 采集路径：来源 IP 排除发生在取 IP 之后、pageview rec
     body,
     /if \(isExcludedStatIp\(ip, process\.env\.ADMIN_ALLOWED_IPS\)\) return;/,
     "判定必须是带 return 的早退，不能只调用不拦截"
+  );
+});
+
+const PV_BEHAVIOR_ENV_KEYS = [
+  "PV_BEHAVIOR_MODE",
+  "PV_BEHAVIOR_MAX_DISTINCT_PATHS",
+  "PV_BEHAVIOR_WINDOW_MS",
+  "PV_BEHAVIOR_MAP_CAP",
+] as const;
+
+async function withPvBehaviorEnv<T>(
+  values: Partial<Record<(typeof PV_BEHAVIOR_ENV_KEYS)[number], string | undefined>>,
+  fn: () => T
+): Promise<T> {
+  const saved: Record<string, string | undefined> = {};
+  for (const key of PV_BEHAVIOR_ENV_KEYS) saved[key] = process.env[key];
+  const g = globalThis as unknown as Record<string, unknown>;
+  const savedMap = g.__zhxbPvBehavior;
+  try {
+    delete g.__zhxbPvBehavior;
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    return await fn();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    delete g.__zhxbPvBehavior;
+    if (savedMap !== undefined) g.__zhxbPvBehavior = savedMap;
+  }
+}
+
+test("pvBehaviorConfig：默认 enforce/30/60s/10000，非法值回退且阈值不低于下限", async () => {
+  await withPvBehaviorEnv(
+    {
+      PV_BEHAVIOR_MODE: undefined,
+      PV_BEHAVIOR_MAX_DISTINCT_PATHS: undefined,
+      PV_BEHAVIOR_WINDOW_MS: undefined,
+      PV_BEHAVIOR_MAP_CAP: undefined,
+    },
+    () => {
+      assert.deepEqual(collect.pvBehaviorConfig(), {
+        mode: "enforce",
+        maxDistinctPaths: 30,
+        windowMs: 60_000,
+        mapCap: 10_000,
+      });
+    }
+  );
+
+  await withPvBehaviorEnv(
+    {
+      PV_BEHAVIOR_MODE: "observe",
+      PV_BEHAVIOR_MAX_DISTINCT_PATHS: "5",
+      PV_BEHAVIOR_WINDOW_MS: "2000",
+      PV_BEHAVIOR_MAP_CAP: "250",
+    },
+    () => {
+      assert.deepEqual(collect.pvBehaviorConfig(), {
+        mode: "observe",
+        maxDistinctPaths: 5,
+        windowMs: 2000,
+        mapCap: 250,
+      });
+    }
+  );
+
+  // 非法/非安全整数/低于下限一律回退默认值，且不受 RATE_LIMIT_MULTIPLIER 影响
+  for (const bad of ["", "abc", "1.5", "0", "1", "-3", "9007199254740992"]) {
+    await withPvBehaviorEnv(
+      {
+        PV_BEHAVIOR_MODE: "invalid-mode",
+        PV_BEHAVIOR_MAX_DISTINCT_PATHS: bad,
+        PV_BEHAVIOR_WINDOW_MS: bad,
+        PV_BEHAVIOR_MAP_CAP: bad,
+      },
+      () => {
+        assert.deepEqual(collect.pvBehaviorConfig(), {
+          mode: "enforce",
+          maxDistinctPaths: 30,
+          windowMs: 60_000,
+          mapCap: 10_000,
+        });
+      }
+    );
+  }
+  await withPvBehaviorEnv({ PV_BEHAVIOR_MAX_DISTINCT_PATHS: "2" }, () => {
+    assert.equal(collect.pvBehaviorConfig().maxDistinctPaths, 2);
+  });
+});
+
+test("evaluatePvBehaviorWindow：不同 path 达阈值旁路，同 path 重复不触发，注入 nowMs 决定 59_999/60_000 边界", () => {
+  const t0 = 1_700_000_000_000;
+  const input = { windowMs: 60_000, maxDistinctPaths: 3 };
+
+  // 同 path 重复 10 次只算 1 个不同 path，永不旁路
+  let same = collect.evaluatePvBehaviorWindow(undefined, {
+    path: "/",
+    nowMs: t0,
+    ...input,
+  });
+  assert.equal(same.bypass, false);
+  for (let i = 1; i <= 10; i += 1) {
+    same = collect.evaluatePvBehaviorWindow(same.next, {
+      path: "/",
+      nowMs: t0 + i * 1000,
+      ...input,
+    });
+    assert.equal(same.bypass, false, `同 path 第 ${i} 次重复不应旁路`);
+  }
+
+  // 3 个不同 path 未达阈值（窗口内先前只有 0/1/2 个不同 path），第 4 个触发
+  let state = collect.evaluatePvBehaviorWindow(undefined, {
+    path: "/p/1",
+    nowMs: t0,
+    ...input,
+  });
+  assert.equal(state.bypass, false);
+  state = collect.evaluatePvBehaviorWindow(state.next, {
+    path: "/p/2",
+    nowMs: t0 + 1000,
+    ...input,
+  });
+  assert.equal(state.bypass, false);
+  state = collect.evaluatePvBehaviorWindow(state.next, {
+    path: "/p/3",
+    nowMs: t0 + 2000,
+    ...input,
+  });
+  assert.equal(state.bypass, false);
+  state = collect.evaluatePvBehaviorWindow(state.next, {
+    path: "/p/4",
+    nowMs: t0 + 3000,
+    ...input,
+  });
+  assert.equal(state.bypass, true, "窗口内已有 3 个不同 path，当前请求应旁路");
+  // 单 key 内存上限 maxDistinctPaths * 4
+  assert.ok(state.next.entries.length <= input.maxDistinctPaths * 4);
+
+  // 59_999ms 仍在窗口内（2 个不同 path 命中阈值），60_000ms 全部过期
+  const boundaryState = {
+    entries: [
+      { path: "/a", at: t0 },
+      { path: "/b", at: t0 },
+    ],
+  };
+  assert.equal(
+    collect.evaluatePvBehaviorWindow(boundaryState, {
+      path: "/c",
+      nowMs: t0 + 59_999,
+      windowMs: 60_000,
+      maxDistinctPaths: 2,
+    }).bypass,
+    true,
+    "59_999ms 未过期，应判定旁路"
+  );
+  assert.equal(
+    collect.evaluatePvBehaviorWindow(boundaryState, {
+      path: "/c",
+      nowMs: t0 + 60_000,
+      windowMs: 60_000,
+      maxDistinctPaths: 2,
+    }).bypass,
+    false,
+    "60_000ms 已过期，应放行"
+  );
+});
+
+test("checkPvBehaviorBurst：off/observe/enforce 与不同 visitor_key 窗口互不串味", async () => {
+  const t0 = 1_700_000_000_000;
+  const env = {
+    PV_BEHAVIOR_MAX_DISTINCT_PATHS: "3",
+    PV_BEHAVIOR_WINDOW_MS: "60_000",
+  };
+
+  await withPvBehaviorEnv({ ...env, PV_BEHAVIOR_MODE: "off" }, () => {
+    for (const path of ["/p/1", "/p/2", "/p/3", "/p/4"]) {
+      assert.equal(collect.checkPvBehaviorBurst("vk-off", path, t0).bypass, false);
+    }
+    const g = globalThis as unknown as Record<string, unknown>;
+    assert.equal(g.__zhxbPvBehavior, undefined, "off 模式不得创建状态");
+  });
+
+  await withPvBehaviorEnv({ ...env, PV_BEHAVIOR_MODE: "observe" }, () => {
+    for (const path of ["/p/1", "/p/2", "/p/3", "/p/4"]) {
+      assert.equal(collect.checkPvBehaviorBurst("vk-observe", path, t0).bypass, false);
+    }
+    const g = globalThis as unknown as Record<string, unknown>;
+    const map = g.__zhxbPvBehavior as Map<string, { entries: Array<{ path: string; at: number }> }>;
+    assert.equal(map.get("vk-observe")?.entries.length, 4, "observe 仍须更新状态");
+  });
+
+  await withPvBehaviorEnv({ ...env, PV_BEHAVIOR_MODE: "enforce" }, () => {
+    for (const path of ["/p/1", "/p/2", "/p/3"]) {
+      assert.equal(collect.checkPvBehaviorBurst("vk-a", path, t0).bypass, false);
+    }
+    assert.equal(collect.checkPvBehaviorBurst("vk-a", "/p/4", t0).bypass, true);
+    // 另一个 visitor_key 的窗口完全独立
+    assert.equal(collect.checkPvBehaviorBurst("vk-b", "/p/1", t0).bypass, false);
+    assert.equal(collect.checkPvBehaviorBurst("vk-b", "/p/2", t0).bypass, false);
+    // 只存派生 visitor_key 与 path/at，不落原始 IP/UA
+    const g = globalThis as unknown as Record<string, unknown>;
+    const map = g.__zhxbPvBehavior as Map<string, unknown>;
+    assert.deepEqual([...map.keys()], ["vk-a", "vk-b"]);
+    assert.ok(!JSON.stringify([...map.values()]).includes("203.0.113.9"));
+  });
+});
+
+test("checkPvBehaviorBurst：mapCap 满时先清过期桶再 LRU 淘汰且保留当前 key", async () => {
+  const t0 = 1_700_000_000_000;
+  await withPvBehaviorEnv(
+    {
+      PV_BEHAVIOR_MODE: "enforce",
+      PV_BEHAVIOR_MAX_DISTINCT_PATHS: "2",
+      PV_BEHAVIOR_WINDOW_MS: "60_000",
+      PV_BEHAVIOR_MAP_CAP: "100",
+    },
+    () => {
+      const g = globalThis as unknown as Record<string, unknown>;
+      assert.equal(collect.checkPvBehaviorBurst("vk-current", "/", t0).bypass, false);
+      for (let i = 0; i < 99; i += 1) {
+        assert.equal(collect.checkPvBehaviorBurst(`vk-old-${i}`, "/", t0).bypass, false);
+      }
+      const map = g.__zhxbPvBehavior as Map<string, unknown>;
+      assert.equal(map.size, 100);
+      assert.equal(map.has("vk-current"), true);
+      // 全部过期桶在新一次访问时清掉，当前 key 保留
+      assert.equal(collect.checkPvBehaviorBurst("vk-current", "/", t0 + 60_000).bypass, false);
+      assert.equal(map.size, 1);
+      assert.equal(map.has("vk-current"), true);
+    }
   );
 });

@@ -241,6 +241,7 @@ export async function closeStore(): Promise<void> {
   delete g.__zhxbLocks; // src/lib/lock.ts：进程内锁表
   delete g.__zhxbCaptchaFail; // src/lib/captcha-backoff.ts：验证码失败退避计数
   delete g.__zhxbSsePerIp; // src/app/api/feed/stream/route.ts：SSE 每 IP 计数
+  delete g.__zhxbPvBehavior; // src/lib/stat-collect.ts：PV 60s 行为窗口
   // proxy 只读句柄与 store 同属跨请求单例：换库/测试隔离时必须 close 并摘掉，
   // 否则 proxy 仍打旧库文件（Windows 上还会删库 EBUSY）。清理必须在 early return 之前。
   const proxyHandle = globalProxyDb.__zhxbProxyDb;

@@ -46,3 +46,31 @@ test("爬虫事件不写访客键（避免 PII 与 UV 污染）", () => {
   );
   assert.match(block, /visitorKey:\s*""/, "crawler 事件的 visitorKey 必须为空串");
 });
+
+test("60s 行为窗口旁路：在 admin/IP 排除之后、pageview recordStat 之前早退，写 crawler/Bot-Profile", () => {
+  const start = src.indexOf("function collectPageview");
+  assert.ok(start > 0, "找不到 collectPageview");
+  const nextFn = src.indexOf("\nfunction ", start + 20);
+  const body = nextFn > 0 ? src.slice(start, nextFn) : src.slice(start);
+
+  const excludeIdx = body.indexOf("isExcludedStatIp(ip, process.env.ADMIN_ALLOWED_IPS)");
+  const behaviorIdx = body.indexOf("checkPvBehaviorBurst(visitorKey, pathname)");
+  const pageviewIdx = body.indexOf('kind: "pageview"');
+  const recordIdx = body.indexOf("void recordStat(", excludeIdx);
+  assert.ok(excludeIdx >= 0 && behaviorIdx >= 0 && pageviewIdx >= 0 && recordIdx >= 0);
+  assert.ok(excludeIdx < behaviorIdx, "行为判定必须发生在来源 IP 排除之后");
+  assert.ok(behaviorIdx < recordIdx && behaviorIdx < pageviewIdx, "行为判定必须早于 pageview 写入");
+
+  const block = body.slice(body.indexOf("if (checkPvBehaviorBurst", excludeIdx), pageviewIdx);
+  assert.match(block, /if \(checkPvBehaviorBurst\(visitorKey, pathname\)\.bypass\) \{/);
+  assert.match(block, /kind:\s*"crawler"/, "旁路事件不得新增 kind");
+  assert.match(block, /sourceType:\s*"crawler"/);
+  assert.match(block, /source:\s*"Bot-Profile"/);
+  assert.match(block, /visitorKey:\s*""/, "旁路事件不得写访客键");
+  assert.match(block, /rateLimit\(`pv-bot:\$\{ip\}`, 120, 60_000\)/);
+  assert.match(block, /return;/, "命中必须早退，不能继续写 pageview");
+  // IP 排除之后的 pageview 路径里 device 与 visitorKey 只计算一次并复用
+  const pvPath = body.slice(excludeIdx);
+  assert.equal(pvPath.match(/makePageviewVisitorKey\(/g)?.length, 1);
+  assert.equal(pvPath.match(/classifyDevice\(ua\)/g)?.length, 1);
+});

@@ -153,7 +153,7 @@ export function isProbeUserAgent(ua: string | null | undefined): boolean {
  * 只按 UA 子串判断，匹配的都是公开爬虫标识；伪造 UA 仍可写入，属统计降噪非安全边界。
  */
 const CRAWLER_UA_RE =
-  /(?:Googlebot|Baiduspider|Bingbot|YandexBot|DuckDuckBot|Sogou|360Spider|YisouSpider|Slurp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|Bytespider|bingpreview|Google-InspectionTool|Google-Read-Aloud|chrome-lighthouse|GTmetrix|UptimeRobot|Datadog|NewRelicPinger|StatusCake|Pingdom|GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|PerplexityBot|Perplexity-User|meta-webindexer|CensysInspect|KeenableBot)/i;
+  /(?:Googlebot|Baiduspider|Bingbot|YandexBot|DuckDuckBot|Sogou|360Spider|YisouSpider|Slurp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|Bytespider|bingpreview|Google-InspectionTool|Google-Read-Aloud|chrome-lighthouse|GTmetrix|UptimeRobot|Datadog|NewRelicPinger|StatusCake|Pingdom|GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|PerplexityBot|Perplexity-User|meta-webindexer|CensysInspect|KeenableBot|CCBot|meta-externalagent|Amazonbot|YouBot|cohere-ai|anthropic-ai|Google-Extended|ElevenlabsCrawler|SERankingBacklinksBot)/i;
 export function isCrawlerUserAgent(ua: string | null | undefined): boolean {
   if (!ua) return false;
   return CRAWLER_UA_RE.test(ua.trim());
@@ -201,12 +201,125 @@ const CRAWLER_BRANDS: Array<[RegExp, string]> = [
   [/pingdom/i, "Pingdom"],
   [/meta-webindexer/i, "Meta"],
   [/censysinspect/i, "Censys"],
+  [/keenablebot/i, "Keenable"],
+  [/ccbot/i, "CCBot"],
+  [/meta-externalagent/i, "Meta-ExternalAgent"],
+  [/amazonbot/i, "Amazon"],
+  [/youbot/i, "YouBot"],
+  [/cohere-ai/i, "Cohere"],
+  [/anthropic-ai/i, "Anthropic"],
+  [/google-extended/i, "Google-Extended"],
+  [/elevenlabscrawler/i, "ElevenlabsCrawler"],
+  [/serankingbacklinksbot/i, "SERanking"],
 ];
 
 export function crawlerBrand(ua: string | null | undefined): string {
   if (!ua) return "";
   const hit = CRAWLER_BRANDS.find(([re]) => re.test(ua));
   return hit ? hit[1] : "";
+}
+
+/**
+ * 60s 行为窗口：拦截伪装成浏览器的脚本抓取（短时扫大量不同真实路由），
+ * 不增长 PV/UV，命中后由 proxy 侧写一条 crawler/Bot-Profile 旁路事件。
+ * 与 RATE_LIMIT_MULTIPLIER 完全独立：压测放大限流倍数不得放宽本判定。
+ */
+export type PvBehaviorMode = "off" | "observe" | "enforce";
+export type PvBehaviorConfig = {
+  mode: PvBehaviorMode;
+  windowMs: number;
+  maxDistinctPaths: number;
+  mapCap: number;
+};
+export type PvBehaviorWindowState = { entries: Array<{ path: string; at: number }> };
+export type PvBehaviorWindowInput = {
+  path: string;
+  nowMs: number;
+  windowMs: number;
+  maxDistinctPaths: number;
+};
+export type PvBehaviorWindowResult = { bypass: boolean; next: PvBehaviorWindowState };
+
+function safeIntEnv(name: string, fallback: number, min: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isSafeInteger(raw) && raw >= min ? raw : fallback;
+}
+
+export function pvBehaviorConfig(): PvBehaviorConfig {
+  const rawMode = (process.env.PV_BEHAVIOR_MODE ?? "enforce").trim().toLowerCase();
+  const mode: PvBehaviorMode =
+    rawMode === "off" || rawMode === "observe" || rawMode === "enforce" ? rawMode : "enforce";
+  return {
+    mode,
+    maxDistinctPaths: safeIntEnv("PV_BEHAVIOR_MAX_DISTINCT_PATHS", 30, 2),
+    windowMs: safeIntEnv("PV_BEHAVIOR_WINDOW_MS", 60_000, 1000),
+    mapCap: safeIntEnv("PV_BEHAVIOR_MAP_CAP", 10_000, 100),
+  };
+}
+
+/**
+ * 纯函数：先按注入的 nowMs 过滤过期项，再算窗口内不同 path 数；
+ * 达到阈值即旁路。nowMs 必须注入（禁止内部 Date.now()），便于不 sleep 测边界。
+ */
+export function evaluatePvBehaviorWindow(
+  state: PvBehaviorWindowState | undefined,
+  input: PvBehaviorWindowInput
+): PvBehaviorWindowResult {
+  const { path, nowMs, windowMs, maxDistinctPaths } = input;
+  const fresh = (state?.entries ?? []).filter((entry) => nowMs - entry.at < windowMs);
+  const distinct = new Set(fresh.map((entry) => entry.path));
+  const bypass = distinct.size >= maxDistinctPaths;
+  const maxEntries = Math.max(1, maxDistinctPaths) * 4;
+  const entries = [...fresh, { path, at: nowMs }];
+  const next = { entries: entries.length > maxEntries ? entries.slice(-maxEntries) : entries };
+  return { bypass, next };
+}
+
+const PV_BEHAVIOR_GLOBAL_KEY = "__zhxbPvBehavior";
+type PvBehaviorGlobal = {
+  __zhxbPvBehavior?: Map<string, PvBehaviorWindowState>;
+};
+
+/**
+ * 按派生 visitor_key 维护行为窗口，不存原始 IP/UA。
+ * off 直接放行；observe 只更新状态不旁路；enforce 命中才旁路。
+ * 容量满时先按窗口清过期桶，再按访问顺序 LRU 淘汰且保留当前 key。
+ */
+export function checkPvBehaviorBurst(
+  visitorKey: string,
+  path: string,
+  nowMs: number = Date.now()
+): { bypass: boolean } {
+  const config = pvBehaviorConfig();
+  if (config.mode === "off") return { bypass: false };
+
+  const g = globalThis as unknown as PvBehaviorGlobal;
+  const map = g.__zhxbPvBehavior ?? new Map<string, PvBehaviorWindowState>();
+  g[PV_BEHAVIOR_GLOBAL_KEY] = map;
+
+  const { bypass, next } = evaluatePvBehaviorWindow(map.get(visitorKey), {
+    path,
+    nowMs,
+    windowMs: config.windowMs,
+    maxDistinctPaths: config.maxDistinctPaths,
+  });
+  // Map.set 已存在的 key 不改变顺序，显式 delete+set 才算一次访问
+  map.delete(visitorKey);
+  map.set(visitorKey, next);
+
+  for (const [key, bucket] of map) {
+    if (key === visitorKey) continue;
+    const last = bucket.entries[bucket.entries.length - 1];
+    if (!last || nowMs - last.at >= config.windowMs) map.delete(key);
+  }
+  if (map.size > config.mapCap) {
+    for (const key of map.keys()) {
+      if (map.size <= config.mapCap) break;
+      if (key === visitorKey) continue;
+      map.delete(key);
+    }
+  }
+  return { bypass: config.mode === "enforce" && bypass };
 }
 
 /**

@@ -47,6 +47,12 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - **已按用户确认收口（2026-12-03）**：`src/lib/queries.ts` 的 `trackClick()` 在三处业务写入（`link_clicks` / `post_links.clicks` / `posts.pv`）前复用 `isExcludedStatIp(meta?.ip ?? "", process.env.ADMIN_ALLOWED_IPS)` 早退，命中本机/私网或 admin 白名单来源时三处写入与 `recordStat` 均不执行；前台点击数/热榜现与访客数据统计同口径排除，历史累计值不回滚，改前基线快照见 `artifacts/click-counters-before-01f75f2.json`。历史累计值不回滚，但后台累计点击卡片与详情页转链次数已改用干净口径（历史值另以小字展示）；热榜排序改用 clean 窗口与 `pv_clean`，历史行不参与主展示与 score。`recordStat` 仍是所有 `stat_events` 的唯一写入口，完整 IP 仍只作为第二参数传给它，不进事件对象或日志；无 IP / 公网非 admin IP 行为不变。
 - **转链点击标注**：地图新增 `clickRows` 可选 prop（`src/components/admin-region-map.tsx`，不传时转链点击相关渲染与文案与旧版完全一致；轮廓精细化是独立改动，对所有调用方生效），数据来自独立查询 `statRegionClicks()`（`src/lib/stat.ts`）：同今日窗口只按 `kind='click'` 聚合，`region=''` 归 `unknown`；生产 click 的 `target_type` 恒为 `'post'`，**不要**按 `target_type='link'` 过滤（会得 0 行）。click 的 `region` 只有 `classifyRegion` 的大区枚举，PV 才是省市级——文字明细标题写明「按大区粗分；与 PV 的省市口径不同」，地图图例只标注「转链点击（数字徽标）」，避免两个粒度被读成同一口径。徽标以 click 自身落点为锚（`planClickBadges()`，`src/lib/geo-map-data.ts`），**不能**按 PV 点的 key 过滤 click：GeoIP 可用时 PV 是省市 key、click 是大区 `coarse:*` key，两套命名空间无交集，按 PV 点过滤会让标注在生产上恒不渲染（有交叉粒度纯函数测试守护）。查询失败 `warn` 后返回 `[]`，不让后台整体 500。
 
+### UA 清单与 60s 行为窗口降噪（2026-12-21）
+
+- **双通道采集/排除**（`src/lib/stat-collect.ts` + `src/proxy.ts` 的 `collectPageview`）：① 精确 UA 清单 `CRAWLER_UA_RE`（在既有搜索引擎/AI 引用爬虫之上补齐 `CCBot`、`meta-externalagent`、`Amazonbot`、`YouBot`、`cohere-ai`、`anthropic-ai`、`Google-Extended`、`ElevenlabsCrawler`、`SERankingBacklinksBot` 与 `KeenableBot` 品牌），命中后写 `crawler` 事件、`source=crawlerBrand(ua)`，每 IP 120/min 节流；只按精确子串，禁止泛匹配 `/bot|crawler/i`（会误伤 `Mozilla/5.0 (compatible; MyBot curl/7.88.1)` 等既有假样本）。`isCrawlerUserAgent(ua) ⇒ crawlerBrand(ua) !== ""` 由测试逐 token 守护。② 60s 行为窗口 `checkPvBehaviorBurst(visitorKey, pathname)`，位于 `isExcludedStatIp` 之后、pageview `void recordStat(` 之前；按派生 `visitor_key` 统计窗口内不同真实 path 数，达阈值即早退、不增长 PV/UV，写 `kind='crawler'`、`sourceType='crawler'`、`source='Bot-Profile'`、`visitorKey=''` 旁路事件（`rateLimit('pv-bot:' + ip, 120, 60_000)` 节流，完整 IP 仅作 `recordStat` 第二参数），状态挂 `globalThis.__zhxbPvBehavior` 且由 `closeStore()` 清零。
+- **阈值与环境变量**（独立于 `RATE_LIMIT_MULTIPLIER`，压测放大不会放宽本判定）：`PV_BEHAVIOR_MODE=off|observe|enforce`（默认 `enforce`）、`PV_BEHAVIOR_MAX_DISTINCT_PATHS`（默认 `30`，最小 `2`）、`PV_BEHAVIOR_WINDOW_MS`（默认 `60000`，最小 `1000`）、`PV_BEHAVIOR_MAP_CAP`（默认 `10000`，最小 `100`）。非法/非安全整数回退默认值；`off` 直接放行且不分配状态，`observe` 只更新窗口不旁路，`enforce` 才旁路。`evaluatePvBehaviorWindow` 注入 `nowMs` 纯函数判定（先按 `now - at < windowMs` 过滤过期项，再算不同 path 数），窗口边界由单测覆盖。
+- **口径边界**：`crawler` 与 `Bot-Profile` 旁路均不进 `stat_daily`，不改 `click` 口径（`trackClick()` 的三处业务计数与 `link_clicks` 明细保持原样），不改 `stat.ts`、robots 放行策略与 `seo-geo.ts`。
+
 ### 干净点击口径（2026-12-03，v34/v35/v36）
 
 - 用户授权「不回滚历史值，新增干净口径」：migrations v34/v35/v36 分别为 `link_clicks.is_clean`、`post_links.clicks_clean`、`posts.pv_clean` 加列，均为 `INTEGER NOT NULL DEFAULT 0` 的单列单迁移 + 单列 guard；**不要**把这三列写进 `SCHEMA_SQL` 的 `CREATE TABLE`，否则新库启动会 duplicate column。历史行默认 0，只作为历史累计说明，不参与主展示与热榜 score；干净列从 v34/v35/v36 迁移启用时起算，不回填历史行（文案不写死某一时刻）。
@@ -63,6 +69,7 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - 监控：`/api/metrics` 新增 `zhxb_stat_events_24h{kind}` gauge（墙钟口径 stampMinutesAgo），外部监控可对 sec 突增直接配告警规则。
 - 保留期：`scripts/prune-stat-events.mjs` 按 `STAT_RETENTION_DAYS`（默认 180 天）分批删 stat_events 老行（5000/批，WAL+busy_timeout），已挂进 `deploy/stats-cron.sh` 每日聚合之后；stat_daily 日聚合不受清理影响。
 - 已知取舍：未知路径扫描（/wp-login.php 等）不记录（避免把 favicon 级 404 噪音当攻击），由 nginx 层限流兜底；dwell 不存毫秒，深读率 = 停留事件 / 详情 PV 的近似口径。
+- 已知取舍（60s 行为窗口）：按派生 visitor_key 计不同 path，共享 NAT（公司/校园/运营商出口）下正常用户短时浏览 ≥30 个不同页面可能被误判为抓取并旁路（不增长 PV/UV，仅留 `crawler/Bot-Profile`）。误伤时先设 `PV_BEHAVIOR_MODE=observe` 只观测不旁路，结合 `PV_BEHAVIOR_MAX_DISTINCT_PATHS` / `PV_BEHAVIOR_WINDOW_MS` 调参后再回 `enforce`；确认窗口带来副作用可设 `PV_BEHAVIOR_MODE=off` 完全关闭。此判定是统计降噪而非安全边界（换 IP 或慢速抓取仍可绕过），click 口径不受影响。
 
 ## 设备明细（2026-11-23，v14/v15/v16）
 

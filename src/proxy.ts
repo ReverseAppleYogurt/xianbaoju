@@ -22,6 +22,7 @@ import {
 } from "./lib/stat-dimensions";
 import {
   CHANNEL_SLUG_RE,
+  checkPvBehaviorBurst,
   crawlerBrand,
   isCrawlerUserAgent,
   isExcludedStatIp,
@@ -225,6 +226,39 @@ function collectPageview(req: NextRequest, pathname: string): void {
     // 本机/内网来源与 ADMIN_ALLOWED_IPS 里的管理员来源不进统计：
     // 完整 IP 只在 isExcludedStatIp 内部做内存判定，不写入事件对象、日志或 SQL。
     if (isExcludedStatIp(ip, process.env.ADMIN_ALLOWED_IPS)) return;
+    const device = classifyDevice(ua);
+    const visitorKey = makePageviewVisitorKey({
+      ip,
+      device,
+      day: todayStamp().slice(0, 10),
+    });
+    // 伪装浏览器 UA 的脚本抓取：60s 内跨多个不同真实路径时不增长 PV/UV，
+    // 记一条 crawler/Bot-Profile 旁路事件（每 IP 120/min 节流，完整 IP 仅作第二参数）。
+    if (checkPvBehaviorBurst(visitorKey, pathname).bypass) {
+      if (rateLimit(`pv-bot:${ip}`, 120, 60_000).ok) {
+        void recordStat(
+          {
+            kind: "crawler",
+            targetType: "site",
+            targetId: 0,
+            path: pathname,
+            channelSlug: "",
+            visitorKey: "",
+            sourceType: "crawler",
+            source: "Bot-Profile",
+            device,
+            region: classifyRegion(ip),
+            ipLabel: maskIpLabel(ip),
+            // 旁路信号不是真实访客设备，明细留空
+            deviceModel: "",
+            deviceOs: "",
+            deviceBrowser: "",
+          },
+          ip
+        ).catch(() => {});
+      }
+      return;
+    }
     // client hints（HTTPS 下浏览器按 Accept-CH 记忆后发送）：合并进 UA 解析结果，
     // 补安卓冻结 UA 的型号与 Windows 10/11；纯 HTTP 下头为空，等价恒等
     const deviceDetail = mergeClientHints(parseDeviceDetail(ua), {
@@ -240,17 +274,13 @@ function collectPageview(req: NextRequest, pathname: string): void {
         // pathname 本身不含 query，token 不会落库
         path: pathname,
         channelSlug: channelMatch?.[1] ?? "",
-        visitorKey: makePageviewVisitorKey({
-          ip,
-          device: classifyDevice(ua),
-          day: todayStamp().slice(0, 10),
-        }),
+        visitorKey,
         // 周轮换稳定键：只在本自然周内可关联，供留存面板（详见 stat.ts makeStableVisitorKey）
         stableVisitorKey: makeStableVisitorKey({ ip, ua }),
         sourceType,
         source,
         // 全部是粗分/脱敏值：设备大类、国内大区、IPv4 /24 掩码，无完整 IP/UA 原文落库
-        device: classifyDevice(ua),
+        device,
         region: classifyRegion(ip),
         ipLabel: maskIpLabel(ip),
         // 设备明细（型号/OS 版本/浏览器主版本，粗粒度文本）：解析一次复用
