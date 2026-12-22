@@ -1099,3 +1099,119 @@ test("getStats：套 cached('stats', 10_000) 命中缓存，写路径失效后�
   const after = await queries.getStats();
   assert.equal(after.comments, before.comments + 1, "失效后必须立即重算");
 });
+
+test("评论去重：同一帖同内容并发提交只落一行，不同内容/不同帖正常插入（CON-01）", async () => {
+  await freshDb();
+  const postId = await seedPost({ title: "评论并发去重测试" });
+  const results = await Promise.all([
+    queries.addCommentIfNotRecent(postId, "", "同一条评论内容", 10),
+    queries.addCommentIfNotRecent(postId, "", "同一条评论内容", 10),
+  ]);
+  assert.equal(results.filter(Boolean).length, 1, "并发两次只允许一次插入成功");
+  assert.equal(results.filter((ok) => !ok).length, 1, "另一路应返回 false（10 分钟重复）");
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM comments WHERE post_id = ? AND content = ?", [
+      postId,
+      "同一条评论内容",
+    ]),
+    1,
+    "先查后写会双插，事务内去重后应只有 1 行"
+  );
+  const row = await db.one<{ author: string; status: string; source: string }>(
+    "SELECT author, status, source FROM comments WHERE post_id = ? AND content = ?",
+    [postId, "同一条评论内容"]
+  );
+  assert.equal(row?.author, "匿名", "空作者按旧 addComment 口径落匿名");
+  assert.equal(row?.status, "published");
+  assert.equal(row?.source, "site");
+
+  // 不同内容可正常插入；同一内容换一帖也可正常插入
+  assert.equal(
+    await queries.addCommentIfNotRecent(postId, "路人", "另一条评论内容", 10),
+    true,
+    "不同内容不受去重影响"
+  );
+  const otherPost = await seedPost({ title: "另一帖评论并发去重测试" });
+  assert.equal(
+    await queries.addCommentIfNotRecent(otherPost, "", "同一条评论内容", 10),
+    true,
+    "去重窗口按 post_id 隔离"
+  );
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM comments"), 3);
+});
+
+test("反馈去重：同内容并发提交只落一行并返回 0，不同内容正常插入（CON-01）", async () => {
+  await freshDb();
+  const input = {
+    content: "并发重复反馈内容",
+    contact: "wx:test",
+    pageUrl: "https://example.com/feedback",
+    postId: 0,
+  };
+  const ids = await Promise.all([
+    queries.addFeedbackIfNotRecent(input, 10),
+    queries.addFeedbackIfNotRecent(input, 10),
+  ]);
+  assert.equal(ids.filter((id) => id > 0).length, 1, "并发两次只允许一次插入成功");
+  assert.equal(ids.filter((id) => id === 0).length, 1, "另一路应返回 0（重复）");
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM feedback WHERE content = ?", [input.content]),
+    1,
+    "先查后写会双插，事务内去重后应只有 1 行"
+  );
+  const row = await db.one<{ contact: string; page_url: string; status: string }>(
+    "SELECT contact, page_url, status FROM feedback WHERE content = ?",
+    [input.content]
+  );
+  assert.equal(row?.contact, "wx:test");
+  assert.equal(row?.page_url, "https://example.com/feedback");
+  assert.equal(row?.status, "open");
+
+  // 不同内容可正常插入并拿到新 id
+  const second = await queries.addFeedbackIfNotRecent({ ...input, content: "另一条反馈内容" }, 10);
+  assert.ok(second > 0, "不同内容应插入成功并返回正 id");
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM feedback"), 2);
+
+  // postId 整数校验照旧：合法正整数入库，脏值归一为 0
+  const postId = await seedPost({ title: "反馈关联帖" });
+  const linkedId = await queries.addFeedbackIfNotRecent({
+    content: "关联帖反馈",
+    contact: "",
+    pageUrl: "",
+    postId,
+  });
+  assert.ok(linkedId > 0);
+  assert.equal(
+    (await db.one<{ post_id: number }>("SELECT post_id FROM feedback WHERE id = ?", [linkedId]))
+      ?.post_id,
+    postId
+  );
+  const dirtyId = await queries.addFeedbackIfNotRecent({
+    content: "脏 postId 反馈",
+    contact: "",
+    pageUrl: "",
+    postId: -3,
+  });
+  assert.ok(dirtyId > 0);
+  assert.equal(
+    (await db.one<{ post_id: number }>("SELECT post_id FROM feedback WHERE id = ?", [dirtyId]))
+      ?.post_id,
+    0,
+    "非法 postId 必须归零"
+  );
+});
+
+test("closeStore：清空 SSE 事件总线 __zhxbBus，subscriberCount 归零且退订安全（CON-05）", async () => {
+  await freshDb();
+  const bus = await import("../src/lib/bus.ts");
+  const unsubscribe = bus.subscribe(() => {});
+  assert.equal(bus.subscriberCount(), 1, "subscribe 后应有 1 个监听器");
+
+  await db.closeStore();
+  const g = globalThis as unknown as Record<string, unknown>;
+  assert.equal(g.__zhxbBus, undefined, "closeStore 应删除 globalThis.__zhxbBus");
+  assert.equal(bus.subscriberCount(), 0, "closeStore 后不应残留 SSE 监听器");
+  // 退订函数对已清空的集合再次调用也必须安全
+  unsubscribe();
+  assert.equal(bus.subscriberCount(), 0);
+});

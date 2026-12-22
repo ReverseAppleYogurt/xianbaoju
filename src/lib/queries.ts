@@ -729,6 +729,41 @@ export async function commentExistsRecent(postId: number, content: string, minut
   return Number(row?.c ?? 0) > 0;
 }
 
+/**
+ * 评论「10 分钟内同帖同内容去重 + 写入」合并成一个同步事务（CON-01）。
+ * 旧写法先 await commentExistsRecent 再 await addComment，中间有 await，
+ * 并发两次会各插一行；这里事务内 COUNT + INSERT 无 await，同一连接天然串行。
+ * 返回 true = 本次已插入；false = 命中 10 分钟去重窗口，未写入。
+ */
+export async function addCommentIfNotRecent(
+  postId: number,
+  author: string,
+  content: string,
+  minutes = 10
+): Promise<boolean> {
+  const store = await getStore();
+  const inserted = store.compat.raw.transaction(() => {
+    const db = store.compat.raw;
+    const row = db
+      .prepare(
+        `SELECT COUNT(*) AS c FROM comments
+         WHERE post_id = ? AND content = ? AND created_at >= ?`
+      )
+      .get(postId, content, stampMinutesAgo(minutes)) as { c: number } | undefined;
+    if (Number(row?.c ?? 0) > 0) return false;
+    db.prepare(
+      `INSERT INTO comments (post_id, author, content, status, created_at, source)
+       VALUES (?, ?, ?, 'published', ?, 'site')`
+    ).run(postId, author || "匿名", content, stampMinutesAgo(0));
+    return true;
+  })();
+  if (inserted) {
+    persist(store);
+    invalidateReadCache();
+  }
+  return inserted;
+}
+
 export async function listComments(limit = 100, opts: { source?: string; offset?: number } = {}) {
   const source = opts.source ?? "";
   const offset = Math.max(0, Number(opts.offset ?? 0) || 0);
@@ -786,6 +821,43 @@ export async function addFeedback(input: {
      VALUES (?, ?, ?, ?, 'open', ?)`,
     [input.content, input.contact, input.pageUrl, postId, stamp()]
   );
+}
+
+/**
+ * 反馈「10 分钟内同内容去重 + 写入」合并成一个同步事务（CON-01）。
+ * 返回新插入的 feedback.id；命中去重窗口未写入时返回 0（调用方按重复处理）。
+ */
+export async function addFeedbackIfNotRecent(
+  input: {
+    content: string;
+    contact: string;
+    pageUrl: string;
+    postId?: number;
+  },
+  minutes = 10
+): Promise<number> {
+  // 与 addFeedback 同一收口：只有安全的正整数 postId 才落库
+  const postId = Number.isSafeInteger(input.postId) && (input.postId ?? 0) > 0 ? input.postId! : 0;
+  const store = await getStore();
+  const id = store.compat.raw.transaction(() => {
+    const db = store.compat.raw;
+    const row = db
+      .prepare(`SELECT COUNT(*) AS c FROM feedback WHERE content = ? AND created_at >= ?`)
+      .get(input.content, stampMinutesAgo(minutes)) as { c: number } | undefined;
+    if (Number(row?.c ?? 0) > 0) return 0;
+    const info = db
+      .prepare(
+        `INSERT INTO feedback (content, contact, page_url, post_id, status, created_at)
+         VALUES (?, ?, ?, ?, 'open', ?)`
+      )
+      .run(input.content, input.contact, input.pageUrl, postId, stamp());
+    return Number(info.lastInsertRowid ?? 0);
+  })();
+  if (id > 0) {
+    persist(store);
+    invalidateReadCache();
+  }
+  return id;
 }
 
 export async function listFeedback(limit = 100): Promise<FeedbackRow[]> {

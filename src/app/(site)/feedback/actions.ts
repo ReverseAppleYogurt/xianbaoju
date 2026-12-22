@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
-import { addFeedback, applyFeedbackReport, getPost, recentFeedbackExists } from "@/lib/queries";
+import { addFeedbackIfNotRecent, applyFeedbackReport, getPost } from "@/lib/queries";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { makeFeedbackReporterKey } from "@/lib/stat";
@@ -60,9 +60,6 @@ export async function submitFeedbackAction(formData: FormData) {
   const human = await requireHumanVerification(formData, ip, contact);
   if (!human.ok) redirect(`/feedback?error=${human.code}`);
 
-  // 同一内容 10 分钟内只收一次，防重复提交与连点
-  if (await recentFeedbackExists(content, 10)) redirect("/feedback?error=dup");
-
   const pageUrl = await safePageUrl();
   // 举报入口带的 postId 必须在这里复核：隐藏字段可被伪造，只有「已发布帖」才允许关联，
   // 否则攻击者能把任意 id（含未发布/回收帖）写进反馈表，干扰运营撤下动作。
@@ -71,12 +68,18 @@ export async function submitFeedbackAction(formData: FormData) {
     /^[1-9]\d*$/.test(postRaw) && Number.isSafeInteger(Number(postRaw)) ? Number(postRaw) : 0;
   const targetPost = postId ? await getPost(postId) : undefined;
 
-  const feedbackId = await addFeedback({
-    content,
-    contact,
-    pageUrl,
-    postId: targetPost ? postId : 0,
-  });
+  // 同一内容 10 分钟内只收一次：去重检查与 INSERT 在同一同步事务（CON-01），
+  // 返回 0 表示命中重复窗口（含并发连点），按重复处理。
+  const feedbackId = await addFeedbackIfNotRecent(
+    {
+      content,
+      contact,
+      pageUrl,
+      postId: targetPost ? postId : 0,
+    },
+    10
+  );
+  if (!feedbackId) redirect("/feedback?error=dup");
   // 2026-12-05 策略：前置不再人工审核；同一帖满 2 个不同人举报才把对应帖转回人工队列。
   // 2026-12-16 加固：去重键只按 IP 前缀（/24 或 IPv6 /48）派生，不再混入可随意更换的 UA，
   // 否则同 IP 换 UA 即可重复计数凑满 2 票。只存 HMAC 摘要，不存原始 IP/UA；同人反复举报只算一次。

@@ -18,6 +18,7 @@ import {
   listRecentAutoReviewedIds,
 } from "./queries";
 import { stamp } from "./format";
+import { tryLock } from "./lock";
 
 const AI_TIMEOUT_MS = 8_000;
 
@@ -107,94 +108,106 @@ export async function runAutoReviewOnce(force = false): Promise<AutoReviewRunRes
   };
   if (!cfg.enabled && !force) return base;
 
-  // 多取一些候选再过滤冷却，避免一批 keep 草稿长期霸占 limit 名额造成「草稿饥饿」。
-  // 只取 reviewed_at='' 的帖：用户反馈转入人工的帖带 feedback-pending 标记，禁止自动审核抢先放行。
-  const cooldownMinutes = 720; // 12 小时内已判定（含 shadow/keep）的帖子跳过，杜绝重复烧 AI / 重复写日志
-  const [pool, cooled] = await Promise.all([
-    listAutoReviewCandidates(Math.min(cfg.limit * 4, 200)),
-    listRecentAutoReviewedIds(cooldownMinutes, 500),
-  ]);
-  const drafts = pool.filter((p) => !cooled.has(p.id)).slice(0, cfg.limit);
-  const ai = cfg.aiEnabled ? buildAiJudge() : undefined;
+  // 进程内互斥（CON-02）：两轮并发都可能在首条审计日志写入前拿到同一批候选，
+  // 各调一次 AI 并各写一条日志。拿不到锁直接返回空结果（返回字段契约不变），
+  // 获取在任何 await 之前同步完成，释放放在 finally，异常也不会残留锁。
+  const unlock = tryLock("auto-review");
+  if (!unlock) return base;
+  try {
+    // 多取一些候选再过滤冷却，避免一批 keep 草稿长期霸占 limit 名额造成「草稿饥饿」。
+    // 只取 reviewed_at='' 的帖：用户反馈转入人工的帖带 feedback-pending 标记，禁止自动审核抢先放行。
+    const cooldownMinutes = 720; // 12 小时内已判定（含 shadow/keep）的帖子跳过，杜绝重复烧 AI / 重复写日志
+    const [pool, cooled] = await Promise.all([
+      listAutoReviewCandidates(Math.min(cfg.limit * 4, 200)),
+      listRecentAutoReviewedIds(cooldownMinutes, 500),
+    ]);
+    const drafts = pool.filter((p) => !cooled.has(p.id)).slice(0, cfg.limit);
+    const ai = cfg.aiEnabled ? buildAiJudge() : undefined;
 
-  for (const p of drafts) {
-    // 并发保护：判定期间可能已被人工处理，写事务前再确认一次仍是 draft
-    const currentStatus = await getPostStatusForReview(p.id);
-    if (currentStatus !== "draft") {
-      base.skipped++;
-      continue;
-    }
-
-    let verdict: ReviewVerdict;
-    try {
-      verdict = await judgePost(p, { ai });
-    } catch {
-      base.skipped++;
-      continue;
-    }
-    base.scanned++;
-
-    // 2026-12-05 新策略：不再前置转人工。模糊/软信号/AI 失败都直接发布，
-    // 只有事后用户反馈或投诉才把帖子转回人工队列。旧策略可通过 PREPUBLISH_MANUAL_REVIEW=1 恢复。
-    const effectiveAction =
-      !prePublishManualReview() && verdict.action === "keep" ? "approve" : verdict.action;
-    const reasons =
-      effectiveAction === verdict.action
-        ? verdict.reasons
-        : [...verdict.reasons, "新策略：不设前置人工审核，直接发布；用户反馈/投诉后再转入人工队列"];
-    const apply = cfg.mode === "enforce" && effectiveAction !== "keep";
-
-    // 原子：状态变更 + 审计日志同一事务；applied 由真实 UPDATE 影响行数决定（并发安全）
-    const applied = await applyAutoReviewAtomic({
-      postId: p.id,
-      nextStatus: apply ? (effectiveAction === "approve" ? "published" : "trash") : undefined,
-      log: {
-        postTitle: p.title,
-        postContent: p.content,
-        postSourceUrl: p.source_url,
-        action: effectiveAction,
-        reasons: JSON.stringify(reasons),
-        mode: cfg.mode,
-        engine: verdict.engine,
-        signal: JSON.stringify(verdict.signal),
-        createdAt: stamp(),
-      },
-    });
-
-    // 并发下人工已处理该帖时 applied=0：不计入成功、不发 SSE，避免日志与动作不符
-    if (!applied && apply) {
-      base.skipped++;
-      continue;
-    }
-
-    if (applied && effectiveAction === "approve") {
-      // 通过走发布 SSE：与 actions.ts 的 announce 同一口径（trash/keep 不推送）
-      const { publish } = await import("./bus");
-      const { getPost } = await import("./queries");
-      const post = await getPost(p.id);
-      if (post) {
-        publish({
-          id: post.id,
-          channel_slug: post.channel_slug,
-          channel_name: post.channel_name,
-          channel_prefix: post.channel_prefix,
-          channel_color: post.channel_color,
-          title: post.title,
-          content: post.content,
-          platform: post.platform,
-          price: post.price,
-          hot: post.hot,
-          published_at: post.published_at,
-          comment_count: post.comment_count,
-          monetizable: post.monetizable,
-        });
+    for (const p of drafts) {
+      // 并发保护：判定期间可能已被人工处理，写事务前再确认一次仍是 draft
+      const currentStatus = await getPostStatusForReview(p.id);
+      if (currentStatus !== "draft") {
+        base.skipped++;
+        continue;
       }
+
+      let verdict: ReviewVerdict;
+      try {
+        verdict = await judgePost(p, { ai });
+      } catch {
+        base.skipped++;
+        continue;
+      }
+      base.scanned++;
+
+      // 2026-12-05 新策略：不再前置转人工。模糊/软信号/AI 失败都直接发布，
+      // 只有事后用户反馈或投诉才把帖子转回人工队列。旧策略可通过 PREPUBLISH_MANUAL_REVIEW=1 恢复。
+      const effectiveAction =
+        !prePublishManualReview() && verdict.action === "keep" ? "approve" : verdict.action;
+      const reasons =
+        effectiveAction === verdict.action
+          ? verdict.reasons
+          : [
+              ...verdict.reasons,
+              "新策略：不设前置人工审核，直接发布；用户反馈/投诉后再转入人工队列",
+            ];
+      const apply = cfg.mode === "enforce" && effectiveAction !== "keep";
+
+      // 原子：状态变更 + 审计日志同一事务；applied 由真实 UPDATE 影响行数决定（并发安全）
+      const applied = await applyAutoReviewAtomic({
+        postId: p.id,
+        nextStatus: apply ? (effectiveAction === "approve" ? "published" : "trash") : undefined,
+        log: {
+          postTitle: p.title,
+          postContent: p.content,
+          postSourceUrl: p.source_url,
+          action: effectiveAction,
+          reasons: JSON.stringify(reasons),
+          mode: cfg.mode,
+          engine: verdict.engine,
+          signal: JSON.stringify(verdict.signal),
+          createdAt: stamp(),
+        },
+      });
+
+      // 并发下人工已处理该帖时 applied=0：不计入成功、不发 SSE，避免日志与动作不符
+      if (!applied && apply) {
+        base.skipped++;
+        continue;
+      }
+
+      if (applied && effectiveAction === "approve") {
+        // 通过走发布 SSE：与 actions.ts 的 announce 同一口径（trash/keep 不推送）
+        const { publish } = await import("./bus");
+        const { getPost } = await import("./queries");
+        const post = await getPost(p.id);
+        if (post) {
+          publish({
+            id: post.id,
+            channel_slug: post.channel_slug,
+            channel_name: post.channel_name,
+            channel_prefix: post.channel_prefix,
+            channel_color: post.channel_color,
+            title: post.title,
+            content: post.content,
+            platform: post.platform,
+            price: post.price,
+            hot: post.hot,
+            published_at: post.published_at,
+            comment_count: post.comment_count,
+            monetizable: post.monetizable,
+          });
+        }
+      }
+
+      if (effectiveAction === "approve") base.approved++;
+      else if (effectiveAction === "delete") base.deleted++;
+      else base.kept++;
     }
 
-    if (effectiveAction === "approve") base.approved++;
-    else if (effectiveAction === "delete") base.deleted++;
-    else base.kept++;
+    return base;
+  } finally {
+    unlock();
   }
-
-  return base;
 }
