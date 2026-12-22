@@ -527,21 +527,25 @@ export async function toggleActivityOfficial(id: number, official: boolean) {
 }
 
 export async function getStats() {
-  // 今日边界必须在 JS 侧按「站点时区」算好再作为参数传给 SQLite：
-  // date('now','localtime') 吃的是进程/emscripten 的时区，而写入侧用的是
-  // format.ts 的站点时区（TZ_OFFSET / SITE_TZ，默认 Asia/Shanghai）。
-  // 部署机 TZ 与站点时区不一致（裸 npm start 的 UTC 机器、只设了 TZ_OFFSET 的机器）时，
-  // 「今日入库」会整体偏 8 小时，跨零点尤其明显。
-  const todayStart = `${stampMinutesAgo(0).slice(0, 10)} 00:00:00`;
-  const row = await one<{
-    posts: number;
-    today: number;
-    pending: number;
-    comments: number;
-    clicks: number;
-    clicksClean: number;
-  }>(
-    `
+  // 6 个 COUNT/SUM 中有 3 处无 WHERE 全表扫（comments / link_clicks / post_links），
+  // health / metrics / admin / llms 每次请求都会触发；套 10s 进程内缓存，
+  // 写路径的 invalidateReadCache() 会立即全清，跨零点在 TTL 到期后按站点时区重算 todayStart。
+  return cached("stats", 10_000, async () => {
+    // 今日边界必须在 JS 侧按「站点时区」算好再作为参数传给 SQLite：
+    // date('now','localtime') 吃的是进程/emscripten 的时区，而写入侧用的是
+    // format.ts 的站点时区（TZ_OFFSET / SITE_TZ，默认 Asia/Shanghai）。
+    // 部署机 TZ 与站点时区不一致（裸 npm start 的 UTC 机器、只设了 TZ_OFFSET 的机器）时，
+    // 「今日入库」会整体偏 8 小时，跨零点尤其明显。
+    const todayStart = `${stampMinutesAgo(0).slice(0, 10)} 00:00:00`;
+    const row = await one<{
+      posts: number;
+      today: number;
+      pending: number;
+      comments: number;
+      clicks: number;
+      clicksClean: number;
+    }>(
+      `
     SELECT
       (SELECT COUNT(*) FROM posts WHERE status = 'published') AS posts,
       (SELECT COUNT(*) FROM posts WHERE status = 'published' AND published_at >= ?) AS today,
@@ -550,16 +554,17 @@ export async function getStats() {
       (SELECT COUNT(*) FROM link_clicks) AS clicks,
       (SELECT IFNULL(SUM(clicks_clean), 0) FROM post_links) AS clicksClean
   `,
-    [todayStart]
-  );
-  return {
-    posts: Number(row?.posts ?? 0),
-    today: Number(row?.today ?? 0),
-    pending: Number(row?.pending ?? 0),
-    comments: Number(row?.comments ?? 0),
-    clicks: Number(row?.clicks ?? 0),
-    clicksClean: Number(row?.clicksClean ?? 0),
-  };
+      [todayStart]
+    );
+    return {
+      posts: Number(row?.posts ?? 0),
+      today: Number(row?.today ?? 0),
+      pending: Number(row?.pending ?? 0),
+      comments: Number(row?.comments ?? 0),
+      clicks: Number(row?.clicks ?? 0),
+      clicksClean: Number(row?.clicksClean ?? 0),
+    };
+  });
 }
 
 /* ---------------- 失效链接 ---------------- */

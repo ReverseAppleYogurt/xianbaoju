@@ -285,3 +285,17 @@ test("pendingByToken 只认有效且待确认：过期/已确认均 false，fres
   assert.equal(await subs.confirmByToken(fresh.token), true);
   assert.equal(await subs.pendingByToken(fresh.token), false, "已确认 token 不再是 pending");
 });
+
+test("并发同邮箱订阅：两路均 resolve 且 token 相等（CON-06）", async () => {
+  await freshDb();
+  // 修复前：两路 SELECT 均返回空 → 后一路 INSERT 撞 UNIQUE(email) 抛错使 Promise.all reject。
+  // 修复后：INSERT ... ON CONFLICT(email) DO NOTHING 原子占坑 + 读回胜出行 token。
+  const [a, b] = await Promise.all([
+    subs.subscribeEmail("race@example.com"),
+    subs.subscribeEmail("race@example.com"),
+  ]);
+  assert.equal(a.status, "pending", "第一路应返回 pending");
+  assert.equal(b.status, "pending", "第二路应返回 pending，不得抛唯一约束异常");
+  assert.equal(a.token, b.token, "并发两路必须拿到同一个 token");
+  assert.equal((await subs.subscriberStats()).total, 1, "同邮箱并发只应落一行");
+});

@@ -363,6 +363,10 @@ CREATE TABLE IF NOT EXISTS stat_events (
 );
 CREATE INDEX IF NOT EXISTS idx_stat_events_created ON stat_events (created_at);
 CREATE INDEX IF NOT EXISTS idx_stat_events_target ON stat_events (kind, target_type, target_id, created_at);
+-- 后台统计/日聚合普遍按 kind + created_at 窗口过滤；idx_stat_events_target 的 created_at
+-- 排在第 4 列，只能按 kind 扫全部行再过滤时间。复合索引让时间范围直接进入 SEARCH 条件。
+-- 新库建表即生效；老库另由 migrations.ts v44 补齐（IF NOT EXISTS 幂等）。
+CREATE INDEX IF NOT EXISTS idx_stat_events_kind_time ON stat_events (kind, created_at);
 CREATE INDEX IF NOT EXISTS idx_stat_events_visitor ON stat_events (visitor_key, created_at);
 CREATE INDEX IF NOT EXISTS idx_stat_events_channel ON stat_events (channel_slug, created_at);
 -- idx_stat_events_ip_label 依赖 v11 迁移补列，放在 POST_DEFAULTS_INDEX_SQL（db.ts 在迁移后执行），

@@ -730,6 +730,17 @@ export const MIGRATIONS: Migration[] = [
         WHERE EXISTS (SELECT 1 FROM post_links l WHERE l.post_id = posts.id AND l.provider <> '')`,
     ],
   },
+  {
+    // 后台统计/日聚合按 (kind, created_at) 窗口过滤需要复合索引：既有 idx_stat_events_target
+    // 的 created_at 排在第 4 列，优化器只能按 kind 扫全部行再过滤时间（400k 行合成库实测
+    // statOverview 53.5→19.0ms、aggSite 65.0→21.9ms）。
+    // 不改已发布的 v7（老库 schema_migrations 已记 v7，改了不会重跑）；新迁移无 guard，
+    // 且 CREATE INDEX IF NOT EXISTS 幂等：新库 SCHEMA_SQL 已建则 no-op，老库（v43 及更早）
+    // 启动时必应用本条补齐索引，不会因 guard 命中跳过整段 sql。
+    version: 44,
+    name: "stat_events_kind_time_index",
+    sql: [`CREATE INDEX IF NOT EXISTS idx_stat_events_kind_time ON stat_events (kind, created_at)`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `
