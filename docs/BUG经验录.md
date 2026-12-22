@@ -6096,3 +6096,58 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 证据目录 `artifacts/cta-dedup-20261220/`：`final-report.md`（结论与现场事实）、`root-final-gates.txt`（Root 复跑门禁：verify:constraints=0、test=0 / 896/896 pass、typecheck=0、lint=0、format=0、diff_check=0）、`coder-diff.txt`（完整 diff，5 文件 +69/-3）、`probe-links.out`（生产只读链接查询，ssh_exit=0）；角色契约与 Validator 结论见 `artifacts/agent-tasks/cta-dedup-20261220/`。
 - 修复分支 `fix/cta-label-dedupe-20261220`、本地 commit `cb4efb0`、基线 `6c9a9d0`；当时未 push、未部署（推送 / CI / 部署链如后续完成，以现场为准），线上页面仍是三按钮。
 - 残量与未覆盖：未跑 `verify --full`、CI/Docker 双绿与 E2E，不宣布放行或上线；范围外文档债 `docs/features/affiliate.md:25` 仍有「只渲染 `links[0]`」旧字面描述（本次授权范围外未改）；三条推广行仍留在 `post_links`，展示去重不改库、不删变现入口。
+
+## 一百二十七、后台 PV/UV 暴涨先证伪「不是被攻击」：UA 清单对齐 + 60s 行为窗口降噪，统计降噪不是安全边界（2026-12-22）
+
+### 127.1 开工与多角色分工
+
+- 用户贴后台截图（PV 21096 / UV 5791 / 近 5 分钟在线 27 / 今日转链点击 5333）问「是不是被攻击了？多角色和数量 agent 解决」：先只读审计定性，再按审计建议做缓解改动并上线，本轮只记录经验。
+- 审计阶段契约 `artifacts/agent-tasks/traffic-audit-20261221/`（3 Reader + Coder 证据报告 + Validator）`5/5` PASS、自测 14/14、Validator 两轮 `pass=true`；修复阶段契约 `artifacts/agent-tasks/traffic-mitigation-20261221/`（2 Reader + Coder + Validator）`4/4` PASS、Validator `pass=true`；本轮记录经验契约 `artifacts/agent-tasks/exp127-traffic-denoise-20261222/`（Reader + Coder + Validator）派发前 `3/3` PASS（校验输出见 `artifacts/exp127-traffic-denoise-20261222/contracts-validate.txt`）。
+- 修复前基线 `origin/master@e629c8d`；修复提交 `cd4fef55ccf3daaaca15ca3d8d31556488737881`（7 文件 +483/-7，分支 `fix/stat-crawler-denoise-20261221`，纯 fast-forward 推 master）。
+- 本机 `npm.ps1` 受执行策略限制，改用绝对 node 路径读取 `package.json` 的 `scripts.test` 全量文件列表跑出 906/906；worktree junction 不可用，改用 robocopy 复制 `node_modules`；git 位于 `C:\Users\Administrator\AppData\Local\Programs\WorkBuddy\versions\5.13.2\resources\vendor\PortableGit\cmd\git.exe`。
+
+### 127.2 只读审计：四数字口径与「不是攻击」的硬证据
+
+- 四指标口径：PV=`stat_events.kind='pageview'` 的 COUNT；UV=同窗口 `COUNT(DISTINCT visitor_key)`；在线=近 5 分钟有 pageview 的去重 visitor_key（**不是 socket/SSE**）；后台「今日转链点击」=`kind='click' AND channel_slug<>''` 的 **TOP10 频道 LIMIT 10 求和**，不是全部 click。
+- 时点差异（不可混写）：截图为更早快照（21096/5791/27/5333）；`reader-stats` 21:26 为 PV 21120 / UV 5814 / 在线近似 31 / click 正文 6827（同文件原始片段 6825）；`reconcile-clicks` 复核 PV 21480 / UV 5848 / 在线 26 / TOP10 频道求和 5382 / 全部 click 6851（visitor_key 1107）；PV/UV≈3.6 次/人/天。TOP10 明细：baicai 2632、baigei 561、youhui 436、gaibang 324、douban-mai 274、douban-pin 272、baijia 272、guangmang 212、haoxin 201、xianbaoku 198。nginx 日志 `/r/`+`/go/`+`/api/click` 6791 属另一口径。
+- 排除攻击：nginx 今日总请求 177424（因 20 号主站日志缺失，日志对比基线用 12-19 的 183423，不升反降）；401/403/429 = 0/0/0；无 `/admin/login`、无登录/注册 POST；sshd 今日 Failed password 1 次、Invalid user 2 次，fail2ban sshd 0/4；可疑探测仅单发 `/boaform/.../login.asp` 26+23 次（308）与 `/.env` 6 次（404），均被拦无成功；error.log 73 条（connect() failed 25、prematurely closed 18、SSL_do_handshake bad key share 10、upstream timed out 9、bad key share 9）属 TLS 探测噪音与 SSE/图片代理超时；fail2ban `xianbaoju-ai-vendor-block` 当前 2/累计 631，封的正是 74.7.241.47（GPTBot，单 IP 占今日请求 55.4%=98308/177424）与 216.73.219.91（ClaudeBot）。
+- stat 口径 crawler：12-19 48909 → 12-20 56720 → 12-21 66570；相对 12-20 为 1.17 倍、相对 12-19 约 1.36 倍（必须带基期）；日志口径 Baiduspider 16119 vs 12-19 268 是另一口径「回归暴增」，不要混算。
+- 污染确实存在：三个数据中心段贡献今日约 58% PV（昨日约 11%）：104.29.* 4551/23、87.81.* 5778/239、144.76.* 1918/1（count/visitor_key）；pageview Top1 visitor_key 1918 次=9.08%（144.76.32.*，1918 个不同 path），无单一 key >30%；87.81.* Chrome/158 单 key 每分钟 30–60 个不同 path 后静默；click 高度分散（1107 visitor_key、2346 target、Top1 仅 3 次，6804/6827 来自 other 段）。
+- 结论原文：没有被入侵/爆破/DoS，是合规爬虫 + 分布式机器抓取/刷量污染统计口径；风险中低（数据质量/资源消耗），非安全事件。
+
+### 127.3 根因：UA 清单缺口与「统计降噪非安全边界」
+
+- `seo-geo.ts` 的 `AI_TRAINING_CRAWLERS`（共 14 项）中有 8 项（CCBot/meta-externalagent/Amazonbot/YouBot/cohere-ai/anthropic-ai/Google-Extended/ElevenlabsCrawler）不在 `stat-collect.ts` 的 `CRAWLER_UA_RE`；线上实测 `SERankingBacklinksBot` 也不在（nginx 日志 `144.76.32.189` 当日 1919 次请求；stat 口径 pageview 1918 次、单 visitor_key）；`KeenableBot` 已在正则但缺品牌映射。
+- `src/lib/stat-collect.ts:140` 与 `src/lib/stat-collect.ts:153` 注释明确 UA 过滤是统计降噪而非安全边界；探针前缀匹配不命中 `Mozilla/5.0 (...)`，爬虫是固定清单子串，清单外或伪装 Chrome/158 的脚本会按 pageview 计入；`ip_full` 落库供安全审计（不要写「完整 IP 不落库」）。
+- 只读审计阶段 git 不在 PATH 未查提交历史，本轮已定位真实 git 路径，如实写明。
+
+### 127.4 修复与可证伪边界
+
+- `src/lib/stat-collect.ts`：补 9 个精确 UA（`CCBot`、`meta-externalagent`、`Amazonbot`、`YouBot`、`cohere-ai`、`anthropic-ai`、`Google-Extended`、`ElevenlabsCrawler`、`SERankingBacklinksBot`），`KeenableBot` 是既有 UA 本轮补品牌；`CRAWLER_BRANDS` 共新增 10 条映射（上述 9 个对应品牌 + `Keenable`→`Keenable`，其中短名包括 `Meta-ExternalAgent`/`Amazon`/`Cohere`/`SERanking` 等）；未用泛匹配，保留既有假样本。
+- 60s 行为窗口：`pvBehaviorConfig()` 独立于 `RATE_LIMIT_MULTIPLIER`；`PV_BEHAVIOR_MODE` 默认 `enforce`（支持 `off|observe|enforce`，非法回退 `enforce`）、`PV_BEHAVIOR_MAX_DISTINCT_PATHS` 默认 30（最小 2）、`PV_BEHAVIOR_WINDOW_MS` 默认 60000（最小 1000）、`PV_BEHAVIOR_MAP_CAP` 默认 10000（最小 100）；纯函数 `evaluatePvBehaviorWindow` 注入 `nowMs`、按 `nowMs-at < windowMs` 过滤、用 `Set(path).size` 判不同 path（同 path 重复不触发）、`next.entries` 限长 `maxDistinctPaths*4`；`checkPvBehaviorBurst` 状态挂 `globalThis.__zhxbPvBehavior`，先清过期再 LRU 且保留当前 key。
+- `src/proxy.ts` `collectPageview()`：在 admin/probe/RSC/crawler 豁免与 `isExcludedStatIp` 之后、pageview `recordStat` 之前计算一次 `device`/`visitorKey` 并调用行为判定；命中写 `kind:'crawler'`、`sourceType:'crawler'`、`source:'Bot-Profile'`、`visitorKey:''`、`deviceModel/Os/Browser:''`、`region`/`ipLabel`，完整 IP 仅作第二参数，`rateLimit('pv-bot:'+ip,120,60_000)` 节流后 `return`；不新增 kind、不改 click 口径与 `stat.ts`；`src/lib/db.ts:244` `closeStore()` 清理 `__zhxbPvBehavior`，`tests/proxy-channel-404.test.ts:193` cacheKeys 同步。
+- 测试与门禁：目标 6 文件 96/96；全量 906/906（pretest 27/27）；`check-constraints` PASS（4 条既有 warn）、`tsc --noEmit` 0、`eslint .` 0 error/3 既有 warn、`prettier --check` 7 文件 0、`git diff --check` 0、`check-test-imports` 0 违规、`check-diff-scope --base e629c8d` 7/7；`check-docs-structure` 唯一 FAIL 为存量假红 `src/app/jump/route.ts` 第 104 行（超出行数 99，基线同样复现）；`docs/features/admin.md` 同提交同步。
+- 可证伪：同 path 重复 100 次不旁路；30 个不同 path 第 31 个首次旁路；+60000ms 过期恢复；移除 9 个新 UA 相关断言必红；内存删除 proxy guard 后接线断言定位失败；无假绿。
+
+### 127.5 上线、生效实测与 Security audit 外部漂移
+
+- 同 SHA：CI `50959159796` success、Docker `50959159979` success、E2E `50959159878` success、CD `50959555121` success（step7 打包 + step8 部署完成）。
+- 生产：`.deploy-anchor HEAD=cd4fef55... DEPLOYED_AT_UTC=2026-12-22T03:09:13Z SOURCE=cd-cd4fef55...`；`scheduled-deploy.last` `2026-12-22T03:07:55Z sha=cd4fef55... ok=1 window=143s active=ciying-web-g`；`bluegreen.active=ciying-web-g|3001`；`health_3001=200`（3000 为已排空实例）。
+- 生效：构建产物 `/app/.next/server/chunks/...` 含 `SERankingBacklinksBot`/`Bot-Profile`/`ElevenlabsCrawler`；11:07:55（北京时间）切流后 11:08:47–11:09:47 产生 `source='Bot-Profile'` crawler 事件 44 条；`Keenable` 品牌 3 条；旧刷量 IP `144.76.32.189` 当日最后一条 PV 停在 09:30:02（早于切流）。
+- Security audit `50959159961` failure：本提交未改 `package.json`/`package-lock.json`，基线 `e629c8d` 的 `50807821949` 为 success；本地复现 `npm audit --omit=dev --audit-level=moderate --json` 报 4 个 high（`cheerio` / `parse5` / `parse5-htmlparser2-tree-adapter` / `parse5-parser-stream`，根因 `parse5 <8.1.1` DoS，GHSA-wp8c-jm64-5g84，修复需 `cheerio@0.22.0` 跨大版本）；属外部 advisory 12-21→12-22 更新漂移，非本提交回归；按放行口径 ci+docker 双绿+锚点对齐已满足，依赖升级待人类决策，未改依赖/未放宽门禁。
+
+### 127.6 可迁移判据
+
+1. 流量/访问异常先按 visitor_key、来源 IP 段、path、时间节奏拆账再定性攻击；单一 key >30% 才是单点污染信号，本次 Top1 9.08% 且无 401/403/429、无登录爆破。
+2. 后台「今日转链点击」是 TOP10 频道 click 求和（LIMIT 10），不是全部 click；全量 click、nginx 跳转日志是另外两套口径，不可混比。
+3. 统计降噪 ≠ 安全边界；UA 清单只能识别已知爬虫，伪装浏览器 UA 的脚本必须靠行为画像；与 robots 清单对齐但不改 GEO 放行组。
+4. 行为窗口按「不同 path 数」而非总请求数，纯函数注入 nowMs 才能不 sleep 测 59_999/60_000 边界；阈值/模式/窗口/容量独立 env，不复用压测倍率。
+5. 跨请求状态挂 globalThis 并在 closeStore 清理、同步 cacheKeys 测试，满足 no-module-level-mutable-cache。
+6. 外部 advisory 漂移用「上一版同 workflow 结论 + 本提交未改依赖 + 本地复现」三件套区分回归，不擅自升级大版本、不放宽门禁。
+7. 本机 npm.ps1 受限/ git 路径变化/worktree junction 禁止时，用绝对 node 等价命令、真实 git 路径、robocopy 复制 node_modules；只读审计要如实标注 git 当时不可用。
+8. 上线生效要有生产侧实测（Bot-Profile / 品牌/旧 IP 停增），不能只看 workflow 结论。
+
+### 127.7 证据与残量
+
+- 证据目录与文件（按 Reader 清单）：`artifacts/traffic-audit-20261221/` 5 文件（`final-report.md`、`reader-stats.md`、`reader-logs.md`、`reader-code.md`、`reconcile-clicks.txt`）、`artifacts/traffic-mitigation-20261221/` 8 文件（`final-report.md`、`coder-report.md`、`validator-verdict.md`、`npm-audit-local.json`、`security-audit-cd4fef5.log`、`security-artifacts.json`、`prev-security-run.json`、`security-audit.zip`）、契约三个目录 `artifacts/agent-tasks/traffic-audit-20261221/`、`artifacts/agent-tasks/traffic-mitigation-20261221/`、`artifacts/agent-tasks/exp127-traffic-denoise-20261222/`、校验输出 `artifacts/exp127-traffic-denoise-20261222/contracts-validate.txt`；修复 commit `cd4fef5`、分支 `fix/stat-crawler-denoise-20261221`、docs 分支 `docs/exp127-traffic-denoise-20261222`（本地未合并 master）。
+- 残量/待人类：① Security audit 4 high（cheerio/parse5，跨大版本修复）待人类决定；② 共享 NAT/移动 CGNAT 下同 `(ip, device)` 60s ≥30 不同 path 可能误伤真人，可 `PV_BEHAVIOR_MODE=observe/off` 或阈值调到 40–50，需按 `source='Bot-Profile'` 观测；③ 换 IP/慢速抓取可绕过、窗口状态进程内不跨实例；④ `collectPageview` 无端到端 NextRequest 行为测试、`rateLimit('pv-bot:…')` 与 recordStat 无真实写入往返；⑤ 20 号主站日志缺失、截图时点无法逐秒还原；⑥ `check-docs-structure` 存量假红 `src/app/jump/route.ts` 第 104 行（超出行数 99）未修；⑦ 未改 fail2ban/nginx/国别策略、未上全站验证码、未改依赖；⑧ master 现有最大章号 125，126 在未合并 docs 分支 `docs/exp126-backup-perm-20261221`（83e411b），本轮 127 留出 126 缺口。
