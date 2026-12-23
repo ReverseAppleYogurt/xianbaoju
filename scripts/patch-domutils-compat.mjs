@@ -13,6 +13,8 @@
  * - 未安装 domutils 时跳过（退出 0，不阻断特殊安装）；非 4.x 时 no-op 退出 0；
  * - 4.x 但缺少 dist/index.js 时视为异常，退出 1；
  * - 以固定 marker 判定幂等，已打过补丁则 no-op。
+ * - 部署提示：CD 包排除 Dockerfile（信任根）；deps/builder 两阶段 postinstall 所需的本脚本，
+ *   必须在服务器 root-owned /etc/xianbaoju/Dockerfile 的 npm ci 之前 COPY；改 Dockerfile 后需手工同步该文件。
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
