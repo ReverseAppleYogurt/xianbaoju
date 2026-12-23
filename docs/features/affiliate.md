@@ -32,7 +32,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 
 ## 已知坑
 
-- 三家网关中淘宝/拼多多尚未真联调（缺真实凭据），`affiliate:check` 只证明「配置缺失」，不证明「链路可用」；拼多多代码已按官方文档口径修正，真实凭据 dry-run 前不得把推断当既定结论。
+- 三家网关中淘宝尚未真联调（缺真实凭据）；拼多多 2026-12-23 已用生产真实凭据联调：`pdd.ddk.goods.detail`（goods_sign）正常，`promotion.url.generate` 需先完成 clientId 绑定与 `pid+custom_parameters` 授权备案（否则 50001/20001「非多多客」或 50001/60001「未备案」），`goods_id_list` 已下线（40004/40005）。`affiliate:check` 只证明「配置缺失」，不证明「链路可用」。
 - **本机令牌桶不是京东配额**：`JD_UNION_QPS` 默认 10（2026-12-11 从 2 调高）。旧值 2 在批量回填/多帖并发时会把「本机限流」直接记成 `failed`，实测 100 帖 dry-run 掉 93 条、调到 50 qps 后只剩不可转落地页的 ~19%。`requestPromotion` 现在遇到限流会按 `1/qps` 等一个槽位再申请一次（上限 1s），仍失败才记 `failed`。
 - **`failed` 不等于接口坏了**：抽样中剩余失败几乎都是 `v.m.jd.com/landpage/cartShare.action`（购物车分享）与 `jingfen.jd.com/item?u_act_p=coupon&q=<加密>`（加密券页），`extractJdMaterialId` 解不出商品，属正常损耗；真正可转的是京粉 `detail/<数字或加密ID>.html` 与活动页。
 - **回填脚本必须设 `busy_timeout`**：线上库与 web 进程共用同一个 SQLite 文件，better-sqlite3 默认 `busy_timeout=0`，写入撞上应用写锁会直接 `SQLITE_BUSY` 并中断整轮（实测 3000 帖批次跑到 966 行崩）。脚本已设 5000ms 并对单条写失败降级继续。
@@ -129,10 +129,11 @@ npm run affiliate:report -- --days 7         # 只读报表
 ## 拼多多转链（2026-12-23 代码口径）
 
 - **goods_sign 优先直转**：`parsePddLinks()` 从 URL 同时提取 `goods_sign`（键名大小写归一，`goodsSign` 也认）与 `goods_id`，返回对象无 sign 时不附加 `goodsSign` 字段（既有 `deepEqual` 锁定形状）。`convertOne()` 优先用 rawUrl 或短链 resolver 落地页里的 `goods_sign`，只调 `pdd.ddk.goods.promotion.url.generate`（`p_id` + `goods_sign_list` + `generate_short_url=true`）；仅有 `goods_id` 时才走兼容两步 `pdd.ddk.goods.detail`（参数 `pid`，不是 `p_id`）→ `goods_sign` → promotion。有 `goods_sign` 时不得再调用 detail。
-- **`custom_parameters` 归因**：`buildPddCustomParameters()` 输出 `{"uid":"post_<id>","sid":"post_<id>","sub":"post_<id>"}`（无归因位时 `{"uid":"xianbaoju"}`），UTF-8 字节 ≤64，超长逐级回退到 uid-only；`scripts/affiliate-report.mjs` 优先读 `.sub`，`.uid` 以 `post_` 开头时兜底。
+- **`custom_parameters` 归因**：`buildPddCustomParameters()` 输出 `{"uid":"xianbaoju","sid":"post_<id>","sub":"post_<id>"}`（无归因位时 `{"uid":"xianbaoju"}`），UTF-8 字节 ≤64，超长逐级回退到 uid+截断 sub；`uid` 固定为渠道标识用于一次性授权备案（官方要求备案时 uid 与生链请求一致，其余 key 可加），`sid/sub` 用于按帖对账；`scripts/affiliate-report.mjs` 优先读 `.sub`，`.uid` 以 `post_` 开头时兜底。
 - **限流与诊断**：`PDD_UNION_QPS` 默认 10；本机限流时等一个槽位（≤1s）重试一次，仍失败才 `failed`。网关失败输出脱敏 JSON `{"event":"pdd_union_failed","stage":...,"reason":...,"method":...,"httpStatus":...,"errorCode":...,"subCode":...,"message":...}`；诊断消息里的 clientSecret、完整 clientId、完整 pid 与 goods_sign 一律替换为 `***` 并截断，不打印 goods_sign；可通过 `PddDeps.onDiagnostic` 注入捕获（测试用）。缓存 key 含 `sign|gid` 类型、goods_sign/goods_id、pid、promotion 方法名与 subUnionId。
 - **`p.pinduoduo.com` 双角色**：输入侧上游短链由 PDD provider 自己 `resolveShortLink` 后重转；我方目标也落在 `p.pinduoduo.com/...`，`validatePromotionUrl` 用 `jd-union-pure.ts` 的 `isUpstreamAffiliateUrl`（仅京东系）放行，禁止改成 `shop-link.ts` 的 `isUpstreamAffiliateLink`（会把所有 PDD 成功链全拒）。落库后 `provider='pdd'` 使 `isMonetizableTarget`、`/go`、`/jump` 通过，`linkLabel` 只作用于 `provider=''` 行。
-- **已知边界**：`extraUrls` 里的 `p.pinduoduo.com` 短链仍按既有测试（`tests/affiliate.test.ts` 额外链断言）丢弃，本轮只覆盖正文里的拼多多链接；真实网关联调须配置 `PDD_UNION_*` 后用小样本 dry-run 验证 detail `pid`/goods_id 兜底与 `custom_parameters` 回显，再决定是否需要调整。相关回归在 `tests/affiliate.test.ts`（goods_sign 直转、短链落地页直转、detail 参数、诊断脱敏、缓存/限流）与 `tests/ingest.test.ts`（`file-link`/`group7` 不落主 CTA）。
+- **真实网关实证（2026-12-23）**：① 未把 `client_id` 绑定多多进宝账号时所有 DDK 接口返回 `50001/20001 非多多客`，需在 `https://jinbao.pinduoduo.com/third-party/rank` 绑定；② 绑定后 `pdd.ddk.goods.detail`（`goods_sign`+`pid`）成功，但 promotion 报 `50001/60001 未传入已经授权备案过的相关参数`，需用 `pdd.ddk.rp.prom.url.generate`（`channel_type=10`、`p_id_list=[pid]`、`custom_parameters={"uid":"xianbaoju"}`）生成授权备案链接并让账号确认授权，再用 `pdd.ddk.member.authority.query` 查 `bind=1`；③ `goods_id_list` 已下线：detail 报 `40004`、promotion 报 `40005`，只接受 `goods_sign`；④ 诊断 `message` 优先取 `sub_msg`（真实原因），`error_msg` 常只有「业务服务错误」。
+- **已知边界**：`extraUrls` 里的 `p.pinduoduo.com` 短链仍按既有测试（`tests/affiliate.test.ts` 额外链断言）丢弃，本轮只覆盖正文里的拼多多链接；`goods_id` 兜底两步因官网 `goods_id_list` 已下线，仅含 `goods_id` 无 `goods_sign` 的链接实际会失败并输出 `40004/40005` 诊断。相关回归在 `tests/affiliate.test.ts`（goods_sign 直转、短链落地页直转、detail 参数、诊断脱敏、缓存/限流）与 `tests/ingest.test.ts`（`file-link`/`group7` 不落主 CTA）。
 
 ## 唯品会联盟 PID 配置（2026-12-09）
 

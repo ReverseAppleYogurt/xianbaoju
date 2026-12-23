@@ -374,7 +374,7 @@ test("拼多多：goods_sign 直转只调用 promotion，custom_parameters 带 u
     JSON.stringify(["E9_2Rq_LGO1lhaORwvPBBQAyB3mc6lpO_JQqwLZm8fC"])
   );
   const custom = JSON.parse(body.get("custom_parameters") ?? "{}") as Record<string, string>;
-  assert.equal(custom.uid, "post_42");
+  assert.equal(custom.uid, "xianbaoju", "uid 固定渠道标识用于一次性授权备案");
   assert.equal(custom.sid, "post_42");
   assert.equal(custom.sub, "post_42");
   assert.ok(Buffer.byteLength(body.get("custom_parameters") ?? "", "utf8") <= 64);
@@ -491,7 +491,9 @@ test("拼多多：goods_id 兜底仍两步，detail 参数使用 pid；detail �
     text: JSON.stringify({
       error_response: {
         error_code: "10002",
-        error_msg: `bad sign ${promoSign} client ${PDD_CONFIG.clientId}`,
+        sub_code: "60001",
+        error_msg: "业务服务错误",
+        sub_msg: `bad sign ${promoSign} client ${PDD_CONFIG.clientId}`,
       },
     }),
   }));
@@ -508,6 +510,12 @@ test("拼多多：goods_id 兜底仍两步，detail 参数使用 pid；detail �
   );
   assert.equal(failedPromo[0]?.status, "failed");
   assert.equal(promoDiag[0]?.stage, "promotion");
+  assert.equal(promoDiag[0]?.subCode, "60001");
+  assert.ok(promoDiag[0]?.message?.includes("***"), "sub_msg 优先且已脱敏");
+  assert.ok(
+    !promoDiag[0]?.message?.includes("业务服务错误"),
+    "优先输出 sub_msg 而非笼统 error_msg"
+  );
   const promoDump = JSON.stringify(promoDiag);
   assert.ok(!promoDump.includes(promoSign), "诊断不得回显完整 goods_sign");
   assert.ok(!promoDump.includes(PDD_CONFIG.clientId), "诊断不得回显完整 clientId");

@@ -352,19 +352,25 @@ function truncateUtf8(input: string, maxBytes: number): string {
   return out;
 }
 
+const PDD_UID = "xianbaoju";
+
 /**
  * 官方文档要求 custom_parameters 带 uid（必填）、sid 可选且 JSON ≤64 字节。
- * 保留 sub=post_<id> 供 scripts/affiliate-report.mjs 按帖对账；超长时退回 uid-only。
+ * 自营站点固定 uid=xianbaoju 做一次性授权备案，sid/sub=post_<id> 用于按帖对账；
+ * 备案时只需 uid 一致，其余 key 可随请求变化。超长时逐步降级并保证 ≤64 字节。
  */
 export function buildPddCustomParameters(subUnionId?: string | undefined): string {
   const raw = typeof subUnionId === "string" ? subUnionId.trim() : "";
-  if (!raw) return JSON.stringify({ uid: "xianbaoju" });
-  const full = JSON.stringify({ uid: raw, sid: raw, sub: raw });
+  if (!raw) return JSON.stringify({ uid: PDD_UID });
+  const full = JSON.stringify({ uid: PDD_UID, sid: raw, sub: raw });
   if (Buffer.byteLength(full, "utf8") <= 64) return full;
-  const withSub = JSON.stringify({ uid: raw, sub: raw });
+  const withSub = JSON.stringify({ uid: PDD_UID, sub: raw });
   if (Buffer.byteLength(withSub, "utf8") <= 64) return withSub;
-  const budget = Math.max(1, 64 - Buffer.byteLength('{"uid":""}', "utf8"));
-  return JSON.stringify({ uid: truncateUtf8(raw, budget) });
+  const budget = Math.max(
+    1,
+    64 - Buffer.byteLength(JSON.stringify({ uid: PDD_UID, sub: "" }), "utf8")
+  );
+  return JSON.stringify({ uid: PDD_UID, sub: truncateUtf8(raw, budget) });
 }
 
 function emitPddFailure(
@@ -433,8 +439,10 @@ async function requestPdd(
       const error = (payload as { error_response?: Record<string, unknown> }).error_response ?? {};
       const errorCode = String(error.error_code ?? error.code ?? "").trim() || undefined;
       const subCode = String(error.sub_code ?? "").trim() || undefined;
-      const message =
-        String(error.error_msg ?? error.msg ?? error.sub_msg ?? "").trim() || undefined;
+      // 拼多多把真实原因放在 sub_msg（error_msg 常只有笼统的「业务服务错误」），优先取 sub_msg。
+      const subMsg = String(error.sub_msg ?? "").trim();
+      const errMsg = String(error.error_msg ?? error.msg ?? "").trim();
+      const message = subMsg || errMsg || undefined;
       return {
         ok: false,
         reason: "gateway_error",
