@@ -6347,3 +6347,75 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 - 证据目录与文件（按 Reader 清单）：`artifacts/traffic-audit-20261221/` 5 文件（`final-report.md`、`reader-stats.md`、`reader-logs.md`、`reader-code.md`、`reconcile-clicks.txt`）、`artifacts/traffic-mitigation-20261221/` 8 文件（`final-report.md`、`coder-report.md`、`validator-verdict.md`、`npm-audit-local.json`、`security-audit-cd4fef5.log`、`security-artifacts.json`、`prev-security-run.json`、`security-audit.zip`）、契约三个目录 `artifacts/agent-tasks/traffic-audit-20261221/`、`artifacts/agent-tasks/traffic-mitigation-20261221/`、`artifacts/agent-tasks/exp127-traffic-denoise-20261222/`、校验输出 `artifacts/exp127-traffic-denoise-20261222/contracts-validate.txt`；修复 commit `cd4fef5`、分支 `fix/stat-crawler-denoise-20261221`、docs 分支 `docs/exp127-traffic-denoise-20261222`（本地未合并 master）。
 - 残量/待人类：① Security audit 4 high（cheerio/parse5，跨大版本修复）待人类决定；② 共享 NAT/移动 CGNAT 下同 `(ip, device)` 60s ≥30 不同 path 可能误伤真人，可 `PV_BEHAVIOR_MODE=observe/off` 或阈值调到 40–50，需按 `source='Bot-Profile'` 观测；③ 换 IP/慢速抓取可绕过、窗口状态进程内不跨实例；④ `collectPageview` 无端到端 NextRequest 行为测试、`rateLimit('pv-bot:…')` 与 recordStat 无真实写入往返；⑤ 20 号主站日志缺失、截图时点无法逐秒还原；⑥ `check-docs-structure` 存量假红 `src/app/jump/route.ts` 第 104 行（超出行数 99）未修；⑦ 未改 fail2ban/nginx/国别策略、未上全站验证码、未改依赖；⑧ master 现有最大章号 125，126 在未合并 docs 分支 `docs/exp126-backup-perm-20261221`（83e411b），本轮 127 留出 126 缺口。
+
+## 一百二十九、GitHub 失败邮件收口与两轮外部 advisory（parse5/domutils）：跨大版本修复先实测、postinstall shim 与 CD 包排除 Dockerfile 的信任根同步（2026-12-23）
+
+### 129.1 开工与多角色分工
+
+- 用户贴出 5 封 GitHub Actions 失败邮件，要求「多角色 agent 梳理解决」；本轮先只读定界再按建议修复，随后用户两次指令「按建议继续」「跨账户记录经验」，依次完成建议单 #56、domutils advisory 修复、服务器清理与主 checkout 同步、经验记录。
+- 多角色契约（均经 validate 校验）：
+  - `artifacts/agent-tasks/git-fix-20261222/`：8/8 PASS，3 Reader（Actions run/job 矩阵、GHSA 链与方案调研、check-docs-structure 复现）+ 2 Coder（deps / docs）+ 2 Validator（均 pass=true）+ 1 Reporter。
+  - `artifacts/agent-tasks/ci-suggest-56-20261222/`：2/2 PASS（Coder + Validator）。
+  - `artifacts/agent-tasks/deps-domutils-20261223/`：3/3 PASS（Reader + Coder + Validator；仅 override domutils 4.1.2 试验失败后，Coder 按契约回退并标 blocked）。
+  - `artifacts/agent-tasks/domutils-shim-20261223/`：2/2 PASS（Coder + Validator，Validator pass=true）。
+  - `artifacts/agent-tasks/exp129-git-red-deps-20261223/`：3/3 PASS（Reader + Coder + Validator，本轮经验记录）。
+- 动手前 master 起点 `ee78836`，本轮结束时 master 为 `5426330`；本轮 docs 分支 `docs/exp129-git-red-deps-20261223` 基于 `5426330`，未合并 master。
+
+### 129.2 五封失败邮件定界
+
+- 第 1 封 Security audit `51000014495`（`ee78836`）与第 2 封 `50959159961`（`cd4fef5`）：生产依赖 `parse5@7.3.0` 命中 GHSA-wp8c-jm64-5g84（high，影响范围 >=7.0.0 <8.1.1），经 cheerio 1.2.0 传递；上一版 `e629c8d` 的 Security audit `50807821949` 为 success，证明属外部 advisory 更新漂移、不是本轮回归。
+- 第 3 封 Emergency `50839767992`（`e629c8d`，schedule）：唯一 FAIL 在 step #7 check-docs-structure——BUG经验录 84.2 引用 `src/app/jump/route.ts` 的行号 104 超过文件实际行数 99。该句锚定提交 `a5b1894` 时 `X-Jump-Post` 真实在第 82 行，104 是后续 `8360b80` 改写后的行号；`7e51044` 删除上游拦回后文件缩短为 98 行（split 后 99 行），同句同行把 104 替换为 82 即可，不改行数。
+- 第 4 封 PR CI `50998461287`（`7900340`）：verify 失败，已由同一 PR 的 `c2b2a06` prettier 修复，PR CI `50999248918` success，PR #44 合并为 `ee78836`，master CI `51000014239` 绿 → 已闭环。
+- 第 5 封 CD `cb4efb0` run `50775325514`：历史单次失败，后续 CD `50807216024` / `50808275175` / `50959555121` / `51000531169` 连续 success → 已闭环。
+- 并发会话合并的 `1eef1f6`（PR #45）五路 CI `51011798980` / Docker `51011798999` / E2E `51011798738` / Security audit `51011798744` / CD `51012401622` 全 success；属他人工作，不归功本轮。
+
+### 129.3 第一轮 parse5 修复（5f89d28 → 1db10f0）
+
+- 顺序：先 `5f89d28`（docs，84.2 同行 104→82）再 `1db10f0`（deps），保证 CD 的 HEAD^..HEAD 不是纯文档提交，能够真正触发部署。
+- 方案：`package.json` overrides 固定 `parse5 8.1.1`、`parse5-htmlparser2-tree-adapter 8.0.2`、`parse5-parser-stream 8.1.1`。`package-lock.json` 仅 parse5 子树变化：parse5 8.1.1、entities 6.0.1→9.0.0、adapter 8.0.2（嵌套 domhandler 6.0.1 / domelementtype 3.0.0）、parser-stream 8.1.1；根 domhandler 5.0.3 保留。
+- 不全只升 parse5 的原因：adapter 7 缺 last-child 优化，上游在 8.1.1 配套修复（提交 e2901d06）；Node >=22.12 支持 require(esm)，可承载 ESM-only 的 parse5 8。
+- 本地验证：`npm audit --omit=dev` 0；全量 audit 仅 dev minimatch low；定向 8 文件 98/98；`npm test` 908/908；typecheck / lint / prettier / check-build-context / diff-check 全过；check-diff-scope 3/3。本机 `npm run build` 静默 exit 1 属存量环境问题（C 盘可用约 3.14GB + NODE_OPTIONS shim），由干净 runner 的 CI / Docker / E2E 补齐。
+- 远端（同 SHA `1db10f0`）：CI `51008621652` / Docker `51008621683` / E2E `51008621689` / Security audit `51008621593` / CD `51009285411` 全 success。生产：HEAD=`1db10f0`、`DEPLOYED_AT_UTC=2026-12-22T08:27:15Z`、`bluegreen.active=ciying-web-g|3001`、health 200。
+
+### 129.4 建议单 #56 与第二轮 domutils advisory（a1bc405 → db52484）
+
+- `a1bc405` 追加 `docs/ci-suggestions.md` #56：check-docs-structure 只在每周 Emergency 跑、历史行号越界会长期潜伏；接入 `ci.yml` 需先审批，或改用 path@commit:line 锚定。同步 `experience-index --write` 刷新（当时 117 章 / 55 条建议）；独立 Coder + Validator 2/2 PASS。
+- `a1bc405` 推送后 CI `51215954123` / Docker `51215954236` / E2E `51215954357` / CD `51216621599` 绿，但 Security audit `51215954065` 失败：新外部 advisory `domutils<=4.0.2` 六条 high GHSA（GHSA-42h4-gpjh-8xhf / GHSA-qx47-vpjg-465w / GHSA-f3vc-4w2g-4762 / GHSA-5pwf-qwq7-cwxj / GHSA-pvqx-4ghw-x6gp / GHSA-67qx-9g9r-35qr），经 cheerio / cheerio-select / css-select / htmlparser2 传递。cheerio 最新仍为 1.2.0、cheerio-select 最新 2.1.0，均未适配 domutils 4。
+- 第一轮试验（契约 deps-domutils，Coder blocked + Validator blocked）：仅 override domutils 4.1.2 → 生产审计清零，但 CJS 与 ESM 下 `cheerio.load` 均抛 `TypeError adapter.isTag is not a function`（4.1.2 为 ESM-only 且入口移除 isTag / isCDATA / isText / isComment / isDocument / hasChildren 6 个 helper，cheerio-select 2.1.0 仍直接调用）；按契约回退，定向 98/98 恢复。
+- 第二轮采用方案（契约 domutils-shim，Coder + Validator，pass=true）：overrides 增加 `domutils 4.1.2`，并新增 `scripts/patch-domutils-compat.mjs` 幂等 postinstall：以 import.meta.url 定位仓库根；marker `/* xbj-domutils-v4-compat */` 判幂等；缺 domutils 或非 4.x 时 no-op 退出 0；4.x 缺 `dist/index.js` 时 exit 1；向 `dist/index.js` 与 `dist/index.d.ts` 追加 `export { isTag, isCDATA, isText, isComment, isDocument, hasChildren } from "domhandler";`（helper 取自 domutils 自身嵌套的 domhandler@6）。`package.json` 增加 `postinstall`；Dockerfile 的 deps、builder 两个阶段均在 `npm ci` 之前 COPY 该脚本。
+- lock 仅 domutils 子树变化（嵌套 domhandler 6.0.1 / dom-serializer 3.2.0 / domelementtype 3.0.0 / entities 9.0.0；根 domhandler 5.0.3 保留）。
+- 本地验证：`npm install` 与 clean `npm ci` 均自动 patch 且 marker 唯一（本机 better-sqlite3 需把 PYTHON 指向 py312-embed）；`npm audit --omit=dev` 0、全量 audit 仅 minimatch low（dev）；定向 98/98、`npm test` 915/915（rebase 后 925/925）；typecheck / lint / prettier / check-build-context 全过；CJS / ESM 冒烟（cheerio HTML 与 xmlMode 选择器 / append / html / clone、css-select、htmlparser2、getFeed、parse5 孤立代理对）全过。提交 `db52484` 推送。
+
+### 129.5 CD 失败根因与信任根同步（db52484 → 5426330）
+
+- `db52484` 的 CI `51223716177` / Docker `51223716306` / E2E `51223716196` / Security audit `51223716273` success，但 CD `51224251934` 在 step8 失败（builder 阶段 `npm ci` 的 postinstall 报 MODULE_NOT_FOUND）；自动 ROLLBACK done，生产仍停在 `d3ec060`（01:53:56Z ok=1）且健康。
+- 根因：`cd.yml` 的 git archive 按设计排除 Dockerfile / docker-compose.yml / deploy（信任根不走 CD 包），compose（位于 `/etc/xianbaoju/docker-compose.yml`）使用 `dockerfile: /etc/xianbaoju/Dockerfile`；该 root-owned 文件仍是 12-07 旧版（8438 字节）没有新增的 COPY，`/srv/xianbaoju/Dockerfile` 也是旧版（8137 字节）。package.json 已随包更新并带 postinstall，builder 用旧 Dockerfile、镜像内无脚本，于是失败。
+- 处理：先把旧两份备份到 `/srv/xianbaoju/.deploy-backup/20261223T020849Z-dockerfile/`，再 `sudo install -D -m 644` 同步仓库 `db52484` 版 Dockerfile（sha256 `7e92f797aa2e4d566e13b05aa4306a406ad4055e83eb94913ae8bfa4c13fea41`，`/etc/xianbaoju/Dockerfile` 与 `/srv/xianbaoju/Dockerfile` 一致，第 23、40 行均含 COPY scripts/patch-domutils-compat.mjs）；追加注释提交 `5426330` 触发新 CI / CD。
+- 最终：`5426330` 五路 CI `51225246705` / Docker `51225246559` / E2E `51225247094` / Security audit `51225246665` / CD `51225823364` 全 success。生产 HEAD=`5426330`、`DEPLOYED_AT_UTC=2026-12-23T02:18:04Z`、`SOURCE=cd-5426330...`；`scheduled-deploy.last` 2026-12-23T02:16:43Z ok=1 window=105s active=ciying-web-g；`bluegreen.active=ciying-web-g|3001`；3001 的 health / home / p/517926 均 200；`ciying-web-g` healthy。
+- 教训：改 Dockerfile 后必须同步服务器副本；postinstall 脚本必须在 deps / builder 两阶段 COPY，且服务器实际使用的 Dockerfile 已同步。
+
+### 129.6 服务器清理、主 checkout 同步与并发推送
+
+- 清理 `.deploy-backup/` 三个历史目录：`20261214T081044Z`（1.2G 旧 zhxb.db）、`20261214T073205Z`（191M post_links.json）、`20261214T080743Z`（144K 旧源码），共 1.4G；另 `apt-get clean` 与 journal vacuum 释放 120M。`df` 可用 11G（73%）→ 13G（69%）；新部署构建镜像后 11G（72%）；`docker image prune` 回收 0B（旧镜像仍被 backup 容器使用）。
+- 主 checkout 3 个脏文件（`docs/features/home.md`、`src/app/(site)/page.tsx`、`tests/seo-geo.test.ts`）经并发 PR #46（`d5d48a0` / `731a7ce`）已并入 master，`git diff origin/master -- 三文件` 为空；先备份 patch（`main-checkout-dirty-20261222.patch`），再 checkout -- 三文件并 `git merge --ff-only origin/master` → master=`5426330` 干净（ahead 0 / behind 0）；`npm install` 后 postinstall patch 生效、`require('cheerio')` 正常。
+- 并发推送：`1eef1f6` / `d3ec060` 在间隙前进，`db52484` 首次 push 因 non-fast-forward 被拒，fetch 后 rebase（新 SHA，分支未强推）再快进推送；期间 github.com 解析到不可用 IP，用 `git -c http.curloptResolve=github.com:443:140.82.113.4` 加 HTTP/1.1 重试成功。
+
+### 129.7 可迁移判据
+
+1. 失败邮件先按 run → job → step 定界，区分本轮回归、外部漂移、历史已闭环、并发他人工作；不按邮件标题直接改代码。
+2. 外部 advisory 漂移用三件套证明：上一版同 workflow success、本提交未改依赖、本地复现；跨大版本 override 要以 CJS + ESM、真实调用库与全量测试验证，不能只看 audit 清零。
+3. 依赖锁文件只动必要子树（本次仅 parse5 / domutils 子树，根 domhandler 5.0.3 保留），并在 PR 里能一眼看出锁变化范围。
+4. 跨 major override 遇到上游库未适配时，幂等 postinstall shim 可作为过渡，但必须写清边界（缺包跳过、非 4.x no-op、缺入口 exit 1、marker 幂等）与退出时机（上游 cheerio / cheerio-select 适配后移除）。
+5. CD 包按设计排除 Dockerfile / docker-compose.yml / deploy，且 compose 指向 `/etc/xianbaoju/Dockerfile` 副本；改 Dockerfile 或新增 npm 生命周期脚本依赖的构建输入，必须备份并手工同步服务器副本，只推 master 不会生效。
+6. CD 失败先读部署日志与自动 ROLLBACK 结果定界，确认生产仍健康停在旧锚点，再恢复信任根后以新提交重新触发，不手工强推或绕过 CD。
+7. 文档里的历史行号引用用同行替换（104→82，不改行数）避免索引与行号漂移；长期治理走建议单（#56）等人类审批接入 CI，不在本轮私改门禁。
+8. 多会话并发：fetch / rebase / 快进推送，不强推；主 checkout 脏文件先与 origin/master 比对内容是否已随并发 PR 合并，备份 patch 后再同步。
+9. 多角色契约要如实汇报 blocked：试验失败按契约回退并标 blocked 是正确交付，不是失败；随后另开契约用新方案继续。
+10. 本机环境坑：better-sqlite3 需 PYTHON 指向 py312-embed；C 盘空间与 NODE_OPTIONS shim 会让本机构建静默 exit 1，交给干净 runner CI / Docker / E2E 补证；npm.ps1 受限时用绝对 node 路径。
+
+### 129.8 证据与残量
+
+- 证据目录 `artifacts/git-fix-20261222/` 下：`final-report.md`、`actions-matrix.md`、`deps-research.md`、`docs-recon.md`、`coder-deps.md`、`coder-docs.md`、`validator-deps.md`、`validator-docs.md`、`root-gates.txt`、`diff.patch`、`diff-scope.txt`、`push-master.log`、`remote-jobs.txt`、`poll-runs.txt`、`poll-cisug56.txt`、`poll-domutils.txt`、`poll-deploy5426330.txt`、`prod-anchor-after-push.txt`、`prod-anchor-after-5426330.txt`、`server-cleanup-20261222.txt`、`server-dockerfile-sync.txt`、`domutils-shim-gates.txt`、`domutils-shim-gates-rebased.txt`、`diff-scope-domutils.txt`、`push-domutils.log`、`main-checkout-dirty-20261222.patch`、`check-container-runtime.sh` 等。
+- 契约目录 `artifacts/agent-tasks/` 下：`git-fix-20261222/`、`ci-suggest-56-20261222/`、`deps-domutils-20261223/`、`domutils-shim-20261223/`、`exp129-git-red-deps-20261223/`；其中 `deps-domutils-20261223/` 下的 `reader-analysis.md` 与 `coder-evidence/`、`domutils-shim-20261223/` 下的 `coder-evidence/` 含各阶段命令输出。
+- 提交链：`5f89d28` → `1db10f0` → `a1bc405` → `db52484` → `5426330`；master 最终为 `5426330`，本轮 docs 分支 `docs/exp129-git-red-deps-20261223` 未合并 master。
+- 残量/待人类：① 全量审计仅剩 dev minimatch low；② dependabot PR #15（actions/checkout）与 #7（typescript）历史红需 GitHub 权限处理；③ #56 的 check-docs-structure 接入 `ci.yml` 与检查器改造待人类审批，Emergency 待下次 schedule 复跑确认转绿；④ `docs/exp128-multiagent-rollout-20261223` 分支（`9ee9e61`）占 128 章未合并，128 缺口由该分支补；⑤ domutils shim 待上游 cheerio / cheerio-select 适配 domutils 4 后移除；⑥ `1eef1f6` / `d3ec060` / `731a7ce` 属他人工作。
