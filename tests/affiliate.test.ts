@@ -242,29 +242,11 @@ test("唯品会：未启用或缺 PID 时禁用，启用后只暴露脱敏配置
   );
 });
 
-test("拼多多：两步转链成功，custom_parameters 带上归因位", async () => {
-  const { transport, seen } = recordingTransport(async (req) => {
-    const body = new URLSearchParams(req.body);
-    if (body.get("type") === PDD_CONFIG.methodDetail) {
-      return {
-        status: 200,
-        text: JSON.stringify({
-          goods_detail_response: { goods_details: [{ goods_sign: "SIGN123456" }] },
-        }),
-      };
-    }
-    return {
-      status: 200,
-      text: JSON.stringify({
-        goods_promotion_url_generate_response: {
-          goods_promotion_url_list: [{ mobile_short_url: "https://p.pinduoduo.com/OurOwn1" }],
-        },
-      }),
-    };
-  });
+test("拼多多：goods_sign 直转成功，custom_parameters 带上归因位", async () => {
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: PDD_PROMO_OK }));
 
   const results = await convertPddLinks(
-    "https://mobile.yangkeduo.com/goods.html?goods_id=123456789",
+    "https://mobile.yangkeduo.com/duo_coupon_landing.html?goods_id=123456789&goods_sign=SIGN123456",
     {
       config: PDD_CONFIG,
       transport,
@@ -275,7 +257,9 @@ test("拼多多：两步转链成功，custom_parameters 带上归因位", async
   );
   assert.equal(results[0]?.status, "converted");
   assert.equal(results[0]?.targetUrl, "https://p.pinduoduo.com/OurOwn1");
-  const promotionBody = new URLSearchParams(seen[1]?.body ?? "");
+  assert.equal(seen.length, 1, "有 goods_sign 时只调用 promotion");
+  const promotionBody = new URLSearchParams(seen[0]?.body ?? "");
+  assert.equal(promotionBody.get("type"), PDD_CONFIG.methodPromotion);
   assert.match(promotionBody.get("custom_parameters") ?? "", /post_42/);
   assert.equal(promotionBody.get("p_id"), PDD_CONFIG.pid);
 });
@@ -285,12 +269,16 @@ test("拼多多：网关返回 error_response 或非法域名时 failed 且不�
     status: 200,
     text: JSON.stringify({ error_response: { error_msg: "签名错误" } }),
   }));
-  const r1 = await convertPddLinks("https://mobile.yangkeduo.com/goods.html?goods_id=123456789", {
-    config: PDD_CONFIG,
-    transport: errorTransport.transport,
-    cached: noCache,
-    rateLimit: allowAll,
-  });
+  const r1 = await convertPddLinks(
+    "https://mobile.yangkeduo.com/goods.html?goods_sign=SIGN123456",
+    {
+      config: PDD_CONFIG,
+      transport: errorTransport.transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      onDiagnostic: () => {},
+    }
+  );
   assert.equal(r1[0]?.status, "failed");
   assert.equal(r1[0]?.targetUrl, undefined);
 
@@ -300,13 +288,17 @@ test("拼多多：网关返回 error_response 或非法域名时 failed 且不�
       goods_detail_response: { goods_details: [{ goods_sign: "SIGN123456" }] },
     }),
   }));
-  const r2 = await convertPddLinks("https://mobile.yangkeduo.com/goods.html?goods_id=123456789", {
-    config: PDD_CONFIG,
-    transport: evilTransport.transport,
-    cached: noCache,
-    rateLimit: allowAll,
-  });
-  // 第二步详情响应里没有推广链接 → failed
+  const r2 = await convertPddLinks(
+    "https://mobile.yangkeduo.com/goods.html?goods_sign=SIGN123456",
+    {
+      config: PDD_CONFIG,
+      transport: evilTransport.transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      onDiagnostic: () => {},
+    }
+  );
+  // promotion 响应里没有推广链接 → failed
   assert.equal(r2[0]?.status, "failed");
 });
 
@@ -422,7 +414,8 @@ test("拼多多：仅 goods_sign 无 goods_id 的链接也可直转", async () =
   assert.equal(seen.length, 1);
 });
 
-test("拼多多：goods_id 兜底仍两步，detail 参数使用 pid；detail 报错不发 promotion", async () => {
+test("拼多多：仅 goods_id（无 goods_sign）本地降级 unresolved，不发 detail 请求并记脱敏诊断", async () => {
+  // stub transport 即使能返回 detail 成功响应，也绝不能被调用：goods_id_list 已官方下线（必 40004）。
   const { transport, seen } = recordingTransport(async (req) => {
     const body = new URLSearchParams(req.body);
     if (body.get("type") === PDD_CONFIG.methodDetail) {
@@ -435,19 +428,75 @@ test("拼多多：goods_id 兜底仍两步，detail 参数使用 pid；detail �
     }
     return { status: 200, text: PDD_PROMO_OK };
   });
-  const ok = await convertPddLinks("https://mobile.yangkeduo.com/goods.html?goods_id=123456789", {
+  const cacheKeys: string[] = [];
+  const diagnostics: PddDiagnostic[] = [];
+  const direct = "https://mobile.yangkeduo.com/goods.html?goods_id=123456789";
+  const results = await convertPddLinks(direct, {
+    config: PDD_CONFIG,
+    transport,
+    cached: async <T>(key: string, _ttl: number, fn: () => Promise<T>): Promise<T> => {
+      cacheKeys.push(key);
+      return fn();
+    },
+    rateLimit: allowAll,
+    onDiagnostic: (info) => diagnostics.push(info),
+  });
+  assert.equal(results[0]?.status, "unresolved", "仅 goods_id 不能返回 failed，更不能 converted");
+  assert.equal(results[0]?.targetUrl, undefined);
+  assert.equal(seen.length, 0, "不得发起 config.methodDetail（或任何网关）请求");
+  assert.equal(cacheKeys.length, 0, "降级不写缓存");
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0]?.event, "pdd_union_failed");
+  assert.equal(diagnostics[0]?.reason, "detail_goods_id_list_deprecated");
+  assert.equal(diagnostics[0]?.stage, "goods_sign");
+  const dump = JSON.stringify(diagnostics);
+  assert.ok(!dump.includes("123456789"), "诊断不得回显完整 goods_id");
+  assert.ok(!dump.includes(PDD_CONFIG.clientSecret), "诊断不得泄漏密钥");
+  assert.ok(!dump.includes(PDD_CONFIG.pid), "诊断不得回显完整 pid");
+  assert.ok(!dump.includes(direct), "诊断不得回显完整 URL");
+
+  // 短链解析后仍只有 goods_id（无 goods_sign）同样本地降级，零网关请求
+  const shortDiagnostics: PddDiagnostic[] = [];
+  const shortResults = await convertPddLinks("https://p.pinduoduo.com/anFkdwPA", {
     config: PDD_CONFIG,
     transport,
     cached: noCache,
     rateLimit: allowAll,
+    resolveShortLink: async () => ({
+      finalUrl: "https://mobile.yangkeduo.com/goods.html?goods_id=987654321",
+    }),
+    onDiagnostic: (info) => shortDiagnostics.push(info),
   });
-  assert.equal(ok[0]?.status, "converted");
-  assert.equal(seen.length, 2);
-  const detailBody = new URLSearchParams(seen[0]?.body ?? "");
-  assert.equal(detailBody.get("type"), PDD_CONFIG.methodDetail);
-  assert.equal(detailBody.get("pid"), PDD_CONFIG.pid);
-  assert.equal(detailBody.get("p_id"), null);
+  assert.equal(shortResults[0]?.status, "unresolved");
+  assert.equal(seen.length, 0, "短链落地页只有 goods_id 时也不得发 detail 请求");
+  assert.equal(shortDiagnostics[0]?.reason, "detail_goods_id_list_deprecated");
 
+  // 统一入口同样暴露诊断、零请求（provider 与 ConvertResult 契约不变）
+  const unifiedDiag: PddDiagnostic[] = [];
+  const { transport: unifiedTransport, seen: unifiedSeen } = recordingTransport(() => ({
+    status: 200,
+    text: PDD_PROMO_OK,
+  }));
+  const unified = await convertAffiliateLinks(direct, {
+    postId: 42,
+    jd: { config: null },
+    pdd: {
+      config: PDD_CONFIG,
+      transport: unifiedTransport,
+      cached: noCache,
+      rateLimit: allowAll,
+      onDiagnostic: (info) => unifiedDiag.push(info),
+    },
+    tb: { config: null },
+  });
+  assert.equal(unified.length, 1);
+  assert.equal(unified[0]?.provider, "pdd");
+  assert.equal(unified[0]?.status, "unresolved");
+  assert.equal(unifiedSeen.length, 0);
+  assert.equal(unifiedDiag[0]?.reason, "detail_goods_id_list_deprecated");
+});
+
+test("拼多多：promotion 报 error_response 时 failed 且诊断脱敏", async () => {
   const failSeen: TransportRequest[] = [];
   const errTransport: Transport = async (req) => {
     failSeen.push(req);
@@ -464,7 +513,7 @@ test("拼多多：goods_id 兜底仍两步，detail 参数使用 pid；detail �
   };
   const diagnostics: PddDiagnostic[] = [];
   const failed = await convertPddLinks(
-    "https://mobile.yangkeduo.com/goods.html?goods_id=123456789",
+    "https://mobile.yangkeduo.com/goods.html?goods_sign=SIGN123456",
     {
       config: PDD_CONFIG,
       transport: errTransport,
@@ -474,8 +523,8 @@ test("拼多多：goods_id 兜底仍两步，detail 参数使用 pid；detail �
     }
   );
   assert.equal(failed[0]?.status, "failed");
-  assert.equal(failSeen.length, 1, "detail 失败后不得继续调用 promotion");
-  assert.equal(diagnostics[0]?.stage, "detail");
+  assert.equal(failSeen.length, 1, "promotion 失败后不得重试");
+  assert.equal(diagnostics[0]?.stage, "promotion");
   assert.equal(diagnostics[0]?.reason, "gateway_error");
   assert.equal(diagnostics[0]?.errorCode, "10001");
   assert.equal(diagnostics[0]?.subCode, "20001");
@@ -1427,26 +1476,10 @@ test("上游短链：解析到主站 SKU 且 sceneId=1 时降级 unresolved，�
   assert.equal(seen.length, 0, "sceneId=1 下主站 SKU 不得发起网关请求");
 });
 
-test("上游短链：解析回拼多多官方 goods 页后走我方多多进宝转链", async () => {
-  const { transport, seen } = recordingTransport(async (req) => {
-    const body = new URLSearchParams(req.body);
-    if (body.get("type") === PDD_CONFIG.methodDetail) {
-      return {
-        status: 200,
-        text: JSON.stringify({
-          goods_detail_response: { goods_details: [{ goods_sign: "SIGN123456" }] },
-        }),
-      };
-    }
-    return {
-      status: 200,
-      text: JSON.stringify({
-        goods_promotion_url_generate_response: {
-          goods_promotion_url_list: [{ mobile_short_url: "https://p.pinduoduo.com/OurOwn1" }],
-        },
-      }),
-    };
-  });
+test("上游短链：解析回拼多多官方页且带 goods_sign 后走我方多多进宝直转", async () => {
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: PDD_PROMO_OK }));
+  const finalUrl =
+    "https://mobile.yangkeduo.com/duo_coupon_landing.html?goods_id=123456789&goods_sign=E9_2Rq_LGO1lhaORwvPBBQAyB3mc6lpO_JQqwLZm8fC";
   const results = await convertAffiliateLinks("拼单 https://t.cn/A6pddSh", {
     postId: 13,
     jd: { config: null },
@@ -1458,17 +1491,16 @@ test("上游短链：解析回拼多多官方 goods 页后走我方多多进宝�
       assertPublic: async () => {},
     },
     tb: { config: null },
-    resolveShortLink: async () => ({
-      finalUrl: "https://mobile.yangkeduo.com/goods.html?goods_id=123456789",
-    }),
+    resolveShortLink: async () => ({ finalUrl }),
   });
 
   assert.equal(results.length, 1);
   assert.equal(results[0]?.provider, "pdd");
-  assert.equal(results[0]?.rawUrl, "https://mobile.yangkeduo.com/goods.html?goods_id=123456789");
+  assert.equal(results[0]?.rawUrl, finalUrl);
   assert.equal(results[0]?.status, "converted");
   assert.equal(results[0]?.targetUrl, "https://p.pinduoduo.com/OurOwn1");
-  assert.ok(seen.length >= 2, "多多进宝 detail + promotion 两步网关");
+  assert.equal(seen.length, 1, "带 goods_sign 时只调用 promotion");
+  assert.equal(new URLSearchParams(seen[0]?.body ?? "").get("type"), PDD_CONFIG.methodPromotion);
 });
 
 test("上游短链：解析到非官方页（weibo）时不追加候选、不发网关", async () => {

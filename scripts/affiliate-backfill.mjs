@@ -102,6 +102,33 @@ const DEFAULT_LIMIT = TARGET_IDS ? Math.min(TARGET_IDS.length, MAX_TARGET_IDS) :
 const LIMIT = has("--limit") ? Math.max(1, Number(valueOf("--limit", "50")) || 50) : DEFAULT_LIMIT;
 const DB_PATH = process.env.DB_PATH || path.join("data", "zhxb.db");
 
+/**
+ * 归因日志只放行白名单代码字段（reason / ErrorCode / errorCode / subCode），
+ * 绝不输出 message、rawUrl、targetUrl、sign、pid 或任何凭证；避免脱敏诊断被原样回显。
+ */
+const SAFE_REASON_RE = /^[A-Za-z0-9_.:-]{1,80}$/;
+const safeReasonToken = (value) => {
+  const token = typeof value === "string" || typeof value === "number" ? String(value).trim() : "";
+  return SAFE_REASON_RE.test(token) ? token : "";
+};
+const collectSafeReasons = (...objects) => {
+  const out = [];
+  const seen = new Set();
+  for (const obj of objects) {
+    if (!obj || typeof obj !== "object") continue;
+    for (const key of ["reason", "ErrorCode", "errorCode", "subCode"]) {
+      const token = safeReasonToken(obj[key]);
+      const entry = key === "reason" ? token : token ? `${key}=${token}` : "";
+      if (entry && !seen.has(entry)) {
+        seen.add(entry);
+        out.push(entry);
+      }
+    }
+  }
+  return out.slice(0, 8);
+};
+const safeProvider = (provider) => safeReasonToken(provider) || "-";
+
 const db = new Database(DB_PATH, { readonly: !APPLY });
 // 线上库与 web 进程共用同一个 SQLite 文件：better-sqlite3 默认 busy_timeout=0，
 // 写入撞上应用写锁会直接 SQLITE_BUSY 并让整轮回填中断（实测 3000 帖批次跑到 966 行崩）。
@@ -293,11 +320,14 @@ for (const row of rows) {
   }
 
   const sourceRedirects = sourceRedirectCandidates(row.content, row.source_url);
+  const diagnostics = [];
   const results = await convertAffiliateLinks(row.content, {
     postId: row.id,
     // 与 ingest 同口径：同源 /link/<id> 由 extraUrls 提供候选、sourceUrls 提供 origin，才允许跟随解析成京东商品页。
     extraUrls: [...new Set([row.source_url, ...sourceRedirects])],
     sourceUrls: [row.source_url],
+    // 捕获拼多多脱敏诊断（如 detail_goods_id_list_deprecated），供 unresolved/failed 归因。
+    pdd: { onDiagnostic: (info) => diagnostics.push(info) },
   });
   if (!results.length) {
     // 区分「平台没配」和「配了但这帖没有可转的链接」，否则会误导成「三平台均未配置」
@@ -349,8 +379,12 @@ for (const row of rows) {
       );
     } else if (result.status === "unresolved") {
       unresolved++;
+      const reasons = collectSafeReasons(result, ...diagnostics).join(",") || "-";
+      console.log(`#${row.id} [${safeProvider(result.provider)}] unresolved reason=${reasons}`);
     } else {
       failed++;
+      const reasons = collectSafeReasons(result, ...diagnostics).join(",") || "-";
+      console.log(`#${row.id} [${safeProvider(result.provider)}] failed reason=${reasons}`);
     }
   }
 }

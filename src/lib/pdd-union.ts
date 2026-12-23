@@ -2,10 +2,11 @@
  * 拼多多进宝转链（pdd.ddk.*）。
  *
  * 与京东的差异：多多进宝要求 goods_sign（goods_id 已废弃）。优先用 goods_sign 直接调
- * pdd.ddk.goods.promotion.url.generate 生链；只有 URL 只带数字 goods_id 时才走兼容两步
- * goods_id → (pdd.ddk.goods.detail, 参数 pid) → goods_sign → promotion。
+ * pdd.ddk.goods.promotion.url.generate 生链；只有 URL 只带数字 goods_id（含短链解析后仍无
+ * goods_sign）时，因官方 goods_id_list/detail 已下线（必 40004），本地降级 unresolved 并输出
+ * 脱敏诊断 detail_goods_id_list_deprecated，不发注定失败的请求、不写缓存。
  * p.pinduoduo.com 短链 302 落点（duo_coupon_landing.html）常同时带 goods_id 与 goods_sign，
- * 因此短链解析后也优先提取 goods_sign，避免再调 detail。
+ * 因此短链解析后也优先提取 goods_sign。
  *
  * 安全边界与 jd-union.ts 完全一致：
  * - 只有 PDD_UNION_ENABLED=1 且必填项齐全才启用，否则零请求、零写库；
@@ -263,26 +264,6 @@ function findUrlByKeys(value: unknown, keys: string[], depth = 0): string | null
   return null;
 }
 
-function findStringByKey(value: unknown, key: string, depth = 0): string | null {
-  if (depth > 8 || value === null || value === undefined) return null;
-  if (typeof value !== "object") return null;
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      const hit = findStringByKey(item, key, depth + 1);
-      if (hit) return hit;
-    }
-    return null;
-  }
-  const record = value as Record<string, unknown>;
-  const direct = record[key];
-  if (typeof direct === "string" && direct.trim()) return direct.trim();
-  for (const val of Object.values(record)) {
-    const hit = findStringByKey(val, key, depth + 1);
-    if (hit) return hit;
-  }
-  return null;
-}
-
 function hasErrorResponse(payload: unknown): boolean {
   return Boolean(payload && typeof payload === "object" && "error_response" in (payload as object));
 }
@@ -458,11 +439,6 @@ async function requestPdd(
   }
 }
 
-function goodsSignOf(payload: unknown): string | null {
-  const sign = findStringByKey(payload, "goods_sign");
-  return sign && GOODS_SIGN_RE.test(sign) ? sign : null;
-}
-
 async function convertOne(
   link: PddLink,
   config: PddUnionConfig,
@@ -496,6 +472,14 @@ async function convertOne(
       }
     }
 
+    if (!goodsSign && goodsId) {
+      // goods_id_list/detail 已官方下线（必 40004），仅凭 goods_id 无法推导 goods_sign：
+      // 本地降级 unresolved + 脱敏诊断，不发注定失败的网关请求、不写缓存（对齐 JD scene2_required）。
+      emit("goods_sign", config.methodDetail, { reason: "detail_goods_id_list_deprecated" });
+      return { rawUrl, status: "unresolved" };
+    }
+    if (!goodsSign) return { rawUrl, status: "unresolved" };
+
     const subUnionId = deps.subUnionId;
     const kind = goodsSign ? "sign" : "gid";
     const cacheKey = `pddunion:${crypto
@@ -509,31 +493,7 @@ async function convertOne(
     const targetUrl = await cacheFn(cacheKey, config.cacheTtlMs, async () => {
       if (deps.assertPublic) await deps.assertPublic(config.apiUrl);
 
-      let sign = goodsSign;
-      if (!sign && goodsId) {
-        const detailRes = await requestPdd(
-          config,
-          config.methodDetail,
-          // 官方 detail 参数名是 pid（不是 p_id）；goods_id 仅作兼容兜底，优先 goods_sign 直转。
-          { pid: config.pid, goods_id_list: JSON.stringify([Number(goodsId)]) },
-          transport,
-          limit,
-          nowFn
-        );
-        if (!detailRes.ok) {
-          emit("detail", config.methodDetail, detailRes);
-          throw new Error("pdd detail failed");
-        }
-        sign = goodsSignOf(detailRes.payload);
-        if (!sign) {
-          emit("goods_sign", config.methodDetail, { reason: "goods_sign_unresolved" });
-          throw new Error("pdd goods_sign unresolved");
-        }
-      }
-      if (!sign) {
-        emit("goods_sign", config.methodDetail, { reason: "goods_sign_missing" });
-        throw new Error("pdd goods_sign missing");
-      }
+      const sign = goodsSign;
 
       const promotionRes = await requestPdd(
         config,

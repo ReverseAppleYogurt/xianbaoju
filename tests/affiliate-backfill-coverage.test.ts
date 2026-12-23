@@ -737,3 +737,63 @@ test("回填 --ids：非法输入/空值/超量 exit 2，不发请求不写库",
 
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
+
+test("回填：unresolved/failed 打印脱敏归因，不泄漏密钥/完整 URL/sign/message", () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xbj-affiliate-backfill-diag-"));
+  const dbPath = path.join(dir, "test.db");
+  const rawUrl =
+    "https://mobile.yangkeduo.com/goods.html?goods_id=123456789&goods_sign=SECRET_SIGN_ABC";
+  createBackfillDb(dbPath, [1], rawUrl);
+  const secret = "pdd-client-secret-NEVER-LOG";
+
+  const result = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "--experimental-test-module-mocks", runner, "--limit", "50"],
+    {
+      cwd: root,
+      env: {
+        ...process.env,
+        DB_PATH: dbPath,
+        PDD_UNION_CLIENT_SECRET: secret,
+        MOCK_AFFILIATE_RESULTS: JSON.stringify([
+          {
+            rawUrl,
+            status: "unresolved",
+            reason: "detail_goods_id_list_deprecated",
+            provider: "pdd",
+            label: "去拼多多购买",
+            message: `full ${rawUrl} secret ${secret}`,
+          },
+          {
+            rawUrl,
+            status: "failed",
+            ErrorCode: "10002",
+            errorCode: "40004",
+            subCode: "bad sign SECRET_SIGN_ABC",
+            provider: "pdd",
+            label: "去拼多多购买",
+            message: `sign=SECRET_SIGN_ABC secret=${secret}`,
+          },
+          {
+            rawUrl,
+            status: "failed",
+            provider: "pdd",
+            label: "去拼多多购买",
+          },
+        ]),
+      },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /#1 \[pdd\] unresolved reason=detail_goods_id_list_deprecated/);
+  assert.match(result.stdout, /#1 \[pdd\] failed reason=ErrorCode=10002,errorCode=40004/);
+  assert.match(result.stdout, /#1 \[pdd\] failed reason=-/, "无归因字段时打印占位符");
+  assert.match(result.stdout, /unresolved=1 failed=2/, "汇总口径不变");
+  assert.doesNotMatch(
+    result.stdout,
+    /SECRET_SIGN_ABC|pdd-client-secret-NEVER-LOG|goods_id=123456789|message|subCode/
+  );
+
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
