@@ -6542,3 +6542,65 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 生产留证：`/var/lib/xianbaoju/pdd-backfill-20261223T025721Z/`（before/after.json.gz、batches、logs、diff-summary.json、residual-summary.json；root 只读）。
 - 分支：代码 `feat/pdd-live-20261223`（`d3ec060` → `3a28cb3`，`origin/master=3a28cb3` 与生产锚点一致）；docs 记录分支 `docs/exp130-pdd-live-20261223` 未合并 master，由人类决定。
 - 残量/待人类：① 164 帖（134 帖无可转链接 + 30 帖链接未成：17 detail 40004、1 promotion 10002、12 unresolved）留待后续；② 4 条 failed 无诊断行未进一步归因；③ 36 条 duplicate 为同归一化 raw_url 已转幂等跳过；④ 订单收益需拼多多联盟后台按 `post_<id>` 对账；⑤ 淘宝仍未真实联调（既有边界）；⑥ `docs/ci-suggestions.md` 等既有未落地项与 2026-12-31 到期的 `trustRootApprovals` 18 条需续批；⑦ 生产磁盘当前 14G 可用，后续 CD 构建后仍需 prune 维持 >12GB。
+
+## 一百三十四、NapCat 掉线定界与后台扫码登录：先分 QQ 服务端踢线与容器故障，再用 ACCOUNT 快速登录 + 后台二维码面板收口（2026-12-23）
+
+### 134.1 触发链路与开工
+
+- 用户先在 17:00 日报 `--force` 真发失败后追问「19:00 的不是成功了吗」，再要求「为什么掉线，帮我自动化登录，二维码给我」，扫码恢复后提出「做成后台按钮，下次直接出二维码，我在后台直接扫一下登录」。
+- 前半段完成 #52 CD 部署窗口 / #56 文档结构门禁接线 / docs 128-130 合章上线（`0405a61` 审批 → `4ffd137` → `4e4d194`）；后半段做 NapCat 掉线恢复与 `/admin/napcat` 面板（`abb6eb1`）。本章记录两块合并经验，章号 134（master 122 章止于 130，在飞 docs 分支占 131/132/133）。
+
+### 134.2 掉线定界：logrotate 空日志、KickedOffLine 与容器事实
+
+- 先证伪「19:00 成功与 17:00 失败矛盾」：`/var/log/xianbaoju-low-price-digest.log` 当日 0 字节是 logrotate 00:00 轮转，成功证据在 `.log.1`：`2026-12-22T19:00:01+08:00 [low-price-digest] 发送成功 source=cron messageId=546053082 postId=543524 linkId=792266；已写幂等标记 low_price_digest:sent:cron:2026-12-22`；同文件 `12-22 17:00:01` 是旧版脚本（无 OneBot 回退）报 `QMSG_KEY / QMSG_GROUP 未配置或格式不合法，本次不发送`（已在 `4e4d194` 前的 c795f26/同步脚本后修复）。两件事都发生在掉线之前。
+- 掉线事实：NapCat 日志 `12-23 03:25:52 [error] 1号线报员 | [KickedOffLine] [下线通知] 你的账号当前登录已失效，请重新登录。` → `03:25:55 账号已离线，正在重启 Worker` → `03:26:01 没有 -q 指令指定快速登录，将使用二维码登录方式` → `03:28:03` 起每约 2 分钟 `[Core] [Login] Login Error,ErrType: 1 ErrCode: 3` 并刷新二维码。`12-05 19:59:44` 曾出现同样的 KickedOffLine。
+- 排除容器/网络：`docker inspect napcat` → `StartedAt=2026-12-05T09:12:28Z RestartCount=0 RestartPolicy=unless-stopped`，端口映射 `172.17.0.1:5700->3000` 与 `127.0.0.1:6099->6099` 正常；故是 **QQ 服务端使会话失效**（同号多端登录/风控/token 过期等），不是进程崩溃。
+- 17:00 真发报错 `[discount-digest] OneBot 发送失败：发送异常` / `Qmsg 与 OneBot 均发送失败，本次不写幂等标记` —— 与 QQ 登录态失效一致，且当时未写幂等，不污染当日定时。
+
+### 134.3 自动化登录：`ACCOUNT` 传给 entrypoint 的 `-q` 快速登录
+
+- 镜像 `/app/entrypoint.sh` 已有分支：`if [ -n "${ACCOUNT}" ]; then gosu napcat /opt/QQ/qq --no-sandbox -q $ACCOUNT; else ... fi`；此前 compose 未设 `ACCOUNT`，所以每次 worker 重启都退回扫码。
+- 处理：备份 `/srv/xianbaoju-napcat/compose.yaml` 到 `/srv/xianbaoju/.deploy-backup/20261223T060201Z-napcat-compose/`；environment 增加 `- ACCOUNT=3068796784`；`docker compose -f /srv/xianbaoju-napcat/compose.yaml -p xianbaoju-napcat up -d` 重建后进程为 `/opt/QQ/qq --no-sandbox -q 3068796784`，日志确认仍会提示扫码/快速登录回落。
+- 边界必须说清：**KickedOffLine 已使 token 失效时 `-q` 也只能回落到二维码**，首次必须人工扫码一次；扫码恢复后，后续容器重启/自愈可自动快速登录；无法绕过 QQ 风控。
+- 取码自动化：宿主机目录 `/srv/xianbaoju-napcat/cache/qrcode.png`（bind mount 到 NapCat，593 字节，约每 2 分钟刷新）。临时区脚本 `napcat-qr.ps1` 用 `scp` 拉最新 PNG 到本机临时目录并打印最新 `https://txz.qq.com/p?k=...` 解码 URL（`-Open` 可直接弹图）；二维码 2 分钟轮换，交付时必须写明采集时刻与失效重取方式。
+
+### 134.4 扫码恢复与 17:00 真发验收
+
+- 状态探针：`get_status` → `{"status":"ok","retcode":0,"data":{"online":true,"good":true}}`；`get_login_info` → `user_id=3068796784 nickname=1号线报员`。
+- 真发：active 容器内 `discount-digest/send-discount-digest.mjs --force` → `发送成功 channel=onebot messageId=1432785583；已写幂等标记 discount_digest:sent:2026-12-23`（exit 0）；紧接不带 `--force` 重跑 → `北京时间 2026-12-23 今日已发送，跳过（--force 可重发）`（exit 0）。手动 `--force` 会占用当日幂等，17:00 定时将按设计跳过，验收报告需写明。
+- curl 传 Bearer 的坑：PowerShell 写 ssh here-string 再经多层引号会剥掉 `"Authorization: Bearer $TOKEN"` 的引号，curl 把 `Bearer` 与 token 当主机名（`Could not resolve host: Bearer`）；改用临时 curl 配置文件（`printf 'url=...\nheader="Authorization: Bearer %s"' | curl -K -`）或 `-K` 文件，token 不进 argv/日志；探针输出只留 status/online/nickname。
+
+### 134.5 后台扫码登录面板（`/admin/napcat`，提交 `abb6eb1`）
+
+- **跨容器取码**：NapCat 二维码在宿主 `/srv/xianbaoju-napcat/cache`；web 容器内 `/app/napcat-cache` 由 CD 实际使用的 `/etc/xianbaoju/docker-compose.yml`（`TRUSTED_COMPOSE`）在 `web: &web-base` 的 `volumes` 增加只读挂载 `- /srv/xianbaoju-napcat/cache:/app/napcat-cache:ro`（`web-g` 通过 YAML anchor 继承）；同时更新 `/srv/xianbaoju/docker-compose.yml`，两份文件只在 `dockerfile:` 行存在历史差异，不能用一份覆盖另一份。备份 `/srv/xianbaoju/.deploy-backup/20261223T075851Z-compose-napcat/`；`docker compose ... config` 渲染出 web 与 web-g 两个 `/app/napcat-cache`。
+- **服务端 lib** `src/lib/napcat-admin.ts`：`napcatQrPath` 默认 `/app/napcat-cache/qrcode.png`、`NAPCAT_QR_PATH` 可覆盖；`readNapcatQr` 校验大小 ≤1MB 与 PNG 8 字节签名（`89 50 4e 47 0d 0a 1a 0a`），返回判别联合不抛异常；`parseOneBotStatus`/`parseOneBotLoginInfo` 严格校验；`fetchNapcatStatus` 用 `ONEBOT_API_BASE`+`ONEBOT_TOKEN` 调 `get_status`/`get_login_info`，3s 超时，错误只回固定脱敏码（`onebot_not_configured`/`onebot_timeout`/`onebot_unreachable`），**不返回、不记录 token/路径/内部异常**。
+- **管理员 API**：`src/app/api/admin/napcat/route.ts` 与 `src/app/api/admin/napcat/qr/route.ts` 都在读取前 `isAdmin()`，未登录 401 `{"error":"unauthorized"}`；JSON 响应 `no-store`；QR 响应 `Content-Type: image/png` + `Cache-Control: no-store` + `X-Content-Type-Options: nosniff`，不可用 404 `{"error":"qr_unavailable","reason":...}`。
+- **页面**：`src/app/admin/(protected)/napcat/page.tsx`（`requireAdmin()`）渲染客户端组件 `src/components/admin-napcat-login.tsx`：每 4 秒轮询，在线显示绿色标签/昵称/QQ 号并隐藏二维码；离线显示最新二维码（`?t=mtimeMs` 破缓存、onError 提示、立即刷新按钮、说明约 2 分钟自动刷新、扫码后自动切在线）；未配置/二维码不可用分别提示；`layout.tsx` 导航增加「QQ 登录」；`docs/features/admin.md` 同步。
+- **测试列表是信任根**：`scripts/check-constraints.mjs` 要求 `package.json scripts.test` 与基线逐字一致，不能为新增测试文件改列表；本轮把 9 个用例追加到既有已注册的 `tests/qq-notify.test.ts`（PNG 签名/畸形输入/脱敏/token 不泄露/env 覆盖，23/23 通过），不改 `package.json`。独立 Validator `pass=true` 并注明路由层 401/no-store 尚无自动化路由测试，用上线后未登录 curl 复核。
+
+### 134.6 #52 部署窗口与 #56 文档结构门禁上线（`0405a61` → `4ffd137` → `4e4d194`）
+
+- **审批先行**：`0405a61` 只在 `constraints.json` 的 `trustRootApprovals` 追加一条（files 含 `.github/workflows/cd.yml`、`.github/workflows/ci.yml`、`scripts/check-cd.mjs`、`scripts/check-cd.negative.mjs`，`approvedBy: human`，`expiresAt: 2027-12-31`），先单独推送使后续提交的 `baseConfig` 能读到审批；`rules`/`writeAllow`/`forbidden` 未动。
+- **#52 窗口设计**：`cd.yml` 的「纯文档/空提交判定」改成用 `DEPLOY_*` secrets SSH 只读 `/srv/xianbaoju/.deploy-anchor` 取 `HEAD=<40hex>` 作为上次锚点（失败/非法 fail-closed），调用 `node scripts/check-cd.mjs --window "$LAST" "$SHA"`：`LAST===SHA` skip；`merge-base --is-ancestor` 非祖先 reject 拒绝回退；`git log --first-parent --format= --name-only LAST..SHA` 文件并集全匹配 `^(docs/|[^/]+\.md$)` 或空 skip，否则 deploy；仅 `decision=skip` 写 `skip=true`。`check-cd.mjs` 新增纯函数 `classifyWindowFiles`/`windowVerdict`、2 个静态断言（`cd-window-last-anchor`/`cd-window-decision`），自测反例从 77 增至 93/93（含 9 条 cd.yml 注入反例 + 7 条窗口反例）；临时 git 仓库实测 deploy/skip/empty/already-deployed/reject/merge 六场景。现场双分支验证：`4e4d194` 部署日志 `last_anchor=0405a61... target_sha=4e4d194...` 区间含代码→deploy，CD `51257241356` success；纯文档 `948e469` CD `51260172512` success 且 `window_commit=948e469... decision_reason=docs-only ... decision=skip`、step7/8/9 skipped。
+- **#56 首次接线假红**：`4ffd137` 把「文档结构门禁」放在 `经验索引门禁` 之后，CI `51255201721` step 13 FAIL：CI 前序步骤已写入 `artifacts/constraints-trust-root.json`、`artifacts/diff-scope.json` 等，`check-docs-structure.mjs` 的 `artifact-refs` 从「无 artifacts/ SKIP」变为真实校验，报 123 处历史引用缺失；CD `51255383464` 因 CI 失败 skipped。修复 `4e4d194`：把该 step 前移到 `安装依赖` 之后、任何写入 `artifacts/` 的步骤之前（不改判定器与严格度；`check-diff-scope --base 0405a61` 0 violations）；同 SHA 五路全绿（CI `51256731349`、Docker `51256731341`、E2E `51256731316`、Security `51256731357`、CD `51257241356`）。
+- docs 分支 128/129/130 三章随 `4ffd137` 并入 master（逐字校验、`experience-index --write` 重生成 122 章/55 建议），未触碰在飞的 131/132/133。
+
+### 134.7 可迁移判据
+
+1. 日志文件 0 字节先查 logrotate 轮转副本（`.log.1`），按本地时区对齐时间线；不要把空日志当「没有成功/没有发送」。
+2. 掉线先做三层定界：QQ 服务端 `[KickedOffLine]` vs 容器重启/崩溃（StartedAt/RestartCount）vs 网络端口；`Login Error ErrType:1 ErrCode:3` 是会话失效，不是配置漂移。
+3. 自动化只能做到「会话有效时自动快速登录」（entrypoint `ACCOUNT` → `-q`）；服务端踢线后首次扫码不可省，对外说明边界，不承诺全自动绕过风控。
+4. 二维码会过期/轮换：交付时附采集时刻、图片文件与重取脚本；别把过期二维码当长期有效。
+5. 远程探针里的 Bearer 头避开多层 shell 引号：用 `curl -K` 配置读 token，输出只留状态字段，token 不进 argv/日志/响应。
+6. 后台面板跨容器取数据：只读挂载宿主机 bind 目录最小面；compose 存在 `/etc`（CD 信任）与 `/srv` 两份时都要改且分别备份，按 `docker compose config` 渲染出的两个服务确认；不要用一份覆盖另一份。
+7. 管理员 API 先鉴权后读文件/发请求、统一 401 JSON、`no-store`、QR 加 `nosniff`；响应与错误只暴露固定枚举，不返路径/token。
+8. `package.json scripts.test` 等信任根列表不能为了加测试随意改：把用例追加到既有已注册测试文件，新文件保持不注册并在交付说明中标注。
+9. CI 里依赖文件系统证据目录的检查（artifact-refs）要么排在首个写该目录的 step 之前，要么改口径并审批；不能伪造 artifacts 取绿，也不能放宽判定器。
+10. 信任根改动坚持两段式：审批条目先单独推送并进基线，再改工作流/判定器；纯文档/跳过分支用真实提交验证（`948e469`），不能只靠单测或推测。
+11. 并发会话常驻同一 checkout：功能改动放独立 git worktree，只 `git add -- <显式文件>`，完成后清理 worktree 释放磁盘并避免污染 rg/扫描。
+
+### 134.8 证据与残量
+
+- 证据（临时区 `artifacts/`）：`napcat-admin-20261223/final-report.md`、`napcat-login-20261223/napcat-qr.png`（二维码样例）、`approve-ship-20261223/final-report.md`，契约 `artifacts/agent-tasks/napcat-admin-20261223/`（4 份）、`artifacts/agent-tasks/approve-ship-20261223/`（8 份）、`artifacts/agent-tasks/exp134-napcat-admin-20261223/`（3 份）。生产备份：`/srv/xianbaoju/.deploy-backup/20261223T060201Z-napcat-compose/`、`20261223T075851Z-compose-napcat/`。
+- 上线提交：`0405a61`（#52/#56 审批）→ `4ffd137`（窗口 + 文档门禁首版 + docs 128-130）→ `4e4d194`（文档门禁前移）→ `948e469`（HANDOFF 纯文档验证 skip）→ `e30fed2`（NapCat 恢复与真发验收）→ `abb6eb1`（后台扫码面板 + compose 只读挂载），origin/master = 生产锚点 = `abb6eb1`，active `ciying-web-g|3001`。
+- 残量：① 路由层 401/`no-store`/404 目前无自动化路由测试，仅上线后手工 curl 验证；② 浏览器内「离线出码→扫码→4s 自动切在线」人工全流程待下次掉线时复验（线上 OneBot 状态已实测 `online=true`）；③ NapCat 被 QQ 服务端踢线后首次仍需扫码，`ACCOUNT` 仅覆盖会话有效时的重启自动登录；④ 在飞 docs 分支 131/132/133 未合并，本分支 `docs/exp134-napcat-admin-20261223` 按惯例未合并 master 留人决定；⑤ 生产 Nginx 与仓库模板漂移等既有残量不在本轮范围。
