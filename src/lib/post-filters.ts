@@ -27,6 +27,20 @@ export const EMPTY_FILTERS: PostFilters = Object.freeze({
   sort: "latest",
 });
 
+/**
+ * 频道 RSS 的 listPosts 参数（单一真值，供单测锁定口径）。
+ * 与全站 RSS 同口径：hideAds 必须下推到 SQL 的 `p.is_ad = 0`，先过滤再取 30 条；
+ * 不能「先取 30 条再在内存里过滤」（那样输出不足 30 条且 total 口径不一致）。
+ * 放在 lib 而不是 route.ts：Next.js Route 文件不允许导出非路由符号（next build 会报错）。
+ */
+export function channelRssFeedOptions(slug: string) {
+  return {
+    slug,
+    pageSize: 30,
+    filters: { ...EMPTY_FILTERS, hideAds: true },
+  };
+}
+
 const MAX_PRICE = 1_000_000;
 /** 与 getPlatforms() 的口径必须一致，否则真实平台名会被截断到永远筛不中 */
 export const MAX_PLATFORM = 60;
