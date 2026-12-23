@@ -114,3 +114,12 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - 后台登录页本身也走限流桶，压测/自动化连续登录会把自己锁住 10 分钟。
 - `proxy.ts` 里的 IP 闸门用 `$remote_addr`（nginx 覆盖 `X-Real-IP`），本地直连 3000 时 IP 判定会与线上不同，测 IP 白名单必须在近似线上的链路跑。
 - 生产 443 已放行、公网域名 80→301（2026-12-04）；会话 Cookie 的 Secure 仍靠 `X-Forwarded-Proto=$scheme` 判断，HTTPS 后自动恢复 Secure，`127.0.0.1`/`localhost` 的 80 完整反代保留为内部探针例外；nginx 配置漂移会让后台反复掉登录。
+
+## QQ 机器人登录（`/admin/napcat`，2026-12-23）
+
+- **入口与页面**：后台顶栏新增「QQ 登录」导航（`src/app/admin/(protected)/layout.tsx`），页面 `/admin/napcat` 为 Server Component（`await requireAdmin()`），渲染只读面板 `src/components/admin-napcat-login.tsx`（`"use client"`，使用现有 `.panel` / `.tag` / `.mini-btn` 等样式类，不改 `globals.css`）。离线时直接展示最新二维码，在线时展示昵称/QQ 号并隐藏二维码。
+- **API**：`GET /api/admin/napcat` 返回 `{ status, qr }`（`qr` 仅元数据：`available` / `mtimeMs` / `size` / `reason`，不回传图片本体、文件路径或 token）；`GET /api/admin/napcat/qr` 返回 `image/png`（带 `Cache-Control: no-store` 与 `X-Content-Type-Options: nosniff`），二维码缺失/非法/超限时返回 404 `{ error: "qr_unavailable", reason }`。两者均 `export const dynamic = "force-dynamic"` 且所有响应 `no-store`。
+- **鉴权**：仅管理员会话可访问（`isAdmin()`，与后台其余接口同源 `zh_admin` Cookie）；未登录返回 `401 { error: "unauthorized" }`，不做 `redirect`。`/admin*` 仍走 `proxy.ts` 的 IP 闸门与 `X-Robots-Tag`。
+- **数据来源**：二维码读取 `NAPCAT_QR_PATH`（默认 `/app/napcat-cache/qrcode.png`；生产 compose 把宿主机 `/srv/xianbaoju-napcat/cache` 只读挂载到 `/app/napcat-cache`），读取前校验 ≤1MB 与 PNG 8 字节签名，任何异常降级为 `missing`/`invalid`/`too_large` 不抛错。登录状态读 `ONEBOT_API_BASE` + `ONEBOT_TOKEN`，以 `Authorization: Bearer <token>` 调 `${base}/get_status`（3 秒超时、`no-store`），在线时再调 `${base}/get_login_info`；token 只进请求头，不进入返回值、错误字符串或日志，错误仅回固定枚举 `onebot_not_configured` / `onebot_timeout` / `onebot_unreachable`。`ONEBOT_API_BASE` 校验口径与 `qq-notify` 一致（http 仅限本机/容器网关，拒绝内嵌凭据/query/hash）。
+- **轮询与刷新**：前端每 4 秒轮询 `/api/admin/napcat`（卸载时清理定时器并 abort 在途请求），另有「立即刷新」按钮；二维码约每 2 分钟由 NapCat 自动刷新，图片以 `?t=<mtimeMs>` 破缓存，扫码成功且 `online=true` 后页面自动切换为在线账号信息。
+- **不变量**：本页只读展示，无任何写操作 / Server Action，不修改 NapCat 配置，也不触发登录、登出或重启；二维码文件缺失或挂载未生效时只提示，不崩溃。

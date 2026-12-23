@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -19,6 +19,13 @@ import {
   lowPriceDigestSentKey,
 } from "../src/lib/qq-notify.ts";
 import { stampMinutesAgo } from "../src/lib/format.ts";
+import {
+  napcatQrPath,
+  readNapcatQr,
+  parseOneBotStatus,
+  parseOneBotLoginInfo,
+  fetchNapcatStatus,
+} from "../src/lib/napcat-admin.ts";
 
 type SentBody = { msg?: string; group?: string };
 type FetchCall = { url: string; method?: string; body: SentBody };
@@ -756,5 +763,331 @@ test("最划算日报：Qmsg/OneBot 回退、缺配置、dry-run 与当日幂等
       db.close();
       rmSync(tmp, { recursive: true, force: true });
     }
+  }
+});
+
+type NapcatFetchCall = {
+  url: string;
+  method?: string;
+  headers?: Record<string, string>;
+  cache?: string;
+  hasSignal: boolean;
+};
+
+function stubNapcatFetch(respond: (call: { url: string }) => Response | Promise<Response>): {
+  calls: NapcatFetchCall[];
+  fetchImpl: typeof fetch;
+} {
+  const calls: NapcatFetchCall[] = [];
+  const fetchImpl = (async (input: unknown, init?: unknown) => {
+    const options = (init ?? {}) as {
+      method?: string;
+      headers?: Record<string, string>;
+      cache?: string;
+      signal?: unknown;
+    };
+    const url = String(input);
+    calls.push({
+      url,
+      method: options.method,
+      headers: options.headers,
+      cache: options.cache,
+      hasSignal: options.signal instanceof AbortSignal,
+    });
+    return respond({ url });
+  }) as unknown as typeof fetch;
+  return { calls, fetchImpl };
+}
+
+test("NapCat 二维码路径：默认容器只读挂载路径与 env 覆盖", () => {
+  const previous = process.env.NAPCAT_QR_PATH;
+  delete process.env.NAPCAT_QR_PATH;
+  try {
+    assert.equal(napcatQrPath(), "/app/napcat-cache/qrcode.png");
+  } finally {
+    if (previous !== undefined) process.env.NAPCAT_QR_PATH = previous;
+  }
+  assert.equal(napcatQrPath({}), "/app/napcat-cache/qrcode.png");
+  assert.equal(napcatQrPath({ NAPCAT_QR_PATH: "   " }), "/app/napcat-cache/qrcode.png");
+  assert.equal(napcatQrPath({ NAPCAT_QR_PATH: "  /tmp/custom/qr.png  " }), "/tmp/custom/qr.png");
+});
+
+test("NapCat 二维码读取：缺失/目录/非 PNG/截断/超限/正常 PNG", () => {
+  const tmp = mkdtempSync(join(tmpdir(), "xbj-napcat-qr-"));
+  try {
+    const pngSig = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    assert.deepEqual(readNapcatQr(join(tmp, "missing.png")), { ok: false, reason: "missing" });
+    assert.deepEqual(readNapcatQr(tmp), { ok: false, reason: "missing" });
+
+    const textPath = join(tmp, "not-png.png");
+    writeFileSync(textPath, "not a png");
+    assert.deepEqual(readNapcatQr(textPath), { ok: false, reason: "invalid" });
+
+    const shortPath = join(tmp, "short.png");
+    writeFileSync(shortPath, pngSig.subarray(0, 4));
+    assert.deepEqual(readNapcatQr(shortPath), { ok: false, reason: "invalid" });
+
+    const bigPath = join(tmp, "big.png");
+    writeFileSync(bigPath, Buffer.alloc(1024 * 1024 + 1, 0x89));
+    assert.deepEqual(readNapcatQr(bigPath), { ok: false, reason: "too_large" });
+
+    const okPath = join(tmp, "qrcode.png");
+    const png = Buffer.concat([pngSig, Buffer.from("fake-png-body")]);
+    writeFileSync(okPath, png);
+    const result = readNapcatQr(okPath);
+    assert.equal(result.ok, true);
+    if (result.ok) {
+      assert.equal(result.png.equals(png), true);
+      assert.equal(result.mtimeMs > 0, true);
+    }
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("OneBot 状态/登录信息解析：严格校验并返回安全默认", () => {
+  assert.deepEqual(
+    parseOneBotStatus({ status: "ok", retcode: 0, data: { online: true, good: true } }),
+    { ok: true, online: true }
+  );
+  assert.deepEqual(parseOneBotStatus({ status: "ok", data: { online: false } }), {
+    ok: true,
+    online: false,
+  });
+  assert.deepEqual(parseOneBotStatus({ status: "ok", data: { online: "true" } }), {
+    ok: true,
+    online: false,
+  });
+  assert.deepEqual(parseOneBotStatus({ status: "ok", data: { online: 1 } }), {
+    ok: true,
+    online: false,
+  });
+  for (const payload of [
+    null,
+    undefined,
+    "ok",
+    42,
+    [],
+    { status: "failed", data: { online: true } },
+    { status: "ok", data: null },
+    { status: "ok", data: [] },
+  ]) {
+    assert.deepEqual(parseOneBotStatus(payload), { ok: false, online: false });
+  }
+
+  assert.deepEqual(
+    parseOneBotLoginInfo({
+      status: "ok",
+      retcode: 0,
+      data: { user_id: 3068796784, nickname: " 1号线报员 " },
+    }),
+    { ok: true, userId: "3068796784", nickname: "1号线报员" }
+  );
+  assert.deepEqual(
+    parseOneBotLoginInfo({
+      status: "ok",
+      data: { user_id: " 3068796784 ", nickname: "昵称\n换行" },
+    }),
+    { ok: true, userId: "3068796784", nickname: "昵称 换行" }
+  );
+  assert.deepEqual(
+    parseOneBotLoginInfo({ status: "ok", data: { user_id: "0123456789", nickname: 123 } }),
+    { ok: true, userId: "", nickname: "" }
+  );
+  assert.deepEqual(
+    parseOneBotLoginInfo({ status: "failed", data: { user_id: 3068796784, nickname: "x" } }),
+    { ok: false, userId: "", nickname: "" }
+  );
+  for (const payload of [null, undefined, "ok", { status: "ok", data: null }]) {
+    assert.deepEqual(parseOneBotLoginInfo(payload), { ok: false, userId: "", nickname: "" });
+  }
+});
+
+test("NapCat 状态：未配置或非法 base 不发请求，返回固定脱敏错误", async () => {
+  for (const env of [
+    {},
+    { ONEBOT_API_BASE: "  " },
+    { ONEBOT_API_BASE: "http://evil.example.com", ONEBOT_TOKEN: "TOP_SECRET" },
+    { ONEBOT_API_BASE: "https://u:p@bot.example.com", ONEBOT_TOKEN: "TOP_SECRET" },
+    { ONEBOT_API_BASE: "https://bot.example.com/?token=x", ONEBOT_TOKEN: "TOP_SECRET" },
+    { ONEBOT_API_BASE: "ftp://bot.example.com", ONEBOT_TOKEN: "TOP_SECRET" },
+    { ONEBOT_API_BASE: "not-a-url", ONEBOT_TOKEN: "TOP_SECRET" },
+  ]) {
+    let called = 0;
+    const fetchImpl = (async () => {
+      called += 1;
+      return jsonResponse({ status: "ok", data: { online: true } });
+    }) as unknown as typeof fetch;
+    const result = await fetchNapcatStatus({
+      env,
+      fetchImpl,
+      now: () => new Date("2026-12-23T08:00:00.000Z"),
+    });
+    assert.equal(called, 0);
+    assert.deepEqual(result, {
+      configured: false,
+      online: false,
+      checkedAt: "2026-12-23T08:00:00.000Z",
+      error: "onebot_not_configured",
+    });
+  }
+});
+
+test("NapCat 状态：在线时带 Bearer 调 get_status + get_login_info，不泄露 token", async () => {
+  const { calls, fetchImpl } = stubNapcatFetch(({ url }) => {
+    if (url.endsWith("/get_status")) {
+      return jsonResponse({ status: "ok", retcode: 0, data: { online: true, good: true } });
+    }
+    return jsonResponse({
+      status: "ok",
+      retcode: 0,
+      data: { user_id: 3068796784, nickname: "1号线报员" },
+    });
+  });
+  const result = await fetchNapcatStatus({
+    env: { ONEBOT_API_BASE: "http://host.docker.internal:5700/", ONEBOT_TOKEN: " TOP_SECRET " },
+    fetchImpl,
+    now: () => new Date("2026-12-23T08:00:01.000Z"),
+  });
+  assert.deepEqual(result, {
+    configured: true,
+    online: true,
+    checkedAt: "2026-12-23T08:00:01.000Z",
+    userId: "3068796784",
+    nickname: "1号线报员",
+  });
+  assert.deepEqual(
+    calls.map((call) => call.url),
+    [
+      "http://host.docker.internal:5700/get_status",
+      "http://host.docker.internal:5700/get_login_info",
+    ]
+  );
+  for (const call of calls) {
+    assert.equal(call.method, "GET");
+    assert.equal(call.cache, "no-store");
+    assert.equal(call.hasSignal, true);
+    assert.equal(call.headers?.Authorization, "Bearer TOP_SECRET");
+    assert.equal(call.headers?.Accept, "application/json");
+  }
+  const serialized = JSON.stringify(result);
+  assert.equal(serialized.includes("TOP_SECRET"), false);
+  assert.equal(serialized.includes("host.docker.internal"), false);
+});
+
+test("NapCat 状态：离线不查登录信息；HTTP/JSON/畸形响应降级为固定错误码", async () => {
+  const offline = stubNapcatFetch(() =>
+    jsonResponse({ status: "ok", retcode: 0, data: { online: false } })
+  );
+  const offlineResult = await fetchNapcatStatus({
+    env: { ONEBOT_API_BASE: "http://127.0.0.1:5700", ONEBOT_TOKEN: "" },
+    fetchImpl: offline.fetchImpl,
+    now: () => new Date("2026-12-23T08:00:00.000Z").getTime(),
+  });
+  assert.deepEqual(offlineResult, {
+    configured: true,
+    online: false,
+    checkedAt: "2026-12-23T08:00:00.000Z",
+  });
+  assert.equal(offline.calls.length, 1);
+  assert.equal(offline.calls[0].url, "http://127.0.0.1:5700/get_status");
+  assert.equal(offline.calls[0].headers?.Authorization, undefined);
+
+  const errorCases: Array<() => Response> = [
+    () => jsonResponse({ status: "failed", retcode: 100, data: null }),
+    () => jsonResponse({ status: "ok", data: null }),
+    () => jsonResponse({ status: "ok", data: { online: true } }, 500),
+    () => new Response("not json", { status: 200 }),
+  ];
+  for (const respond of errorCases) {
+    const stub = stubNapcatFetch(respond);
+    const result = await fetchNapcatStatus({
+      env: { ONEBOT_API_BASE: "https://bot.example.com/onebot", ONEBOT_TOKEN: "TOP_SECRET" },
+      fetchImpl: stub.fetchImpl,
+      now: () => new Date("2026-12-23T08:00:00.000Z"),
+    });
+    assert.deepEqual(result, {
+      configured: true,
+      online: false,
+      checkedAt: "2026-12-23T08:00:00.000Z",
+      error: "onebot_unreachable",
+    });
+    assert.equal(JSON.stringify(result).includes("TOP_SECRET"), false);
+  }
+});
+
+test("NapCat 状态：在线但登录信息失败/畸形时仍保持在线并安全降级", async () => {
+  const loginMalformed = stubNapcatFetch(({ url }) =>
+    url.endsWith("/get_status")
+      ? jsonResponse({ status: "ok", data: { online: true } })
+      : jsonResponse({ status: "ok", data: { user_id: "abc", nickname: ["x"] } })
+  );
+  const malformed = await fetchNapcatStatus({
+    env: { ONEBOT_API_BASE: "http://localhost:5700" },
+    fetchImpl: loginMalformed.fetchImpl,
+    now: () => new Date("2026-12-23T08:00:00.000Z"),
+  });
+  assert.deepEqual(malformed, {
+    configured: true,
+    online: true,
+    checkedAt: "2026-12-23T08:00:00.000Z",
+  });
+  assert.equal(loginMalformed.calls.length, 2);
+
+  const loginHttpError = stubNapcatFetch(({ url }) =>
+    url.endsWith("/get_status")
+      ? jsonResponse({ status: "ok", data: { online: true } })
+      : jsonResponse({ status: "failed", data: null }, 500)
+  );
+  const errored = await fetchNapcatStatus({
+    env: { ONEBOT_API_BASE: "http://localhost:5700" },
+    fetchImpl: loginHttpError.fetchImpl,
+    now: () => new Date("2026-12-23T08:00:00.000Z"),
+  });
+  assert.deepEqual(errored, {
+    configured: true,
+    online: true,
+    checkedAt: "2026-12-23T08:00:00.000Z",
+    error: "onebot_unreachable",
+  });
+});
+
+test("NapCat 状态：网络异常/超时返回固定脱敏错误码，不含 token", async () => {
+  const env = { ONEBOT_API_BASE: "http://127.0.0.1:5700", ONEBOT_TOKEN: "TOP_SECRET_TOKEN" };
+  const network = await fetchNapcatStatus({
+    env,
+    now: () => new Date("2026-12-23T08:00:00.000Z"),
+    fetchImpl: (async () => {
+      throw new Error(
+        "connect ECONNREFUSED http://127.0.0.1:5700/get_status?token=TOP_SECRET_TOKEN"
+      );
+    }) as unknown as typeof fetch,
+  });
+  assert.deepEqual(network, {
+    configured: true,
+    online: false,
+    checkedAt: "2026-12-23T08:00:00.000Z",
+    error: "onebot_unreachable",
+  });
+  assert.equal(JSON.stringify(network).includes("TOP_SECRET_TOKEN"), false);
+  assert.equal((network.error ?? "").includes("TOP_SECRET_TOKEN"), false);
+
+  for (const name of ["TimeoutError", "AbortError"]) {
+    const timeout = await fetchNapcatStatus({
+      env,
+      now: () => new Date("2026-12-23T08:00:00.000Z"),
+      fetchImpl: (async () => {
+        const err = new Error(`timed out (${name}) with TOP_SECRET_TOKEN`);
+        err.name = name;
+        throw err;
+      }) as unknown as typeof fetch,
+    });
+    assert.deepEqual(timeout, {
+      configured: true,
+      online: false,
+      checkedAt: "2026-12-23T08:00:00.000Z",
+      error: "onebot_timeout",
+    });
+    assert.equal(JSON.stringify(timeout).includes("TOP_SECRET_TOKEN"), false);
   }
 });
