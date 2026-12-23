@@ -1215,3 +1215,145 @@ test("closeStore：清空 SSE 事件总线 __zhxbBus，subscriberCount 归零且
   unsubscribe();
   assert.equal(bus.subscriberCount(), 0);
 });
+
+test("评论链接：comment_links 独立于 post_links，不影响 monetizable，getComments 附带 links", async () => {
+  await freshDb();
+  const postId = await seedPost({ title: "评论链接测试" });
+  const saved = await queries.addCommentIfNotRecentWithId(postId, "甲", "看这个 [链接] 下单", 10);
+  assert.equal(saved.ok, true);
+  assert.ok(saved.id > 0);
+  const again = await queries.addCommentIfNotRecentWithId(postId, "甲", "看这个 [链接] 下单", 10);
+  assert.deepEqual(again, { ok: false, id: 0 });
+
+  const store = await import("../src/lib/comment-link-store.ts");
+  await store.storeCommentLinkCandidates(saved.id, postId, ["https://u.jd.com/abc"]);
+  // 未配置任何联盟平台：转链零请求，行保持未转链的候选状态
+  const savedEnv = {
+    jd: process.env.JD_UNION_ENABLED,
+    pdd: process.env.PDD_UNION_ENABLED,
+    tb: process.env.TB_UNION_ENABLED,
+  };
+  delete process.env.JD_UNION_ENABLED;
+  delete process.env.PDD_UNION_ENABLED;
+  delete process.env.TB_UNION_ENABLED;
+  let converted = 0;
+  try {
+    converted = await store.convertPendingCommentLinks({ postId, commentIds: [saved.id] });
+  } finally {
+    if (savedEnv.jd === undefined) delete process.env.JD_UNION_ENABLED;
+    else process.env.JD_UNION_ENABLED = savedEnv.jd;
+    if (savedEnv.pdd === undefined) delete process.env.PDD_UNION_ENABLED;
+    else process.env.PDD_UNION_ENABLED = savedEnv.pdd;
+    if (savedEnv.tb === undefined) delete process.env.TB_UNION_ENABLED;
+    else process.env.TB_UNION_ENABLED = savedEnv.tb;
+  }
+  assert.equal(converted, 0);
+  const linkRows = await db.all<{ raw_url: string; target_url: string; provider: string }>(
+    "SELECT raw_url, target_url, provider FROM comment_links WHERE comment_id = ? AND slot = 0",
+    [saved.id]
+  );
+  assert.equal(linkRows.length, 1);
+  assert.equal(linkRows[0]?.raw_url, "https://u.jd.com/abc");
+  assert.equal(linkRows[0]?.target_url, "");
+  assert.equal(linkRows[0]?.provider, "");
+
+  // 不污染帖子主 CTA / post_links / posts.monetizable 触发器
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM post_links WHERE post_id = ?", [postId]),
+    0
+  );
+  const mono = await db.one<{ monetizable: number }>("SELECT monetizable FROM posts WHERE id = ?", [
+    postId,
+  ]);
+  assert.equal(mono?.monetizable, 0, "评论链接不得把帖子标成可结算");
+
+  const comments = await queries.getComments(postId);
+  assert.equal(comments.length, 1);
+  assert.equal(comments[0]?.links?.length, 1);
+  assert.equal(comments[0]?.links?.[0]?.slot, 0);
+  assert.equal(comments[0]?.links?.[0]?.raw_url, "https://u.jd.com/abc");
+
+  await queries.deleteComment(saved.id);
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM comment_links WHERE comment_id = ?", [saved.id]),
+    0
+  );
+});
+
+test("评论链接：deletePost 连带清理 comment_links，不留孤儿行", async () => {
+  await freshDb();
+  const postId = await seedPost({ title: "删除帖清理评论链接" });
+  const saved = await queries.addCommentIfNotRecentWithId(postId, "乙", "链接 [链接]", 10);
+  assert.equal(saved.ok, true);
+  const store = await import("../src/lib/comment-link-store.ts");
+  await store.storeCommentLinkCandidates(saved.id, postId, ["https://item.jd.com/1.html"]);
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM comment_links WHERE post_id = ?", [postId]),
+    1
+  );
+  await queries.deletePost(postId);
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM comment_links WHERE post_id = ?", [postId]),
+    0
+  );
+});
+
+test("上游评论落库：saveUpstreamComments 按槽位写 comment_links，空槽留空不漂移且不写 post_links", async () => {
+  await freshDb();
+  const postId = await seedPost({ title: "上游评论链接落库" });
+  const { saveUpstreamComments } = await import("../src/lib/upstream-comments.ts");
+  const savedEnv = {
+    jd: process.env.JD_UNION_ENABLED,
+    pdd: process.env.PDD_UNION_ENABLED,
+    tb: process.env.TB_UNION_ENABLED,
+  };
+  delete process.env.JD_UNION_ENABLED;
+  delete process.env.PDD_UNION_ENABLED;
+  delete process.env.TB_UNION_ENABLED;
+  try {
+    const list = [
+      {
+        author: "甲",
+        createdAt: "2026-12-23 10:00:00",
+        content: "先 [链接] 再 [链接]",
+        quote: "",
+        sourceId: "fp-up-1",
+        links: ["", "https://p.pinduoduo.com/b"],
+      },
+    ];
+    assert.equal(await saveUpstreamComments(postId, "ixbk", list), 1);
+    assert.equal(await saveUpstreamComments(postId, "ixbk", list), 0, "同指纹二次入库应跳过");
+    const rows = await db.all<{
+      slot: number;
+      raw_url: string;
+      provider: string;
+      target_url: string;
+    }>(
+      "SELECT slot, raw_url, provider, target_url FROM comment_links WHERE post_id = ? ORDER BY slot ASC",
+      [postId]
+    );
+    assert.deepEqual(rows, [
+      { slot: 1, raw_url: "https://p.pinduoduo.com/b", provider: "", target_url: "" },
+    ]);
+    assert.equal(
+      await countRows("SELECT COUNT(*) AS c FROM comments WHERE post_id = ?", [postId]),
+      1
+    );
+    assert.equal(
+      await countRows("SELECT COUNT(*) AS c FROM post_links WHERE post_id = ?", [postId]),
+      0
+    );
+    const mono = await db.one<{ monetizable: number }>(
+      "SELECT monetizable FROM posts WHERE id = ?",
+      [postId]
+    );
+    assert.equal(mono?.monetizable, 0);
+  } finally {
+    if (savedEnv.jd === undefined) delete process.env.JD_UNION_ENABLED;
+    else process.env.JD_UNION_ENABLED = savedEnv.jd;
+    if (savedEnv.pdd === undefined) delete process.env.PDD_UNION_ENABLED;
+    else process.env.PDD_UNION_ENABLED = savedEnv.pdd;
+    if (savedEnv.tb === undefined) delete process.env.TB_UNION_ENABLED;
+    else process.env.TB_UNION_ENABLED = savedEnv.tb;
+  }
+});

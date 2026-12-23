@@ -88,6 +88,18 @@ export type PostDetail = FeedPost & {
   }[];
 };
 
+export type CommentLink = {
+  id: number;
+  comment_id: number;
+  post_id: number;
+  /** 评论正文中第几个 `[链接]` 占位（从 0 开始） */
+  slot: number;
+  raw_url: string;
+  target_url: string;
+  provider: string;
+  label: string;
+};
+
 export type CommentRow = {
   id: number;
   post_id: number;
@@ -101,6 +113,8 @@ export type CommentRow = {
   source_id?: string;
   /** 被引用的原文，形如「冲冲冲：蹲蹲链接」 */
   quote?: string;
+  /** 评论正文内链接（仅 getComments 附加；按 slot 升序），不参与 post_links / 主 CTA */
+  links?: CommentLink[];
 };
 
 export type RankWindow = "1h" | "3h" | "6h";

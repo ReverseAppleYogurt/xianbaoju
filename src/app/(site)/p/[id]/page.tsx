@@ -10,6 +10,7 @@ import ShareButton from "@/components/share-button";
 import TbMaterialPicks from "@/components/tb-material-picks";
 import { getComments, getPost, getRelated, isFavorited, markRead, rankPosts } from "@/lib/queries";
 import { renderContent } from "@/lib/html";
+import { renderCommentContent } from "@/lib/comment-render";
 import {
   dedupeCtaByLabel,
   expandTarget,
@@ -445,7 +446,12 @@ export default async function PostPage({
                       ) : null}
                     </div>
                     {c.quote ? <blockquote className="comment-quote">{c.quote}</blockquote> : null}
-                    <div className="comment-body">{c.content}</div>
+                    <div
+                      className="comment-body"
+                      dangerouslySetInnerHTML={{
+                        __html: renderCommentContent(c.content, c.links),
+                      }}
+                    />
                   </div>
                 </div>
               );

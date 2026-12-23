@@ -95,6 +95,22 @@ CREATE TABLE IF NOT EXISTS comments (
   created_at TEXT NOT NULL
 );
 
+-- 评论正文里的链接（2026-12-23，评论也一律转链）。
+-- 独立于 post_links：不进详情页主 CTA、不触发 posts.monetizable 触发器、不影响 /go 与 /jump。
+-- slot = 评论正文中第几个 [链接] 占位（从 0 开始），渲染时按 slot 还原为可点击链接。
+CREATE TABLE IF NOT EXISTS comment_links (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  comment_id INTEGER NOT NULL,
+  post_id INTEGER NOT NULL,
+  slot INTEGER NOT NULL DEFAULT 0,
+  raw_url TEXT NOT NULL,
+  target_url TEXT NOT NULL DEFAULT '',
+  provider TEXT NOT NULL DEFAULT '',
+  label TEXT NOT NULL DEFAULT ''
+);
+CREATE UNIQUE INDEX IF NOT EXISTS uq_comment_links_slot ON comment_links (comment_id, slot);
+CREATE INDEX IF NOT EXISTS idx_comment_links_post ON comment_links (post_id);
+
 -- 站内留言反馈（/feedback）：只有内容、可选联系方式与来源页，不存 IP / UA
 CREATE TABLE IF NOT EXISTS feedback (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
