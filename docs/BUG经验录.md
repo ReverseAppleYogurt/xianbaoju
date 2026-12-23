@@ -6611,3 +6611,91 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 证据目录：`artifacts/real-human-blocking-20261223/`（11 文件见 131.6）；角色契约 `artifacts/agent-tasks/real-human-blocking-20261223/`（7 契约）；经验记录契约 `artifacts/agent-tasks/exp131-real-human-20261223/`（3 契约，validate 输出 `artifacts/exp131-real-human-20261223/contracts-validate.txt`）；本记录 `artifacts/exp131-real-human-20261223/coder-report.md` 与 `gates.txt`。
 - 服务器备份 `/srv/xianbaoju/.deploy-backup/20261223T044807Z`；docs 分支 `docs/exp131-real-human-20261223` 未合并 master，由人类决定。
 - 残量/待人类：① 登录面板仍为 0，直至真实站点 / OAuth 登录；② 生产 Nginx 与仓库 `deploy/nginx.conf` 漂移，重跑 `setup-server.sh` 会覆盖本次 Nginx 加固（同步模板待独立授权）；③ `check-docs-structure` 在干净 checkout 中 `artifact-refs` 按设计 SKIP/PASS（含 artifacts/ 的主 checkout 会因历史引用缺失 FAIL，已由 `4e4d194` 将门禁前移到写 artifacts 之前规避，历史引用缺口仍未清）；④ 共享 NAT 60s >20 次点击可能误伤展示，统计降噪非安全边界；⑤ 历史点击累计不回滚；⑥ `tests/human-click.test.ts` 未入 `package.json` `scripts.test`；⑦ `statCrawlers(7)` LIMIT 10 可能低估；⑧ 12 个 runner /32 需随轮换人工复核；⑨ `4ffd137` 无独立部署证据（`4e4d194` 已于 05:42:15Z 部署）；⑩ 2 条历史 login 的 IP 未落证据。
+## 一百三十二、拼多多佣金判据与三平台转链覆盖率统计：先定帖级/行级/分母口径与快照时刻，再把「生链落库」与「佣金到账」分开（2026-12-23）
+
+### 132.1 开工与角色分工
+
+- 用户追问链：「统计拼多多转链情况，能否成功获取佣金」→「代码层面全部都成功转链？」→「新增内容是否自动转链？」→「那现在京东、淘宝成功转链的比例多少，各数据源比例多少」→「跨账户记录经验」。本轮全程只读取证 + 多角色 Coder/Validator：不写库、不调用转链/订单/联盟接口、不修改 `/srv/xianbaoju` 下任何文件、不重建容器、不打印 `.env.local` 密钥值（只看键名与长度）。
+- 角色契约：统计阶段 `artifacts/agent-tasks/pdd-commission-stat-20261223/`（Coder + Validator，2/2 PASS）与 `artifacts/agent-tasks/affiliate-platform-stat-20261223/`（Coder + Validator，2/2 PASS），两次独立 Validator 只读复核均 `pass=true`；经验记录阶段 `artifacts/agent-tasks/exp132-affiliate-stat-20261223/` 三份契约（Reader / Coder / Validator）通过 `validate-agent-task.mjs` 格式校验（3/3 PASS，仅证契约字段合规），章节内容另经独立只读 Validator 多轮复核（首轮 `pass=false` 抓出 9 项可证伪事实/证据缺口，逐条修订后复核定版 `pass=true`，全过程见 `artifacts/exp132-affiliate-stat-20261223/validator-verdict.md`）。
+- 章号口径：`origin/master@948e469` 最大章号 130（128–130 已由 `4ffd137` 合入）；在飞未合并 docs 分支 `docs/exp131-real-human-20261223`（worktree `xbj-exp131-real-human-20261223`）已占第 131 章，本轮取 132 留号；docs 分支 `docs/exp132-affiliate-stat-20261223` 基于 `origin/master@948e469`，主 checkout 的并发评论相关脏文件未触碰。
+- 现场只读方式：Python 脚本经 stdin 送 `ssh ... 'sudo python3 -'`，SQLite 以 `file:/srv/xianbaoju/data/zhxb.db?mode=ro`、`uri=True` 打开；原始输出落 `artifacts/<task>/raw/` 或 `live_*.txt`，不在服务器落文件。
+
+### 132.2 拼多多转链现状与佣金判据（快照 04:16:02Z / 复核 04:19:12Z）
+
+- 现场：`.deploy-anchor` `3a28cb3…`、active `ciying-web|3000`、health 200；`PDD_UNION_ENABLED/CLIENT_ID/CLIENT_SECRET/PID` 长度 1/32/40/18 均非空（未打印值）。
+- `provider='pdd'`：Coder 9002 行 / 7057 帖、Validator 9005 行 / 7058 帖（并发采集小幅增长）；目标 100% `https://p.pinduoduo.com/<8位短码>?sc=EFAC`，label 全为「去拼多多购买」，target URL 中不含 `goods_sign`/`p_id`/`custom_parameters`/`post_` 归因串（归因在生链请求时交给联盟服务端）。
+- `/go/<link_id>` 302 抽样：Coder 12/12（历史新增 4 + 历史修改 4 + 回填后新采集 4）+ Validator 独立 3/3（44579 / 771592 / 817960），全部 302 且 `Location` 精确等于 `target_url`；`isExcludedStatIp` 排除本机，抽样不污染点击计数（抽样后 pdd `clicks` 仍 11）。
+- 点击口径：`stat_events` 的 `/go/%` 共 15083，命中 pdd `post_links.id` 仅 11 次（6 条链接，`2026-12-19`–`12-22`），**全部发生在回填（03:01–03:19Z）之前；回填后 pdd 推广链点击 0**；点击 ≠ 成交 ≠ 佣金到账。
+- 线上失败日志：容器 `ciying-web` 3 条 `pdd_union_failed`（`2026-12-23T04:00:08Z`，`stage=promotion`，`empty_response` ×1、`http_error` ×2，均无 errorCode/subCode）；与历史回填 18 条诊断（detail 40004 ×17、promotion 10002 ×1）分列，不混算。
+- 残量：published 含拼多多域 7225–7226 帖 / 覆盖 7057–7058 / 168 未覆盖；Validator 拆分 168 = 135 帖仅 `file-link.pinduoduo.com` 群订单页（非单品，有意排除）+ 31 帖 `mobile.yangkeduo.com` + 2 帖 `p.pinduoduo.com`，剔除群单页后单品口径约 99.53%。
+- 佣金判据：本地库 39 张表（`live_01_schema.txt`）中无 order/commission/pdd 表、服务器无订单落地文件；`scripts/affiliate-report.mjs` 的 `pddOrders()` 会在授权后调用 `pdd.ddk.order.list.increment.get` 按 `custom_parameters.sub=post_<id>` 归帖（`.uid` 以 `post_` 开头兜底），本轮未执行；**联盟侧对 9005 条短链的 PID / `post_<id>` 绑定无回显**（代码口径推断 ≠ 联盟侧事实，Validator 证据缺口）。另有文档漂移：`src/lib/pdd-union.ts` 顶部注释仍写「生产尚未配置真实凭据」，与现场已配置并批量生链不符（本轮未改）。结论：转链生链与跳转链路就绪、具备代码层必要条件，但**不能确认已获得佣金**，也不能仅凭 302 断言一定能拿到佣金。
+
+### 132.3 新增内容自动转链的入口与边界（快照 05:09:34Z）
+
+- 三个同步入口共用 `src/lib/affiliate-store.ts:16` 的 `INGEST_AFFILIATE_BUDGET_MS = 5_000` 与 `src/lib/affiliate-store.ts:74` 的 `convertAndStoreAffiliateLinks`（只写 `converted` 且过白名单；provider/DB 异常只降级为「本次不转链」，不阻断入库）：
+  - 采集新帖入库：`src/lib/ingest.ts:423`（正文 + 来源/锚点 `extraUrls`）；
+  - 后台建帖：`src/lib/queries.ts:1120`（正文 + 手填 `linkUrl`）；
+  - 正文详情回填：`src/lib/detail-backfill.ts:153`（正文确实变完整后补一次）。
+- 现场验证在生效：`provider='pdd'` 从回填结束 8970 行增至 9008 行 / 7060 帖（max id 818572），其中回填后（id>817800）新增 11 行 / 7 帖，对应帖 `created_at` 为 12:10–12:55（北京时间），目标全为新 `p.pinduoduo.com` 短链；近 24h 字面窗口（`created_at >= datetime('now','-24 hours')`，未做 +8h 校正，实际约 32 小时）含拼多多域 170 帖中仍有 13 帖无 pdd 行（含回填前残量与回填后新采集未覆盖 4 帖）。
+- 边界：① 重复帖被 ingest 去重 `skipped` 跳过，不会对已有帖补转链，后台也没有 `updatePost` 补转链入口；② 只覆盖正文候选链接（单帖最多 `AFFILIATE_MAX_LINKS=8` 条），`extraUrls` 中的 `p.pinduoduo.com` 仍被 `affiliateExtraUrls` 当上游归因链丢弃，群单页（`file-link` / `group_order_id` / `groupN.html`）有意排除；③ 单帖 5s 预算超时、网关瞬时错误或不可转形态时本次不转链且无定时重试，只能手工 `npm run affiliate:backfill -- --only-missing --apply`（整帖粒度：无任何 provider 行的帖）或再次触发正文回填；④ 自动转链成功只证生链落库，不证佣金。
+
+### 132.4 三平台覆盖率与口径敏感性（快照 05:21:43Z / 复核 05:31:58Z）
+
+- 取证期间并发 CD 蓝绿切换：`scheduled-deploy.last` 末四条为 `02:49:22Z 3a28cb3 ciying-web`、`04:48:52Z c795f26f ciying-web-g`、`05:12:02Z 360ce4f0 ciying-web`、`05:19:05Z 0405a610 ok=1 window=123s ciying-web-g`；`05:20:32Z` `.deploy-anchor` 更新为 `0405a610`；`05:22:56Z` raw 实测 `3001=200 / 3000=000`。只读 DB 统计不受端口切换影响；Validator 指出 Coder 报告 05:14:30Z 与 05:21:42Z 两行锚点无对应 raw 原始输出（证据链缺口），时间线以 `scheduled-deploy.last`、`.deploy-anchor` 的 `DEPLOYED_AT_UTC=2026-12-23T05:20:32Z` 与 `live_00_anchors.txt`（05:22:56Z）为准。
+- 帖级主口径 = `posts.status='published'` 且正文 `content LIKE '%平台域%'` 的帖子中，存在该平台 `provider` 行的占比（一帖多形态只计 1 帖，不重复计数）：
+
+| 平台 | Coder 05:21:43Z 分母 / 覆盖 / 覆盖率 | Validator 05:31:58Z 复核 |
+| --- | --- | --- |
+| 京东（`jd.com`） | 138,825 / 136,951 / **98.65%**（未覆盖 1,874） | 138,852 / 136,976 / 98.65%（未覆盖 1,876） |
+| 淘宝（5 个域任一） | 124,246 / 0 / **0.00%** | 124,280 / 0 / 0.00% |
+| 拼多多（`pinduoduo.com`/`yangkeduo.com`） | 7,229 / 7,061 / **97.68%** | 7,231 / 7,063 / 97.68% |
+| 任意我方推广行（`provider<>''`） | 393,138 / 143,992 = **36.63%** | 393,246 / 144,019 = 36.62% |
+
+- 行级现状：`post_links` 共 658,403 行，`''` 392,048 行 / `jd` 257,346 行（136,951 帖，目标 100% `union-click.jd.com`）/ `pdd` 9,009 行（7,061 帖，目标 100% `p.pinduoduo.com`）/ `tb` **0**；任意推广行 143,992 = jd 136,951 + pdd 7,061 − 两者都有 20。raw host 分布来自 05:25:29Z 复核（`live_10_extra.txt`，当时 jd 257,365 行 / pdd 9,011 行）：jd 为 u.jd.com 257,310、pro.jd.com 36、pro.m.jd.com 18、jingfen.jd.com 1；pdd 为 p.pinduoduo.com 7,524、mobile.yangkeduo.com 1,487。
+- 京东不是「全部成功」：可转形态并集（u.jd.com / 京粉 detail / 活动页）137,476 → 136,951 = **99.62%**（正则佐证 05:23:49Z 仅可转形态 136,486 / 136,881 = 99.71%）；纯主站数字 SKU 533 帖 0 覆盖（`sceneId=1` 既定取舍，正则；SQL 粗口径 532 帖）——剔除后约 **99.03%**；仅 `3.cn` 968 帖 0 覆盖（`supported:false`，由 inbound 层解回官方页）；仅其它京东 host 883 帖 0 覆盖（如 `lives.jd.com`、`coupon.m.jd.com`、`union-click.jd.com`）；若把纯 `3.cn` 帖计入分母，覆盖率 136,976 / 139,818 = **97.97%**（Validator）。子形态 `u.jd.com` 137,384→136,938（99.68%）、京粉 detail 67→64（95.52%）、活动页 301→225（74.75%）、`item.jd.com` 1,098→551（50.18%）、`3.cn` 7,113→6,128（86.15%）均为「帖内存在任一 `jd` 行」口径，**不代表该形态单条链接转链成功**。
+- 淘宝 0% 是配置 + 权限而非代码故障：`.env.local` 80 键中 `TB_UNION_ENABLED`、`TB_UNION_METHOD` 键存在但长度 0（APP_KEY 8 / APP_SECRET 32 / ADZONE_ID 12），`src/lib/tb-union.ts:66` 直接返回 null → `convertTbLinks()` 零请求、永不产生 `provider='tb'` 行；同时正文同款转链接口权限受限（业务码 11，27939 物料为关键词搜索型不能单商品直转）。`TB_MATERIAL_ENABLED=1`、`TB_MATERIAL_METHOD` 长度 39：物料广告走 `/link/<token>` 独立广告位、不写 `post_links`（物料点击以 `feature:'tb-material'`/`path='/link'` 标识，与普通 `ui_click` 区分），**不计入正文转链覆盖率**；是否产生广告收益另看阿里妈妈 adzone/类目报表，且其 payload 不含 `postId`，不能按 `post_<id>` 对账。
+- 近 7 天窗口（`created_at` 字面 UTC 截止）：published 97,092；jd 30,727 / 31,852 = 96.47%；tb 0 / 22,617 = 0.00%；pdd 939 / 982 = 95.62%；任意 31,663 = 32.61%。`posts.created_at` 存北京时间而 `datetime('now','-7 days')` 返回 UTC，`+8 hours` 校正后：published 92,560；jd 29,427 / 30,541 = 96.35%；pdd 912 / 952 = 95.80%；任意 30,336 = 32.77%。
+
+### 132.5 各数据源比例与口径陷阱（按 `posts.source_name`，05:21:43Z）
+
+- `posts.source_name` 共 40 个 distinct（无 NULL/空串）；`sources.name` 与它名称集合不完全一致：posts 独有 `cjx8-openapi`（1,355 帖）、`线报局`（1 帖），sources 独有 `微博博主 · 妖娆本娆`、`线报酷 · 慢慢买`；一律按 `posts.source_name` 原值分组，不猜测映射。
+- 头部源（其余 20 源合计 2,007 帖：京东 65/94 = 69.15%、任意推广行 65 = 3.24%；全部 40 源逐项表见报告与 `raw/tables.md`）：
+
+| 数据源 | published | 京东覆盖率 | 淘宝覆盖率 | 拼多多覆盖率 | 任意推广行占比 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 线报酷 · 最新线报 | 190,844 | 98.66% | 0.00% | 97.81% | 42.02% |
+| 超级线报 · 官方接口 | 77,836 | 99.04% | 0.00% | 96.72% | 52.51% |
+| 线报酷 · 值得买 | 43,307 | 0.00% | 0.00% | — | 0.00% |
+| 线报酷 · 好单线报 | 38,639 | 99.09% | 0.00% | 100.00% | 45.94% |
+| 微博搜索 · 羊毛 | 13,409 | —（无平台域帖） | — | — | 0.00% |
+| 线报酷 · 微博线报 | 13,240 | 97.11% | 0.00% | 100.00% | 28.64% |
+| 微博搜索 · 好价 | 4,771 | — | — | — | 0.00% |
+| 线报酷 · 酷安 | 2,589 | 98.47% | 0.00% | 9.68%（3/31） | 5.10% |
+| cjx8-openapi | 1,355 | 99.20% | 0.00% | 100.00% | 63.84% |
+| 线报酷 · 豆瓣买组 | 840 | 98.96% | 0.00% | 100.00% | 22.98% |
+| 第 11–20 名 10 源合计 | 4,301 | 43.94%（127/289） | 0.00% | 37.50%（3/8） | 3.02% |
+| 其余 20 源合计 | 2,007 | 69.15% | 0.00% | — | 3.24% |
+| **全部 40 源合计** | **393,138** | **98.65%** | **0.00%** | **97.68%** | **36.63%** |
+
+- 0% / 低覆盖源的归因：`线报酷 · 值得买` 43,307 帖 `post_links` 全是 `www.smzdm.com` 原帖链，Validator 更正正文含平台域实为 2 帖（post 50901 真 `m.tb.cn` 淘宝短链因淘宝未启用未转；post 27789 `middle-page-pro.pf.jd.com` 非可转形态），不是转链故障；已下线历史源（超级线报 · 好心天天分享 / 披着羊毛的魔鬼 / 光芒呀shine 等，`sources.is_active=0`）正文主要是 `coupon.m.jd.com` 加密券页等不可转形态，不是采集或转链故障；`线报酷 · 酷安` 拼多多 3/31 属残量样本。
+- 口径陷阱：SQL LIKE 子串匹配存在把非链接文本或 URL 编码链接（如 `weibo.cn/sinaurl?u=`、豆瓣 `link2/?url=`）计入的风险，本轮未把该偏差落盘量化，外报时需声明 LIKE 粗口径；仅存于 `extraUrls`/`post_links` 而不在 `content` 的平台链接不在 LIKE 分母；`post_links.is_broken` 全 0 但 `checked_at` 全空（见 Validator verdict）——尚无在线链接存活巡检，「成功转链」只等于网关返回推广 URL 并落库，不等链接当前可用，更不等于点击、成交或佣金。
+
+### 132.6 可迁移判据
+
+1. 转链统计先定义口径与快照时刻再报数：帖级域名覆盖 / 行级 / 子形态 / 任意推广行四套口径分开，一帖多形态不可相加；在线采集持续写入（约 17 分钟 published 从 393,058（05:15:13Z）涨到 393,246（05:31:58Z）），所有数字必须带 UTC 快照时刻并注明「后续查询会略高」。
+2. 「成功转链」= `provider` 非空且 target 已落库（jd 目标 `union-click.jd.com`、pdd 目标 `p.pinduoduo.com`），只证明生链成功；链接存活巡检（`checked_at`）、`/go` 302、点击、物料广告都不等于成交或佣金，口径中必须显式切开。
+3. 佣金结论要分「已证实 / 未证实」两层：已证实配置与生链落库，未证实联盟侧绑定回显、真实点击、订单与佣金金额；本地无订单表时，对账路径写清楚（拼多多 `pdd.ddk.order.list.increment.get` 按 `custom_parameters.sub=post_<id>`；京东 `subUnionId`；淘宝物料按阿里妈妈 adzone 报表且不含 postId）。
+4. 高覆盖率要拆形态解释：京东总体 98.65%，可转形态并集 99.62%–99.71%，纯主站数字 SKU 533 帖 0 覆盖是 `sceneId=1` 既定取舍，纯 `3.cn` 约 966–968 帖 0 覆盖是 `supported:false`；对外引用必须带分母口径（含 `3.cn` 为 97.97%，剔主站 SKU 约 99.03%），子形态百分比是「帖内有任一 jd 行」而非单形态成功率。
+5. 淘宝正文 0% 先查开关与权限：`TB_UNION_ENABLED`/`TB_UNION_METHOD` 为空（键存在但长度 0）即零请求；`TB_MATERIAL_*` 物料广告是独立广告位，不写 `post_links`，不计入正文转链，其收益口径另看阿里妈妈报表。
+6. 新增内容自动转链靠三入口同步尝试（`src/lib/ingest.ts:423`、`src/lib/queries.ts:1120`、`src/lib/detail-backfill.ts:153`），单帖 5s 预算失败只降级；重复帖 dedupe 跳过不重转、无编辑补转、无定时 backfill 重试——残量只能手工 `npm run affiliate:backfill -- --only-missing --apply` 补，且 `extraUrls` 中 `p.pinduoduo.com` 与群单页按设计排除、单帖最多 `AFFILIATE_MAX_LINKS=8` 条。
+7. 数据源按 `posts.source_name` 原值分组，不与 `sources.name` 强行映射（两集合不完全一致）；0% 源先看分母与形态（值得买源正文几乎没有平台商品链接、已下线源是加密券页），不把正常损耗/未启用当故障。
+8. 时间窗口注意时区：`posts.created_at` 存北京时间，SQLite `datetime('now')` 是 UTC，7 天窗口需 `+8 hours` 校正（本轮 jd 96.47% vs 校正 96.35%，pdd 95.62% vs 95.80%）。
+9. LIKE 粗口径要声明偏差来源：SQL LIKE 子串匹配可能把非链接文本或 URL 编码链接（如 `weibo.cn/sinaurl?u=`、豆瓣 `link2/?url=`）计入分母，本轮未把该偏差落盘量化，外报时须声明是 LIKE 粗口径而非精确正则口径；正文外 `extraUrls` 链接不在 LIKE 分母。
+10. 多角色复核保真：Validator 抓到两处中等风险（报告引用的 05:14:30Z / 05:21:42Z 锚点行无 raw 原始输出；京东分母敏感性未上摘要）与四处低风险表述更正（值得买 2 帖、已下线源 coupon.m.jd.com、168 残量拆分、`is_broken` 无巡检与物料不含 postId）；原始输出逐份落盘 raw 才算可审计；并发蓝绿切换期间只读 DB 快照照常可用。
+11. 经验章号避开在飞分支与 worktree：本轮 `origin/master@948e469` 最大 130，在飞 `xbj-exp131-real-human-20261223` 已占 131，故取 132；主 checkout 有并发脏文件时只在独立 worktree 写文档并只提交自己的文档 hunk。
+
+### 132.7 证据与残量
+
+- 证据（临时脚本区 `artifacts/`）：`pdd-commission-stat-20261223/`（`coder-report.md`、`validator-verdict.md`、`live_01..live_11` 及原始脚本/输出）；`affiliate-platform-stat-20261223/`（`coder-report.md`、`validator-verdict.md`、`raw/live_00..live_12`、`raw/tables.md`、`raw/computed_overall.txt`）；`agent-tasks/pdd-commission-stat-20261223/`（2/2）、`agent-tasks/affiliate-platform-stat-20261223/`（2/2）、`agent-tasks/exp132-affiliate-stat-20261223/`（3/3）；本轮经验记录 `exp132-affiliate-stat-20261223/`（`coder-report.md`、`contracts-validate.txt`、`gates-docs.txt`、`experience-index-write.txt`、`push-docs.log`）。
+- 分支：docs 记录分支 `docs/exp132-affiliate-stat-20261223`（基于 `origin/master@948e469`）已推送 origin、未合并 master，按惯例留人类决定；在飞 `docs/exp131-real-human-20261223` 未合并。
+- 残量/待人类：① 拼多多 168 帖未覆盖中 135 帖为群订单页（有意排除），33 帖（31 mobile.yangkeduo.com + 2 p.pinduoduo.com）留待后续；② 佣金需真实成交后由多多进宝 / 京东联盟后台或授权执行 `npm run affiliate:report` 对账，本轮未执行；③ 淘宝正文转链保持未启用（`TB_UNION_*` 空 + 权限受限）；④ `src/lib/pdd-union.ts` 顶部过期注释待修；⑤ `post_links.checked_at` 全空，无链接存活巡检；⑥ 现场并发蓝绿切换与在飞 exp131 属其他会话工作，本轮未介入。
