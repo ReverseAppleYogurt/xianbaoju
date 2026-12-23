@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=4e4d194 branch=master generated=2026-12-23T05:44:42.308Z -->
-- 采集时间：`2026-12-23T05:44:42.308Z`
-- 采集时 HEAD：`4e4d194`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
-- 工作树：0 个改动（干净）
+<!-- head=948e469 branch=master generated=2026-12-23T07:47:49.231Z -->
+- 采集时间：`2026-12-23T07:47:49.231Z`
+- 采集时 HEAD：`948e469`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+- 工作树：26 个改动（M docs/features/README.md、 M docs/features/affiliate.md、 M docs/features/ingest.md、 M docs/features/post-detail.md、 M src/app/(site)/p/[id]/actions.ts、 M src/app/(site)/p/[id]/page.tsx、 M src/app/globals.css、 M src/lib/cjx8-comment-sync.ts …）
 - 本地最新验证：`artifacts/verify-20261214-235054.json` mode=`full` ok=`false` commit=`ae007da`；失败步骤：format(1)、build(1)
 - 最近提交：
+  - `948e469` 2026-12-23 13:44:56 +0800 docs(handoff): 刷新上线现场至 4e4d194（#52/#56 与 docs 128-130 上线后状态）
   - `4e4d194` 2026-12-23 13:29:54 +0800 fix(ci): 文档结构门禁前移至安装依赖后（早于任何 artifacts 写入步骤）
   - `4ffd137` 2026-12-23 13:18:51 +0800 feat(ci): CD 部署窗口改为锚点→目标 SHA + 文档结构门禁接入 CI + 合并 docs 128-130 章
   - `0405a61` 2026-12-23 13:07:02 +0800 chore(governance): 审批 #52 部署窗口与 #56 文档结构门禁接线（2026-12-23）
   - `360ce4f` 2026-12-23 13:01:47 +0800 fix(site): 关于本站文案「抓取回来」改为「聚合」
-  - `11f9719` 2026-12-23 12:54:22 +0800 fix(stat): 真人点击判据与 OAuth 登录事件补齐，区分真实点击与爬虫旁路
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -59,7 +59,7 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | 物料广告点击归因 / 佣金链接 | `master` @ `66119c2`（2026-12-10，PR #23 合并；PR #26 `5d48900` 官方标记已并入） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿。淘宝联盟：27939 已批（2026-12-09 网关实测），物料广告位已启用（`TB_MATERIAL_ENABLED=1` + `TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade`，频道页品类筛选下真实渲染，`/link` token 302 到 uland）；正文同款转链不可行（27939 为关键词搜索型，无单商品直转）；2026-12-11：候选级 abort signal 修复 66119c2 已上线（CI/Docker/E2E/Security 四路绿，生产锚点=66119c2，health 200） | 京东 `sceneId=2` 已定策不用（经验第九十一章）；淘宝收益归因以阿里妈妈后台报表为准（待核对）；拼多多已于 2026-12-23 启用并回填 8970 条（第一百二十八~一百三十章已于 2026-12-23 并入 master） |
 | 主线发布 | `master` @ `4e4d194`（2026-12-23；与 `origin/master` 及生产锚点一致，ahead 0 / behind 0） | 本轮已上线：#52 CD 部署窗口改为「上次部署锚点→目标 SHA」（审批 `0405a61` + 实现 `4ffd137`；CI `51256731349`/Docker `51256731341`/E2E `51256731316`/Security `51256731357`/CD `51257241356` 全 success）；#56 `check-docs-structure` 接入 `ci.yml` 并前移到 `安装依赖` 之后（早于任何写 `artifacts/` 的步骤）；docs 分支 128/129/130 三章并入 master（122 章）。生产锚点=`4e4d194`、active=`ciying-web\|3000`、3000 与 https `/api/health` 200、磁盘 13.6GB、完整性基线 PASS | 回滚按 CD 手册；勿强推 master；接手先按 §0 SSH 核对 `.deploy-anchor` 与 `/var/lib/xianbaoju/bluegreen.active` |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
-| QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 优先 + OneBot 回退、19:00 OneBot 两条独立链路 | **代码已在 master**（`src/lib/qq-notify.ts` 最新 `b5daa4e7...`）；生产 active 容器 `discount-digest/send-discount-digest.mjs` 曾漂移旧版（sha256 前缀 `149f03d0`、无 OneBot 回退，证据 `artifacts/audit-global-20261211/onebot-fallback-drift-20261211.md`），本轮由 Root 同步为 `B5DC34AB...` 并 dry-run 验证；2026-12-23 05:43Z 尝试 `--force` 真发失败：NapCat `Login Error ErrCode: 3` 等待扫码（QQ 机器人登录态失效），未写幂等；需人工扫码恢复后复测，恢复前 17:00 自动发送会失败。19:00 此前已恢复（2026-12-10 00:02）。两者均不列为当前已授权代码阻断 | 历史故障读 `docs/BUG经验录.md` 第九十五章；接手先按 §0 SSH 核对 active 容器内脚本 hash/mtime、`ONEBOT_*`/`QMSG_*` 键名（不打印值）、当日日志与幂等键；19:00 补发必须 `DIGEST_SOURCE=manual`；不再要求用户提供 Qmsg key |
+| QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 优先 + OneBot 回退、19:00 OneBot 两条独立链路 | **代码已在 master**（`src/lib/qq-notify.ts` 最新 `b5daa4e7...`）；生产 active 容器 `discount-digest/send-discount-digest.mjs` 曾漂移旧版（sha256 前缀 `149f03d0`、无 OneBot 回退，证据 `artifacts/audit-global-20261211/onebot-fallback-drift-20261211.md`），本轮由 Root 同步为 `B5DC34AB...` 并 dry-run 验证；2026-12-23 03:25:52 QQ 服务端 `[KickedOffLine]` 致登录失效（12-05 19:59 曾发生一次）；同日扫码恢复后 `--force` 真发验收通过 `messageId=1432785583`；compose 加 `ACCOUNT=3068796784` 自动快速登录。19:00 此前已恢复（2026-12-10 00:02）。两者均不列为当前已授权代码阻断 | 历史故障读 `docs/BUG经验录.md` 第九十五章；接手先按 §0 SSH 核对 active 容器内脚本 hash/mtime、`ONEBOT_*`/`QMSG_*` 键名（不打印值）、当日日志与幂等键；19:00 补发必须 `DIGEST_SOURCE=manual`；不再要求用户提供 Qmsg key |
 
 **当前阻断：无已授权代码阻断；以下仅待人工决策/动作，不在本轮授权范围**
 
@@ -69,7 +69,7 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 - 无状态会话吊销设计；
 - DNS rebinding connection-layer TOCTOU 修复；
 - cron lock/status 文件迁移到 root-owned 目录的服务器侧落地确认（代码已在 master，见 `9498bcf`）；
-- 17:00 日报：NapCat QQ 登录态失效（Login Error ErrCode:3 等待扫码），需人工在 NapCat 扫码恢复后复测 `--force` 真发；恢复前 17:00 自动发送会失败。
+- 17:00 日报已恢复验收：NapCat 扫码后 OneBot `online=true`（user `3068796784` / nickname `1号线报员`），2026-12-23 `--force` 真发成功 `channel=onebot messageId=1432785583`、已写幂等 `discount_digest:sent:2026-12-23`，立即重跑提示今日已发送跳过；`/srv/xianbaoju-napcat/compose.yaml` 已加 `ACCOUNT=3068796784`（备份 `.deploy-backup/20261223T060201Z-napcat-compose/`）支持重启自动快速登录，QQ 服务端 `KickedOffLine` 使 token 失效时仍需扫码一次。
 
 ---
 
