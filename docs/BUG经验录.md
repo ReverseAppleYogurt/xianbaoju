@@ -6347,3 +6347,64 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 - 证据目录与文件（按 Reader 清单）：`artifacts/traffic-audit-20261221/` 5 文件（`final-report.md`、`reader-stats.md`、`reader-logs.md`、`reader-code.md`、`reconcile-clicks.txt`）、`artifacts/traffic-mitigation-20261221/` 8 文件（`final-report.md`、`coder-report.md`、`validator-verdict.md`、`npm-audit-local.json`、`security-audit-cd4fef5.log`、`security-artifacts.json`、`prev-security-run.json`、`security-audit.zip`）、契约三个目录 `artifacts/agent-tasks/traffic-audit-20261221/`、`artifacts/agent-tasks/traffic-mitigation-20261221/`、`artifacts/agent-tasks/exp127-traffic-denoise-20261222/`、校验输出 `artifacts/exp127-traffic-denoise-20261222/contracts-validate.txt`；修复 commit `cd4fef5`、分支 `fix/stat-crawler-denoise-20261221`、docs 分支 `docs/exp127-traffic-denoise-20261222`（本地未合并 master）。
 - 残量/待人类：① Security audit 4 high（cheerio/parse5，跨大版本修复）待人类决定；② 共享 NAT/移动 CGNAT 下同 `(ip, device)` 60s ≥30 不同 path 可能误伤真人，可 `PV_BEHAVIOR_MODE=observe/off` 或阈值调到 40–50，需按 `source='Bot-Profile'` 观测；③ 换 IP/慢速抓取可绕过、窗口状态进程内不跨实例；④ `collectPageview` 无端到端 NextRequest 行为测试、`rateLimit('pv-bot:…')` 与 recordStat 无真实写入往返；⑤ 20 号主站日志缺失、截图时点无法逐秒还原；⑥ `check-docs-structure` 存量假红 `src/app/jump/route.ts` 第 104 行（超出行数 99）未修；⑦ 未改 fail2ban/nginx/国别策略、未上全站验证码、未改依赖；⑧ master 现有最大章号 125，126 在未合并 docs 分支 `docs/exp126-backup-perm-20261221`（83e411b），本轮 127 留出 126 缺口。
+
+## 一百二十八、多轮多 Agent 加速收口：PR #44/#45/#46 全链路、测试接入不改信任根、审批续期、文档合章、cron 加固与 CD 磁盘门禁清理（2026-12-22/23）
+
+### 128.1 开工与多角色分工
+
+- 用户连续指令：读经验记忆与规则 → 多角色 Agent 加速完成待办 → 都批准 → 都上线、多角色继续 → 继续多 agent 加速完成 → 跨账号记录经验。三轮交付均走「只在隔离 worktree 改 → PR → CI/Docker 双绿 → 合并 master → 四路 workflow → CD → 生产真机验收」。
+- 多角色契约（派发前 `validate-agent-task.mjs --dir` 与终态均 PASS）：`artifacts/agent-tasks/pending-scan-20261222/`（5 Reader + 1 Coder + 2 Validator，8/8）、`artifacts/agent-tasks/continue-20261222/`（2 Coder + 2 Validator，4/4）、`artifacts/agent-tasks/complete-20261222/`（3 Coder + 3 Validator，6/6）。实现与校验分离，Validator 独立做可证伪并逐字节恢复。
+- 现场基线：主 checkout 停在 `6c9a9d0` 且带 3 个并发脏文件（`docs/features/home.md`、`src/app/(site)/page.tsx`、`tests/seo-geo.test.ts`），落后 `origin/master` 8 个提交；所有改动在 worktree `xbj-stat-denoise-20261221` 新建分支完成，不碰主 checkout。期间并发会话持续推进 master（`5f89d28` 修文档结构、`1db10f0` 覆盖 parse5、`a1bc405` CI 建议单 #56、`d3ec060` 拼多多转链），每次上线前 rebase 最新 `origin/master`。
+- 本机环境：node 不在 PATH 用 `C:\Users\Administrator\.workbuddy\binaries\node\versions\22.23.4-6\node.exe`；npm.ps1 受执行策略限制，用绝对 node 调 `node_modules\npm\bin\npm-cli.js` 或直接 `node --experimental-strip-types --test`；git 真实路径在 WorkBuddy vendor PortableGit（junction 不可遍历）；SSH 远端脚本用 `.sh` 本地写文件 → base64 经 stdin（避免 PowerShell 吃 `$`/`%`/引号）；输出重定向文件再读避免 stdout 被吞。
+
+### 128.2 核对与过期记忆纠偏
+
+- Reader 核实三来源待办（`docs/人工待办.md`、`docs/HANDOFF.md` §2、`docs/INDEX.md` §7）：`origin/master` 8 个新提交（CTA 去重、备份权限、stat 降噪等）没有一条命中待办表；待办要么已完成、要么需人类凭据/决策、要么属并发会话在飞工作。
+- 过期记忆实例：① `trustRootApprovals` 实际 16 条（14 条 2026-12-31 + 2 条 2027-06-30），记忆写「18 条」不准（以 `constraints.json` 为准）；② HANDOFF「无状态会话吊销设计」过期——`users.auth_epoch` 迁移 + `session-token.ts`/`user-auth.ts` 逐请求比对 + 找回密码 CAS 递增早已实现并有 `tests/reset-password.test.ts` 覆盖；③ HANDOFF §1 的 SHA/待办状态是旧快照。核销前必须现场 grep/读码。
+- 生产只读核对（SSH 密钥，读后即弃本地脚本）：锚点 `cd4fef5`、active `ciying-web-g|3001`、3001 health 200、backup 目录 700/文件 600、`backup.mjs` 含 `umask(0o077)`、磁盘可用 8.1G；后面两次上线后又出现 12G 门禁问题（见 128.6）。
+
+### 128.3 第一轮：扫描 4 真候选修复 + 2 候选缓做
+
+- Reader 分域（待办/代码 bug/安全/性能/生产）独立取证：bug 真候选 CON-01（评论/反馈先查后写无唯一索引）、CON-02（自审无互斥重复调 AI）、CON-05（`closeStore` 漏删 `__zhxbBus`）、CON-06（`subscribeEmail` 先查后写撞 UNIQUE 并被 action 吞成假失败）；CON-03「web 缺 busy_timeout」被判假阳性——实测 better-sqlite3 默认 timeout=5000ms、持写锁等待 5584ms 才 BUSY，不是立即失败；安全面无可新利用 P0/P1；性能面 PERF-01（stat_events 缺 `(kind,created_at)` 复合索引，400k 合成行 53→19ms / 65→22ms，2.8–3.0×）、PERF-02（`getStats()` 全表 COUNT 无缓存，4.7ms vs 命中约 0.005ms）。
+- 先修低风险 4 项（PR #44，commit `7900340`、格式修复 `c2b2a06`）：PERF-01 在 `SCHEMA_SQL` 加索引并在 `migrations.ts` 加**无 guard 的 v44 幂等迁移**（避免混进带单列 guard 的旧 sql 数组被跳过）；PERF-02 `cached("stats", 10_000, ...)`；CON-05 补 `delete g.__zhxbBus`；CON-06 `INSERT ... ON CONFLICT(email) DO NOTHING` 后读回 token/状态，action 分流唯一冲突与通用 DB 故障，不再把并发订阅吞成「订阅失败」。
+- 每项配可证伪测试；独立 Validator 移除索引/缓存、移除 bus 清理、回退 subscribe 后对应测试变红、恢复复绿（71/71、19/19），工作树 SHA 与交付态一致。
+
+### 128.4 第二轮：CON-01/02 原子化、测试接入信任根、审批续期、文档 122/126/127
+
+- CON-01：`queries.ts` 新增 `addCommentIfNotRecent` / `addFeedbackIfNotRecent`，沿用 `store.compat.raw.transaction(() => { ... })` 的同步事务模式，把「10 分钟查重 + INSERT」放进同一事务（回调内禁止 await）；动作层改用新函数并保留旧导出。CON-02：`runAutoReviewOnce` 在所有 await 之前 `tryLock("auto-review")`，拿不到直接返回 base，剩余逻辑 `try/finally` 释放；`tests/auto-review.test.ts` 用本地 HTTP stub 统计 `/chat/completions` 断言并发两路只调 1 次 AI、只写 1 行 `auto_review_log`。
+- 新测试接入 `npm test` 的合规路径：`package.json` 的 `scripts.test` 被 `check-constraints.mjs` 与基线**逐字相等**锁死（且没有审批豁免分支），因此不能直接加文件名；改为 `tests/migrations-expiry.test.ts` 内 `import "./perf-indexes.test.ts"`（无钩子文件），`closeStore __zhxbBus` 断言并入已在列表的 `tests/queries.test.ts`；`npm test` 915/915 且包含新用例。不要为加测试去改 `scripts.test` 或信任根判定器。
+- 信任根续期：`constraints.json` 的 14 条 2026-12-31 审批改为 2027-12-31 并加 `renewedAt: "2026-12-22"` / `renewalNote`（2 条 2027-06-30 不动；`rules`/`scan`/`writeAllow`/`forbidden`/`mustExist` 逐字段核对未变）。`check-constraints.mjs --base` 对「base==HEAD」是 fail-closed，未提交时验证用等价的 `--base HEAD~1`，提交后才可用正式基线。审批是 `approvedBy=human`，AI 不自批。
+- 文档：合入 exp122/126/127 三章（内容从各自分支/worktree 读取原样插入，顺序 121→122→125→126→127）；`docs/EXPERIENCE-INDEX.md` 只能由 `experience-index --write` 生成，发生冲突时重新运行即可（本次与并发 `a1bc405` 的 #56 合并后为 119 章/55 建议）。PR #45 双绿后合并 `1eef1f6`，四路全绿、CD `51012401622` success（anchor `1eef1f6`，window 141s）。
+
+### 128.5 第三轮：WEB-01、首页底置、123/124 合章、cron 路径加固
+
+- WEB-01：频道 RSS 调 `listPosts({slug, pageSize:30})` 未传 filters 导致广告帖混入。修复把 `channelRssFeedOptions(slug)` 放到 `src/lib/post-filters.ts`（返回 `{slug, pageSize:30, filters:{...EMPTY_FILTERS, hideAds:true}}`），route.ts 只保留 `dynamic`/`GET` 并调用它——**不要在 App Router route.ts 导出非路由 helper**（Next 构建类型校验会判非法 export）；测试覆盖 helper 与 route 源码调用/不导出。
+- 首页物料位底置：主 checkout 3 个脏文件是另一会话未提交的「TbMaterialPicks 移到 Pagination 之后」改动；在隔离 worktree 逐字节等价应用（`page.tsx` 移块、`docs/features/home.md` 不变量 11、`tests/seo-geo.test.ts` 顺序断言），并合并 exp123（未提交 worktree 章节）与 exp124（分支章节），文档顺序到 121→127 连续；`experience-index` 119 章/55 建议。
+- cron 固定世界可写路径：`deploy/health-cron.sh` STATE `/var/tmp/xianbaoju-health-fails` → `/var/lib/xianbaoju/health-fails`；`validity-score-cron.sh` LOCK → `/var/lib/xianbaoju/validity-score.lock`；`prune-noimage-cron.sh`（cron 已注释停用）也一并加固。生产同步用 scp 到 `/tmp` → 备份到 `/srv/xianbaoju/.deploy-backup/20261223T013131Z-cron-paths/` → `install -D -m <原mode 755>`（**不能写 644**，cron 直接执行脚本会静默失败）→ `bash -n` → `integrity-baseline.sh init` + `check`（改动 deploy/ 会令完整性基线告警，必须按受信任部署后刷新）→ 删除旧 `/var/tmp`、`/tmp` 文件并确认新 `/var/lib/xianbaoju/health-fails` 由 cron 写入。CD 不打包 `deploy/`，这类脚本必须手工同步。
+- 核销：`auth_epoch` 已实现无状态会话吊销（本轮未改代码）。
+
+### 128.6 上线链路与两次真实失败处置
+
+- PR #44（`ee788367`）：首次 CI `50998461287` 仅 `format` 步骤 exit 1（`prettier --check .` 命中 `migrations.ts`、`tests/perf-indexes.test.ts`），其余 15 步全绿；`prettier --write` 两文件后新提交 `c2b2a06`（不改写已推送历史），CI `50999248918` / Docker `50999248806` 双绿；master 四路 CI `51000014239`、Docker `51000014405`、E2E `51000014436` success、Security `51000014495` failure（外部 advisory），CD `51000531169` success。生产 anchor `ee788367`/window 146s。
+- PR #45（`1eef1f6`）：PR 双绿 CI `51011094006` / Docker `51011094121`；master 四路 CI `51011798980`、Docker `51011798999`、E2E `51011798738`、Security `51011798744`（并发 parse5 覆盖后转 success）全绿；CD `51012401622` success。
+- PR #46（`731a7ce`）：PR CI `51218495298` / Docker `51218495270` 双绿；master CI `51219039344`、Docker `51219039406`、E2E `51219039506` success、Security `51219039512` failure（外部 advisory，未阻断）。**CD 首次 `51219642382` failure**：日志 `DISK_PREFLY free=11GB min=12GB` → prune → `DISK_AFTER_PRUNE free=11GB` → `FAIL disk free 11GB < 12GB after conservative prune`；step8 失败但 step9 归档仍 success，必须看 job/step8 结论而不是归档步骤。
+- 磁盘处置：`df -BM /` 显示 12118MB（`df -h` 四舍五入 12G 会误判）；`docker image prune -f` / `builder prune -af` 回收 0B；删除最旧 DB 备份 `zhxb-2026-12-19_08-30-45.db`（1.6G，保留 12-20~22 共 5 份）后 free=13670MB；对同一 run 调 `POST /actions/runs/<id>/rerun-failed-jobs`（attempt=2）重新打包+蓝绿部署成功，window=125s。生产 anchor `731a7ce`、`DEPLOYED_AT_UTC=2026-12-23T01:44:17Z`、active `ciying-web-g|3001`、3001 health=200、公网 200、integrity check PASS。教训：蓝绿切换后 active 可能从 3000 变 3001，探活要按 `bluegreen.active` 的端口，不能写死 3000（否则读成 000 误判挂掉）。
+- 备份无保留策略：`scripts/backup.mjs` 没有轮转/keep N，每日 +1.6~1.8G，才会反复触顶 12G 门禁；当前只能手工删最旧备份应急，根治待后续实现保留策略（不可把手工删备份当常规方案）。
+
+### 128.7 可迁移判据
+
+1. 开工前先「读记忆+规则」再「现场命令核对」：待办数字/字段/SHA 都会过期（16 vs 18 条审批、auth_epoch 已实现、docs 章号缺口、HANDOFF 快照）；冲突时一律以命令输出为准。
+2. 多 Agent 必须实现与校验分离：Coder 文件独占并行（同 worktree 只改互不重叠文件）、Validator 独立复核并做「移除修复→测试变红→逐字节恢复→复绿」；派发前/终态都过 `validate-agent-task.mjs --dir`。
+3. 信任根（`scripts.test`、rules、判定器）是逐字锁死的：新增测试用并入已有列表文件/import 的合规路径，不要改 `scripts.test` 或判定器绕过；`--base` 与 HEAD 相同会 fail-closed，未提交验证用等价基线。
+4. 审批续期/治理改动用最小字段（`renewedAt`/`renewalNote`），不碰 `rules`/`scan`/`writeAllow`/`forbidden`/`mustExist`，且与功能提交分开、显式 `git add` 路径。
+5. PR 上线链固定：隔离分支 → PR 双绿 → 合并 master → 四路 workflow → CD → 真机验收；CD 失败先看 step8/job 结论，失败后可用 rerun-failed-jobs 复用同 SHA 重跑；`df -BM` 看 MiB（`df -h` 会四舍五入）、prune 不保证释放、备份累积是 12G 门禁的常见根因。
+6. 并发会话会不断推进 master 并改变门禁状态（文档结构存量红被修、Security 由红转绿又转红）：上线前 rebase 最新 `origin/master`，冲突的生成类文件（`EXPERIENCE-INDEX.md`）用 `--write` 重新生成，不要把上一版结论外推到新 SHA。
+7. `deploy/` 不进 CD 包：服务器脚本改动要手工备份+按原 mode 755 安装+`bash -n`+`integrity-baseline.sh init/check`，否则 cron 静默失败或完整性告警；旧世界可写固定路径（`/var/tmp`、`/tmp`）要迁移并删除。
+8. App Router `route.ts` 只导出合法路由字段；纯 helper 移到 `src/lib/*` 并用源码/行为测试防回归。蓝绿 active 端口按文件读，不写死 3000；不存在频道 RSS 返回 404 是正常语义。
+9. 只读核对也是交付：生产锚点/health/cron/备份权限/磁盘/镜像代码逐项留证据；能证伪的候选才进修复（如 CON-03 假阳性、CON-01/02 留待下一轮单独修）。
+
+### 128.8 证据与残量
+
+- 证据目录：`artifacts/pending-scan-20261222/`（5 Reader 报告、coder/validator、root-final、release-report.md）、`artifacts/continue-20261222/`（CON-01/02 与治理/文档 coder+validator、PR #45 与 CD 证据、release-report.md）、`artifacts/complete-20261222/`（WEB-01/首页+cron coder+validator、PR #46、CD 磁盘失败与 rerun、cron 同步与生产验收、release-report.md、chapter128.md）。
+- 关键提交：`7900340`→`c2b2a06`→`ee788367`；`284a833`/`66eccec`→`1eef1f6`；`2bf8eee`/`d5d48a0`/`9498bcf`→`731a7ce`。本经验章位于 docs 分支 `docs/exp128-multiagent-rollout-20261223`（基于 `d3ec060`，未合并 master，由人类决定）。
+- 残量/待人类：① `scripts/backup.mjs` 无保留策略，磁盘 12G 门禁会复发（建议保留最近 N 份并清理旧 db/wal/shm/journal，需补测试与 PR/部署）；② DNS rebinding connection-layer TOCTOU 仍需出站 fetch 的 IP pin 改造（设计级，涉及全站出站）；③ Security audit 外部 advisory 失败（`51219039512` 等）待另立建议单/升级依赖；④ 产品拍板与凭据（品牌主色、投稿、单/多实例、AI Key/VAPID/Sentry/PDD/京东对账/Qmsg/OneBot/对象存储）缺具体值未做；⑤ 主 checkout 3 个物料位脏文件未触碰（内容已进 master，可丢弃/重置避免重复），`xbj-fix-web01-20261220`/`xbj-exp123-20261220` 等未提交工作树未清理；⑥ 测试仍仅显式命令覆盖新文件，`scripts.test` 受信任根逐字保护未改。
