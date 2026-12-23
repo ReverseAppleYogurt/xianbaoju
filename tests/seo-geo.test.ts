@@ -404,6 +404,31 @@ test("外部物料位四页均用 Suspense 隔离，hideAds 与 props 不变", (
   }
 });
 
+test("首页物料位位置：TbMaterialPicks 排在 Feed 与 Pagination 之后（信息流最底部）", () => {
+  const source = readFileSync(new URL("../src/app/(site)/page.tsx", import.meta.url), "utf8");
+  const feedAt = source.indexOf("<Feed");
+  const paginationAt = source.indexOf("<Pagination");
+  assert.ok(paginationAt > 0, "首页应保留 Pagination");
+  const picksAt = source.indexOf("<TbMaterialPicks");
+  assert.ok(feedAt > 0, "首页应保留 Feed");
+  assert.ok(picksAt > 0, "首页应保留 TbMaterialPicks");
+  assert.ok(picksAt > feedAt, "首页 TbMaterialPicks 必须晚于 Feed");
+  assert.ok(picksAt > paginationAt, "首页 TbMaterialPicks 必须晚于 Pagination（信息流最底部）");
+  // 仍保留 Suspense 紧邻包裹与既有 props 断言
+  const before = source.slice(Math.max(0, picksAt - 200), picksAt);
+  assert.match(before, /<Suspense fallback=\{null\}>\s*$/, "物料位必须紧邻包在 Suspense 内");
+  assert.ok(source.indexOf("</Suspense>", picksAt) > picksAt, "缺少 Suspense 闭合标签");
+  for (const prop of [
+    "keyword={materialSlot.keyword}",
+    "category={materialSlot.category}",
+    "hideAds={Boolean(filters.hideAds)}",
+    "limit={8}",
+    "rotationKey={`home:${effectivePage}`}",
+  ]) {
+    assert.ok(source.includes(prop), `物料位 props 不可变更：缺 ${prop}`);
+  }
+});
+
 test("sitemap 分片与 sitemap-index：统一 hideAds SQL 过滤，无后置 filter 且口径一致", () => {
   const shard = readFileSync(
     new URL("../src/app/sitemap/posts/[page]/route.ts", import.meta.url),
