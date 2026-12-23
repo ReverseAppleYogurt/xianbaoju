@@ -21,7 +21,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 
 ## 不变量（改动前必读）
 
-1. **未配置 = 零请求**：三平台各自 `*_ENABLED=1` 且必填项全非空才启用（`.env.example:130-134`）。缺凭据时必须静默跳过，不能抛错阻断采集。
+1. **未配置 = 零请求**：三平台各自 `*_ENABLED=1` 且必填项全非空才启用（`.env.example:157-166` 为 PDD 键；拼多多必填 `PDD_UNION_ENABLED=1` + `PDD_UNION_CLIENT_ID/CLIENT_SECRET/PID`，`PDD_UNION_API_URL` 与两个 method 有内置默认）。缺凭据时必须静默跳过，不能抛错阻断采集。
 2. **详情页主 CTA 按可见文案去重后渲染多条**（`dedupeCtaByLabel`，`src/lib/post-cta.ts`；按 `provider + trim(label)` 只保留排序最前一条，label 为空时回退 `url:target_url`，最多 3 条；首条正常渲染 `btn-primary`、`is_broken` 时降级 `btn-ghost`，其余为 `btn-ghost`；v0.9.24 起多条可变现入口是有意设计），因此 `getPost` 仍须 `ORDER BY CASE WHEN provider <> '' THEN 0 ELSE 1 END, id ASC`（`src/lib/queries.ts`）保证推广行优先。删掉该排序会让推广行被普通链接挤出主 CTA。
 3. **`provider` 非空 = 我方生成的推广链**（`schema.ts:61` 默认 `''`）。2026-12-14 起 `/go` **不再**按上游归因链拦回详情页：`provider` 为空、目标为上游联盟域的存量行也保持原链 302 放行（用户授权「转不了的保持原有链接」、默认直接放行，佣金归上游），仍须过 `allowedExternalUrl` + 动态源白名单闸门（非白名单 403）；`upstream_affiliate_blocked` 日志不再产生。`provider` 字段仍用于区分「我方推广行」优先展示/排序（`getPost`）与推广口径判定。
 4. **短链解析必须防内嵌误判**：`embeddedInOtherUrl`（`jd-union.ts:252-258`）保证 `evil.com/u.jd.com/xxx`、`evil.com/x?u=https://item.jd.com/1.html` 不被当成正文链接。改动正则后必须跑 `tests/golden-snapshot.test.ts` 的 `links-embedded-in-other-url`。
@@ -32,7 +32,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 
 ## 已知坑
 
-- 三家网关从未真联调（无凭据），`affiliate:check` 只证明「配置缺失」，不证明「链路可用」。
+- 三家网关中淘宝/拼多多尚未真联调（缺真实凭据），`affiliate:check` 只证明「配置缺失」，不证明「链路可用」；拼多多代码已按官方文档口径修正，真实凭据 dry-run 前不得把推断当既定结论。
 - **本机令牌桶不是京东配额**：`JD_UNION_QPS` 默认 10（2026-12-11 从 2 调高）。旧值 2 在批量回填/多帖并发时会把「本机限流」直接记成 `failed`，实测 100 帖 dry-run 掉 93 条、调到 50 qps 后只剩不可转落地页的 ~19%。`requestPromotion` 现在遇到限流会按 `1/qps` 等一个槽位再申请一次（上限 1s），仍失败才记 `failed`。
 - **`failed` 不等于接口坏了**：抽样中剩余失败几乎都是 `v.m.jd.com/landpage/cartShare.action`（购物车分享）与 `jingfen.jd.com/item?u_act_p=coupon&q=<加密>`（加密券页），`extractJdMaterialId` 解不出商品，属正常损耗；真正可转的是京粉 `detail/<数字或加密ID>.html` 与活动页。
 - **回填脚本必须设 `busy_timeout`**：线上库与 web 进程共用同一个 SQLite 文件，better-sqlite3 默认 `busy_timeout=0`，写入撞上应用写锁会直接 `SQLITE_BUSY` 并中断整轮（实测 3000 帖批次跑到 966 行崩）。脚本已设 5000ms 并对单条写失败降级继续。
@@ -40,7 +40,7 @@ npm run affiliate:report -- --days 7         # 只读报表
 - 淘宝 `TB_UNION_METHOD` 必填、不猜；`TB_UNION_SESSION` 过期会返回业务错误而不是 HTTP 错误，报表只看 code/msg。
 - `u.jd.com` 抽样约一半链接是 PLUS 积分页/加密券页/直播页，解不出商品 → 转链失败属正常损耗，不要当成 bug 反复重试。
 - `post_links` 无唯一索引，批量回补时要靠 `stripTrackingParams` 归一化判重，否则会堆重复行。
-- 拼多多域名允许 `pinduoduo.com` / `yangkeduo.com`，但库内真实商品链接极少（正文多为聚合站详情页），转链前先确认真实商品链接比例。
+- 拼多多域名允许 `pinduoduo.com` / `yangkeduo.com`。正文常见 `p.pinduoduo.com` 短链（302 落点为 `mobile.yangkeduo.com/duo_coupon_landing.html?goods_id=...&goods_sign=...`）与 `mobile.yangkeduo.com/goods.html?goods_id=...`；2026-12-23 生产只读查询已发布帖含拼多多链 7200 篇（`p.pinduoduo.com` 短链 5961、全库含 `goods_sign=` 1078；随采集增长以现场查询为准）。`file-link.pinduoduo.com` 与带 `group_order_id` / `groupN.html` 的是群订单页，不是单品，不参与 `parsePddLinks` / `pickShopLink`。
 - 京东 `promotionCodeReq` 里 `pid` 与 `subUnionId` 互斥（真实网关业务码 `2001214`）：带 `post_<id>` 归因时只发 `siteId+positionId+subUnionId`，无归因位时才发 `pid`；不要把三段 PID 和 `subUnionId` 同时下发。
 - 京东 2024-12 起 `sceneId` 必填：`JD_UNION_SCENE_ID` 默认 `1`（只接受联盟商品 ID / `jingfen.jd.com/detail/<id>.html` 链接）；`2` 才支持主站 SKU，但需单独申请枚举权限，实测未开通时返回业务码 `2001706`。主站数字 SKU 用 `sceneId=1` 会返回 `2001707`。
 
@@ -125,6 +125,14 @@ npm run affiliate:report -- --days 7         # 只读报表
 5. **收益归因核对（待办，人类）**：联盟后台点击报表是 adzone 归因的最终判据；先在 `/c/<slug>?category=<品类>` 页产生几次点击，再到阿里妈妈后台按时间窗核对 adzone `116355150401` 的点击数。`stat_events` 的 `kind='ui_click'`、`target_type='link'` 只证明站内点击。
 
 - 未配置时：`TB_MATERIAL_ENABLED !== "1"` 或 `TB_MATERIAL_METHOD` 为空即零请求零渲染；没有渲染就没有点击，也不会产生收入。
+
+## 拼多多转链（2026-12-23 代码口径）
+
+- **goods_sign 优先直转**：`parsePddLinks()` 从 URL 同时提取 `goods_sign`（键名大小写归一，`goodsSign` 也认）与 `goods_id`，返回对象无 sign 时不附加 `goodsSign` 字段（既有 `deepEqual` 锁定形状）。`convertOne()` 优先用 rawUrl 或短链 resolver 落地页里的 `goods_sign`，只调 `pdd.ddk.goods.promotion.url.generate`（`p_id` + `goods_sign_list` + `generate_short_url=true`）；仅有 `goods_id` 时才走兼容两步 `pdd.ddk.goods.detail`（参数 `pid`，不是 `p_id`）→ `goods_sign` → promotion。有 `goods_sign` 时不得再调用 detail。
+- **`custom_parameters` 归因**：`buildPddCustomParameters()` 输出 `{"uid":"post_<id>","sid":"post_<id>","sub":"post_<id>"}`（无归因位时 `{"uid":"xianbaoju"}`），UTF-8 字节 ≤64，超长逐级回退到 uid-only；`scripts/affiliate-report.mjs` 优先读 `.sub`，`.uid` 以 `post_` 开头时兜底。
+- **限流与诊断**：`PDD_UNION_QPS` 默认 10；本机限流时等一个槽位（≤1s）重试一次，仍失败才 `failed`。网关失败输出脱敏 JSON `{"event":"pdd_union_failed","stage":...,"reason":...,"method":...,"httpStatus":...,"errorCode":...,"subCode":...,"message":...}`；诊断消息里的 clientSecret、完整 clientId、完整 pid 与 goods_sign 一律替换为 `***` 并截断，不打印 goods_sign；可通过 `PddDeps.onDiagnostic` 注入捕获（测试用）。缓存 key 含 `sign|gid` 类型、goods_sign/goods_id、pid、promotion 方法名与 subUnionId。
+- **`p.pinduoduo.com` 双角色**：输入侧上游短链由 PDD provider 自己 `resolveShortLink` 后重转；我方目标也落在 `p.pinduoduo.com/...`，`validatePromotionUrl` 用 `jd-union-pure.ts` 的 `isUpstreamAffiliateUrl`（仅京东系）放行，禁止改成 `shop-link.ts` 的 `isUpstreamAffiliateLink`（会把所有 PDD 成功链全拒）。落库后 `provider='pdd'` 使 `isMonetizableTarget`、`/go`、`/jump` 通过，`linkLabel` 只作用于 `provider=''` 行。
+- **已知边界**：`extraUrls` 里的 `p.pinduoduo.com` 短链仍按既有测试（`tests/affiliate.test.ts` 额外链断言）丢弃，本轮只覆盖正文里的拼多多链接；真实网关联调须配置 `PDD_UNION_*` 后用小样本 dry-run 验证 detail `pid`/goods_id 兜底与 `custom_parameters` 回显，再决定是否需要调整。相关回归在 `tests/affiliate.test.ts`（goods_sign 直转、短链落地页直转、detail 参数、诊断脱敏、缓存/限流）与 `tests/ingest.test.ts`（`file-link`/`group7` 不落主 CTA）。
 
 ## 唯品会联盟 PID 配置（2026-12-09）
 

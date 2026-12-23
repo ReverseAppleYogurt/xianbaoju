@@ -1,16 +1,20 @@
 /**
  * 拼多多进宝转链（pdd.ddk.*）。
  *
- * 与京东的差异：多多进宝不接受「商品链接」当入参，必须用 goods_sign。
- * 所以是两步：goods_id → (pdd.ddk.goods.detail) → goods_sign → (pdd.ddk.goods.promotion.url.generate) → 推广链接。
+ * 与京东的差异：多多进宝要求 goods_sign（goods_id 已废弃）。优先用 goods_sign 直接调
+ * pdd.ddk.goods.promotion.url.generate 生链；只有 URL 只带数字 goods_id 时才走兼容两步
+ * goods_id → (pdd.ddk.goods.detail, 参数 pid) → goods_sign → promotion。
+ * p.pinduoduo.com 短链 302 落点（duo_coupon_landing.html）常同时带 goods_id 与 goods_sign，
+ * 因此短链解析后也优先提取 goods_sign，避免再调 detail。
  *
  * 安全边界与 jd-union.ts 完全一致：
  * - 只有 PDD_UNION_ENABLED=1 且必填项齐全才启用，否则零请求、零写库；
  * - 网关地址只允许 https、无 userinfo，并过字符串层 SSRF 校验；
  * - 返回的推广链接必须再过 isAllowedUrl + 非上游归因，才可能变成 target_url。
  *
- * 状态说明：接口名/参数按多多进宝公开文档实现，本机没有凭据，**未与真实网关联调**。
- * 联调时若返回 error_response，按 error_msg 调 PDD_UNION_METHOD_* 即可，不用改代码。
+ * 状态说明：接口名/参数按多多进宝公开文档口径实现；生产尚未配置真实凭据，
+ * 真实网关联调待 PDD_UNION_* 配置后用小样本 dry-run 验证（网关返回 error_response 时
+ * 会输出脱敏诊断 JSON，按 error_code/sub_code 调整 PDD_UNION_METHOD_* 即可）。
  */
 import crypto from "node:crypto";
 
@@ -44,6 +48,19 @@ export type PddDeps = {
   rateLimit?: typeof rateLimit | undefined;
   assertPublic?: ((url: string) => Promise<void>) | undefined;
   subUnionId?: string | undefined;
+  /** 失败诊断回调（默认 console.warn 输出脱敏 JSON）；测试可注入捕获，不打印任何密钥/完整标识 */
+  onDiagnostic?: ((info: PddDiagnostic) => void) | undefined;
+};
+
+export type PddDiagnostic = {
+  event: "pdd_union_failed";
+  stage: "goods_sign" | "detail" | "promotion" | "url_validate";
+  reason: string;
+  method?: string | undefined;
+  httpStatus?: number | undefined;
+  errorCode?: string | undefined;
+  subCode?: string | undefined;
+  message?: string | undefined;
 };
 
 function env(name: string): string {
@@ -82,7 +99,8 @@ export function readPddUnionConfig(): PddUnionConfig | null {
     methodDetail: env("PDD_UNION_METHOD_DETAIL") || "pdd.ddk.goods.detail",
     methodPromotion: env("PDD_UNION_METHOD_PROMOTION") || "pdd.ddk.goods.promotion.url.generate",
     timeoutMs: envInt("PDD_UNION_TIMEOUT_MS", 3_000, 100, 30_000),
-    qps: envInt("PDD_UNION_QPS", 2, 1, 50),
+    // 对齐京东默认 10 qps；批量回填时低 qps 会把本机限流误记成 failed。
+    qps: envInt("PDD_UNION_QPS", 10, 1, 50),
     cacheTtlMs: envInt("PDD_UNION_CACHE_TTL_MS", 600_000, 1_000, 86_400_000),
   };
 }
@@ -131,8 +149,59 @@ const MAX_LINKS = 8;
 const PDD_URL_RE =
   /https?:\/\/(?:[A-Za-z0-9-]+\.)*(?:pinduoduo\.com|yangkeduo\.com)\/[^\s"'<>，。！？、（）()【】]*/giu;
 const GOODS_ID_RE = /[?&]goods_id=(\d{6,})/;
+const GOODS_SIGN_RE = /^[A-Za-z0-9_\-+/=.]{6,256}$/;
 
-export type PddLink = { rawUrl: string; goodsId: string | null };
+export type PddLink = { rawUrl: string; goodsId: string | null; goodsSign?: string };
+
+/** 从 URL query 取 goods_sign（兼容 goods_sign / goodsSign 大小写）；取不到返回 null */
+export function extractPddGoodsSign(rawUrl: string): string | null {
+  try {
+    const url = new URL(rawUrl);
+    for (const [key, value] of url.searchParams) {
+      const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (normalized !== "goodssign") continue;
+      const sign = value.trim();
+      return GOODS_SIGN_RE.test(sign) ? sign : null;
+    }
+  } catch {
+    /* 非法 URL 直接忽略 */
+  }
+  return null;
+}
+
+/** 从 URL query 取数字 goods_id（兼容 URL 解析失败时回退正则）；取不到返回 null */
+export function extractPddGoodsId(rawUrl: string): string | null {
+  try {
+    const url = new URL(rawUrl);
+    for (const [key, value] of url.searchParams) {
+      const normalized = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+      if (normalized !== "goodsid") continue;
+      const id = value.trim();
+      if (/^\d{6,}$/.test(id)) return id;
+    }
+  } catch {
+    /* 回退正则 */
+  }
+  return GOODS_ID_RE.exec(rawUrl)?.[1] ?? null;
+}
+
+/**
+ * 非单品拼多多链接：file-link.pinduoduo.com 是群订单分享短链（307 → group7.html），
+ * 带 group_order_id 或 /groupN.html 的也是群单页，不能当商品页/转链输入。
+ */
+function isPddNonProductUrl(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    const host = url.hostname.toLowerCase();
+    if (host === "file-link.pinduoduo.com" || host.endsWith(".file-link.pinduoduo.com")) {
+      return true;
+    }
+    if (url.searchParams.has("group_order_id")) return true;
+    return /^\/group\d*\.html$/i.test(url.pathname);
+  } catch {
+    return false;
+  }
+}
 
 /** 只认拼多多官方域；goods_id 取不到就交给短链解析，解析不出再放弃 */
 export function parsePddLinks(content: string): PddLink[] {
@@ -150,8 +219,11 @@ export function parsePddLinks(content: string): PddLink[] {
       continue;
     }
     if (url.username || url.password) continue;
+    if (isPddNonProductUrl(raw)) continue;
     seen.add(raw);
-    out.push({ rawUrl: raw, goodsId: GOODS_ID_RE.exec(raw)?.[1] ?? null });
+    const goodsId = extractPddGoodsId(raw);
+    const goodsSign = extractPddGoodsSign(raw);
+    out.push(goodsSign ? { rawUrl: raw, goodsId, goodsSign } : { rawUrl: raw, goodsId });
   }
   return out;
 }
@@ -238,6 +310,87 @@ function validatePromotionUrl(
 const NOOP_TRANSPORT: Transport = async () => ({ status: 0, text: "" });
 const NOOP_RESOLVE = async () => null;
 
+function backoff(ms: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}
+
+type PddRequestFailure = {
+  reason: string;
+  httpStatus?: number | undefined;
+  errorCode?: string | undefined;
+  subCode?: string | undefined;
+  message?: string | undefined;
+};
+type PddRequestResult = { ok: true; payload: unknown } | ({ ok: false } & PddRequestFailure);
+
+/** 网关错误文案可能回显 pid/client_id/secret/goods_sign：先替换再截断，诊断里不出现密钥或完整标识 */
+function redactPddMessage(
+  text: string,
+  config: PddUnionConfig,
+  extraSensitive: readonly (string | null | undefined)[] = []
+): string {
+  let out = String(text ?? "");
+  for (const value of [config.clientSecret, config.clientId, config.pid, ...extraSensitive]) {
+    const v = String(value ?? "").trim();
+    if (v.length >= 4) out = out.split(v).join("***");
+  }
+  return out.slice(0, 160);
+}
+
+/** 按 UTF-8 字节截断字符串，避免非 ASCII 的 subUnionId 在按码元截断后仍超 64 字节 */
+function truncateUtf8(input: string, maxBytes: number): string {
+  let out = "";
+  let bytes = 0;
+  for (const ch of input) {
+    const len = Buffer.byteLength(ch, "utf8");
+    if (bytes + len > maxBytes) break;
+    out += ch;
+    bytes += len;
+  }
+  return out;
+}
+
+/**
+ * 官方文档要求 custom_parameters 带 uid（必填）、sid 可选且 JSON ≤64 字节。
+ * 保留 sub=post_<id> 供 scripts/affiliate-report.mjs 按帖对账；超长时退回 uid-only。
+ */
+export function buildPddCustomParameters(subUnionId?: string | undefined): string {
+  const raw = typeof subUnionId === "string" ? subUnionId.trim() : "";
+  if (!raw) return JSON.stringify({ uid: "xianbaoju" });
+  const full = JSON.stringify({ uid: raw, sid: raw, sub: raw });
+  if (Buffer.byteLength(full, "utf8") <= 64) return full;
+  const withSub = JSON.stringify({ uid: raw, sub: raw });
+  if (Buffer.byteLength(withSub, "utf8") <= 64) return withSub;
+  const budget = Math.max(1, 64 - Buffer.byteLength('{"uid":""}', "utf8"));
+  return JSON.stringify({ uid: truncateUtf8(raw, budget) });
+}
+
+function emitPddFailure(
+  deps: PddDeps,
+  config: PddUnionConfig,
+  stage: PddDiagnostic["stage"],
+  method: string,
+  failure: PddRequestFailure,
+  extraSensitive: readonly (string | null | undefined)[] = []
+): void {
+  const info: PddDiagnostic = {
+    event: "pdd_union_failed",
+    stage,
+    reason: failure.reason,
+    ...(method ? { method } : {}),
+    ...(failure.httpStatus ? { httpStatus: failure.httpStatus } : {}),
+    ...(failure.errorCode ? { errorCode: failure.errorCode } : {}),
+    ...(failure.subCode ? { subCode: failure.subCode } : {}),
+    ...(failure.message
+      ? { message: redactPddMessage(failure.message, config, extraSensitive) }
+      : {}),
+  };
+  if (deps.onDiagnostic) deps.onDiagnostic(info);
+  else console.warn(JSON.stringify(info));
+}
+
 async function requestPdd(
   config: PddUnionConfig,
   method: string,
@@ -245,29 +398,61 @@ async function requestPdd(
   transport: Transport,
   limit: typeof rateLimit,
   nowFn: () => number
-): Promise<unknown | null> {
+): Promise<PddRequestResult> {
   try {
-    if (!limit("pddunion", config.qps, 1_000).ok) return null;
+    if (!limit("pddunion", config.qps, 1_000).ok) {
+      // 本机限流先等一个槽位再试一次（对齐 jd-union.requestPromotion），避免批量回填静默丢链
+      const waitMs = Math.min(1_000, Math.max(20, Math.ceil(1_000 / Math.max(1, config.qps))));
+      await backoff(waitMs);
+      if (!limit("pddunion", config.qps, 1_000).ok) return { ok: false, reason: "rate_limited" };
+    }
     const params = buildPddParams(config, method, biz, { timestamp: formatSeconds(nowFn()) });
-    const res = await transport({
-      url: config.apiUrl,
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" },
-      body: new URLSearchParams(params).toString(),
-      signal: AbortSignal.timeout(config.timeoutMs),
-    });
-    if (res.status !== 200 || !res.text) return null;
-    const payload = JSON.parse(res.text) as unknown;
-    if (hasErrorResponse(payload)) return null;
-    return payload;
+    let res: { status: number; text: string };
+    try {
+      res = await transport({
+        url: config.apiUrl,
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" },
+        body: new URLSearchParams(params).toString(),
+        signal: AbortSignal.timeout(config.timeoutMs),
+      });
+    } catch {
+      return { ok: false, reason: "network_error" };
+    }
+    if (res.status !== 200) {
+      return { ok: false, reason: "http_error", httpStatus: res.status };
+    }
+    if (!res.text) return { ok: false, reason: "empty_response", httpStatus: res.status };
+    let payload: unknown;
+    try {
+      payload = JSON.parse(res.text) as unknown;
+    } catch {
+      return { ok: false, reason: "parse_error", httpStatus: res.status };
+    }
+    if (hasErrorResponse(payload)) {
+      const error = (payload as { error_response?: Record<string, unknown> }).error_response ?? {};
+      const errorCode = String(error.error_code ?? error.code ?? "").trim() || undefined;
+      const subCode = String(error.sub_code ?? "").trim() || undefined;
+      const message =
+        String(error.error_msg ?? error.msg ?? error.sub_msg ?? "").trim() || undefined;
+      return {
+        ok: false,
+        reason: "gateway_error",
+        httpStatus: res.status,
+        ...(errorCode ? { errorCode } : {}),
+        ...(subCode ? { subCode } : {}),
+        ...(message ? { message } : {}),
+      };
+    }
+    return { ok: true, payload };
   } catch {
-    return null;
+    return { ok: false, reason: "network_error" };
   }
 }
 
 function goodsSignOf(payload: unknown): string | null {
   const sign = findStringByKey(payload, "goods_sign");
-  return sign && /^[A-Za-z0-9_-]{6,}$/.test(sign) ? sign : null;
+  return sign && GOODS_SIGN_RE.test(sign) ? sign : null;
 }
 
 async function convertOne(
@@ -282,54 +467,98 @@ async function convertOne(
   const cacheFn = deps.cached ?? cached;
   const limit = deps.rateLimit ?? rateLimit;
   const nowFn = deps.now ?? Date.now;
+  const emit = (
+    stage: PddDiagnostic["stage"],
+    method: string,
+    failure: PddRequestFailure,
+    extraSensitive: readonly (string | null | undefined)[] = []
+  ) => emitPddFailure(deps, config, stage, method, failure, extraSensitive);
 
   try {
-    let goodsId = link.goodsId;
-    if (!goodsId) {
-      // p.pinduoduo.com 短链：解析出真实页再取 goods_id
+    // 优先用 goods_sign 直接生链（goods_id 已废弃；p.pinduoduo.com 短链 302 落点常同时带 goods_id + goods_sign）。
+    let goodsSign = link.goodsSign ?? extractPddGoodsSign(rawUrl);
+    let goodsId = goodsSign ? null : (link.goodsId ?? extractPddGoodsId(rawUrl));
+    if (!goodsSign && !goodsId) {
       const resolved = await resolve(rawUrl, AbortSignal.timeout(config.timeoutMs));
       if (!resolved?.finalUrl) return { rawUrl, status: "unresolved" };
-      goodsId = GOODS_ID_RE.exec(resolved.finalUrl)?.[1] ?? null;
-      if (!goodsId) return { rawUrl, status: "unresolved" };
+      goodsSign = extractPddGoodsSign(resolved.finalUrl);
+      if (!goodsSign) {
+        goodsId = extractPddGoodsId(resolved.finalUrl);
+        if (!goodsId) return { rawUrl, status: "unresolved" };
+      }
     }
 
     const subUnionId = deps.subUnionId;
+    const kind = goodsSign ? "sign" : "gid";
     const cacheKey = `pddunion:${crypto
       .createHash("sha256")
-      .update(`${goodsId}|${config.pid}|${subUnionId ?? ""}`, "utf8")
+      .update(
+        `${kind}|${goodsSign ?? goodsId ?? ""}|${config.pid}|${config.methodPromotion}|${subUnionId ?? ""}`,
+        "utf8"
+      )
       .digest("hex")}`;
 
     const targetUrl = await cacheFn(cacheKey, config.cacheTtlMs, async () => {
-      const detail = await requestPdd(
-        config,
-        config.methodDetail,
-        { p_id: config.pid, goods_id_list: JSON.stringify([Number(goodsId)]) },
-        transport,
-        limit,
-        nowFn
-      );
-      const goodsSign = detail ? goodsSignOf(detail) : null;
-      if (!goodsSign) throw new Error("pdd goods_sign unresolved");
+      if (deps.assertPublic) await deps.assertPublic(config.apiUrl);
 
-      const promotion = await requestPdd(
+      let sign = goodsSign;
+      if (!sign && goodsId) {
+        const detailRes = await requestPdd(
+          config,
+          config.methodDetail,
+          // 官方 detail 参数名是 pid（不是 p_id）；goods_id 仅作兼容兜底，优先 goods_sign 直转。
+          { pid: config.pid, goods_id_list: JSON.stringify([Number(goodsId)]) },
+          transport,
+          limit,
+          nowFn
+        );
+        if (!detailRes.ok) {
+          emit("detail", config.methodDetail, detailRes);
+          throw new Error("pdd detail failed");
+        }
+        sign = goodsSignOf(detailRes.payload);
+        if (!sign) {
+          emit("goods_sign", config.methodDetail, { reason: "goods_sign_unresolved" });
+          throw new Error("pdd goods_sign unresolved");
+        }
+      }
+      if (!sign) {
+        emit("goods_sign", config.methodDetail, { reason: "goods_sign_missing" });
+        throw new Error("pdd goods_sign missing");
+      }
+
+      const promotionRes = await requestPdd(
         config,
         config.methodPromotion,
         {
           p_id: config.pid,
-          goods_sign_list: JSON.stringify([goodsSign]),
+          goods_sign_list: JSON.stringify([sign]),
           generate_short_url: "true",
-          custom_parameters: JSON.stringify(subUnionId ? { sub: subUnionId } : {}),
+          custom_parameters: buildPddCustomParameters(subUnionId),
         },
         transport,
         limit,
         nowFn
       );
-      const picked = promotion
-        ? findUrlByKeys(promotion, ["mobile_short_url", "short_url", "mobile_url", "url"])
-        : null;
-      if (!picked) throw new Error("pdd promotion url missing");
+      if (!promotionRes.ok) {
+        emit("promotion", config.methodPromotion, promotionRes, [sign]);
+        throw new Error("pdd promotion failed");
+      }
+      const picked = findUrlByKeys(promotionRes.payload, [
+        "mobile_short_url",
+        "short_url",
+        "mobile_url",
+        "url",
+      ]);
+      if (!picked) {
+        emit("promotion", config.methodPromotion, { reason: "url_missing" }, [sign]);
+        throw new Error("pdd promotion url missing");
+      }
       const valid = validatePromotionUrl(picked, isAllowed);
-      if (!valid) throw new Error("pdd promotion url rejected");
+      if (!valid) {
+        emit("url_validate", config.methodPromotion, { reason: "url_rejected" }, [sign]);
+        throw new Error("pdd promotion url rejected");
+      }
       return valid;
     });
 

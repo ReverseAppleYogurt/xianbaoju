@@ -9,13 +9,16 @@ import { AFFILIATE_MAX_LINKS, convertAffiliateLinks } from "../src/lib/affiliate
 import { convertJdShortLinks, parseJdShortLinks } from "../src/lib/jd-union.ts";
 import type { JdUnionConfig, Transport, TransportRequest } from "../src/lib/jd-union.ts";
 import {
+  buildPddCustomParameters,
   buildPddParams,
   convertPddLinks,
+  extractPddGoodsId,
+  extractPddGoodsSign,
   parsePddLinks,
   readPddUnionConfig,
   signPddParams,
 } from "../src/lib/pdd-union.ts";
-import type { PddUnionConfig } from "../src/lib/pdd-union.ts";
+import type { PddDiagnostic, PddUnionConfig } from "../src/lib/pdd-union.ts";
 import {
   convertTbLinks,
   formatTopTimestamp,
@@ -91,6 +94,7 @@ const AFFILIATE_ENV_KEYS = [
   "PDD_UNION_CLIENT_SECRET",
   "PDD_UNION_PID",
   "PDD_UNION_API_URL",
+  "PDD_UNION_QPS",
   "TB_UNION_ENABLED",
   "TB_UNION_APP_KEY",
   "TB_UNION_APP_SECRET",
@@ -304,6 +308,303 @@ test("拼多多：网关返回 error_response 或非法域名时 failed 且不�
   });
   // 第二步详情响应里没有推广链接 → failed
   assert.equal(r2[0]?.status, "failed");
+});
+
+const PDD_PROMO_OK = JSON.stringify({
+  goods_promotion_url_generate_response: {
+    goods_promotion_url_list: [{ mobile_short_url: "https://p.pinduoduo.com/OurOwn1" }],
+  },
+});
+
+test("拼多多：extract goods_sign/goods_id，排除 file-link 群单短链", () => {
+  const links = parsePddLinks(
+    "券 https://mobile.yangkeduo.com/duo_coupon_landing.html?goods_id=966631734931&goods_sign=E9_2Rq_LGO1lhaORwvPBBQAyB3mc6lpO_JQqwLZm8fC&x=1 " +
+      "短链 https://p.pinduoduo.com/anFkdwPA " +
+      "群单 https://file-link.pinduoduo.com/Lg4usnmuoY " +
+      "群单页 https://mobile.yangkeduo.com/group7.html?group_order_id=1"
+  );
+  assert.equal(links.length, 2);
+  assert.equal(links[0]?.goodsId, "966631734931");
+  assert.equal(links[0]?.goodsSign, "E9_2Rq_LGO1lhaORwvPBBQAyB3mc6lpO_JQqwLZm8fC");
+  assert.equal(links[1]?.goodsId, null);
+  assert.equal(links[1]?.goodsSign, undefined);
+  assert.equal(
+    parsePddLinks("https://mobile.yangkeduo.com/goods.html?goods_id=123456789&group_order_id=1")
+      .length,
+    0,
+    "group_order_id 单独出现也应排除"
+  );
+  assert.equal(parsePddLinks("https://mobile.yangkeduo.com/group.html").length, 0);
+  assert.equal(
+    parsePddLinks("https://sub.file-link.pinduoduo.com/abc").length,
+    0,
+    "file-link 子域同样排除"
+  );
+  assert.equal(
+    extractPddGoodsSign("https://mobile.yangkeduo.com/goods.html?goodsSign=ABC123456"),
+    "ABC123456"
+  );
+  assert.equal(
+    extractPddGoodsId(
+      "https://mobile.yangkeduo.com/duo_coupon_landing.html?goods_id=123456&goods_sign=SIGN123456"
+    ),
+    "123456"
+  );
+});
+
+test("拼多多：goods_sign 直转只调用 promotion，custom_parameters 带 uid/sid/sub 且 ≤64 字节", async () => {
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: PDD_PROMO_OK }));
+  const results = await convertPddLinks(
+    "https://mobile.yangkeduo.com/duo_coupon_landing.html?goods_id=123456&goods_sign=E9_2Rq_LGO1lhaORwvPBBQAyB3mc6lpO_JQqwLZm8fC",
+    {
+      config: PDD_CONFIG,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      subUnionId: "post_42",
+    }
+  );
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(seen.length, 1, "有 goods_sign 时不再调用 detail");
+  const body = new URLSearchParams(seen[0]?.body ?? "");
+  assert.equal(body.get("type"), PDD_CONFIG.methodPromotion);
+  assert.equal(body.get("p_id"), PDD_CONFIG.pid);
+  assert.equal(
+    body.get("goods_sign_list"),
+    JSON.stringify(["E9_2Rq_LGO1lhaORwvPBBQAyB3mc6lpO_JQqwLZm8fC"])
+  );
+  const custom = JSON.parse(body.get("custom_parameters") ?? "{}") as Record<string, string>;
+  assert.equal(custom.uid, "post_42");
+  assert.equal(custom.sid, "post_42");
+  assert.equal(custom.sub, "post_42");
+  assert.ok(Buffer.byteLength(body.get("custom_parameters") ?? "", "utf8") <= 64);
+  assert.equal(buildPddCustomParameters(undefined), JSON.stringify({ uid: "xianbaoju" }));
+  const longCustom = buildPddCustomParameters(`post_${"x".repeat(80)}`);
+  assert.ok(Buffer.byteLength(longCustom, "utf8") <= 64);
+  assert.ok(JSON.parse(longCustom).uid.length > 0);
+  const cjkCustom = buildPddCustomParameters("贴".repeat(40));
+  assert.ok(Buffer.byteLength(cjkCustom, "utf8") <= 64, "非 ASCII 按 UTF-8 字节截断后仍 ≤64");
+  assert.ok(JSON.parse(cjkCustom).uid.length > 0);
+});
+
+test("拼多多：p.pinduoduo 短链解析出 goods_sign 后直转，不调用 detail", async () => {
+  let resolverCalls = 0;
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: PDD_PROMO_OK }));
+  const results = await convertPddLinks("好价 https://p.pinduoduo.com/anFkdwPA?sc=EFAC", {
+    config: PDD_CONFIG,
+    transport,
+    cached: noCache,
+    rateLimit: allowAll,
+    subUnionId: "post_43",
+    resolveShortLink: async () => {
+      resolverCalls++;
+      return {
+        finalUrl:
+          "https://mobile.yangkeduo.com/duo_coupon_landing.html?goods_id=982566430329&pid=upstream&goods_sign=E9_2Rq_LGO1lhaORwvPBBQAyB3mc6lpO_JQqwLZm8fC",
+      };
+    },
+  });
+  assert.equal(resolverCalls, 1);
+  assert.equal(results[0]?.rawUrl, "https://p.pinduoduo.com/anFkdwPA?sc=EFAC");
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, "https://p.pinduoduo.com/OurOwn1");
+  assert.equal(seen.length, 1, "短链落地页带 goods_sign 时只调 promotion");
+  assert.equal(new URLSearchParams(seen[0]?.body ?? "").get("type"), PDD_CONFIG.methodPromotion);
+});
+
+test("拼多多：仅 goods_sign 无 goods_id 的链接也可直转", async () => {
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: PDD_PROMO_OK }));
+  const results = await convertPddLinks(
+    "https://mobile.yangkeduo.com/duo_coupon_landing.html?goods_sign=E9_2Rq_LGO1lhaORwvPBBQAyB3mc6lpO_JQqwLZm8fC",
+    { config: PDD_CONFIG, transport, cached: noCache, rateLimit: allowAll }
+  );
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(seen.length, 1);
+});
+
+test("拼多多：goods_id 兜底仍两步，detail 参数使用 pid；detail 报错不发 promotion", async () => {
+  const { transport, seen } = recordingTransport(async (req) => {
+    const body = new URLSearchParams(req.body);
+    if (body.get("type") === PDD_CONFIG.methodDetail) {
+      return {
+        status: 200,
+        text: JSON.stringify({
+          goods_detail_response: { goods_details: [{ goods_sign: "SIGN123456" }] },
+        }),
+      };
+    }
+    return { status: 200, text: PDD_PROMO_OK };
+  });
+  const ok = await convertPddLinks("https://mobile.yangkeduo.com/goods.html?goods_id=123456789", {
+    config: PDD_CONFIG,
+    transport,
+    cached: noCache,
+    rateLimit: allowAll,
+  });
+  assert.equal(ok[0]?.status, "converted");
+  assert.equal(seen.length, 2);
+  const detailBody = new URLSearchParams(seen[0]?.body ?? "");
+  assert.equal(detailBody.get("type"), PDD_CONFIG.methodDetail);
+  assert.equal(detailBody.get("pid"), PDD_CONFIG.pid);
+  assert.equal(detailBody.get("p_id"), null);
+
+  const failSeen: TransportRequest[] = [];
+  const errTransport: Transport = async (req) => {
+    failSeen.push(req);
+    return {
+      status: 200,
+      text: JSON.stringify({
+        error_response: {
+          error_code: "10001",
+          sub_code: "20001",
+          error_msg: `bad pid ${PDD_CONFIG.pid} secret ${PDD_CONFIG.clientSecret} client ${PDD_CONFIG.clientId}`,
+        },
+      }),
+    };
+  };
+  const diagnostics: PddDiagnostic[] = [];
+  const failed = await convertPddLinks(
+    "https://mobile.yangkeduo.com/goods.html?goods_id=123456789",
+    {
+      config: PDD_CONFIG,
+      transport: errTransport,
+      cached: noCache,
+      rateLimit: allowAll,
+      onDiagnostic: (info) => diagnostics.push(info),
+    }
+  );
+  assert.equal(failed[0]?.status, "failed");
+  assert.equal(failSeen.length, 1, "detail 失败后不得继续调用 promotion");
+  assert.equal(diagnostics[0]?.stage, "detail");
+  assert.equal(diagnostics[0]?.reason, "gateway_error");
+  assert.equal(diagnostics[0]?.errorCode, "10001");
+  assert.equal(diagnostics[0]?.subCode, "20001");
+  assert.ok(diagnostics[0]?.message?.includes("***"));
+  const dump = JSON.stringify(diagnostics);
+  assert.ok(!dump.includes(PDD_CONFIG.clientSecret), "诊断不得泄漏密钥");
+  assert.ok(!dump.includes(PDD_CONFIG.pid), "诊断不得回显完整 pid");
+  assert.ok(!dump.includes(PDD_CONFIG.clientId), "诊断不得回显完整 clientId");
+
+  const promoSign = "SIGN_A12345";
+  const promoErrTransport = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      error_response: {
+        error_code: "10002",
+        error_msg: `bad sign ${promoSign} client ${PDD_CONFIG.clientId}`,
+      },
+    }),
+  }));
+  const promoDiag: PddDiagnostic[] = [];
+  const failedPromo = await convertPddLinks(
+    `https://mobile.yangkeduo.com/goods.html?goods_sign=${promoSign}`,
+    {
+      config: PDD_CONFIG,
+      transport: promoErrTransport.transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      onDiagnostic: (info) => promoDiag.push(info),
+    }
+  );
+  assert.equal(failedPromo[0]?.status, "failed");
+  assert.equal(promoDiag[0]?.stage, "promotion");
+  const promoDump = JSON.stringify(promoDiag);
+  assert.ok(!promoDump.includes(promoSign), "诊断不得回显完整 goods_sign");
+  assert.ok(!promoDump.includes(PDD_CONFIG.clientId), "诊断不得回显完整 clientId");
+});
+
+test("拼多多：缓存 key 按 goods_sign/方法隔离，默认 10 qps，限流等槽一次", async () => {
+  await withEnv(
+    {
+      PDD_UNION_ENABLED: "1",
+      PDD_UNION_CLIENT_ID: "id",
+      PDD_UNION_CLIENT_SECRET: "sec",
+      PDD_UNION_PID: "1_2",
+    },
+    () => {
+      assert.equal(readPddUnionConfig()?.qps, 10);
+    }
+  );
+
+  const keys: string[] = [];
+  const { transport } = recordingTransport(() => ({ status: 200, text: PDD_PROMO_OK }));
+  const spyCache = async <T>(key: string, _ttl: number, fn: () => Promise<T>): Promise<T> => {
+    keys.push(key);
+    return fn();
+  };
+  const run = (
+    content: string,
+    opts: { methodPromotion?: string; subUnionId?: string; pid?: string } = {}
+  ) =>
+    convertPddLinks(content, {
+      config: {
+        ...PDD_CONFIG,
+        methodPromotion: opts.methodPromotion ?? PDD_CONFIG.methodPromotion,
+        pid: opts.pid ?? PDD_CONFIG.pid,
+      },
+      transport,
+      cached: spyCache,
+      rateLimit: allowAll,
+      subUnionId: opts.subUnionId ?? "post_1",
+    });
+  await run("https://mobile.yangkeduo.com/goods.html?goods_sign=SIGN_A12345");
+  await run("https://mobile.yangkeduo.com/goods.html?goods_sign=SIGN_B12345");
+  await run("https://mobile.yangkeduo.com/goods.html?goods_sign=SIGN_A12345", {
+    methodPromotion: "pdd.method.v2",
+  });
+  await run("https://mobile.yangkeduo.com/goods.html?goods_sign=SIGN_A12345", {
+    subUnionId: "post_2",
+  });
+  await run("https://mobile.yangkeduo.com/goods.html?goods_sign=SIGN_A12345", { pid: "999_888" });
+  assert.equal(
+    new Set(keys).size,
+    5,
+    "不同 goods_sign / 方法名 / subUnionId / pid 不得共用缓存 key"
+  );
+
+  let limitCalls = 0;
+  const rateLimitStub = () => {
+    limitCalls++;
+    return limitCalls === 1
+      ? { ok: false, remaining: 0, retryAfter: 20 }
+      : { ok: true, remaining: 99, retryAfter: 0 };
+  };
+  const start = Date.now();
+  const retried = await convertPddLinks(
+    "https://mobile.yangkeduo.com/goods.html?goods_sign=SIGN_A12345",
+    {
+      config: { ...PDD_CONFIG, qps: 50 },
+      transport,
+      cached: noCache,
+      rateLimit: rateLimitStub,
+    }
+  );
+  assert.equal(retried[0]?.status, "converted", "本机限流等槽后重试成功");
+  assert.equal(limitCalls, 2);
+  assert.ok(Date.now() - start >= 10, "确实等待了槽位");
+});
+
+test("拼多多：promotion 返回非白名单/非 https 目标时 failed", async () => {
+  const badTransport = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      goods_promotion_url_generate_response: {
+        goods_promotion_url_list: [{ mobile_short_url: "https://p.pinduoduo.com.evil.test/x" }],
+      },
+    }),
+  }));
+  const r = await convertPddLinks(
+    "https://mobile.yangkeduo.com/goods.html?goods_sign=SIGN_A12345",
+    {
+      config: PDD_CONFIG,
+      transport: badTransport.transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      onDiagnostic: () => {},
+    }
+  );
+  assert.equal(r[0]?.status, "failed");
+  assert.equal(r[0]?.targetUrl, undefined);
 });
 
 /* ---------------- 淘宝 ---------------- */

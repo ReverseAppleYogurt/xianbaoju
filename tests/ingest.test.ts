@@ -363,6 +363,12 @@ test("落地链接：正文商品实链优先，上游短链与聚合站一律�
   assert.equal(pickShopLink("https://uland.taobao.com/coupon/edetail?e=1"), null);
   assert.equal(pickShopLink("https://m.tb.cn/h.abc123"), null);
   assert.equal(pickShopLink("https://p.pinduoduo.com/abcd1234"), null);
+  // 拼多多群订单短链（file-link / group7）不是单品页，不能落成主按钮
+  assert.equal(pickShopLink("https://file-link.pinduoduo.com/Lg4usnmuoY"), null);
+  assert.equal(
+    pickShopLink("https://mobile.yangkeduo.com/group7.html?group_order_id=3538501156483751520"),
+    null
+  );
   // 链接后紧跟汉字（微博常见）：不能把「今天10点开抢」吞进 URL
   assert.equal(
     pickShopLink("https://item.jd.com/100012043978.html今天10点开抢"),

@@ -45,6 +45,7 @@ const briefError = (payload) => {
   const error = payload?.error_response ?? {};
   return JSON.stringify({
     code: error.error_code ?? error.code ?? "",
+    sub_code: error.sub_code ?? "",
     msg: error.error_msg ?? error.msg ?? error.sub_msg ?? "",
   });
 };
@@ -232,12 +233,16 @@ async function pddOrders() {
   const byPost = new Map();
   for (const order of list) {
     let sub = "";
+    let uid = "";
     try {
-      sub = String(JSON.parse(order.custom_parameters || "{}").sub || "");
+      const parsed = JSON.parse(order.custom_parameters || "{}");
+      sub = String(parsed.sub || "");
+      uid = String(parsed.uid || "");
     } catch {
       /* 非 JSON 直接忽略 */
     }
-    const key = sub.startsWith("post_") ? sub : "（无归因）";
+    // 新格式同时写 uid/sid/sub=post_<id>；保留 sub 优先，兼容只回显 uid 的订单形态。
+    const key = sub.startsWith("post_") ? sub : uid.startsWith("post_") ? uid : "（无归因）";
     const acc = byPost.get(key) ?? { count: 0, amount: 0 };
     acc.count++;
     acc.amount += Number(order.promotion_amount || 0) / 100;
