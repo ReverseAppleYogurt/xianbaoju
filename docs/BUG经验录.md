@@ -6956,3 +6956,72 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 - 证据位置（临时区 `artifacts/continue-3lines-20261223/`）：`final-report.md`、`gates-full.txt`、`prettier-check.txt`、`c1-comment-links.txt`、`c2-merge-docs-jd.txt`、`v1-comment-links.txt`、`v2-merge-docs-jd.txt`、`push-master.log`、`ci-runs.txt`、`prod-verify.txt`、`prod-db-verify.txt`、辅助脚本与 `_add_commit.log`/`_push.log`/`_gates_raw.txt`/`_final_check.txt`；契约 `artifacts/agent-tasks/continue-3lines-20261223/`（5 份）；本章记录 `artifacts/exp136-three-lines-20261223/`。
 - 残量：① 评论链接存量回补未执行 `--apply`（`scripts/comment-links-backfill.mjs`）；② 京东订单首次历史同步未跑（容器内 `docker exec -i ciying-web node --experimental-strip-types src/lib/jd-orders-sync-cli.ts --days 7`）；③ `subUnionId` 归因白名单待京东联盟运营开通；④ 磁盘 `df -h /` 11G 低于 12GB 建议线，后续 CD 构建前注意 prune；⑤ `docs/HANDOFF.md` §1 快照仍为 `948e469`（master 上 `handoff-status --check` exit 0，本章 docs 分支因分支名不同 exit 1 属预期，未单列提交以免多触发一次 CI）；⑥ 主 checkout 新出现其他并发会话的未提交改动（本轮复核 `status --porcelain=v1` 20 行：18 M + 2 ??，均未触碰）；⑦ 后台登录态页面流程（`/admin/orders` 与「离线出码→扫码」）未人工复验。
+
+## 一百三十七、只屏蔽 AI 厂商爬虫而不影响用户用 AI 访问与 GEO：单一真值源、三层执行边界与线上 UA 对照验收（2026-12-23）
+
+### 137.1 触发链路与业务口径
+
+- 用户指令链：先纠正「让网站要屏蔽的是 AI 厂商的爬虫，不是用户用 AI 访问」→「且不影响 geo，先出个详细细分方案和清晰的需求」→「按推荐执行，多角色agent，尽量多agent尽快完成」→「跨账号记录经验」。前三步分别是**口径纠偏 → 只读方案 → 多角色实施**，本步是落经验。
+- 需求不变量：屏蔽对象只能是 **AI 厂商自己的训练/批量语料抓取器**；**用户在 ChatGPT / Claude / Perplexity 里发起的代访、AI 站点引荐流量、AI 搜索/引用爬虫、传统搜索引擎** 一律放行；GEO（生成式引擎可引用性）不得因屏蔽训练爬虫下降。
+- 推荐项（用户「按推荐执行」采纳）：三层分离（robots 声明 / nginx 边缘执行 / fail2ban 行为层）+ 单一真值源 + 精确 UA token 匹配（不按 IP、不按国家、不按版本号）+ `/robots.txt` 例外 + 停用按厂商 UA 封 IP 的 `xj-ai-vendor` jail；先出方案再改代码，方案与需求规格见本轮会话记录与 `docs/SEO-GEO管理手册.md` §4.4/§4.5。
+- 章号口径：复核时点 `origin/master=fb0d825`，其 `docs/BUG经验录.md` 最大章仍为 135；在飞 `docs/exp136-three-lines-20261223@1d2c68c` 已占 136 且未合并 master，故本轮取 **137**；docs 记录分支 `docs/exp137-ai-crawler-policy-20261223` 直接基于 `1d2c68c` 追加，保持 135→136→137 升序 append-only，不把未合并 docs 分支并进 master。
+
+### 137.2 分类矩阵与 GEO 不变量（先只读定性再改代码）
+
+- 四类必须分开：① **训练/批量语料抓取**（`GPTBot`、`ClaudeBot`、`Claude-Web`、`anthropic-ai`、`CCBot`、`Bytespider`、`meta-externalagent`、`meta-webindexer`、`Amazonbot`、`YouBot`、`cohere-ai`、`Google-CloudVertexBot`、`AI2Bot`、`EleutherAI`、`HuggingFaceBot`、`ElevenlabsCrawler` 等）；② **AI 搜索/引用爬虫**（`OAI-SearchBot`、`Claude-SearchBot`、`PerplexityBot`）；③ **用户触发的 AI 代访**（`ChatGPT-User`、`Claude-User`、`Claude-Agent`、`Perplexity-User`、`Meta-ExternalFetcher`）与良性机器人 `OAI-AdsBot`；④ 传统搜索（`Googlebot`、`Bingbot`、`Baiduspider` 等）与非 AI 工具（`SemrushBot`、`AhrefsBot`、`CensysInspect`）。
+- 关键事实纠偏：旧 `seo-geo.ts` 把 `GPTBot` / `ClaudeBot` 放进 GEO 放行组，是把「厂商训练爬虫」误当「AI 搜索曝光入口」。2026 年厂商分工里 ChatGPT Search 由 `OAI-SearchBot`、Claude 搜索由 `Claude-SearchBot`、Perplexity 引用由 `PerplexityBot` 承接；`ChatGPT-User` 是**用户点击后由 AI 发起的页面抓取**，屏蔽它等于屏蔽真实用户。
+- `Google-Extended` 与 `Applebot-Extended` 是**训练 opt-out token，不是抓页面爬虫**：只写进 robots `Disallow: /`，不进 nginx 403 清单；不影响 `Googlebot` / `Applebot` 正常收录与 AI Overviews。`SemrushBot` / `AhrefsBot` / `CensysInspect` 是非 AI 工具，仅在 robots 拒绝，不进 AI 厂商训练爬虫边缘拦截清单。
+- 三层职责边界：robots.txt 是**声明/合规信号**（`buildRobots()` 生成，不是安全边界）；nginx 是**执行层**（精确 UA `map` + `if`，返回 403）；fail2ban 只保留**行为型** jail（`xj-ai-feedback` 按 `/feedback` 滥用、`xianbaoju-botseek` 按探测行为），不按厂商 UA 封 IP，避免误封共享出口的用户与 AI 代访。统计侧 `CRAWLER_UA_RE` / `CRAWLER_BRANDS` 只做爬虫识别与品牌短名、`stat.ts` 的 `AI_HOSTS` 把 AI 站点 Referer 归 `sourceType="ai"`，两者都**不产生 403**。
+
+### 137.3 单一真值源与代码落地（本地提交 `063a3da`，9 文件 +479/-60）
+
+- 新增 `src/lib/ai-crawler-policy.ts`（121 行，纯模块、不依赖 Next/DB）：`AI_TRAINING_CRAWLERS=21`、`AI_OPT_OUT_TOKENS=2`、`NON_AI_TOOL_CRAWLERS=3`、`AI_EDGE_BLOCK_CRAWLERS=16`（由 21 减去 2 opt-out 与 3 非 AI 工具）、`AI_SEARCH_CRAWLERS=3`、`AI_USER_FETCHERS=5`、`AI_BENIGN_BOTS=1`、`AI_ALLOW_GROUPS=9`、`GEO_SEARCH_CRAWLERS=9`、`AI_ALL_KNOWN_TOKENS=39`，导出 `aiEdgeBlockRegexSource()` 与 `policyGroupsAreDisjoint()`（拒绝组/放行组/GEO 组两两无交集）。
+- `src/lib/seo-geo.ts` 删除内嵌的 `AI_SEARCH_CRAWLERS` / `AI_TRAINING_CRAWLERS`，改为从 `./ai-crawler-policy.ts` import 并重新导出；`buildRobots()` 生成 `*` + 9 个放行组 + 21 个拒绝组共 **31 条规则**，每个放行组自带完整 `allow/disallow`（不与 `*` 合并）；`src/app/robots.ts` 仍只调用 `buildRobots()`。
+- `deploy/nginx.conf`（+21/-0）：http 级三张 `map` —— `$xbj_ai_training_ua`（`~*(?:^|[^A-Za-z0-9])(?:16 个精确 token)(?:[^A-Za-z0-9]|$)`，大小写不敏感、带 token 边界、不锁版本号）、`$xbj_ai_policy_exempt`（`~^/robots\.txt$`）、`$xbj_ai_training_block`（组合键 `~^1:0$` 才置 1）；两个反代 server 各一行 `if ($xbj_ai_training_block) { return 403; }`；第三个 80 端口跳转 server 有意不动。
+- 新增 `deploy/fail2ban-ai-vendor-filter.conf`（8 行）作为 token parity 举证模板，`failregex` 与 16 个边缘 token 精确对齐且不含放行组/GEO token；**生产推荐停用**对应 jail，模板不是为了重新启用按 UA 封 IP。
+- `src/lib/stat-collect.ts`：保持 `const CRAWLER_UA_RE = /(?:...)/i;` 字面结构（`tests/stat-collect.test.ts` 会解析该正则并逐 token 断言品牌短名），追加 9 个精确 token（`Claude-SearchBot`、`Claude-User`、`Claude-Agent`、`OAI-AdsBot`、`Meta-ExternalFetcher`、`Google-CloudVertexBot`、`AI2Bot`、`EleutherAI`、`HuggingFaceBot`），并把 `HuggingFaceBot` 等品牌映射前置，避免被 `facebot` 吞成 `Facebook`；`PROBE_UA_RE`、行为窗口、点击判定与落库行为不动。
+- `scripts/seo-geo-audit.mjs`（+101/-4，按 `git show --numstat 063a3da`；`--stat` 的 105 是 additions+deletions 的总变动行数，不能当 additions）：更新 `robots.ai-search-complete-rules` / `robots.training-block` 口径为 `1 + AI_ALLOW_GROUPS.length + AI_TRAINING_CRAWLERS.length`，新增 6 个 check —— `robots.allow-groups-complete`、`robots.vendor-training-blocked`、`robots.optout-semantics`、`edge.nginx-token-parity`、`edge.fail2ban-token-parity`、`stats.ua-token-parity`，把「单一真值源」变成可执行门禁。
+- 测试与文档：`tests/seo-geo.test.ts` +99（4 个新测试：训练拒绝组归属、放行组完整且与拒绝/边缘组互不相交、边缘正则正负向、规则总数）、`tests/stat-ai.test.ts` +27（6 个新 UA 的 `isCrawlerUserAgent` / `crawlerBrand` 断言），共新增 5 个 test / 26 条 assert，既有断言未删改；`docs/SEO-GEO管理手册.md` +40/-6（§3 口径、§4.4 四类矩阵重写、新增 §4.5 分层执行与验收、§8 单一真值源）。
+
+### 137.4 多角色 Agent 分工与本地门禁
+
+- 契约目录 `artifacts/agent-tasks/ai-crawler-20261223/` 共 **12 份**（reader 1、coder 5、validator 5、reporter 1），派发前 `node scripts/validate-agent-task.mjs --dir` 输出 `RESULT files=12 failed=0`；Coder 与 Validator **互指且 agent 不同**，只读角色 `write_paths: []`。分组：policy（真值源 + seo-geo）、stats（UA 识别）、tests（测试 + 审计公式）、edge（nginx + fail2ban 模板）、docs（管理手册）。
+- 5 个独立 Validator 各自重跑 `seo:audit` 并落 `artifacts/validator-{policy,stats,tests,edge,docs}-audit.json`，均 `passed=33 failed=0`；其中 `validator-docs-audit.json` 带 `gitCommit=e0633bcc7cd7721871990da8ed5055b67b564bac`，其余多数 `gitCommit=null`（本机 git 不在 PATH 且未设 `GIT_BIN`，属证据锚点缺口，不是检查失败）。
+- 最终门禁（本会话命令实测）：全量测试 `959/959`、`pretest 41/41`、`tsc --noEmit` 0、`eslint .` 0 errors（3 条既有 warning）、`seo:audit --out` **33 passed / 0 failed / 2 warnings**（`artifacts/ai-crawler-policy-audit.json` / `.log`；两条 warning 为 `evidence.gitCommit` 与 `deploy.site-url-unset`）、`check-diff-scope --base a7ef720` **43/43 pass**（`artifacts/ai-crawler-diff-scope.json`）、`check-constraints` PASS（`constraints.rules-untouched`：8 条规则、`stage=L1` 未放宽）、`git diff --check` 0、7 个相关代码/文档文件 `prettier --check` 通过。
+- 选择性暂存：提交时主 checkout 同时有 11 个无关并发筛选功能改动，`git add -- <9 个显式路径>` 后提交 `063a3da feat(crawler-policy): block AI vendor training crawlers only, keep GEO and user AI access`（9 文件 +479/-60），不碰他人未提交改动、不用 `git add -A`；这些并发改动随后由并发会话收口为 `fb0d825`（见 137.6 时态说明）。
+
+### 137.5 线上收口与 UA 对照验收
+
+- 线上 nginx 已与仓库模板漂移（`^~ /_next/static/`、`^~ /api/img` 等服务器侧修复），**禁止重跑 `deploy/setup-server.sh`**（会覆盖）；改用幂等合入脚本 `artifacts/ai-crawler-20261223/xbj-ai-crawler-apply.py`：先备份 `/srv/xianbaoju/.deploy-backup/20261223T132702Z-ai-crawler`，再插入 3 张 map 与 2 行 `if`，产出 `MERGED maps=1 if=2`、`NGINX_T_OK` 后 reload，`nginx -t` 失败自动恢复备份。
+- 生产 fail2ban：`xj-ai-vendor` jail 置 `enabled=false` 并解封其已封 IP，`fail2ban-client status` 的 jail 列表剩 `sshd, xianbaoju-botseek, xj-ai-feedback`；行为型 jail 与既有 `/feedback` 限流、ACME/robots 放行组、22/80/443 端口策略未动。
+- 只读验收脚本 `artifacts/ai-crawler-20261223/xbj-ai-crawler-verify.sh` 用 `curl --resolve xianbaoju.com:443:127.0.0.1 -A "<UA>"` 做 **19 行 UA × 路径矩阵**（`xbj-ai-crawler-verify.sh` 中 19 个 `probe` 调用一一对应），证据落 `C:\Users\Administrator\CodeBuddy\xianbaoju\artifacts\ai-crawler-online-verify-20261223.txt`：4 行训练爬虫命中 403（`GPTBot /`、`ClaudeBot /p/400045`、`CCBot /llms.txt`、`Bytespider /sitemap.xml`），15 行 200（含 `GPTBot /robots.txt=200` 例外 1 行，以及其余 14 行放行组/GEO 搜索/Chrome-AI-referer，如 `OAI-SearchBot /llms.txt`、`ChatGPT-User /p/400045`）。
+- 配置守卫：`api-img-locations=2`、`static-locations=2`（漂移修复未被覆盖）、`ai-if-lines=2`（两个反代 server 都生效）、`internal-health=200`、`internal-robots=200`、最近 4000 条 nginx 访问日志 `5xx=0`。
+
+### 137.6 真实踩坑与分层处置
+
+- **GitHub 网络不可达与并发推送（时态必须写清）**：本会话撰写时点 `git fetch origin` / `push origin master` 报 `Failed to connect to github.com:443 ... Could not connect to server`（网络层不可达，与 exp136 同症状；本轮失败输出未单独落盘，不引用精确毫秒数），故当时 `063a3da` 仅本地提交。**随后并发会话推送成功**：复核现场 `origin/master=fb0d82562116caf10629e4f4caa460846ff121b4`（`feat(filters): 帖子筛选增加可选时间段条件`，2026-12-23T21:37:57+08:00），`git merge-base --is-ancestor 063a3da origin/master` exit 0，主 checkout `status --porcelain=v1` 为空；`origin/master` 的 reflog 首条为 `fb0d825 ... update by push`。但 `ci.yml` / `docker.yml` 对这两个 SHA 的远端结论与 `gitCommit` 锚点证据本会话未核到，按 L1 放行口径**不宣布上线完成**，仅声明「线上 nginx 执行层已生效」。
+- **声明层与执行层不一致（生产只读实测）**：nginx 已 403 `GPTBot`/`ClaudeBot`，但生产 `/robots.txt` 由 Next 应用 `buildRobots()` 生成；只读探针 `xbj-exp137-prod-probe.sh` 落盘 `prod-probe.txt`：`/srv/xianbaoju/.deploy-anchor` 为 `HEAD=e0633bcc7cd7721871990da8ed5055b67b564bac DEPLOYED_AT_UTC=2026-12-23T13:10:42Z`，`/var/lib/xianbaoju/scheduled-deploy.last` 末行 `2026-12-23T13:09:19Z sha=e0633bc ok=1 window=123s active=ciying-web`，即 **`063a3da` 与 `fb0d825` 均未 CD 部署**；`curl http://127.0.0.1:3000/robots.txt` 仍见 `L15 User-Agent: GPTBot`、`L57 User-Agent: ClaudeBot`、`L120 Google-Extended`、`L126 SemrushBot` 等带完整 Allow 组的旧声明，`/api/health=200`、nginx `xbj_ai_training_block` 命中 3 行（1 个组合 map + 2 个 `if`）、jail 仍 3 个。必须等 CD/应用 rebuild 部署含新 `buildRobots()` 的镜像后再复验声明层，nginx 执行层先行不构成「声明已同步」的证据。
+- **并行 Coder 中间态失败**：policy 与 tests 两个 Coder 同时编辑期间出现 `SyntaxError: Identifier 'AI_SEARCH_CRAWLERS' has already been declared`，以及 `robots.training-block` 仍用旧公式 `1 + AI_SEARCH_CRAWLERS.length + ...` 判红；由 Coder-policy 收敛重复常量、Coder-tests 改公式为 `1 + AI_ALLOW_GROUPS.length + AI_TRAINING_CRAWLERS.length` 修好，最终 `seo:audit` 33/0。并行中间态不作为交付证据。
+- **门禁假红分层**：`prettier --check .` 全仓报 8 个无关既有文件（`scripts/auto-prune-activities.mjs` 等），收敛到本轮 7 个文件后 PASS；`.conf` 文件 Prettier 报 `No parser could be inferred`，改用 audit parity check + 字节/CRLF 检查；`check-diff-scope --base HEAD` 被判定器拒绝（`基线等于 HEAD：空 diff 不构成有效检查`），改用 `HEAD^`=`a7ef720`；`check-docs-structure` 主 checkout 的 `artifact-refs` 7 处历史引用缺失是存量假红（干净 docs worktree 无 `artifacts/` 时按设计 SKIP/PASS），**未放宽判定器**。
+- **远程 shell 与工具链**：查询了不存在的 jail 名 `xianbaoju-ai-vendor-block`（`Sorry but the jail ... does not exist`），改查实际 `xj-ai-vendor`；PowerShell + ssh 传多行函数/`$` 触发 `environment: line 2: /: Is a directory`、`User-Agent:: command not found`，改为 `scp` 落 `/tmp` 再 `sudo -n python3/bash <file>`；`awk` 计数写 `print 5xx= n+0` 语法错，改 `END {print n+0}`；这些都不改判定器、不改规则。
+- **历史口径冲突**：`docs/BUG经验录.md` 116.4 仍保留「把 GPTBot/ClaudeBot 写成拒绝与既定 GEO 策略相反」的旧描述，与本轮新口径冲突；本轮未改写历史章节，留人类确认后追加注记（历史章节按 append-only 惯例不动）。
+
+### 137.7 可迁移判据
+
+1. 「屏蔽 AI 爬虫」先按**主体 + 用途**四分类（厂商训练 / AI 搜索引用 / 用户代访 / 传统搜索与工具），再决定在哪一层处置；把 UA 含 `Bot` 或来自 AI 厂商 IP 一律当屏蔽对象，会同时打掉 GEO 与真实用户。
+2. GEO 不变量是 `OAI-SearchBot` / `Claude-SearchBot` / `PerplexityBot` 与 `ChatGPT-User` 等代访 token；`Google-Extended` / `Applebot-Extended` 是训练 opt-out token，不是抓页面爬虫，不能进边缘 403。
+3. 跨 robots / nginx / fail2ban / 统计四处清单必须落**单一真值源**并加 parity 门禁（本轮 6 个新 check）；只改其中一处的「看起来生效」不算修复。
+4. 精确 UA 匹配用官方 token + `(?:^|[^A-Za-z0-9])…(?:[^A-Za-z0-9]|$)` 边界、大小写不敏感、不锁版本号；禁止 `/bot|crawler/i` 泛匹配，禁止按 IP / 国家封禁，`/robots.txt` 必须留 200 例外让合规爬虫读到声明。
+5. 统计降噪 ≠ 安全边界：UA 识别、品牌短名、AI Referer 归类只影响口径，不产生 403；行为窗口与点击判定不因新 UA 清单改动。
+6. `deploy/setup-server.sh` 是信任根且线上 nginx 已漂移时，绝不靠重跑模板上线；备份 + 幂等合入 + `nginx -t` 失败自动恢复 + 合入前后守卫计数（`api-img-locations`/`static-locations`/`ai-if-lines`）缺一不可。
+7. 验收必须做**正负双向 UA × 路径矩阵**并落盘：训练爬虫 403、`/robots.txt` 例外 200、放行组与 GEO 搜索 200；再加 5xx 计数与内部 health/robots 探针，不看单点 `curl`。
+8. 并行多 Coder 中间态的 syntax/公式失败按「谁写谁收敛」处理，最终以全量门禁为准；Coder 与 Validator 互指且 agent 不同，Validator 只读且独立重跑门禁。
+9. 门禁假红按环境/存量/工具链分层说明并用同一命令重跑得到真实 exit 0；不改判定器、不加豁免、不删改测试；`--base HEAD` 空 diff 必须换真实基线。
+10. 「提交进了 `origin/master`」「线上 nginx 生效」「远端 CI 双绿」「robots 声明同步」「CD 部署」是五件不同的事：push 失败时要如实标注未上线，被并发会话带入 `origin/master` 后也不能反推已部署，须以 `.deploy-anchor` / `scheduled-deploy.last` 现场与线上 `/robots.txt` 实测为准；写经验要给现场快照时点。
+11. 经验章号先核 `origin/master` 最大章与**所有在飞 docs 分支**占号（本轮 135 + 在飞 136 → 取 137），docs 记录用独立 worktree 基于最新在飞 docs 分支追加，保持升序 append-only，不把未合并 docs 分支并进 master。
+
+### 137.8 证据与残量
+
+- 证据（主项目 `artifacts/`）：`ai-crawler-policy-audit.json` / `ai-crawler-policy-audit.log`（33/0/2 warn）、`ai-crawler-diff-scope.json`（43/43，基线 `a7ef720..e0633bc`，生成于 `063a3da` 之前，仅作范围证据）、`ai-crawler-online-verify-20261223.txt`（19 行 UA 矩阵 + 守卫）、`validator-{policy,stats,tests,edge,docs}-audit.json`（5 份）；临时区 `artifacts/ai-crawler-20261223/` 的 `xbj-ai-crawler-apply.py` 与 `xbj-ai-crawler-verify.sh`（`BACKUP`/`MERGED`/`NGINX_T_OK` 的 stdout 未单独落盘）；契约 `artifacts/agent-tasks/ai-crawler-20261223/`（12 份，`12/12 PASS` 属会话实测未单独落盘）与 `artifacts/agent-tasks/exp137-ai-crawler-policy-20261223/`（3 份，`contracts-validate.txt` = `RESULT files=3 failed=0`）；本轮记录证据 `artifacts/exp137-ai-crawler-policy-20261223/`（`final-report.md`、`gates.txt`、`contracts-validate.txt`、`push-docs.log`、`prod-probe.txt`、`chapter137.md` 与三个辅助脚本）。生产备份 `/srv/xianbaoju/.deploy-backup/20261223T132702Z-ai-crawler/`（格式与合入脚本运行时生成的时间戳一致）。`959/959`、`41/41` 为本会话命令实测、未单独落 TAP 文件。
+- 提交与分支（复核时点现场）：代码 `063a3da` 父 `e0633bc`，已随并发推送进入 `origin/master`；`origin/master=master=fb0d825`，主 checkout 干净；生产锚点仍 `e0633bc`。docs 分支 `docs/exp137-ai-crawler-policy-20261223` 基于 `1d2c68c`（`docs/exp136`），未合并 master，由人类决定。
+- 残量/待人类：① 等 CD/应用 rebuild 部署含新 `buildRobots()` 的镜像后复验线上 `/robots.txt` 声明（当前仍为旧 Allow 组口径），并核对 `.deploy-anchor` 前进；② 补齐 `ci.yml` / `docker.yml` 对 `063a3da`/`fb0d825` 同 SHA 双绿与 `gitCommit` 锚点证据后才能按 L1 签字放行；③ `docs/BUG经验录.md` 116.4 历史口径冲突待追加注记；④ 主 checkout `check-docs-structure` 的 7 处历史 artifact 引用缺失仍为存量假红（干净 worktree 按设计 SKIP/PASS），引用缺口未清；⑤ 备份/合入脚本运行 stdout、12 份契约校验输出与全量 TAP 未单独落盘，引用时按会话实测标注；⑥ `/admin/napcat` 等后台页面人工全流程复验与磁盘 prune 属其他会话残量，不在本轮范围。
