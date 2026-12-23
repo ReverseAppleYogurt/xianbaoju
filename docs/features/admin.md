@@ -4,7 +4,7 @@
 
 - 登录：`src/app/admin/login/page.tsx` → `loginAction`（`src/app/admin/actions.ts:79`）
 - 受保护布局：`src/app/admin/(protected)/layout.tsx`（渲染层 `isAdmin` 校验 + `logoutAction`）
-- 页面：`(protected)/page.tsx`（仪表盘 + 帖子管理）、`activities/`、`ads/`、`analytics/`、`auto-review/`、`channels/`、`comments/`、`feedback/`、`push/`、`sources/`、`sources/debug/`
+- 页面：`(protected)/page.tsx`（仪表盘 + 帖子管理）、`activities/`、`ads/`、`analytics/`、`auto-review/`、`channels/`、`comments/`、`feedback/`、`orders/`、`push/`、`sources/`、`sources/debug/`
 - Action 集中定义：`src/app/admin/actions.ts`（唯一写入口）
 - 鉴权：`src/lib/guard.ts`（`requireAdmin` `:10-12`、`requireAdminAction` `:22-53`）；IP 闸门 `src/lib/admin-gate.ts`（`adminGateBlocks`，调用点 `src/proxy.ts`）；会话 `src/lib/admin-session.ts`
 
@@ -114,3 +114,12 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - 后台登录页本身也走限流桶，压测/自动化连续登录会把自己锁住 10 分钟。
 - `proxy.ts` 里的 IP 闸门用 `$remote_addr`（nginx 覆盖 `X-Real-IP`），本地直连 3000 时 IP 判定会与线上不同，测 IP 白名单必须在近似线上的链路跑。
 - 生产 443 已放行、公网域名 80→301（2026-12-04）；会话 Cookie 的 Secure 仍靠 `X-Forwarded-Proto=$scheme` 判断，HTTPS 后自动恢复 Secure，`127.0.0.1`/`localhost` 的 80 完整反代保留为内部探针例外；nginx 配置漂移会让后台反复掉登录。
+
+## 联盟订单（`/admin/orders`，2026-12-23）
+
+- 只读页，无任何写 Action；数据来自同机快照文件 `data/affiliate-orders.json`（与主库同目录，可用 `AFFILIATE_ORDERS_FILE` 覆盖），读取走 `src/lib/jd-orders-store.ts`，文件缺失/损坏回退空快照不让后台 500；不写主库、不改 schema/迁移。
+- 同步入口：`npm run orders:sync`（`scripts/jd-order-sync.mjs` 转发 `src/lib/jd-orders-sync-args.ts` 参数解析 + `src/lib/jd-orders-sync-cli.ts` 实现），默认按京东更新时间（type=3）从游标回看 5 分钟重叠、≤1 小时窗口分页拉取，同一 `orderId+skuId` 幂等 upsert，游标与行落快照；`--dry-run` 只查看不写，`--hours/--days/--from/--to/--type` 可按需覆盖范围（显式补拉历史时段不回退已有游标）。切换 `--type`（如先按 type=1 下单时间推进游标）时建议配合 `--from` 显式范围，避免沿用另一口径游标漏边界订单。
+- 展示：订单数 / 订单行与件数 / 预估佣金（`estimateFee`）/ 实际佣金（`actualFee`）汇总；表格按订单号/商品名/`post_<id>` 过滤，最多展示 200 行。
+- 归因口径：`subUnionId` 需京东联盟运营开放白名单才回传，未开通时订单仍归我方 siteId/positionId，但页面归因列显示「（无归因）」（`subUnionId 未回传`），仅能按推广位与下单时间人工核对。
+- 导航入口在 `src/app/admin/(protected)/layout.tsx` 的「联盟订单」。
+- 生产镜像 runner 只 COPY `scripts/backup.mjs`（构建上下文密钥门禁），但会整目录复制 `src/lib/`；同步 CLI 实现在 `src/lib/jd-orders-sync-cli.ts`（`scripts/jd-order-sync.mjs` 只是本地/`npm run orders:sync` 转发入口），因此 web 容器内可直接执行 `docker exec -i ciying-web node --experimental-strip-types src/lib/jd-orders-sync-cli.ts`；快照写在挂载卷 `/app/data`，后台页直接读取。`scripts/affiliate-report.mjs` 不进镜像，本地/CI 对账用。

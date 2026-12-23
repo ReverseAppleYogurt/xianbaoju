@@ -17,12 +17,8 @@ import path from "node:path";
 
 import Database from "better-sqlite3";
 
-import {
-  createFetchTransport,
-  formatJdTimestamp,
-  readJdUnionConfig,
-  signParams,
-} from "../src/lib/jd-union.ts";
+import { createFetchTransport, formatJdTimestamp, readJdUnionConfig } from "../src/lib/jd-union.ts";
+import { fetchJdOrderRows, mergeJdOrders, summarizeJdOrders } from "../src/lib/jd-orders.ts";
 import { readPddUnionConfig, signPddParams } from "../src/lib/pdd-union.ts";
 import { readTbUnionConfig } from "../src/lib/tb-union.ts";
 
@@ -108,12 +104,6 @@ if (clickTop.length) {
 }
 
 /* 3. 京东订单 */
-/** 京东订单查询时间窗 `yyyyMMddHH`（UTC+8） */
-function fmtHour(ms) {
-  const d = new Date(ms + 8 * 3600_000);
-  return d.toISOString().replace(/[-:T]/g, "").slice(0, 10);
-}
-
 function ymd(ms) {
   return new Date(ms + 8 * 3600_000).toISOString().slice(0, 10);
 }
@@ -124,69 +114,40 @@ async function jdOrders() {
     return;
   }
   const now = Date.now();
-  const orderReq = {
-    pageIndex: 1,
-    pageSize: 100,
-    type: 1,
-    startTime: `${fmtHour(now - DAYS * 86_400_000)}`,
-    endTime: `${fmtHour(now)}`,
-  };
-  const unsigned = {
-    method: "jd.union.open.order.row.query",
-    app_key: jd.appKey,
-    // 与 jd-union.ts 一致：timestamp 必须是北京时间；v=2.0 实测 404 / code=15，必须 v=1.0
-    timestamp: formatJdTimestamp(now),
-    format: "json",
-    v: "1.0",
-    sign_method: "md5",
-    "360buy_param_json": JSON.stringify({ orderReq }),
-  };
-  const body = new URLSearchParams({
-    ...unsigned,
-    sign: signParams(unsigned, jd.appSecret),
-  }).toString();
-  const transport = createFetchTransport();
-  const res = await transport({
-    url: jd.apiUrl,
-    method: "POST",
-    headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" },
-    body,
-    signal: AbortSignal.timeout(jd.timeoutMs),
-  });
+  const startMs = now - DAYS * 86_400_000;
+  const endMs = now;
   console.log("\n=== 3. 京东订单 ===");
-  if (res.status !== 200) return console.log(`  查询失败 status=${res.status}`);
-  let payload;
+  console.log(
+    `  查询窗口：下单时间 ${formatJdTimestamp(startMs)} ~ ${formatJdTimestamp(endMs)}（按 ≤1 小时分段）`
+  );
   try {
-    payload = JSON.parse(res.text);
-  } catch {
-    return console.log("  响应不是 JSON，检查 JD_UNION_API_URL");
-  }
-  if (payload.error_response) return console.log(`  网关报错 ${briefError(payload)}`);
-  const wrapper = payload.jd_union_open_order_row_query_response ?? {};
-  let data = [];
-  try {
-    data = JSON.parse(wrapper.result ?? "{}").data ?? [];
-  } catch {
-    /* 结构变化时按空处理 */
-  }
-  const byPost = new Map();
-  for (const row of data) {
-    for (const sku of row.skuList ?? []) {
-      const sub = String(sku.subUnionId || "");
-      const key = sub.startsWith("post_") ? sub : "（无归因）";
-      const acc = byPost.get(key) ?? { count: 0, estimate: 0, actual: 0 };
-      acc.count++;
-      acc.estimate += Number(sku.estimateCosPrice || 0);
-      acc.actual += Number(sku.actualCosPrice || 0);
-      byPost.set(key, acc);
+    const result = await fetchJdOrderRows({
+      config: jd,
+      transport: createFetchTransport(),
+      type: 1,
+      startMs,
+      endMs,
+      delayMs: 120,
+    });
+    const byPost = summarizeJdOrders(mergeJdOrders([], result.rows).rows);
+    if (!byPost.length) {
+      return console.log(
+        `  近 ${DAYS} 天没有订单（窗口 ${result.windows} 个，页 ${result.pages}）`
+      );
     }
-  }
-  if (!byPost.size) return console.log("  近 " + DAYS + " 天没有订单（或接口未返回 skuList）");
-  console.log(`  近 ${DAYS} 天订单明细按归因位汇总：`);
-  for (const [key, acc] of [...byPost.entries()].sort((a, b) => b[1].estimate - a[1].estimate)) {
     console.log(
-      `    ${key} 件数=${acc.count} 预估佣金=${acc.estimate.toFixed(2)} 实际佣金=${acc.actual.toFixed(2)}`
+      `  近 ${DAYS} 天订单明细按归因位汇总（窗口 ${result.windows} 个，页 ${result.pages}）：`
     );
+    for (const acc of byPost) {
+      console.log(
+        `    ${acc.key} 订单行=${acc.lines} 件数=${acc.quantity} 预估佣金=${acc.estimateFee.toFixed(2)} 实际佣金=${acc.actualFee.toFixed(2)}`
+      );
+    }
+    console.log(
+      "  说明：佣金取 estimateFee/actualFee；subUnionId 需京东联盟运营开放白名单才回传，未开通时归入「（无归因）」。"
+    );
+  } catch (err) {
+    console.log(`  查询失败：${err instanceof Error ? err.message : String(err)}`);
   }
 }
 
