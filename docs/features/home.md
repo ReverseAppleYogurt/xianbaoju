@@ -3,7 +3,7 @@
 ## 入口
 
 - 路由：`src/app/(site)/page.tsx`（`export const dynamic = "force-dynamic"`，`page.tsx:12`）
-- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位 + 行尾操作菜单）、`pagination.tsx`（数字分页）、`ranking.tsx`（右侧热门排行，前 10）、`back-to-top.tsx`（站点 layout 挂载：滚动超过 400px 后在右下角固定显示，点击平滑回顶）
+- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/时间段/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位 + 行尾操作菜单）、`pagination.tsx`（数字分页）、`ranking.tsx`（右侧热门排行，前 10）、`back-to-top.tsx`（站点 layout 挂载：滚动超过 400px 后在右下角固定显示，点击平滑回顶）
 - 数据层：`src/lib/queries.ts` → `listPosts`（`:101`，未缓存实现 `:116`）、`getChannels`（`:67`）、`getPlatforms`（`:89`）、`getActiveAds`（`:1005`）、`rankPosts`（`:385`，15s 缓存）
 - 行转换：`src/lib/feed-items.ts` 的 `toFeedItems`；URL 解析/拼装：`src/lib/post-filters.ts`
 
@@ -28,6 +28,7 @@ npm run seo:audit          # 首页元信息、sitemap、robots、JSON-LD 结构
 9. **收藏只有服务端一条链路**：列表与详情页不再渲染游客 localStorage 星标；点「收藏」走 `toggleFavoriteAction` 写 `favorites` 表并刷新 `/favorites` 的数据（未登录先跳登录），`/interest` 与 `/api/starred` 已删除。旧的浏览器本机星标**不会**自动迁移到收藏。`getPostsByIds` 保留给后台统计/反馈页使用，不是收藏接口。
 10. **首页右侧热门排行固定前 10**：`page.tsx` 传 `limit={10}`，`ranking.tsx` 按 `limit` 裁展示；数据源 `rankPosts("1h")`（15s 缓存），查询失败降级为空不拖垮首页。切 1h/3h/6h 走 `/api/rank`，仍只显示前 10。桌面 ≥1061px 贴右 sticky（栏宽 `clamp(260px, 22vw, 300px)`），≤1060px 落到列表下方。
 11. **首页独立淘宝物料位**：`Feed` 与 `Pagination` 之后（首页信息流最底部）挂载 `TbMaterialPicks`（`materialSlotForCategory(filters.category) ?? defaultMaterialSlot()`，`limit=8`，`rotationKey=home:<page>`，`hideAds` 时整块不渲染，未配置 `TB_MATERIAL_ENABLED`/`TB_MATERIAL_METHOD` 零请求零输出，只传固定白名单词/类目，绝不传搜索词或用户输入）；它与 Feed 内 admin 推广位相互独立，不改变「首页 Feed 零图单行」不变量 3。
+12. **时间段筛选按发布时间下推 SQL**：`dateFrom` / `dateTo` 只接受真实日历日期 `YYYY-MM-DD`（站点时区；非法/空白按不限制，起止反转自动交换），按 `p.published_at` 含首尾整天过滤（`dateFrom 00:00:00` ～ `dateTo 23:59:59`，参数化占位符，不拼接用户输入）；`includeExpired` 等其他查询不受影响；时间段生效时 `ftsUnsupportedFilter` 强制「搜索词 + 时间段」回退 LIKE 分支，避免 FTS 分支只带过期截止、静默丢掉发布时间条件。频道页订阅表单以 hidden 透传这两个字段。
 
 ## 已知坑
 

@@ -207,12 +207,14 @@ async function listPostsUncached(opts: {
     // 静默丢掉——searchByFts 的 SQL 只带 p.status='published'，没有 c.slug 条件。
     // 生产当前无 slug+q 组合调用点，属潜在缺陷；这里显式挡住以防未来接上频道内搜索。
     // 排序不阻止 FTS：postOrderBy(sort, true) 已支持在命中集上按价格排。
-    // 只有 FTS 无法表达的筛选维度（平台/价格区间/券/频道）才回退 LIKE。
+    // 只有 FTS 无法表达的筛选维度（平台/价格区间/时间段/券/频道）才回退 LIKE。
     const ftsUnsupportedFilter =
       filters.category !== "" ||
       filters.platform !== "" ||
       filters.minPrice !== null ||
       filters.maxPrice !== null ||
+      filters.dateFrom !== "" ||
+      filters.dateTo !== "" ||
       filters.coupon ||
       filters.hideAds;
     if (match && isFtsReady() && !ftsUnsupportedFilter && !opts.slug) {
@@ -273,6 +275,19 @@ async function listPostsUncached(opts: {
   if (filters.maxPrice !== null) {
     where.push("p.price <= ?");
     params.push(filters.maxPrice);
+  }
+  // 时间段按发布时间（站点时区裸字符串）过滤：含首尾整天，日期已由 parsePostFilters 校验成 YYYY-MM-DD
+  if (filters.dateFrom !== "" || filters.dateTo !== "") {
+    // 空串在仅 dateTo 的字典序比较里会满足 <= 被误带入，只要有日期条件就显式排除
+    where.push("p.published_at <> ''");
+    if (filters.dateFrom !== "") {
+      where.push("p.published_at >= ?");
+      params.push(`${filters.dateFrom} 00:00:00`);
+    }
+    if (filters.dateTo !== "") {
+      where.push("p.published_at <= ?");
+      params.push(`${filters.dateTo} 23:59:59`);
+    }
   }
   if (filters.coupon) where.push("p.coupon <> ''");
   if (filters.hideAds) where.push("p.is_ad = 0");

@@ -12,6 +12,9 @@ export type PostFilters = {
   platform: string;
   minPrice: number | null;
   maxPrice: number | null;
+  /** YYYY-MM-DD（站点时区），空串 = 不限制；含首尾整天，解析时已校验真实日历日期 */
+  dateFrom: string;
+  dateTo: string;
   coupon: boolean;
   hideAds: boolean;
   sort: "latest" | "priceAsc" | "priceDesc";
@@ -22,6 +25,8 @@ export const EMPTY_FILTERS: PostFilters = Object.freeze({
   platform: "",
   minPrice: null,
   maxPrice: null,
+  dateFrom: "",
+  dateTo: "",
   coupon: false,
   hideAds: false,
   sort: "latest",
@@ -61,6 +66,27 @@ function price(raw: string): number | null {
   return Math.min(value, MAX_PRICE);
 }
 
+const DATE_RE = /^(\d{4})-(\d{2})-(\d{2})$/;
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * 只接受真实的 YYYY-MM-DD 日历日期：Date 会把 2026-02-31 静默归一化成 03-03，
+ * 这里逐个字段校验，非法一律按「不限制」而不是把一个错日期下推成 SQL 条件。
+ */
+function dateOnly(raw: string): string {
+  const value = raw.trim();
+  const m = DATE_RE.exec(value);
+  if (!m) return "";
+  const year = Number(m[1]);
+  const month = Number(m[2]);
+  const day = Number(m[3]);
+  if (year < 1 || month < 1 || month > 12 || day < 1) return "";
+  const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const maxDay = month === 2 && leap ? 29 : DAYS_IN_MONTH[month - 1];
+  if (day > maxDay) return "";
+  return value;
+}
+
 export function parsePostFilters(raw: RawParams): PostFilters {
   const platform = first(raw, "platform")
     .replace(/[\r\n\t]+/g, " ")
@@ -74,12 +100,21 @@ export function parsePostFilters(raw: RawParams): PostFilters {
     [minPrice, maxPrice] = [maxPrice, minPrice];
   }
 
+  let dateFrom = dateOnly(first(raw, "dateFrom"));
+  let dateTo = dateOnly(first(raw, "dateTo"));
+  // 与价格区间同口径：起止填反时交换，而不是返回空结果让人以为没数据
+  if (dateFrom !== "" && dateTo !== "" && dateFrom > dateTo) {
+    [dateFrom, dateTo] = [dateTo, dateFrom];
+  }
+
   const sort = first(raw, "sort");
   return {
     category: normalizeCategory(first(raw, "category")),
     platform,
     minPrice,
     maxPrice,
+    dateFrom,
+    dateTo,
     coupon: first(raw, "coupon") === "1",
     hideAds: first(raw, "hideAds") === "1",
     // 白名单：非法/缺省一律 latest；first() 天然兼容 string[]
@@ -93,6 +128,8 @@ export function hasPostFilters(filters: PostFilters): boolean {
     filters.platform !== "" ||
     filters.minPrice !== null ||
     filters.maxPrice !== null ||
+    filters.dateFrom !== "" ||
+    filters.dateTo !== "" ||
     filters.coupon ||
     filters.hideAds ||
     filters.sort !== "latest"
@@ -107,6 +144,8 @@ export function postFilterQuery(filters: PostFilters, q?: string): string {
   if (filters.platform) params.set("platform", filters.platform);
   if (filters.minPrice !== null) params.set("minPrice", String(filters.minPrice));
   if (filters.maxPrice !== null) params.set("maxPrice", String(filters.maxPrice));
+  if (filters.dateFrom) params.set("dateFrom", filters.dateFrom);
+  if (filters.dateTo) params.set("dateTo", filters.dateTo);
   if (filters.coupon) params.set("coupon", "1");
   if (filters.hideAds) params.set("hideAds", "1");
   if (filters.sort !== "latest") params.set("sort", filters.sort);
@@ -116,5 +155,5 @@ export function postFilterQuery(filters: PostFilters, q?: string): string {
 
 /** 缓存键必须包含全部筛选维度，否则不同条件会命中同一份列表 */
 export function postFilterCacheKey(filters: PostFilters): string {
-  return `${filters.category}:${filters.platform}:${filters.minPrice ?? ""}:${filters.maxPrice ?? ""}:${filters.coupon ? 1 : 0}:${filters.hideAds ? 1 : 0}:${filters.sort}`;
+  return `${filters.category}:${filters.platform}:${filters.minPrice ?? ""}:${filters.maxPrice ?? ""}:${filters.dateFrom}:${filters.dateTo}:${filters.coupon ? 1 : 0}:${filters.hideAds ? 1 : 0}:${filters.sort}`;
 }

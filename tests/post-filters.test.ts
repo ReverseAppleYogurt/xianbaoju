@@ -177,3 +177,102 @@ test("route.ts 只负责路由：用频道 RSS helper，且不导出非路由符
     "Next.js Route 文件不允许导出非路由字段（next build 会报 invalid Route export field）"
   );
 });
+
+test("时间段：合法 YYYY-MM-DD 解析并保留，首尾单边均可", () => {
+  const both = parsePostFilters({ dateFrom: "2026-01-01", dateTo: "2026-01-31" });
+  assert.equal(both.dateFrom, "2026-01-01");
+  assert.equal(both.dateTo, "2026-01-31");
+  assert.equal(hasPostFilters(both), true);
+
+  const onlyFrom = parsePostFilters({ dateFrom: "2026-12-01" });
+  assert.equal(onlyFrom.dateFrom, "2026-12-01");
+  assert.equal(onlyFrom.dateTo, "");
+  assert.equal(hasPostFilters(onlyFrom), true, "仅开始日期也算有条件");
+
+  const onlyTo = parsePostFilters({ dateTo: "2026-12-23" });
+  assert.equal(onlyTo.dateFrom, "");
+  assert.equal(onlyTo.dateTo, "2026-12-23");
+  assert.equal(hasPostFilters(onlyTo), true, "仅结束日期也算有条件");
+});
+
+test("时间段：非法/不存在的日历日期与注入串一律按不限制", () => {
+  const invalid = [
+    "2026-02-31",
+    "2026-02-29",
+    "2026-4-1",
+    "2026-2-3",
+    "26-01-01",
+    "0000-01-01",
+    "2026/01/01",
+    "2026-01-01 12:00:00",
+    "abc",
+    "   ",
+    "2026-01-01' OR 1=1--",
+    "2026-01-01; DROP TABLE posts",
+  ];
+  for (const value of invalid) {
+    const filters = parsePostFilters({ dateFrom: value, dateTo: value });
+    assert.equal(filters.dateFrom, "", `非法开始日期应按不限制：${value}`);
+    assert.equal(filters.dateTo, "", `非法结束日期应按不限制：${value}`);
+    assert.equal(hasPostFilters(filters), false, `非法日期不应算有条件：${value}`);
+  }
+  // 闰年边界：2024-02-29 合法（真实日历日期），2025-02-29 非法
+  assert.equal(parsePostFilters({ dateFrom: "2024-02-29" }).dateFrom, "2024-02-29");
+  assert.equal(parsePostFilters({ dateFrom: "2025-02-29" }).dateFrom, "");
+  assert.equal(
+    parsePostFilters({ dateFrom: "0000-01-01" }).dateFrom,
+    "",
+    "0000 年不符合 HTML date 规范"
+  );
+  assert.equal(parsePostFilters({ dateTo: "0000-12-31" }).dateTo, "");
+});
+
+test("时间段：数组参数取首元素并同样校验，注入串不会被放宽", () => {
+  const arr = parsePostFilters({ dateFrom: ["2026-01-01", "2026-02-01"], dateTo: "2026-01-31" });
+  assert.equal(arr.dateFrom, "2026-01-01");
+  assert.equal(arr.dateTo, "2026-01-31");
+
+  const injected = parsePostFilters({
+    dateFrom: ["2026-01-01' OR '1'='1", "2026-01-01"],
+    dateTo: ["2026-02-31", "2026-12-31"],
+  });
+  assert.equal(injected.dateFrom, "");
+  assert.equal(injected.dateTo, "");
+  assert.equal(hasPostFilters(injected), false);
+});
+
+test("时间段：起止填反时交换，不返回空结果", () => {
+  const filters = parsePostFilters({ dateFrom: "2026-12-31", dateTo: "2026-01-01" });
+  assert.equal(filters.dateFrom, "2026-01-01");
+  assert.equal(filters.dateTo, "2026-12-31");
+});
+
+test("时间段进入 query（与中文 q 组合）与缓存键", () => {
+  const range = parsePostFilters({ dateFrom: "2026-01-01", dateTo: "2026-01-31" });
+  assert.equal(postFilterQuery(range), "?dateFrom=2026-01-01&dateTo=2026-01-31");
+  assert.equal(
+    postFilterQuery(range, "纸巾"),
+    "?q=%E7%BA%B8%E5%B7%BE&dateFrom=2026-01-01&dateTo=2026-01-31"
+  );
+  assert.equal(
+    postFilterQuery(parsePostFilters({ dateTo: "2026-01-31" }), "纸巾"),
+    "?q=%E7%BA%B8%E5%B7%BE&dateTo=2026-01-31",
+    "未填写的边界不应出现在 query 里"
+  );
+  assert.equal(postFilterQuery(EMPTY_FILTERS), "");
+
+  const keys = new Set([
+    postFilterCacheKey(EMPTY_FILTERS),
+    postFilterCacheKey(parsePostFilters({ dateFrom: "2026-01-01" })),
+    postFilterCacheKey(parsePostFilters({ dateTo: "2026-01-31" })),
+    postFilterCacheKey(range),
+    postFilterCacheKey(parsePostFilters({ dateFrom: "2026-02-01", dateTo: "2026-02-28" })),
+  ]);
+  assert.equal(keys.size, 5, "不同时间段必须落入不同缓存键");
+});
+
+test("时间段：EMPTY_FILTERS 两个日期均为空串且不算有条件", () => {
+  assert.equal(EMPTY_FILTERS.dateFrom, "");
+  assert.equal(EMPTY_FILTERS.dateTo, "");
+  assert.equal(hasPostFilters(EMPTY_FILTERS), false);
+});

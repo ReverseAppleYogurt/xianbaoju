@@ -60,3 +60,30 @@ test("首页排序下拉：提交后条件进入 URL，分页器保留 sort", as
   await expect(hidden.first()).toHaveValue("priceAsc");
   expect(realErrors(errors)).toEqual([]);
 });
+
+test("搜索页时间段筛选：提交后进入 URL 并回显，清除链接不保留日期", async ({ page, errors }) => {
+  await page.goto("/search?q=%E7%BA%B8%E5%B7%BE");
+  const form = page.locator("form.filter-bar");
+  await expect(form).toBeVisible();
+  const dateFrom = form.locator('input[name="dateFrom"]');
+  const dateTo = form.locator('input[name="dateTo"]');
+  await expect(dateFrom).toBeVisible();
+  await expect(dateTo).toBeVisible();
+
+  await dateFrom.fill("2026-12-01");
+  await dateTo.fill("2026-12-23");
+  await form.getByRole("button", { name: "筛选" }).click();
+
+  await expect(page).toHaveURL(/dateFrom=2026-12-01/);
+  await expect(page).toHaveURL(/dateTo=2026-12-23/);
+  await expect(page).toHaveURL(/q=/);
+  await expect(page.locator('form.filter-bar input[name="dateFrom"]')).toHaveValue("2026-12-01");
+  await expect(page.locator('form.filter-bar input[name="dateTo"]')).toHaveValue("2026-12-23");
+
+  const clear = page.locator("form.filter-bar").getByRole("link", { name: "清除" });
+  await expect(clear).toBeVisible();
+  const clearHref = await clear.getAttribute("href");
+  expect(clearHref).not.toContain("dateFrom");
+  expect(clearHref).not.toContain("dateTo");
+  expect(realErrors(errors)).toEqual([]);
+});

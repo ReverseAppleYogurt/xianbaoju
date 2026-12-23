@@ -106,6 +106,27 @@ export default function FilterBar({
       </label>
 
       <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}>
+        时间
+        <input
+          className="select"
+          type="date"
+          name="dateFrom"
+          aria-label="开始日期"
+          defaultValue={filters.dateFrom}
+          style={{ width: 132 }}
+        />
+        <span aria-hidden="true">–</span>
+        <input
+          className="select"
+          type="date"
+          name="dateTo"
+          aria-label="结束日期"
+          defaultValue={filters.dateTo}
+          style={{ width: 132 }}
+        />
+      </label>
+
+      <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}>
         <input type="checkbox" name="coupon" value="1" defaultChecked={filters.coupon} />
         只看有券
       </label>
@@ -140,6 +161,11 @@ export default function FilterBar({
       {filters.minPrice !== null || filters.maxPrice !== null ? (
         <span className="dim" style={{ fontSize: 12 }}>
           按价格筛选不含未标价线报
+        </span>
+      ) : null}
+      {filters.dateFrom !== "" || filters.dateTo !== "" ? (
+        <span className="dim" style={{ fontSize: 12 }}>
+          按发布时间筛选，含起止当天
         </span>
       ) : null}
     </form>

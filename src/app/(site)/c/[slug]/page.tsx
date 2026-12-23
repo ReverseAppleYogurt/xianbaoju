@@ -71,6 +71,8 @@ export default async function ChannelPage({
     platform?: string;
     minPrice?: string;
     maxPrice?: string;
+    dateFrom?: string;
+    dateTo?: string;
     coupon?: string;
     hideAds?: string;
     sort?: string;
@@ -85,6 +87,8 @@ export default async function ChannelPage({
     platform: sp.platform,
     minPrice: sp.minPrice,
     maxPrice: sp.maxPrice,
+    dateFrom: sp.dateFrom,
+    dateTo: sp.dateTo,
     coupon: sp.coupon,
     hideAds: sp.hideAds,
     sort: sp.sort,
@@ -151,6 +155,8 @@ export default async function ChannelPage({
           <input type="hidden" name="platform" value={filters.platform} />
           <input type="hidden" name="minPrice" value={filters.minPrice ?? ""} />
           <input type="hidden" name="maxPrice" value={filters.maxPrice ?? ""} />
+          <input type="hidden" name="dateFrom" value={filters.dateFrom} />
+          <input type="hidden" name="dateTo" value={filters.dateTo} />
           <input type="hidden" name="coupon" value={filters.coupon ? "1" : ""} />
           <input type="hidden" name="hideAds" value={filters.hideAds ? "1" : ""} />
           <input type="hidden" name="sort" value={filters.sort} />

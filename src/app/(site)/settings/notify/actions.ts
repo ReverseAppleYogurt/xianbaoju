@@ -122,6 +122,8 @@ export async function toggleChannelSubscribeAction(formData: FormData) {
     platform: text(formData, "platform"),
     minPrice: text(formData, "minPrice"),
     maxPrice: text(formData, "maxPrice"),
+    dateFrom: text(formData, "dateFrom"),
+    dateTo: text(formData, "dateTo"),
     coupon: text(formData, "coupon"),
     hideAds: text(formData, "hideAds"),
     sort: text(formData, "sort"),

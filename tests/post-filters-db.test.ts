@@ -9,7 +9,7 @@ import os from "node:os";
 import path from "node:path";
 import { register } from "node:module";
 
-import { stampMinutesAgo } from "../src/lib/format.ts";
+import { dateOnly, stamp, stampMinutesAgo } from "../src/lib/format.ts";
 import { parsePostFilters } from "../src/lib/post-filters.ts";
 
 register("./support/loader.mjs", import.meta.url);
@@ -180,4 +180,126 @@ test("品类筛选命中关键词，且搜索+品类组合不绕过条件", asyn
     filters: F({ category: "digital", platform: "京东" }),
   });
   assert.equal(jdDigital.total, 3, "京东显卡×2 + 京东硬盘×1");
+});
+
+test("时间段：覆盖区间命中全部 6 条，单边边界与 includeExpired 不受影响", async () => {
+  // 夹具都在 54–59 分钟前：120 分钟前的日期到今天必然完整覆盖
+  const from = dateOnly(stampMinutesAgo(120));
+  const to = dateOnly(stamp());
+
+  const covered = await queries.listPosts({ filters: F({ dateFrom: from, dateTo: to }) });
+  assert.equal(covered.total, 6);
+  assert.equal(covered.items.length, 6);
+
+  const onlyFrom = await queries.listPosts({ filters: F({ dateFrom: from }) });
+  assert.equal(onlyFrom.total, 6, "仅 dateFrom 时只加下界，不误伤更早的帖");
+  const onlyTo = await queries.listPosts({ filters: F({ dateTo: to }) });
+  assert.equal(onlyTo.total, 6, "仅 dateTo 时只加上界");
+
+  assert.equal(
+    (await queries.listPosts({ filters: F({ dateFrom: from, dateTo: to }), includeExpired: true }))
+      .total,
+    6,
+    "includeExpired 不应影响时间段条件"
+  );
+});
+
+test("时间段：区间之外返回 0 条", async () => {
+  assert.equal((await queries.listPosts({ filters: F({ dateTo: "2000-01-01" }) })).total, 0);
+  assert.equal((await queries.listPosts({ filters: F({ dateFrom: "2999-01-01" }) })).total, 0);
+});
+
+test("搜索 + 时间段：必须回退 LIKE 且不丢时间段条件", async () => {
+  const from = dateOnly(stampMinutesAgo(120));
+  const to = dateOnly(stamp());
+
+  const excluded = await queries.listPosts({
+    q: "显卡",
+    filters: F({ dateTo: "2000-01-01" }),
+  });
+  assert.equal(excluded.total, 0, "FTS 分支只带过期截止，若走 FTS 会静默丢掉 dateTo 并返回显卡帖");
+
+  const covered = await queries.listPosts({
+    q: "显卡",
+    filters: F({ dateFrom: from, dateTo: to }),
+  });
+  assert.equal(
+    covered.total,
+    3,
+    "夹具标题含「显卡」的共 3 条（京东 50/500、淘宝 900），全部落在区间内"
+  );
+  assert.ok(covered.items.every((item) => item.title.includes("显卡")));
+});
+
+test("时间段边界日：起止同一天命中当天帖，前后一天不命中", async () => {
+  const fingerprint = `filter-boundary-2026-01-15-${process.pid}`;
+  const publishedAt = "2026-01-15 12:00:00";
+  await db.insert(
+    `INSERT INTO posts (channel_id, title, content, platform, price, coupon, status,
+       published_at, fingerprint, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'published', ?, ?, ?)`,
+    [
+      channelId,
+      "边界日测试帖 2026-01-15",
+      "边界日测试帖 2026-01-15",
+      "京东",
+      100,
+      "",
+      publishedAt,
+      fingerprint,
+      publishedAt,
+    ]
+  );
+  try {
+    const sameDay = await queries.listPosts({
+      filters: F({ dateFrom: "2026-01-15", dateTo: "2026-01-15" }),
+    });
+    assert.equal(sameDay.total, 1, "起止同一天应覆盖当天 00:00:00–23:59:59 整天");
+    assert.equal(sameDay.items[0].title, "边界日测试帖 2026-01-15");
+    assert.equal(sameDay.items[0].published_at, publishedAt);
+
+    const dayBefore = await queries.listPosts({ filters: F({ dateTo: "2026-01-14" }) });
+    assert.equal(dayBefore.total, 0, "结束日期早于发帖日不命中");
+
+    // 夹具（今天）仍满足 >= 2026-01-16，这里只断言边界帖本身不被命中
+    const dayAfter = await queries.listPosts({ filters: F({ dateFrom: "2026-01-16" }) });
+    assert.ok(
+      !dayAfter.items.some((item) => item.title === "边界日测试帖 2026-01-15"),
+      "开始日期晚于发帖日不命中"
+    );
+
+    const withPreviousDay = await queries.listPosts({
+      filters: F({ dateFrom: "2026-01-14", dateTo: "2026-01-15" }),
+    });
+    assert.equal(withPreviousDay.total, 1, "[01-14, 01-15] 应包含边界日当天的帖");
+  } finally {
+    await db.run("DELETE FROM posts WHERE fingerprint = ?", [fingerprint]);
+  }
+});
+
+test("时间段：published_at 为空串的脏行不会被仅 dateTo 的字典序比较带入", async () => {
+  const fingerprint = `filter-empty-published-${process.pid}`;
+  const title = "空日期脏行测试帖";
+  await db.insert(
+    `INSERT INTO posts (channel_id, title, content, platform, price, coupon, status,
+       published_at, fingerprint, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'published', ?, ?, ?)`,
+    [channelId, title, title, "京东", 100, "", "", fingerprint, stamp()]
+  );
+  try {
+    // pageSize 20 换一个缓存键，避免命中前面「仅 dateTo=今天」缓存的 6 条结果而测不出漏网
+    const toToday = await queries.listPosts({
+      pageSize: 20,
+      filters: F({ dateTo: dateOnly(stamp()) }),
+    });
+    assert.ok(!toToday.items.some((item) => item.title === title), "空日期行不得被 dateTo 带入");
+    assert.equal(toToday.total, 6, "只应命中 6 条夹具");
+
+    const toMax = await queries.listPosts({ filters: F({ dateTo: "2999-12-31" }) });
+    assert.ok(!toMax.items.some((item) => item.title === title), "空日期行不得被 dateTo 带入");
+    assert.equal(toMax.total, 6, "只应命中 6 条夹具");
+  } finally {
+    await db.run("DELETE FROM posts WHERE fingerprint = ?", [fingerprint]);
+  }
+  assert.equal((await queries.listPosts({})).total, 6, "清理后夹具仍为 6 条");
 });

@@ -21,6 +21,8 @@ type SearchParams = {
   platform?: string;
   minPrice?: string;
   maxPrice?: string;
+  dateFrom?: string;
+  dateTo?: string;
   coupon?: string;
   hideAds?: string;
   sort?: string;
@@ -52,6 +54,8 @@ export default async function SearchPage({
     platform: sp.platform,
     minPrice: sp.minPrice,
     maxPrice: sp.maxPrice,
+    dateFrom: sp.dateFrom,
+    dateTo: sp.dateTo,
     coupon: sp.coupon,
     hideAds: sp.hideAds,
     sort: sp.sort,
