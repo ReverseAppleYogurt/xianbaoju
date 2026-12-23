@@ -6542,3 +6542,72 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 生产留证：`/var/lib/xianbaoju/pdd-backfill-20261223T025721Z/`（before/after.json.gz、batches、logs、diff-summary.json、residual-summary.json；root 只读）。
 - 分支：代码 `feat/pdd-live-20261223`（`d3ec060` → `3a28cb3`，`origin/master=3a28cb3` 与生产锚点一致）；docs 记录分支 `docs/exp130-pdd-live-20261223` 未合并 master，由人类决定。
 - 残量/待人类：① 164 帖（134 帖无可转链接 + 30 帖链接未成：17 detail 40004、1 promotion 10002、12 unresolved）留待后续；② 4 条 failed 无诊断行未进一步归因；③ 36 条 duplicate 为同归一化 raw_url 已转幂等跳过；④ 订单收益需拼多多联盟后台按 `post_<id>` 对账；⑤ 淘宝仍未真实联调（既有边界）；⑥ `docs/ci-suggestions.md` 等既有未落地项与 2026-12-31 到期的 `trustRootApprovals` 18 条需续批；⑦ 生产磁盘当前 14G 可用，后续 CD 构建后仍需 prune 维持 >12GB。
+
+## 一百三十一、真人点击统计与境外爬虫精准屏蔽：登录面板全 0 先定性、click 侧行为窗口分流、fail2ban 链名超限致命缺陷修复与只放行 12 个 runner /32（2026-12-23）
+
+### 131.1 开工与多角色分工
+
+- 用户指令链：贴出后台「登录时段分布（近 7 天）」全 0 截图 + 「统计区分真人真实点击。境外爬虫、非正常访问屏蔽，留好 github 连接」→ 按多角色 Agent 派发（3 Reader + 2 Coder + 2 Validator）。契约 `artifacts/agent-tasks/real-human-blocking-20261223/` 7/7，派发前 `validate-agent-task.mjs` 校验 exit 0；经验记录契约 `artifacts/agent-tasks/exp131-real-human-20261223/` 3/3（validate 输出 `artifacts/exp131-real-human-20261223/contracts-validate.txt`）。
+- 原则（经验 116/127）：先证伪再精准屏蔽、禁止国别封禁、不改 robots 放行组、不新增全站验证码、保通 GitHub Actions/CD 与 ACME。
+- 代码基线 `c795f26` → 提交 `11f9719`（后由并发会话叠加，见 131.5/131.6）；docs 基线 `4e4d194`（内容含 `4ffd137`，仅 CI 门禁顺序改动）。章号核对：master 最大 130，本地远端引用无 `docs/exp131*` 分支，本轮取 131。
+
+### 131.2 只读定性：面板全 0 与近 24h nginx 画像
+
+- 面板全 0 是「近 7 天确无成功登录记录」而非统计损坏：生产只读 SQLite 近 7 天 `login=0`，全表仅 2 条且均在 2026-12-06（14:40:47 / 20:19:17；IP 无证据不写）；近 7 天 pageview 74125 / click 12853 / crawler 471932；nginx 近 7 天无成功站点登录或 OAuth 回调。
+- 登录不落表三层原因：后台登录 `loginAction` 按设计不写 `login`；`ADMIN_ALLOWED_IPS` 来源被 `recordStat` 排除；OAuth 成功回调（`callback/route.ts` `setUserCookie` 之后）漏调 `recordLoginStat`。
+- 24h nginx 主日志 137926 行（12-22 12:28:09 ~ 12-23 12:28:09 +08）：GPTBot 59487（74.7.241.47 59235，其中 `/feedback?post=` 44368，峰值 118 req/min）、ClaudeBot 23625（216.73.219.42 17739 含 `/feedback` 1919 峰值 239 req/min；216.73.219.71 5631 含 `/feedback?post=` 683 峰值 93）；`/feedback?post=` 共 47752 / 434 IP（前 4 IP 占 98.6%）。
+- 49.76.76.27：全历史 4114 / 近 24h 1354，Chrome/131 100% GET `/rss.xml`、约 60s 1 次、200×4110 / 499×4、占 24h rss 2199 的 61.5%，与既有 deny 43.129.182.96 同 UA → 精准 deny。
+- 104.29.207.30：5527 含 687 路径 / `POST /api/events` 105 / SSE 23 / 站内 referer，具真实点击特征 → 不 deny。
+- 合规放行组留存：Googlebot 464 / bingbot 378 / OAI-SearchBot 30 / ChatGPT-User 13；Baiduspider 5267（`/go/` 1643、494 IP、单 IP 峰值 2 req/min）。
+
+### 131.3 `11f9719` 代码改动（8 文件 +796/-29）
+
+- 文件：`docs/features/admin.md`、`analytics/page.tsx`、`callback/route.ts`、`db.ts`、`queries.ts`、`stat-collect.ts`、`tests/human-click.test.ts`（新增 590 行）、`tests/proxy-channel-404.test.ts`。
+- `classifyClickHuman`：probe → crawler → burst；未知 UA（含 `test-agent`）默认 `human=true`。
+- env：`CLICK_BEHAVIOR_MODE=off|observe|enforce`（默认/非法值 enforce）、`CLICK_BEHAVIOR_MAX_CLICKS=20`、`CLICK_BEHAVIOR_WINDOW_MS=60000`、`CLICK_BEHAVIOR_MAP_CAP=10000`；纯函数 `evaluateClickBehaviorWindow` 注入 `nowMs`，窗口内已有 ≥20 条时第 21 次起判异常。
+- `checkClickBehaviorBurst` 状态挂 `globalThis.__zhxbClickBehavior`，`closeStore` 清理并同步 `cacheKeys`。
+- `trackClick()` 保留 `isExcludedStatIp` 唯一早退；真人 `is_clean=1` + `clicks_clean`/`pv_clean` + `kind='click'`；非真人仍写旧列、`is_clean=0`、不写 clean 列，并发 `recordStat` 记 `kind='crawler'`/`sourceType='crawler'`/`source=Bot-Burst|crawlerBrand(ua)|Bot-Click`（完整 IP 走第二参数）。
+- 后台新增「今日真人转链点击（已排除爬虫/异常）」与「近 7 天屏蔽异常点击（含已知爬虫旁路）」；OAuth 补 `recordLoginStat({ip,ua,hints})`，不记邮箱/user id。
+- 边界：共享 NAT 60s 内 >20 次点击可能误伤展示（不阻断跳转），属统计降噪非安全边界；`statCrawlers(7)` LIMIT 10 可能低估；新测试未入 `package.json` `scripts.test`（信任根逐字比对，不改）。
+- 门禁：新用例 9/9、目标 10 文件 165/165、全量 927/927、`tsc` 0、`eslint` 0 error / 3 既有 warn、`prettier` 0、`check-constraints` PASS、`git diff --check` 0、`check-diff-scope --base c795f26` 8/8、独立 Validator `pass=true`。
+
+### 131.4 服务器精准屏蔽与 fail2ban 链名超限致命缺陷
+
+- 改前备份 `/srv/xianbaoju/.deploy-backup/20261223T044807Z`（9 文件，含 fail2ban-dump / nginx-T / iptables-before）。`fail2ban-regex` 改前 POS 2/2 matched、NEG 0/5 matched；全量 45074 → 46222（+1148）。
+- filter 扩 `(?:GPTBot|ClaudeBot)` 与 `HTTP/1\.[01]`；`/feedback` 加 `xbj_feedback:5m rate=2r/s burst=5 nodelay` + `limit_conn xbj_conn 6`；公网 80/443 各 `deny 49.76.76.27`（`/go/` 不加 zone）。
+- 独立 Validator `pass=false` 抓出既有致命缺陷：`f2b-xianbaoju-ai-vendor-block`（29 字符）与 `f2b-xianbaoju-ai-feedback-abuse`（31 字符）超 iptables 链名 28 字符上限，iptables 实际只有 `f2b-sshd`/`f2b-xianbaoju-botseek`，`/var/log/fail2ban.log` 有 512 条 too long，封禁从未生效（74.7.241.47 仍 200）。
+- 修复：jail 改短名 `xj-ai-vendor`（f2b 链 16 字符）/`xj-ai-feedback`（18 字符），filter 文件名不变；（方案初稿的 `old_vendor.unlink()` 为字符串笔误，落地脚本改为 `pathlib.Path(...).unlink()` 并按已存在文件幂等续跑，最终 apply 输出见 `server-apply.txt`）；reload 后显式 ban 74.7.241.47、216.73.219.71（xj-ai-vendor）与 216.73.219.42（xj-ai-feedback）。
+- 验收：iptables 4 链 + REJECT 规则、4 jail、最近日志 too long=0、health 200、ACME 404 非 301、robots 放行组未变、feedback/rss/home 200、无 runner LEAK。
+
+### 131.5 GitHub 连接保通与推送链路
+
+- `api.github.com/meta` actions 7475 条 CIDR（IPv4 5790 / IPv6 1685，约 29,173,265 个 IPv4 地址）；实测 12 个 deploy runner IP（3.41.210.119、3.41.210.120、4.155.221.114、20.55.87.147、20.106.182.204、40.124.227.129、48.217.29.16、134.33.71.40、172.182.193.133、172.182.194.214、172.202.207.211、172.203.245.129）以 /32 写入 jail.local `[DEFAULT]` 与两个覆盖 DEFAULT 的 jail。
+- 拒绝整表放行：24h 内 feedback-abuse 命中 45 IP 中 34 个、vendor-block 命中 83 IP 中 64 个落在 actions CIDR；12 个 runner 在日志 0 次且与命中集交集为空；整表匹配约 31 亿次/日。不碰 22/80/443、不覆盖 nginx deny/limit_req；runner 轮换人工复核追加。
+- 推送与并发：`11f9719` 已进入 `origin/master`，并发会话在其上叠加 `360ce4f` 并触发五路流水线；推送受阻时坚持精确 SHA 与 fast-forward（不强推、不改历史），上线以 `origin/master` 提交链与 `.deploy-anchor` 为准，不凭本地推送输出宣称上线。
+
+### 131.6 上线验收
+
+- `360ce4f` 同 SHA 五路：CI `51252635647` / Docker `51252635551` / E2E `51252635556` / Security `51252635592` / CD `51253020237` 全 success（逐 run 状态落盘 `artifacts/real-human-blocking-20261223/runs-360ce4f.json`）。
+- 生产 `.deploy-anchor`：`HEAD=360ce4f… DEPLOYED_AT_UTC=2026-12-23T05:13:29Z`；`scheduled-deploy.last` window=130s active=`ciying-web`，health 200；hardening 11（f2b-xj-ai*）/ 3（zone）。
+- `live-effect-verify.txt`（05:14Z 采样，active 为 `ciying-web`）：容器 chunks 含 `Bot-Burst`/`Bot-Click`（3 文件）；click `/go/` 37、`/jump` 9、`m.baidu.com` `/go/` 5。
+- 并发部署 `0405a61`：05:20:32Z 上线（active `ciying-web-g|3001`，health 200；锚点来自并发产物 `artifacts/affiliate-platform-stat-20261223/raw/live_00_anchors.txt`）。截至 05:49Z 现场锚点为 `4e4d194`（`DEPLOYED_AT_UTC=2026-12-23T05:42:15Z`，active `ciying-web|3000`，health 200），当前 active 容器 chunks 仍含 `Bot-Burst`、`location = /feedback` 含 `limit_conn xbj_conn 6`（`live-effect-verify-4e4d194.txt`、`live-effect-verify-g.txt`）；`4ffd137` 无独立部署证据。
+- 验收证据 `artifacts/real-human-blocking-20261223/`：`final-report.md`、`coder-app-report.md`、`server-hardening-plan.md`、`server-backup-and-tests.txt`、`server-apply.txt`、`server-verify.txt`、`final-prod-verify.txt`、`live-effect-verify.txt`、`live-effect-verify-g.txt`、`live-effect-verify-4e4d194.txt`、`runs-360ce4f.json`。
+
+### 131.7 可迁移判据
+
+1. 面板全 0 先四分类定性（真无登录 / 写入路径缺失 / 来源被排除 / 查询口径），以只读生产 SQLite + nginx 实证，不先改代码。
+2. 点击降噪用「纯函数 + env（off/observe/enforce）+ `globalThis` 状态 + `closeStore` 清理」，窗口判据注入 `nowMs` 才可单测；统计降噪不是安全边界，可能误伤共享 NAT 展示。
+3. 新过滤规则必须 `fail2ban-regex` 正负样本双向跑（POS matched / NEG 0 matched），再核对命中量变化。
+4. 只按实测行为精准处置，不凭旧描述或未知特征封禁；具真实点击特征（站内 referer、POST、SSE、多路径）的 IP 不 deny；禁止国别封禁、不改 robots 放行组。
+5. 放行 GitHub 用「实测 /32 名单」拒整表 CIDR：先算命中集与 CIDR 交集（34/45、64/83）与日志中 runner 命中（0 次）再决定。
+6. fail2ban 显示 banned ≠ iptables 生效：必查 `iptables -S`、f2b 链名 ≤28 字符（`f2b-` + jail 名）与 `fail2ban.log` 是否 too long。
+7. 既有致命缺陷被独立 Validator 抓出后必须独立修复并显式 ban 活跃 IP（reload 不会补封在逃 IP）。
+8. 服务器 apply 部分失败/笔误先核对已验证状态，再以断言幂等续跑，不整段重来。
+9. 推送受阻时坚持精确 SHA 与 fast-forward（不强推、不改历史）；上线结论只以 `origin/master` 提交链、`.deploy-anchor` 与 `scheduled-deploy.last` 现场实测为准，不凭本地推送输出宣称上线。
+10. 并发会话可能在同一基线上叠加提交（`11f9719` → `360ce4f` → `0405a61` → `4ffd137` → `4e4d194`），证据要带采样时间戳，锚点以现场 `.deploy-anchor` 为准。
+
+### 131.8 证据与残量
+
+- 证据目录：`artifacts/real-human-blocking-20261223/`（11 文件见 131.6）；角色契约 `artifacts/agent-tasks/real-human-blocking-20261223/`（7 契约）；经验记录契约 `artifacts/agent-tasks/exp131-real-human-20261223/`（3 契约，validate 输出 `artifacts/exp131-real-human-20261223/contracts-validate.txt`）；本记录 `artifacts/exp131-real-human-20261223/coder-report.md` 与 `gates.txt`。
+- 服务器备份 `/srv/xianbaoju/.deploy-backup/20261223T044807Z`；docs 分支 `docs/exp131-real-human-20261223` 未合并 master，由人类决定。
+- 残量/待人类：① 登录面板仍为 0，直至真实站点 / OAuth 登录；② 生产 Nginx 与仓库 `deploy/nginx.conf` 漂移，重跑 `setup-server.sh` 会覆盖本次 Nginx 加固（同步模板待独立授权）；③ `check-docs-structure` 在干净 checkout 中 `artifact-refs` 按设计 SKIP/PASS（含 artifacts/ 的主 checkout 会因历史引用缺失 FAIL，已由 `4e4d194` 将门禁前移到写 artifacts 之前规避，历史引用缺口仍未清）；④ 共享 NAT 60s >20 次点击可能误伤展示，统计降噪非安全边界；⑤ 历史点击累计不回滚；⑥ `tests/human-click.test.ts` 未入 `package.json` `scripts.test`；⑦ `statCrawlers(7)` LIMIT 10 可能低估；⑧ 12 个 runner /32 需随轮换人工复核；⑨ `4ffd137` 无独立部署证据（`4e4d194` 已于 05:42:15Z 部署）；⑩ 2 条历史 login 的 IP 未落证据。
