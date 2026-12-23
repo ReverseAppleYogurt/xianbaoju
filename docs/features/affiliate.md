@@ -176,3 +176,14 @@ npm run orders:sync                         # 京东订单按更新时间增量�
   - `scripts/jd-order-sync.mjs`（`npm run orders:sync`，参数解析在 `src/lib/jd-orders-sync-args.ts`，实现在 `src/lib/jd-orders-sync-cli.ts`）按更新时间 `type=3` 增量同步：默认从快照游标 `cursorEnd` 回看 5 分钟重叠，无游标默认最近 24h；`--hours/--days/--from/--to/--type/--dry-run/--file/--delay-ms` 可覆盖（缺值或非正数 exit 2）；逐窗口原子写 `data/affiliate-orders.json`（临时文件 + rename），同 `orderId+skuId` 幂等覆盖，任一窗口失败停止并保留已成功窗口游标；不打印密钥/appKey/pid，不写主库、不改 schema。切换 `--type` 时建议配合 `--from` 显式范围，避免沿用另一口径游标。容器内执行 `docker exec -i ciying-web node --experimental-strip-types src/lib/jd-orders-sync-cli.ts`（runner 不带 `scripts/` 下除 `backup.mjs` 外的脚本，但已复制 `src/lib/`）。
 - **后台查看**：`/admin/orders` 只读展示快照汇总与订单表（按订单号/商品名/`post_<id>` 过滤）。归因注意：`subUnionId` 需联系京东联盟运营开放白名单才回传；未开通时订单仍归我方 `siteId/positionId`，但该字段为空，页面归入「（无归因）」，只能按推广位 + 下单时间人工核对。京东联盟后台自身查看路径：`union.jd.com` → 效果报表 → 订单明细（推客推广订单明细），可按订单号/下单时间/推广位筛选，结算看结算中心。
 - **已知下游**：`affiliate-report.mjs` 的拼多多订单接口若返回 `50001/2` 属方法/权限问题，与本模块无关；淘宝仍不猜订单接口。
+
+## 评论链接转链（2026-12-23）
+
+- **范围**：上游评论（ixbk / cjx8）与站内评论正文里的 URL 一律转链；在评论正文原位置（`[链接]` 占位）展示可点击链接，不进入帖子主 CTA 按钮区。
+- **存储**：独立表 `comment_links`（migration v45 / `schema.ts`），列 `comment_id, post_id, slot, raw_url, target_url, provider, label`，唯一索引 `(comment_id, slot)`。`slot` 为评论正文中第几个 `[链接]` 占位（从 0 开始）。**不写 `post_links`**、不触发 `posts.monetizable` 触发器、不影响 `getPost` 的 CTA 排序、`/go` 与 `/jump`。
+- **模块**：纯工具 `src/lib/comment-links.ts`（占位常量、URL 提取去尾标点、站内评论预处理 `prepareSiteComment`）；落库/转链 `src/lib/comment-link-store.ts`（`storeCommentLinkCandidates` → `convertPendingCommentLinks`，单次 `convertAffiliateLinks`、预算 `COMMENT_AFFILIATE_BUDGET_MS = 3_000`，未配置平台零请求，仅 `converted` 且过白名单才写回）；渲染 `src/lib/comment-render.ts`（先转义再按 slot 还原，输出前再过 `allowedExternalUrl`，未转链但白名单内的原链回落直链，非法/非白名单保持纯文本占位）。
+- **解析**：`normCommentText` 内容口径与指纹不变（既有评论 `source_id` 稳定、不重复入库），新增 `parseCommentText` 同时返回 `links`；ixbk 的 `.tishi` 站方提示整块剔除后才提取链接，父评论与楼中楼回复各自归属自己的 `links`。
+- **落库**：`saveUpstreamComments` 写入/补写评论链接候选并对整帖合并转链一次；站内评论 `addCommentAction` 仍拒绝「只有链接」的评论（提示与回填原文行为不变），通过后 `addCommentIfNotRecentWithId` 返回评论 id 再写 `comment_links` 转链，转链失败只降级。
+- **清理**：`deleteComment` / `deletePost` / 演示数据清理（`demo-purge.ts`）同步清理 `comment_links`，避免孤儿行。
+- **存量回补**：`scripts/comment-links-backfill.mjs`（默认 dry-run、`--apply` 才写库，`--source ixbk|cjx8|all`、`--limit`、`--ids`、`--delay`、`--force`）重新回访来源页，按 `source_id` 指纹匹配已有评论，写槽位并转链；cjx8 默认遵守 `CJX8_DETAIL_FETCH_DISABLED=1` 熔断，确需回补存量须显式加 `--allow-cjx8-fetch`（只作用于该脚本进程，不改常驻 web 进程 env）。`detail-backfill.ts` 的 ixbk 正文回填与 `backfillCjx8Comments` 也会经 `saveUpstreamComments` 自动补链。
+- **边界**：评论链接点击不写 `link_clicks`（不进 `post_links` 口径），收益对账仍以联盟后台 `post_<id>` 归因为准。

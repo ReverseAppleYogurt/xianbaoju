@@ -34,6 +34,7 @@ npm run e2e                                    # 详情页交互（灯箱、评�
 7. 软 404：`status != 'published'` 的帖子返回 `noindex,follow` 元信息而不是 500（`page.tsx:60-64`）。
 8. 灯箱切图必须循环：末张的下一张回第一张，首张的上一张回末张；底部按钮、舞台左右空白点击与左右方向键共用同一组回调，切图后缩放和位移复位，拖动图片后的 click 不得误切图。
 9. **尾部 `@` / `@昵称` 由 `stripShopMention`（`src/lib/jd-union-pure.ts`）统一截断**：渲染（`renderInline`）、淘系/拼多多入库解析、`stripTrackingParams` 共用同一份判定，只在商品/短链 host 上截断且要求 `@` 前是 ID/token；`?x=a@b` 这类查询中间的 `@` 必须保留。
+10. **评论正文链接按占位槽位渲染，且与主 CTA 隔离**：`getComments` 会从独立表 `comment_links` 附加 `links`，详情页评论正文用 `renderCommentContent(c.content, c.links)`（先转义、按 `[链接]` 顺序匹配 `slot`、输出前过 `allowedExternalUrl`，非法/非白名单保持纯文本占位）。评论链接**不得**写入 `post_links` 或影响 `posts.monetizable` / 主按钮选择；站内评论仍拒绝「只有链接」并保留已输入原文。
 
 ## 已知坑
 

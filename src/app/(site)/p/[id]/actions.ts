@@ -3,13 +3,19 @@
 import { randomUUID } from "node:crypto";
 import { revalidatePath } from "next/cache";
 import { redirect } from "next/navigation";
-import { addCommentIfNotRecent, toggleFavorite } from "@/lib/queries";
+import { addCommentIfNotRecentWithId, toggleFavorite } from "@/lib/queries";
 import { currentUser } from "@/lib/user-auth";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { one } from "@/lib/db";
 import { requireHumanVerification } from "@/lib/human-guard";
 import { findContentProblem, findNameProblem } from "@/lib/content-guard";
+import { COMMENT_SITE_MAX_CONTENT, prepareSiteComment } from "@/lib/comment-links";
+import {
+  COMMENT_AFFILIATE_BUDGET_MS,
+  convertPendingCommentLinks,
+  storeCommentLinkCandidates,
+} from "@/lib/comment-link-store";
 import type { CommentFormState } from "@/lib/types";
 
 type Fields = NonNullable<CommentFormState["fields"]>;
@@ -64,20 +70,31 @@ export async function addCommentAction(
   const human = await requireHumanVerification(formData, ip, author);
   if (!human.ok) return fail(human.error, fields);
 
-  // 反垃圾：不带外链、不超过 200 字、10 分钟内不许重复
-  const content = raw
-    .replace(/https?:\/\/\S+/gi, "")
-    .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, 200);
+  // 反垃圾：评论必须带非链接文字（纯链接拒绝）、不超过 200 字、10 分钟内不许重复；
+  // 评论里的 URL 原位替换为 `[链接]` 占位落库，随后写入 comment_links 并转链（失败只降级）。
+  const prepared = prepareSiteComment(raw);
+  const content = prepared.text.slice(0, COMMENT_SITE_MAX_CONTENT);
   if (!content) return fail("评论内容不能只有链接，请补充文字。", fields);
   const authorProblem = findNameProblem(author);
   if (authorProblem) return fail(authorProblem, fields);
   const contentProblem = findContentProblem(content);
   if (contentProblem) return fail(contentProblem, fields);
   // 去重检查与写入必须在同一同步事务里（CON-01）：先查后写之间有 await，并发两次会各插一行
-  if (!(await addCommentIfNotRecent(postId, author, content, 10))) {
+  const saved = await addCommentIfNotRecentWithId(postId, author, prepared.content, 10);
+  if (!saved.ok) {
     return fail("10 分钟内已发表过相同评论。", fields);
+  }
+  if (saved.id && prepared.urls.length) {
+    try {
+      await storeCommentLinkCandidates(saved.id, postId, prepared.urls);
+      await convertPendingCommentLinks({
+        postId,
+        commentIds: [saved.id],
+        budgetMs: COMMENT_AFFILIATE_BUDGET_MS,
+      });
+    } catch {
+      /* 评论已落库，转链失败只降级为未转链占位 */
+    }
   }
   revalidatePath(`/p/${postId}`);
   return { ok: true };

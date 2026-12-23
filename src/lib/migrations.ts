@@ -741,6 +741,27 @@ export const MIGRATIONS: Migration[] = [
     name: "stat_events_kind_time_index",
     sql: [`CREATE INDEX IF NOT EXISTS idx_stat_events_kind_time ON stat_events (kind, created_at)`],
   },
+  {
+    // 评论正文链接（2026-12-23）：独立表存放评论内链接的 raw/target/provider/label，
+    // 与 post_links 完全隔离（不触发 posts.monetizable、不进主 CTA）。
+    // 新库 SCHEMA_SQL 已建表，IF NOT EXISTS 幂等；老库启动时在此补建，无需 guard。
+    version: 45,
+    name: "comment_links",
+    sql: [
+      `CREATE TABLE IF NOT EXISTS comment_links (
+         id INTEGER PRIMARY KEY AUTOINCREMENT,
+         comment_id INTEGER NOT NULL,
+         post_id INTEGER NOT NULL,
+         slot INTEGER NOT NULL DEFAULT 0,
+         raw_url TEXT NOT NULL,
+         target_url TEXT NOT NULL DEFAULT '',
+         provider TEXT NOT NULL DEFAULT '',
+         label TEXT NOT NULL DEFAULT ''
+       )`,
+      `CREATE UNIQUE INDEX IF NOT EXISTS uq_comment_links_slot ON comment_links (comment_id, slot)`,
+      `CREATE INDEX IF NOT EXISTS idx_comment_links_post ON comment_links (post_id)`,
+    ],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

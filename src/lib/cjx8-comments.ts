@@ -1,6 +1,12 @@
 import crypto from "node:crypto";
 import * as cheerio from "cheerio";
 import { stripTags } from "./html.ts";
+import {
+  COMMENT_LINK_PLACEHOLDER,
+  MAX_COMMENT_LINKS,
+  countCommentLinkSlots,
+  extractCommentUrls,
+} from "./comment-links.ts";
 
 /**
  * 解析 cjx8 详情页的评论区（`.comment-item`）。
@@ -24,6 +30,11 @@ export type ParsedComment = {
   quote: string;
   isAuthor: boolean;
   sourceId: string;
+  /**
+   * 正文里按 `[链接]` 占位顺序对齐的原始链接（索引 = slot）。
+   * 空串表示该占位内没有可提取的合法 URL，保留占位以维持后续槽位对齐。
+   */
+  links: string[];
 };
 
 const MAX_CONTENT = 500;
@@ -46,18 +57,42 @@ export function isCjx8PostUrl(url: unknown): boolean {
 }
 
 /**
- * 去标签/折叠空白/限长，并做最小 PII 处理：
- * 评论区常出现「加微信」「看链接」，展示为纯文本虽不可点击，但仍不该原样上屏。
+ * 正文清洗 + 链接提取：内容规则与 normCommentText 完全一致（指纹稳定），
+ * 额外按 `[链接]` 占位顺序提取原始 URL。占位由 `https?://\S+` 生成，
+ * 这里逐 token 对齐提取：token 内没有合法 URL 时留空串占位，保证后续 slot 不漂移。
  */
-export function normCommentText(raw: string): string {
-  return stripTags(raw ?? "")
-    .replace(/\u00a0/g, " ")
-    .replace(/https?:\/\/\S+/gi, "[链接]")
+function normalizeComment(raw: string): { content: string; links: string[] } {
+  const stripped = stripTags(raw ?? "").replace(/\u00a0/g, " ");
+  const content = stripped
+    .replace(/https?:\/\/\S+/gi, COMMENT_LINK_PLACEHOLDER)
     .replace(/(?<!\d)1[3-9]\d{9}(?!\d)/g, "1**********")
     .replace(/[ \t]+/g, " ")
     .replace(/\n{3,}/g, "\n\n")
     .trim()
     .slice(0, MAX_CONTENT);
+  const slots = Math.min(countCommentLinkSlots(content), MAX_COMMENT_LINKS);
+  let links: string[] = [];
+  if (slots > 0) {
+    links = [];
+    for (const match of stripped.matchAll(/https?:\/\/\S+/gi)) {
+      links.push(extractCommentUrls(match[0])[0] ?? "");
+      if (links.length >= slots) break;
+    }
+  }
+  return { content, links };
+}
+
+/**
+ * 去标签/折叠空白/限长，并做最小 PII 处理：
+ * 评论区常出现「加微信」「看链接」，展示为纯文本虽不可点击，但仍不该原样上屏。
+ */
+export function normCommentText(raw: string): string {
+  return normalizeComment(raw).content;
+}
+
+/** 解析评论正文并同时返回其中出现的原始链接（与 `[链接]` 占位顺序一致） */
+export function parseCommentText(raw: string): { content: string; links: string[] } {
+  return normalizeComment(raw);
 }
 
 /** 上游只有「MM-DD HH:mm」，用帖子时间/当前年份补全；解析不了返回 undefined */
@@ -142,7 +177,7 @@ export function parseComments(
     const quoteNode = body.find("blockquote").first();
     const quote = quoteNode.length ? normCommentText(quoteNode.text()) : "";
     if (quoteNode.length) quoteNode.remove();
-    const content = normCommentText(body.text());
+    const { content, links } = parseCommentText(body.text());
 
     const createdAt = combineCommentTime(timeText, opts.postPublishedAt, opts.now);
     if (!content || !createdAt) return;
@@ -158,6 +193,7 @@ export function parseComments(
       quote,
       isAuthor,
       sourceId: commentFingerprint(author, createdAt, content),
+      links,
     });
   });
 

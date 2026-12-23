@@ -1638,6 +1638,13 @@ ol {
   word-break: break-word;
 }
 
+/* 评论正文内的转化链接（slot 还原的 <a>），与帖子主 CTA 按钮区隔离 */
+.comment-body .comment-link {
+  color: var(--color-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
 /* 上游站点导入的评论：引用块 + 来源声明 */
 .comment-upstream {
   border-left: 2px solid var(--color-primary);

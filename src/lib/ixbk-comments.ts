@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import * as cheerio from "cheerio";
 import { stripTags } from "./html.ts";
-import { normCommentText } from "./cjx8-comments.ts";
+import { normCommentText, parseCommentText } from "./cjx8-comments.ts";
 
 /**
  * 解析线报酷（news.ixbk.net）详情页评论区。
@@ -50,6 +50,8 @@ export type IxbkComment = {
   isAuthor: boolean;
   /** 稳定指纹，配合 comments 表的 (post_id, source, source_id) 唯一索引去重 */
   sourceId: string;
+  /** 与 `[链接]` 占位顺序对齐的原始链接（空串表示该占位内没有可提取的合法 URL） */
+  links: string[];
 };
 
 const MAX_TOP_COMMENTS = 30;
@@ -82,9 +84,10 @@ function fingerprint(author: string, createdAt: string, content: string, quote: 
     .slice(0, 16);
 }
 
-/** 评论正文清洗：先去站方助手提示，再去标签/脱敏/限长 */
-function cleanComment(html: string): string {
-  return normCommentText(stripTags(html ?? "")).slice(0, MAX_CONTENT);
+/** 评论正文清洗（先剔除站方助手提示，再走 cjx8 同款脱敏/限长规则）并提取正文链接 */
+function cleanComment(html: string): { content: string; links: string[] } {
+  const parsed = parseCommentText(stripTags(html ?? ""));
+  return { content: parsed.content.slice(0, MAX_CONTENT), links: parsed.links };
 }
 
 /**
@@ -119,7 +122,7 @@ export function parseIxbkComments(html: string): IxbkComment[] {
       bodyClone.find(".c-dianping").remove();
       // 站方 AI 助手提示也可能直接挂在 `.c-neirong` 下（不只是楼中楼里），必须一并剔除
       bodyClone.find(".tishi").remove();
-      const content = cleanComment(bodyClone.html() ?? "");
+      const { content, links } = cleanComment(bodyClone.html() ?? "");
       if (createdAt && content) {
         const key = `${author}|${createdAt}|${content}`;
         if (!seen.has(key)) {
@@ -131,6 +134,7 @@ export function parseIxbkComments(html: string): IxbkComment[] {
             quote: "",
             isAuthor,
             sourceId: fingerprint(author, createdAt, content, ""),
+            links,
           });
         }
       }
@@ -152,7 +156,7 @@ export function parseIxbkComments(html: string): IxbkComment[] {
           const rTime = normCommentStamp(r.find(".dianpingshijian").first().text());
           const replyClone = r.find(".dianpingneirong").first().clone();
           replyClone.find(".tishi").remove();
-          const rContent = cleanComment(replyClone.html() ?? "");
+          const { content: rContent, links: rLinks } = cleanComment(replyClone.html() ?? "");
           if (!rTime || !rContent) return;
           const key = `${rAuthor}|${rTime}|${rContent}|${parentLabel}`;
           if (seen.has(key)) return;
@@ -164,6 +168,7 @@ export function parseIxbkComments(html: string): IxbkComment[] {
             quote: parentLabel,
             isAuthor: false,
             sourceId: fingerprint(rAuthor, rTime, rContent, parentLabel),
+            links: rLinks,
           });
         });
     });

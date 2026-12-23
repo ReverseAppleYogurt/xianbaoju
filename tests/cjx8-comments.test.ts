@@ -111,3 +111,53 @@ test("cjx8 评论：正文去噪与长度上限", () => {
   assert.equal(long.length, 500);
   assert.equal(parseComments("<div></div>").length, 0);
 });
+
+test("cjx8 评论：正文内 URL 原位替换为 [链接] 并按顺序提取到 links", () => {
+  const html = `
+  <div class="comment-list">
+    <div class="comment-item">
+      <div class="comment-avatar">甲</div>
+      <div>
+        <div class="comment-info">甲同学 <span class="comment-time">11-09 20:30</span></div>
+        <div class="comment-content"><p>看这个 https://item.jd.com/100.html 和 https://u.jd.com/abc 冲</p></div>
+      </div>
+    </div>
+  </div>`;
+  const [c] = parseComments(html, {
+    postPublishedAt: "2026-11-09 20:15:05",
+    now: Date.UTC(2026, 10, 9, 13, 0),
+  });
+  assert.equal(c.content, "看这个 [链接] 和 [链接] 冲");
+  assert.deepEqual(c.links, ["https://item.jd.com/100.html", "https://u.jd.com/abc"]);
+
+  // 原有纯文本评论不产生 links，指纹口径不变
+  const plain = parseComments(FIXTURE, {
+    postPublishedAt: "2026-11-09 20:15:05",
+    now: Date.UTC(2026, 10, 9, 13, 0),
+  });
+  for (const item of plain) assert.deepEqual(item.links, []);
+  assert.match(plain[0].sourceId, /^[0-9a-f]{16}$/);
+});
+
+test("cjx8 评论：不可提取的 URL token 保留空串占位，后续链接 slot 不漂移", () => {
+  const html = `<div class="comment-item"><div class="comment-info">丙 <span class="comment-time">11-09 20:30</span></div><div class="comment-content">https://中文 后面才是 https://u.jd.com/abc</div></div>`;
+  const [c] = parseComments(html, {
+    postPublishedAt: "2026-11-09 20:15:05",
+    now: Date.UTC(2026, 10, 9, 13, 0),
+  });
+  assert.equal(c.content, "[链接] 后面才是 [链接]");
+  assert.deepEqual(c.links, ["", "https://u.jd.com/abc"]);
+});
+
+test("cjx8 评论：链接被截断到正文占位槽数量之内", () => {
+  const long = `https://u.jd.com/${"a".repeat(30)}`;
+  const html = `<div class="comment-item"><div class="comment-info">乙 <span class="comment-time">11-09 20:30</span></div><div class="comment-content">${"字".repeat(495)} ${long}</div></div>`;
+  const [c] = parseComments(html, {
+    postPublishedAt: "2026-11-09 20:15:05",
+    now: Date.UTC(2026, 10, 9, 13, 0),
+  });
+  assert.ok(c.content.length <= 500);
+  // 占位被 500 字截断掉时不应保留无槽位可映射的链接
+  const slots = (c.content.match(/\[链接\]/g) ?? []).length;
+  assert.equal(c.links.length, slots);
+});

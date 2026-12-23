@@ -26,6 +26,7 @@ npm run db:stats                                      # 帖数/源数/最近采�
 5. **转链行原地更新而不是新插**：同 `(post_id, stripTrackingParams(raw_url))` 命中已有行则 `UPDATE target_url/label/provider`（`ingest.ts:367-385`），`post_links` 表没有唯一索引，幂等靠应用层归一化。
 6. **相似标题去重阈值 0.82**（`ingest.ts:198-215`，`findDuplicate(..., 0.82)`，候选池 = 最近 300 条 ∪ FTS 召回）。降低阈值会误杀不同商品的帖。
 7. 采集侧一次转链预算 5s（`ingest.ts:360`，`budgetMs: 5_000`）；联盟侧总预算 8s 是 `affiliate.ts` 的默认值，两者不要互相覆盖。
+8. **上游评论链接**：`saveUpstreamComments` 写入/补写评论的 `comment_links` 槽位（按 `[链接]` 占位顺序），并对整帖合并跑一次评论转链（预算 3s，未配置平台零请求）；只写 `comment_links`，不写 `post_links`。存量回补用 `scripts/comment-links-backfill.mjs`（默认 dry-run；cjx8 需 `--allow-cjx8-fetch` 显式放开熔断）；`CJX8_DETAIL_FETCH_DISABLED=1` 与实时采集不再回访 cjx8 详情页的熔断口径不变。
 
 ## 已知坑
 

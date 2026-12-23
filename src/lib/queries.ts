@@ -10,6 +10,7 @@ import {
   runWithChanges,
 } from "./db";
 import { convertAndStoreAffiliateLinks, INGEST_AFFILIATE_BUDGET_MS } from "./affiliate-store.ts";
+import { getCommentLinksByCommentIds } from "./comment-link-store";
 import { cached, invalidateReadCache } from "./cache";
 import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./stat";
 import { classifyClickHuman, crawlerBrand, isExcludedStatIp } from "./stat-collect";
@@ -385,7 +386,13 @@ export async function getComments(postId: number, limit = 200): Promise<CommentR
      ORDER BY created_at DESC, id DESC LIMIT ?`,
     [postId, limit]
   );
-  return rows.reverse();
+  rows.reverse();
+  // 评论正文内链接（独立表 comment_links，不影响 post_links / 主 CTA）
+  const linksByComment = await getCommentLinksByCommentIds(rows.map((row) => Number(row.id)));
+  for (const row of rows) {
+    row.links = linksByComment.get(Number(row.id)) ?? [];
+  }
+  return rows;
 }
 
 export async function getRelated(postId: number, channelId: number, limit = 6) {
@@ -772,8 +779,22 @@ export async function addCommentIfNotRecent(
   content: string,
   minutes = 10
 ): Promise<boolean> {
+  const outcome = await addCommentIfNotRecentWithId(postId, author, content, minutes);
+  return outcome.ok;
+}
+
+/**
+ * 同 addCommentIfNotRecent，但同时返回新评论 id（供评论链接表 comment_links 挂载）。
+ * 去重窗口内未写入时返回 { ok: false, id: 0 }。
+ */
+export async function addCommentIfNotRecentWithId(
+  postId: number,
+  author: string,
+  content: string,
+  minutes = 10
+): Promise<{ ok: boolean; id: number }> {
   const store = await getStore();
-  const inserted = store.compat.raw.transaction(() => {
+  const outcome = store.compat.raw.transaction(() => {
     const db = store.compat.raw;
     const row = db
       .prepare(
@@ -781,18 +802,20 @@ export async function addCommentIfNotRecent(
          WHERE post_id = ? AND content = ? AND created_at >= ?`
       )
       .get(postId, content, stampMinutesAgo(minutes)) as { c: number } | undefined;
-    if (Number(row?.c ?? 0) > 0) return false;
+    if (Number(row?.c ?? 0) > 0) return { ok: false, id: 0 };
     db.prepare(
       `INSERT INTO comments (post_id, author, content, status, created_at, source)
        VALUES (?, ?, ?, 'published', ?, 'site')`
     ).run(postId, author || "匿名", content, stampMinutesAgo(0));
-    return true;
+    const inserted = db.prepare(`SELECT last_insert_rowid() AS id`).get() as
+      { id?: number } | undefined;
+    return { ok: true, id: Number(inserted?.id ?? 0) };
   })();
-  if (inserted) {
+  if (outcome.ok) {
     persist(store);
     invalidateReadCache();
   }
-  return inserted;
+  return outcome;
 }
 
 export async function listComments(limit = 100, opts: { source?: string; offset?: number } = {}) {
@@ -1024,6 +1047,7 @@ export async function setCommentStatus(id: number, status: string) {
 }
 
 export async function deleteComment(id: number) {
+  await run(`DELETE FROM comment_links WHERE comment_id = ?`, [id]);
   await run(`DELETE FROM comments WHERE id = ?`, [id]);
 }
 
@@ -1151,6 +1175,7 @@ export async function deletePost(id: number) {
   await run(`DELETE FROM push_logs WHERE post_id = ?`, [id]);
   await run(`DELETE FROM post_links WHERE post_id = ?`, [id]);
   await run(`DELETE FROM post_images WHERE post_id = ?`, [id]);
+  await run(`DELETE FROM comment_links WHERE post_id = ?`, [id]);
   await run(`DELETE FROM comments WHERE post_id = ?`, [id]);
   await run(`DELETE FROM posts WHERE id = ?`, [id]);
 }

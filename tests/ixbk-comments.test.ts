@@ -155,4 +155,39 @@ test("ixbk 评论：站方助手提示直接挂在正文里时也要剔除", () 
   assert.equal(c.content, "276483859");
   assert.ok(!c.content.includes("智能AI助手"));
   assert.ok(!c.content.includes("u.jd.com"));
+  assert.deepEqual(c.links, []);
+});
+
+test("ixbk 评论：正文里的用户链接按占位顺序提取，站方 .tishi 链接不进入 links", () => {
+  const html = `
+  <div id="comment"><div class="comment-list"><div class="ul">
+    <div class="li"><div class="clbody">
+      <div class="cinfo"><span class="author"><a>白菜</a></span><span class="c-time">2026-11-14 21:00:00</span></div>
+      <div class="c-neirong">领券 https://u.jd.com/abc 下单 <a href="https://p.pinduoduo.com/xyz">https://p.pinduoduo.com/xyz</a><div class="tishi">已转链接 <a href="https://u.jd.com/tishi">https://u.jd.com/tishi</a></div></div>
+    </div></div>
+  </div></div></div>`;
+  const [c] = parseIxbkComments(html);
+  assert.equal(c.content, "领券 [链接] 下单 [链接]");
+  assert.deepEqual(c.links, ["https://u.jd.com/abc", "https://p.pinduoduo.com/xyz"]);
+  assert.ok(!c.links.includes("https://u.jd.com/tishi"));
+});
+
+test("ixbk 评论：楼中楼回复的链接独立归属，不与父评论混在一起", () => {
+  const html = `
+  <div id="comment"><div class="comment-list"><div class="ul">
+    <div class="li"><div class="clbody">
+      <div class="cinfo"><span class="author"><a>楼主</a></span><span class="c-time">2026-11-14 21:00:00</span></div>
+      <div class="c-neirong">主评论 https://u.jd.com/parent
+        <div class="c-dianping">
+          <span class="dianpingming"><a>路人</a></span>
+          <span class="dianpingshijian">2026-11-14 21:05:00</span>
+          <div class="dianpingneirong">回复里补一个 https://item.jd.com/200.html</div>
+        </div>
+      </div>
+    </div></div>
+  </div></div></div>`;
+  const list = parseIxbkComments(html);
+  assert.equal(list.length, 2);
+  assert.deepEqual(list[0].links, ["https://u.jd.com/parent"]);
+  assert.deepEqual(list[1].links, ["https://item.jd.com/200.html"]);
 });
