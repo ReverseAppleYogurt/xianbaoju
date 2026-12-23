@@ -19,6 +19,8 @@ ARG NPM_REGISTRY=https://registry.npmjs.org
 # 固定到可达的 npmmirror 镜像，避免构建卡在 epoll 等待 45 分钟。
 ENV npm_config_disturl=https://npmmirror.com/mirrors/node/
 COPY package.json package-lock.json ./
+# postinstall 兼容脚本必须先于 npm ci 进镜像，否则 domutils@4 入口缺 6 个 helper 重导出
+COPY scripts/patch-domutils-compat.mjs ./scripts/patch-domutils-compat.mjs
 RUN npm config set registry "$NPM_REGISTRY" && npm ci --omit=dev --no-audit --no-fund
 
 FROM node:22-bookworm-slim AS builder
@@ -35,6 +37,7 @@ RUN (sed -i "s|deb.debian.org|$APT_MIRROR|g" /etc/apt/sources.list.d/debian.sour
 ARG NPM_REGISTRY=https://registry.npmjs.org
 ENV npm_config_disturl=https://npmmirror.com/mirrors/node/
 COPY package.json package-lock.json ./
+COPY scripts/patch-domutils-compat.mjs ./scripts/patch-domutils-compat.mjs
 RUN npm config set registry "$NPM_REGISTRY" && npm ci --no-audit --no-fund
 COPY . .
 ENV NEXT_TELEMETRY_DISABLED=1
