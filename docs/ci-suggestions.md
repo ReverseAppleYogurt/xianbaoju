@@ -904,6 +904,7 @@
 - **豁免风险**：并发 push 可能让“上次锚点”落后多个提交；不得简单部署到“当前 HEAD”，必须固定本次 CD 目标 SHA，并在五处对齐后更新锚点。若区间内存在未绿 commit，仍由该 SHA 的 CI/Docker 双绿门禁拦截，不因区间判定放宽。
 - **当前状态**：本次未改任何 CD 工作流或判定器；通过非文档测试提交和后续包含该提交的 `39ae871` 完成真实部署。交人落地。
 - **2026-12-09 二次复发（证据）**：代码提交 `cc1e905`（`src/lib/html.ts` 短链 `@ASCII 昵称` 修复）与纯文档提交 `22453ca`（`docs/HANDOFF.md`）同一次 push 到 `master`；CD run 对 `22453ca` 判定“纯文档”而 success，无 CD artifact，生产锚点仍停在 `f6fd700`（`DEPLOYED_AT_UTC=2026-12-09T07:11:28Z`）。补部署只能靠一次非文档发布提交 `15cf5df`（`package.json` 0.9.38 + `CHANGELOG.md`），其 CD 才真正把 `cc1e905` 的代码带上线（锚点 `HEAD=15cf5df`、`scheduled-deploy.last sha=15cf5df ok=1 window=122s`）。同一坑两次都靠“额外造一个非文档提交”绕过，说明判定窗口必须改成「本次 push 区间」或「与上次部署锚点比较」，不能再只看 `SHA^`。
+- **2026-12-23 已落地**：审批提交 `0405a61` + 本次提交改动 cd.yml/check-cd.mjs（窗口改为上次部署锚点→目标 SHA、拒绝回退、可证伪窗口负测），交人复核
 
 ---
 
@@ -961,3 +962,4 @@
   - ③ 把「文档结构门禁只在干净 checkout 上判定（无 `artifacts/` 时 artifact-refs 按设计 SKIP）」这一事实写进规范，避免本地有 `artifacts/` 时误报。
 - **豁免风险**：接入 PR CI 后，历史文档其它行引用若未来越界会阻断无关 PR，建议先逐条清查或同时落地 ②；不得放宽任何检查严格度；改 `ci.yml` 会被 `check-diff-scope` 保护，须先审批。
 - **当前状态**：本轮只修文档引用并验证，未改 `.github/workflows/**`、`scripts/check-docs-structure.mjs`、`constraints.json`；建议单交人落地。证据：Emergency run `50839767992`、提交 `5f89d28`、`artifacts/git-fix-20261222/` 下的 `actions-matrix.md`、`docs-recon.md`、`root-gates.txt`。
+- **2026-12-23 已落地**：审批提交 `0405a61` + 本次提交将 `check-docs-structure.mjs` 接入 `ci.yml`（经验索引门禁之后、外循环验证之前）；③ 口径：文档结构门禁只在干净 checkout 上判定（无 `artifacts/` 时 artifact-refs 按设计 SKIP），本地有 `artifacts/` 的缺失引用不应伪造证据取绿

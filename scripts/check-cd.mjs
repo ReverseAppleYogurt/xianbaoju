@@ -11,10 +11,12 @@
  *   node scripts/check-cd.mjs --json
  *   node scripts/check-cd.mjs --out artifacts/cd-check.json
  *   node scripts/check-cd.mjs --self-test          # 内存 _BAD_ 反例，不写临时文件
+ *   node scripts/check-cd.mjs --window <last> <sha> # 普通 Node+git：判定锚点..目标 SHA 窗口（最后一行 decision=...）
  *
- * 退出码：0 = PASS；1 = 断言失败或自测漏检；2 = cd.yml 缺失/不可读。
+ * 退出码：0 = PASS；1 = 断言失败或自测漏检；2 = cd.yml 缺失/不可读，或 --window 判定 reject。
  */
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -88,6 +90,144 @@ function stripComments(src) {
     out += ch;
   }
   return out;
+}
+
+// #52：CD 部署窗口判定（上次成功部署锚点 -> 本次目标 SHA）。
+// 文档口径与旧 cd.yml grep '^(docs/|[^/]+\.md$)' 逐字一致：docs/ 下任意路径或顶层 *.md。
+const HEX40_RE = /^[0-9a-f]{40}$/;
+const DOC_FILE_RE = /^(?:docs\/|[^/]+\.md$)/;
+const WINDOW_REASON_TEXT = {
+  invalid_sha: "锚点或目标 SHA 不是 40 位小写十六进制",
+  "already-deployed": "上次部署锚点已等于目标 SHA，视为已部署",
+  anchor_not_ancestor: "上次部署锚点不是目标 SHA 的祖先（疑似回退/分叉）",
+  git_error: "git 查询窗口失败（fail-closed）",
+  "empty-window": "锚点..目标 SHA 区间无文件改动（空提交/空区间）",
+  "docs-only": "区间内全部为文档文件，跳过部署",
+  "runtime-changes": "区间内存在非文档（运行时）文件，必须部署",
+};
+
+/** 纯函数：按文档口径把窗口内文件分为文档与非文档（去空行、去重、排序）。 */
+function classifyWindowFiles(files) {
+  const all = [
+    ...new Set(
+      (Array.isArray(files) ? files : [])
+        .map((f) => String(f).trim().replace(/\\/g, "/"))
+        .filter(Boolean)
+    ),
+  ].sort();
+  const docs = all.filter((f) => DOC_FILE_RE.test(f));
+  const runtime = all.filter((f) => !DOC_FILE_RE.test(f));
+  return { all, docs, runtime };
+}
+
+/** 纯函数：窗口判定唯一真值源；自测与 --window 实跑共用，避免两套口径。 */
+function windowVerdict({ last, sha, isAncestor, commitFiles = null, files = null } = {}) {
+  const allFiles = Array.isArray(files) ? files : (commitFiles || []).flat();
+  const classified = classifyWindowFiles(allFiles);
+  const base = { ...classified, rejectKind: "", reason: "" };
+  if (!HEX40_RE.test(String(last || "")) || !HEX40_RE.test(String(sha || ""))) {
+    return { ...base, decision: "reject", rejectKind: "invalid_sha", reason: "invalid_sha" };
+  }
+  if (last === sha) {
+    return { ...base, decision: "skip", reason: "already-deployed" };
+  }
+  if (!isAncestor) {
+    return {
+      ...base,
+      decision: "reject",
+      rejectKind: "anchor_not_ancestor",
+      reason: "anchor_not_ancestor",
+    };
+  }
+  if (classified.all.length === 0) {
+    return { ...base, decision: "skip", reason: "empty-window" };
+  }
+  if (classified.runtime.length === 0) {
+    return { ...base, decision: "skip", reason: "docs-only" };
+  }
+  return { ...base, decision: "deploy", reason: "runtime-changes" };
+}
+
+function gitRead(args, cwd) {
+  const r = spawnSync("git", ["-c", "core.quotepath=false", ...args], {
+    cwd,
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  return {
+    status: typeof r.status === "number" ? r.status : 1,
+    stdout: r.stdout || "",
+    stderr: r.stderr || "",
+    error: r.error || null,
+  };
+}
+
+function splitLines(value) {
+  return String(value || "")
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean);
+}
+
+/** --window <last> <sha>：输出窗口日志，最后一行固定 decision=skip|deploy|reject。 */
+function runWindowMode(lastArg, shaArg, cwd = process.cwd()) {
+  const log = (line) => console.log(line);
+  const last = String(lastArg || "");
+  const sha = String(shaArg || "");
+  const reject = (kind, lines = []) => {
+    for (const line of lines) log(line);
+    log(`window_reject=${kind}`);
+    log(`decision_reason=${kind} ${WINDOW_REASON_TEXT[kind] || ""}`.trim());
+    log("decision=reject");
+    return 2;
+  };
+  if (!HEX40_RE.test(last) || !HEX40_RE.test(sha)) {
+    return reject("invalid_sha", [
+      `last_anchor=${last || "missing"}`,
+      `target_sha=${sha || "missing"}`,
+    ]);
+  }
+  log(`last_anchor=${last}`);
+  log(`target_sha=${sha}`);
+  if (last === sha) {
+    const v = windowVerdict({ last, sha, isAncestor: true, files: [] });
+    log("window_commits=0");
+    log(`decision_reason=${v.reason} ${WINDOW_REASON_TEXT[v.reason]}`);
+    log("decision=skip");
+    return 0;
+  }
+  const anc = gitRead(["merge-base", "--is-ancestor", last, sha], cwd);
+  if (anc.status === 1) {
+    return reject("anchor_not_ancestor", ["window_probe=merge-base rc=1"]);
+  }
+  if (anc.status !== 0) {
+    return reject("git_error", [`git_stderr=${anc.stderr.trim() || "merge-base failed"}`]);
+  }
+  const logRes = gitRead(["log", "--first-parent", "--format=%H %s", `${last}..${sha}`], cwd);
+  if (logRes.status !== 0) {
+    return reject("git_error", [`git_stderr=${logRes.stderr.trim() || "git log failed"}`]);
+  }
+  const commits = splitLines(logRes.stdout);
+  log(`window_commits=${commits.length}`);
+  for (const commit of commits) log(`window_commit=${commit}`);
+  const filesRes = gitRead(
+    ["log", "--first-parent", "--format=", "--name-only", `${last}..${sha}`],
+    cwd
+  );
+  if (filesRes.status !== 0) {
+    return reject("git_error", [
+      `git_stderr=${filesRes.stderr.trim() || "git log --name-only failed"}`,
+    ]);
+  }
+  const files = splitLines(filesRes.stdout);
+  const v = windowVerdict({ last, sha, isAncestor: true, files });
+  log(`window_files=${v.all.length}`);
+  log(`window_runtime_files=${v.runtime.length}`);
+  for (const file of v.runtime) log(`window_runtime_file=${file}`);
+  for (const file of v.docs) log(`window_doc_file=${file}`);
+  log(`decision_reason=${v.reason} ${WINDOW_REASON_TEXT[v.reason]}`);
+  log(`decision=${v.decision}`);
+  return 0;
 }
 
 function indentOf(line) {
@@ -199,6 +339,76 @@ function runChecks(raw) {
         /success/i.test(w)
     ),
     "需在同 SHA 上同时校验 CI 与 Docker 的 conclusion=success"
+  );
+
+  // #52：纯文档/空提交判定窗口必须是「上次部署锚点 -> 目标 SHA」，不能退回 ${SHA}^ 只看最新提交。
+  const docsStep = getBlock(lines, /^\s*-\s*name:\s*纯文档\s*\/\s*空提交判定/);
+  const docsText = docsStep.text;
+  const docsLines = docsText.split(/\r?\n/);
+  const docsSecretNames = ["DEPLOY_SSH_KEY", "DEPLOY_HOST", "DEPLOY_USER", "DEPLOY_KNOWN_HOSTS"];
+  const missingDocsSecrets = docsSecretNames.filter(
+    (name) => !new RegExp(`secrets\\.${name}\\b`).test(docsText)
+  );
+  const anchorReadLine = docsLines.find(
+    (line) =>
+      /\bssh\b/.test(line) && line.includes("/srv/xianbaoju/.deploy-anchor") && /\bcat\b/.test(line)
+  );
+  const anchorValidateRe = /grep -Eq '\^\[0-9a-f\]\{40\}\$'[\s\S]{0,200}?exit\s+1/;
+  const anchorOk =
+    docsStep.header >= 0 &&
+    Boolean(anchorReadLine) &&
+    docsText.includes("HEAD=\\([0-9a-f]\\{40\\}") &&
+    /chmod 600 "\$key"/.test(docsText) &&
+    missingDocsSecrets.length === 0 &&
+    anchorValidateRe.test(docsText);
+  check(
+    "cd-window-last-anchor",
+    anchorOk,
+    anchorOk
+      ? "docs step 用同款临时 key 0600 SSH 只读 .deploy-anchor 解析 HEAD=<40hex>，缺失/非法 exit 1"
+      : `docs 窗口锚点不合规（step=${docsStep.header >= 0} 缺失secrets=${missingDocsSecrets.join(",") || "无"} ssh读锚点=${Boolean(anchorReadLine)}）`
+  );
+  const caseArm = (armRe) => {
+    const idx = docsLines.findIndex((line) => armRe.test(line));
+    if (idx < 0) return null;
+    const arm = [docsLines[idx]];
+    for (let i = idx + 1; i < docsLines.length; i += 1) {
+      arm.push(docsLines[i]);
+      if (/^\s*;;\s*$/.test(docsLines[i])) break;
+    }
+    return arm;
+  };
+  const skipArm = caseArm(/^\s*decision=skip\)\s*$/);
+  const deployArm = caseArm(/^\s*decision=deploy\)\s*$/);
+  const rejectArm = caseArm(/^\s*decision=reject\)\s*$/);
+  const defaultArm = caseArm(/^\s*\*\)\s*$/);
+  const armHasExit = (arm) => Boolean(arm && arm.some((line) => /\bexit\s+1\b/.test(line)));
+  const skipWriteRe = /echo\s+["']skip=true["']\s*>>\s*["']?\$\{?GITHUB_OUTPUT\}?["']?/;
+  const skipWriteLines = docsLines.filter((line) => skipWriteRe.test(line));
+  const skipWriteInArm = Boolean(skipArm && skipArm.some((line) => skipWriteRe.test(line)));
+  const callsWindow = /node\s+scripts\/check-cd\.mjs\s+--window\s+"\$LAST"\s+"\$SHA"/.test(
+    docsText
+  );
+  const decisionFromTail = /decision=\$\([^\n]*decision_out[^\n]*tail\s+-n\s+1\s*\)/.test(docsText);
+  const usesParentWindow =
+    /git\s+rev-parse[^\n]*\^/.test(docsText) || /diff[^\n]*--name-only/.test(docsText);
+  const decisionOk =
+    docsStep.header >= 0 &&
+    callsWindow &&
+    decisionFromTail &&
+    !usesParentWindow &&
+    skipWriteLines.length === 1 &&
+    skipWriteInArm &&
+    Boolean(skipArm) &&
+    Boolean(deployArm) &&
+    armHasExit(rejectArm) &&
+    armHasExit(defaultArm);
+  check(
+    "cd-window-decision",
+    decisionOk,
+    decisionOk
+      ? "docs step 调 check-cd.mjs --window LAST SHA，仅 decision=skip 写 skip=true，deploy 继续、reject/未知 exit 1"
+      : `docs 窗口判定接线不合规（step=${docsStep.header >= 0} --window=${callsWindow} 读末行=${decisionFromTail} 旧父提交窗口=${usesParentWindow} skip写入=${skipWriteLines.length} 在skip分支=${skipWriteInArm} reject失败=${armHasExit(rejectArm)} 未知失败=${armHasExit(defaultArm)}）`
   );
 
   const concurrency = getBlock(lines, /^\s*concurrency\s*:/);
@@ -492,6 +702,64 @@ const GOOD = [
   "            RESULT=$(gh api \"repos/$GITHUB_REPOSITORY/actions/workflows/$WF/runs?head_sha=$SHA\" --jq '.workflow_runs[0].conclusion')",
   '            [ "$RESULT" = "success" ] || exit 1',
   "          done",
+  "      - name: 纯文档 / 空提交判定",
+  "        id: docs",
+  "        env:",
+  "          SHA: ${{ steps.target.outputs.sha }}",
+  "          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}",
+  "          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}",
+  "          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}",
+  "          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}",
+  "        run: |",
+  "          set -euo pipefail",
+  '          : "${DEPLOY_SSH_KEY:?DEPLOY_SSH_KEY 未配置}"',
+  '          : "${DEPLOY_HOST:?DEPLOY_HOST 未配置}"',
+  '          : "${DEPLOY_USER:?DEPLOY_USER 未配置}"',
+  '          key="$RUNNER_TEMP/xbj-docs-key"',
+  '          kh="$RUNNER_TEMP/xbj-docs-known-hosts"',
+  '          (umask 077; printf \'%s\\n\' "$DEPLOY_SSH_KEY" > "$key")',
+  '          chmod 600 "$key"',
+  '          trap \'rm -f "$key" "$kh"\' EXIT',
+  '          ssh_opts=(-i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15)',
+  '          if [ -n "${DEPLOY_KNOWN_HOSTS:-}" ]; then',
+  '            (umask 077; printf \'%s\\n\' "$DEPLOY_KNOWN_HOSTS" > "$kh")',
+  '            chmod 600 "$kh"',
+  '            ssh_opts+=(-o UserKnownHostsFile="$kh" -o StrictHostKeyChecking=yes)',
+  "          else",
+  "            ssh_opts+=(-o StrictHostKeyChecking=accept-new)",
+  "          fi",
+  '          remote="${DEPLOY_USER}@${DEPLOY_HOST}"',
+  '          anchor_raw=$(ssh "${ssh_opts[@]}" "$remote" "cat /srv/xianbaoju/.deploy-anchor" 2>/dev/null || true)',
+  "          LAST=$(printf '%s\\n' \"$anchor_raw\" | sed -n 's/^HEAD=\\([0-9a-f]\\{40\\}\\).*/\\1/p' | head -n 1)",
+  "          if ! printf '%s' \"$LAST\" | grep -Eq '^[0-9a-f]{40}$'; then",
+  '            echo "::error::无法读取上次部署锚点 HEAD=<40hex>，拒绝猜测窗口"',
+  "            exit 1",
+  "          fi",
+  '          echo "last_anchor=$LAST target_sha=$SHA"',
+  "          set +e",
+  '          decision_out=$(node scripts/check-cd.mjs --window "$LAST" "$SHA" 2>&1)',
+  "          decision_rc=$?",
+  "          set -e",
+  "          printf '%s\\n' \"$decision_out\"",
+  "          decision=$(printf '%s\\n' \"$decision_out\" | tail -n 1)",
+  '          case "$decision" in',
+  "            decision=skip)",
+  '              [ "$decision_rc" -eq 0 ] || { echo "::error::skip rc=$decision_rc"; exit 1; }',
+  '              echo "skip=true" >> "$GITHUB_OUTPUT"',
+  "              ;;",
+  "            decision=deploy)",
+  '              [ "$decision_rc" -eq 0 ] || { echo "::error::deploy rc=$decision_rc"; exit 1; }',
+  '              echo "::notice::窗口判定=deploy target_sha=$SHA"',
+  "              ;;",
+  "            decision=reject)",
+  '              echo "::error::窗口判定=reject target_sha=$SHA"',
+  "              exit 1",
+  "              ;;",
+  "            *)",
+  '              echo "::error::未知窗口判定 decision=$decision rc=$decision_rc"',
+  "              exit 1",
+  "              ;;",
+  "          esac",
   "      - name: 打包",
   "        env:",
   "          DEPLOY_PACKAGE_HMAC: ${{ secrets.DEPLOY_PACKAGE_HMAC }}",
@@ -577,7 +845,7 @@ const BAD_CASES = [
   ["exclude-git", (s) => s.replace(":(exclude).git", ":(exclude).vscode")],
   [
     "secrets-deploy",
-    (s) => s.replace("DEPLOY_USER: ${{ secrets.DEPLOY_USER }}", "DEPLOY_USER: deploy"),
+    (s) => s.replaceAll("DEPLOY_USER: ${{ secrets.DEPLOY_USER }}", "DEPLOY_USER: deploy"),
   ],
   ["no-hardcoded-key", (s) => `${s}\n          KEY: '-----BEGIN OPENSSH PRIVATE KEY-----'\n`],
   ["no-hardcoded-ip", (s) => `${s}\n          HOST: 43.143.21.3\n`],
@@ -721,6 +989,136 @@ const BAD_CASES = [
   ["package-hmac", (s) => s.replace(HMAC_RUNNER_NEEDLE, 'openssl dgst -sha256 "$PKG"')],
   ["package-entry-guard", (s) => s.replace(PACKAGE_PATH_GUARD_NEEDLE, "'(^|/)data(/|$)'")],
   ["package-entry-guard", (s) => s.replace("grep -Eq '^[lh]'", "grep -Eq '^zz'")],
+  // #52：窗口判定接线反例（恢复父提交窗口 / 删 --window / skip 无条件或反向 / 删 reject 失败路径 / 锚点弱化）
+  [
+    "cd-window-decision",
+    (s) =>
+      s.replace(
+        '          echo "last_anchor=$LAST target_sha=$SHA"',
+        '          parent=$(git rev-parse "${SHA}^" 2>/dev/null || true)\n          echo "last_anchor=$LAST target_sha=$SHA"'
+      ),
+  ],
+  [
+    "cd-window-decision",
+    (s) => s.replace('node scripts/check-cd.mjs --window "$LAST" "$SHA"', "true"),
+  ],
+  [
+    "cd-window-decision",
+    (s) =>
+      s.replace(
+        '          set -euo pipefail\n          : "${DEPLOY_SSH_KEY:?DEPLOY_SSH_KEY 未配置}"',
+        '          set -euo pipefail\n          echo "skip=true" >> "$GITHUB_OUTPUT"\n          : "${DEPLOY_SSH_KEY:?DEPLOY_SSH_KEY 未配置}"'
+      ),
+  ],
+  [
+    "cd-window-decision",
+    (s) => s.replace("            decision=skip)", "            decision=never)"),
+  ],
+  [
+    "cd-window-decision",
+    (s) =>
+      s.replace(
+        "          decision=$(printf '%s\\n' \"$decision_out\" | tail -n 1)",
+        "          decision=decision=skip"
+      ),
+  ],
+  [
+    "cd-window-decision",
+    (s) =>
+      s.replace(
+        '              echo "::error::窗口判定=reject target_sha=$SHA"\n              exit 1',
+        '              echo "::error::窗口判定=reject target_sha=$SHA"'
+      ),
+  ],
+  [
+    "cd-window-last-anchor",
+    (s) => s.replace('"cat /srv/xianbaoju/.deploy-anchor"', '"cat /srv/xianbaoju/other-anchor"'),
+  ],
+  [
+    "cd-window-last-anchor",
+    (s) =>
+      s.replace(
+        '            echo "::error::无法读取上次部署锚点 HEAD=<40hex>，拒绝猜测窗口"\n            exit 1',
+        '            echo "::error::无法读取上次部署锚点 HEAD=<40hex>，拒绝猜测窗口"'
+      ),
+  ],
+  [
+    "cd-window-last-anchor",
+    (s) => s.replace("s/^HEAD=\\([0-9a-f]\\{40\\}\\)", "s/^HEAD=\\([0-9a-f]\\{39\\}\\)"),
+  ],
+];
+
+// #52：窗口判定反例（纯函数 windowVerdict 复用 --window 同一判定路径）。
+const WINDOW_BAD_CASES = [
+  {
+    id: "window-code-then-docs-deploy",
+    input: {
+      last: "1".repeat(40),
+      sha: "3".repeat(40),
+      isAncestor: true,
+      commitFiles: [["src/lib/x.ts"], ["docs/HANDOFF.md"]],
+    },
+    expect: { decision: "deploy", reason: "runtime-changes", runtime: ["src/lib/x.ts"] },
+  },
+  {
+    id: "window-docs-only-skip",
+    input: {
+      last: "1".repeat(40),
+      sha: "3".repeat(40),
+      isAncestor: true,
+      commitFiles: [["docs/HANDOFF.md"], ["README.md"]],
+    },
+    expect: { decision: "skip", reason: "docs-only", runtime: [] },
+  },
+  {
+    id: "window-empty-skip",
+    input: {
+      last: "1".repeat(40),
+      sha: "3".repeat(40),
+      isAncestor: true,
+      commitFiles: [[]],
+    },
+    expect: { decision: "skip", reason: "empty-window", runtime: [] },
+  },
+  {
+    id: "window-anchor-not-ancestor-reject",
+    input: {
+      last: "3".repeat(40),
+      sha: "1".repeat(40),
+      isAncestor: false,
+      commitFiles: [["src/lib/x.ts"]],
+    },
+    expect: {
+      decision: "reject",
+      reason: "anchor_not_ancestor",
+      rejectKind: "anchor_not_ancestor",
+    },
+  },
+  {
+    id: "window-last-equals-sha-skip",
+    input: {
+      last: "2".repeat(40),
+      sha: "2".repeat(40),
+      isAncestor: true,
+      commitFiles: [["src/lib/x.ts"]],
+    },
+    expect: { decision: "skip", reason: "already-deployed" },
+  },
+  {
+    id: "window-nested-md-is-runtime",
+    input: {
+      last: "1".repeat(40),
+      sha: "3".repeat(40),
+      isAncestor: true,
+      commitFiles: [["src/README.md"]],
+    },
+    expect: { decision: "deploy", reason: "runtime-changes", runtime: ["src/README.md"] },
+  },
+  {
+    id: "window-invalid-hex-reject",
+    input: { last: "abc", sha: "3".repeat(40), isAncestor: true, commitFiles: [] },
+    expect: { decision: "reject", reason: "invalid_sha", rejectKind: "invalid_sha" },
+  },
 ];
 
 const DEPLOY_BAD_CASES = [
@@ -1018,7 +1416,27 @@ function runSelfTest() {
     checks.push({ id, ok: hit, detail: hit ? "_BAD_ 反例被抓" : "_BAD_ 反例漏检" });
     if (hit) sudoersCaught += 1;
   }
-  const totalCases = BAD_CASES.length + DEPLOY_BAD_CASES.length + SUDOERS_BAD_CASES.length;
+  let windowCaught = 0;
+  for (const { id, input, expect } of WINDOW_BAD_CASES) {
+    const v = windowVerdict(input);
+    const runtimeOk =
+      !expect.runtime || JSON.stringify(v.runtime) === JSON.stringify(expect.runtime);
+    const hit =
+      v.decision === expect.decision &&
+      v.reason === expect.reason &&
+      (!expect.rejectKind || v.rejectKind === expect.rejectKind) &&
+      runtimeOk;
+    checks.push({
+      id,
+      ok: hit,
+      detail: hit
+        ? `窗口判定 ${v.decision} (${v.reason}) 符合预期`
+        : `窗口判定不符：got=${v.decision}/${v.reason} expect=${expect.decision}/${expect.reason}`,
+    });
+    if (hit) windowCaught += 1;
+  }
+  const totalCases =
+    BAD_CASES.length + DEPLOY_BAD_CASES.length + SUDOERS_BAD_CASES.length + WINDOW_BAD_CASES.length;
   const ok =
     baselineOk &&
     loopbackOk &&
@@ -1026,13 +1444,14 @@ function runSelfTest() {
     sudoersBaselineOk &&
     caught === BAD_CASES.length &&
     deployCaught === DEPLOY_BAD_CASES.length &&
-    sudoersCaught === SUDOERS_BAD_CASES.length;
+    sudoersCaught === SUDOERS_BAD_CASES.length &&
+    windowCaught === WINDOW_BAD_CASES.length;
   const failed = checks.filter((row) => !row.ok).length;
   console.log("CD 门禁自测（内存 _BAD_ 样本，不写盘）");
   for (const row of checks)
     console.log(`${row.ok ? "PASS" : "FAIL"} ${row.id.padEnd(24)} ${row.detail}`);
   console.log(
-    `结果：${ok ? "PASS" : "FAIL"}（反例 ${caught + deployCaught + sudoersCaught}/${totalCases} 被正确捕获）`
+    `结果：${ok ? "PASS" : "FAIL"}（反例 ${caught + deployCaught + sudoersCaught + windowCaught}/${totalCases} 被正确捕获）`
   );
   return { mode: "self-test", ok, failed, checks, baseline };
 }
@@ -1045,6 +1464,10 @@ function persist(evidence) {
 }
 
 function main() {
+  const windowIdx = argv.indexOf("--window");
+  if (windowIdx >= 0) {
+    process.exit(runWindowMode(argv[windowIdx + 1], argv[windowIdx + 2]));
+  }
   if (selfTest) {
     const evidence = runSelfTest();
     if (asJson) console.log(JSON.stringify(evidence, null, 2));

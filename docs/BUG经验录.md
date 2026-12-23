@@ -6347,3 +6347,198 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 - 证据目录与文件（按 Reader 清单）：`artifacts/traffic-audit-20261221/` 5 文件（`final-report.md`、`reader-stats.md`、`reader-logs.md`、`reader-code.md`、`reconcile-clicks.txt`）、`artifacts/traffic-mitigation-20261221/` 8 文件（`final-report.md`、`coder-report.md`、`validator-verdict.md`、`npm-audit-local.json`、`security-audit-cd4fef5.log`、`security-artifacts.json`、`prev-security-run.json`、`security-audit.zip`）、契约三个目录 `artifacts/agent-tasks/traffic-audit-20261221/`、`artifacts/agent-tasks/traffic-mitigation-20261221/`、`artifacts/agent-tasks/exp127-traffic-denoise-20261222/`、校验输出 `artifacts/exp127-traffic-denoise-20261222/contracts-validate.txt`；修复 commit `cd4fef5`、分支 `fix/stat-crawler-denoise-20261221`、docs 分支 `docs/exp127-traffic-denoise-20261222`（本地未合并 master）。
 - 残量/待人类：① Security audit 4 high（cheerio/parse5，跨大版本修复）待人类决定；② 共享 NAT/移动 CGNAT 下同 `(ip, device)` 60s ≥30 不同 path 可能误伤真人，可 `PV_BEHAVIOR_MODE=observe/off` 或阈值调到 40–50，需按 `source='Bot-Profile'` 观测；③ 换 IP/慢速抓取可绕过、窗口状态进程内不跨实例；④ `collectPageview` 无端到端 NextRequest 行为测试、`rateLimit('pv-bot:…')` 与 recordStat 无真实写入往返；⑤ 20 号主站日志缺失、截图时点无法逐秒还原；⑥ `check-docs-structure` 存量假红 `src/app/jump/route.ts` 第 104 行（超出行数 99）未修；⑦ 未改 fail2ban/nginx/国别策略、未上全站验证码、未改依赖；⑧ master 现有最大章号 125，126 在未合并 docs 分支 `docs/exp126-backup-perm-20261221`（83e411b），本轮 127 留出 126 缺口。
+
+## 一百二十八、多轮多 Agent 加速收口：PR #44/#45/#46 全链路、测试接入不改信任根、审批续期、文档合章、cron 加固与 CD 磁盘门禁清理（2026-12-22/23）
+
+### 128.1 开工与多角色分工
+
+- 用户连续指令：读经验记忆与规则 → 多角色 Agent 加速完成待办 → 都批准 → 都上线、多角色继续 → 继续多 agent 加速完成 → 跨账号记录经验。三轮交付均走「只在隔离 worktree 改 → PR → CI/Docker 双绿 → 合并 master → 四路 workflow → CD → 生产真机验收」。
+- 多角色契约（派发前 `validate-agent-task.mjs --dir` 与终态均 PASS）：`artifacts/agent-tasks/pending-scan-20261222/`（5 Reader + 1 Coder + 2 Validator，8/8）、`artifacts/agent-tasks/continue-20261222/`（2 Coder + 2 Validator，4/4）、`artifacts/agent-tasks/complete-20261222/`（3 Coder + 3 Validator，6/6）。实现与校验分离，Validator 独立做可证伪并逐字节恢复。
+- 现场基线：主 checkout 停在 `6c9a9d0` 且带 3 个并发脏文件（`docs/features/home.md`、`src/app/(site)/page.tsx`、`tests/seo-geo.test.ts`），落后 `origin/master` 8 个提交；所有改动在 worktree `xbj-stat-denoise-20261221` 新建分支完成，不碰主 checkout。期间并发会话持续推进 master（`5f89d28` 修文档结构、`1db10f0` 覆盖 parse5、`a1bc405` CI 建议单 #56、`d3ec060` 拼多多转链），每次上线前 rebase 最新 `origin/master`。
+- 本机环境：node 不在 PATH 用 `C:\Users\Administrator\.workbuddy\binaries\node\versions\22.23.4-6\node.exe`；npm.ps1 受执行策略限制，用绝对 node 调 `node_modules\npm\bin\npm-cli.js` 或直接 `node --experimental-strip-types --test`；git 真实路径在 WorkBuddy vendor PortableGit（junction 不可遍历）；SSH 远端脚本用 `.sh` 本地写文件 → base64 经 stdin（避免 PowerShell 吃 `$`/`%`/引号）；输出重定向文件再读避免 stdout 被吞。
+
+### 128.2 核对与过期记忆纠偏
+
+- Reader 核实三来源待办（`docs/人工待办.md`、`docs/HANDOFF.md` §2、`docs/INDEX.md` §7）：`origin/master` 8 个新提交（CTA 去重、备份权限、stat 降噪等）没有一条命中待办表；待办要么已完成、要么需人类凭据/决策、要么属并发会话在飞工作。
+- 过期记忆实例：① `trustRootApprovals` 实际 16 条（14 条 2026-12-31 + 2 条 2027-06-30），记忆写「18 条」不准（以 `constraints.json` 为准）；② HANDOFF「无状态会话吊销设计」过期——`users.auth_epoch` 迁移 + `session-token.ts`/`user-auth.ts` 逐请求比对 + 找回密码 CAS 递增早已实现并有 `tests/reset-password.test.ts` 覆盖；③ HANDOFF §1 的 SHA/待办状态是旧快照。核销前必须现场 grep/读码。
+- 生产只读核对（SSH 密钥，读后即弃本地脚本）：锚点 `cd4fef5`、active `ciying-web-g|3001`、3001 health 200、backup 目录 700/文件 600、`backup.mjs` 含 `umask(0o077)`、磁盘可用 8.1G；后面两次上线后又出现 12G 门禁问题（见 128.6）。
+
+### 128.3 第一轮：扫描 4 真候选修复 + 2 候选缓做
+
+- Reader 分域（待办/代码 bug/安全/性能/生产）独立取证：bug 真候选 CON-01（评论/反馈先查后写无唯一索引）、CON-02（自审无互斥重复调 AI）、CON-05（`closeStore` 漏删 `__zhxbBus`）、CON-06（`subscribeEmail` 先查后写撞 UNIQUE 并被 action 吞成假失败）；CON-03「web 缺 busy_timeout」被判假阳性——实测 better-sqlite3 默认 timeout=5000ms、持写锁等待 5584ms 才 BUSY，不是立即失败；安全面无可新利用 P0/P1；性能面 PERF-01（stat_events 缺 `(kind,created_at)` 复合索引，400k 合成行 53→19ms / 65→22ms，2.8–3.0×）、PERF-02（`getStats()` 全表 COUNT 无缓存，4.7ms vs 命中约 0.005ms）。
+- 先修低风险 4 项（PR #44，commit `7900340`、格式修复 `c2b2a06`）：PERF-01 在 `SCHEMA_SQL` 加索引并在 `migrations.ts` 加**无 guard 的 v44 幂等迁移**（避免混进带单列 guard 的旧 sql 数组被跳过）；PERF-02 `cached("stats", 10_000, ...)`；CON-05 补 `delete g.__zhxbBus`；CON-06 `INSERT ... ON CONFLICT(email) DO NOTHING` 后读回 token/状态，action 分流唯一冲突与通用 DB 故障，不再把并发订阅吞成「订阅失败」。
+- 每项配可证伪测试；独立 Validator 移除索引/缓存、移除 bus 清理、回退 subscribe 后对应测试变红、恢复复绿（71/71、19/19），工作树 SHA 与交付态一致。
+
+### 128.4 第二轮：CON-01/02 原子化、测试接入信任根、审批续期、文档 122/126/127
+
+- CON-01：`queries.ts` 新增 `addCommentIfNotRecent` / `addFeedbackIfNotRecent`，沿用 `store.compat.raw.transaction(() => { ... })` 的同步事务模式，把「10 分钟查重 + INSERT」放进同一事务（回调内禁止 await）；动作层改用新函数并保留旧导出。CON-02：`runAutoReviewOnce` 在所有 await 之前 `tryLock("auto-review")`，拿不到直接返回 base，剩余逻辑 `try/finally` 释放；`tests/auto-review.test.ts` 用本地 HTTP stub 统计 `/chat/completions` 断言并发两路只调 1 次 AI、只写 1 行 `auto_review_log`。
+- 新测试接入 `npm test` 的合规路径：`package.json` 的 `scripts.test` 被 `check-constraints.mjs` 与基线**逐字相等**锁死（且没有审批豁免分支），因此不能直接加文件名；改为 `tests/migrations-expiry.test.ts` 内 `import "./perf-indexes.test.ts"`（无钩子文件），`closeStore __zhxbBus` 断言并入已在列表的 `tests/queries.test.ts`；`npm test` 915/915 且包含新用例。不要为加测试去改 `scripts.test` 或信任根判定器。
+- 信任根续期：`constraints.json` 的 14 条 2026-12-31 审批改为 2027-12-31 并加 `renewedAt: "2026-12-22"` / `renewalNote`（2 条 2027-06-30 不动；`rules`/`scan`/`writeAllow`/`forbidden`/`mustExist` 逐字段核对未变）。`check-constraints.mjs --base` 对「base==HEAD」是 fail-closed，未提交时验证用等价的 `--base HEAD~1`，提交后才可用正式基线。审批是 `approvedBy=human`，AI 不自批。
+- 文档：合入 exp122/126/127 三章（内容从各自分支/worktree 读取原样插入，顺序 121→122→125→126→127）；`docs/EXPERIENCE-INDEX.md` 只能由 `experience-index --write` 生成，发生冲突时重新运行即可（本次与并发 `a1bc405` 的 #56 合并后为 119 章/55 建议）。PR #45 双绿后合并 `1eef1f6`，四路全绿、CD `51012401622` success（anchor `1eef1f6`，window 141s）。
+
+### 128.5 第三轮：WEB-01、首页底置、123/124 合章、cron 路径加固
+
+- WEB-01：频道 RSS 调 `listPosts({slug, pageSize:30})` 未传 filters 导致广告帖混入。修复把 `channelRssFeedOptions(slug)` 放到 `src/lib/post-filters.ts`（返回 `{slug, pageSize:30, filters:{...EMPTY_FILTERS, hideAds:true}}`），route.ts 只保留 `dynamic`/`GET` 并调用它——**不要在 App Router route.ts 导出非路由 helper**（Next 构建类型校验会判非法 export）；测试覆盖 helper 与 route 源码调用/不导出。
+- 首页物料位底置：主 checkout 3 个脏文件是另一会话未提交的「TbMaterialPicks 移到 Pagination 之后」改动；在隔离 worktree 逐字节等价应用（`page.tsx` 移块、`docs/features/home.md` 不变量 11、`tests/seo-geo.test.ts` 顺序断言），并合并 exp123（未提交 worktree 章节）与 exp124（分支章节），文档顺序到 121→127 连续；`experience-index` 119 章/55 建议。
+- cron 固定世界可写路径：`deploy/health-cron.sh` STATE `/var/tmp/xianbaoju-health-fails` → `/var/lib/xianbaoju/health-fails`；`validity-score-cron.sh` LOCK → `/var/lib/xianbaoju/validity-score.lock`；`prune-noimage-cron.sh`（cron 已注释停用）也一并加固。生产同步用 scp 到 `/tmp` → 备份到 `/srv/xianbaoju/.deploy-backup/20261223T013131Z-cron-paths/` → `install -D -m <原mode 755>`（**不能写 644**，cron 直接执行脚本会静默失败）→ `bash -n` → `integrity-baseline.sh init` + `check`（改动 deploy/ 会令完整性基线告警，必须按受信任部署后刷新）→ 删除旧 `/var/tmp`、`/tmp` 文件并确认新 `/var/lib/xianbaoju/health-fails` 由 cron 写入。CD 不打包 `deploy/`，这类脚本必须手工同步。
+- 核销：`auth_epoch` 已实现无状态会话吊销（本轮未改代码）。
+
+### 128.6 上线链路与两次真实失败处置
+
+- PR #44（`ee788367`）：首次 CI `50998461287` 仅 `format` 步骤 exit 1（`prettier --check .` 命中 `migrations.ts`、`tests/perf-indexes.test.ts`），其余 15 步全绿；`prettier --write` 两文件后新提交 `c2b2a06`（不改写已推送历史），CI `50999248918` / Docker `50999248806` 双绿；master 四路 CI `51000014239`、Docker `51000014405`、E2E `51000014436` success、Security `51000014495` failure（外部 advisory），CD `51000531169` success。生产 anchor `ee788367`/window 146s。
+- PR #45（`1eef1f6`）：PR 双绿 CI `51011094006` / Docker `51011094121`；master 四路 CI `51011798980`、Docker `51011798999`、E2E `51011798738`、Security `51011798744`（并发 parse5 覆盖后转 success）全绿；CD `51012401622` success。
+- PR #46（`731a7ce`）：PR CI `51218495298` / Docker `51218495270` 双绿；master CI `51219039344`、Docker `51219039406`、E2E `51219039506` success、Security `51219039512` failure（外部 advisory，未阻断）。**CD 首次 `51219642382` failure**：日志 `DISK_PREFLY free=11GB min=12GB` → prune → `DISK_AFTER_PRUNE free=11GB` → `FAIL disk free 11GB < 12GB after conservative prune`；step8 失败但 step9 归档仍 success，必须看 job/step8 结论而不是归档步骤。
+- 磁盘处置：`df -BM /` 显示 12118MB（`df -h` 四舍五入 12G 会误判）；`docker image prune -f` / `builder prune -af` 回收 0B；删除最旧 DB 备份 `zhxb-2026-12-19_08-30-45.db`（1.6G，保留 12-20~22 共 5 份）后 free=13670MB；对同一 run 调 `POST /actions/runs/<id>/rerun-failed-jobs`（attempt=2）重新打包+蓝绿部署成功，window=125s。生产 anchor `731a7ce`、`DEPLOYED_AT_UTC=2026-12-23T01:44:17Z`、active `ciying-web-g|3001`、3001 health=200、公网 200、integrity check PASS。教训：蓝绿切换后 active 可能从 3000 变 3001，探活要按 `bluegreen.active` 的端口，不能写死 3000（否则读成 000 误判挂掉）。
+- 备份无保留策略：`scripts/backup.mjs` 没有轮转/keep N，每日 +1.6~1.8G，才会反复触顶 12G 门禁；当前只能手工删最旧备份应急，根治待后续实现保留策略（不可把手工删备份当常规方案）。
+
+### 128.7 可迁移判据
+
+1. 开工前先「读记忆+规则」再「现场命令核对」：待办数字/字段/SHA 都会过期（16 vs 18 条审批、auth_epoch 已实现、docs 章号缺口、HANDOFF 快照）；冲突时一律以命令输出为准。
+2. 多 Agent 必须实现与校验分离：Coder 文件独占并行（同 worktree 只改互不重叠文件）、Validator 独立复核并做「移除修复→测试变红→逐字节恢复→复绿」；派发前/终态都过 `validate-agent-task.mjs --dir`。
+3. 信任根（`scripts.test`、rules、判定器）是逐字锁死的：新增测试用并入已有列表文件/import 的合规路径，不要改 `scripts.test` 或判定器绕过；`--base` 与 HEAD 相同会 fail-closed，未提交验证用等价基线。
+4. 审批续期/治理改动用最小字段（`renewedAt`/`renewalNote`），不碰 `rules`/`scan`/`writeAllow`/`forbidden`/`mustExist`，且与功能提交分开、显式 `git add` 路径。
+5. PR 上线链固定：隔离分支 → PR 双绿 → 合并 master → 四路 workflow → CD → 真机验收；CD 失败先看 step8/job 结论，失败后可用 rerun-failed-jobs 复用同 SHA 重跑；`df -BM` 看 MiB（`df -h` 会四舍五入）、prune 不保证释放、备份累积是 12G 门禁的常见根因。
+6. 并发会话会不断推进 master 并改变门禁状态（文档结构存量红被修、Security 由红转绿又转红）：上线前 rebase 最新 `origin/master`，冲突的生成类文件（`EXPERIENCE-INDEX.md`）用 `--write` 重新生成，不要把上一版结论外推到新 SHA。
+7. `deploy/` 不进 CD 包：服务器脚本改动要手工备份+按原 mode 755 安装+`bash -n`+`integrity-baseline.sh init/check`，否则 cron 静默失败或完整性告警；旧世界可写固定路径（`/var/tmp`、`/tmp`）要迁移并删除。
+8. App Router `route.ts` 只导出合法路由字段；纯 helper 移到 `src/lib/*` 并用源码/行为测试防回归。蓝绿 active 端口按文件读，不写死 3000；不存在频道 RSS 返回 404 是正常语义。
+9. 只读核对也是交付：生产锚点/health/cron/备份权限/磁盘/镜像代码逐项留证据；能证伪的候选才进修复（如 CON-03 假阳性、CON-01/02 留待下一轮单独修）。
+
+### 128.8 证据与残量
+
+- 证据目录：`artifacts/pending-scan-20261222/`（5 Reader 报告、coder/validator、root-final、release-report.md）、`artifacts/continue-20261222/`（CON-01/02 与治理/文档 coder+validator、PR #45 与 CD 证据、release-report.md）、`artifacts/complete-20261222/`（WEB-01/首页+cron coder+validator、PR #46、CD 磁盘失败与 rerun、cron 同步与生产验收、release-report.md、chapter128.md）。
+- 关键提交：`7900340`→`c2b2a06`→`ee788367`；`284a833`/`66eccec`→`1eef1f6`；`2bf8eee`/`d5d48a0`/`9498bcf`→`731a7ce`。本经验章位于 docs 分支 `docs/exp128-multiagent-rollout-20261223`（基于 `d3ec060`，未合并 master，由人类决定）。
+- 残量/待人类：① `scripts/backup.mjs` 无保留策略，磁盘 12G 门禁会复发（建议保留最近 N 份并清理旧 db/wal/shm/journal，需补测试与 PR/部署）；② DNS rebinding connection-layer TOCTOU 仍需出站 fetch 的 IP pin 改造（设计级，涉及全站出站）；③ Security audit 外部 advisory 失败（`51219039512` 等）待另立建议单/升级依赖；④ 产品拍板与凭据（品牌主色、投稿、单/多实例、AI Key/VAPID/Sentry/PDD/京东对账/Qmsg/OneBot/对象存储）缺具体值未做；⑤ 主 checkout 3 个物料位脏文件未触碰（内容已进 master，可丢弃/重置避免重复），`xbj-fix-web01-20261220`/`xbj-exp123-20261220` 等未提交工作树未清理；⑥ 测试仍仅显式命令覆盖新文件，`scripts.test` 受信任根逐字保护未改。
+
+## 一百二十九、GitHub 失败邮件收口与两轮外部 advisory（parse5/domutils）：跨大版本修复先实测、postinstall shim 与 CD 包排除 Dockerfile 的信任根同步（2026-12-23）
+
+### 129.1 开工与多角色分工
+
+- 用户贴出 5 封 GitHub Actions 失败邮件，要求「多角色 agent 梳理解决」；本轮先只读定界再按建议修复，随后用户两次指令「按建议继续」「跨账户记录经验」，依次完成建议单 #56、domutils advisory 修复、服务器清理与主 checkout 同步、经验记录。
+- 多角色契约（均经 validate 校验）：
+  - `artifacts/agent-tasks/git-fix-20261222/`：8/8 PASS，3 Reader（Actions run/job 矩阵、GHSA 链与方案调研、check-docs-structure 复现）+ 2 Coder（deps / docs）+ 2 Validator（均 pass=true）+ 1 Reporter。
+  - `artifacts/agent-tasks/ci-suggest-56-20261222/`：2/2 PASS（Coder + Validator）。
+  - `artifacts/agent-tasks/deps-domutils-20261223/`：3/3 PASS（Reader + Coder + Validator；仅 override domutils 4.1.2 试验失败后，Coder 按契约回退并标 blocked）。
+  - `artifacts/agent-tasks/domutils-shim-20261223/`：2/2 PASS（Coder + Validator，Validator pass=true）。
+  - `artifacts/agent-tasks/exp129-git-red-deps-20261223/`：3/3 PASS（Reader + Coder + Validator，本轮经验记录）。
+- 动手前 master 起点 `ee78836`，本轮结束时 master 为 `5426330`；本轮 docs 分支 `docs/exp129-git-red-deps-20261223` 基于 `5426330`，未合并 master。
+
+### 129.2 五封失败邮件定界
+
+- 第 1 封 Security audit `51000014495`（`ee78836`）与第 2 封 `50959159961`（`cd4fef5`）：生产依赖 `parse5@7.3.0` 命中 GHSA-wp8c-jm64-5g84（high，影响范围 >=7.0.0 <8.1.1），经 cheerio 1.2.0 传递；上一版 `e629c8d` 的 Security audit `50807821949` 为 success，证明属外部 advisory 更新漂移、不是本轮回归。
+- 第 3 封 Emergency `50839767992`（`e629c8d`，schedule）：唯一 FAIL 在 step #7 check-docs-structure——BUG经验录 84.2 引用 `src/app/jump/route.ts` 的行号 104 超过文件实际行数 99。该句锚定提交 `a5b1894` 时 `X-Jump-Post` 真实在第 82 行，104 是后续 `8360b80` 改写后的行号；`7e51044` 删除上游拦回后文件缩短为 98 行（split 后 99 行），同句同行把 104 替换为 82 即可，不改行数。
+- 第 4 封 PR CI `50998461287`（`7900340`）：verify 失败，已由同一 PR 的 `c2b2a06` prettier 修复，PR CI `50999248918` success，PR #44 合并为 `ee78836`，master CI `51000014239` 绿 → 已闭环。
+- 第 5 封 CD `cb4efb0` run `50775325514`：历史单次失败，后续 CD `50807216024` / `50808275175` / `50959555121` / `51000531169` 连续 success → 已闭环。
+- 并发会话合并的 `1eef1f6`（PR #45）五路 CI `51011798980` / Docker `51011798999` / E2E `51011798738` / Security audit `51011798744` / CD `51012401622` 全 success；属他人工作，不归功本轮。
+
+### 129.3 第一轮 parse5 修复（5f89d28 → 1db10f0）
+
+- 顺序：先 `5f89d28`（docs，84.2 同行 104→82）再 `1db10f0`（deps），保证 CD 的 HEAD^..HEAD 不是纯文档提交，能够真正触发部署。
+- 方案：`package.json` overrides 固定 `parse5 8.1.1`、`parse5-htmlparser2-tree-adapter 8.0.2`、`parse5-parser-stream 8.1.1`。`package-lock.json` 仅 parse5 子树变化：parse5 8.1.1、entities 6.0.1→9.0.0、adapter 8.0.2（嵌套 domhandler 6.0.1 / domelementtype 3.0.0）、parser-stream 8.1.1；根 domhandler 5.0.3 保留。
+- 不全只升 parse5 的原因：adapter 7 缺 last-child 优化，上游在 8.1.1 配套修复（提交 e2901d06）；Node >=22.12 支持 require(esm)，可承载 ESM-only 的 parse5 8。
+- 本地验证：`npm audit --omit=dev` 0；全量 audit 仅 dev minimatch low；定向 8 文件 98/98；`npm test` 908/908；typecheck / lint / prettier / check-build-context / diff-check 全过；check-diff-scope 3/3。本机 `npm run build` 静默 exit 1 属存量环境问题（C 盘可用约 3.14GB + NODE_OPTIONS shim），由干净 runner 的 CI / Docker / E2E 补齐。
+- 远端（同 SHA `1db10f0`）：CI `51008621652` / Docker `51008621683` / E2E `51008621689` / Security audit `51008621593` / CD `51009285411` 全 success。生产：HEAD=`1db10f0`、`DEPLOYED_AT_UTC=2026-12-22T08:27:15Z`、`bluegreen.active=ciying-web-g|3001`、health 200。
+
+### 129.4 建议单 #56 与第二轮 domutils advisory（a1bc405 → db52484）
+
+- `a1bc405` 追加 `docs/ci-suggestions.md` #56：check-docs-structure 只在每周 Emergency 跑、历史行号越界会长期潜伏；接入 `ci.yml` 需先审批，或改用 path@commit:line 锚定。同步 `experience-index --write` 刷新（当时 117 章 / 55 条建议）；独立 Coder + Validator 2/2 PASS。
+- `a1bc405` 推送后 CI `51215954123` / Docker `51215954236` / E2E `51215954357` / CD `51216621599` 绿，但 Security audit `51215954065` 失败：新外部 advisory `domutils<=4.0.2` 六条 high GHSA（GHSA-42h4-gpjh-8xhf / GHSA-qx47-vpjg-465w / GHSA-f3vc-4w2g-4762 / GHSA-5pwf-qwq7-cwxj / GHSA-pvqx-4ghw-x6gp / GHSA-67qx-9g9r-35qr），经 cheerio / cheerio-select / css-select / htmlparser2 传递。cheerio 最新仍为 1.2.0、cheerio-select 最新 2.1.0，均未适配 domutils 4。
+- 第一轮试验（契约 deps-domutils，Coder blocked + Validator blocked）：仅 override domutils 4.1.2 → 生产审计清零，但 CJS 与 ESM 下 `cheerio.load` 均抛 `TypeError adapter.isTag is not a function`（4.1.2 为 ESM-only 且入口移除 isTag / isCDATA / isText / isComment / isDocument / hasChildren 6 个 helper，cheerio-select 2.1.0 仍直接调用）；按契约回退，定向 98/98 恢复。
+- 第二轮采用方案（契约 domutils-shim，Coder + Validator，pass=true）：overrides 增加 `domutils 4.1.2`，并新增 `scripts/patch-domutils-compat.mjs` 幂等 postinstall：以 import.meta.url 定位仓库根；marker `/* xbj-domutils-v4-compat */` 判幂等；缺 domutils 或非 4.x 时 no-op 退出 0；4.x 缺 `dist/index.js` 时 exit 1；向 `dist/index.js` 与 `dist/index.d.ts` 追加 `export { isTag, isCDATA, isText, isComment, isDocument, hasChildren } from "domhandler";`（helper 取自 domutils 自身嵌套的 domhandler@6）。`package.json` 增加 `postinstall`；Dockerfile 的 deps、builder 两个阶段均在 `npm ci` 之前 COPY 该脚本。
+- lock 仅 domutils 子树变化（嵌套 domhandler 6.0.1 / dom-serializer 3.2.0 / domelementtype 3.0.0 / entities 9.0.0；根 domhandler 5.0.3 保留）。
+- 本地验证：`npm install` 与 clean `npm ci` 均自动 patch 且 marker 唯一（本机 better-sqlite3 需把 PYTHON 指向 py312-embed）；`npm audit --omit=dev` 0、全量 audit 仅 minimatch low（dev）；定向 98/98、`npm test` 915/915（rebase 后 925/925）；typecheck / lint / prettier / check-build-context 全过；CJS / ESM 冒烟（cheerio HTML 与 xmlMode 选择器 / append / html / clone、css-select、htmlparser2、getFeed、parse5 孤立代理对）全过。提交 `db52484` 推送。
+
+### 129.5 CD 失败根因与信任根同步（db52484 → 5426330）
+
+- `db52484` 的 CI `51223716177` / Docker `51223716306` / E2E `51223716196` / Security audit `51223716273` success，但 CD `51224251934` 在 step8 失败（builder 阶段 `npm ci` 的 postinstall 报 MODULE_NOT_FOUND）；自动 ROLLBACK done，生产仍停在 `d3ec060`（01:53:56Z ok=1）且健康。
+- 根因：`cd.yml` 的 git archive 按设计排除 Dockerfile / docker-compose.yml / deploy（信任根不走 CD 包），compose（位于 `/etc/xianbaoju/docker-compose.yml`）使用 `dockerfile: /etc/xianbaoju/Dockerfile`；该 root-owned 文件仍是 12-07 旧版（8438 字节）没有新增的 COPY，`/srv/xianbaoju/Dockerfile` 也是旧版（8137 字节）。package.json 已随包更新并带 postinstall，builder 用旧 Dockerfile、镜像内无脚本，于是失败。
+- 处理：先把旧两份备份到 `/srv/xianbaoju/.deploy-backup/20261223T020849Z-dockerfile/`，再 `sudo install -D -m 644` 同步仓库 `db52484` 版 Dockerfile（sha256 `7e92f797aa2e4d566e13b05aa4306a406ad4055e83eb94913ae8bfa4c13fea41`，`/etc/xianbaoju/Dockerfile` 与 `/srv/xianbaoju/Dockerfile` 一致，第 23、40 行均含 COPY scripts/patch-domutils-compat.mjs）；追加注释提交 `5426330` 触发新 CI / CD。
+- 最终：`5426330` 五路 CI `51225246705` / Docker `51225246559` / E2E `51225247094` / Security audit `51225246665` / CD `51225823364` 全 success。生产 HEAD=`5426330`、`DEPLOYED_AT_UTC=2026-12-23T02:18:04Z`、`SOURCE=cd-5426330...`；`scheduled-deploy.last` 2026-12-23T02:16:43Z ok=1 window=105s active=ciying-web-g；`bluegreen.active=ciying-web-g|3001`；3001 的 health / home / p/517926 均 200；`ciying-web-g` healthy。
+- 教训：改 Dockerfile 后必须同步服务器副本；postinstall 脚本必须在 deps / builder 两阶段 COPY，且服务器实际使用的 Dockerfile 已同步。
+
+### 129.6 服务器清理、主 checkout 同步与并发推送
+
+- 清理 `.deploy-backup/` 三个历史目录：`20261214T081044Z`（1.2G 旧 zhxb.db）、`20261214T073205Z`（191M post_links.json）、`20261214T080743Z`（144K 旧源码），共 1.4G；另 `apt-get clean` 与 journal vacuum 释放 120M。`df` 可用 11G（73%）→ 13G（69%）；新部署构建镜像后 11G（72%）；`docker image prune` 回收 0B（旧镜像仍被 backup 容器使用）。
+- 主 checkout 3 个脏文件（`docs/features/home.md`、`src/app/(site)/page.tsx`、`tests/seo-geo.test.ts`）经并发 PR #46（`d5d48a0` / `731a7ce`）已并入 master，`git diff origin/master -- 三文件` 为空；先备份 patch（`main-checkout-dirty-20261222.patch`），再 checkout -- 三文件并 `git merge --ff-only origin/master` → master=`5426330` 干净（ahead 0 / behind 0）；`npm install` 后 postinstall patch 生效、`require('cheerio')` 正常。
+- 并发推送：`1eef1f6` / `d3ec060` 在间隙前进，`db52484` 首次 push 因 non-fast-forward 被拒，fetch 后 rebase（新 SHA，分支未强推）再快进推送；期间 github.com 解析到不可用 IP，用 `git -c http.curloptResolve=github.com:443:140.82.113.4` 加 HTTP/1.1 重试成功。
+
+### 129.7 可迁移判据
+
+1. 失败邮件先按 run → job → step 定界，区分本轮回归、外部漂移、历史已闭环、并发他人工作；不按邮件标题直接改代码。
+2. 外部 advisory 漂移用三件套证明：上一版同 workflow success、本提交未改依赖、本地复现；跨大版本 override 要以 CJS + ESM、真实调用库与全量测试验证，不能只看 audit 清零。
+3. 依赖锁文件只动必要子树（本次仅 parse5 / domutils 子树，根 domhandler 5.0.3 保留），并在 PR 里能一眼看出锁变化范围。
+4. 跨 major override 遇到上游库未适配时，幂等 postinstall shim 可作为过渡，但必须写清边界（缺包跳过、非 4.x no-op、缺入口 exit 1、marker 幂等）与退出时机（上游 cheerio / cheerio-select 适配后移除）。
+5. CD 包按设计排除 Dockerfile / docker-compose.yml / deploy，且 compose 指向 `/etc/xianbaoju/Dockerfile` 副本；改 Dockerfile 或新增 npm 生命周期脚本依赖的构建输入，必须备份并手工同步服务器副本，只推 master 不会生效。
+6. CD 失败先读部署日志与自动 ROLLBACK 结果定界，确认生产仍健康停在旧锚点，再恢复信任根后以新提交重新触发，不手工强推或绕过 CD。
+7. 文档里的历史行号引用用同行替换（104→82，不改行数）避免索引与行号漂移；长期治理走建议单（#56）等人类审批接入 CI，不在本轮私改门禁。
+8. 多会话并发：fetch / rebase / 快进推送，不强推；主 checkout 脏文件先与 origin/master 比对内容是否已随并发 PR 合并，备份 patch 后再同步。
+9. 多角色契约要如实汇报 blocked：试验失败按契约回退并标 blocked 是正确交付，不是失败；随后另开契约用新方案继续。
+10. 本机环境坑：better-sqlite3 需 PYTHON 指向 py312-embed；C 盘空间与 NODE_OPTIONS shim 会让本机构建静默 exit 1，交给干净 runner CI / Docker / E2E 补证；npm.ps1 受限时用绝对 node 路径。
+
+### 129.8 证据与残量
+
+- 证据目录 `artifacts/git-fix-20261222/` 下：`final-report.md`、`actions-matrix.md`、`deps-research.md`、`docs-recon.md`、`coder-deps.md`、`coder-docs.md`、`validator-deps.md`、`validator-docs.md`、`root-gates.txt`、`diff.patch`、`diff-scope.txt`、`push-master.log`、`remote-jobs.txt`、`poll-runs.txt`、`poll-cisug56.txt`、`poll-domutils.txt`、`poll-deploy5426330.txt`、`prod-anchor-after-push.txt`、`prod-anchor-after-5426330.txt`、`server-cleanup-20261222.txt`、`server-dockerfile-sync.txt`、`domutils-shim-gates.txt`、`domutils-shim-gates-rebased.txt`、`diff-scope-domutils.txt`、`push-domutils.log`、`main-checkout-dirty-20261222.patch`、`check-container-runtime.sh` 等。
+- 契约目录 `artifacts/agent-tasks/` 下：`git-fix-20261222/`、`ci-suggest-56-20261222/`、`deps-domutils-20261223/`、`domutils-shim-20261223/`、`exp129-git-red-deps-20261223/`；其中 `deps-domutils-20261223/` 下的 `reader-analysis.md` 与 `coder-evidence/`、`domutils-shim-20261223/` 下的 `coder-evidence/` 含各阶段命令输出。
+- 提交链：`5f89d28` → `1db10f0` → `a1bc405` → `db52484` → `5426330`；master 最终为 `5426330`，本轮 docs 分支 `docs/exp129-git-red-deps-20261223` 未合并 master。
+- 残量/待人类：① 全量审计仅剩 dev minimatch low；② dependabot PR #15（actions/checkout）与 #7（typescript）历史红需 GitHub 权限处理；③ #56 的 check-docs-structure 接入 `ci.yml` 与检查器改造待人类审批，Emergency 待下次 schedule 复跑确认转绿；④ `docs/exp128-multiagent-rollout-20261223` 分支（`9ee9e61`）占 128 章未合并，128 缺口由该分支补；⑤ domutils shim 待上游 cheerio / cheerio-select 适配 domutils 4 后移除；⑥ `1eef1f6` / `d3ec060` / `731a7ce` 属他人工作。
+
+## 一百三十、拼多多转链真实上线与 7210 帖回填：先探针网关口径（goods_sign / 授权备案 / sub_msg），再 4 路并行回填并用范围内 diff 隔离贡献（2026-12-23）
+
+### 130.1 开工与多角色分工
+
+- 用户指令链：贴出拼多多开放平台审核通过截图「把拼多多链接转链和京东一样转成我的佣金链接，多角色 agent，尽量多 agent 加速完成」→ 提供 `client_id` / `client_secret` → 「已绑定」→「已授权」→「跨账号记录经验」。本轮为真实上线、真实网关排障与生产存量回填，回填完成后补记经验。
+- 代码工作树 `xbj-pdd-live-20261223`（分支 `feat/pdd-live-20261223`，基线在推送过程中被并发会话推进：`a1bc405` → `731a7ce` → `5426330`，每轮推送前 fetch 确认 `HEAD~1 == origin/master`）；docs 记录分支 `docs/exp130-pdd-live-20261223`（基线 `origin/master@3a28cb3`）。
+- 角色契约 `artifacts/agent-tasks/pdd-live-20261223/`：Reader×4（只读 `reader-pdd-api` / `reader-pdd-pipeline` / `reader-pdd-ops` / `reader-pdd-governance`）+ Coder + Validator×2（只读 `validator-pdd-code` / `validator-pdd-release`，两轮 `pass=true`），`validate-agent-task.mjs --dir` 7/7 PASS；经验记录契约 `artifacts/agent-tasks/exp130-pdd-live-20261223/`（Reader / Coder / Validator）3/3 PASS。
+- 章号口径：`origin/master` 最大章号 127，在飞 docs 分支 `docs/exp128-multiagent-rollout-20261223`、`docs/exp129-git-red-deps-20261223` 已占 128/129，本轮取 130 留号，待合并后按人类节奏归并。
+
+### 130.2 两个上线提交与同 SHA 证据
+
+- `d3ec0605a1e8f679042900e4320c469376216a77`（6 文件 +602/-53）：goods_sign 优先直转（rawUrl 与 p.pinduoduo.com 短链落点提取，大小写归一）；仅 goods_id 时保留 `detail → promotion` 两步且 detail 参数改 `pid`；`custom_parameters` 输出 `{uid, sid, sub}`、`sid=sub=post_<id>` 且 UTF-8 ≤64 字节（超长逐级回退、CJK 安全截断）；QPS 默认 10 + 本机限流等槽重试一次；脱敏诊断 `pdd_union_failed`（stage/method/reason/httpStatus/errorCode/subCode/message，替换 secret/clientId/pid/goods_sign 后截断 160）；缓存 key 含 `sign|gid`、goods_sign/goods_id、pid、methodPromotion、subUnionId；`parsePddLinks`/`pickShopLink` 排除 `file-link.pinduoduo.com` 与 `group_order_id`/`groupN.html` 群单页；`scripts/affiliate-report.mjs` 错误摘要补 `sub_code`、订单归因优先 `.sub`（`.uid` 以 `post_` 开头时兜底）。
+- `d3ec060` 同 SHA：CI `51221732493` success、Docker `51221732375` success、E2E `51221732524` success、CD `51222209674` success（step 7 打包 + step 8 部署均 success）；Security audit `51221732397` failure（step 5 生产依赖审计）——上一版 master `731a7ce` 的 Security audit `51219039512` 同样 failure（本地仅落盘其 workflow 结论，未落盘 step 明细）、本次未改依赖文件，属外部 advisory 存量基线；随后并发会话 `db52484` 修复 domutils 后恢复。生产锚点 `HEAD=d3ec060… DEPLOYED_AT_UTC=2026-12-23T01:55:25Z SOURCE=cd-d3ec060…`，active `ciying-web|3000`，health 200，手动 `verify-deployment.sh` RESULT: PASS，容器文件哈希一致，PDD env 四项仍全空且 `provider='pdd'` 为 0（零副作用）。
+- `3a28cb3c4168c04835b000a3cfd66ba618dec550`（3 文件 +30/-13）：固定 `uid=xianbaoju` 授权备案 + 网关诊断优先 `sub_msg`（真实原因在 `sub_msg`，`error.msg` 只有「业务服务错误」）。同 SHA：CI `51230579412`、Docker `51230579473`、E2E `51230579355`、Security audit `51230579323`、CD `51231106692` 全 success；`scheduled-deploy.last` 末条 `2026-12-23T02:49:22Z sha=3a28cb3… ok=1 window=122s active=ciying-web`；生产锚点 `HEAD=3a28cb3c4168c04835b000a3cfd66ba618dec550 TAG=none DEPLOYED_AT_UTC=2026-12-23T02:52:12Z SOURCE=cd-3a28cb3…`，active `ciying-web|3000`，health 200。
+- 本地门禁（`d3ec060` 前）：`npm test` 922/922、`fuzz+inbound+golden` 61/61、`tsc --noEmit` 0、`eslint` 0 error / 3 既有 warning、`check-constraints` 0、`check-test-imports` 0、`check-docs-structure` 0、`experience-index --check` 0、`check-diff-scope` 6/6、`git diff --check` 0、changed 文件 `prettier --check` PASS。
+
+### 130.3 真实网关排障链：错误码 → 根因 → 处置
+
+- 未绑定：所有 DDK 接口 `50001/20001 非多多客` → 用户在开放平台完成 client_id 与多多进宝账号绑定（`https://jinbao.pinduoduo.com/third-party/rank`）；`pdd.ddk.member.authority.query` 返回 `bind:0 → 1`。
+- 旧字段已下线：detail `50001/40004 goods_id_list已下线，请使用goods_sign代替`；promotion `50001/40005 goods_id_list已下线，请使用goods_sign_list代替` → 改为 goods_sign 优先直转；无 sign 的短链先 resolve、从落点提取 goods_sign；仅 goods_id 的行保留 detail 两步兜底（参数名 `pid`，不是 `p_id`）。
+- 授权备案：绑定后 detail 成功但 promotion `50001/60001 未传入已经授权备案过的相关参数(pid/custom_parameters)`（授权说明 `https://jinbao.pinduoduo.com/qa-system?questionId=204`）→ 用 `pdd.ddk.rp.prom.url.generate`（`channel_type=10`）与 `generate_authority_url=true` 生成备案链接让用户打开确认「已授权」；同时 `custom_parameters` 固定 `uid=xianbaoju`（必填）+ `sid/sub=post_<id>`；授权后 promotion 成功产出 `https://p.pinduoduo.com/xxxx?sc=EFAC` 我方推广链。
+- 诊断可读性：网关 `error.msg` 笼统，改优先取 `error.sub_msg`；诊断只输出脱敏结构化 JSON（`goods_sign` 也做脱敏替换），单进程限流等槽重试一次（默认 10 qps），批量实测 0 条 `rate_limited`。
+- 域名边界（易错）：`p.pinduoduo.com` 是双角色——输入侧上游短链 302 落点 `mobile.yangkeduo.com/duo_coupon_landing.html?goods_id=…&goods_sign=…`；我方生成 target 也在 `p.pinduoduo.com`，`validatePromotionUrl` 用 `jd-union-pure.isUpstreamAffiliateUrl`（只拦京东系）放行；若换成 `shop-link.isUpstreamAffiliateLink` 会把全部成功链拒掉。`file-link.pinduoduo.com`（307 → `group7.html?group_order_id=…` 群订单页）非单品，已从解析与主 CTA 候选排除。`extraUrls` 中的 `p.pinduoduo.com` 按既有测试丢弃，不改既有断言。
+
+### 130.4 生产 env 与容器生效
+
+- `.env.local` 先备份到 `/srv/xianbaoju/.deploy-backup/env-20261223T022718Z`（600 root:root），再原子写入 `PDD_UNION_ENABLED=1`、`PDD_UNION_CLIENT_ID`(32)、`PDD_UNION_CLIENT_SECRET`(40)、`PDD_UNION_PID=44250702_320001377`(18)，QPS 走默认 10；只重建 active 服务：`docker compose -f /etc/xianbaoju/docker-compose.yml --project-directory /srv/xianbaoju --env-file /srv/xianbaoju/.env.local up -d --no-deps --force-recreate web`（`docker restart` 不重读 env；不带服务名会重建 backup sidecar 并触发大备份）。
+- 期间并发会话触发 CD 切换蓝绿容器（`web↔web-g`、端口 `3000↔3001`）：容器重建后本会话 env 才真正生效；配置解析 `enabled:true, qps:10` 采集于同一 `.env.local` 的 `ciying-web-g` 容器（`env-enable.txt`），最终 active `ciying-web|3000` 复核四项长度 1/32/40/18 且 `member.authority.query bind:1`（`auth-check.txt`）。
+- 容器名拼写以 `docker ps` 实际为准（`ciying-web` / `ciying-web-g`，不是 `ciyng-*`，拼错会报 `No such container`）；执行身份 `-u 999:999 -w /app -e DB_PATH=/app/data/zhxb.db` 与 `app:app` 权限一致。
+
+### 130.5 真实回填与范围隔离口径
+
+- 写前快照 `/var/lib/xianbaoju/pdd-backfill-20261223T025721Z/`：`ids.txt` 7210 个候选帖，`batches/batch-01..15.txt` 每批 ≤500；`before.json.gz` 范围内 `post_links` 7249 行（`provider=''` 7210 + `jd` 39）；`baseline.json`：`scope_pdd_raw=1248`，全表 providers `{"":391476,"jd":256524}`（`pdd` 0）。
+- 授权后 11 条样本 dry-run（真实网关）：`converted=35 unresolved=0 failed=0 duplicate=0`（11s），单帖多条链接（最多 6 条）多条产出 `https://p.pinduoduo.com/…?sc=EFAC`。
+- 正式回填：`docker cp /srv/xianbaoju/scripts/affiliate-backfill.mjs`（三处 SHA256 `6d753c2e6cb66f7a5fbd7e9e49c184675025ec190dc4cf74651bb479218ad401` 一致）到 active 容器 `/app/scripts/`；宿主 root 启动 runner，4 路并行跑 15 批（不带 `--only-missing`——它是整帖粒度，会跳过含既有 provider 行的混合帖），每批 `--ids … --limit 500 --apply`；`2026-12-23T03:01:28Z → 03:19:17Z`（17m49s），15 批全部 `rc=0`，单批耗时 89–313s。
+- 15 批汇总合计：`converted=8970 unresolved=24 failed=22 duplicate=36 写入=8970 写失败=0`；日志转换行 8970 条全为 `[pdd]`；`无可转链接` 134 帖；`pdd_union_failed` 诊断 18 条 = detail `40004` ×17 + promotion `10002 缺少商品搜索条件(goodsId与goodsSign为空)` ×1；另 4 条 failed 无诊断行（batch-10 2、batch-13 2，未进一步归因）；`rate_limited` 0 条。
+- 写后 diff（只读对比 `before.json.gz`，按候选 post_id 范围查当前库）：范围内 `before 7249 → after 15141`，`added=7892`、`modified=1078`、`removed=0`，`changed_total=8970 == 写入 8970`；变更行 `provider` 全为 `pdd`，`target_url` 主机全为 `p.pinduoduo.com`；`after_scope_providers={"":6132,"pdd":8970,"jd":39}`。全表 providers 同时刻为 `{"":390680,"jd":256629,"pdd":8970}`——全表 `''`/`jd` 计数混入并发采集新增，**本轮贡献用 7210 帖范围内的 diff 隔离锁定，不用全表增量顶替**。
+- 残量（`after.json.gz` + 对 164 个无 pdd 帖做只读 dry-run 分类）：7046/7210 帖有 pdd 行（其中 20 帖 pdd+jd 混合，39 条 jd 行原样保留）；164 帖无 pdd = 134 帖「无可转链接」+ 30 帖有结果但未转成（12 unresolved + 18 failed：17 detail `40004`、1 promotion `10002`）。
+- `/go/<link_id>` 302 抽样（取 `post_links.id`，不是 post id）：新增行 8/8、修改行 4/4 均返回 302 且 `Location` 精确等于 `target_url`（`p.pinduoduo.com/…?sc=EFAC`）；`/p/553514` 详情页 200 且含「去拼多多购买」与 `p.pinduoduo.com`。首次按 id 倒序取前 5000 行只抽到新增行（`go302-sample.txt` 输出 `modified_sample 0`），修改行需全表按 `provider='pdd'` 过滤后与 `before` 比对补抽（`go302-sample-mod.txt` 输出 `modified_total_sample 4`）。
+- 清理与磁盘：容器 `/app/scripts` 删除 `affiliate-backfill.mjs` 后只剩 `backup.mjs`；无残留 runner 进程；`docker builder prune -af` + `docker image prune -f` 后 `/` 可用从 11G 回到 14G（恢复 >12GB 门禁）；回填前后生产锚点均 `3a28cb3`、active `ciying-web|3000`、health 200。
+- 归因说明：302/utm 只证明跳转落地，佣金收益须拼多多联盟后台按 `custom_parameters.sub=post_<id>` 对账；`affiliate-report.mjs` 已按此优先读 `.sub`。
+
+### 130.6 可迁移判据
+
+1. 第三方联盟接入先做只读探针：把真实网关的 `error_code/sub_code/sub_msg` 以脱敏诊断 JSON 落盘，再按错误码改参数，不要先猜参数或凭文档臆断。
+2. 真实原因常在 `sub_msg` 而非 `error.msg`；诊断优先 `sub_msg`，同时把 clientSecret/clientId/pid/goods_sign 脱敏后再截断。
+3. 旧字段会被平台下线（`goods_id_list → goods_sign_list`）：新字段（goods_sign）优先直转，旧字段只作兼容兜底；兜底也要修正参数名（detail 用 `pid`）。
+4. 授权备案类错误（`60001`）= 账号侧动作（绑定 / 打开备案链接确认授权）+ 请求侧固定 `uid`，两者都落地后一次通过；不要靠重试或换 pid 绕过。
+5. 同一域名可能是「上游短链域 + 我方推广域」双角色（`p.pinduoduo.com`），放行/拦截要按用途区分，不能复用会把自有成功链拒掉的通用黑名单。
+6. 回填幂等与完整性：写前快照（候选 id 列表 + 范围内 link 行）→ 分批 `--ids` 并行 `--apply` → 写后按范围 diff（added+modified 必须等于写入数）→ 全表计数只作旁证，不用来算贡献。
+7. `/go/<id>` 抽样必须取 `post_links.id` 且新增行/修改行分别抽样；详情页再补一条 UI 可见性（「去拼多多购买」+ 目标域）。
+8. 多路并行回填先做小样本 dry-run（11 帖 11s）；批量用容器同 uid `-u 999:999` 写共享 SQLite（`busy_timeout=5000`），写失败=0 且 diff 对齐才算完成；并发采集期间以范围内统计为准。
+9. 生产操作固定三件套：env 先备份、只重建 active 服务、回填后清理容器临时脚本并 `docker builder prune`/`image prune` 恢复磁盘门禁；容器名、端口、active 以 `docker ps` + `bluegreen.active` 现场核准。
+10. 经验章号以 `origin/master` 实际最大章为起点，同时避开在飞 docs 分支已占号（本轮 128/129 在飞 → 取 130），存档分支不直接动主 checkout。
+
+### 130.7 证据与残量
+
+- 证据目录（临时脚本区 `artifacts/`）：`pdd-live-20261223/` 下 `final-report.md`、`readers-summary.md`、`gates-final.log`、`gates-postrebase.log`、`npm-test-final.log`、`lint.log`、`poll-runs-v2.txt`、`push-master-v2.log`、`prod-after-cd.txt`、`prod-after-3a28cb3.txt`、`prod-verify.txt`、`env-update.txt`、`env-enable.txt`、`env-activate.txt`、`pdd-probe.txt`/`pdd-probe2.txt`、`pdd-auth.txt`、`pdd-auth-status.txt`、`auth-check.txt`、`dryrun-sample.txt`/`2`/`3`、`backfill-diff.txt`、`go302-sample.txt`、`go302-sample-mod.txt`、`residual-dryrun.txt`、`prod-after-backfill.txt`、`backfill-diff.py`、`backfill-logs/pdd-backfill-20261223T025721Z/`（15 批日志 + `status.txt` + `run-backfill.sh` + `diff-summary.json` + `residual-summary.json` + `residual-post-ids.txt` + `go-sample.tsv` + `baseline.json` + `logs/residual-dryrun.log`）；`artifacts/agent-tasks/pdd-live-20261223/`（7 契约）、`artifacts/agent-tasks/exp130-pdd-live-20261223/`（3 契约）。
+- 生产留证：`/var/lib/xianbaoju/pdd-backfill-20261223T025721Z/`（before/after.json.gz、batches、logs、diff-summary.json、residual-summary.json；root 只读）。
+- 分支：代码 `feat/pdd-live-20261223`（`d3ec060` → `3a28cb3`，`origin/master=3a28cb3` 与生产锚点一致）；docs 记录分支 `docs/exp130-pdd-live-20261223` 未合并 master，由人类决定。
+- 残量/待人类：① 164 帖（134 帖无可转链接 + 30 帖链接未成：17 detail 40004、1 promotion 10002、12 unresolved）留待后续；② 4 条 failed 无诊断行未进一步归因；③ 36 条 duplicate 为同归一化 raw_url 已转幂等跳过；④ 订单收益需拼多多联盟后台按 `post_<id>` 对账；⑤ 淘宝仍未真实联调（既有边界）；⑥ `docs/ci-suggestions.md` 等既有未落地项与 2026-12-31 到期的 `trustRootApprovals` 18 条需续批；⑦ 生产磁盘当前 14G 可用，后续 CD 构建后仍需 prune 维持 >12GB。

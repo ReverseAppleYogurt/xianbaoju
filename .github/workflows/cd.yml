@@ -130,32 +130,66 @@ jobs:
           done
           cat "$RUNNER_TEMP/cd-manifest.txt"
 
+      # #52：判定窗口 = 上次成功部署锚点(LAST) -> 本次目标 SHA，而不是只看 ${SHA}^；
+      # 纯文档提交紧跟未部署的代码提交时必须判 deploy，锚点不可读/非祖先必须 fail-closed。
       - name: 纯文档 / 空提交判定
         id: docs
         env:
           SHA: ${{ steps.target.outputs.sha }}
+          DEPLOY_SSH_KEY: ${{ secrets.DEPLOY_SSH_KEY }}
+          DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+          DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+          DEPLOY_KNOWN_HOSTS: ${{ secrets.DEPLOY_KNOWN_HOSTS }}
         run: |
           set -euo pipefail
-          parent=$(git rev-parse "${SHA}^" 2>/dev/null || true)
-          if [ -z "$parent" ]; then
-            echo "::notice::根提交无父提交，按非纯文档处理"
-            exit 0
-          fi
-          # core.quotepath=false：docs/BUG经验录.md 这类中文路径不能被八进制转义误判。
-          changed=$(git -c core.quotepath=false diff --name-only "$parent" "$SHA")
-          if [ -z "$changed" ]; then
-            echo "::notice::空提交，跳过部署"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          non_doc=$(printf '%s\n' "$changed" | grep -Ev '^(docs/|[^/]+\.md$)' || true)
-          if [ -z "$non_doc" ]; then
-            echo "::notice::纯文档提交，跳过部署："
-            printf '%s\n' "$changed"
-            echo "skip=true" >> "$GITHUB_OUTPUT"
+          : "${DEPLOY_SSH_KEY:?DEPLOY_SSH_KEY 未配置}"
+          : "${DEPLOY_HOST:?DEPLOY_HOST 未配置}"
+          : "${DEPLOY_USER:?DEPLOY_USER 未配置}"
+          key="$RUNNER_TEMP/xbj-docs-key"
+          kh="$RUNNER_TEMP/xbj-docs-known-hosts"
+          (umask 077; printf '%s\n' "$DEPLOY_SSH_KEY" > "$key")
+          chmod 600 "$key"
+          trap 'rm -f "$key" "$kh"' EXIT
+          ssh_opts=(-i "$key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=15)
+          if [ -n "${DEPLOY_KNOWN_HOSTS:-}" ]; then
+            (umask 077; printf '%s\n' "$DEPLOY_KNOWN_HOSTS" > "$kh")
+            chmod 600 "$kh"
+            ssh_opts+=(-o UserKnownHostsFile="$kh" -o StrictHostKeyChecking=yes)
           else
-            echo "部署提交，改动文件数：$(printf '%s\n' "$changed" | wc -l)"
+            ssh_opts+=(-o StrictHostKeyChecking=accept-new)
           fi
+          remote="${DEPLOY_USER}@${DEPLOY_HOST}"
+          anchor_raw=$(ssh "${ssh_opts[@]}" "$remote" "cat /srv/xianbaoju/.deploy-anchor" 2>/dev/null || true)
+          LAST=$(printf '%s\n' "$anchor_raw" | sed -n 's/^HEAD=\([0-9a-f]\{40\}\).*/\1/p' | head -n 1)
+          if ! printf '%s' "$LAST" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::无法读取上次部署锚点 HEAD=<40hex>，拒绝猜测窗口"
+            exit 1
+          fi
+          echo "last_anchor=$LAST target_sha=$SHA"
+          set +e
+          decision_out=$(node scripts/check-cd.mjs --window "$LAST" "$SHA" 2>&1)
+          decision_rc=$?
+          set -e
+          printf '%s\n' "$decision_out"
+          decision=$(printf '%s\n' "$decision_out" | tail -n 1)
+          case "$decision" in
+            decision=skip)
+              [ "$decision_rc" -eq 0 ] || { echo "::error::窗口判定 skip 但退出码异常 rc=$decision_rc"; exit 1; }
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+              ;;
+            decision=deploy)
+              [ "$decision_rc" -eq 0 ] || { echo "::error::窗口判定 deploy 但退出码异常 rc=$decision_rc"; exit 1; }
+              echo "::notice::窗口判定=deploy，继续部署 target_sha=$SHA"
+              ;;
+            decision=reject)
+              echo "::error::窗口判定=reject，拒绝部署 target_sha=$SHA"
+              exit 1
+              ;;
+            *)
+              echo "::error::未知窗口判定 decision=$decision rc=$decision_rc"
+              exit 1
+              ;;
+          esac
 
       - name: 跳过部署
         if: steps.docs.outputs.skip == 'true'
