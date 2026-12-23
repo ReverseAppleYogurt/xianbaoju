@@ -6548,7 +6548,7 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 132.1 开工与角色分工
 
 - 用户追问链：「统计拼多多转链情况，能否成功获取佣金」→「代码层面全部都成功转链？」→「新增内容是否自动转链？」→「那现在京东、淘宝成功转链的比例多少，各数据源比例多少」→「跨账户记录经验」。本轮全程只读取证 + 多角色 Coder/Validator：不写库、不调用转链/订单/联盟接口、不修改 `/srv/xianbaoju` 下任何文件、不重建容器、不打印 `.env.local` 密钥值（只看键名与长度）。
-- 角色契约：统计阶段 `artifacts/agent-tasks/pdd-commission-stat-20261223/`（Coder + Validator，2/2 PASS）与 `artifacts/agent-tasks/affiliate-platform-stat-20261223/`（Coder + Validator，2/2 PASS），两次独立 Validator 只读复核均 `pass=true`；经验记录阶段 `artifacts/agent-tasks/exp132-affiliate-stat-20261223/`（Reader / Coder / Validator，3/3 PASS）。
+- 角色契约：统计阶段 `artifacts/agent-tasks/pdd-commission-stat-20261223/`（Coder + Validator，2/2 PASS）与 `artifacts/agent-tasks/affiliate-platform-stat-20261223/`（Coder + Validator，2/2 PASS），两次独立 Validator 只读复核均 `pass=true`；经验记录阶段 `artifacts/agent-tasks/exp132-affiliate-stat-20261223/` 三份契约（Reader / Coder / Validator）通过 `validate-agent-task.mjs` 格式校验（3/3 PASS，仅证契约字段合规），章节内容另经独立只读 Validator 多轮复核（首轮 `pass=false` 抓出 9 项可证伪事实/证据缺口，逐条修订后复核定版 `pass=true`，全过程见 `artifacts/exp132-affiliate-stat-20261223/validator-verdict.md`）。
 - 章号口径：`origin/master@948e469` 最大章号 130（128–130 已由 `4ffd137` 合入）；在飞未合并 docs 分支 `docs/exp131-real-human-20261223`（worktree `xbj-exp131-real-human-20261223`）已占第 131 章，本轮取 132 留号；docs 分支 `docs/exp132-affiliate-stat-20261223` 基于 `origin/master@948e469`，主 checkout 的并发评论相关脏文件未触碰。
 - 现场只读方式：Python 脚本经 stdin 送 `ssh ... 'sudo python3 -'`，SQLite 以 `file:/srv/xianbaoju/data/zhxb.db?mode=ro`、`uri=True` 打开；原始输出落 `artifacts/<task>/raw/` 或 `live_*.txt`，不在服务器落文件。
 
