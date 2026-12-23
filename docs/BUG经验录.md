@@ -6895,3 +6895,64 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 证据（临时区 `artifacts/`）：代码工作树 `artifacts/jd-orders-20261223/` 下 `final-report.md`、`validator-review.md`、`unit-jd-orders-final.txt`、`typecheck-final.txt`、`eslint-final.txt`、`prettier-check-final.txt`、`verify-fast-final-4.txt`、`cli-args-zero.txt`/`cli-args-missing.txt`/`cli-args-conflict.txt`/`cli-unknown-flag.txt`/`cli-equals-flag.txt`（退出码补证 `cli-args-exit-codes.txt`，5 组均 exit 2）、`prod-affiliate-report.txt`、`prod-sync-dryrun.txt`、`prod-cleanup-recheck.txt`、`diff-scope.json`/`diff-scope.txt`；代码工作树 `artifacts/verify-20261223-172926.json`（工作树 `artifacts/` 根）；契约 `artifacts/agent-tasks/jd-orders-20261223/`（3 份 + `contracts-validate.txt`）；经验记录 `artifacts/exp135-jd-orders-20261223/`。
 - 分支：代码 `feat/jd-orders-20261223`（`d89fccb`，已推 origin；基于 `e30fed2`，`origin/master=abb6eb1` 已前进，合并前需按并发流程 fetch/rebase 或 PR 合并）；docs 记录分支 `docs/exp135-jd-orders-20261223` 未合并 master，由人类决定。
 - 残量/待人类：① 分支未合并 master、未部署，`/admin/orders` 需合并后 CD 才上线，且需首次运行 `docker exec -i ciying-web node --experimental-strip-types src/lib/jd-orders-sync-cli.ts --days 7` 生成快照（之后默认按游标增量）；② `subUnionId` 按帖归因需联系京东联盟运营开放白名单，当前只能按推广位/时间核对；③ `actualFee` 在确认收货前为 0，真实结算佣金以后台结算为准；④ `/admin/orders` 页面与 `/go` 等路由层无新增自动化页面/路由测试，仅类型检查、单测与生产只读实测；⑤ 生产只读 dry-run 在 P1 修复前执行（`--hours 2` 当时静默按 24h 执行），修复后以纯函数单测与本地 CLI 退出码验证，合并部署后需在生产容器复跑一次 `--days 7` 全量同步验收；⑥ 未来若需定时自动同步，可另行加 cron 调用该 CLI（本轮未加调度）；⑦ 本机 `verify --full` 的 build 步骤受 Turbopack junction 环境限制，需合并后 CI/Docker 补齐构建证据。
+
+## 一百三十六、三线并行收口：评论链接/京东订单/经验章节合并冲突消解、双 Coder 双 Validator 契约隔离与并发推送上线（2026-12-23）
+
+### 136.1 触发与多角色分工
+
+- 用户指令「123都做，多agent尽快完成」：把三条在飞工作线同时收口并上线——① 评论链接隔离表（26 文件）；② 京东订单接入与后台只读订单页（12 文件）；③ docs 经验 131–135 五章（append-only）。三条线各有独立分支与在飞会话，主 checkout 又有他人未提交改动，不能串行等、也不能互相覆盖。
+- 契约目录 `artifacts/agent-tasks/continue-3lines-20261223/` 共 5 份（`root.json`、`c1-comment-links.json`、`c2-merge-docs-jd.json`、`v1-comment-links.json`、`v2-merge-docs-jd.json`），派发前经 `validate-agent-task.mjs --dir` 5/5 PASS。
+- 角色隔离：Root 负责调度、冲突消解、master 快进推送、CI/CD 与生产验收签字；Coder A（`coder-comment-links`）负责主 checkout 显式路径提交与推送；Validator A（`validator-comment-links`，Explore 只读，`write_paths: []`）独立复核并出 `v1-comment-links.txt`（`pass: true`）；Coder B（`coder-merge-docs-jd`）在独立 worktree 集成京东订单与 docs 五章；Validator B（`validator-merge-docs-jd`，Explore 只读，`write_paths: []`）逐字比对并出 `v2-merge-docs-jd.txt`（`pass: true`）。
+- 基线 `origin/master@abb6eb1`（`abb6eb1bd14ff01912b33db85f38c21a360e8265`，Coder B 集成基点），Coder A 从 `e30fed2` 拉 `feat/comment-links-20261223`；最终 `master@e0633bcc7cd7721871990da8ed5055b67b564bac`。
+
+### 136.2 三线现场与合并顺序
+
+- 现场：主 checkout 「线报局」恰好 20 个 ` M` + 6 个 `??`（共 26 行 `git status --porcelain=v1`），与 Coder A 契约 `write_paths` 26 个明确路径逐条一致；`git add -- <26 个显式路径>` 后 `git diff --cached --name-only` 计数 26，不用 `git add -A`，提交 `feat/comment-links-20261223@baa842eadbf8e7b81bc4a58214572206f4c2bcb6`（26 文件 +1429/-132，6 新增 + 20 修改），并推送 origin 且 `ls-remote` 与本地一致。
+- 京东订单代码 `feat/jd-orders-20261223@d89fccb`（12 文件 +1800/-74，修复订单报表 4 处 bug、增量同步 CLI、`/admin/orders` 只读页与 14 条单测）；在飞 docs 五章依次为 `exp131@6d2f1de`、`exp132@8cc63e1`（由 `777af6b` 修订）、`exp133@8356a6b`、`exp134@e22aba6`、`exp135@9636745`。
+- 独立 worktree `xbj-merge-all-20261223`（分支 `integration/three-lines-20261223`）按「先代码/经验集成，后评论链接」的顺序合并：先并入 `d89fccb` 与 exp131–135 五章得 `a7ef7209349e57dbea0578ab2c501fbb4a5ff192`（相对 `abb6eb1` 15 文件 +2161/-77），再合并 `feat/comment-links-20261223` 得 `e0633bc`（26 文件 +1429/-132，merge parent `a7ef720` 与 `baa842e`）。
+- 唯一手工代码冲突是 `docs/features/affiliate.md`：不择一丢弃，保留双方两节并存（京东订单实测口径 + 评论链接转链）。文档冲突集中在 `docs/BUG经验录.md`、`docs/EXPERIENCE-INDEX.md`、`docs/INDEX.md`，按 136.3 口径处理。
+- master 由 `e30fed2` 经 `abb6eb1` 快进到 `e0633bc`；`git diff --shortstat e30fed2 e0633bc` 为 `46 files changed, 4439 insertions(+), 210 deletions(-)`。
+
+### 136.3 经验录与索引冲突消解口径
+
+- `docs/BUG经验录.md` 采用 131→135 升序 append-only：相对 `abb6eb1` 为 353 增 / 0 删，五章首行依次 L6546（131）、L6614（132）、L6703（133）、L6779（134）、L6841（135）；`check-docs-structure.mjs` 判 127 个章号唯一递增、小节号均属当前章。
+- Validator B 独立逐字复核：五章正文与各自源分支 `git show <branch>:docs/BUG经验录.md` 做 TrimTail 后 `-ceq` 比对，131 为 68 行、132 为 88 行、133 为 75 行、134 为 61 行、135 为 57 行，全部 `verbatim=True`（`ALL_IDENTICAL=true`），确认合并未截断、未重排、未改写正文。
+- `docs/EXPERIENCE-INDEX.md` 是脚本生成物（`experience-index.mjs` 唯一数据源），冲突标记不能手工拼接；用 `node scripts/experience-index.mjs --write` 重生成（合并当时 127 章 / 55 条建议，EXP-CHAPTERS 含 131..135），`--check` exit 0。本章落盘后同样只由 `--write` 重生成（128 章 / 55 条建议）。
+- `docs/INDEX.md` 的「最近新增」行按公共前缀 + 章号升序合段，五条简述（131–135）一条不丢；本章只在该行尾追加 136 条目，不改其它段落（保留 BOM 与 LF 换行）。
+
+### 136.4 本地门禁与真实踩坑
+
+- 合并后 worktree `xbj-merge-all-20261223@e0633bc` 全量门禁（`gates-full.txt`、`prettier-check.txt`）：`npm test` 943/943 pass、fail 0；`node --experimental-strip-types --test tests/comment-links.test.ts` 8/8 pass；`npm run typecheck` 0；`npm run lint` 0 error / 4 既有 warn；`node scripts/check-constraints.mjs` PASS（4 条既有非阻塞 `no-new-cjx8-source` warn）；`node scripts/check-diff-scope.mjs --base abb6eb1` 40/40 pass；`node scripts/experience-index.mjs --check` 0（127 章 / 55 建议）；`node scripts/check-docs-structure.mjs` PASS（`artifact-refs` SKIP）；`node scripts/check-build-context.mjs` PASS；`git show --check` 0。
+- 分线证据补齐：Coder A 侧 4 文件组合 `node --experimental-strip-types --test tests/comment-links.test.ts tests/cjx8-comments.test.ts tests/ixbk-comments.test.ts tests/queries.test.ts` 72/72 pass（`c1-comment-links.txt`、`v1-comment-links.txt`）；Coder B / Validator B 侧 `tests/jd-orders.test.ts` 14/14 pass（`v2-merge-docs-jd.txt`）。勘误：`final-report.md` 第 26 行把「14/14」误系于 `tests/comment-links.test.ts`，原件口径以 `gates-full.txt` 的 8/8 与 `v2-merge-docs-jd.txt` 的 14/14（`jd-orders.test.ts`）为准，写经验时校到原始 TAP 行而非摘要。
+- 真实踩坑一（PS 5.1 编码假红）：无 BOM `.ps1` 内中文字面量 `docs/BUG经验录.md` 被读成 `docs/BUG缁忛獙褰?md`，prettier 报 `[error] No files matching the pattern were found` exit 2（`gates-full.txt` SUMMARY 第 6 行 = 2）；改用 `docs/*.md` 通配符重跑 `npx prettier --check docs/*.md docs/features/affiliate.md` exit 0（`prettier-check.txt`）。
+- 真实踩坑二（git 不在 PATH 假红）：仅含 node 的 PATH 下 `node scripts/check-diff-scope.mjs --base abb6eb1` 因 `spawnSync git ENOENT` exit 2（Coder A、Validator A、Validator B 报告均记录）；注入 PortableGit `cmd` 到 PATH 后原命令重跑 exit 0（合并后 40/40、Coder A 26/26、Coder B 15/15 pass）。
+- 判定口径：这两类都是环境假红，不写进「通过」结论、不改判定器、不加豁免、不删改测试；以同一命令重跑得到真实 exit 0 的输出作为放行依据。
+
+### 136.5 并发推送与外循环
+
+- GitHub 间歇 DNS/TLS 故障：`git -c http.version=HTTP/1.1 push origin master` 首次 `Failed to connect to github.com:443 after 21064 ms`；改用 `git -c http.version=HTTP/1.1 -c http.curloptResolve=github.com:443:140.82.113.4 push origin master` 后成功输出 `abb6eb1..e0633bc  master -> master`（`push-master.log`），push 输出本身即证据（日志末行 `remote=` 为空是采集脚本未抓到 `ls-remote`，不否定已推送的 `old..new` 输出）。
+- 外循环同 SHA `e0633bc` 五路全绿（`ci-runs.txt`）：CI `51338371557` success、Docker `51338371567` success、E2E `51338371547` success、Security audit `51338371570` success、CD `51339062057` success；另有 Dependabot `51338651209` success。
+- 放行四件套齐备：全部本地门禁 exit 0；非 `--only` 全量证据；`gitCommit=e0633bc` 与 master HEAD 一致；`ci.yml` 与 `docker.yml` 同 SHA 双绿且 CD 成功。AI 依 L1 抽样审授权签字放行。
+
+### 136.6 生产验收
+
+- 部署锚点：`.deploy-anchor` 为 `HEAD=e0633bcc7cd7721871990da8ed5055b67b564bac DEPLOYED_AT_UTC=2026-12-23T13:10:42Z SOURCE=cd-e0633bcc7cd7721871990da8ed5055b67b564bac`；`scheduled-deploy.last` 为 `2026-12-23T13:09:19Z sha=e0633bc ok=1 window=123s active=ciying-web`；`bluegreen.active=ciying-web|3000`（`prod-verify.txt`）。
+- HTTP 探针：`/api/health=200`、`/api/admin/napcat=401`、`/api/admin/napcat/qr=401`、`/admin/orders=307`、`/admin/napcat=307`、`/admin/napcat/qr=404`（未登录受保护跳转与不存在路由符合预期）。
+- 容器内 `src/lib/{jd-orders,comment-links,napcat-admin}.ts` 均 PRESENT；生产库 `comment_links` 表存在且已有 1 行（迁移 v45 生效），迁移表为 `schema_migrations`（`prod-db-verify.txt`：`migration_tables=[{"name":"schema_migrations"}]`、`comment_links={"c":1}`）。`prod-verify.txt` 中 `find: 'src/app/admin'` 与 `no such table: migrations` 是探针脚本路径/表名误差，已由 `prod-db-verify.txt` 与 HTTP 结果排除，不是部署缺陷。
+- 磁盘：`df -h /` 为 `/dev/vda2 40G 28G 11G 73% /`，可用 11G 低于 12GB 建议线，后续 CD 构建前需 prune。
+
+### 136.7 可迁移判据、证据位置与残量
+
+1. 多线并行先切工作树：主 checkout 有他人未提交改动时，Coder A 用 `git add -- <契约 write_paths 显式路径>`（禁止 `git add -A`）且先比对 `status --porcelain` 与契约逐条一致；Coder B 用独立 worktree，主 checkout 不切换、不写入。
+2. 双 Coder 双 Validator 契约隔离：每个 Coder 配独立只读 Validator（`write_paths: []`），契约先 `validate-agent-task.mjs --dir` 全 PASS 再派发；Validator 独立重跑门禁、核远端 SHA、逐字比对正文，不复用 Coder 摘要。
+3. 合并顺序「先代码/经验集成、后功能分支」：`a7ef720` 先集成京东订单与 docs 131–135，`e0633bc` 再并评论链接，把代码冲突压到单个 `docs/features/affiliate.md`；冲突按「双方两节并存」保留，不择一丢弃。
+4. append-only 经验章节用行号 + 逐字比对验收：131→135 升序插入、353 增/0 删，逐章与源分支 `git show` 正文 `-ceq` 比对，防止合并工具静默截断或重排。
+5. 脚本生成物 `docs/EXPERIENCE-INDEX.md` 只由 `experience-index.mjs --write` 重生成，冲突标记不能人工拼接；`docs/INDEX.md` 按公共前缀 + 章号升序合段，五条简述一条不丢。
+6. PS 5.1 无 BOM `.ps1` 内中文路径会 mojibake 触发 prettier exit 2：改用 `docs/*.md` 通配符或带 BOM 脚本重跑；不在假红上改判定器或放宽规则。
+7. `check-diff-scope.mjs` 依赖 `spawnSync git`：仅含 node 的 PATH 会 ENOENT exit 2，注入 PortableGit `cmd` 后重跑；区分环境假红与代码真红，最终以真实 exit 0 为准。
+8. 证据数字以原始输出为准而非摘要：如 `final-report.md` 把 14/14 误系于 `comment-links.test.ts`，原件 `gates-full.txt` 为 8/8、`v2-merge-docs-jd.txt` 为 `jd-orders.test.ts` 14/14；写经验要校到原始 TAP 行。
+9. GitHub 间歇 DNS/TLS 故障用 `-c http.version=HTTP/1.1 -c http.curloptResolve=github.com:443:140.82.113.4` 保通推送，push 输出 `old..new branch -> branch` 本身即证据；不靠改 HOSTS 或绕过校验。
+10. 放行四件套（全部门禁 0 + 非 `--only` 全量证据 + `gitCommit` 与 HEAD 对齐 + `ci.yml`/`docker.yml` 同 SHA 双绿）齐备后，再用生产 `.deploy-anchor` / `scheduled-deploy.last` / HTTP 探针 / 容器文件 / 数据库表与行五路核对，缺一项不宣布上线完成。
+
+- 证据位置（临时区 `artifacts/continue-3lines-20261223/`）：`final-report.md`、`gates-full.txt`、`prettier-check.txt`、`c1-comment-links.txt`、`c2-merge-docs-jd.txt`、`v1-comment-links.txt`、`v2-merge-docs-jd.txt`、`push-master.log`、`ci-runs.txt`、`prod-verify.txt`、`prod-db-verify.txt`、辅助脚本与 `_add_commit.log`/`_push.log`/`_gates_raw.txt`/`_final_check.txt`；契约 `artifacts/agent-tasks/continue-3lines-20261223/`（5 份）；本章记录 `artifacts/exp136-three-lines-20261223/`。
+- 残量：① 评论链接存量回补未执行 `--apply`（`scripts/comment-links-backfill.mjs`）；② 京东订单首次历史同步未跑（容器内 `docker exec -i ciying-web node --experimental-strip-types src/lib/jd-orders-sync-cli.ts --days 7`）；③ `subUnionId` 归因白名单待京东联盟运营开通；④ 磁盘 `df -h /` 11G 低于 12GB 建议线，后续 CD 构建前注意 prune；⑤ `docs/HANDOFF.md` §1 快照仍为 `948e469`（master 上 `handoff-status --check` exit 0，本章 docs 分支因分支名不同 exit 1 属预期，未单列提交以免多触发一次 CI）；⑥ 主 checkout 新出现其他并发会话的未提交改动（本轮复核 `status --porcelain=v1` 20 行：18 M + 2 ??，均未触碰）；⑦ 后台登录态页面流程（`/admin/orders` 与「离线出码→扫码」）未人工复验。
