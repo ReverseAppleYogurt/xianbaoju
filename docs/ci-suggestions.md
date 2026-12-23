@@ -948,3 +948,16 @@
 - **PR-1（PR #31，基线 7bef666）**：deps 检测的 grep 放宽为 `(^|/)package(-lock)?\.json$`（修 monorepo 子目录漏判）；ci.yml 新增「经验索引门禁」step 跑 `node scripts/experience-index.mjs --check`；`--check` 升级为整文件与生成结果逐字节比对（不再是两行 marker 抽查）。
 - **PR-4（本段，审批条目 2026-12-10「审计门禁加固」）**：① `check-diff-scope.mjs` 的 `CI_ANCHORS` 新增三个锚点 `deps-detect` / `audit-prod` / `audit-full`，把 deps 检测 step 与两个阻断式 audit step 纳入整块逐字比对（篡改 `changed=true`、注入 run、降 `audit-level` 均被抓，负测已配齐）；② `verify-full` 锚点收边：next 从泛式「下一个 - name:」改为具体注释 `# 放行证据门禁`，切块不再吞并 audit steps（消除锚点重叠冲突）；③ `trustFiles` 追加 `.github/workflows/security-audit.yml` 与 `scripts/experience-index.mjs`（无审批改动必被抓，有基线审批放行，负测已配齐）；④ 修正 `ci.yml` 放行证据门禁注释的步数口径 14 → 16（verify.mjs 实际 16 步，check-evidence `REQUIRED_STEPS` 同为 16）；⑤ `check-diff-scope.negative.mjs` 夹具补两份新信任根文件并新增 6 条用例（3 条 ci.yml 锚点负测 + 2 条无审批负测 + 1 条审批放行正测）。
 - **残余风险清单（更新）**：① master 巡检红不阻断 CD——`security-audit.yml` 只是把红点报出来，CD 不看它的结果，需人跟进当日巡检报警；② `npm ci`、构建上下文/护栏/wf-shell/约束四个 step 与 `upload-artifact` 仍是 `CI_ANCHORS` / `trustFiles` 盲区，机器不防删改，只能靠人工审批；③ deps grep 放宽已修 monorepo 子目录 `package.json` 漏判（PR-1）；④ audit step 与 security-audit.yml、experience-index.mjs 已在本轮纳入锚点 / trustFiles 保护（原风险③关闭）。
+
+---
+
+## #56 CI 建议单：check-docs-structure 仅接每周 Emergency，历史行号越界长期只红不阻断（2026-12-22，AI 提；交人落地）
+
+- **复发问题**：`node scripts/check-docs-structure.mjs` 目前只接入 `.github/workflows/emergency.yml`（`schedule` 每周一 06:30 UTC + `workflow_dispatch`），不在 `ci.yml` 的 push / PR 快速反馈里。2026-12-22 Emergency 在 master `e629c8d` 的 run `50839767992`（触发于 2026-12-21T15:56Z / 北京时间 23:56）中，job `emergency-guard` 第 7 步失败，唯一 FAIL 为 `BUG经验录.md` 里 `src/app/jump/route.ts` 的 `:104` 引用「超出文件行数 99」，其余 buglog-chapters / buglog-subsections / suggestions-numbering / artifact-refs 均 OK。该引用是第 84 章 84.2 节锚定提交 `a5b1894` 时写入的，当时 `X-Jump-Post` 真实行号是 82，`:104` 是后续 `8360b80` 时的行号；`7e51044` 删除上游拦回逻辑后 `route.ts` 缩短到 98 行（split 99）。根因层级：流程 / 校验口径——文档结构检查未进入 push / PR 快速反馈，历史 `path:line` 引用随源码删减必然漂移。
+- **本轮修复**：master `5f89d28`（docs，随 `1db10f0` 推送，后并入 PR #45 `1eef1f6`）在同一行把 `:104` 改为 `:82`，不增删行；`check-docs-structure` 5 项 PASS，`experience-index --check` 一致。
+- **建议约束（交人落地；改 `ci.yml` 属信任根 / `CI_ANCHORS` 范围，AI 不自行修改）**：
+  - ① 人评估后把 `node scripts/check-docs-structure.mjs` 作为独立 step 接入 `ci.yml` 的 push / PR（放在 `experience-index --check` 附近），失败即阻断，不必等每周 Emergency；按流程须先写 `trustRootApprovals` 审批条目，且禁止同一提交自批。
+  - ② 或扩展 `scripts/check-docs-structure.mjs`：历史章节的 `path:line` 改为 `path@commit:line` 锚定（避免文件删行导致越界）；改判定器需先审批，且不得放宽章节号 / 小节号 / #N 与 artifact 校验。
+  - ③ 把「文档结构门禁只在干净 checkout 上判定（无 `artifacts/` 时 artifact-refs 按设计 SKIP）」这一事实写进规范，避免本地有 `artifacts/` 时误报。
+- **豁免风险**：接入 PR CI 后，历史文档其它行引用若未来越界会阻断无关 PR，建议先逐条清查或同时落地 ②；不得放宽任何检查严格度；改 `ci.yml` 会被 `check-diff-scope` 保护，须先审批。
+- **当前状态**：本轮只修文档引用并验证，未改 `.github/workflows/**`、`scripts/check-docs-structure.mjs`、`constraints.json`；建议单交人落地。证据：Emergency run `50839767992`、提交 `5f89d28`、`artifacts/git-fix-20261222/` 下的 `actions-matrix.md`、`docs-recon.md`、`root-gates.txt`。
