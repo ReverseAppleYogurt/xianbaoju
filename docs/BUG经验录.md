@@ -6542,3 +6542,61 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 生产留证：`/var/lib/xianbaoju/pdd-backfill-20261223T025721Z/`（before/after.json.gz、batches、logs、diff-summary.json、residual-summary.json；root 只读）。
 - 分支：代码 `feat/pdd-live-20261223`（`d3ec060` → `3a28cb3`，`origin/master=3a28cb3` 与生产锚点一致）；docs 记录分支 `docs/exp130-pdd-live-20261223` 未合并 master，由人类决定。
 - 残量/待人类：① 164 帖（134 帖无可转链接 + 30 帖链接未成：17 detail 40004、1 promotion 10002、12 unresolved）留待后续；② 4 条 failed 无诊断行未进一步归因；③ 36 条 duplicate 为同归一化 raw_url 已转幂等跳过；④ 订单收益需拼多多联盟后台按 `post_<id>` 对账；⑤ 淘宝仍未真实联调（既有边界）；⑥ `docs/ci-suggestions.md` 等既有未落地项与 2026-12-31 到期的 `trustRootApprovals` 18 条需续批；⑦ 生产磁盘当前 14G 可用，后续 CD 构建后仍需 prune 维持 >12GB。
+
+## 一百三十五、京东订单接入与后台只读订单页：订单行接口实测口径、同步 CLI 落位与验证盲区（2026-12-23）
+
+### 135.1 触发与多角色分工
+
+- 用户指令链：在帖 `555474`（「抽绳式垃圾袋30个1元」）下单后先问「转链成功了吗、有多少佣金、测试成功了吗」→「怎么接 JD 的订单口或者怎么在后台查看」→「需要」，要求落地京东订单接入：修复订单报表、新增增量同步脚本、新增后台只读订单页，并在新的独立 worktree 与分支开发，不污染主 checkout 他人未提交改动。
+- 代码工作树 `xbj-jd-orders-20261223`（分支 `feat/jd-orders-20261223`，基线 `e30fed2`，提交 `d89fccb9ba40d3752f7fc6ebd25ed9a81b2d7577`，12 文件 +1800/-74），已推送 origin（远端 SHA 与本地一致），未合并 master（推送时 `origin/master=abb6eb1`）；docs 记录分支 `docs/exp135-jd-orders-20261223`（基线 `origin/master@abb6eb1`）。
+- 角色契约 `artifacts/agent-tasks/jd-orders-20261223/`：root / coder / validator 3/3 PASS；独立只读 Validator 共三轮：首轮 `pass`（8 项 P2）、二轮 `pass=false`（抓出 1 个 P1 `--hours/--days/--delay-ms` 解析失效）、三轮 `pass=true`（无 P0/P1，仅余 P2 已顺手加固）。
+- 章号口径：`origin/master` 最大章为 130，在飞 docs 分支 exp131/132/133/134 已占 131–134，本轮取 135 留号。
+
+### 135.2 订单实测事实与旧报表 4 处 bug
+
+- 实测订单：`3721419005169373`，`orderTime=2026-12-23 13:52:48`（北京时间），SKU「箱居抽绳式垃圾袋…抽绳垃圾袋2卷30只」，`skuNum=1`、`price=5.1`、`estimateCosPrice=0.89`、`commissionRate=2.1%`、`finalRate=90%`、`estimateFee=0.02`、`actualFee=0`、`validCode=16`（已付款）、`siteId=4111010774`、`positionId=3111595052`，`pid` 与 `subUnionId` 均为空（以上字段取自会话期生产只读查询原始响应，未单独落盘；脱敏留证见 `artifacts/jd-orders-20261223/prod-affiliate-report.txt` 与 `prod-sync-dryrun.txt`）。
+- 转链事实：帖 `555474` 有 3 条京东转链（`provider=jd`，target `union-click.jd.com`，带 `subUnionId=post_555474`），本地有 3 个有效点击（13:50:19 / 13:51:35 / 13:52:14 北京时间；转链与点击数据来自会话期本地库只读查询，未单独落盘）；订单归到我方推广位，但 `subUnionId` 未回传，页面归因列显示「（无归因）」。`subUnionId` 需京东联盟运营开放白名单才会回传，未开通前只能按推广位与下单时间人工核对。
+- 真实网关约束：`jd.union.open.order.row.query` 的 `startTime/endTime` 必须是北京时间 `yyyy-MM-dd HH:mm:ss`（传 `yyyyMMddHH` 返回 400 参数错误）；单次窗口超过 1 小时返回 453「查询时间范围超过1小时」；只能查最近 90 天；业务参数放在 `360buy_param_json.orderReq`；`type=1/2/3` 分别为下单/完成/更新时间。
+- 响应口径：外层 key 为 `jd_union_open_order_row_query_responce`（京东官方拼写就是 `responce`，同时兼容 `_response`）；`queryResult` 可能是字符串化 JSON 或对象；内层 `code=200`，`data` 为**扁平订单行数组**（订单与 SKU 同一行）；翻页看 `hasMore`（字符串 `"false"` 不能用 `Boolean()`，需按布尔/数字/字符串显式解析）。
+- 佣金口径：预估/实际佣金分别取 `estimateFee` / `actualFee`；`estimateCosPrice` / `actualCosPrice` 是计佣金额，不是佣金；`actualFee` 在确认收货前为 0。
+- 旧报表 `scripts/affiliate-report.mjs` 四处 bug：时间格式错、窗口超 1 小时被 453 拒绝、读取 `_response.result` 而非 `_responce.queryResult`、把 `estimateCosPrice/actualCosPrice` 当佣金且把订单行当 `skuList`。修复为统一走 `src/lib/jd-orders.ts` 的 `fetchJdOrderRows`，汇总前用 `mergeJdOrders` 按 `orderId+skuId` 去重（相邻窗口共界行只计一次）。
+
+### 135.3 实现与 CLI 落位（关键坑：runner scripts 门禁）
+
+- `src/lib/jd-orders.ts`：纯逻辑模块（窗口规划 ≤1 小时、参数构造、响应解析、状态映射、`postIdFromSubUnionId`、归因聚合、`mergeJdOrders`、分页抓取 `fetchJdOrderRows`）。
+- `src/lib/jd-orders-store.ts`：快照 `data/affiliate-orders.json`（`AFFILIATE_ORDERS_FILE` 或与 `DB_PATH` 同目录可覆盖），临时文件 + rename 原子写；后台读取缺失/损坏回退空快照不让页面 500；对动态 fs 路径加 `/*turbopackIgnore: true*/` 避免构建期追踪告警。
+- `src/lib/jd-orders-sync-args.ts`：纯参数解析 `parseJdOrderSyncArgs(argv)`（无副作用、不读 env、不 exit），`--hours/--days/--from/--to/--type/--dry-run/--file/--delay-ms/-h/--help`；未知参数、`--flag=value`、缺值、非正整数（`/^\d+$/`，拒 `1e3`/`0.5`）、`--hours` 与 `--days` 互斥、`--to` 缺 `--from` 均返回 `{ok:false,error}`，CLI 打印后 exit 2。
+- `src/lib/jd-orders-sync-cli.ts`：增量同步 CLI（游标 `cursorEnd` 回看 5 分钟重叠；无游标默认最近 24h；逐窗口原子写盘；同 `orderId+skuId` 幂等覆盖；显式补拉历史范围不回退已有游标；`--dry-run` 不写；任一窗口失败停止并保留已成功窗口游标；不打印密钥/appKey/pid）。`scripts/jd-order-sync.mjs` 只是 `npm run orders:sync` 的转发入口。
+- **为什么 CLI 实现放 `src/lib` 而不是 `scripts/` 或 `deploy/`**：`scripts/check-build-context.mjs` 是 block 门禁，明确要求 runner 只能 `COPY scripts/backup.mjs`，不得复制 scripts/ 下其它脚本。首次在 Dockerfile runner 增加 `COPY scripts/jd-order-sync.mjs` 与 `COPY scripts/affiliate-report.mjs` 后，`verify` 快循环第 1 步 `build-context` 立即 FAIL（「runner 仍在 COPY scripts/ 目录中的其它文件」）。修复方式不是绕过门禁，而是利用既有事实：runner 第 120 行本就整目录 `COPY --from=builder /app/src/lib/ ./src/lib/`，且 CD 归档包含 `src/`（但排除 `deploy/`、`Dockerfile`、`docker-compose.yml`），于是把 CLI 实现迁入 `src/lib`，撤回 Dockerfile 改动（Dockerfile 零 diff），既过门禁又免除「改 deploy/ 或 Dockerfile 需手工同步服务器 root 副本」的运维负担（见 129.5/134.4）。容器内命令：`docker exec -i ciying-web node --experimental-strip-types src/lib/jd-orders-sync-cli.ts`（首次可加 `--days 7`；本地 `npm run orders:sync -- --days 7`）。
+- 后台页 `src/app/admin/(protected)/orders/page.tsx`：`dynamic="force-dynamic"`、`metadata robots noindex`、只读读快照；汇总订单数/订单行与件数/预估佣金/实际佣金；筛选 `orderId/skuId/skuName/subUnionId/post_<id>`，最多展示 200 行；`updatedAt` 标注 UTC、游标标注北京时间；导航 `layout.tsx` 增加「联盟订单」；`docs/features/{admin,affiliate}.md` 同步。
+- 测试：`tests/jd-orders.test.ts` 14 条（窗口/参数/解析/归因/佣金/合并/存储/CLI 参数正反/脚本静态契约），纳入 `package.json` 的 `pretest`（不动 `scripts.test` 信任根）；`package.json` 新增 `orders:sync`。
+
+### 135.4 三次独立复核与 P1 修正（参数静默失效）
+
+- 首轮 Validator `pass` + 8 项 P2：`affiliate.md` 过时表述、`admin.md` 章节归属、runner 缺同步脚本、`hasMore` 字符串布尔、相邻窗口重复计数、显式补拉游标回退、缺值参数静默回退、`verify --full` 本机 build 限制。前 7 项全部修正（第 3 项按 135.3 改为落位 `src/lib`）。
+- 二轮独立只读复核 `pass=false` 抓出 P1：`parsePositiveNumber` 把裸名 `"hours"` 传给按完整 flag 查找的 `valueOf`，导致 `--hours/--days/--delay-ms` 被静默忽略且缺值不 exit 2；`--dry-run --hours 2` 实际按「无游标默认 24 小时」执行。此前生产只读验证的 `prod-sync-dryrun.txt` 正记录了「模式：无游标，默认拉取最近 24 小时」（24 窗口全正常分段、订单落在 14:17–15:17 窗口被拉到，但范围参数实际未生效）。
+- 修复：新增 `src/lib/jd-orders-sync-args.ts` 纯函数并补 CLI 参数单测（`--hours 2`/`--days 7` 生效、互斥/缺值/非正数/未知参数/`--flag=value` 全拒绝、`--help` 优先）；CLI 实测 `--hours 0` exit 2「--hours 必须是正数」、`--hours` 缺值 exit 2「--hours 缺少取值」、`--hours 2 --days 3` exit 2「--hours 与 --days 不能同时使用」、`--hurs 2`/`--hours=2` exit 2「未知参数」；页面 `updatedAt` 改标 `（UTC）`；文档补「切换 `--type` 建议配合 `--from` 显式范围，避免沿用另一口径游标」。
+- 三轮复核 `pass=true`（无 P0/P1），残余 P2 为未知参数/`--flag=value` 静默忽略、`Number()` 偏宽、单值 `-x` 与重复 flag。提交前已加固前两项：未知 `--` 参数与 `--flag=value` 返回 `未知参数：...` exit 2，数值改为 `/^\d+$/` 正整数校验（拒 `1e3`/`0.5`），并把拒绝参数补进 argv 解析单测（`--hurs 2`、`--hours=2`、`--hours 1e3`、`--days 0.5`、`--delay-ms 1.5`），复跑单测 14/14 仍通过；单值 `-x` 与重复 flag 留作已知小瑕疵。
+
+### 135.5 本地门禁与验证边界
+
+- 最终门禁（提交 `d89fccb` 前）：`node --experimental-strip-types --test tests/jd-orders.test.ts` 14/14 pass；`tsc --noEmit` exit 0；`eslint .` 0 errors / 3 既有 warnings；12 个改动文件 `prettier --check` 通过；`check-constraints.mjs` PASS（4 条既有 warn）；`check-build-context.mjs` PASS；`check-diff-scope.mjs --base e30fed2` 12/12 pass；`git diff --check` 0；契约 `validate-agent-task --dir` 3/3 PASS；`verify.mjs` 快循环 9/9 PASS（证据 `artifacts/verify-20261223-172926.json`）。
+- 生产只读验证（上线前、未写生产快照）：把 `src/lib` 与 `scripts/affiliate-report.mjs`、`scripts/jd-order-sync.mjs` 经 `scp`→`docker cp` 到生产 active 容器临时目录 `/app/.verify-jd-orders`，执行 `affiliate-report.mjs --days 1`（24 窗口/24 页，订单行=1、件数=1、预估佣金=0.02、实际 0.00、归因「（无归因）」）与 `jd-order-sync.mjs --dry-run --hours 2`（当时 `--hours 2` 因 P1 静默失效，实际按默认最近 24 小时执行，见 6577；拉到订单 `3721419005169373`、已付款、预估 0.02、实际 0.00），完成后 `rm -rf` 容器与宿主临时目录；2026-12-23T09:48:44Z 复核 active 容器 `ciying-web-g` 内 `/app/.verify-jd-orders`、`/app/data/affiliate-orders.json`、`/app/scripts/jd-order-sync.mjs` 均 ABSENT、`/app/scripts` 仅 `backup.mjs`，宿主 `/srv/xianbaoju/.verify-jd-orders` 不存在（`artifacts/jd-orders-20261223/prod-cleanup-recheck.txt`）。
+- 本机 `verify --full` 未能全绿：`build-context` 首次失败是 PATH 缺 git（已加入后通过）；`next build` 在 `.next/node_modules` 创建指向 `better-sqlite3`/`ip2region` 的 Windows junction，沙箱无法 stat 报 `UNKNOWN: stat ...`，Turbopack 与 webpack 均无法完成；`next build --experimental-build-mode compile` 编译成功但停在 `Finalizing page optimization` 的同一 junction；typecheck/ESM 等其余步骤通过。真实镜像构建与完整构建结论交合并后的 CI / Docker 验证，不把环境限制说成通过。
+
+### 135.6 可迁移判据
+
+1. 订单报表数据不对先做只读实测：用真实订单行核对时间格式、窗口上限、响应外层 key、内层数据结构与佣金字段，不凭旧代码或文档猜。
+2. 京东响应 key 保留官方拼写 `responce` 并兼容 `_response`；`queryResult` 可能是字符串化 JSON；`hasMore` 用显式布尔/数字/字符串解析，禁止 `Boolean("false")`。
+3. 佣金字段与计佣金额分开：`estimateFee`/`actualFee` 才是佣金，`estimateCosPrice`/`actualCosPrice` 是计佣金额；`actualFee` 确认收货前为 0。
+4. 第三方归因字段（`subUnionId`）需平台白名单才回传：缺失时页面明确展示「（无归因）」，不伪造归因；对账按推广位与下单时间人工核对。
+5. 镜像内可执行脚本的落位受门禁约束：runner 仅允许 `COPY scripts/backup.mjs` 时，不要把逻辑放 `scripts/` 并试图加 COPY，也不要改成 `deploy/`（CD 归档排除且需同步 root-owned Dockerfile）；优先放 runner 已复制的 `src/lib` 且 CD 可交付，`scripts/*.mjs` 仅作本地转发入口。
+6. CLI 参数解析抽成纯函数（`parseJdOrderSyncArgs`）并单测：只做「读文件正则」的静态契约测试抓不到「裸名 vs 完整 flag」这类静默失效；参数类修复必须实测模式输出与退出码。
+7. 首轮独立 Validator `pass` 不代表没有 P1：修复 P2 后仍要二次独立复核，修完再复验到 `pass=true` 才提交推送；测试盲区要一并补成可执行用例。
+8. 本机构建受沙箱/Windows junction 限制时，分层给出证据：哪些步骤真实通过、哪一步因环境失败、真实验证交 CI/Docker；不把 `verify --full` 局部通过写成全绿。
+
+### 135.7 证据与残量
+
+- 证据（临时区 `artifacts/`）：代码工作树 `artifacts/jd-orders-20261223/` 下 `final-report.md`、`validator-review.md`、`unit-jd-orders-final.txt`、`typecheck-final.txt`、`eslint-final.txt`、`prettier-check-final.txt`、`verify-fast-final-4.txt`、`cli-args-zero.txt`/`cli-args-missing.txt`/`cli-args-conflict.txt`/`cli-unknown-flag.txt`/`cli-equals-flag.txt`（退出码补证 `cli-args-exit-codes.txt`，5 组均 exit 2）、`prod-affiliate-report.txt`、`prod-sync-dryrun.txt`、`prod-cleanup-recheck.txt`、`diff-scope.json`/`diff-scope.txt`；代码工作树 `artifacts/verify-20261223-172926.json`（工作树 `artifacts/` 根）；契约 `artifacts/agent-tasks/jd-orders-20261223/`（3 份 + `contracts-validate.txt`）；经验记录 `artifacts/exp135-jd-orders-20261223/`。
+- 分支：代码 `feat/jd-orders-20261223`（`d89fccb`，已推 origin；基于 `e30fed2`，`origin/master=abb6eb1` 已前进，合并前需按并发流程 fetch/rebase 或 PR 合并）；docs 记录分支 `docs/exp135-jd-orders-20261223` 未合并 master，由人类决定。
+- 残量/待人类：① 分支未合并 master、未部署，`/admin/orders` 需合并后 CD 才上线，且需首次运行 `docker exec -i ciying-web node --experimental-strip-types src/lib/jd-orders-sync-cli.ts --days 7` 生成快照（之后默认按游标增量）；② `subUnionId` 按帖归因需联系京东联盟运营开放白名单，当前只能按推广位/时间核对；③ `actualFee` 在确认收货前为 0，真实结算佣金以后台结算为准；④ `/admin/orders` 页面与 `/go` 等路由层无新增自动化页面/路由测试，仅类型检查、单测与生产只读实测；⑤ 生产只读 dry-run 在 P1 修复前执行（`--hours 2` 当时静默按 24h 执行），修复后以纯函数单测与本地 CLI 退出码验证，合并部署后需在生产容器复跑一次 `--days 7` 全量同步验收；⑥ 未来若需定时自动同步，可另行加 cron 调用该 CLI（本轮未加调度）；⑦ 本机 `verify --full` 的 build 步骤受 Turbopack junction 环境限制，需合并后 CI/Docker 补齐构建证据。
