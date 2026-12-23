@@ -48,7 +48,7 @@
 | 文件                                            | 改动                                                                                                                     | 为什么 / 影响面                                                                                                                                         |
 | ----------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `src/lib/seo-geo.ts`（新增）                    | SEO/GEO 单一配置源：AI 爬虫分组、屏蔽/放行路径、sitemap 分片算法、XML/JSON-LD/Markdown 净化、llms 文本生成、站点实体图谱 | 纯函数、不依赖 Next/DB，单测与巡检脚本直接 import 做行为断言                                                                                            |
-| `src/app/robots.ts`                             | 改为调用 `buildRobots()`                                                                                                 | 6 个引用型 AI 爬虫显式放行、9 个训练型/opt-out token 拒绝；`Allow` 覆盖 `/api/img`、`/api/feed`；去掉 Google 不支持的 `Host`；同时声明主表 + 索引双入口 |
+| `src/app/robots.ts`                             | 改为调用 `buildRobots()`                                                                                                 | 当前口径：9 个放行组（`AI_ALLOW_GROUPS`，各自完整 allow/disallow）、21 个训练/批量拒绝 token（`AI_TRAINING_CRAWLERS`，`Disallow: /`）；按 2026 厂商分工把 `GPTBot`/`ClaudeBot` 从放行组移到训练拒绝组，GEO 由 `OAI-SearchBot`/`Claude-SearchBot`/`PerplexityBot` 承接；`Allow` 覆盖 `/api/img`、`/api/feed`；去掉 Google 不支持的 `Host`；同时声明主表 + 索引双入口 |
 | `src/app/sitemap.xml/route.ts`                  | 改用统一生成器                                                                                                           | 静态页/频道不再输出会诱导每日重抓的 `lastmod`、详情用无时区日期；新增 `changefreq`；频道 slug 编码；主表仍为 `<urlset>`，不破坏既有契约/E2E             |
 | `src/app/sitemap-index.xml/route.ts`（新增）    | 运行时按 `listPosts().total` 的可见列表口径生成 `<sitemapindex>`                                                         | 分片数随站点可见内容增长自动变化；不写 `lastmod`；robots.txt 保持静态不查库                                                                             |
 | `src/app/sitemap/posts/[page]/route.ts`（新增） | 第 `N` 片对应主表之后的 5000 条                                                                                          | 覆盖 5000 条之外的历史详情页；索引已声明的空片返回 200 + 空 urlset，避免 Search Console 报读取失败                                                      |
@@ -128,11 +128,44 @@ node --experimental-strip-types scripts/seo-geo-audit.mjs --url http://127.0.0.1
 
 ### 4.4 AI 爬虫策略口径
 
-- **放行（引用型）**：`GPTBot`、`OAI-SearchBot`、`ChatGPT-User`、`ClaudeBot`、`Claude-Web`、`PerplexityBot` —— 能带来 AI 搜索曝光与回链。每个 UA 组都复制完整 allow/disallow，因为 robots 的 UA 分组**不合并** `*` 组，只写 `Allow: /` 会让这些爬虫连 `/go/` 一起抓。
-- **拒绝（训练 / 批量型）**：`CCBot`、`Bytespider`、`meta-externalagent`、`Amazonbot`、`YouBot`、`cohere-ai`、`anthropic-ai`，以及 `Google-Extended`、`Applebot-Extended`。
-  - 后两个是**训练与 grounding 的 opt-out token，本身不抓页面**：对它们写 `Disallow: /` 表示「不允许内容用于 Gemini / Apple Intelligence 训练」，不影响 Googlebot / Applebot 正常收录；写成 `Allow` 会语义完全反向。
-  - `CCBot`（Common Crawl）与 `Bytespider`（抖音/头条搜索）也能带来间接曝光，拒绝它们是业务取舍，调整选项见第 6 节 #8。
-- 调整口径只改 `src/lib/seo-geo.ts` 的两个数组，并同步 `tests/seo-geo.test.ts` 与巡检脚本；**不要**在多个路由里各写一份。
+唯一真值源是 `src/lib/ai-crawler-policy.ts`：robots、nginx、fail2ban、统计侧清单都从它派生，口径按**四类矩阵**判定（只屏蔽 AI 厂商训练/批量爬虫，放行 AI 搜索/引用（GEO）与用户触发 AI 代访）。
+
+| 类别 | 数量 | robots 声明 | 访问层 | 代表 UA（完整清单以真值源为准） |
+| --- | --- | --- | --- | --- |
+| 训练 / 批量拦截 | `AI_TRAINING_CRAWLERS` 21 个中的 19 个有真实 UA 流量 | `Disallow: /`，无 `Allow` | nginx 按 `AI_EDGE_BLOCK_CRAWLERS` 的 16 个精确 token 返回 403（`SemrushBot`/`AhrefsBot`/`CensysInspect` 只在声明层拒绝，不做边缘拦截） | `GPTBot`、`ClaudeBot`、`Claude-Web`、`anthropic-ai`、`CCBot`、`Bytespider`、`meta-externalagent`、`meta-webindexer`、`Amazonbot`、`YouBot`、`cohere-ai`、`Google-CloudVertexBot`、`AI2Bot`、`EleutherAI`、`HuggingFaceBot`、`ElevenlabsCrawler`、`SemrushBot`、`AhrefsBot`、`CensysInspect` |
+| 训练 opt-out token（含在上组） | 2 | `Disallow: /`，无 `Allow` | **不拦截**（本身不抓页面，无 UA 流量） | `Google-Extended`、`Applebot-Extended` |
+| 搜索 / 引用放行（GEO） | 3 | 独立 UA 组，各自完整 allow/disallow | 放行 | `OAI-SearchBot`、`Claude-SearchBot`、`PerplexityBot` |
+| 用户触发 AI 代访与 AI 浏览器放行 | 5 + 1 | 独立 UA 组，各自完整 allow/disallow | 放行 | `ChatGPT-User`、`Claude-User`、`Claude-Agent`、`Perplexity-User`、`Meta-ExternalFetcher`；另有良性 `OAI-AdsBot` 同在 `AI_ALLOW_GROUPS`（9 个放行组） |
+
+- **官方分工（2026）**：`GPTBot` = 训练、`OAI-SearchBot` = ChatGPT 搜索、`ChatGPT-User` = 用户触发；`ClaudeBot` = 训练、`Claude-SearchBot` = Claude 搜索、`Claude-User` = 用户触发、`Claude-Agent` = 托管浏览器。因此 `GPTBot`/`ClaudeBot` 已从放行组移到训练拒绝组，GEO 由 `OAI-SearchBot`/`Claude-SearchBot`/`PerplexityBot` 承接；用户触发取页器可能不遵守 robots，但**访问层必须放行**。
+- **传统搜索引擎永不拦**：`GEO_SEARCH_CRAWLERS`（`Googlebot`、`Bingbot`、`Baiduspider`、`Applebot`、`Sogou`、`360Spider`、`YandexBot`、`DuckDuckBot`、`PetalBot`）由 `*` 组覆盖，不列入任何拒绝/边缘拦截清单。
+- **「不影响 GEO」的判据**：① 上表两类放行组与 `*` 组的所有 UA 实测 200，`/robots.txt` 恒 200；② `Google-Extended`/`Applebot-Extended` 是训练 opt-out token、不抓页面，屏蔽只表示不允许内容用于 Gemini / Apple Intelligence 训练，不影响 Googlebot / Applebot 正常收录与 AI Overviews（写成 `Allow` 会语义反向）；③ `sourceType="ai"` 引荐流量（普通 Chrome + AI 站 Referer）不被降级、不计入拦截；④ 统计侧的品牌识别不参与访问层判定。
+- **`*` 组与 UA 分组不合并**：robots 命中具体 UA 组后只看那一组，所以 9 个放行组必须各自复制完整 allow/disallow，只写 `Allow: /` 会让它们连 `/go/`、`/admin` 一起抓；`*` 组保持通用爬虫的 allow/disallow，不与放行组并组或互相覆盖。
+- **按 token 不锁版本号**：厂商 UA 常带 `/1.0`、`+https://…` 等后缀，识别按精确 UA token 子串，不按版本号、不按泛关键词（如 `bot`/`AI`/`GPT`）扩匹配。
+- **绝不按 IP / 国别 / 泛关键词拦截**：厂商与真实用户共用出口，AI 站引荐与普通浏览器会一起误伤；IP 封禁只保留行为型 jail（见 4.5）。
+- 调整口径只改 `src/lib/ai-crawler-policy.ts`，并同步 `tests/seo-geo.test.ts` 与巡检脚本的 token 一致性断言；**不要**在多个路由 / nginx / fail2ban / stat 里各写一份。
+
+### 4.5 AI 爬虫分层执行与验收
+
+| 层 | 承担什么 | 不承担什么 |
+| --- | --- | --- |
+| 声明层：`src/app/robots.ts` → `buildRobots()` | 对合规爬虫声明 21 个拒绝 token、9 个放行组与 `*` 组 | 对不遵守 robots 的抓取无强制力（用户触发取页器可能不读 robots） |
+| 执行层：nginx `map $http_user_agent` + `if` | 按 `AI_EDGE_BLOCK_CRAWLERS` 的 16 个精确 token 返回 403；`location = /robots.txt` 例外，永远 200 | 不做 IP / 国别 / 泛关键词匹配，不拦放行组与 `*` 组 |
+| 行为型封禁：fail2ban | 只留 `xj-ai-feedback` 与 `botseek` 两类按行为/探测特征封禁；`xj-ai-vendor` jail **停用**（厂商 UA 归属不等于滥用，UA 层面的拒绝归 nginx） | 不再按 AI 厂商 UA 封 IP |
+| 统计侧：`src/lib/stat-collect.ts` | 只做品牌识别与统计降噪（`CRAWLER_UA_RE` / `CRAWLER_BRANDS`），让面板能分辨流量来源 | 不产出 403 / 封禁结论，不参与访问层判定，不误伤 `sourceType="ai"` 引荐 |
+
+**curl UA 对照验收表**（对 `https://xianbaoju.com/` 与 `/robots.txt` 只看状态码；`-A` 造 UA，不改线上数据）：
+
+| 请求 | 期望 |
+| --- | --- |
+| `curl -s -o /dev/null -w '%{http_code}' -A 'GPTBot' https://xianbaoju.com/` | 403 |
+| `curl -s -o /dev/null -w '%{http_code}' -A 'GPTBot' https://xianbaoju.com/robots.txt` | 200（`/robots.txt` 例外，不能连声明文件一起 403） |
+| 同上 `-A 'OAI-SearchBot'` / `'Claude-SearchBot'` / `'PerplexityBot'` | 200 |
+| 同上 `-A 'ChatGPT-User'` / `'Claude-User'` / `'Claude-Agent'` | 200 |
+| 普通 Chrome UA + `Referer: https://chatgpt.com/`（或 `https://claude.ai/`、`https://www.perplexity.ai/`） | 200（`sourceType="ai"` 引荐流量不得误伤） |
+| `curl -s https://xianbaoju.com/robots.txt` 内容 | 9 个放行组各自完整 allow/disallow、21 个 `Disallow: /`、主表 + 索引双入口 |
+
+**`nginx -t`、备份与回滚口径**：按第 8 节合规红线，改 `/etc/nginx/sites-available/xianbaoju` 前先 `sudo cp -a /etc/nginx/sites-available/xianbaoju /etc/nginx/sites-available/xianbaoju.bak-<时间戳>`；改完 `sudo nginx -t` 通过后 `sudo systemctl reload nginx`（不 restart 打断在途请求），fail2ban 侧用 `sudo fail2ban-client status` 复核 jail 列表后 `sudo systemctl reload fail2ban`，再跑上表。回滚即 `sudo cp -a <备份> /etc/nginx/sites-available/xianbaoju` → `sudo nginx -t` → `sudo systemctl reload nginx` → 复跑验收表；nginx 属服务器文件，回滚不需要 rebuild 应用（只有改 `NEXT_PUBLIC_*` 才必须 rebuild）。**生产 nginx 已与仓库模板漂移**（含 `location ^~ /_next/static/`、`location ^~ /api/img` 等线上修复），**不要重跑 `deploy/setup-server.sh` 覆盖**，否则静态资源/图片代理限流修复回归；部署前先备份并合并服务器配置。
 
 ---
 
@@ -303,6 +336,7 @@ CI 建议单
 - 不对上游网站发起违反其 robots.txt 的抓取；本站作为被抓取方拒绝训练型批量爬虫（策略取舍见 #8）。
 - 联盟跳转 `/go/` 与后台 `/admin` 保持屏蔽；推广链接保留 `nofollow sponsored`。
 - 不改线上 nginx 配置前先备份 `/etc/nginx/sites-available/xianbaoju`（模板漂移见工作区 `AGENTS.md:37`）。
+- 新增/调整厂商 UA 只改 `src/lib/ai-crawler-policy.ts`，并由 `scripts/seo-geo-audit.mjs` 的 token 一致性检查约束 nginx / fail2ban / stat 清单漂移，禁止在多处各写一份。
 - 本手册的记录只反映仓库代码；线上真实状态以现场 `git log -1`、`status --porcelain` 与真机拨测为准。
 
 ---

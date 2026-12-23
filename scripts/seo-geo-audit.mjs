@@ -18,12 +18,19 @@ import { fileURLToPath } from "node:url";
 
 import { LIST_POSTS_MAX_PAGE } from "../src/lib/paging.ts";
 import {
+  AI_ALLOW_GROUPS,
+  AI_BENIGN_BOTS,
+  AI_EDGE_BLOCK_CRAWLERS,
+  AI_OPT_OUT_TOKENS,
   AI_SEARCH_CRAWLERS,
   AI_TRAINING_CRAWLERS,
+  AI_USER_FETCHERS,
   ALLOWED_API_PATHS,
   BLOCKED_PATHS,
+  GEO_SEARCH_CRAWLERS,
   SITEMAP_MAX_EXTRA_PAGES,
   SITEMAP_PAGE_SIZE,
+  aiEdgeBlockRegexSource,
   buildLlmsText,
   buildRobots,
   buildSitemapIndex,
@@ -35,6 +42,7 @@ import {
   sitemapDeclarations,
   sitemapExtraPages,
 } from "../src/lib/seo-geo.ts";
+import { crawlerBrand } from "../src/lib/stat-collect.ts";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const argv = process.argv.slice(2);
@@ -125,7 +133,7 @@ function behaviorChecks() {
   );
   check(
     "robots.ai-search-complete-rules",
-    AI_SEARCH_CRAWLERS.every((ua) => {
+    AI_ALLOW_GROUPS.every((ua) => {
       const rule = cfg.rules.find((r) => r.userAgent === ua);
       return (
         Boolean(rule) &&
@@ -133,7 +141,15 @@ function behaviorChecks() {
         BLOCKED_PATHS.every((p) => rule?.disallow?.includes(p))
       );
     }),
-    `${AI_SEARCH_CRAWLERS.length} 个引用型 AI 爬虫各自带完整 allow/disallow（UA 组不与 * 合并）`
+    `${AI_ALLOW_GROUPS.length} 个引用型/用户代访/良性 AI 爬虫各自带完整 allow/disallow（UA 组不与 * 合并）`
+  );
+  check(
+    "robots.allow-groups-complete",
+    AI_ALLOW_GROUPS.length === 9 &&
+      [...AI_SEARCH_CRAWLERS, ...AI_USER_FETCHERS, ...AI_BENIGN_BOTS].every((ua) =>
+        AI_ALLOW_GROUPS.includes(ua)
+      ),
+    "放行组 = 搜索 + 用户代访 + 良性（9 项，无漏项）"
   );
   const optOutTokens = ["Google-Extended", "Applebot-Extended"];
   check(
@@ -149,8 +165,36 @@ function behaviorChecks() {
   check(
     "robots.training-block",
     AI_TRAINING_CRAWLERS.length >= 5 &&
-      cfg.rules.length === 1 + AI_SEARCH_CRAWLERS.length + AI_TRAINING_CRAWLERS.length,
-    `${AI_TRAINING_CRAWLERS.length} 个训练/批量抓取 UA 被拒绝`
+      cfg.rules.length === 1 + AI_ALLOW_GROUPS.length + AI_TRAINING_CRAWLERS.length,
+    `${AI_TRAINING_CRAWLERS.length} 个训练/批量抓取 UA 被拒绝，放行组 ${AI_ALLOW_GROUPS.length} 个`
+  );
+  check(
+    "robots.vendor-training-blocked",
+    ["GPTBot", "ClaudeBot"].every(
+      (ua) =>
+        AI_TRAINING_CRAWLERS.includes(ua) &&
+        !AI_SEARCH_CRAWLERS.includes(ua) &&
+        !AI_ALLOW_GROUPS.includes(ua)
+    ) &&
+      AI_ALLOW_GROUPS.every((ua) => !AI_TRAINING_CRAWLERS.includes(ua)) &&
+      GEO_SEARCH_CRAWLERS.every((ua) => !AI_TRAINING_CRAWLERS.includes(ua)),
+    "GPTBot/ClaudeBot 在训练拒绝组、不在放行组；放行组与 GEO 搜索组均不出现在拒绝组"
+  );
+  check(
+    "robots.optout-semantics",
+    AI_OPT_OUT_TOKENS.length === 2 &&
+      AI_OPT_OUT_TOKENS.every((ua) => {
+        const rule = cfg.rules.find((r) => r.userAgent === ua);
+        return (
+          Boolean(rule) &&
+          rule?.disallow?.length === 1 &&
+          rule?.disallow?.[0] === "/" &&
+          !rule?.allow &&
+          AI_TRAINING_CRAWLERS.includes(ua) &&
+          !AI_ALLOW_GROUPS.includes(ua)
+        );
+      }),
+    "两个训练 opt-out token 只有 Disallow: /（在拒绝组、不在放行组，不影响正常收录）"
   );
   check(
     "robots.declarations-stable",
@@ -326,6 +370,59 @@ async function wiringChecks() {
     "constraints.rules-untouched",
     ruleCount === 8 && stage === "L1",
     `rules 数组仍为 8 条、stage=${stage}（AI 未放宽）`
+  );
+
+  /* 2026-12-23 边缘拦截 / 统计清单与单一真值源的 token 对齐（新增 check，不放宽既有 check） */
+  const [nginx, fail2ban, statCollect] = await Promise.all([
+    source("deploy/nginx.conf"),
+    source("deploy/fail2ban-ai-vendor-filter.conf"),
+    source("src/lib/stat-collect.ts"),
+  ]);
+  const edgeSrc = aiEdgeBlockRegexSource();
+  const forbiddenTokens = [...AI_ALLOW_GROUPS, ...GEO_SEARCH_CRAWLERS];
+  const edgeTokenLine =
+    nginx.split(/\r?\n/).find((line) => line.includes(`(?:${edgeSrc})(?:[^A-Za-z0-9]|$)`)) || "";
+  const blockHits = nginx.split("if ($xbj_ai_training_block) { return 403; }").length - 1;
+  check(
+    "edge.nginx-token-parity",
+    Boolean(edgeTokenLine) &&
+      nginx.includes('map "$xbj_ai_training_ua:$xbj_ai_policy_exempt"') &&
+      nginx.includes("~^/robots\\.txt$ 1;") &&
+      blockHits >= 2 &&
+      forbiddenTokens.every((t) => !edgeTokenLine.includes(t)),
+    `nginx 边缘清单与 ${AI_EDGE_BLOCK_CRAWLERS.length} 项精确对齐、robots 豁免、双 server 403（命中 ${blockHits} 次）`
+  );
+  const failRegex = fail2ban
+    .split(/\r?\n/)
+    .filter((line) => /^\s*failregex\b/.test(line))
+    .join("\n");
+  check(
+    "edge.fail2ban-token-parity",
+    Boolean(failRegex) &&
+      failRegex.includes(`(?:${edgeSrc})`) &&
+      forbiddenTokens.every((t) => !failRegex.includes(t)),
+    "fail2ban failregex 与边缘拦截清单精确对齐，且不含放行组/GEO token"
+  );
+  const uaReBody = /const\s+CRAWLER_UA_RE\s*=\s*\/([\s\S]*?)\/i;/.exec(statCollect)?.[1] ?? "";
+  const uaReLower = uaReBody.toLowerCase();
+  const uaTokenSet = new Set(
+    uaReBody
+      .replace(/^\(\?:/, "")
+      .replace(/\)$/, "")
+      .toLowerCase()
+      .split("|")
+      .map((t) => t.trim())
+      .filter(Boolean)
+  );
+  const statTokens = [...AI_EDGE_BLOCK_CRAWLERS, ...AI_ALLOW_GROUPS];
+  check(
+    "stats.ua-token-parity",
+    Boolean(uaReBody) &&
+      statTokens.every(
+        (t) => uaTokenSet.has(t.toLowerCase()) && uaReLower.includes(t.toLowerCase())
+      ) &&
+      statTokens.every((t) => crawlerBrand(`Mozilla/5.0 (compatible; ${t}/1.0)`) !== ""),
+    `CRAWLER_UA_RE / CRAWLER_BRANDS 覆盖 ${statTokens.length} 个策略 token（边缘拦截 + 放行组）`
   );
 
   // 已知未修项只告警、不阻断：详情页 Article 仍用无时区 T 串，且 jsonLdSafe 有第二份实现

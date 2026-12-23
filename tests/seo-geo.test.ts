@@ -4,13 +4,20 @@ import { readFileSync } from "node:fs";
 
 import { LIST_POSTS_MAX_PAGE } from "../src/lib/paging.ts";
 import {
+  AI_ALLOW_GROUPS,
+  AI_BENIGN_BOTS,
+  AI_EDGE_BLOCK_CRAWLERS,
+  AI_OPT_OUT_TOKENS,
   AI_SEARCH_CRAWLERS,
   AI_TRAINING_CRAWLERS,
+  AI_USER_FETCHERS,
   ALLOWED_API_PATHS,
   BLOCKED_PATHS,
+  GEO_SEARCH_CRAWLERS,
   SITEMAP_MAX_EXTRA_PAGES,
   SITEMAP_PAGE_SIZE,
   SITE_FALLBACK,
+  aiEdgeBlockRegexSource,
   buildLlmsFullText,
   buildLlmsText,
   buildRobots,
@@ -25,6 +32,7 @@ import {
   mdSafe,
   normalizeSite,
   plainSummary,
+  policyGroupsAreDisjoint,
   sitemapDeclarations,
   sitemapExtraPages,
   sitemapPostPageOffset,
@@ -456,4 +464,95 @@ test("sitemap 分片与 sitemap-index：统一 hideAds SQL 过滤，无后置 fi
   assert.match(index, /listPosts\(\{ page: 1, pageSize: 1 \}\)/, "仍通过列表 total 计算分片数");
   assert.match(index, /buildSitemapIndex\(SITE_URL, total\)/);
   assert.doesNotMatch(index, /p\.is_ad/, "索引路由不应再依赖后置 is_ad 过滤");
+});
+
+/* 2026-12-23 AI 爬虫策略单一真值源契约（全部新增断言，不放宽旧断言） */
+test("robots：GPTBot / ClaudeBot 归入训练拒绝组，不出现在任何放行组", () => {
+  const training = AI_TRAINING_CRAWLERS as readonly string[];
+  const search = AI_SEARCH_CRAWLERS as readonly string[];
+  const allow = AI_ALLOW_GROUPS as readonly string[];
+  for (const ua of ["GPTBot", "ClaudeBot"]) {
+    assert.ok(training.includes(ua), `${ua} 必须在 AI_TRAINING_CRAWLERS`);
+    assert.ok(!search.includes(ua), `${ua} 不得在 AI_SEARCH_CRAWLERS`);
+    assert.ok(!allow.includes(ua), `${ua} 不得在 AI_ALLOW_GROUPS`);
+    const rule = buildRobots(SITE).rules.find((r) => r.userAgent === ua);
+    assert.ok(rule, `缺少 ${ua} 拒绝组`);
+    assert.deepEqual(rule?.disallow, ["/"], `${ua} 拒绝组必须 Disallow: /`);
+    assert.ok(!rule?.allow?.length, `${ua} 拒绝组不得有任何 Allow`);
+  }
+});
+
+test("robots：放行组自带完整规则，且与训练拒绝组 / 边缘拦截清单互不相交", () => {
+  const cfg = buildRobots(SITE);
+  const training = AI_TRAINING_CRAWLERS as readonly string[];
+  const edge = AI_EDGE_BLOCK_CRAWLERS as readonly string[];
+  const allow = AI_ALLOW_GROUPS as readonly string[];
+  const geo = GEO_SEARCH_CRAWLERS as readonly string[];
+  const optOut = AI_OPT_OUT_TOKENS as readonly string[];
+
+  // 放行组 = 搜索 + 用户代访 + 良性，且每个 UA 都自带完整 allow/disallow（不与 * 合并）
+  assert.equal(allow.length, 9, "AI_ALLOW_GROUPS 应为 9 项");
+  for (const group of [AI_SEARCH_CRAWLERS, AI_USER_FETCHERS, AI_BENIGN_BOTS]) {
+    for (const ua of group) assert.ok(allow.includes(ua), `放行组缺少 ${ua}`);
+  }
+  for (const ua of allow) {
+    const rule = cfg.rules.find((r) => r.userAgent === ua);
+    assert.ok(rule, `缺少 ${ua} 放行组`);
+    assert.ok(rule?.allow?.includes("/"), `${ua} 放行组必须 Allow: /`);
+    assert.deepEqual(rule?.disallow, [...BLOCKED_PATHS], `${ua} 放行组必须自带完整 disallow`);
+    assert.ok(!training.includes(ua), `${ua} 不得同时出现在训练拒绝组`);
+    assert.ok(!edge.includes(ua), `${ua} 不得被边缘精确拦截清单拦截`);
+  }
+
+  // 放行组 / GEO 搜索组不得进入 robots 拒绝组，也不得被边缘 403 精确拦截
+  for (const group of [geo, allow]) {
+    for (const ua of group) {
+      assert.ok(!training.includes(ua), `${ua} 不得出现在 AI_TRAINING_CRAWLERS`);
+      assert.ok(!edge.includes(ua), `${ua} 不得出现在 AI_EDGE_BLOCK_CRAWLERS`);
+    }
+  }
+  // opt-out token 本身不抓页面：只在 robots 里写 Disallow: /，绝不能被边缘 403 精确拦截
+  for (const ua of optOut) {
+    assert.ok(training.includes(ua), `${ua} opt-out token 应在拒绝组以声明 Disallow: /`);
+    assert.ok(!edge.includes(ua), `${ua} opt-out token 不得进入边缘拦截清单`);
+    assert.ok(!allow.includes(ua), `${ua} opt-out token 不得进入放行组`);
+  }
+  assert.equal(policyGroupsAreDisjoint(), true, "策略分组必须互不相交");
+});
+
+test("边缘拦截正则：精确命中训练抓取，不误伤放行组 / 用户代访 / GEO 搜索 / Chrome", () => {
+  const src = aiEdgeBlockRegexSource();
+  const re = new RegExp("(?:^|[^A-Za-z0-9])(?:" + src + ")(?:[^A-Za-z0-9]|$)", "i");
+  for (const ua of [
+    "Mozilla/5.0 (compatible; GPTBot/1.4; +https://openai.com/gptbot)",
+    "ClaudeBot/1.0",
+    "Bytespider;https://...",
+    "CCBot/2.0",
+  ]) {
+    assert.ok(re.test(ua), `应命中：${ua}`);
+  }
+  for (const ua of [
+    "OAI-SearchBot/1.4",
+    "ChatGPT-User/1.0",
+    "Claude-SearchBot/1.0",
+    "Claude-User/1.0",
+    "Claude-Agent/1.0",
+    "PerplexityBot/1.0",
+    "OAI-AdsBot/1.0",
+    "Googlebot/2.1",
+    "Baiduspider/2.0",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0 Safari/537.36",
+  ]) {
+    assert.ok(!re.test(ua), `不应命中：${ua}`);
+  }
+  // 与单一真值源完全对齐：正则源就是边缘清单 join("|")
+  assert.equal(src, (AI_EDGE_BLOCK_CRAWLERS as readonly string[]).join("|"));
+});
+
+test("robots 规则总数 = 通用组 + 放行组 + 训练拒绝组", () => {
+  assert.equal(
+    buildRobots(SITE).rules.length,
+    1 + AI_ALLOW_GROUPS.length + AI_TRAINING_CRAWLERS.length,
+    "放行/拒绝组不得合并或漏项"
+  );
 });

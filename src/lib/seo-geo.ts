@@ -8,10 +8,45 @@
  * - 本文件保持纯函数、不依赖 Next / 数据库 / `@/` 别名，方便单测与巡检脚本直接 import；
  * - 站点地址由调用方注入，默认沿用 NEXT_PUBLIC_SITE_URL → localhost 回落
  *   （干净 runner 无该变量时契约测试仍要能跑，见 docs/上线就绪报告-20261109.md:29）；
- * - 不写死任何外部图床 URL（constraints.json no-hardcoded-image-host）。
+ * - 不写死任何外部图床 URL（constraints.json no-hardcoded-image-host）；
+ * - AI 爬虫 UA 清单与分组来自 ./ai-crawler-policy.ts，本文件只做重新导出与 robots 落地。
  */
 
 import { LIST_POSTS_MAX_PAGE } from "./paging.ts";
+import {
+  AI_ALLOW_GROUPS,
+  AI_ALL_KNOWN_TOKENS,
+  AI_BENIGN_BOTS,
+  AI_EDGE_BLOCK_CRAWLERS,
+  AI_OPT_OUT_TOKENS,
+  AI_SEARCH_CRAWLERS,
+  AI_TRAINING_CRAWLERS,
+  AI_USER_FETCHERS,
+  GEO_SEARCH_CRAWLERS,
+  NON_AI_TOOL_CRAWLERS,
+  aiEdgeBlockRegexSource,
+  policyGroupsAreDisjoint,
+} from "./ai-crawler-policy.ts";
+
+/**
+ * AI 爬虫策略的单一真值源是 ./ai-crawler-policy.ts；这里全部重新导出，
+ * 让既有 tests/seo-geo.test.ts 与 scripts/seo-geo-audit.mjs 继续从 seo-geo.ts 导入。
+ * 新增厂商 UA 只改策略模块，不在本文件另写一份清单。
+ */
+export {
+  AI_ALLOW_GROUPS,
+  AI_ALL_KNOWN_TOKENS,
+  AI_BENIGN_BOTS,
+  AI_EDGE_BLOCK_CRAWLERS,
+  AI_OPT_OUT_TOKENS,
+  AI_SEARCH_CRAWLERS,
+  AI_TRAINING_CRAWLERS,
+  AI_USER_FETCHERS,
+  GEO_SEARCH_CRAWLERS,
+  NON_AI_TOOL_CRAWLERS,
+  aiEdgeBlockRegexSource,
+  policyGroupsAreDisjoint,
+};
 
 export const SITE_FALLBACK = "http://localhost:3000";
 export const SITE_NAME = "线报局";
@@ -24,48 +59,15 @@ export function normalizeSite(raw?: string): string {
 }
 
 /**
- * 允许抓取的「搜索 / 引用型」AI 爬虫：它们会带来 AI 搜索曝光与回链，是 GEO 的目标入口。
+ * AI 爬虫分类（训练 / 搜索引用 / 用户代访 / 良性 bot / 传统搜索引擎）与放行、拒绝、
+ * 边缘拦截组统一定义在 ./ai-crawler-policy.ts（单一真值源），本文件不复制 UA 清单。
  *
- * 注意：robots.txt 的 UA 分组**不合并**——爬虫命中具体 UA 组后只看那一组。
- * 所以每个放行的 UA 都必须复制一份完整的 allow/disallow，不能只在 `*` 组里写，
- * 否则这些爬虫会连 /go/ 与 /admin 一起抓（见 buildRobots）。
+ * robots.txt 的 UA 分组**不合并**：爬虫命中具体 UA 组后只看那一组。所以放行组的每个
+ * UA 都必须复制一份完整的 allow / disallow，不能只在 `*` 组里写，否则这些爬虫会连
+ * /go/ 与 /admin 一起抓（见 buildRobots）。训练组与 Google-Extended /
+ * Applebot-Extended 这类 opt-out token 一律写 `Disallow: /`；绝不屏蔽
+ * Googlebot / Bingbot / Baiduspider，它们与其余传统搜索引擎同由 `*` 组覆盖。
  */
-export const AI_SEARCH_CRAWLERS = [
-  "GPTBot",
-  "OAI-SearchBot",
-  "ChatGPT-User",
-  "ClaudeBot",
-  "Claude-Web",
-  "PerplexityBot",
-] as const;
-
-/**
- * 拒绝抓取的「训练 / 批量再分发型」爬虫：本站内容来自聚合采集，
- * 批量训练抓取既不带来引用回链，又有版权与抓取预算风险（llms.txt 已声明禁止批量再分发）。
- *
- * Google-Extended / Applebot-Extended 是**训练与 grounding 的 opt-out token，本身不抓页面**：
- * 对它们写 Disallow: / 表示「不允许内容用于 Gemini / Apple Intelligence 训练」，
- * 不影响 Googlebot / Applebot 的正常收录。把它们写成 Allow 会语义反向。
- *
- * CCBot（Common Crawl）与 Bytespider（抖音/头条搜索）确实能带来间接曝光，
- * 是否放行属于业务取舍，见 docs/SEO-GEO管理手册.md 第 6 节 #8。
- */
-export const AI_TRAINING_CRAWLERS = [
-  "CCBot",
-  "Bytespider",
-  "meta-externalagent",
-  "Amazonbot",
-  "YouBot",
-  "cohere-ai",
-  "anthropic-ai",
-  "Google-Extended",
-  "Applebot-Extended",
-  "SemrushBot",
-  "AhrefsBot",
-  "ElevenlabsCrawler",
-  "CensysInspect",
-  "meta-webindexer",
-] as const;
 
 /** 既有屏蔽项保持不变；/go/ 与 /link/ 是联盟跳转，/admin /api /settings /favorites 是薄内容或私有页 */
 export const BLOCKED_PATHS = [
@@ -132,9 +134,10 @@ export interface RobotsConfig {
 }
 
 /**
- * 生成 robots 配置：通用爬虫 + AI 搜索爬虫放行，训练型爬虫拒绝。
- * 不输出 `Host:`：Google 从未支持该指令，Yandex 要求纯域名（不带 scheme），
- * 且在未配 NEXT_PUBLIC_SITE_URL 时会把 http://localhost:3000 写进线上 robots.txt。
+ * 生成 robots 配置：通用爬虫 + AI_ALLOW_GROUPS 全部放行，AI_TRAINING_CRAWLERS 全部拒绝。
+ * 放行组每个 UA 都复制完整 allow / disallow（分组不合并 `*`）；训练组与 opt-out token
+ * 只写 `Disallow: /`。不输出 `Host:`：Google 从未支持该指令，Yandex 要求纯域名（不带
+ * scheme），且在未配 NEXT_PUBLIC_SITE_URL 时会把 http://localhost:3000 写进线上 robots.txt。
  */
 export function buildRobots(site: string = SITE_URL): RobotsConfig {
   const root = normalizeSite(site);
@@ -143,8 +146,8 @@ export function buildRobots(site: string = SITE_URL): RobotsConfig {
   return {
     rules: [
       { userAgent: "*", allow, disallow },
-      ...AI_SEARCH_CRAWLERS.map((userAgent) => ({ userAgent, allow, disallow })),
-      ...AI_TRAINING_CRAWLERS.map((userAgent) => ({ userAgent, disallow: ["/"] })),
+      ...AI_ALLOW_GROUPS.map((ua) => ({ userAgent: ua, allow, disallow })),
+      ...AI_TRAINING_CRAWLERS.map((ua) => ({ userAgent: ua, disallow: ["/"] })),
     ],
     sitemap: sitemapDeclarations(root),
   };

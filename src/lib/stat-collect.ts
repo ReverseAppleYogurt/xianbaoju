@@ -151,9 +151,12 @@ export function isProbeUserAgent(ua: string | null | undefined): boolean {
  * 白名单（isKnownPageRoute）挡不住它们，2026-11-20 线上画像中此类请求
  * 混在 PV 里。与 PROBE_UA_RE 分开，避免改变「自家探针」既有语义与测试。
  * 只按 UA 子串判断，匹配的都是公开爬虫标识；伪造 UA 仍可写入，属统计降噪非安全边界。
+ * 用户触发型 AI 取页器（ChatGPT-User / Claude-User / Claude-Agent / Perplexity-User 等）
+ * 也按 crawler 品牌事件记录，以免代访流量污染 PV/UV；但访问层必须放行这些 UA，
+ * 本清单只做识别与品牌映射、不做拦截，统计降噪不是安全边界。
  */
 const CRAWLER_UA_RE =
-  /(?:Googlebot|Baiduspider|Bingbot|YandexBot|DuckDuckBot|Sogou|360Spider|YisouSpider|Slurp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|Bytespider|bingpreview|Google-InspectionTool|Google-Read-Aloud|chrome-lighthouse|GTmetrix|UptimeRobot|Datadog|NewRelicPinger|StatusCake|Pingdom|GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|PerplexityBot|Perplexity-User|meta-webindexer|CensysInspect|KeenableBot|CCBot|meta-externalagent|Amazonbot|YouBot|cohere-ai|anthropic-ai|Google-Extended|ElevenlabsCrawler|SERankingBacklinksBot)/i;
+  /(?:Googlebot|Baiduspider|Bingbot|YandexBot|DuckDuckBot|Sogou|360Spider|YisouSpider|Slurp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|Bytespider|bingpreview|Google-InspectionTool|Google-Read-Aloud|chrome-lighthouse|GTmetrix|UptimeRobot|Datadog|NewRelicPinger|StatusCake|Pingdom|GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|PerplexityBot|Perplexity-User|meta-webindexer|CensysInspect|KeenableBot|CCBot|meta-externalagent|Amazonbot|YouBot|cohere-ai|anthropic-ai|Google-Extended|ElevenlabsCrawler|SERankingBacklinksBot|Claude-SearchBot|Claude-User|Claude-Agent|OAI-AdsBot|Meta-ExternalFetcher|Google-CloudVertexBot|AI2Bot|EleutherAI|HuggingFaceBot)/i;
 export function isCrawlerUserAgent(ua: string | null | undefined): boolean {
   if (!ua) return false;
   return CRAWLER_UA_RE.test(ua.trim());
@@ -165,13 +168,19 @@ export function isCrawlerUserAgent(ua: string | null | undefined): boolean {
  * UA 原文仍不落库——只落这里产出的品牌短名。
  */
 const CRAWLER_BRANDS: Array<[RegExp, string]> = [
+  // find 取首个命中：具体短名必须排在泛化正则之前（如 HuggingFaceBot 含 "facebot"，
+  // 落到 /facebookexternalhit|facebot/i 之后会被并成 Facebook）。
+  [/meta-externalfetcher/i, "Meta-ExternalFetcher"],
+  [/ai2bot/i, "AI2"],
+  [/eleutherai/i, "EleutherAI"],
+  [/huggingfacebot/i, "HuggingFace"],
   // 引用型 AI 搜索引擎（2026-11-24）：robots 已放行这些 UA，若不单独识别，
   // 它们的抓取会被当成真实 PV/UV 计入 pageview，GEO 侧也拿不到任何数据。
-  [/gptbot|oai-searchbot/i, "OpenAI"],
+  [/gptbot|oai-searchbot|oai-adsbot/i, "OpenAI"],
   [/chatgpt-user/i, "ChatGPT-User"],
-  [/claudebot|claude-web/i, "Anthropic"],
+  [/claudebot|claude-web|claude-searchbot|claude-user|claude-agent/i, "Anthropic"],
   [/perplexity/i, "Perplexity"],
-  [/google-?inspectiontool|google-?read-?aloud|googlebot/i, "Google"],
+  [/google-?inspectiontool|google-?read-?aloud|googlebot|google-?cloudvertexbot/i, "Google"],
   [/baiduspider/i, "Baidu"],
   [/bingbot|bingpreview/i, "Bing"],
   [/yandexbot/i, "Yandex"],

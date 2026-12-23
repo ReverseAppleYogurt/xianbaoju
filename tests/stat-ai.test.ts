@@ -87,3 +87,30 @@ test("classifyTraffic：AI 归类不影响既有 search / external / direct 口�
   });
   assert.deepEqual(stat.classifyTraffic(null, url), { sourceType: "direct", source: "" });
 });
+
+/* 2026-12-23 与 AI 爬虫策略放行组对齐的新增 UA（全部新增断言，不改旧断言） */
+const AI_UAS_202612 = [
+  "Mozilla/5.0 (compatible; Claude-SearchBot/1.0; +https://anthropic.com/claude-searchbot)",
+  "Mozilla/5.0 (compatible; Claude-User/1.0; +https://anthropic.com/claude-user)",
+  "Mozilla/5.0 (compatible; Claude-Agent/1.0)",
+  "Mozilla/5.0 (compatible; Perplexity-User/1.0; +https://perplexity.ai/perplexity-user)",
+  "Mozilla/5.0 (compatible; Meta-ExternalFetcher/1.0)",
+  "Mozilla/5.0 (compatible; OAI-AdsBot/1.0; +https://openai.com/adsbot)",
+];
+
+test("AI 用户代访 / 搜索 / 良性 UA 计入 crawler，且有稳定无空格品牌短名", () => {
+  for (const ua of AI_UAS_202612) {
+    assert.equal(collect.isCrawlerUserAgent(ua), true, ua);
+    const brand = collect.crawlerBrand(ua);
+    assert.ok(brand.length > 0, `${ua} 应有稳定品牌短名`);
+    assert.ok(!brand.includes(" "), `${ua} 品牌短名不得含空格：${brand}`);
+  }
+  // 放行组补齐后仍不得误伤真实浏览器
+  assert.equal(
+    collect.isCrawlerUserAgent(
+      "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36"
+    ),
+    false,
+    "正常 Chrome UA 仍非爬虫"
+  );
+});
