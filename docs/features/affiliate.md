@@ -16,7 +16,8 @@ npm run affiliate:backfill -- --resolve      # 只解析短链，不需要凭据
 npm run affiliate:backfill -- --only-missing --limit 1000   # 只补「整帖还没有 provider 行」的存量积压
 npm run affiliate:backfill -- --ids 463923,463049 --limit 500  # 定向只处理指定帖子 id（正整数、≤500、仍受候选/status 约束）
 npm run affiliate:backfill -- --apply        # 写库（需 provider 列存在）
-npm run affiliate:report -- --days 7         # 只读报表
+npm run affiliate:report -- --days 7         # 只读报表（京东订单按 ≤1 小时窗口分页拉取）
+npm run orders:sync                         # 京东订单按更新时间增量同步到 data/affiliate-orders.json
 ```
 
 ## 不变量（改动前必读）
@@ -162,4 +163,16 @@ npm run affiliate:report -- --days 7         # 只读报表
 - **union-click.jd.com 只拦存量展示链**：`shop-link.ts` 的 `UPSTREAM_AFFILIATE_HOSTS` 加入 `union-click.jd.com`（后缀匹配，子域同拦），影响 `pickShopLink`、`linkLabel` 与 ingest fallback（三者均在 `provider` 判空之后生效，`provider` 非空的自家推广行照常放行）；2026-12-14 起 `/go`、`/jump` 不再调用 `isUpstreamAffiliateLink` 拦截回详情页。联盟网关返回值校验走 `jd-union.ts:isUpstreamAffiliateUrl`，不受影响（我方 clickURL 可能就落在 `union-click.jd.com`）。`union.click.jd.com`（无连字符，既有测试占位域）不匹配。
 - **佣金边界（既定取舍）**：解析回主站数字 SKU（`item.jd.com/<数字>.html`）在 `sceneId=1` 下仍走 `scene2_required` 降级（不发网关、不产 `targetUrl`、保留原链）；淘宝正文同款转链权限受限（见「独立物料广告」一节）；拼多多未配置时零请求零结果。解析到非官方页（微博、聚合站等）不追加候选、不发网关。
 - 回填脚本 `scripts/affiliate-backfill.mjs` 的 `CANDIDATE_SQL` 模式集中在静态 `CANDIDATE_PATTERNS`：通用短链域带 `%://<domain>/%` 前缀避免误伤（`3.cn` 收紧为 `%://3.cn/%`，不再命中 `tb3.cn`），并覆盖 `item.m/pro.m/jingfen.m.jd.com`；`HAS_SOURCE_URL` 时同组模式也匹配 `source_url`（老库无该列不拼条件），dry-run/apply 语义不变。支持 `--ids` 定向参数（逗号/空白分隔正整数、去重、≤500；非法/空/超限在打开数据库前 exit 2），仅追加 `AND id IN (?,...)`，不绕过 `status='published'` 等既有条件与幂等判重。已全部 converted 的帖子仍会被扫描（复用幂等判重跳过），后续如做预筛需保留二次运行 `converted=0 duplicate>0` 断言。
-- 自检与对账工具：`scripts/affiliate-check.mjs` 在 `JD_UNION_SCENE_ID=1` 且未显式传 `AFFILIATE_TEST_MATERIAL` 时打印指引并以 exit 2 退出（不再默认用主站 SKU 撞 2001707）；同时输出 `TB_MATERIAL_*` 配置状态。`scripts/affiliate-report.mjs` 的京东订单查询使用 `v=1.0` + 北京时间 `formatJdTimestamp()`（与 `jd-union.ts` 实测口径一致；尚未用真实凭据联调订单接口）。
+- 自检与对账工具：`scripts/affiliate-check.mjs` 在 `JD_UNION_SCENE_ID=1` 且未显式传 `AFFILIATE_TEST_MATERIAL` 时打印指引并以 exit 2 退出（不再默认用主站 SKU 撞 2001707）；同时输出 `TB_MATERIAL_*` 配置状态。`scripts/affiliate-report.mjs` 的京东订单查询已改用 `src/lib/jd-orders.ts`（2026-12-23 生产实测口径见下节）。
+
+## 京东订单查询与佣金对账（2026-12-23 实测口径）
+
+- **接口**：`jd.union.open.order.row.query`（`src/lib/jd-orders.ts`）。公共参数 `v=1.0`、`format=json`、`sign_method=md5`、`timestamp` 为北京时间 `yyyy-MM-dd HH:mm:ss`；业务参数 `360buy_param_json={"orderReq":{...}}`。
+- **真实网关约束**（生产实测）：`startTime/endTime` 必须是 `yyyy-MM-dd HH:mm:ss`（传 `yyyyMMddHH` 返回 400 参数错误）；间隔超过 1 小时返回 453「查询时间范围超过1小时」；只能查最近 90 天；翻页看 `hasMore`。
+- **响应解析**：顶层 key 是 `jd_union_open_order_row_query_responce`（官方拼写 responce，同时兼容 `_response`）→ `queryResult`（字符串化 JSON 或对象）→ 内层 `code=200`、`data` 为**扁平订单行数组**（订单与 SKU 同一行；同时兼容 `data.orderRowResp`）。字段含 `orderId/orderTime/finishTime/modifyTime/validCode/subUnionId/siteId/positionId/skuId/skuName/skuNum/price/estimateCosPrice/estimateFee/actualCosPrice/actualFee/commissionRate/finalRate`；`validCode` 16=已付款、17=已完成（完整映射见 `JD_ORDER_STATUS_LABELS`）。
+- **佣金口径**：预估/实际佣金分别取 `estimateFee` / `actualFee`；`estimateCosPrice` 是计佣金额（不是佣金），旧报表用 `estimateCosPrice/actualCosPrice` 当佣金是 bug。`actualFee` 在确认收货前为 0。
+- **脚本**：
+  - `scripts/affiliate-report.mjs` 的京东段改为 `fetchJdOrderRows`（按 `--days` 切 ≤1 小时窗口、分页、`delayMs=120`），按 `subUnionId` 汇总 `lines/quantity/estimateFee/actualFee`。
+  - `scripts/jd-order-sync.mjs`（`npm run orders:sync`，参数解析在 `src/lib/jd-orders-sync-args.ts`，实现在 `src/lib/jd-orders-sync-cli.ts`）按更新时间 `type=3` 增量同步：默认从快照游标 `cursorEnd` 回看 5 分钟重叠，无游标默认最近 24h；`--hours/--days/--from/--to/--type/--dry-run/--file/--delay-ms` 可覆盖（缺值或非正数 exit 2）；逐窗口原子写 `data/affiliate-orders.json`（临时文件 + rename），同 `orderId+skuId` 幂等覆盖，任一窗口失败停止并保留已成功窗口游标；不打印密钥/appKey/pid，不写主库、不改 schema。切换 `--type` 时建议配合 `--from` 显式范围，避免沿用另一口径游标。容器内执行 `docker exec -i ciying-web node --experimental-strip-types src/lib/jd-orders-sync-cli.ts`（runner 不带 `scripts/` 下除 `backup.mjs` 外的脚本，但已复制 `src/lib/`）。
+- **后台查看**：`/admin/orders` 只读展示快照汇总与订单表（按订单号/商品名/`post_<id>` 过滤）。归因注意：`subUnionId` 需联系京东联盟运营开放白名单才回传；未开通时订单仍归我方 `siteId/positionId`，但该字段为空，页面归入「（无归因）」，只能按推广位 + 下单时间人工核对。京东联盟后台自身查看路径：`union.jd.com` → 效果报表 → 订单明细（推客推广订单明细），可按订单号/下单时间/推广位筛选，结算看结算中心。
+- **已知下游**：`affiliate-report.mjs` 的拼多多订单接口若返回 `50001/2` 属方法/权限问题，与本模块无关；淘宝仍不猜订单接口。

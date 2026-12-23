@@ -4,7 +4,7 @@
 
 - 登录：`src/app/admin/login/page.tsx` → `loginAction`（`src/app/admin/actions.ts:79`）
 - 受保护布局：`src/app/admin/(protected)/layout.tsx`（渲染层 `isAdmin` 校验 + `logoutAction`）
-- 页面：`(protected)/page.tsx`（仪表盘 + 帖子管理）、`activities/`、`ads/`、`analytics/`、`auto-review/`、`channels/`、`comments/`、`feedback/`、`push/`、`sources/`、`sources/debug/`
+- 页面：`(protected)/page.tsx`（仪表盘 + 帖子管理）、`activities/`、`ads/`、`analytics/`、`auto-review/`、`channels/`、`comments/`、`feedback/`、`orders/`、`push/`、`sources/`、`sources/debug/`
 - Action 集中定义：`src/app/admin/actions.ts`（唯一写入口）
 - 鉴权：`src/lib/guard.ts`（`requireAdmin` `:10-12`、`requireAdminAction` `:22-53`）；IP 闸门 `src/lib/admin-gate.ts`（`adminGateBlocks`，调用点 `src/proxy.ts`）；会话 `src/lib/admin-session.ts`
 
@@ -123,3 +123,12 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - **数据来源**：二维码读取 `NAPCAT_QR_PATH`（默认 `/app/napcat-cache/qrcode.png`；生产 compose 把宿主机 `/srv/xianbaoju-napcat/cache` 只读挂载到 `/app/napcat-cache`），读取前校验 ≤1MB 与 PNG 8 字节签名，任何异常降级为 `missing`/`invalid`/`too_large` 不抛错。登录状态读 `ONEBOT_API_BASE` + `ONEBOT_TOKEN`，以 `Authorization: Bearer <token>` 调 `${base}/get_status`（3 秒超时、`no-store`），在线时再调 `${base}/get_login_info`；token 只进请求头，不进入返回值、错误字符串或日志，错误仅回固定枚举 `onebot_not_configured` / `onebot_timeout` / `onebot_unreachable`。`ONEBOT_API_BASE` 校验口径与 `qq-notify` 一致（http 仅限本机/容器网关，拒绝内嵌凭据/query/hash）。
 - **轮询与刷新**：前端每 4 秒轮询 `/api/admin/napcat`（卸载时清理定时器并 abort 在途请求），另有「立即刷新」按钮；二维码约每 2 分钟由 NapCat 自动刷新，图片以 `?t=<mtimeMs>` 破缓存，扫码成功且 `online=true` 后页面自动切换为在线账号信息。
 - **不变量**：本页只读展示，无任何写操作 / Server Action，不修改 NapCat 配置，也不触发登录、登出或重启；二维码文件缺失或挂载未生效时只提示，不崩溃。
+
+## 联盟订单（`/admin/orders`，2026-12-23）
+
+- 只读页，无任何写 Action；数据来自同机快照文件 `data/affiliate-orders.json`（与主库同目录，可用 `AFFILIATE_ORDERS_FILE` 覆盖），读取走 `src/lib/jd-orders-store.ts`，文件缺失/损坏回退空快照不让后台 500；不写主库、不改 schema/迁移。
+- 同步入口：`npm run orders:sync`（`scripts/jd-order-sync.mjs` 转发 `src/lib/jd-orders-sync-args.ts` 参数解析 + `src/lib/jd-orders-sync-cli.ts` 实现），默认按京东更新时间（type=3）从游标回看 5 分钟重叠、≤1 小时窗口分页拉取，同一 `orderId+skuId` 幂等 upsert，游标与行落快照；`--dry-run` 只查看不写，`--hours/--days/--from/--to/--type` 可按需覆盖范围（显式补拉历史时段不回退已有游标）。切换 `--type`（如先按 type=1 下单时间推进游标）时建议配合 `--from` 显式范围，避免沿用另一口径游标漏边界订单。
+- 展示：订单数 / 订单行与件数 / 预估佣金（`estimateFee`）/ 实际佣金（`actualFee`）汇总；表格按订单号/商品名/`post_<id>` 过滤，最多展示 200 行。
+- 归因口径：`subUnionId` 需京东联盟运营开放白名单才回传，未开通时订单仍归我方 siteId/positionId，但页面归因列显示「（无归因）」（`subUnionId 未回传`），仅能按推广位与下单时间人工核对。
+- 导航入口在 `src/app/admin/(protected)/layout.tsx` 的「联盟订单」。
+- 生产镜像 runner 只 COPY `scripts/backup.mjs`（构建上下文密钥门禁），但会整目录复制 `src/lib/`；同步 CLI 实现在 `src/lib/jd-orders-sync-cli.ts`（`scripts/jd-order-sync.mjs` 只是本地/`npm run orders:sync` 转发入口），因此 web 容器内可直接执行 `docker exec -i ciying-web node --experimental-strip-types src/lib/jd-orders-sync-cli.ts`；快照写在挂载卷 `/app/data`，后台页直接读取。`scripts/affiliate-report.mjs` 不进镜像，本地/CI 对账用。
