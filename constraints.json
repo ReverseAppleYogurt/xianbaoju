@@ -341,6 +341,19 @@
         "expiresAt": "2027-06-30",
         "reason": "审计门禁加固（#55 残余风险②③④⑤，只加强不放宽）：① 把 ci.yml 两个「依赖漏洞审计」step 纳入 check-diff-scope 的 CI_ANCHORS 逐字保护；② 把 security-audit.yml 与 experience-index.mjs 纳入 trustFiles；③ experience-index --check 由两行 marker 升级为整文件与生成结果逐字节比对；④ deps 检测支持子目录 package.json；⑤ 修正 evidence-gate 注释里的步数口径。不删除审计步骤、不降低 audit-level、不放宽 rules 数组或 tests 既有断言。",
         "source": "用户 2026-12-10「按推荐继续。多 agent，Root/Reader/Coder/Validator/Supervisor/Reporter 全角色分离」明确要求按推荐继续；审批条目先单独提交并推送，判定器/工作流改动后提交，禁止同一提交自批。"
+      },
+      {
+        "files": [
+          ".github/workflows/cd.yml",
+          ".github/workflows/ci.yml",
+          "scripts/check-cd.mjs",
+          "scripts/check-cd.negative.mjs"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2026-12-23",
+        "expiresAt": "2027-12-31",
+        "reason": "#52 + #56：① CD 纯文档/空提交判定窗口从 ${SHA}^..${SHA} 改为「上次成功部署锚点 → 本次目标 SHA」区间（打印区间 commits / 运行时文件 / 判定理由 / 上次锚点，锚点非祖先时拒绝回退），并给 check-cd.mjs 增补可证伪窗口断言与正反向负测（代码+文档必部署、纯文档跳过、锚点前移拒绝）；② 将 check-docs-structure.mjs 作为独立 step 接入 ci.yml push/PR（置于经验索引门禁之后、外循环验证之前，不动 CI_ANCHORS 与 gateBlock 安全模板）。只改判定窗口与接线，不放宽 rules 数组、tests 既有断言或任何检查严格度。",
+        "source": "用户 2026-12-23「批准，直接上线」明确批准 #52/#56 落地；审批条目先单独提交并推送，判定器/工作流改动后提交，禁止同一提交自批。"
       }
     ],
     "mustExist": [
