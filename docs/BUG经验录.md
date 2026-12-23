@@ -6542,3 +6542,79 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 生产留证：`/var/lib/xianbaoju/pdd-backfill-20261223T025721Z/`（before/after.json.gz、batches、logs、diff-summary.json、residual-summary.json；root 只读）。
 - 分支：代码 `feat/pdd-live-20261223`（`d3ec060` → `3a28cb3`，`origin/master=3a28cb3` 与生产锚点一致）；docs 记录分支 `docs/exp130-pdd-live-20261223` 未合并 master，由人类决定。
 - 残量/待人类：① 164 帖（134 帖无可转链接 + 30 帖链接未成：17 detail 40004、1 promotion 10002、12 unresolved）留待后续；② 4 条 failed 无诊断行未进一步归因；③ 36 条 duplicate 为同归一化 raw_url 已转幂等跳过；④ 订单收益需拼多多联盟后台按 `post_<id>` 对账；⑤ 淘宝仍未真实联调（既有边界）；⑥ `docs/ci-suggestions.md` 等既有未落地项与 2026-12-31 到期的 `trustRootApprovals` 18 条需续批；⑦ 生产磁盘当前 14G 可用，后续 CD 构建后仍需 prune 维持 >12GB。
+
+## 一百三十三、评论一律转链：`comment_links` 独立表与原位占位槽渲染，上游/站内同链路口径与全量回补脚本（2026-12-23）
+
+### 133.1 开工与多角色分工
+
+- 用户指令链：先问「程序能采集、获取的内容、评论或者详情页中的所有电商链接执行转链吗？」→ 核查结论：原先只有入库帖子正文转链，评论完全不转链 → 用户「评论也一律转」→ 三选项口径：评论范围「上游 + 站内评论」、展示「评论正文内可点（独立存储，不污染 `post_links` / 帖子主 CTA / `posts.monetizable`）」、存量「全量回补存量（回访来源页，允许显式放开 cjx8 详情页回访，既有熔断零请求测试不得削弱）」。
+- 角色契约（派发前 `validate-agent-task.mjs --dir`）：实现契约 `artifacts/agent-tasks/comment-links-20261223/`（`coder.json` + `validator.json`，`RESULT files=2 failed=0`）；独立 Validator（只读 Explore）两轮复核均 `pass: true`、`required_fixes: []`；第一轮后的非阻塞建议已补：token 对齐空串占位与不漂移用例、`saveUpstreamComments` 落库单测、`demo-purge` 缺表保护、`perf-indexes` v45 期望。
+- 本轮经验记录契约 `artifacts/agent-tasks/exp133-comment-links-20261223/`（reader / coder / validator 3 份，`RESULT files=3 failed=0`）；记录阶段红线：不触碰主 checkout 未提交的 26 个代码/文档文件，只在独立 docs 工作树写章节。
+- 基线：主 checkout `master @ 948e469`（`origin/master` 同步），26 文件改动留在工作树未提交、未推送、未触发 CI/CD 与部署；docs 记录分支 `docs/exp133-comment-links-20261223`（工作树 `xbj-exp133-comment-links-20261223`，基于 `origin/master@948e469`）。
+- 章号核对：`origin/master` 最大 130，`origin/docs/exp131-real-human-20261223` 占 131，在飞工作树 `xbj-exp132-aff-stat-20261223` 占 132，本轮取 133；`docs/exp131`/`exp132` 均未合并 master。
+
+### 133.2 需求边界与原链路缺口
+
+- 原链路：评论解析只保留纯文本（URL 不落库），评论正文无法承载推广链接；若把评论链接写进 `post_links`，会触发 `posts.monetizable` 触发器并污染主 CTA 候选与 `/go`、`/jump` 语义，因此必须独立存储与渲染。
+- 展示口径：评论正文里每个 URL 原位替换为 `[链接]`，`slot` = 第几个 `[链接]`（0 起，对应正文出现顺序）；`comment_links` 按 `(comment_id, slot)` 唯一，渲染时按槽位还原为可点击 `<a>`，不改正文其他文本。
+- 站内评论口径：允许「文字 + URL」提交；仍保留纯链接评论拒绝（拒绝时 `fields.content` 回填原文）、围栏、IP 限流、人机验证、10 分钟并发去重；既有测试与 E2E 断言不修改、不删除。
+- 隔离口径：全程只读写 `comment_links`，不写 `post_links`，不改 `posts.monetizable`，不改 `/go`、`/jump`；评论链接直连 `target_url`（非 `/jump` 中转）。
+
+### 133.3 代码改动总览（20 修改 + 6 新增）
+
+- 终态统计（`git diff --numstat` + 未跟踪行数）：20 个受跟踪文件 `+480/-132`；6 个新文件共 949 行（366 + 85 + 211 + 62 + 71 + 154）；合计 26 文件。注意 `git-status.txt`（19 M + 6 ??）与 `git-diff-stat.txt`（`+424/-166`）是较早快照、早于最后一轮修改，以终态为准。
+- 新增文件 6 个：`src/lib/comment-links.ts`（62 行：`[链接]`、`MAX_COMMENT_LINKS=20`、`COMMENT_SITE_MAX_CONTENT=200`、`extractCommentUrls`、`trimCommentUrl`、`prepareSiteComment`）；`src/lib/comment-render.ts`（71 行：`renderCommentContent`，按 `[链接]` 切分后逐段 `escapeHtml` 再按 `slot` 还原，输出前过 `isAllowedUrl`，已转链带 `rel="nofollow sponsored noopener noreferrer"`，未转链但白名单内原链回落直链且 `rel="nofollow noopener noreferrer"`，非法/非白名单/缺槽位保持纯文本 `[链接]`）；`src/lib/comment-link-store.ts`（211 行：`COMMENT_AFFILIATE_BUDGET_MS = 3_000`、`storeCommentLinkCandidates`、`convertPendingCommentLinks`、`convertAndStoreCommentLinks`、`getCommentLinksByCommentIds`）；`src/lib/cjx8-comment-fetch.ts`（85 行：从 `cjx8-comment-sync.ts` 抽出的 `fetchCjx8Comments`，保留 `CJX8_DETAIL_FETCH_DISABLED === "1"` 零请求短路（在 URL 校验之后、任何网络调用之前）、`assertPublicUrlDeep`、逐跳同域、8s 超时、512KB 截断、WAF 视为无评论）；`scripts/comment-links-backfill.mjs`（366 行）；`tests/comment-links.test.ts`（154 行，8 条）。
+- 数据层：`src/lib/schema.ts` 新增 `comment_links(id, comment_id, post_id, slot, raw_url, target_url, provider, label)`、唯一索引 `uq_comment_links_slot(comment_id, slot)` 与 `idx_comment_links_post(post_id)`；`src/lib/migrations.ts` 新增 v45 `comment_links`（3 条 `IF NOT EXISTS`，无 guard、幂等）；`src/lib/types.ts` 新增 `CommentLink` 与 `CommentRow.links?`；`src/lib/queries.ts` 的 `getComments` 附加 `links`，新增 `addCommentIfNotRecentWithId`（同步事务内 `COUNT + INSERT + last_insert_rowid()`，原 `addCommentIfNotRecent` 委托保持 boolean 语义），`deleteComment` / `deletePost` 清理 `comment_links`；`src/lib/demo-purge.ts` 的 `PURGE_DEMO_SQL` 增 `DELETE FROM comment_links ...`，`purgeDemoOnce` 先查 `sqlite_master`，老库/精简夹具缺表时跳过该条 DELETE。
+- 解析层：`src/lib/cjx8-comments.ts` 保持 `normCommentText` 输出与 `source_id` 指纹口径不变，新增 `parseCommentText` / `ParsedComment.links`——按 `https?:\/\/\S+` token 逐一对齐，token 内无可提取 URL 时保留 `""` 空串占位避免后续 slot 漂移，`links` 上限 `min(countCommentLinkSlots(content), MAX_COMMENT_LINKS)`；`src/lib/ixbk-comments.ts` 先在父评论删 `.c-dianping`/`.tishi`、楼中楼回复删 `.tishi` 再分别提取并写入各自 `links`；`src/lib/cjx8-comment-sync.ts` 改为 re-export `fetchCjx8Comments` + `syncCjx8Comments`。
+- 落库与转链：`src/lib/upstream-comments.ts` 的 `UpstreamCommentInput.links?` 扩展下，`saveUpstreamComments` 对已有评论也查出 `commentId`（含并发 `INSERT OR IGNORE` 后复查），有 `links` 时 `storeCommentLinkCandidates` 写候选，整帖一次 `convertPendingCommentLinks({ postId, commentIds, budgetMs: 3_000 })`；`convertPendingCommentLinks` 只取 `provider=''` 的待转链行，按 `stripTrackingParams` 归一去重合并成一次 `convertAffiliateLinks`，未配置平台零请求，仅 `status === "converted"` 且 `isAllowedUrl(targetUrl, [])` 才回写，同 URL 多槽共享结果，单候选兼容 inbound 解析后 `rawUrl` 变化。
+- 站内与渲染：`src/app/(site)/p/[id]/actions.ts` 用 `prepareSiteComment(raw)` 产 `{ text, content, urls }`：`text` 做纯链接拒绝/围栏/长度（200 字），`content` 为 URL 原位 `[链接]` 且截断 ≤ 200 字，`urls` 按占位槽裁剪；`addCommentIfNotRecentWithId` 成功且 `saved.id && prepared.urls.length` 时写候选并转链（try/catch 只降级）；`src/app/(site)/p/[id]/page.tsx` 评论正文改 `renderCommentContent(c.content, c.links)`；`src/app/globals.css` 新增 `.comment-body .comment-link`。
+- 文档与测试：`docs/features/affiliate.md` 新增「评论链接转链（2026-12-23）」章节（+11）、`docs/features/post-detail.md` 不变量 10（+1）、`docs/features/ingest.md` 不变量 8（+1）、`docs/features/README.md` 三行摘要（+3/-3）；测试 `tests/cjx8-comments.test.ts`（+50）、`tests/ixbk-comments.test.ts`（+35，含 `.tishi` 排除与楼中楼归属）、`tests/queries.test.ts`（+142，隔离/清理/`getComments`/`saveUpstreamComments`）、`tests/perf-indexes.test.ts`（+2/-1）、新增 `tests/comment-links.test.ts`（154 行 8 条）。
+
+### 133.4 过程中的坑与修复
+
+- `src/lib/schema.ts` 的 `SCHEMA_SQL` 模板字符串注释里写了带反引号的 `` `[链接]` ``，导致运行期 `ReferenceError: 链接 is not defined`（在 `queries.test.ts` 实跑中暴露）→ 去掉反引号改为 `[链接]`。
+- 渲染测试的非白名单回落用例误用白名单域名 `u.jd.com`，回落直链产生了 `<a>` → 改用 `https://evil.example.com/y`。
+- `docs/features/ingest.md` 被 Prettier 改写为 CRLF 造成整文件 73 行 diff → `git checkout` 还原后仅用单行 Edit 追加不变量 8，最终 `+1/-0`。
+- 精简夹具（`tests/lib.test.ts` 用 sql.js 建表、无 `comment_links`）下 `purgeDemoOnce` 报 `no such table: comment_links` → 以 `sqlite_master` 表存在性判断，缺表时跳过该条 SQL，其他表照常清理。
+- 新增 v45 后，`tests/perf-indexes.test.ts` 对 v43 老库迁移的期望 `[44]` 与实际返回 `[44, 45]` 不一致 → 期望更新为 `[44, 45]`（新增迁移后的正确结果，不是放宽断言）。
+- 契约 `write_paths` 必须被 `scope` 覆盖：`src/app/globals.css` 曾不在 scope 导致校验失败，补入 scope 后 2/2 PASS；随后把 `src/lib/cjx8-comment-fetch.ts`、`tests/comment-links.test.ts`、`tests/perf-indexes.test.ts` 加入 `write_paths`，移除未使用的 `scripts/ts-relative-loader.mjs` 并重跑校验。
+- 实现会话的 `comment-links-20261223` 契约 `coder.json` / `validator.json` 保留 `status: "pending"`（终态未回写），不影响记录；本次 docs 记录契约在复核与推送完成后改为 `done` 并写入 `worker_trace`。
+
+### 133.5 测试与门禁结果
+
+- 全量测试 `artifacts/comment-links-20261223/full-test.txt`：`# tests 970 / # pass 970 / # fail 0 / # cancelled 0 / # skipped 0 / # todo 0 / exit=0`；87 个测试文件 = `package.json` 的 `pretest`(3) + `test`(83) 去重 86 个，外加新增 `tests/comment-links.test.ts`；`tests/perf-indexes.test.ts` 不在 `package.json` 的 `scripts.test` 清单内、不在该 87 文件里（只在定向 10 文件中执行）。
+- 定向 + 回归 10 文件 `test-run-3.txt`：`# tests 170 / # pass 170 / # fail 0`（`comment-links`、`cjx8-comments`、`ixbk-comments`、`queries`、`jump-render`、`ingest`、`cjx8-comment-sync`、`comments-schema`、`perf-indexes`、`lib`）。
+- `tsc --noEmit` exit 0（`tsc.txt` 为空输出，exit=0 由 `coder-report.md` 记录）；`eslint .` 0 error / 3 条存量 warning（`tests/affiliate.test.ts` 第 971 行、`tests/fixtures/qq-digest-fetch-stub.mjs` 第 40 行、`tests/ingest.test.ts` 第 586 行，均在未改动文件，`eslint-full.txt`）；`prettier --check` 全部改动/新增文件 PASS（`prettier.txt`）。
+- `node scripts/check-constraints.mjs` exit 0 / PASS：4 条 `[warn] no-new-cjx8-source`（`src/lib/cjx8-comment-fetch.ts` 第 29 行、`src/lib/detail-backfill.ts` 第 225 与 230 行、`src/lib/jd-union-pure.ts` 第 249 行，0 block；`check-constraints.txt`）。
+- `node scripts/check-docs-structure.mjs`：主 checkout 中 `buglog-chapters` 122 章唯一递增、`buglog-subsections` OK、`suggestions-numbering` 55 个 OK、`line-refs` OK，唯一 FAIL 为 `artifact-refs` 7 条历史缺失（`verify-ci-6ebb8ec.json`、`jd-live-probe.txt`、`tb-live-probe.txt`、`deploy-verify-digest-24056ca.txt`、`aff-p1-gap-ids.txt`×2、`aff-p1-gap-ids.json`，均在未改动的 `docs/BUG经验录.md`，与本轮无关；`check-docs-structure.txt`）；干净 docs 工作树无 `artifacts/` 时按设计 SKIP。
+- 契约校验 `RESULT files=2 failed=0`（`contracts-validate.txt`）；实现会话 `coder-report.md` 记录独立 Validator 两轮 `pass: true`、`required_fixes: []`（无单独裁决文件落盘）；本轮记录阶段的独立 Validator 复核结论见第 133.8 节与 `artifacts/exp133-comment-links-20261223/`。
+
+### 133.6 存量回补方案
+
+- 脚本 `scripts/comment-links-backfill.mjs`（366 行）：默认 dry-run，只有 `--apply` 才写库；参数 `--source ixbk|cjx8|all`（默认 all）、`--limit`（默认 50，传 `--ids` 时默认取 ids 数量）、`--ids`（逗号/空白分隔，最多 500，支持 `--ids=...`）、`--delay`（毫秒，默认 500）、`--force`（已有 `comment_links` 行也重新回访覆盖）、`--allow-cjx8-fetch`（仅在本脚本进程 `delete process.env.CJX8_DETAIL_FETCH_DISABLED`）；独立 better-sqlite3 + `busy_timeout = 5000`，只写 `comment_links`。
+- 候选：上游评论 `content LIKE '%[链接]%'` 且（`--force` 或无 `comment_links` 行）的已发布帖；回访来源页重新解析，按 `source_id` 匹配原评论；ixbk 走本地 `fetchIxbkHtml`（仅 `https://news.ixbk.net`，逐跳 SSRF、同域重定向、12s、2MB），cjx8 走 `fetchCjx8Comments`（受首行熔断约束）。
+- 运行顺序（PowerShell，node 用绝对路径）：先 dry-run 观察命中，再 `--apply`；cjx8 先 `--allow-cjx8-fetch --limit 10` 小批试跑：
+  - `& $node --experimental-strip-types --env-file-if-exists=.env.local scripts/comment-links-backfill.mjs --source ixbk --limit 50`
+  - `& $node --experimental-strip-types --env-file-if-exists=.env.local scripts/comment-links-backfill.mjs --source all --limit 50 --apply`
+  - `& $node --experimental-strip-types --env-file-if-exists=.env.local scripts/comment-links-backfill.mjs --source cjx8 --allow-cjx8-fetch --limit 10`
+- 既有 `detail-backfill.ts` 的 `backfillIxbkDetails` / `backfillCjx8Comments` 经 `saveUpstreamComments` 自动补写；实时采集同样自动补链。本轮**未执行** `--apply`（代码未部署）。
+
+### 133.7 可迁移判据
+
+1. 新功能先划隔离边界：评论链接独立建 `comment_links` 并单独渲染，不复用 `post_links`，避免触发器（`posts.monetizable`）、主 CTA、`/go`、`/jump` 与统计口径被连带污染。
+2. 改解析器先冻结指纹口径：保持 `normCommentText` 输出与 `source_id` 不变，新增 `links` 旁路字段，存量评论才能无损补链且不重复入库。
+3. 多链接正文用「token 对齐 + 空串占位」保住 slot 序号，占位符只在校验/转义后按顺序还原，输出前必须过白名单。
+4. 站内 UGC 扩权要保留原反垃圾面（纯链接拒绝、围栏、限流、人机验证、去重）；拒绝路径要把原文回填到表单，既有断言不改不删。
+5. 新增表必须走编号迁移 + `IF NOT EXISTS` 幂等；老夹具/老库缺表时清理逻辑按 `sqlite_master` 降级跳过，不要让它拖垮全量测试。
+6. 新增迁移后更新老库迁移期望（v43 老库 `[44]` → `[44, 45]`）是正确同步，不是放宽断言。
+7. 编辑 CRLF/易被 Prettier 整文件改写的文件，先 `git checkout` 还原再单行 Edit，diff 才能收敛（本轮 `ingest.md` 73 行 → `+1/-0`）。
+8. 全量测试套件以实际运行清单为准：`package.json` 的 `pretest+test` 之外的新测试文件要显式加入运行清单；不在脚本里的测试（如 `perf-indexes`）只会在定向回归里执行，不能声称它进了全量。
+9. 回补类脚本一律默认 dry-run、显式 `--apply`；熔断源只允许本进程显式开关放开（`--allow-cjx8-fetch`），不削弱既有零请求测试；脚本独立连接设 `busy_timeout` 且只写目标表。
+10. 证据数字以终态实测为准：过程快照（19 M + 6 ??、`+424/-166`）早于最后一轮修改，记录前必须重取 `git status`/`git diff --numstat` 与未跟踪行数（终态 20 M + 6 ??、`+480/-132`、新文件 949 行）。
+11. 章号先核 `origin/master` 最大章与所有在飞 docs 分支/工作树占号（本轮 130 / 131 / 132 → 133），记录阶段用独立 worktree，不动主 checkout 未提交代码，也不把未合并 docs 分支并进 master。
+
+### 133.8 证据与残量
+
+- 证据目录 `artifacts/comment-links-20261223/`（14 文件）：`coder-report.md`、`contracts-validate.txt`、`check-constraints.txt`、`check-docs-structure.txt`、`eslint-full.txt`、`eslint.txt`（0 字节）、`full-test.txt`、`git-diff-stat.txt`（旧快照）、`git-status.txt`（旧快照）、`prettier.txt`、`test-run-1.txt`、`test-run-2.txt`、`test-run-3.txt`、`tsc.txt`（0 字节）；契约 `artifacts/agent-tasks/comment-links-20261223/`（2 份）；本轮记录证据 `artifacts/exp133-comment-links-20261223/`（`contracts-validate.txt`、`coder-report.md`、`gates.txt`、`push-docs.log`）与契约 `artifacts/agent-tasks/exp133-comment-links-20261223/`（3 份）。
+- 分支：代码改动在主 checkout `master@948e469` 工作树（20 M + 6 ??）未提交、未推送、未跑 CI/CD、未部署；docs 记录分支 `docs/exp133-comment-links-20261223`（基于 `origin/master@948e469`）已推 origin、未合并 master，由人类决定。
+- 残量/待人类：① 代码 26 文件未提交/未推送/CI/CD 未跑/未部署；② 存量回补未执行 `--apply`；③ 评论链接点击不写 `link_clicks`，无评论级点击统计；④ 只提取正文 URL 字面量（仅 `<a href>` 且锚文本无 URL 不产生占位）；⑤ 用户手写 `[链接]` 字面量可能与占位槽位歧义；⑥ 回补依赖来源页可访问且评论指纹未变，cjx8 需显式 `--allow-cjx8-fetch` 并受站方 WAF 风险约束；⑦ 评论链接直连 `target_url`，不参与帖子 `/jump` 归因与点击统计；⑧ `check-docs-structure` 在含 `artifacts/` 的主 checkout 仍有 `docs/BUG经验录.md` 历史 7 处 artifact 引用 FAIL（`line-refs` OK），与本轮无关；⑨ `docs/exp131`、`docs/exp132` 未合并 master；⑩ 实现会话契约 `comment-links-20261223` 保留 `status=pending`；⑪ 页面接线无 E2E 实机断言、未跑 E2E。
