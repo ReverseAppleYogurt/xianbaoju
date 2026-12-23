@@ -5,7 +5,8 @@
 # - flock 防重入；DB 走挂载卷 /app/data（web 与 web-g 共享同一份库）。
 # - 备份轮转由脚本 --keep-backups 2 控制，磁盘占用封顶 ~800MB。
 set -u
-LOCK=/tmp/validity-score.lock
+# 锁文件放 root-owned /var/lib/xianbaoju（755），避免世界可写固定路径被低权用户预置符号链接劫持
+LOCK=/var/lib/xianbaoju/validity-score.lock
 DEPLOY_DIR=/srv/xianbaoju/deploy
 LOG_PREFIX="[validity-score-cron]"
 
