@@ -27,7 +27,7 @@ npm run seo:audit          # 首页元信息、sitemap、robots、JSON-LD 结构
 8. **品类筛选是关键词 OR LIKE**（`post-categories.ts` 白名单：食品/母婴/家电/数码/家居/美妆），无 DB 字段、无需回填；品类生效时 `ftsUnsupportedFilter` 强制搜索回退 LIKE，否则 FTS 分支会静默丢条件。
 9. **收藏只有服务端一条链路**：列表与详情页不再渲染游客 localStorage 星标；点「收藏」走 `toggleFavoriteAction` 写 `favorites` 表并刷新 `/favorites` 的数据（未登录先跳登录），`/interest` 与 `/api/starred` 已删除。旧的浏览器本机星标**不会**自动迁移到收藏。`getPostsByIds` 保留给后台统计/反馈页使用，不是收藏接口。
 10. **首页右侧热门排行固定前 10**：`page.tsx` 传 `limit={10}`，`ranking.tsx` 按 `limit` 裁展示；数据源 `rankPosts("1h")`（15s 缓存），查询失败降级为空不拖垮首页。切 1h/3h/6h 走 `/api/rank`，仍只显示前 10。桌面 ≥1061px 贴右 sticky（栏宽 `clamp(260px, 22vw, 300px)`），≤1060px 落到列表下方。
-11. **首页独立淘宝物料位**：`FilterBar` 与 `Feed` 之间挂载 `TbMaterialPicks`（`materialSlotForCategory(filters.category) ?? defaultMaterialSlot()`，`limit=8`，`rotationKey=home:<page>`，`hideAds` 时整块不渲染，未配置 `TB_MATERIAL_ENABLED`/`TB_MATERIAL_METHOD` 零请求零输出，只传固定白名单词/类目，绝不传搜索词或用户输入）；它与 Feed 内 admin 推广位相互独立，不改变「首页 Feed 零图单行」不变量 3。
+11. **首页独立淘宝物料位**：`Feed` 与 `Pagination` 之后（首页信息流最底部）挂载 `TbMaterialPicks`（`materialSlotForCategory(filters.category) ?? defaultMaterialSlot()`，`limit=8`，`rotationKey=home:<page>`，`hideAds` 时整块不渲染，未配置 `TB_MATERIAL_ENABLED`/`TB_MATERIAL_METHOD` 零请求零输出，只传固定白名单词/类目，绝不传搜索词或用户输入）；它与 Feed 内 admin 推广位相互独立，不改变「首页 Feed 零图单行」不变量 3。
 
 ## 已知坑
 

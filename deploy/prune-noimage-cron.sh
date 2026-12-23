@@ -5,7 +5,8 @@
 # - flock 防与自身/部署重入；DB 走挂载卷 /app/data（两容器共享同一份库）。
 # - 备份轮转由脚本内 --keep-backups 3 控制，磁盘占用封顶 ~1GB。
 set -u
-LOCK=/tmp/prune-noimage.lock
+# 锁文件放 root-owned /var/lib/xianbaoju（755），避免世界可写固定路径被低权用户预置符号链接劫持
+LOCK=/var/lib/xianbaoju/prune-noimage.lock
 DEPLOY_DIR=/srv/xianbaoju/deploy
 LOG_PREFIX="[prune-noimage-cron]"
 

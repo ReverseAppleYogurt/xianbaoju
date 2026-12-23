@@ -4,9 +4,13 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 import {
   EMPTY_FILTERS,
+  channelRssFeedOptions,
   hasPostFilters,
   parsePostFilters,
   postFilterCacheKey,
@@ -131,4 +135,45 @@ test("非 latest 排序算「有条件」，并进入 query 与缓存键", () =>
     postFilterCacheKey(parsePostFilters({ sort: "priceDesc" })),
   ];
   assert.equal(new Set(keys).size, 3);
+});
+
+test("频道 RSS 把 hideAds 下推到 SQL：先排除广告再取 30 条", () => {
+  const opts = channelRssFeedOptions("destiny");
+
+  assert.equal(opts.slug, "destiny");
+  assert.equal(opts.pageSize, 30, "条数口径必须与修复前一致");
+  assert.equal(
+    opts.filters.hideAds,
+    true,
+    "频道 RSS 必须像全站 RSS 一样把 hideAds=true 传给 listPosts，让 SQL 先过滤 is_ad=1"
+  );
+  assert.deepEqual(
+    opts.filters,
+    { ...EMPTY_FILTERS, hideAds: true },
+    "只翻 hideAds，其余筛选维度保持全空，与全站 RSS 同口径"
+  );
+});
+
+test("route.ts 只负责路由：用频道 RSS helper，且不导出非路由符号", () => {
+  const routePath = path.resolve(
+    path.dirname(fileURLToPath(import.meta.url)),
+    "../src/app/(site)/c/[slug]/rss.xml/route.ts"
+  );
+  const source = fs.readFileSync(routePath, "utf8");
+
+  assert.match(
+    source,
+    /import\s*\{\s*channelRssFeedOptions\s*\}\s*from\s*["']@\/lib\/post-filters["']/,
+    "helper 必须从 @/lib/post-filters 静态导入，保持 route 文件干净"
+  );
+  assert.match(
+    source,
+    /listPosts\(\s*channelRssFeedOptions\(\s*slug\s*\)\s*\)/,
+    "频道 RSS 必须把该 helper 传给 listPosts，避免漏掉 hideAds 让 is_ad=1 混进 RSS"
+  );
+  assert.doesNotMatch(
+    source,
+    /\bexport\s+(?:async\s+)?(?:function|const|let|var|class)\s+channelRssFeedOptions\b/,
+    "Next.js Route 文件不允许导出非路由字段（next build 会报 invalid Route export field）"
+  );
 });

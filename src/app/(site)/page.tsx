@@ -136,18 +136,6 @@ export default async function HomePage({
 
           <FilterBar base="/" filters={filters} platforms={platforms} total={total} />
 
-          {/* 「相关好物 · 广告」独立位（筛选条与信息流之间）：固定白名单品类词，hideAds 时零输出；
-              外部物料接口走 Suspense 流式补充，慢请求不阻塞主内容首屏 */}
-          <Suspense fallback={null}>
-            <TbMaterialPicks
-              keyword={materialSlot.keyword}
-              category={materialSlot.category}
-              hideAds={Boolean(filters.hideAds)}
-              limit={8}
-              rotationKey={`home:${effectivePage}`}
-            />
-          </Suspense>
-
           <Feed
             key={`home|${effectivePage}|${postFilterQuery(filters)}`}
             items={toFeedItems(items)}
@@ -159,6 +147,18 @@ export default async function HomePage({
           />
 
           <Pagination page={effectivePage} pages={pages} base={`/${postFilterQuery(filters)}`} />
+
+          {/* 「相关好物 · 广告」独立位（首页信息流最底部，分页之后）：固定白名单品类词，hideAds 时零输出；
+              外部物料接口走 Suspense 流式补充，慢请求不阻塞主内容首屏 */}
+          <Suspense fallback={null}>
+            <TbMaterialPicks
+              keyword={materialSlot.keyword}
+              category={materialSlot.category}
+              hideAds={Boolean(filters.hideAds)}
+              limit={8}
+              rotationKey={`home:${effectivePage}`}
+            />
+          </Suspense>
         </div>
 
         <aside className="home-rail" aria-label="热门排行侧栏">

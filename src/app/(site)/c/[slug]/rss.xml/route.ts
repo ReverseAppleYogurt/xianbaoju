@@ -1,4 +1,5 @@
 import { getChannelBySlug, listPosts } from "@/lib/queries";
+import { channelRssFeedOptions } from "@/lib/post-filters";
 import { escapeXml } from "@/lib/html";
 import { plainSummary } from "@/lib/seo-geo";
 
@@ -11,7 +12,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ slug: string }
   const channel = await getChannelBySlug(slug);
   if (!channel) return new Response("channel not found", { status: 404 });
 
-  const { items } = await listPosts({ slug, pageSize: 30 });
+  const { items } = await listPosts(channelRssFeedOptions(slug));
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">

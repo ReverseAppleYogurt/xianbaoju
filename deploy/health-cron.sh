@@ -9,7 +9,8 @@ set -euo pipefail
 
 APP_DIR="${APP_DIR:-/srv/xianbaoju}"
 ENV_FILE="$APP_DIR/.env.local"
-STATE="/var/tmp/xianbaoju-health-fails"
+# 状态放 root-owned /var/lib/xianbaoju（755），避免世界可写固定路径被低权用户预置符号链接劫持
+STATE="/var/lib/xianbaoju/health-fails"
 STAMP="$(date -Is)"
 
 TOKEN="$(awk '/^WORKER_TOKEN=/{sub(/^WORKER_TOKEN=/, ""); print; exit}' "$ENV_FILE")"

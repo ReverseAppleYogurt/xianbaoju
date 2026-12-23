@@ -6105,6 +6105,99 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 结果：净增 79 条我方京东推广行（`union-click.jd.com`），modified=0；生产锚点保持 `7e51044`，health 200；未部署、未改代码、未提权。
 - 残量待办（交人）：京东订单报表按 `post_<id>` 后台对账；117+12 残量不盲重试；拼多多 4 个 env 键为空待人类提供凭据后再评估。
 
+## 一百二十三、两轮全局审计 + WEB-01 频道 RSS 广告混入修复 + 现场只读核对：证伪追到执行层、并发一致性同型缺陷与 cron 缺项假阳性（2026-12-20）
+
+### 123.1 开工与多角色契约
+
+- 用户指令链：「读取经验记忆和规则，多角色agent全局工程管理，bug扫描，漏洞扫描，性能优化」→「继续深挖 bug」→「全部授权同意且开多角色agent开工」。
+- 开工前三步完成：读经验记忆（全局/项目记忆 + docs/EXPERIENCE-INDEX.md，按症状只读对应章节）、读规则（AGENT-CODING-STANDARD v3.1 / AGENTS / constraints / 入口链）、核对现场与多角色契约；审计基线 HEAD=6c9a9d0。
+- 契约 `validate-agent-task.mjs --dir` 三批 PASS：第一批 6/6、第二批 6/6、修复阶段 5/5；实现（Coder）与校验（Validator）分离，每批 4 路只读 Reader + 独立证伪 Reader + Reporter 的组织不变。
+- 本分支只写 docs/（经验录 / INDEX / EXPERIENCE-INDEX）；WEB-01 修复在独立分支 fix/channel-rss-ads-20261220，未提交、未 push、未合并、未部署。
+
+### 123.2 两轮审计方法：分轮扩域与证伪分级
+
+- 第一轮四域：治理 / 数据与性能 / 安全与后端 / Web 与 SEO；第二轮四域：部署运行时 / 依赖供应链 / 并发一致性 / 采集联盟。第二轮专补「没人报错但持续腐化」的域（对应经验 105 / 119 / 121 的只读多角色 + 证伪优先）。
+- 每轮 4 路只读 Reader + 独立证伪 Reader + Reporter；分级 = P0/P1/P2/P3 × 置信度（真 / 假 / 待现场核对 / 已知未修）。追到真实执行层证伪，剔除假阳性与已修项，代码事实与用户决策分开。
+- 第一轮 13 候选 → 11 成立、2 剔除；第二轮 19 候选（DEP 5 + SUP 3 + CON 7 + ING 4）→ 13 成立（10 真新 + 3 已知在册）、3 剔除、3 待现场核对。两轮合计无新 P0/P1：第二轮 2 条 P1 均为「已知在册-but-confirmed」（DEP-01 密钥进 argv 在册 105.5、ING-01 删帖黑名单非原子在册 117 章），不是新发现。
+- 新增风险集中两簇：并发一致性 5 条同型「先查后写」（CON-01 评论/反馈无唯一索引、CON-02 自审无互斥重复 AI、CON-03 web 侧缺 busy_timeout、CON-05 closeStore 漏 __zhxbBus、CON-06 subscribeEmail 先查后写）；部署 cron 路径安全（DEP-02/03 world-writable 固定路径）。
+
+### 123.3 第一轮常规四域：13 → 11 成立 / 2 剔除
+
+- 唯一真 bug 是 WEB-01（频道 RSS 混入广告帖，详见 123.5）；GOV-01（check-cd 接线空转）成立但有替代缓解，不单独立项。
+- 剔除 1：WEB-02「原型链假阳性」——异常被 catch，不构成可达漏洞；不能只凭「对象查表未用 Object.hasOwn」就判 bug，要看异常路径是否真的冒泡。
+- 剔除 2：GOV-02「CodeQL 注释过时」是文档陈述过期，不是运行期 bug。
+- 判据：候选必须追到真实执行层（HTTP / DB / 异常路径）才算成立；相邻白名单、注释、被吞异常都不能外推成漏洞。
+
+### 123.4 第二轮深挖四域：19 → 13 成立 / 3 剔除 / 3 待核对
+
+- 成立 13 条（10 真新 + 3 已知在册）；3 条已知在册中 2 条 P1：DEP-01（HMAC 密钥进 argv，在册 105.5，需同机低权用户短窗采样，非可直接利用）、ING-01（删帖与黑名单写入非原子，在册 117 章，属运营流程缺口），另 1 条 P3 CON-07（推送规则数上限被并发突破，在册 ci-suggestions #15 S3）。
+- 剔除 3 条：SUP-01 minimatch 外部 advisory 是 dev-only、不进生产运行面；SUP-02 audit-level=moderate 是经批准口径（见 119.6），不是 bug；SUP-03 PR 侧不落 JSON 不是 #55 的承诺范围。
+- 3 条待现场核对（DEP-04 / DEP-05 cron 与磁盘、ING-02 联盟结算），现场结论见 123.6。
+- 新增风险簇：并发一致性 5 条同型「先查后写」——并发窗口内检查与写入不原子，需唯一索引 / 互斥 / 单事务 / 重试收口；部署 cron 固定路径 world-writable（DEP-02/03）属信任根范畴，处置原则是收紧权限与路径归属，不在本轮改。
+
+### 123.5 WEB-01 修复：频道 RSS 混入广告帖
+
+- 根因：`src/app/(site)/c/[slug]/rss.xml/route.ts:14` 原 `listPosts({ slug, pageSize: 30 })` 不传 filters → `EMPTY_FILTERS.hideAds=false` → 广告帖混进频道 RSS（`src/lib/queries.ts` 的 `if (filters.hideAds) where.push("p.is_ad = 0")` 不生效）；全站 rss / llms / sitemap 都传了 hideAds:true，独漏频道 RSS。
+- 修复：抽出导出纯函数 `channelRssFeedOptions(slug)` 返回 `{ slug, pageSize: 30, filters: { ...EMPTY_FILTERS, hideAds: true } }`，GET 改用它；SQL 层先过滤后取 30 条（不是取 30 条再过滤，避免条数被广告占掉）。import 由 `@/lib/*` 改相对 `.ts`（node ESM 不识别 `@/` 别名，为可证伪测试）。
+- 测试：`tests/post-filters.test.ts` 加 1 个断言（注册 loader.mjs，动态 import 纯函数，断言 filters.hideAds===true / pageSize=30 / deepEqual），13/13。
+- 验收：13/13、tsc 0、eslint 0 error / 3 既有 warn、check-constraints PASS、diff-check 0、check-test-imports 0；独立 Validator 内存证伪（hideAds true→false 后 12/1 红）PASS。
+- 分支 fix/channel-rss-ads-20261220 未提交（交人类），未 push / 合并 / 部署。
+
+### 123.6 现场只读核对：cron 缺项与磁盘预检的证伪
+
+- SSH 只读（用户授权）：DEP-04「cron 缺项」假阳性——生产 `/etc/cron.d/` 实有 xianbaoju + xianbaoju-digest + xianbaoju-stats；digest / stats / validity-score 已启用，prune-noimage 是主动 `# P0-STOP-20261211` 注释停用（非缺项）。证据 `artifacts/fix-record-20261220/site-recon.md`。
+- DEP-05 假阳性：`df -h / /var/lib/docker /srv/xianbaoju /var/lib/xianbaoju` 四路径同挂载点 `/dev/vda2`，`df -BM /` 覆盖，磁盘预检口径无缺口。
+- ING-02 待对账：生产有 JD_UNION 键名（未打印值）与转链痕迹，结算需联盟后台凭据，本轮未做。
+- 线上锚点三处一致：`.deploy-anchor` HEAD=1e4750f、scheduled-deploy.last ok=1 active=ciying-web、bluegreen.active=ciying-web|3000。
+
+### 123.7 可迁移判据
+
+1. 全局审计要分轮扩域：第一轮覆盖常规四域，第二轮补部署运行时 / 依赖供应链 / 并发一致性 / 采集联盟这些「没人报错但持续腐化」的域。
+2. 证伪必须追到执行层：相邻白名单 / 布局 key 不能外推；「当时存在」≠「还没修」，回读 HEAD；外部 advisory 漂移（dev-only）不等于本次回归；经批准的口径（audit-level=moderate）不是 bug。
+3. 契约测试依赖 `.next` production build 时本机 41/41 假红，改用无需 build 的纯函数测试文件（post-filters / seo-geo 基线可跑），并让测试读取「实际交给目标函数的参数对象」才可证伪。
+4. 抽纯函数做可证伪测试时，node ESM 不识别 `@/` alias，需改相对 `.ts` import；数对目录层级（rss.xml 到 src/lib 是 5 层）并动态 import 实测可加载。
+5. 现场 cron「模板没写」≠「线上没跑」：必须 SSH 读 `/etc/cron.d/` 实际文件；主动注释停用（# P0-STOP）与「从未安装」是两回事。
+6. 磁盘预检类发现先 `df -h` 确认挂载点，同盘时 `df /` 足够，不要仅凭代码断言「未覆盖」。
+7. P1 定级要区分「机制已知在册」与「可直接利用」：DEP-01（密钥进 argv）需同机低权用户短窗采样、ING-01（删帖与黑名单非原子）是运营流程缺口，均为已知在册-but-confirmed，非新发现。
+
+### 123.8 证据与残量
+
+- 报告两份：`artifacts/global-audit-20261220/report.md`、`artifacts/global-audit-20261220-deep2/report.md`（落本工作区，非主项目）。
+- 契约目录 `artifacts/agent-tasks/global-audit-20261220/`、`artifacts/agent-tasks/global-audit-20261220-deep2/`、`artifacts/agent-tasks/fix-record-20261220/`；现场证据 `artifacts/fix-record-20261220/site-recon.md`。
+- 残量：WEB-01 修复分支未提交；CON-01/02/03 等并发缺陷未修（交人排期）；ING-02 联盟结算对账待后台；trustRootApprovals 年底续批待人类。
+
+## 一百二十四、首页「相关好物 · 广告」置底：可见物料位与后台推广位分开、顺序断言与防 -1 假绿（2026-12-20）
+
+> 用户发来首页截图并要求「首页广告放到最底下」。先辨清是哪一种「广告」：截图顶部 9 条带图「相关好物 · 广告」是淘宝物料位 `TbMaterialPicks`（`src/components/tb-material-picks.tsx`），不是 Feed 内由后台配置的单条「推广」行。本轮只把首页 `src/app/(site)/page.tsx` 里的整块物料位移到分页之后，不动 Feed 内单条推广位，也不动其他页面的物料位。代码改动留在主项目工作树未提交/未推送/未部署，本文只记录经验与证据。
+
+### 124.1 需求识别与范围
+- 截图顶部带图的「相关好物 · 广告」= 淘宝物料位 `TbMaterialPicks`（`src/components/tb-material-picks.tsx`），与 Feed 内由后台配置的单条「推广」行（`getActiveAds` / `ad.position`）是两套东西：数据源、语义、既有断言都不同，不能混为一谈。
+- 本轮只动一处：`src/app/(site)/page.tsx` 的 `TbMaterialPicks` 整块，从 `FilterBar` 与 `Feed` 之间移到 `Pagination` 之后、`home-stream` 闭合之前（首页信息流最底部）。
+- 未动：Feed 内 `getActiveAds` / `ad.position` 单条推广位；频道页 / 搜索页 / 详情页的物料位（各有自身语义与既有断言），不借「置底」一并改。
+
+### 124.2 实现：整块后移，props 与语义不变
+- 整块 `<Suspense fallback={null}><TbMaterialPicks ... /></Suspense>` 原样后移，props 完全不变：`keyword={materialSlot.keyword}`、`category={materialSlot.category}`、`hideAds={Boolean(filters.hideAds)}`、`limit={8}`、``rotationKey={`home:${effectivePage}`}``；只更新注释描述为「首页信息流最底部，分页之后」。
+- 既有语义全部保留：`hideAds` 时零输出、未配置时零请求、`Suspense` 流式补充、首页零图单行不变量均不变。
+- 文档同步：`docs/features/home.md` 不变量 11 的挂载位置改为「Feed 与 Pagination 之后（首页信息流最底部）」。
+
+### 124.3 位置回归测试与防 `-1` 假绿
+- 在 `tests/seo-geo.test.ts` 新增位置回归测试（新增 +25/-0）；既有「外部物料位四页均用 Suspense 隔离，hideAds 与 props 不变」测试完整保留、未改。
+- 初版测试只断言 `picksAt > paginationAt`。隐患：若 `Pagination` 被误删，`indexOf` 返回 `-1`，`picksAt > -1` 对任意正数恒真，断言假绿。
+- 补上 `assert.ok(paginationAt > 0)`（同时已有 `feedAt > 0`、`picksAt > 0`），并复核 `Suspense` 紧邻与 5 个 props 齐全。
+- 可迁移判据：源码顺序断言必须同时断言被比较的锚点存在（`> 0`）；`indexOf` 的 `-1` 永远小于正数，只比大小等于没测「删除」。
+
+### 124.4 多角色契约与验证
+- 角色契约：`scripts/validate-agent-task.mjs --dir` 2/2 PASS，Coder `coder-home-ad-bottom` 与 Validator `validator-home-ad-bottom` 互指且为不同 agent。
+- 写前基线：`npm run verify:constraints` PASS（4 条既有 cjx8 warn）、`tests/seo-geo.test.ts` 24/24。
+- 改后：`tests/seo-geo.test.ts` 25/25、全量 `npm test` 896/896、`tsc --noEmit` exit 0、eslint 0 error / 3 条既有 warning（`affiliate.test.ts`、`qq-digest-fetch-stub.mjs`、`ingest.test.ts`，均不在本次 diff）、prettier check 通过、`check-constraints` PASS（4 条既有 warn）、`git diff --check` 通过；独立 Validator 只读复核 `pass=true`。
+- 证据落盘：临时脚本区 `artifacts/home-ad-bottom-20261220/evidence.md`，契约目录 `artifacts/agent-tasks/home-ad-bottom-20261220/`。
+
+### 124.5 未上线口径、残量与未覆盖项
+- 代码改动只在主项目工作树，未提交、未推送、未部署：HEAD 仍 `6c9a9d0`，3 个 M 文件（`src/app/(site)/page.tsx`、`tests/seo-geo.test.ts`、`docs/features/home.md`）。**不得宣称线上生效**；线上首页截图需部署后才会变化。
+- 本次经验文档提交只落在 docs 分支 `docs/exp124-home-ad-bottom-20261220`，不合并 master；章号取 124（并行会话在写 123），避免重号。
+- 文档基线 `check-docs-structure` 已有 1 条存量 FAIL（`BUG经验录.md` 中对 `src/app/jump/route.ts` 的行号引用超出当前 docs 工作树文件行数），与本轮无关；本轮不得新增其他 FAIL。
+- 未覆盖项：未跑 `verify --full`、CI / Docker workflow、E2E 与真机截图；未宣称放行上线。
+
 ## 一百二十五、详情页同文案 CTA 按钮去重：多条可变现入口是有意设计，按可见文案去重而非 URL（2026-12-20）
 
 ### 125.1 开工与多角色分工
