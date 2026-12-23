@@ -34,6 +34,12 @@ jobs:
       - name: 安装依赖
         run: npm ci
 
+      # 2026-12-23 #56：文档结构门禁必须早于任何写入 artifacts/ 的步骤。
+      # check-docs-structure 在 artifacts/ 存在时校验全部历史 artifacts/ 引用（干净 checkout 按设计 SKIP）；
+      # 放在后面会被前序步骤生成的 artifacts/ 触发存量引用缺失假红（CI run 51255201721 step 13）。
+      - name: 文档结构门禁
+        run: node scripts/check-docs-structure.mjs
+
       # 2026-12-10 方案 B（#55）：外部 advisory 漂移不应把无关 PR 打红。
       # 只有改动了依赖清单的 PR 才做阻断式审计；master push 与每日巡检交给 security-audit.yml。
       # 必须放在 setup-node 之后：checkout 锚点按「下一个 - uses:」切块，插在中间会被判锚点被改。
@@ -92,10 +98,6 @@ jobs:
       # 经验文档（BUG经验录 / ci-suggestions / features）改动未同步 docs/EXPERIENCE-INDEX.md 时打红。
       - name: 经验索引门禁
         run: node scripts/experience-index.mjs --check
-
-      # 2026-12-23 #56：文档结构门禁接入 push/PR（章号/小节号/#N/line-refs；干净 checkout 无 artifacts/ 时 artifact-refs 按设计 SKIP）。
-      - name: 文档结构门禁
-        run: node scripts/check-docs-structure.mjs
 
       # 外循环：单一入口跑完全部判定，并把每步退出码/耗时/日志落盘成 artifacts/。
       # 不再拆成多个 step —— 防止有人只重跑某一步就宣称"CI 绿"。

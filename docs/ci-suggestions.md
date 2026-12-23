@@ -962,4 +962,4 @@
   - ③ 把「文档结构门禁只在干净 checkout 上判定（无 `artifacts/` 时 artifact-refs 按设计 SKIP）」这一事实写进规范，避免本地有 `artifacts/` 时误报。
 - **豁免风险**：接入 PR CI 后，历史文档其它行引用若未来越界会阻断无关 PR，建议先逐条清查或同时落地 ②；不得放宽任何检查严格度；改 `ci.yml` 会被 `check-diff-scope` 保护，须先审批。
 - **当前状态**：本轮只修文档引用并验证，未改 `.github/workflows/**`、`scripts/check-docs-structure.mjs`、`constraints.json`；建议单交人落地。证据：Emergency run `50839767992`、提交 `5f89d28`、`artifacts/git-fix-20261222/` 下的 `actions-matrix.md`、`docs-recon.md`、`root-gates.txt`。
-- **2026-12-23 已落地**：审批提交 `0405a61` + 本次提交将 `check-docs-structure.mjs` 接入 `ci.yml`（经验索引门禁之后、外循环验证之前）；③ 口径：文档结构门禁只在干净 checkout 上判定（无 `artifacts/` 时 artifact-refs 按设计 SKIP），本地有 `artifacts/` 的缺失引用不应伪造证据取绿
+- **2026-12-23 已落地**：审批提交 `0405a61` + `4ffd137` 首次将 `check-docs-structure.mjs` 接入 `ci.yml`（放在经验索引门禁之后）；随后 `4ffd137` 的 CI run `51255201721` step 13 FAIL：CI 前序步骤已写入 `artifacts/diff-scope.json` 等，使 `artifact-refs` 从 SKIP 变为校验全量历史引用（123 处缺失），故在下一提交把该 step 前移到 `安装依赖` 之后、任何写入 `artifacts/` 的步骤之前（未改判定器本身与任何严格度）；③ 口径：文档结构门禁只在干净 checkout 上判定（无 `artifacts/` 时 artifact-refs 按设计 SKIP），本地有 `artifacts/` 的缺失引用不应伪造证据取绿；CI 必须把该 step 排在首个写 `artifacts/` 的步骤之前
