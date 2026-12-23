@@ -12,7 +12,7 @@ import {
 import { convertAndStoreAffiliateLinks, INGEST_AFFILIATE_BUDGET_MS } from "./affiliate-store.ts";
 import { cached, invalidateReadCache } from "./cache";
 import { classifyTraffic, makeVisitorKey, recordStat, todayStamp } from "./stat";
-import { isExcludedStatIp } from "./stat-collect";
+import { classifyClickHuman, crawlerBrand, isExcludedStatIp } from "./stat-collect";
 import { classifyDevice, classifyRegion, maskIpLabel } from "./stat-dimensions";
 import { userEmailHmac, type UserOpAudit } from "./user-account.ts";
 import { categoryKeywords } from "./post-categories";
@@ -642,38 +642,69 @@ export async function trackClick(
   // artifacts/click-counters-before-01f75f2.json。
   if (isExcludedStatIp(meta?.ip ?? "", process.env.ADMIN_ALLOWED_IPS)) return;
 
+  // 派生访客键同时充当无 IP 时的行为窗口兜底键，避免空 key 把全部匿名点击合并成一桶
+  const visitorKey = makeVisitorKey({
+    ip: meta?.ip ?? "",
+    ua: meta?.ua ?? "",
+    day: todayStamp().slice(0, 10),
+  });
+  const { human, reason } = classifyClickHuman({
+    ua: meta?.ua,
+    key: meta?.ip ?? visitorKey,
+  });
+
   const now = stampMinutesAgo(0);
   // 点击是全站最高频的写操作。这里不清读缓存：否则任何人点一次转链，
   // 列表/频道/排行缓存就全部失效并各自回源，高峰时等于没有缓存。
-  // 旧列继续写、不回滚历史值；clean 列只记口径切换后的点击，供前台与热榜主展示。
+  // 旧列继续写、不回滚历史值；clean 列只记真人点击，供前台与热榜主展示。
   await runNoCache(
-    `INSERT INTO link_clicks (post_id, link_id, created_at, is_clean) VALUES (?, ?, ?, 1)`,
-    [postId, linkId, now]
+    `INSERT INTO link_clicks (post_id, link_id, created_at, is_clean) VALUES (?, ?, ?, ?)`,
+    [postId, linkId, now, human ? 1 : 0]
   );
   await runNoCache(`UPDATE post_links SET clicks = clicks + 1 WHERE id = ?`, [linkId]);
-  await runNoCache(`UPDATE post_links SET clicks_clean = clicks_clean + 1 WHERE id = ?`, [linkId]);
+  if (human) {
+    await runNoCache(`UPDATE post_links SET clicks_clean = clicks_clean + 1 WHERE id = ?`, [
+      linkId,
+    ]);
+  }
   await runNoCache(`UPDATE posts SET pv = pv + 1 WHERE id = ?`, [postId]);
-  await runNoCache(`UPDATE posts SET pv_clean = pv_clean + 1 WHERE id = ?`, [postId]);
+  if (human) {
+    await runNoCache(`UPDATE posts SET pv_clean = pv_clean + 1 WHERE id = ?`, [postId]);
+  }
 
-  // 追加统计事件：与三处业务写入同口径，排除来源已在上游早退；这里失败不影响跳转与计数。
+  // 追加统计事件：真人写 click（明细自动只含真人）；非真人写 crawler 旁路，
+  // 供后台爬虫画像统计屏蔽量，不进 click 与 stat_daily。失败不影响跳转与计数。
   try {
-    await recordStat(
-      {
-        kind: "click",
-        targetType: "post",
-        targetId: postId,
-        path: meta?.path ?? "",
-        channelSlug: meta?.channelSlug ?? "",
-        visitorKey: meta?.ip
-          ? makeVisitorKey({ ip: meta.ip, ua: meta.ua ?? "", day: todayStamp().slice(0, 10) })
-          : "",
-        ...classifyTraffic(meta?.referer ?? null, meta?.url ?? new URL("http://localhost/")),
-        device: classifyDevice(meta?.ua),
-        region: classifyRegion(meta?.ip),
-        ipLabel: maskIpLabel(meta?.ip),
-      },
-      meta?.ip
-    );
+    const event = human
+      ? {
+          kind: "click" as const,
+          targetType: "post" as const,
+          targetId: postId,
+          path: meta?.path ?? "",
+          channelSlug: meta?.channelSlug ?? "",
+          visitorKey: meta?.ip ? visitorKey : "",
+          ...classifyTraffic(meta?.referer ?? null, meta?.url ?? new URL("http://localhost/")),
+          device: classifyDevice(meta?.ua),
+          region: classifyRegion(meta?.ip),
+          ipLabel: maskIpLabel(meta?.ip),
+        }
+      : {
+          kind: "crawler" as const,
+          targetType: "post" as const,
+          targetId: postId,
+          path: meta?.path ?? "",
+          channelSlug: meta?.channelSlug ?? "",
+          visitorKey: "",
+          sourceType: "crawler" as const,
+          source: reason === "burst" ? "Bot-Burst" : crawlerBrand(meta?.ua) || "Bot-Click",
+          device: "",
+          region: classifyRegion(meta?.ip),
+          ipLabel: maskIpLabel(meta?.ip),
+          deviceModel: "",
+          deviceOs: "",
+          deviceBrowser: "",
+        };
+    await recordStat(event, meta?.ip);
   } catch (err) {
     console.warn("trackClick: recordStat failed", err);
   }

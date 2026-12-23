@@ -191,6 +191,7 @@ test("closeStore() 清零其余 globalThis 跨请求缓存键", async () => {
     "__zhxbCaptchaFail",
     "__zhxbSsePerIp",
     "__zhxbPvBehavior",
+    "__zhxbClickBehavior",
   ] as const;
   for (const key of cacheKeys) {
     g[key] = key === "__zhxbRlLruEvictions" || key === "__zhxbRlLruWarnAt" ? 7 : new Map();

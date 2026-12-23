@@ -36,6 +36,7 @@ import {
 } from "@/lib/queries";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
+import { recordLoginStat } from "@/lib/stat";
 import { setUserCookie } from "@/lib/user-auth";
 
 export const dynamic = "force-dynamic";
@@ -195,6 +196,16 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ prov
     }
 
     await setUserCookie(userId);
+    // OAuth 登录成功同样计入「登录时段分布」；只记去标识化维度，不记邮箱/user id。
+    recordLoginStat({
+      ip,
+      ua: req.headers.get("user-agent") ?? "",
+      hints: {
+        model: req.headers.get("sec-ch-ua-model"),
+        platform: req.headers.get("sec-ch-ua-platform"),
+        platformVersion: req.headers.get("sec-ch-ua-platform-version"),
+      },
+    });
     return NextResponse.redirect(new URL(next, siteOrigin));
   } catch (err) {
     // 不记录 code / token / secret，只记平台与错误类别

@@ -137,6 +137,9 @@ export default async function AdminAnalytics() {
   );
 
   const todayClicks = overview.channels.reduce((sum, c) => sum + c.clicks, 0);
+  const blockedClicks7d = crawlers.brands
+    .filter((b) => b.name === "Bot-Click" || b.name === "Bot-Burst")
+    .reduce((sum, b) => sum + b.hits, 0);
   const sourceParts = overview.sources.map((s, i) => ({
     label: s.source ? `${s.source_type}/${s.source}` : s.source_type || "未知",
     value: s.pv,
@@ -248,7 +251,11 @@ export default async function AdminAnalytics() {
         </div>
         <div className="stat">
           <b>{todayClicks}</b>
-          <span>今日转链点击</span>
+          <span>今日真人转链点击（已排除爬虫/异常）</span>
+        </div>
+        <div className="stat">
+          <b>{blockedClicks7d}</b>
+          <span>近 7 天屏蔽异常点击（含已知爬虫旁路）</span>
         </div>
         <div className="stat">
           <b>{emails.active}</b>
@@ -475,6 +482,7 @@ export default async function AdminAnalytics() {
         <div className="section-title">登录时段分布（近 7 天）</div>
         <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
           登录/注册成功事件的 24 小时分布，用于发现异常时段的集中登录（撞库多发生在凌晨）。
+          仅统计站点登录/注册成功（含 OAuth），不含后台登录。
         </div>
         <BarChart rows={loginHourRows} color="var(--stamp)" valueLabel="登录成功次数（按小时）" />
       </div>

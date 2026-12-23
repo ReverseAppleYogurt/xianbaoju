@@ -323,6 +323,123 @@ export function checkPvBehaviorBurst(
 }
 
 /**
+ * 点击侧真人判定原语（与 PV 60s 行为窗口完全独立，不复用 PV 阈值/状态）：
+ * ① 精确探针 UA / 爬虫 UA 清单（禁止泛匹配 /bot|crawler/i）；
+ * ② 60s 点击行为窗口：拦伪装浏览器的高频异常点击（同一来源在窗口内点击达阈值）。
+ * 判定只用于统计降噪，不改变 /go /jump 的跳转与鉴权行为。
+ */
+export type ClickBehaviorMode = "off" | "observe" | "enforce";
+export type ClickBehaviorConfig = {
+  mode: ClickBehaviorMode;
+  maxClicks: number;
+  windowMs: number;
+  mapCap: number;
+};
+export type ClickBehaviorWindowState = { entries: Array<{ at: number }> };
+export type ClickBehaviorWindowInput = {
+  key: string;
+  nowMs: number;
+  windowMs: number;
+  maxClicks: number;
+};
+export type ClickBehaviorWindowResult = { burst: boolean; next: ClickBehaviorWindowState };
+export type ClickHumanReason = "" | "crawler" | "probe" | "burst";
+
+export function clickBehaviorConfig(): ClickBehaviorConfig {
+  const rawMode = (process.env.CLICK_BEHAVIOR_MODE ?? "enforce").trim().toLowerCase();
+  const mode: ClickBehaviorMode =
+    rawMode === "off" || rawMode === "observe" || rawMode === "enforce" ? rawMode : "enforce";
+  return {
+    mode,
+    maxClicks: safeIntEnv("CLICK_BEHAVIOR_MAX_CLICKS", 20, 2),
+    windowMs: safeIntEnv("CLICK_BEHAVIOR_WINDOW_MS", 60_000, 1000),
+    mapCap: safeIntEnv("CLICK_BEHAVIOR_MAP_CAP", 10_000, 100),
+  };
+}
+
+/**
+ * 纯函数：先按注入的 nowMs 过滤过期项（nowMs - at < windowMs），再统计窗口内点击次数；
+ * 达到 maxClicks 即判异常。nowMs 必须注入（禁止内部 Date.now()），便于免 sleep 测边界。
+ */
+export function evaluateClickBehaviorWindow(
+  state: ClickBehaviorWindowState | undefined,
+  input: ClickBehaviorWindowInput
+): ClickBehaviorWindowResult {
+  const { nowMs, windowMs, maxClicks } = input;
+  const fresh = (state?.entries ?? []).filter((entry) => nowMs - entry.at < windowMs);
+  const burst = fresh.length >= maxClicks;
+  const maxEntries = Math.max(1, maxClicks) * 4;
+  const entries = [...fresh, { at: nowMs }];
+  return {
+    burst,
+    next: { entries: entries.length > maxEntries ? entries.slice(-maxEntries) : entries },
+  };
+}
+
+const CLICK_BEHAVIOR_GLOBAL_KEY = "__zhxbClickBehavior";
+type ClickBehaviorGlobal = {
+  __zhxbClickBehavior?: Map<string, ClickBehaviorWindowState>;
+};
+
+/**
+ * 按来源键维护点击窗口：键为来源 IP 或其 HMAC 派生键，只驻内存、不落库、不存 UA。
+ * off 直接放行且不分配状态；observe 只更新状态不判异常；enforce 命中才判异常。
+ * 容量满时先按窗口清过期桶，再按访问顺序 LRU 淘汰且保留当前 key。
+ */
+export function checkClickBehaviorBurst(
+  key: string,
+  nowMs: number = Date.now()
+): { burst: boolean } {
+  const config = clickBehaviorConfig();
+  if (config.mode === "off") return { burst: false };
+
+  const g = globalThis as unknown as ClickBehaviorGlobal;
+  const map = g.__zhxbClickBehavior ?? new Map<string, ClickBehaviorWindowState>();
+  g[CLICK_BEHAVIOR_GLOBAL_KEY] = map;
+
+  const { burst, next } = evaluateClickBehaviorWindow(map.get(key), {
+    key,
+    nowMs,
+    windowMs: config.windowMs,
+    maxClicks: config.maxClicks,
+  });
+  // Map.set 已存在的 key 不改变顺序，显式 delete+set 才算一次访问
+  map.delete(key);
+  map.set(key, next);
+
+  for (const [bucketKey, bucket] of map) {
+    if (bucketKey === key) continue;
+    const last = bucket.entries[bucket.entries.length - 1];
+    if (!last || nowMs - last.at >= config.windowMs) map.delete(bucketKey);
+  }
+  if (map.size > config.mapCap) {
+    for (const bucketKey of map.keys()) {
+      if (map.size <= config.mapCap) break;
+      if (bucketKey === key) continue;
+      map.delete(bucketKey);
+    }
+  }
+  return { burst: config.mode === "enforce" && burst };
+}
+
+/**
+ * 点击侧真人判定统一入口：probe UA → crawler UA → 行为窗口。
+ * 未知 UA（如 test-agent）默认 human=true，保证既有统计口径与测试不回归；
+ * 空 key 不进入行为窗口，避免把所有匿名请求合并进同一桶。
+ */
+export function classifyClickHuman(input: { ua?: string | null; key?: string; nowMs?: number }): {
+  human: boolean;
+  reason: ClickHumanReason;
+} {
+  if (isProbeUserAgent(input.ua)) return { human: false, reason: "probe" };
+  if (isCrawlerUserAgent(input.ua)) return { human: false, reason: "crawler" };
+  if (input.key && checkClickBehaviorBurst(input.key, input.nowMs).burst) {
+    return { human: false, reason: "burst" };
+  }
+  return { human: true, reason: "" };
+}
+
+/**
  * PV 来源 IP 排除判定：本机/内网地址恒排除；其余来源复用 ADMIN_ALLOWED_IPS
  * 这份管理员来源白名单（精确 IP + IPv4 CIDR，与 admin-gate 同口径），
  * 只做内存比较：完整 IP 绝不进入事件对象、日志或 SQL。
