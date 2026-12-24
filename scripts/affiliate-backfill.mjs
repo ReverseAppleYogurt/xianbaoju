@@ -130,9 +130,7 @@ const SELECTED_PROVIDER = (() => {
   const raw = optionValue("--provider");
   if (raw === null) return "all";
   if (!["all", ...PROVIDERS].includes(raw)) {
-    console.error(
-      `--provider 参数非法：${JSON.stringify(raw)}。用法：--provider jd|pdd|tb|all`
-    );
+    console.error(`--provider 参数非法：${JSON.stringify(raw)}。用法：--provider jd|pdd|tb|all`);
     process.exit(2);
   }
   return raw;
@@ -154,9 +152,7 @@ const BUDGET_MS = (() => {
   }
   const ms = Number(raw);
   if (ms > MAX_BUDGET_MS) {
-    console.error(
-      `--budget-ms 超出上限：${ms}ms，最多 ${MAX_BUDGET_MS}ms（120s）。`
-    );
+    console.error(`--budget-ms 超出上限：${ms}ms，最多 ${MAX_BUDGET_MS}ms（120s）。`);
     process.exit(2);
   }
   return ms;
