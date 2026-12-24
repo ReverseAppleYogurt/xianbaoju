@@ -6895,3 +6895,80 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 证据（临时区 `artifacts/`）：代码工作树 `artifacts/jd-orders-20261223/` 下 `final-report.md`、`validator-review.md`、`unit-jd-orders-final.txt`、`typecheck-final.txt`、`eslint-final.txt`、`prettier-check-final.txt`、`verify-fast-final-4.txt`、`cli-args-zero.txt`/`cli-args-missing.txt`/`cli-args-conflict.txt`/`cli-unknown-flag.txt`/`cli-equals-flag.txt`（退出码补证 `cli-args-exit-codes.txt`，5 组均 exit 2）、`prod-affiliate-report.txt`、`prod-sync-dryrun.txt`、`prod-cleanup-recheck.txt`、`diff-scope.json`/`diff-scope.txt`；代码工作树 `artifacts/verify-20261223-172926.json`（工作树 `artifacts/` 根）；契约 `artifacts/agent-tasks/jd-orders-20261223/`（3 份 + `contracts-validate.txt`）；经验记录 `artifacts/exp135-jd-orders-20261223/`。
 - 分支：代码 `feat/jd-orders-20261223`（`d89fccb`，已推 origin；基于 `e30fed2`，`origin/master=abb6eb1` 已前进，合并前需按并发流程 fetch/rebase 或 PR 合并）；docs 记录分支 `docs/exp135-jd-orders-20261223` 未合并 master，由人类决定。
 - 残量/待人类：① 分支未合并 master、未部署，`/admin/orders` 需合并后 CD 才上线，且需首次运行 `docker exec -i ciying-web node --experimental-strip-types src/lib/jd-orders-sync-cli.ts --days 7` 生成快照（之后默认按游标增量）；② `subUnionId` 按帖归因需联系京东联盟运营开放白名单，当前只能按推广位/时间核对；③ `actualFee` 在确认收货前为 0，真实结算佣金以后台结算为准；④ `/admin/orders` 页面与 `/go` 等路由层无新增自动化页面/路由测试，仅类型检查、单测与生产只读实测；⑤ 生产只读 dry-run 在 P1 修复前执行（`--hours 2` 当时静默按 24h 执行），修复后以纯函数单测与本地 CLI 退出码验证，合并部署后需在生产容器复跑一次 `--days 7` 全量同步验收；⑥ 未来若需定时自动同步，可另行加 cron 调用该 CLI（本轮未加调度）；⑦ 本机 `verify --full` 的 build 步骤受 Turbopack junction 环境限制，需合并后 CI/Docker 补齐构建证据。
+
+## 一百三十八、淘宝正文万能转链落地：scope 28308 形态矩阵、两阶段抓页与 relation_id 归因边界（2026-12-24）
+
+### 138.1 触发、提交链与多角色契约
+
+- 目标：把淘宝正文转链从「27939 物料接口只支撑品类页广告」推进到可转正文短链/物料，并在启用生产前完成只读网关探针、代码落地、自检与定向回填工具；全程只读探针凭据脱敏，只输出 code/sub_code/域名/长度，不打印 appKey/appSecret/adzone/完整 PID 或目标 URL。
+- 提交链（origin/master 从 `15b4167` 快进到 `2446792`，6 文件 +979/-21）：`98e9c1c`（`feat(tb-union)` 4 文件 +712/-13）→ `2512bef`（`affiliate-check --tb-probe` 190/-4）→ `cf8bc93`（`affiliate-backfill --provider/--budget-ms` 81/-4）→ `2446792`（prettier 格式 2/-6）。
+- 多角色契约 `artifacts/agent-tasks/taobao-live-cont-20261224/` 14/14 契约格式校验 PASS（status 均为 pending，勿误读为 14 个角色 verdict 全 PASS；实现链 12 份：Coder×3 / Reader×3 / Validator×6；另有 P2 口径修正与经验记录 2 份 coder 契约）；独立 Validator 首轮抓出 `affiliate-check --tb-probe` 的 P1 误报（把网关回显 `input_material_url` 当成功），收敛判据后复核 `pass=true`；另修正 2 处文档口径偏差（30 并发 0.6s 属 27939 物料接口 QPS；抓页受 4 并发波次与整轮预算约束、不占令牌桶）。
+- 章号口径：`origin/master` 最大章号 135，在飞 docs 分支 exp136/137 已占 136/137，本轮取 138 留号；docs 独立 worktree 追加保持升序 append-only，不动既有章号/小节。
+
+### 138.2 10 组生产网关只读探针与形态矩阵
+
+- 探针时间 2026-12-24 07:36–07:52 UTC，锚点 `fb0d825` / active `ciying-web-g|3001`；证据在 `artifacts/taobao-live-20261224/` 下的 10 组 `probe-*-result.txt`（及对应 `.sh`）与 `artifacts/taobao-perm-check-20261223/` 下 `final-report.md`。权限口径：scope 28308 `taobao.tbk.dg.general.link.convert` 已获批；`taobao.tbk.item.convert` 等邀约制接口仍 `code=11 isv.permission-api-package-limit`（27939 物料接口此前已通过，只支撑品类页广告，不能外推为正文单品直转权限）。
+- 归因限制：`relation_id` 实测 8 次全报 `code=15` / `sub_code=52`「当前pid非渠道专属推广位」→ 万能转链路径只能按 adzone 归因，不能下发 post 级归因位。
+
+| 输入形态 | 送网关方式 | 实测结果 | 结论 |
+| --- | --- | --- | --- |
+| `s.click.taobao.com` / `uland.taobao.com` | 直入 `material_list` | 成功产出 4 个链接字段（`coupon_short_url` / `cps_short_url` / `coupon_long_url` / `cps_long_url`） | 可直接转链 |
+| `m.tb.cn` | 抓 HTML 中间页抽内嵌目标 | 修正解析后 30/30，初版解析 0/30（`probe-mtbcn-stats-result.txt:2`）；30/30 抽出（20 `s.click` + 10 `uland`），页面含 `scanError.htm` 字样但仍有真实目标；抽出后 12/12 成功 | 两阶段抽取有效，不按 `scanError` 文案判失败 |
+| `s.tb.cn` | 抓 HTML 中间页抽内嵌目标 | 3/3 抽出 `s.click` | 同属两阶段抽取形态 |
+| `item.taobao.com` / `detail.tmall.com` / 数字 `item_id_list` | 直入 `material_list` 或 `item_id_list` | 几乎全 `code=102`「该商品已下架」 | 商品/口令失效，非链路故障 |
+| `e.tb.cn` / `c.tb.cn` | 解出数字 ID 后送网关 | `e.tb.cn` `code=107`；`c.tb.cn` `code=102` | 业务码失效，不靠重试解决 |
+| `m.tb.cn` 原文 | 直接作为 `material_list` | `code=401`「该口令无效」 | 原文不可直转，必须先抽目标 |
+| `material_list` / `item_id_list` 批量 | 单次 5 / 6 / 7 个输入 | 6/7 均静默只返回 5 条 | 单次上限 5，必须分批 ≤5 |
+| 30 并发 0.6s 压测 | 27939 物料接口 | 0.6s 完成 30 次 | 属物料接口口径，不可外推到万能转链 |
+
+- 生产启用前只读 SQLite 快照（reader-tb-prod 现场核对，采集时刻与 07:36–07:52 UTC 探针快照的 127,804 帖不同，勿混用）：淘系已发布候选 128,017 帖（`m.tb.cn` 109,968 / `s.tb.cn` 8,589 / `s.click.taobao.com` 17,453 / `uland.taobao.com` 1,936；一帖可含多形态，形态数可重叠）；按 `m.tb.cn` 109,968 + `s.tb.cn` 8,589 计，约 11–12 万帖需逐条抓 HTML 中间页，是后续全量回填的真实瓶颈。
+
+### 138.3 代码落地：万能转链与有界抓页
+
+- `src/lib/tb-union.ts` 新增 `TB_GENERAL_LINK_METHOD`（`taobao.tbk.dg.general.link.convert`）、`buildTbGeneralParams`（`material_list` / `item_id_list` 二选一，**不带 `relation_id`**）、`extractTbTargetFromHtml`、`defaultTbPageFetcher` 与 `convertGeneral`；旧权限包接口（`TB_UNION_METHOD` 必填不猜、带 `relation_id`）保留以兼容既有回归测试。
+- `defaultTbPageFetcher` 安全边界：仅 `tb.cn` 域、入口过 `assertPublicUrlDeep`、`redirect: "manual"` 不自动跟随、2MB 读取上限、最多 2 跳；`extractTbTargetFromHtml` 先还原 HTML/JS 转义（`\/`、`\u002f`、`\u0026`、`&amp;` 等），目标优先级 `s.click /t?...` → `uland` → 商品直链（有数字 ID 走 `item_id_list`，否则当物料 URL）。
+- `convertGeneral`：4 并发波次抓中间页（单条失败只丢自己）→ 按 `material` / `item` 分组去重 → 每批 ≤5 送网关 → 按 `input_material_url` / `input_item_id` 映射回各输入（等长时按序兜底）→ 目标字段优先级 `coupon_short_url` → `cps_short_url` → `coupon_long_url` → `cps_long_url`；单条 `code` 失败隔离，不污染同批其它输入；缓存键含 `kind|value|adzone|method`；产出 URL 仍过 `validatePromotionUrl` 白名单与上游归因检查。
+- `src/lib/affiliate.ts` 新增 `boundedTbFetchHtml`，与 `transport` / `resolveShortLink` 共享同一轮默认 8s 预算，预算用尽即返回 null，不拖垮单帖入库。
+- 三种约束必须分清：令牌桶 `rateLimit("tbunion", qps, 1000)` 只约束网关请求速率；4 并发波次约束中间页抓取；整轮预算约束 transport/resolver/fetchHtml 总耗时，抓页本身不占令牌桶。
+
+### 138.4 自检与回填 CLI 的可观测性
+
+- `scripts/affiliate-check.mjs` 新增可选 `--tb-probe`：默认零请求，仅在配置齐全时发合成入参（如 `https://s.click.taobao.com/t?e=probe`）；只打印脱敏 `code` / `sub_code` / `request_id`，超时取 `min(config.timeoutMs, 3000)`，不阻断既有退出码；成功判据仅认 `cps_short_url` / `cps_long_url` / `coupon_short_url` / `coupon_long_url` 四个链接字段，显式排除网关回显的 `input_material_url` / `input_item_id`，并声明合成入参不代表真实转链成功。
+- P1 误报闭环：首轮自检把回显 `input_material_url` 当成功，导致合成探针稳定假绿（`pass=true`）；独立 Validator 首轮抓出后收敛判据并二次复核通过。
+- `scripts/affiliate-backfill.mjs` 新增 `--provider jd|pdd|tb|all` 与 `--budget-ms 1-120000`（开库前校验，非法值 exit 2）；`--provider` 只做交集过滤，不放宽各平台 `*_ENABLED=1`，未选 provider 显式传 `config: null` 保证零请求、零结果；不绕过 published 候选 SQL、`--ids`、`--only-missing`（整帖粒度）与既有幂等判重；默认 dry-run，仅 `--apply` 写库。
+- `tests/affiliate.test.ts` 纯新增 231 行 5 用例，既有断言 0 删改。
+
+### 138.5 门禁证据与生产启用前只读快照
+
+- 本地门禁对应证据区间 `15b4167..cf8bc93`（`check-diff-scope --base 15b4167` 6/6 pass）；`2446792` 另经独立复验 `check-diff-scope` 6/6 pass 与 `prettier --check` PASS，故不把全部门禁笼统归为同一 SHA：`npm test` 975/975 + pretest 41/41；typecheck 0；lint 0 errors（4 条既有 warning）；6 改动文件 `prettier --check` PASS（`2446792` 为 prettier 格式提交，修复此前 `scripts/affiliate-backfill.mjs` 格式告警）；`check-constraints` PASS（4 条既有 cjx8 warn）；`check-test-imports` 0 违规；`git diff --check` 0；`package.json` `scripts.test` 信任根未改；`validate-agent-task.mjs --dir` 契约格式校验 14/14 PASS。
+- 生产现场（2026-12-24 启用前只读 SQLite 快照，reader-tb-prod 现场核对，与 07:36–07:52 UTC 探针快照分属不同采集时刻）：`.deploy-anchor=15b4167`、active `ciying-web-g|3001`、health 200；`TB_UNION_ENABLED` / `TB_UNION_METHOD` 为空、`provider='tb'` 为 0。**该快照时刻生产尚未启用、回填尚未执行**；后续启用与真实回填见 138.8。
+- 远端 CI / Docker / CD 与线上回填在本节（启用前阶段）未核实，不声称绿；实测结果见 138.8。
+
+### 138.6 可迁移判据
+
+1. 「权限已批」后仍要用目标场景最小请求实测，并按输入形态分类，不把后台已获得或 27939 物料可用外推为正文万能转链可用。
+2. 淘宝正文转链不是 27939 物料接口，而是 scope 28308 `taobao.tbk.dg.general.link.convert`；别把物料接口的 30 并发 / 0.6s QPS 外推到万能转链。
+3. 短链中间页必须两阶段抽取（抓 `tb.cn` HTML → 抽出 `s.click` / `uland` 再送网关）；页面含 `scanError.htm` 字样不等于失败，仍可能有真实目标。
+4. `relation_id` 不可下发时明确按 adzone 归因，不伪造 post 级归因；归因位失败（`code=15/sub_code=52`）与转链本身成功要分开表述。
+5. 令牌桶、并发波次、整轮预算是三种不同约束，文档与实现都要写准，抓页不占令牌桶但共享整轮预算。
+6. 自检成功判据必须排除响应里的输入回显（`input_material_url` / `input_item_id`），只认产出链接字段，否则合成探针稳定假绿。
+7. 生产回填分批 ≤5、限速、默认 dry-run，范围外贡献用范围内 diff 隔离；`code=102/107/401` 是商品/口令失效，不是链路故障，不靠重试硬刷。
+8. 多 Agent 分工落实 Coder / Validator 分离：首轮 P1 抓出回显误报 + 二次复核闭环，口径偏差逐条修正后才定版。
+
+### 138.7 证据与残量
+
+- 证据（临时脚本区 `artifacts/`）：`taobao-live-20261224/`（10 组 `probe-*-result.txt` 与对应 `.sh`，含 `probe-perm-result.txt`、`probe-perm2-result.txt`、`probe-real-links-result.txt`、`probe-real-links2-result.txt`、`probe-mtbcn-result.txt`、`probe-mtbcn-detail-result.txt`、`probe-mtbcn-stats-result.txt`、`probe-tbcn-qps-result.txt`、`probe-host-stats-result.txt`、`probe-etbcn-result.txt`）、`taobao-perm-check-20261223/`（`final-report.md` 及 `probe*.sh` / `probe*-result.txt`）、`taobao-live-cont-20261224/`（`combined-gates.txt`）、`agent-tasks/taobao-live-cont-20261224/`（14 份契约）。
+- 分支：代码 4 提交已进入 `origin/master@2446792`；docs 记录分支 `docs/exp138-tb-general-20261224`（独立 worktree `xbj-exp138-tb-general-20261224`，基线 `origin/master@2446792`）仅追加本章，未提交推送。
+- 残量/待人类（启用前阶段快照，最新状态以 138.8 为准）：① 生产 `TB_UNION_ENABLED` / `TB_UNION_METHOD` 尚未启用，`provider='tb'` 为 0；② 存量回填未执行，约 11–12 万帖需逐条抓 HTML 中间页，须限量分批并核算耗时；③ `relation_id` 不可下发，只能按 adzone 对账，不伪造 post 级归因；④ 商品/口令失效（102/107/401）与 `e.tb.cn` / `c.tb.cn` 等形态需按业务码归类，不视为网关故障；⑤ 远端 CI / Docker / CD 与真实点击/佣金到账在启用前未核实；⑥ 既有 `docs/ci-suggestions.md` 与 `trustRootApprovals` 续批等不在本轮范围。
+
+### 138.8 生产启用、真实回填与反爬边界（2026-12-24 09:30–10:00 UTC）
+
+- 远端门禁与部署：`2446792` 对应远端 CI `51555307257` / Docker `51555307402` / E2E `51555307397` / Security `51555307448` 全 success；CD `51555867071` success，2026-12-24T09:35:33Z 部署完成，`.deploy-anchor=2446792`、active `ciying-web|3000`。
+- 生产真实网关自检（不改 env）：`affiliate:check --tb-probe` 返回 `code=(空) sub_code=(空) material_url_list成功条目=无 request_id=16kqat35ddo4e`，无 `code=11` 权限错；合成入参按保守判据无成功条目，不代表真实转链成功。20 条真实 `s.click` 并发 10 探针 382ms，17 成功 / 3 业务码 `2001`，无权限错、无限流。
+- 启用配置：先备份 `/srv/xianbaoju/.deploy-backup/env-bak-tb-general-20261224T093732Z/.env.local`，再写入 `TB_UNION_ENABLED=1`、`TB_UNION_METHOD=taobao.tbk.dg.general.link.convert`、`TB_UNION_QPS=10`、`TB_UNION_TIMEOUT_MS=5000`，只重建 active `web` 服务；容器 env 长度 `1/34/2/4`，health 3000 与公网均 200，锚点未漂移。
+- 小批验证：20 帖 dry-run `converted=44 unresolved=1 failed=4 duplicate=0`；`--apply` 写入 44，`/go` 5/5 302 精确等于 `target_url`。
+- 放量回填：b1–b3（通用候选 1500 帖）写入 510（232+85+193）；d1–d6（直转候选 3000 帖，后 4 批每进程 QPS=5）写入 3762（316+695+661+690+653+747）；最终 `provider='tb'` 4319 行 / 2809 帖，target host 全为 `s.click.taobao.com`，8/8 `/go` 302 精确命中，`/p/476587` 200 且含主 CTA，health 200；全表 providers `{"":408680,"jd":265218,"pdd":9241,"tb":4319}`（含并发采集增量）。
+- 关键外部边界（反爬）：放量抓页后 `m.tb.cn` / `s.tb.cn` 对服务器 IP 返回 328 字节反爬惩罚页（`bsop-punish-test-webapp/wait_pc.html`），多种 UA 一致，属 IP 级限流；代码保守降级 `unresolved` 无误转，后续回填应聚焦 `s.click.taobao.com` / `uland.taobao.com` 直转形态，待反爬解除后再评估短链抓页。
+- 磁盘：回填后 `/` 仅剩 9.9G（低于 CD `MIN_FREE_GB=12` 门禁），已执行 `docker builder prune -af` + `docker image prune -f` 恢复至 13G；后续 CD 前需持续观察。
+- 残量/对账：约 1.7 万直转帖 + 10 万+短链帖未回填；淘宝无 `relation_id` 归因，佣金只能在阿里妈妈后台按 adzone `116355150401` 报表核对（待人类点击后确认）。
+- 证据（临时脚本区 `artifacts/taobao-live-cont-20261224/`）：`prod-enable-tb-general.*`、`prod-probe-tb-check.*`、`prod-qps-probe-tb.*`、`prod-recreate-active.*`、`prod-tb-dryrun.*`、`prod-tb-apply-small.*`、`prod-tb-backfill-*`、`prod-tb-direct-*`、`prod-tb-fetchtest.*`、`prod-tb-diag.*`、`prod-tb-final-verify.*`；全程脱敏，无凭据值。
