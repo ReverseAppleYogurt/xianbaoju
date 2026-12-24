@@ -53,11 +53,11 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - **阈值与环境变量**（独立于 `RATE_LIMIT_MULTIPLIER`，压测放大不会放宽本判定）：`PV_BEHAVIOR_MODE=off|observe|enforce`（默认 `enforce`，非法值回落 `enforce`）、`PV_BEHAVIOR_MAX_DISTINCT_PATHS`（默认 `20`，最小 `2`）、`PV_BEHAVIOR_WINDOW_MS`（默认 `60000`，最小 `1000`）、`PV_BEHAVIOR_MAP_CAP`（默认 `10000`，最小 `100`）。非法/非安全整数回退默认值；`off` 直接放行且不分配状态，`observe` 只更新窗口不旁路，`enforce` 才旁路。`evaluatePvBehaviorWindow` 注入 `nowMs` 纯函数判定（先按 `now - at < windowMs` 过滤过期项，再算不同 path 数），窗口边界由单测覆盖。
 - **口径边界**：`crawler` 与 `Bot-Profile` 旁路均不进 `stat_daily`，不改 `stat.ts`、robots 放行策略与 `seo-geo.ts`；PV 侧窗口不触碰点击计数，点击侧另有独立的真人判定与行为窗口（见下节）。
 
-### 真人 PV 宽窗口与今日真人 UV（2026-12-24，v46）
+### 真人 PV 宽窗口与今日真人 UV（2026-12-24，v46/v47）
 
-- **口径**：`stat_events.is_clean`（migrations v46 单列单迁移 + 单列 guard，与 v34/v35/v36 一样不写进 `SCHEMA_SQL`、新库也由该迁移补列；v46 前历史行无 clean 判定、默认 `0` 保守计入非真人）只由 `collectPageview()` 在 `checkPvBehaviorBurst` 之后、pageview `recordStat` 之前算出的 `const human = checkPvHumanWindow(visitorKey, pathname).human` 写入（`isClean: human`，其他 kind 缺省 `0`）。后台「今日 PV / 今日 UV / 近 5 分钟在线」口径不变；`/admin` 与 `/admin/analytics` 在「今日 UV」卡片后新增「今日真人 UV（已排除爬虫/异常）」，取自 `statOverview().todayUvClean`，即同日窗口 `kind='pageview' AND is_clean=1` 的 `COUNT(DISTINCT visitor_key)`；查询异常兜底 `0`。
+- **口径**：`stat_events.is_clean`（migrations v46 单列单迁移 + 单列 guard，与 v34/v35/v36 一样不写进 `SCHEMA_SQL`、新库也由该迁移补列；v46 补列时历史行默认 `0`，随后由 v47 一次性回填为 `1`（视为既有口径真人，不改已发布 v46；实测上线瞬间 4681 UV 只显示 11 后修复））只由 `collectPageview()` 在 `checkPvBehaviorBurst` 之后、pageview `recordStat` 之前算出的 `const human = checkPvHumanWindow(visitorKey, pathname).human` 写入（`isClean: human`，`recordStat` 仅当 `isClean === false` 写 `0`，其余缺省 `1`）。后台「今日 PV / 今日 UV / 近 5 分钟在线」口径不变；`/admin` 与 `/admin/analytics` 在「今日 UV」卡片后新增「今日真人 UV（已排除爬虫/异常）」，取自 `statOverview().todayUvClean`，即同日窗口 `kind='pageview' AND is_clean=1` 的 `COUNT(DISTINCT visitor_key)`；查询异常兜底 `0`。
 - **10 分钟真人宽窗口与环境变量**（独立于 `PV_BEHAVIOR_*` / `CLICK_BEHAVIOR_*` 与 `RATE_LIMIT_MULTIPLIER`）：`PV_HUMAN_MODE=off|observe|enforce`（默认 `enforce`，非法值回落 `enforce`）、`PV_HUMAN_MAX_DISTINCT_PATHS`（默认 `40`，最小 `2`）、`PV_HUMAN_WINDOW_MS`（默认 `600000`，最小 `1000`）、`PV_HUMAN_MAP_CAP`（默认 `10000`，最小 `100`）；非法/非安全整数回退默认值。`off` 直接判真人且不分配 `globalThis.__zhxbPvHuman` 状态，`observe` 只更新状态不判异常，`enforce` 命中才判 `human=false`。纯函数 `evaluatePvHumanWindow(state, { path, nowMs, windowMs, maxDistinctPaths })` 注入 `nowMs`、先按 `nowMs - at < windowMs` 过滤过期项再按不同 path 计数（`>= maxDistinctPaths` 判 `human=false`），`next.entries` 限长 `maxDistinctPaths*4`；状态按派生 `visitor_key` 挂 `globalThis.__zhxbPvHuman`，按窗口清过期桶 + 访问序 LRU 淘汰且保留当前 key，由 `closeStore()` 清零。
-- **已知取舍**：宽窗口只影响展示口径、不旁路请求，不回滚 v46 前历史行；共享 NAT 下 10 分钟浏览 >40 个不同页面可能误伤今日真人 UV，可设 `PV_HUMAN_MODE=observe` 观测再调阈值，或设 `off` 关闭。统计降噪不是安全边界，换 IP 或慢速抓取仍可绕过。
+- **已知取舍**：宽窗口只影响展示口径、不旁路请求，v47 回填 v46 存量行且只在首次升级执行一次；共享 NAT 下 10 分钟浏览 >40 个不同页面可能误伤今日真人 UV，可设 `PV_HUMAN_MODE=observe` 观测再调阈值，或设 `off` 关闭。统计降噪不是安全边界，换 IP 或慢速抓取仍可绕过。
 
 ### 真人点击判据与点击侧行为窗口（2026-12-23）
 

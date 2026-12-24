@@ -779,6 +779,15 @@ export const MIGRATIONS: Migration[] = [
     },
     sql: [`ALTER TABLE stat_events ADD COLUMN is_clean INTEGER NOT NULL DEFAULT 0`],
   },
+  {
+    // 历史行回填（2026-12-24）：v46 补列时默认 0 使升级前的当日 pageview 全被排除在
+    // 「今日真人 UV」外（实测上线瞬间 4681 UV 只显示 11）。一次性把补列后的存量行
+    // 回填为 1（视为既有口径真人），之后新写入的 pageview 由 PV 宽窗口显式标 is_clean。
+    // 只随迁移首次执行一次，UPDATE 幂等；不改已发布的 v46。
+    version: 47,
+    name: "stat_events_is_clean_backfill",
+    sql: [`UPDATE stat_events SET is_clean = 1 WHERE is_clean = 0`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

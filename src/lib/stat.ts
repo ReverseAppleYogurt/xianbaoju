@@ -285,7 +285,7 @@ export async function recordStat(event: StatRecord, ip?: string): Promise<void> 
         clip(event.deviceModel, 32),
         clip(event.deviceOs, 24),
         clip(event.deviceBrowser, 24),
-        event.isClean ? 1 : 0,
+        event.isClean === false ? 0 : 1,
         todayStamp(),
       ]
     );

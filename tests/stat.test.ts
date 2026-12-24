@@ -1390,21 +1390,21 @@ test("statOverview().todayUvClean：今日真人 UV 只算 is_clean=1 的 pagevi
   await stat.recordStat(pv({ visitorKey: "v1", isClean: true }));
   await stat.recordStat(pv({ visitorKey: "v2", isClean: true }));
   await stat.recordStat(pv({ visitorKey: "v3", isClean: false }));
-  await stat.recordStat(pv({ visitorKey: "v4" })); // 缺省 isClean 保守写 0
+  await stat.recordStat(pv({ visitorKey: "v4" })); // 缺省 isClean 视为真人写 1
   await stat.recordStat(pv({ kind: "click", visitorKey: "v-click", path: "/go/1", isClean: true }));
 
   const overview = await stat.statOverview();
   assert.equal(overview.todayPv, 5, "既有今日 PV 口径不变");
   assert.equal(overview.todayUv, 4, "既有今日 UV 口径不变");
-  assert.equal(overview.todayUvClean, 2, "今日真人 UV 只算 is_clean=1 的 pageview 去重访客");
+  assert.equal(overview.todayUvClean, 3, "今日真人 UV 只算 is_clean=1 的 pageview 去重访客");
   assert.ok(overview.online >= 1, "近 5 分钟在线口径不变");
   const rows = await db.all<{ visitor_key: string; is_clean: number }>(
     "SELECT visitor_key, is_clean FROM stat_events ORDER BY rowid"
   );
   assert.deepEqual(
     rows.map((r) => r.is_clean),
-    [1, 1, 1, 0, 0, 1],
-    "recordStat 必须按 isClean 写 is_clean，缺省写 0"
+    [1, 1, 1, 0, 1, 1],
+    "recordStat 必须按 isClean 写 is_clean，缺省写 1"
   );
 
   // 查询异常兜底：statOverview 必须补 todayUvClean: 0，不让后台 500
@@ -1482,4 +1482,38 @@ test("v46 迁移：新库建库后补齐 is_clean，老库补列可读且历史�
     if (!asGuard(m.guard)(compat(half))) for (const sql of m.sql) half.exec(sql);
   });
   half.close();
+});
+
+test("v47 回填迁移：v46 存量行回填为 1，重复执行幂等", async () => {
+  const migrations = await import("../src/lib/migrations.ts");
+  const m = migrations.MIGRATIONS.find((x) => x.version === 47);
+  assert.ok(m, "缺少 v47 迁移");
+  assert.equal(m!.name, "stat_events_is_clean_backfill");
+  assert.deepEqual(m!.sql, [`UPDATE stat_events SET is_clean = 1 WHERE is_clean = 0`]);
+  assert.equal(m!.guard, undefined, "v47 为幂等 UPDATE，无需 guard");
+
+  const old = new Database(":memory:");
+  old.exec(`CREATE TABLE stat_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL, target_type TEXT NOT NULL,
+    is_clean INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`);
+  old.exec(
+    `INSERT INTO stat_events (kind, target_type, is_clean, created_at) VALUES
+     ('pageview', 'site', 0, '2026-12-24 07:00:00'),
+     ('pageview', 'site', 1, '2026-12-24 07:55:00'),
+     ('pageview', 'site', 0, '2026-12-24 07:56:00')`
+  );
+  for (const sql of m!.sql) old.exec(sql);
+  assert.deepEqual(
+    old.prepare("SELECT is_clean FROM stat_events ORDER BY id").all(),
+    [{ is_clean: 1 }, { is_clean: 1 }, { is_clean: 1 }],
+    "v46 存量行应回填为 1"
+  );
+  for (const sql of m!.sql) old.exec(sql);
+  assert.equal(
+    (old.prepare("SELECT COUNT(*) AS c FROM stat_events WHERE is_clean = 1").get() as { c: number }).c,
+    3,
+    "重复回填幂等"
+  );
+  old.close();
 });
