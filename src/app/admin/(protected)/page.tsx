@@ -80,6 +80,10 @@ export default async function AdminHome({
           <span>今日 UV（独立访客数）</span>
         </div>
         <div className="stat">
+          <b>{stat.todayUvClean}</b>
+          <span>今日真人 UV（已排除爬虫/异常）</span>
+        </div>
+        <div className="stat">
           <b>{stat.online}</b>
           <span>近 5 分钟在线（仅后台可见）</span>
         </div>

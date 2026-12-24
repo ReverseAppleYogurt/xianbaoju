@@ -108,8 +108,8 @@ test("已有库迁移：v43 老库缺该索引时应用 v44 补齐，重复运�
   );
 
   const first = await runMigrations(db as unknown as Database);
-  // v43 老库需补齐其后所有已发布迁移：v44 补索引、v45 建 comment_links
-  assert.deepEqual(first.applied, [44, 45], "老库必须应用 v44 与 v45");
+  // v43 老库需补齐其后所有已发布迁移：v44 补索引、v45 建 comment_links、v46 补 stat_events.is_clean
+  assert.deepEqual(first.applied, [44, 45, 46], "老库必须应用 v44、v45 与 v46");
   assert.ok(indexNames(db, "stat_events").includes(INDEX_NAME), "迁移后老库应有复合索引");
   assert.deepEqual(indexColumns(db, INDEX_NAME), ["kind", "created_at"]);
   const plan = planText(db, KIND_TIME_QUERY);

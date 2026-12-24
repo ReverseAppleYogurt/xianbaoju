@@ -349,7 +349,10 @@ CREATE INDEX IF NOT EXISTS idx_feedback_time ON feedback(created_at DESC);
 -- 脱敏 ip_label 仍保留（IPv4 /24 掩码如 1.2.3.* / IPv6 前两组），老数据靠它回退展示。
 -- device/region 仍是粗分维度：设备大类、国内省/市或境外国家（PV）、click/sec 大区；
 -- 均由 stat-dimensions.ts / geoip.ts 产出。完整 UA / referer 仍绝不落库（防 query token 泄露）；
--- 老库分别靠 migrations.ts v11（device/region/ip_label）与 v33（ip_full）补列。
+-- 老库分别靠 migrations.ts v11（device/region/ip_label）与 v33（ip_full）补列；
+-- 统计事件真人判定列与 v34/v35/v36 的干净列同属「新增列」，不写进 SCHEMA_SQL
+-- （避免新库 ADD COLUMN duplicate column，见 tests/migrations-clean-clicks.test.ts），
+-- 统一由 migrations.ts v46 单列单迁移 + guard 补齐：v46 前历史行无 clean 判定、默认 0。
 CREATE TABLE IF NOT EXISTS stat_events (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   kind TEXT NOT NULL,

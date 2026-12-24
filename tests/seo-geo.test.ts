@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { LIST_POSTS_MAX_PAGE } from "../src/lib/paging.ts";
 import {
   AI_ALLOW_GROUPS,
+  AI_ALL_KNOWN_TOKENS,
   AI_BENIGN_BOTS,
   AI_EDGE_BLOCK_CRAWLERS,
   AI_OPT_OUT_TOKENS,
@@ -555,4 +556,50 @@ test("robots 规则总数 = 通用组 + 放行组 + 训练拒绝组", () => {
     1 + AI_ALLOW_GROUPS.length + AI_TRAINING_CRAWLERS.length,
     "放行/拒绝组不得合并或漏项"
   );
+});
+
+/* 2026-12-24 边缘 UA 对齐：19 个精确 token 进边缘 403，opt-out 与放行组仍不命中 */
+test("边缘 UA 对齐：19 个 token 全在清单且被边缘正则命中，opt-out / 放行组 / GEO / Chrome 不命中", () => {
+  const edge = AI_EDGE_BLOCK_CRAWLERS as readonly string[];
+  const training = AI_TRAINING_CRAWLERS as readonly string[];
+  const allow = AI_ALLOW_GROUPS as readonly string[];
+  const geo = GEO_SEARCH_CRAWLERS as readonly string[];
+  const optOut = AI_OPT_OUT_TOKENS as readonly string[];
+
+  assert.equal(training.length, 21, "训练拒绝组保持 21 项");
+  assert.equal(edge.length, 19, "边缘硬拦截组为 19 项");
+  assert.equal(optOut.length, 2, "opt-out token 保持 2 项");
+  assert.equal(allow.length, 9, "放行组保持 9 项");
+  assert.equal(geo.length, 9, "GEO 搜索组保持 9 项");
+  assert.equal((AI_ALL_KNOWN_TOKENS as readonly string[]).length, 39, "已知 token 总数保持 39 项");
+  assert.equal(policyGroupsAreDisjoint(), true, "策略分组必须互不相交");
+
+  const src = aiEdgeBlockRegexSource();
+  assert.equal(src, edge.join("|"), "正则源与边缘清单精确对齐");
+  const re = new RegExp("(?:^|[^A-Za-z0-9])(?:" + src + ")(?:[^A-Za-z0-9]|$)", "i");
+  for (const token of edge) {
+    assert.ok(
+      re.test(`Mozilla/5.0 (compatible; ${token}/1.0; +https://example.com/bot)`),
+      `边缘正则应命中：${token}`
+    );
+  }
+  for (const token of ["SemrushBot", "AhrefsBot", "CensysInspect"]) {
+    assert.ok(training.includes(token), `${token} 必须在 AI_TRAINING_CRAWLERS`);
+    assert.ok(edge.includes(token), `${token} 必须进入 AI_EDGE_BLOCK_CRAWLERS`);
+    assert.ok(re.test(`${token}/1.0`), `边缘正则应命中 ${token}`);
+    const rule = buildRobots(SITE).rules.find((r) => r.userAgent === token);
+    assert.deepEqual(rule?.disallow, ["/"], `${token} 在 robots 拒绝组必须 Disallow: /`);
+  }
+  for (const token of optOut) {
+    assert.ok(training.includes(token), `${token} 仍在训练拒绝组`);
+    assert.ok(!edge.includes(token), `${token} 不得进入边缘拦截清单`);
+    assert.ok(!re.test(`${token}/1.0`), `边缘正则不应命中 opt-out token ${token}`);
+  }
+  for (const ua of [
+    ...allow,
+    ...geo,
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/122.0 Safari/537.36",
+  ]) {
+    assert.ok(!re.test(ua), `边缘正则不应命中：${ua}`);
+  }
 });

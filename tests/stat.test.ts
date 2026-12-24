@@ -1371,3 +1371,115 @@ test("完整 IP 查询契约：onlineIps / sec ips / statClickIps 新数据回�
   );
   await freshDb();
 });
+
+test("statOverview().todayUvClean：今日真人 UV 只算 is_clean=1 的 pageview 去重 visitor_key，既有口径不变", async () => {
+  await freshDb();
+  const pv = (over: Partial<StatRecord>): StatRecord => ({
+    kind: "pageview",
+    targetType: "site",
+    targetId: 0,
+    path: "/",
+    channelSlug: "",
+    visitorKey: "v1",
+    sourceType: "direct",
+    source: "",
+    region: "test-region",
+    ...over,
+  });
+  await stat.recordStat(pv({ visitorKey: "v1", isClean: true }));
+  await stat.recordStat(pv({ visitorKey: "v1", isClean: true }));
+  await stat.recordStat(pv({ visitorKey: "v2", isClean: true }));
+  await stat.recordStat(pv({ visitorKey: "v3", isClean: false }));
+  await stat.recordStat(pv({ visitorKey: "v4" })); // 缺省 isClean 保守写 0
+  await stat.recordStat(pv({ kind: "click", visitorKey: "v-click", path: "/go/1", isClean: true }));
+
+  const overview = await stat.statOverview();
+  assert.equal(overview.todayPv, 5, "既有今日 PV 口径不变");
+  assert.equal(overview.todayUv, 4, "既有今日 UV 口径不变");
+  assert.equal(overview.todayUvClean, 2, "今日真人 UV 只算 is_clean=1 的 pageview 去重访客");
+  assert.ok(overview.online >= 1, "近 5 分钟在线口径不变");
+  const rows = await db.all<{ visitor_key: string; is_clean: number }>(
+    "SELECT visitor_key, is_clean FROM stat_events ORDER BY rowid"
+  );
+  assert.deepEqual(
+    rows.map((r) => r.is_clean),
+    [1, 1, 1, 0, 0, 1],
+    "recordStat 必须按 isClean 写 is_clean，缺省写 0"
+  );
+
+  // 查询异常兜底：statOverview 必须补 todayUvClean: 0，不让后台 500
+  await db.run("DROP TABLE stat_events");
+  const fallback = await stat.statOverview();
+  assert.equal(fallback.todayUvClean, 0);
+  assert.equal(fallback.todayUv, 0);
+  assert.equal(fallback.todayPv, 0);
+  await freshDb();
+});
+
+test("v46 迁移：新库建库后补齐 is_clean，老库补列可读且历史行默认 0，半列库与 guard 幂等", async () => {
+  const migrations = await import("../src/lib/migrations.ts");
+  const found = migrations.MIGRATIONS.find((x) => x.version === 46);
+  assert.ok(found, "缺少 v46 迁移");
+  const m = found!;
+  assert.equal(m.name, "stat_events_is_clean");
+  assert.deepEqual(m.sql, [
+    `ALTER TABLE stat_events ADD COLUMN is_clean INTEGER NOT NULL DEFAULT 0`,
+  ]);
+  const compat = (d: InstanceType<typeof Database>) =>
+    ({ run: (sql: string) => d.exec(sql) }) as unknown;
+  const asGuard = (g: unknown) => g as unknown as (d: unknown) => boolean;
+
+  await freshDb();
+  const columns = await db.all<{ name: string; notnull: number; dflt_value: string | null }>(
+    "PRAGMA table_info(stat_events)"
+  );
+  const cleanCol = columns.find((c) => c.name === "is_clean");
+  assert.ok(cleanCol, "新库建库后必须包含 is_clean（由 v46 迁移补齐）");
+  assert.equal(cleanCol!.notnull, 1);
+  assert.equal(cleanCol!.dflt_value, "0");
+
+  // v45 老库：有 stat_events 但无 is_clean → guard 触发 → 补列后可读、历史行默认 0、guard 幂等
+  const old = new Database(":memory:");
+  old.exec(`CREATE TABLE stat_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL, target_type TEXT NOT NULL, target_id INTEGER NOT NULL DEFAULT 0,
+    path TEXT NOT NULL DEFAULT '', channel_slug TEXT NOT NULL DEFAULT '',
+    visitor_key TEXT NOT NULL DEFAULT '', source_type TEXT NOT NULL DEFAULT 'direct',
+    source TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '',
+    region TEXT NOT NULL DEFAULT '', ip_label TEXT NOT NULL DEFAULT '',
+    ip_full TEXT NOT NULL DEFAULT '', visitor_stable TEXT NOT NULL DEFAULT '',
+    extra TEXT NOT NULL DEFAULT '', device_model TEXT NOT NULL DEFAULT '',
+    device_os TEXT NOT NULL DEFAULT '', device_browser TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL)`);
+  assert.equal(asGuard(m.guard)(compat(old)), false, "缺 is_clean 应触发 v46");
+  old.exec(
+    `INSERT INTO stat_events (kind, target_type, created_at)
+     VALUES ('pageview', 'site', '2026-12-24 08:00:00')`
+  );
+  for (const sql of m.sql) old.exec(sql);
+  assert.equal(asGuard(m.guard)(compat(old)), true, "补列后应跳过 v46");
+  const historical = old
+    .prepare("SELECT is_clean FROM stat_events ORDER BY id DESC LIMIT 1")
+    .get() as { is_clean: number };
+  assert.equal(historical.is_clean, 0, "v46 前历史行无 clean 判定，默认 0");
+  old.exec(
+    `INSERT INTO stat_events (kind, target_type, is_clean, created_at)
+     VALUES ('pageview', 'site', 1, '2026-12-24 08:01:00')`
+  );
+  const stored = old.prepare("SELECT is_clean FROM stat_events WHERE is_clean = 1").get() as {
+    is_clean: number;
+  };
+  assert.equal(stored.is_clean, 1, "补列后新增真人行可写 is_clean=1");
+  old.close();
+
+  // 半列库（手工已加 is_clean）：guard 跳过 ALTER，不会 duplicate column 崩溃
+  const half = new Database(":memory:");
+  half.exec(`CREATE TABLE stat_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT NOT NULL,
+    is_clean INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL)`);
+  assert.equal(asGuard(m.guard)(compat(half)), true, "已有 is_clean 的半列库应跳过 v46");
+  assert.doesNotThrow(() => {
+    if (!asGuard(m.guard)(compat(half))) for (const sql of m.sql) half.exec(sql);
+  });
+  half.close();
+});

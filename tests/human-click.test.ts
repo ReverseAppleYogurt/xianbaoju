@@ -137,7 +137,7 @@ async function clickCounters(linkId: number, postId: number) {
   );
 }
 
-test("clickBehaviorConfig：默认 enforce/20/60s/10000，非法值回退且阈值不低于下限", async () => {
+test("clickBehaviorConfig：默认 enforce/15/60s/10000，非法值回退且阈值不低于下限", async () => {
   await withClickBehaviorEnv(
     {
       CLICK_BEHAVIOR_MODE: undefined,
@@ -148,7 +148,7 @@ test("clickBehaviorConfig：默认 enforce/20/60s/10000，非法值回退且阈�
     () => {
       assert.deepEqual(collect.clickBehaviorConfig(), {
         mode: "enforce",
-        maxClicks: 20,
+        maxClicks: 15,
         windowMs: 60_000,
         mapCap: 10_000,
       });
@@ -183,7 +183,7 @@ test("clickBehaviorConfig：默认 enforce/20/60s/10000，非法值回退且阈�
       () => {
         assert.deepEqual(collect.clickBehaviorConfig(), {
           mode: "enforce",
-          maxClicks: 20,
+          maxClicks: 15,
           windowMs: 60_000,
           mapCap: 10_000,
         });

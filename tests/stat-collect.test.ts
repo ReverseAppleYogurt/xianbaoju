@@ -799,7 +799,7 @@ async function withPvBehaviorEnv<T>(
   }
 }
 
-test("pvBehaviorConfig：默认 enforce/30/60s/10000，非法值回退且阈值不低于下限", async () => {
+test("pvBehaviorConfig：默认 enforce/20/60s/10000，非法值回退且阈值不低于下限", async () => {
   await withPvBehaviorEnv(
     {
       PV_BEHAVIOR_MODE: undefined,
@@ -810,7 +810,7 @@ test("pvBehaviorConfig：默认 enforce/30/60s/10000，非法值回退且阈值�
     () => {
       assert.deepEqual(collect.pvBehaviorConfig(), {
         mode: "enforce",
-        maxDistinctPaths: 30,
+        maxDistinctPaths: 20,
         windowMs: 60_000,
         mapCap: 10_000,
       });
@@ -846,7 +846,7 @@ test("pvBehaviorConfig：默认 enforce/30/60s/10000，非法值回退且阈值�
       () => {
         assert.deepEqual(collect.pvBehaviorConfig(), {
           mode: "enforce",
-          maxDistinctPaths: 30,
+          maxDistinctPaths: 20,
           windowMs: 60_000,
           mapCap: 10_000,
         });
@@ -998,5 +998,335 @@ test("checkPvBehaviorBurst：mapCap 满时先清过期桶再 LRU 淘汰且保留
       assert.equal(map.size, 1);
       assert.equal(map.has("vk-current"), true);
     }
+  );
+});
+
+const CLICK_BEHAVIOR_ENV_KEYS = [
+  "CLICK_BEHAVIOR_MODE",
+  "CLICK_BEHAVIOR_MAX_CLICKS",
+  "CLICK_BEHAVIOR_WINDOW_MS",
+  "CLICK_BEHAVIOR_MAP_CAP",
+] as const;
+
+async function withClickBehaviorEnv<T>(
+  values: Partial<Record<(typeof CLICK_BEHAVIOR_ENV_KEYS)[number], string | undefined>>,
+  fn: () => T
+): Promise<T> {
+  const saved: Record<string, string | undefined> = {};
+  for (const key of CLICK_BEHAVIOR_ENV_KEYS) saved[key] = process.env[key];
+  const g = globalThis as unknown as Record<string, unknown>;
+  const savedMap = g.__zhxbClickBehavior;
+  try {
+    delete g.__zhxbClickBehavior;
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    return await fn();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    delete g.__zhxbClickBehavior;
+    if (savedMap !== undefined) g.__zhxbClickBehavior = savedMap;
+  }
+}
+
+test("clickBehaviorConfig：默认 enforce/15/60s/10000，非法值回退且阈值不低于下限", async () => {
+  await withClickBehaviorEnv(
+    {
+      CLICK_BEHAVIOR_MODE: undefined,
+      CLICK_BEHAVIOR_MAX_CLICKS: undefined,
+      CLICK_BEHAVIOR_WINDOW_MS: undefined,
+      CLICK_BEHAVIOR_MAP_CAP: undefined,
+    },
+    () => {
+      assert.deepEqual(collect.clickBehaviorConfig(), {
+        mode: "enforce",
+        maxClicks: 15,
+        windowMs: 60_000,
+        mapCap: 10_000,
+      });
+    }
+  );
+  for (const bad of ["", "abc", "1.5", "0", "1", "-3", "9007199254740992"]) {
+    await withClickBehaviorEnv(
+      {
+        CLICK_BEHAVIOR_MODE: "invalid-mode",
+        CLICK_BEHAVIOR_MAX_CLICKS: bad,
+        CLICK_BEHAVIOR_WINDOW_MS: bad,
+        CLICK_BEHAVIOR_MAP_CAP: bad,
+      },
+      () => {
+        assert.deepEqual(collect.clickBehaviorConfig(), {
+          mode: "enforce",
+          maxClicks: 15,
+          windowMs: 60_000,
+          mapCap: 10_000,
+        });
+      }
+    );
+  }
+  await withClickBehaviorEnv({ CLICK_BEHAVIOR_MAX_CLICKS: "2" }, () => {
+    assert.equal(collect.clickBehaviorConfig().maxClicks, 2);
+  });
+});
+
+const PV_HUMAN_ENV_KEYS = [
+  "PV_HUMAN_MODE",
+  "PV_HUMAN_MAX_DISTINCT_PATHS",
+  "PV_HUMAN_WINDOW_MS",
+  "PV_HUMAN_MAP_CAP",
+] as const;
+
+async function withPvHumanEnv<T>(
+  values: Partial<Record<(typeof PV_HUMAN_ENV_KEYS)[number], string | undefined>>,
+  fn: () => T
+): Promise<T> {
+  const saved: Record<string, string | undefined> = {};
+  for (const key of PV_HUMAN_ENV_KEYS) saved[key] = process.env[key];
+  const g = globalThis as unknown as Record<string, unknown>;
+  const savedMap = g.__zhxbPvHuman;
+  try {
+    delete g.__zhxbPvHuman;
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    return await fn();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    delete g.__zhxbPvHuman;
+    if (savedMap !== undefined) g.__zhxbPvHuman = savedMap;
+  }
+}
+
+test("pvHumanConfig：默认 enforce/40/600s/10000，非法值回退且阈值不低于下限", async () => {
+  await withPvHumanEnv(
+    {
+      PV_HUMAN_MODE: undefined,
+      PV_HUMAN_MAX_DISTINCT_PATHS: undefined,
+      PV_HUMAN_WINDOW_MS: undefined,
+      PV_HUMAN_MAP_CAP: undefined,
+    },
+    () => {
+      assert.deepEqual(collect.pvHumanConfig(), {
+        mode: "enforce",
+        maxDistinctPaths: 40,
+        windowMs: 600_000,
+        mapCap: 10_000,
+      });
+    }
+  );
+  await withPvHumanEnv(
+    {
+      PV_HUMAN_MODE: "observe",
+      PV_HUMAN_MAX_DISTINCT_PATHS: "5",
+      PV_HUMAN_WINDOW_MS: "2000",
+      PV_HUMAN_MAP_CAP: "250",
+    },
+    () => {
+      assert.deepEqual(collect.pvHumanConfig(), {
+        mode: "observe",
+        maxDistinctPaths: 5,
+        windowMs: 2000,
+        mapCap: 250,
+      });
+    }
+  );
+  // 非法/非安全整数/低于下限一律回退默认值，且不受 RATE_LIMIT_MULTIPLIER 影响
+  for (const bad of ["", "abc", "1.5", "0", "1", "-3", "9007199254740992"]) {
+    await withPvHumanEnv(
+      {
+        PV_HUMAN_MODE: "invalid-mode",
+        PV_HUMAN_MAX_DISTINCT_PATHS: bad,
+        PV_HUMAN_WINDOW_MS: bad,
+        PV_HUMAN_MAP_CAP: bad,
+      },
+      () => {
+        assert.deepEqual(collect.pvHumanConfig(), {
+          mode: "enforce",
+          maxDistinctPaths: 40,
+          windowMs: 600_000,
+          mapCap: 10_000,
+        });
+      }
+    );
+  }
+  await withPvHumanEnv(
+    {
+      PV_HUMAN_MAX_DISTINCT_PATHS: "2",
+      PV_HUMAN_WINDOW_MS: "1000",
+      PV_HUMAN_MAP_CAP: "100",
+    },
+    () => {
+      assert.deepEqual(collect.pvHumanConfig(), {
+        mode: "enforce",
+        maxDistinctPaths: 2,
+        windowMs: 1000,
+        mapCap: 100,
+      });
+    }
+  );
+});
+
+test("evaluatePvHumanWindow：不同 path 达阈值判非真人，同 path 重复不触发，注入 nowMs 决定 599_999/600_000 边界", () => {
+  const t0 = 1_700_000_000_000;
+  const input = { windowMs: 600_000, maxDistinctPaths: 3 };
+
+  let same = collect.evaluatePvHumanWindow(undefined, { path: "/", nowMs: t0, ...input });
+  assert.equal(same.human, true);
+  for (let i = 1; i <= 10; i += 1) {
+    same = collect.evaluatePvHumanWindow(same.next, {
+      path: "/",
+      nowMs: t0 + i * 1000,
+      ...input,
+    });
+    assert.equal(same.human, true, `同 path 第 ${i} 次重复不应判非真人`);
+  }
+
+  let state = collect.evaluatePvHumanWindow(undefined, {
+    path: "/p/1",
+    nowMs: t0,
+    ...input,
+  });
+  assert.equal(state.human, true);
+  state = collect.evaluatePvHumanWindow(state.next, { path: "/p/2", nowMs: t0 + 1000, ...input });
+  assert.equal(state.human, true);
+  state = collect.evaluatePvHumanWindow(state.next, { path: "/p/3", nowMs: t0 + 2000, ...input });
+  assert.equal(state.human, true);
+  state = collect.evaluatePvHumanWindow(state.next, { path: "/p/4", nowMs: t0 + 3000, ...input });
+  assert.equal(state.human, false, "窗口内已有 3 个不同 path，当前请求应判非真人");
+  assert.ok(state.next.entries.length <= input.maxDistinctPaths * 4);
+
+  const boundaryState = {
+    entries: [
+      { path: "/a", at: t0 },
+      { path: "/b", at: t0 },
+    ],
+  };
+  assert.equal(
+    collect.evaluatePvHumanWindow(boundaryState, {
+      path: "/c",
+      nowMs: t0 + 599_999,
+      windowMs: 600_000,
+      maxDistinctPaths: 2,
+    }).human,
+    false,
+    "599_999ms 未过期，应判非真人"
+  );
+  assert.equal(
+    collect.evaluatePvHumanWindow(boundaryState, {
+      path: "/c",
+      nowMs: t0 + 600_000,
+      windowMs: 600_000,
+      maxDistinctPaths: 2,
+    }).human,
+    true,
+    "600_000ms 已过期，应判真人"
+  );
+});
+
+test("checkPvHumanWindow：off/observe/enforce 与不同 visitor_key 窗口互不串味", async () => {
+  const t0 = 1_700_000_000_000;
+  const env = {
+    PV_HUMAN_MAX_DISTINCT_PATHS: "3",
+    PV_HUMAN_WINDOW_MS: "600_000",
+  };
+
+  await withPvHumanEnv({ ...env, PV_HUMAN_MODE: "off" }, () => {
+    for (const path of ["/p/1", "/p/2", "/p/3", "/p/4"]) {
+      assert.equal(collect.checkPvHumanWindow("vk-off", path, t0).human, true);
+    }
+    const g = globalThis as unknown as Record<string, unknown>;
+    assert.equal(g.__zhxbPvHuman, undefined, "off 模式不得创建状态");
+  });
+
+  await withPvHumanEnv({ ...env, PV_HUMAN_MODE: "observe" }, () => {
+    for (const path of ["/p/1", "/p/2", "/p/3", "/p/4"]) {
+      assert.equal(collect.checkPvHumanWindow("vk-observe", path, t0).human, true);
+    }
+    const g = globalThis as unknown as Record<string, unknown>;
+    const map = g.__zhxbPvHuman as Map<string, { entries: Array<{ path: string; at: number }> }>;
+    assert.equal(map.get("vk-observe")?.entries.length, 4, "observe 仍须更新状态");
+  });
+
+  await withPvHumanEnv({ ...env, PV_HUMAN_MODE: "enforce" }, () => {
+    for (const path of ["/p/1", "/p/2", "/p/3"]) {
+      assert.equal(collect.checkPvHumanWindow("vk-a", path, t0).human, true);
+    }
+    assert.equal(collect.checkPvHumanWindow("vk-a", "/p/4", t0).human, false);
+    // 另一个 visitor_key 的窗口完全独立
+    assert.equal(collect.checkPvHumanWindow("vk-b", "/p/1", t0).human, true);
+    assert.equal(collect.checkPvHumanWindow("vk-b", "/p/2", t0).human, true);
+    // 只存派生 visitor_key 与 path/at，不落原始 IP/UA
+    const g = globalThis as unknown as Record<string, unknown>;
+    const map = g.__zhxbPvHuman as Map<string, unknown>;
+    assert.deepEqual([...map.keys()], ["vk-a", "vk-b"]);
+    assert.ok(!JSON.stringify([...map.values()]).includes("203.0.113.9"));
+  });
+});
+
+test("checkPvHumanWindow：mapCap 满时先清过期桶再 LRU 淘汰且保留当前 key", async () => {
+  const t0 = 1_700_000_000_000;
+  await withPvHumanEnv(
+    {
+      PV_HUMAN_MODE: "enforce",
+      PV_HUMAN_MAX_DISTINCT_PATHS: "2",
+      PV_HUMAN_WINDOW_MS: "600_000",
+      PV_HUMAN_MAP_CAP: "100",
+    },
+    () => {
+      const g = globalThis as unknown as Record<string, unknown>;
+      assert.equal(collect.checkPvHumanWindow("vk-current", "/", t0).human, true);
+      for (let i = 0; i < 99; i += 1) {
+        assert.equal(collect.checkPvHumanWindow(`vk-old-${i}`, "/", t0).human, true);
+      }
+      const map = g.__zhxbPvHuman as Map<string, unknown>;
+      assert.equal(map.size, 100);
+      assert.equal(map.has("vk-current"), true);
+      // 全部过期桶在新一次访问时清掉，当前 key 保留
+      assert.equal(collect.checkPvHumanWindow("vk-current", "/", t0 + 600_000).human, true);
+      assert.equal(map.size, 1);
+      assert.equal(map.has("vk-current"), true);
+    }
+  );
+});
+
+test("closeStore() 清零 __zhxbPvHuman，跨库复用不残留真人窗口", async () => {
+  const g = globalThis as unknown as Record<string, unknown>;
+  await withPvHumanEnv({ PV_HUMAN_MODE: "enforce" }, async () => {
+    collect.checkPvHumanWindow("vk-close", "/p/1", 1_700_000_000_000);
+    assert.ok(g.__zhxbPvHuman instanceof Map, "调用后应分配 __zhxbPvHuman 状态");
+    await db.closeStore();
+    assert.equal(g.__zhxbPvHuman, undefined, "closeStore 必须清零 __zhxbPvHuman");
+  });
+});
+
+test("proxy 采集路径：checkPvHumanWindow 位于 checkPvBehaviorBurst 之后且 isClean 传给 pageview recordStat", () => {
+  const proxySrc = fs.readFileSync(new URL("../src/proxy.ts", import.meta.url), "utf8");
+  const matched = proxySrc.match(/function collectPageview\([\s\S]*?\n\}/);
+  assert.ok(matched, "proxy 必须保留 collectPageview 函数");
+  const body = matched[0];
+  const burstIdx = body.indexOf("checkPvBehaviorBurst(visitorKey, pathname).bypass");
+  const humanIdx = body.indexOf("const human = checkPvHumanWindow(visitorKey, pathname).human;");
+  // 旁路分支里也有 recordStat，必须从 pageview 事件对象往前定位 pageview 那一次写入
+  const pageviewKindIdx = body.indexOf('kind: "pageview",');
+  const pageviewRecordIdx = body.lastIndexOf("void recordStat(", pageviewKindIdx);
+  const isCleanIdx = body.indexOf("isClean: human,");
+  assert.ok(burstIdx >= 0, "必须保留 60s 旁路窗口判定");
+  assert.ok(humanIdx >= 0, "必须计算真人 PV 宽窗口判定");
+  assert.ok(pageviewKindIdx >= 0 && pageviewRecordIdx >= 0, "必须保留 pageview 写入");
+  assert.ok(isCleanIdx >= 0, "必须把 isClean: human 传给 pageview recordStat");
+  assert.ok(
+    burstIdx < humanIdx &&
+      humanIdx < pageviewRecordIdx &&
+      pageviewRecordIdx < pageviewKindIdx &&
+      pageviewKindIdx < isCleanIdx,
+    "真人窗口判定必须在 checkPvBehaviorBurst 之后、pageview recordStat 之前"
   );
 });

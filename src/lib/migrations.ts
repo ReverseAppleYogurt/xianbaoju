@@ -762,6 +762,23 @@ export const MIGRATIONS: Migration[] = [
       `CREATE INDEX IF NOT EXISTS idx_comment_links_post ON comment_links (post_id)`,
     ],
   },
+  {
+    // 统计事件真人判定标记（2026-12-24）：v46 前历史行无 clean 判定，默认 0（保守），
+    // 后台「今日真人 UV」只统计 is_clean=1；新增 pageview 由 PV 宽窗口标注 is_clean。
+    // 按 v33 范式单列单迁移 + 单列 guard；与 v34/v35/v36 一样不写进 SCHEMA_SQL，
+    // 新库与老库统一经本迁移补列；已有该列的半列库 guard 命中后跳过 ALTER。
+    version: 46,
+    name: "stat_events_is_clean",
+    guard: (db) => {
+      try {
+        db.run("SELECT is_clean FROM stat_events LIMIT 1");
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    sql: [`ALTER TABLE stat_events ADD COLUMN is_clean INTEGER NOT NULL DEFAULT 0`],
+  },
 ];
 
 const CREATE_MIGRATIONS_TABLE = `

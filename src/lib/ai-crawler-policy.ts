@@ -15,9 +15,9 @@
  * - 传统搜索引擎（GEO_SEARCH_CRAWLERS）由 robots 的 `*` 组覆盖，永不拦。
  *
  * 拒绝组在 robots.txt 写 `Disallow: /`：其中 AI_OPT_OUT_TOKENS 只是训练 / grounding
- * 授权开关、本身不抓页面，屏蔽不影响 Googlebot / Applebot 正常收录与 AI Overviews；
- * NON_AI_TOOL_CRAWLERS 属非 AI 厂商的 SEO / 测绘工具，只在 robots 层拒绝。这两类都
- * 不进 nginx / fail2ban 的 UA 硬拦截，硬拦截只用 AI_EDGE_BLOCK_CRAWLERS 精确匹配。
+ * 授权开关、本身不抓页面，屏蔽不影响 Googlebot / Applebot 正常收录与 AI Overviews，
+ * 因此不进 nginx / fail2ban 的 UA 硬拦截；NON_AI_TOOL_CRAWLERS 属非 AI 厂商的 SEO /
+ * 测绘工具，按边缘 UA 对齐口径一并纳入硬拦截。硬拦截只用 AI_EDGE_BLOCK_CRAWLERS 精确匹配。
  *
  * 单一真值源约束：新增 / 调整厂商 UA 只改本文件，禁止在 nginx 模板、fail2ban 配置、
  * robots 路由或巡检脚本里另写一份清单；放行组、边缘拦截组、正则来源与互不相交自检
@@ -56,13 +56,13 @@ export const AI_TRAINING_CRAWLERS = [
  */
 export const AI_OPT_OUT_TOKENS = ["Google-Extended", "Applebot-Extended"] as const;
 
-/** 非 AI 厂商的 SEO / 测绘工具：只在 robots 层拒绝，不进边缘硬拦截 */
+/** 非 AI 厂商的 SEO / 测绘工具：同属 robots 拒绝组，也纳入边缘精确 UA 拦截 */
 export const NON_AI_TOOL_CRAWLERS = ["SemrushBot", "AhrefsBot", "CensysInspect"] as const;
 
-/** 不进边缘硬拦截的拒绝组成员（opt-out token + 非 AI 工具），由上面两组推导 */
-const EDGE_BLOCK_EXCLUSIONS = new Set<string>([...AI_OPT_OUT_TOKENS, ...NON_AI_TOOL_CRAWLERS]);
+/** 不进边缘硬拦截的拒绝组成员：仅训练 / grounding opt-out token */
+const EDGE_BLOCK_EXCLUSIONS = new Set<string>([...AI_OPT_OUT_TOKENS]);
 
-/** 边缘硬拦截组：拒绝组去掉 opt-out token 与非 AI 工具，供 nginx / fail2ban 精确 UA 匹配 */
+/** 边缘硬拦截组：拒绝组去掉 opt-out token，供 nginx / fail2ban 精确 UA 匹配 */
 export const AI_EDGE_BLOCK_CRAWLERS = AI_TRAINING_CRAWLERS.filter(
   (ua) => !EDGE_BLOCK_EXCLUSIONS.has(ua)
 );

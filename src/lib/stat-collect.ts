@@ -260,7 +260,7 @@ export function pvBehaviorConfig(): PvBehaviorConfig {
     rawMode === "off" || rawMode === "observe" || rawMode === "enforce" ? rawMode : "enforce";
   return {
     mode,
-    maxDistinctPaths: safeIntEnv("PV_BEHAVIOR_MAX_DISTINCT_PATHS", 30, 2),
+    maxDistinctPaths: safeIntEnv("PV_BEHAVIOR_MAX_DISTINCT_PATHS", 20, 2),
     windowMs: safeIntEnv("PV_BEHAVIOR_WINDOW_MS", 60_000, 1000),
     mapCap: safeIntEnv("PV_BEHAVIOR_MAP_CAP", 10_000, 100),
   };
@@ -332,6 +332,106 @@ export function checkPvBehaviorBurst(
 }
 
 /**
+ * 真人 PV 宽窗口（2026-12-24）：与 60s 旁路窗口 checkPvBehaviorBurst 完全独立，
+ * 用 10 分钟宽窗口识别「慢速跨多不同 path 抓取」的伪装浏览器流量，只给 pageview
+ * 打 is_clean 标记供后台「今日真人 UV」展示，不旁路、不增长 PV/UV 的既有口径。
+ * 与 RATE_LIMIT_MULTIPLIER 无关，压测放大不会放宽本判定。
+ */
+export type PvHumanMode = "off" | "observe" | "enforce";
+export type PvHumanConfig = {
+  mode: PvHumanMode;
+  windowMs: number;
+  maxDistinctPaths: number;
+  mapCap: number;
+};
+export type PvHumanWindowState = { entries: Array<{ path: string; at: number }> };
+export type PvHumanWindowInput = {
+  path: string;
+  nowMs: number;
+  windowMs: number;
+  maxDistinctPaths: number;
+};
+export type PvHumanWindowResult = { human: boolean; next: PvHumanWindowState };
+
+export function pvHumanConfig(): PvHumanConfig {
+  const rawMode = (process.env.PV_HUMAN_MODE ?? "enforce").trim().toLowerCase();
+  const mode: PvHumanMode =
+    rawMode === "off" || rawMode === "observe" || rawMode === "enforce" ? rawMode : "enforce";
+  return {
+    mode,
+    maxDistinctPaths: safeIntEnv("PV_HUMAN_MAX_DISTINCT_PATHS", 40, 2),
+    windowMs: safeIntEnv("PV_HUMAN_WINDOW_MS", 600_000, 1000),
+    mapCap: safeIntEnv("PV_HUMAN_MAP_CAP", 10_000, 100),
+  };
+}
+
+/**
+ * 纯函数：先按注入的 nowMs 过滤过期项，再算窗口内不同 path 数；
+ * 已有 >= maxDistinctPaths 个不同 path 时判非真人（human=false）。
+ * nowMs 必须注入（禁止内部 Date.now()），便于不 sleep 测边界。
+ */
+export function evaluatePvHumanWindow(
+  state: PvHumanWindowState | undefined,
+  input: PvHumanWindowInput
+): PvHumanWindowResult {
+  const { path, nowMs, windowMs, maxDistinctPaths } = input;
+  const fresh = (state?.entries ?? []).filter((entry) => nowMs - entry.at < windowMs);
+  const distinct = new Set(fresh.map((entry) => entry.path));
+  const human = distinct.size < maxDistinctPaths;
+  const maxEntries = Math.max(1, maxDistinctPaths) * 4;
+  const entries = [...fresh, { path, at: nowMs }];
+  const next = { entries: entries.length > maxEntries ? entries.slice(-maxEntries) : entries };
+  return { human, next };
+}
+
+const PV_HUMAN_GLOBAL_KEY = "__zhxbPvHuman";
+type PvHumanGlobal = {
+  __zhxbPvHuman?: Map<string, PvHumanWindowState>;
+};
+
+/**
+ * 按派生 visitor_key 维护 10 分钟真人窗口，不存原始 IP/UA。
+ * off 直接判真人且不分配状态；observe 只更新状态；enforce 命中才判 human=false。
+ * 容量满时先按窗口清过期桶，再按访问顺序 LRU 淘汰且保留当前 key（与 checkPvBehaviorBurst 同构）。
+ */
+export function checkPvHumanWindow(
+  visitorKey: string,
+  path: string,
+  nowMs: number = Date.now()
+): { human: boolean } {
+  const config = pvHumanConfig();
+  if (config.mode === "off") return { human: true };
+
+  const g = globalThis as unknown as PvHumanGlobal;
+  const map = g.__zhxbPvHuman ?? new Map<string, PvHumanWindowState>();
+  g[PV_HUMAN_GLOBAL_KEY] = map;
+
+  const { human, next } = evaluatePvHumanWindow(map.get(visitorKey), {
+    path,
+    nowMs,
+    windowMs: config.windowMs,
+    maxDistinctPaths: config.maxDistinctPaths,
+  });
+  // Map.set 已存在的 key 不改变顺序，显式 delete+set 才算一次访问
+  map.delete(visitorKey);
+  map.set(visitorKey, next);
+
+  for (const [key, bucket] of map) {
+    if (key === visitorKey) continue;
+    const last = bucket.entries[bucket.entries.length - 1];
+    if (!last || nowMs - last.at >= config.windowMs) map.delete(key);
+  }
+  if (map.size > config.mapCap) {
+    for (const key of map.keys()) {
+      if (map.size <= config.mapCap) break;
+      if (key === visitorKey) continue;
+      map.delete(key);
+    }
+  }
+  return { human: config.mode === "enforce" ? human : true };
+}
+
+/**
  * 点击侧真人判定原语（与 PV 60s 行为窗口完全独立，不复用 PV 阈值/状态）：
  * ① 精确探针 UA / 爬虫 UA 清单（禁止泛匹配 /bot|crawler/i）；
  * ② 60s 点击行为窗口：拦伪装浏览器的高频异常点击（同一来源在窗口内点击达阈值）。
@@ -360,7 +460,7 @@ export function clickBehaviorConfig(): ClickBehaviorConfig {
     rawMode === "off" || rawMode === "observe" || rawMode === "enforce" ? rawMode : "enforce";
   return {
     mode,
-    maxClicks: safeIntEnv("CLICK_BEHAVIOR_MAX_CLICKS", 20, 2),
+    maxClicks: safeIntEnv("CLICK_BEHAVIOR_MAX_CLICKS", 15, 2),
     windowMs: safeIntEnv("CLICK_BEHAVIOR_WINDOW_MS", 60_000, 1000),
     mapCap: safeIntEnv("CLICK_BEHAVIOR_MAP_CAP", 10_000, 100),
   };

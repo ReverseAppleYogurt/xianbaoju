@@ -23,6 +23,7 @@ import {
 import {
   CHANNEL_SLUG_RE,
   checkPvBehaviorBurst,
+  checkPvHumanWindow,
   crawlerBrand,
   isCrawlerUserAgent,
   isExcludedStatIp,
@@ -259,6 +260,9 @@ function collectPageview(req: NextRequest, pathname: string): void {
       }
       return;
     }
+    // 10 分钟真人宽窗口：只给 pageview 打 is_clean 标记供后台「今日真人 UV」展示，
+    // 不改变既有 PV/UV 口径、不旁路请求（60s 旁路窗口 checkPvBehaviorBurst 已先执行）。
+    const human = checkPvHumanWindow(visitorKey, pathname).human;
     // client hints（HTTPS 下浏览器按 Accept-CH 记忆后发送）：合并进 UA 解析结果，
     // 补安卓冻结 UA 的型号与 Windows 10/11；纯 HTTP 下头为空，等价恒等
     const deviceDetail = mergeClientHints(parseDeviceDetail(ua), {
@@ -287,6 +291,7 @@ function collectPageview(req: NextRequest, pathname: string): void {
         deviceModel: deviceDetail.model,
         deviceOs: deviceDetail.os,
         deviceBrowser: deviceDetail.browser,
+        isClean: human,
         // 第二参数仅供 recordStat 内部做本地 GeoIP 查表，绝不写入事件对象/SQL/日志
       },
       ip

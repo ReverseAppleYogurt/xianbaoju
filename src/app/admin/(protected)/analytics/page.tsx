@@ -246,6 +246,10 @@ export default async function AdminAnalytics() {
           <span>今日 UV（独立访客数）</span>
         </div>
         <div className="stat">
+          <b>{overview.todayUvClean}</b>
+          <span>今日真人 UV（已排除爬虫/异常）</span>
+        </div>
+        <div className="stat">
           <b>{overview.online}</b>
           <span>近 5 分钟在线（仅后台可见）</span>
         </div>

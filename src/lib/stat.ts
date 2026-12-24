@@ -41,6 +41,8 @@ export type StatRecord = {
   stableVisitorKey?: string;
   /** JSON 扩展（如 ui_click 的 {"g":5,"el":"a"}）；clip 到 120 字符。 */
   extra?: string;
+  /** 真人判定标记（v46）：仅 pageview 由 PV 宽窗口注入，缺省 0 保守计入非真人。 */
+  isClean?: boolean;
 };
 
 const clip = (value: unknown, max: number) => String(value ?? "").slice(0, max);
@@ -263,8 +265,8 @@ export async function recordStat(event: StatRecord, ip?: string): Promise<void> 
       `INSERT INTO stat_events
          (kind, target_type, target_id, path, channel_slug, visitor_key, source_type, source,
           device, region, ip_label, ip_full, visitor_stable, extra, device_model, device_os,
-          device_browser, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          device_browser, is_clean, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         KINDS.has(event.kind) ? event.kind : "pageview",
         TARGET_TYPES.has(event.targetType) ? event.targetType : "site",
@@ -283,6 +285,7 @@ export async function recordStat(event: StatRecord, ip?: string): Promise<void> 
         clip(event.deviceModel, 32),
         clip(event.deviceOs, 24),
         clip(event.deviceBrowser, 24),
+        event.isClean ? 1 : 0,
         todayStamp(),
       ]
     );
@@ -352,6 +355,7 @@ export function recordLoginStat(input: {
 async function statOverviewInner(): Promise<{
   todayPv: number;
   todayUv: number;
+  todayUvClean: number;
   online: number;
   sources: Array<{ source_type: string; source: string; pv: number }>;
   channels: Array<{ channel_slug: string; clicks: number; pv: number }>;
@@ -367,8 +371,9 @@ async function statOverviewInner(): Promise<{
   const dayEndExclusive = `${nextDayDate.toISOString().slice(0, 10)} 00:00:00`;
   const cutoff = todayStamp(new Date(Date.now() - 5 * 60_000));
 
-  const totals = await one<{ pv: number; uv: number }>(
-    `SELECT COUNT(*) AS pv, COUNT(DISTINCT visitor_key) AS uv
+  const totals = await one<{ pv: number; uv: number; uv_clean: number }>(
+    `SELECT COUNT(*) AS pv, COUNT(DISTINCT visitor_key) AS uv,
+            COUNT(DISTINCT CASE WHEN is_clean = 1 THEN visitor_key END) AS uv_clean
        FROM stat_events
       WHERE kind = 'pageview' AND created_at >= ? AND created_at < ?`,
     [dayStart, dayEndExclusive]
@@ -414,6 +419,7 @@ async function statOverviewInner(): Promise<{
   return {
     todayPv: Number(totals?.pv ?? 0),
     todayUv: Number(totals?.uv ?? 0),
+    todayUvClean: Number(totals?.uv_clean ?? 0),
     online: Number(onlineRow?.uv ?? 0),
     sources: sources.map((row) => ({
       source_type: String(row.source_type ?? ""),
@@ -442,7 +448,15 @@ export async function statOverview(): Promise<Awaited<ReturnType<typeof statOver
     return await statOverviewInner();
   } catch (err) {
     console.warn("[stat] statOverview 失败", err instanceof Error ? err.message : String(err));
-    return { todayPv: 0, todayUv: 0, online: 0, sources: [], channels: [], posts: [] };
+    return {
+      todayPv: 0,
+      todayUv: 0,
+      todayUvClean: 0,
+      online: 0,
+      sources: [],
+      channels: [],
+      posts: [],
+    };
   }
 }
 

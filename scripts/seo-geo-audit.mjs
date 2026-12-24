@@ -373,8 +373,9 @@ async function wiringChecks() {
   );
 
   /* 2026-12-23 边缘拦截 / 统计清单与单一真值源的 token 对齐（新增 check，不放宽既有 check） */
-  const [nginx, fail2ban, statCollect] = await Promise.all([
+  const [nginx, nginxLimits, fail2ban, statCollect] = await Promise.all([
     source("deploy/nginx.conf"),
+    source("deploy/nginx-limits.conf"),
     source("deploy/fail2ban-ai-vendor-filter.conf"),
     source("src/lib/stat-collect.ts"),
   ]);
@@ -388,7 +389,7 @@ async function wiringChecks() {
     Boolean(edgeTokenLine) &&
       nginx.includes('map "$xbj_ai_training_ua:$xbj_ai_policy_exempt"') &&
       nginx.includes("~^/robots\\.txt$ 1;") &&
-      blockHits >= 2 &&
+      blockHits === 2 &&
       forbiddenTokens.every((t) => !edgeTokenLine.includes(t)),
     `nginx 边缘清单与 ${AI_EDGE_BLOCK_CRAWLERS.length} 项精确对齐、robots 豁免、双 server 403（命中 ${blockHits} 次）`
   );
@@ -402,6 +403,47 @@ async function wiringChecks() {
       failRegex.includes(`(?:${edgeSrc})`) &&
       forbiddenTokens.every((t) => !failRegex.includes(t)),
     "fail2ban failregex 与边缘拦截清单精确对齐，且不含放行组/GEO token"
+  );
+  /* 边缘行为限流：内部 80 与 443 两个反代 server 均挂 /rss.xml 与 /feedback 专用闸门 */
+  const serverBlocks = [...nginx.matchAll(/^server\s*\{([\s\S]*?)^\}/gm)].map((m) => m[1]);
+  const locationBody = (block, exactPath) => {
+    const escaped = exactPath.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const m = new RegExp(`^\\s*location = ${escaped} \\{([\\s\\S]*?)^\\s*\\}`, "m").exec(block);
+    return m ? m[1] : "";
+  };
+  const rssDirectives = [
+    "limit_req zone=xbj_rss burst=2 nodelay;",
+    "limit_conn xbj_conn 4;",
+    "proxy_pass http://xbj_backend;",
+    "proxy_read_timeout 60s;",
+  ];
+  const feedbackDirectives = [
+    "limit_req zone=xbj_feedback burst=3 nodelay;",
+    "limit_conn xbj_conn 4;",
+    "proxy_pass http://xbj_backend;",
+    "proxy_read_timeout 60s;",
+  ];
+  const proxyServers = serverBlocks.slice(0, 2);
+  const limitsOk =
+    nginxLimits.includes("limit_req_zone $binary_remote_addr zone=xbj_rss:5m rate=1r/m;") &&
+    nginxLimits.includes("limit_req_zone $binary_remote_addr zone=xbj_feedback:5m rate=2r/s;");
+  check(
+    "edge.rss-and-feedback-limits",
+    proxyServers.length === 2 &&
+      limitsOk &&
+      proxyServers.every((block) =>
+        [
+          ["/rss.xml", rssDirectives],
+          ["/feedback", feedbackDirectives],
+        ].every(([exactPath, directives]) => {
+          const body = locationBody(block, exactPath);
+          return directives.every((line) => body.includes(line));
+        })
+      ) &&
+      serverBlocks.length === 3 &&
+      serverBlocks[2].includes("return 301 https://$host$request_uri;") &&
+      !/\/rss\.xml|\/feedback/.test(serverBlocks[2]),
+    "内部 80 与 443 双 server 均含 /rss.xml 与 /feedback 的 limit_req/limit_conn 行，limits 含 xbj_rss/xbj_feedback zone，第三个 80 跳转 server 不动"
   );
   const uaReBody = /const\s+CRAWLER_UA_RE\s*=\s*\/([\s\S]*?)\/i;/.exec(statCollect)?.[1] ?? "";
   const uaReLower = uaReBody.toLowerCase();
