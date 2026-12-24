@@ -1511,7 +1511,8 @@ test("v47 回填迁移：v46 存量行回填为 1，重复执行幂等", async (
   );
   for (const sql of m!.sql) old.exec(sql);
   assert.equal(
-    (old.prepare("SELECT COUNT(*) AS c FROM stat_events WHERE is_clean = 1").get() as { c: number }).c,
+    (old.prepare("SELECT COUNT(*) AS c FROM stat_events WHERE is_clean = 1").get() as { c: number })
+      .c,
     3,
     "重复回填幂等"
   );
