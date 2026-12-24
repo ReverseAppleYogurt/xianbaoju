@@ -21,10 +21,12 @@ import {
 import type { PddDiagnostic, PddUnionConfig } from "../src/lib/pdd-union.ts";
 import {
   convertTbLinks,
+  extractTbTargetFromHtml,
   formatTopTimestamp,
   parseTbLinks,
   readTbUnionConfig,
   signTopParams,
+  TB_GENERAL_LINK_METHOD,
 } from "../src/lib/tb-union.ts";
 import type { TbUnionConfig } from "../src/lib/tb-union.ts";
 import { readVipUnionConfig } from "../src/lib/vip-union.ts";
@@ -771,6 +773,235 @@ test("淘宝：click_url 落到非白名单域时 failed", async () => {
     rateLimit: allowAll,
   });
   assert.equal(results[0]?.status, "failed");
+});
+
+/* ---------------- 淘宝万能转链（taobao.tbk.dg.general.link.convert） ---------------- */
+
+const TB_GENERAL_CONFIG: TbUnionConfig = {
+  ...TB_CONFIG,
+  method: TB_GENERAL_LINK_METHOD,
+};
+
+test("淘宝万能转链：中间页 HTML 抽取 s.click / uland / 商品目标", () => {
+  const sclickHtml =
+    '<script>var u = "https:\\/\\/s.click.taobao.com\\/t?e=abc\\u0026union_lens=xyz";</script>';
+  assert.deepEqual(extractTbTargetFromHtml(sclickHtml), {
+    kind: "material",
+    value: "https://s.click.taobao.com/t?e=abc&union_lens=xyz",
+  });
+
+  const ulandHtml = '<a href="https://uland.taobao.com/coupon/edetail?e=xyz&amp;pid=mm_1">领券</a>';
+  assert.deepEqual(extractTbTargetFromHtml(ulandHtml), {
+    kind: "material",
+    value: "https://uland.taobao.com/coupon/edetail?e=xyz&pid=mm_1",
+  });
+
+  const itemHtml =
+    '<script>location.href="//item.taobao.com/item.htm?id=654321987&spm=a.b"</script>';
+  assert.deepEqual(extractTbTargetFromHtml(itemHtml), { kind: "item", value: "654321987" });
+
+  // 页面出现 scanError 字样但无目标链接时不能瞎猜
+  assert.equal(extractTbTargetFromHtml("<html><body>scanError</body></html>"), null);
+});
+
+test("淘宝万能转链：直接送 material_list，不下发 relation_id，优先券后短链", async () => {
+  const { transport, seen } = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      tbk_dg_general_link_convert_response: {
+        data: {
+          material_url_list: {
+            material_url_list: [
+              {
+                input_material_url: "https://s.click.taobao.com/t?e=abc",
+                link_info_dto: {
+                  coupon_short_url: "https://s.click.taobao.com/coupon123",
+                  cps_short_url: "https://s.click.taobao.com/cps123",
+                },
+                promotion_info_dto: { commission_rate: "6.00" },
+              },
+            ],
+          },
+          item_url_list: {},
+        },
+      },
+    }),
+  }));
+  const results = await convertTbLinks("好价 https://s.click.taobao.com/t?e=abc", {
+    config: TB_GENERAL_CONFIG,
+    transport,
+    cached: noCache,
+    rateLimit: allowAll,
+    subUnionId: "post_7",
+  });
+  assert.equal(seen.length, 1);
+  assert.equal(results.length, 1);
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, "https://s.click.taobao.com/coupon123");
+  const body = new URLSearchParams(seen[0]?.body ?? "");
+  assert.equal(body.get("method"), TB_GENERAL_LINK_METHOD);
+  assert.equal(body.get("material_list"), "https://s.click.taobao.com/t?e=abc");
+  assert.equal(body.get("relation_id"), null, "万能转链不得下发 relation_id");
+  const unsigned: Record<string, string> = {};
+  for (const [k, v] of body) if (k !== "sign") unsigned[k] = v;
+  assert.equal(body.get("sign"), signTopParams(unsigned, TB_GENERAL_CONFIG.appSecret));
+});
+
+test("淘宝万能转链：m.tb.cn 抓页抽取目标，按 ≤5 批量分组并保序回填", async () => {
+  const raw = Array.from({ length: 7 }, (_, i) => `https://m.tb.cn/h.item${i}`);
+  const fetched: string[] = [];
+  const fetchHtml = async (url: string) => {
+    fetched.push(url);
+    const index = Number(/item(\d+)$/.exec(url)?.[1] ?? "");
+    const material = `https://s.click.taobao.com/t?e=m${index}`;
+    return {
+      status: 200,
+      text: `<div>扫码提示 scanError.htm</div><script>var x="${material}";</script>`,
+    };
+  };
+  const { transport, seen } = recordingTransport((req) => {
+    const params = new URLSearchParams(req.body);
+    const values = (params.get("material_list") ?? "").split(",");
+    const list = values.map((value) => {
+      const idx = Number(/m(\d+)$/.exec(value)?.[1] ?? "");
+      if (idx === 5) {
+        return { code: 102, msg: "该商品已下架", input_material_url: value, link_info_dto: {} };
+      }
+      return {
+        input_material_url: value,
+        link_info_dto: { cps_short_url: `https://s.click.taobao.com/cps${idx}` },
+      };
+    });
+    return {
+      status: 200,
+      text: JSON.stringify({
+        tbk_dg_general_link_convert_response: {
+          data: { material_url_list: { material_url_list: list }, item_url_list: {} },
+        },
+      }),
+    };
+  });
+  const results = await convertTbLinks(raw.join(" "), {
+    config: TB_GENERAL_CONFIG,
+    transport,
+    fetchHtml,
+    cached: noCache,
+    rateLimit: allowAll,
+  });
+  assert.equal(fetched.length, 7);
+  assert.equal(seen.length, 2, "7 个输入应拆成 5 + 2 两批");
+  const batches = seen.map((req) =>
+    (new URLSearchParams(req.body).get("material_list") ?? "").split(",")
+  );
+  assert.deepEqual(
+    batches.map((batch) => batch.length).sort((a, b) => a - b),
+    [2, 5]
+  );
+  assert.equal(new Set(batches.flat()).size, 7, "每个输入只出现一次");
+  assert.equal(results.length, 7);
+  for (let i = 0; i < 7; i++) {
+    assert.equal(results[i]?.rawUrl, raw[i]);
+    if (i === 5) {
+      assert.equal(results[i]?.status, "failed");
+      assert.equal(results[i]?.targetUrl, undefined);
+    } else {
+      assert.equal(results[i]?.status, "converted");
+      assert.equal(results[i]?.targetUrl, `https://s.click.taobao.com/cps${i}`);
+    }
+  }
+});
+
+test("淘宝万能转链：商品直链走 item_id_list，非白名单候选被跳过", async () => {
+  const { transport, seen } = recordingTransport((req) => {
+    const params = new URLSearchParams(req.body);
+    assert.equal(params.get("item_id_list"), "654321987");
+    return {
+      status: 200,
+      text: JSON.stringify({
+        tbk_dg_general_link_convert_response: {
+          data: {
+            item_url_list: {
+              item_url_list: [
+                {
+                  input_item_id: "654321987",
+                  link_info_dto: {
+                    coupon_short_url: "https://evil.example.com/steal",
+                    cps_short_url: "https://s.click.taobao.com/ok",
+                  },
+                },
+              ],
+            },
+            material_url_list: {},
+          },
+        },
+      }),
+    };
+  });
+  const results = await convertTbLinks("https://item.taobao.com/item.htm?id=654321987", {
+    config: TB_GENERAL_CONFIG,
+    transport,
+    cached: noCache,
+    rateLimit: allowAll,
+  });
+  assert.equal(seen.length, 1);
+  const params = new URLSearchParams(seen[0]?.body ?? "");
+  assert.equal(params.get("material_list"), null);
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, "https://s.click.taobao.com/ok");
+});
+
+test("淘宝万能转链：中间页抓不到目标时 unresolved 且不发网关；302 跳 s.click 直接采用", async () => {
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: "{}" }));
+  const unresolved = await convertTbLinks("https://m.tb.cn/h.broken", {
+    config: TB_GENERAL_CONFIG,
+    transport,
+    fetchHtml: async () => null,
+    cached: noCache,
+    rateLimit: allowAll,
+  });
+  assert.equal(unresolved[0]?.status, "unresolved");
+  assert.equal(seen.length, 0);
+
+  const fetchCalls: string[] = [];
+  const redirectFetch = async (url: string) => {
+    fetchCalls.push(url);
+    if (fetchCalls.length === 1) {
+      return { status: 302, text: "", location: "https://m.tb.cn/h.next" };
+    }
+    return { status: 302, text: "", location: "https://s.click.taobao.com/t?e=redirected" };
+  };
+  const { transport: transport2, seen: seen2 } = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      tbk_dg_general_link_convert_response: {
+        data: {
+          material_url_list: {
+            material_url_list: [
+              {
+                input_material_url: "https://s.click.taobao.com/t?e=redirected",
+                link_info_dto: { cps_long_url: "https://uland.taobao.com/long/ok" },
+              },
+            ],
+          },
+        },
+      },
+    }),
+  }));
+  const converted = await convertTbLinks("https://m.tb.cn/h.start", {
+    config: TB_GENERAL_CONFIG,
+    transport: transport2,
+    fetchHtml: redirectFetch,
+    cached: noCache,
+    rateLimit: allowAll,
+  });
+  assert.deepEqual(fetchCalls, ["https://m.tb.cn/h.start", "https://m.tb.cn/h.next"]);
+  assert.equal(seen2.length, 1);
+  assert.equal(
+    new URLSearchParams(seen2[0]?.body ?? "").get("material_list"),
+    "https://s.click.taobao.com/t?e=redirected"
+  );
+  assert.equal(converted[0]?.status, "converted");
+  assert.equal(converted[0]?.targetUrl, "https://uland.taobao.com/long/ok");
 });
 
 /* ---------------- 短链解析（纯函数部分） ---------------- */

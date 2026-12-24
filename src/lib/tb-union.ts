@@ -1,21 +1,27 @@
 /**
  * 淘宝联盟（阿里妈妈 TOP 网关）转链。
  *
- * 为什么和京东/拼多多不一样：
- * 淘系的取链接口是按「权限包」发的，同一份代码在不同账号下能调的方法不同
- * （物料、单品、淘口令、擎天墙等各自独立授权），且需要 adzone_id（推广位）与可选的 session。
- * 因此这里**不猜方法名**：TB_UNION_METHOD 必填，接口返回什么错误就改环境变量，不改代码。
- * 本机没有淘宝联盟凭据，此实现**未与真实网关联调**，只保证签名、参数拼装、响应取值与白名单校验是对的。
+ * 两种 method：
+ * 1. `taobao.tbk.dg.general.link.convert`（万能转链，2026-12-24 生产实测可用，scope 28308）：
+ *    输入支持 material_list（推广短链/物料，如 s.click.taobao.com、uland.taobao.com）与
+ *    item_id_list（商品 ID），单次批量上限 5。m.tb.cn / s.tb.cn 等短链是 HTML 中间页，
+ *    需先抓页抽出 s.click / uland 目标后再送网关（实测 m.tb.cn 30/30、s.tb.cn 3/3 可提取）。
+ *    **不能下发 relation_id**：实测带 relation_id 会被网关拒绝（code=15/sub_code=52
+ *    「当前pid非渠道专属推广位」），因此该路径不传归因位。
+ * 2. 旧权限包接口（material.optional / item.convert 等）：保留既有「TB_UNION_METHOD 必填不猜」
+ *    与 relation_id 归因行为，供已有权限包与回归测试兼容。
  *
  * 安全边界同 jd-union.ts：未启用零请求；网关必须 https 且过 SSRF 校验；
- * 返回链接必须过 isAllowedUrl 且无上游归因才可能落库。
+ * 抓取短链中转页前校验公网地址且只允许 tb.cn 域；返回链接必须过 isAllowedUrl
+ * 且无上游归因才可能落库。
  */
 import crypto from "node:crypto";
 
 import { cached } from "./cache.ts";
 import { rateLimit } from "./ratelimit.ts";
 import { isAllowedUrl } from "./allowlist.ts";
-import { assertPublicUrl } from "./ssrf.ts";
+import { assertPublicUrl, assertPublicUrlDeep } from "./ssrf.ts";
+import { readTextLimited } from "./read-text.ts";
 import { isUpstreamAffiliateUrl, stripShopMention } from "./jd-union-pure.ts";
 import type { ConvertResult, Transport } from "./jd-union.ts";
 
@@ -33,11 +39,25 @@ export type TbUnionConfig = {
   cacheTtlMs: number;
 };
 
+/** 淘宝短链中间页抓取结果：200 返回 HTML；3xx 返回 location 交给调用方判定 */
+export type TbPageResult = {
+  status: number;
+  text: string;
+  location?: string | undefined;
+};
+
+export type TbPageFetcher = (url: string, signal: AbortSignal) => Promise<TbPageResult | null>;
+
+/** 万能转链输入：物料 URL 走 material_list，商品 ID 走 item_id_list */
+export type TbGeneralInput = { kind: "material" | "item"; value: string };
+
 export type TbDeps = {
   config?: TbUnionConfig | null | undefined;
   transport?: Transport | undefined;
   resolveShortLink?:
     ((url: string, signal: AbortSignal) => Promise<{ finalUrl: string } | null>) | undefined;
+  /** 短链中间页抓取（GET），默认 defaultTbPageFetcher；测试可注入离线桩 */
+  fetchHtml?: TbPageFetcher | undefined;
   now?: (() => number) | undefined;
   isAllowed?: ((url: string, extraHosts?: string[]) => boolean) | undefined;
   cached?: typeof cached | undefined;
@@ -131,6 +151,38 @@ export function buildTbParams(
   if (config.session) unsigned.session = config.session;
   // 归因位必须在签名之前进参数表，否则 sign 校验不过
   if (opts.subUnionId) unsigned.relation_id = opts.subUnionId;
+  const signer = opts.signer ?? signTopParams;
+  return { ...unsigned, sign: signer(unsigned, config.appSecret) };
+}
+
+/** 万能转链方法名（生产 TB_UNION_METHOD 需显式设成该值） */
+export const TB_GENERAL_LINK_METHOD = "taobao.tbk.dg.general.link.convert";
+
+/**
+ * 万能转链参数：与 buildTbParams 的差异：
+ * - 用 material_list 或 item_id_list 承载批量输入（单次 ≤5，逗号拼接）；
+ * - **不带 relation_id**：该接口不接受非渠道专属 PID 的 relation_id（实测 code=15/sub_code=52）。
+ */
+export function buildTbGeneralParams(
+  config: TbUnionConfig,
+  kind: TbGeneralInput["kind"],
+  values: string,
+  opts: {
+    timestamp?: string | undefined;
+    signer?: ((p: Record<string, string>, s: string) => string) | undefined;
+  } = {}
+): Record<string, string> {
+  const unsigned: Record<string, string> = {
+    method: config.method,
+    app_key: config.appKey,
+    timestamp: opts.timestamp ?? formatTopTimestamp(Date.now()),
+    format: "json",
+    v: "2.0",
+    sign_method: "md5",
+    adzone_id: config.adzoneId,
+    [kind === "item" ? "item_id_list" : "material_list"]: values,
+  };
+  if (config.session) unsigned.session = config.session;
   const signer = opts.signer ?? signTopParams;
   return { ...unsigned, sign: signer(unsigned, config.appSecret) };
 }
@@ -289,6 +341,394 @@ async function convertOne(
   }
 }
 
+/* ---------------- 万能转链（taobao.tbk.dg.general.link.convert） ---------------- */
+
+const GENERAL_BATCH_SIZE = 5;
+const TB_PAGE_MAX_HOPS = 2;
+const TB_PAGE_FETCH_CONCURRENCY = 4;
+const TB_PAGE_UA =
+  "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
+const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
+const TB_ITEM_HOSTS = new Set([
+  "item.taobao.com",
+  "detail.tmall.com",
+  "chaoshi.tmall.com",
+  "item.m.taobao.com",
+  "detail.m.tmall.com",
+]);
+const SCLICK_TARGET_RE = /(?:https?:)?\/\/s\.click\.taobao\.com\/t\?[^\s"'<>\\]+/i;
+const ULAND_TARGET_RE = /(?:https?:)?\/\/uland\.taobao\.com\/[^\s"'<>\\]+/i;
+const ITEM_TARGET_RE =
+  /(?:https?:)?\/\/(?:item\.taobao\.com|item\.m\.taobao\.com|detail\.tmall\.com|detail\.m\.tmall\.com|chaoshi\.tmall\.com)\/item\.htm\?[^\s"'<>\\]+/i;
+
+function isTbShortHost(host: string): boolean {
+  return host === "tb.cn" || host.endsWith(".tb.cn");
+}
+
+/** 中间页常把 URL 放在 JSON/JS 字符串里（转义斜杠、\\u0026、&amp;），先还原再抽 */
+function decodeTbPageHtml(html: string): string {
+  return html
+    .slice(0, 400_000)
+    .replace(/\\\//g, "/")
+    .replace(/\\u002f/gi, "/")
+    .replace(/\\u0026/gi, "&")
+    .replace(/\\u003d/gi, "=")
+    .replace(/\\u003f/gi, "?")
+    .replace(/&amp;/gi, "&")
+    .replace(/&#0*38;/g, "&")
+    .replace(/&#x0*26;/gi, "&")
+    .replace(/&quot;/gi, '"')
+    .replace(/&#0*34;/g, '"');
+}
+
+function normalizeTbTargetUrl(raw: string): string {
+  let url = raw.trim().replace(/[.,;)\]}]+$/, "");
+  if (url.startsWith("//")) url = `https:${url}`;
+  else if (/^http:\/\//i.test(url)) url = `https://${url.slice("http://".length)}`;
+  return url;
+}
+
+/**
+ * 从淘系短链中间页 HTML 抽取可送万能转链的目标：
+ * 优先 s.click /t?...，其次 uland，再其次商品直链（有数字 ID 走 item_id_list，否则当物料 URL）。
+ * 实测 m.tb.cn 页面常同时出现 scanError 字样但仍带真实目标，不能按页面文案判失败。
+ */
+export function extractTbTargetFromHtml(html: string): TbGeneralInput | null {
+  if (typeof html !== "string" || !html) return null;
+  const text = decodeTbPageHtml(html);
+  const sclick = SCLICK_TARGET_RE.exec(text);
+  if (sclick) return { kind: "material", value: normalizeTbTargetUrl(sclick[0]) };
+  const uland = ULAND_TARGET_RE.exec(text);
+  if (uland) return { kind: "material", value: normalizeTbTargetUrl(uland[0]) };
+  const item = ITEM_TARGET_RE.exec(text);
+  if (item) {
+    const value = normalizeTbTargetUrl(item[0]);
+    const id = ITEM_ID_RE.exec(value)?.[1];
+    return id ? { kind: "item", value: id } : { kind: "material", value };
+  }
+  return null;
+}
+
+/** 已是可直接送网关的淘系目标（s.click / uland / 商品直链）时返回输入，否则 null */
+function classifyTbDirectTarget(raw: string): TbGeneralInput | null {
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  if (url.username || url.password) return null;
+  const host = url.hostname.toLowerCase();
+  if (host === "s.click.taobao.com" || host === "uland.taobao.com") {
+    return { kind: "material", value: raw };
+  }
+  if (TB_ITEM_HOSTS.has(host)) {
+    const id = ITEM_ID_RE.exec(raw)?.[1];
+    if (id) return { kind: "item", value: id };
+    return { kind: "material", value: raw };
+  }
+  return null;
+}
+
+/** 默认中间页抓取：仅允许 tb.cn 域，入口过公网/内网校验，3xx 只回 location 不自动跟随 */
+export async function defaultTbPageFetcher(
+  url: string,
+  signal: AbortSignal
+): Promise<TbPageResult | null> {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return null;
+    if (parsed.username || parsed.password) return null;
+    if (!isTbShortHost(parsed.hostname.toLowerCase())) return null;
+    await assertPublicUrlDeep(url, undefined, { rejectNonDefaultPort: true });
+    const res = await fetch(url, {
+      redirect: "manual",
+      headers: { "User-Agent": TB_PAGE_UA, Accept: "text/html,application/xhtml+xml,*/*" },
+      signal,
+    });
+    if (REDIRECT_STATUSES.has(res.status)) {
+      const location = res.headers.get("location") ?? "";
+      await res.body?.cancel();
+      return location ? { status: res.status, text: "", location } : null;
+    }
+    if (res.status !== 200) {
+      await res.body?.cancel();
+      return null;
+    }
+    const text = await readTextLimited(res).catch(() => "");
+    if (!text) return null;
+    return { status: 200, text };
+  } catch {
+    return null;
+  }
+}
+
+async function resolveTbPageInput(
+  rawUrl: string,
+  config: TbUnionConfig,
+  deps: TbDeps
+): Promise<TbGeneralInput | null> {
+  const fetchHtml = deps.fetchHtml ?? defaultTbPageFetcher;
+  let current = rawUrl;
+  for (let hop = 0; hop <= TB_PAGE_MAX_HOPS; hop++) {
+    let page: TbPageResult | null;
+    try {
+      page = await fetchHtml(current, AbortSignal.timeout(config.timeoutMs));
+    } catch {
+      return null;
+    }
+    if (!page) return null;
+    if (page.location) {
+      let next: string;
+      try {
+        next = new URL(page.location, current).toString();
+      } catch {
+        return null;
+      }
+      const direct = classifyTbDirectTarget(next);
+      if (direct) return direct;
+      try {
+        if (!isTbShortHost(new URL(next).hostname.toLowerCase()) || next === current) return null;
+      } catch {
+        return null;
+      }
+      current = next;
+      continue;
+    }
+    if (page.status !== 200 || !page.text) return null;
+    return extractTbTargetFromHtml(page.text);
+  }
+  return null;
+}
+
+async function resolveGeneralInput(
+  link: TbLink,
+  config: TbUnionConfig,
+  deps: TbDeps
+): Promise<TbGeneralInput | null> {
+  let host: string;
+  try {
+    host = new URL(link.rawUrl).hostname.toLowerCase();
+  } catch {
+    return null;
+  }
+  if (isTbShortHost(host)) return resolveTbPageInput(link.rawUrl, config, deps);
+  const direct = classifyTbDirectTarget(link.rawUrl);
+  if (direct) return direct;
+  // www.taobao.com / store.taobao.com / pages-* 等其它淘系链直接作为物料交给网关判定
+  return { kind: "material", value: link.rawUrl };
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function extractGeneralEntries(
+  payload: unknown,
+  kind: TbGeneralInput["kind"]
+): Record<string, unknown>[] {
+  const root = asRecord(payload);
+  const response = asRecord(root?.tbk_dg_general_link_convert_response);
+  const data = asRecord(response?.data);
+  if (!data) return [];
+  const container = asRecord(kind === "item" ? data.item_url_list : data.material_url_list);
+  const listKey = kind === "item" ? "item_url_list" : "material_url_list";
+  const list = container?.[listKey];
+  if (!Array.isArray(list)) return [];
+  const out: Record<string, unknown>[] = [];
+  for (const item of list) {
+    const record = asRecord(item);
+    if (record) out.push(record);
+  }
+  return out;
+}
+
+function generalEntryFailed(entry: Record<string, unknown>): boolean {
+  const code = entry.code;
+  if (code === undefined || code === null || code === "" || code === 0 || code === "0")
+    return false;
+  return true;
+}
+
+function generalEntryKey(entry: Record<string, unknown>, kind: TbGeneralInput["kind"]): string {
+  const raw = kind === "item" ? entry.input_item_id : entry.input_material_url;
+  if (typeof raw === "string") return raw.trim();
+  if (typeof raw === "number") return String(raw);
+  return "";
+}
+
+function pickGeneralTargetUrl(
+  entry: Record<string, unknown>,
+  isAllowed: (url: string, extraHosts?: string[]) => boolean
+): string | null {
+  const dto = asRecord(entry.link_info_dto);
+  if (!dto) return null;
+  const keys = [
+    "coupon_short_url",
+    "cps_short_url",
+    "coupon_long_url",
+    "cps_long_url",
+    "short_url",
+    "url",
+    "click_url",
+  ];
+  for (const key of keys) {
+    const value = dto[key];
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (!trimmed) continue;
+    const valid = validatePromotionUrl(trimmed, isAllowed);
+    if (valid) return valid;
+  }
+  return null;
+}
+
+/** 单批 ≤5 个输入调用万能转链，结果按 input_material_url / input_item_id 映射回每个输入 */
+async function sendGeneralBatch(
+  kind: TbGeneralInput["kind"],
+  values: string[],
+  config: TbUnionConfig,
+  deps: TbDeps,
+  isAllowed: (url: string, extraHosts?: string[]) => boolean
+): Promise<Map<string, string | null>> {
+  const outcome = new Map<string, string | null>();
+  for (const value of values) outcome.set(value, null);
+  try {
+    const limit = deps.rateLimit ?? rateLimit;
+    if (!limit("tbunion", config.qps, 1_000).ok) return outcome;
+    const transport = deps.transport ?? NOOP_TRANSPORT;
+    const nowFn = deps.now ?? Date.now;
+    const params = buildTbGeneralParams(config, kind, values.join(","), {
+      timestamp: formatTopTimestamp(nowFn()),
+    });
+    const res = await transport({
+      url: config.apiUrl,
+      method: "POST",
+      headers: { "Content-Type": "application/x-www-form-urlencoded;charset=utf-8" },
+      body: new URLSearchParams(params).toString(),
+      signal: AbortSignal.timeout(config.timeoutMs),
+    });
+    if (res.status !== 200 || !res.text) return outcome;
+    const payload = JSON.parse(res.text) as unknown;
+    if (hasErrorResponse(payload)) return outcome;
+    const entries = extractGeneralEntries(payload, kind);
+    const byKey = new Map<string, Record<string, unknown>>();
+    for (const entry of entries) {
+      const key = generalEntryKey(entry, kind);
+      if (key) byKey.set(key, entry);
+    }
+    for (let index = 0; index < values.length; index++) {
+      const value = values[index];
+      if (value === undefined) continue;
+      let entry = byKey.get(value);
+      if (!entry && entries.length === values.length) entry = entries[index];
+      if (!entry || generalEntryFailed(entry)) {
+        outcome.set(value, null);
+        continue;
+      }
+      outcome.set(value, pickGeneralTargetUrl(entry, isAllowed));
+    }
+  } catch {
+    return outcome;
+  }
+  return outcome;
+}
+
+async function convertGeneral(
+  links: TbLink[],
+  config: TbUnionConfig,
+  deps: TbDeps
+): Promise<ConvertResult[]> {
+  const isAllowed = deps.isAllowed ?? isAllowedUrl;
+  const cacheFn = deps.cached ?? cached;
+
+  // 1) 每条 rawUrl → 转链输入；tb.cn 中间页并发抓页但限制波次，单条失败只丢自己
+  const inputs: (TbGeneralInput | null)[] = [];
+  for (let start = 0; start < links.length; start += TB_PAGE_FETCH_CONCURRENCY) {
+    const slice = links.slice(start, start + TB_PAGE_FETCH_CONCURRENCY);
+    const resolved = await Promise.all(
+      slice.map((link) => resolveGeneralInput(link, config, deps))
+    );
+    for (const input of resolved) inputs.push(input);
+  }
+
+  const results: ConvertResult[] = links.map((link) => ({
+    rawUrl: link.rawUrl,
+    status: "unresolved",
+  }));
+
+  // 2) 按输入类型分组去重，每 5 个一批调用网关
+  const groups: Record<TbGeneralInput["kind"], Map<string, number[]>> = {
+    material: new Map(),
+    item: new Map(),
+  };
+  for (let index = 0; index < inputs.length; index++) {
+    const input = inputs[index];
+    if (!input) continue;
+    const bucket = groups[input.kind];
+    const indexes = bucket.get(input.value);
+    if (indexes) indexes.push(index);
+    else bucket.set(input.value, [index]);
+  }
+
+  const kinds: TbGeneralInput["kind"][] = ["material", "item"];
+  const tasks: Promise<void>[] = [];
+  for (const kind of kinds) {
+    const entries = [...groups[kind].entries()];
+    for (let start = 0; start < entries.length; start += GENERAL_BATCH_SIZE) {
+      const chunk = entries.slice(start, start + GENERAL_BATCH_SIZE);
+      tasks.push(
+        (async () => {
+          let batchPromise: Promise<Map<string, string | null>> | null = null;
+          const runBatch = (): Promise<Map<string, string | null>> => {
+            if (!batchPromise) {
+              batchPromise = sendGeneralBatch(
+                kind,
+                chunk.map(([value]) => value),
+                config,
+                deps,
+                isAllowed
+              );
+            }
+            return batchPromise;
+          };
+          await Promise.all(
+            chunk.map(async ([value, indexes]) => {
+              const digest = crypto
+                .createHash("sha256")
+                .update(`${kind}|${value}|${config.adzoneId}|${config.method}`, "utf8")
+                .digest("hex");
+              let target: string | null = null;
+              try {
+                target = await cacheFn(`tbunion:general:${digest}`, config.cacheTtlMs, async () => {
+                  const outcome = await runBatch();
+                  const url = outcome.get(value);
+                  if (!url) throw new Error("tb union general failed");
+                  return url;
+                });
+              } catch {
+                target = null;
+              }
+              for (const index of indexes) {
+                const link = links[index];
+                if (!link) continue;
+                results[index] = target
+                  ? { rawUrl: link.rawUrl, status: "converted", targetUrl: target }
+                  : { rawUrl: link.rawUrl, status: "failed" };
+              }
+            })
+          );
+        })()
+      );
+    }
+  }
+  await Promise.all(tasks);
+  return results;
+}
+
 /** 未配置（含 TB_UNION_METHOD 缺失）时返回 []，零请求 */
 export async function convertTbLinks(content: string, deps: TbDeps = {}): Promise<ConvertResult[]> {
   try {
@@ -296,6 +736,7 @@ export async function convertTbLinks(content: string, deps: TbDeps = {}): Promis
     if (!config) return [];
     const links = parseTbLinks(content);
     if (!links.length) return [];
+    if (config.method === TB_GENERAL_LINK_METHOD) return await convertGeneral(links, config, deps);
     const results: ConvertResult[] = [];
     for (const link of links) results.push(await convertOne(link, config, deps));
     return results;

@@ -10,8 +10,9 @@
  *    来源站同源中转页由 inbound-links.ts 判定、resolveInboundCandidates 并发解析回官方
  *    落地页后才交给 provider；每候选最多 1 次 resolver，整轮 resolver 调用 ≤ AFFILIATE_MAX_LINKS。
  * 4. 只有 status === "converted" 且 targetUrl 存在的结果，调用方才允许写 post_links。
- * 5. 归因位统一为 `post_<id>`：京东 subUnionId、拼多多 custom_parameters、淘宝 relation_id，
- *    后台对账时可以反查是哪条帖子带来的成交。
+ * 5. 归因位统一为 `post_<id>`：京东 subUnionId、拼多多 custom_parameters、淘宝旧 method
+ *    的 relation_id；淘宝万能转链接口不接受 relation_id（实测 code=15/sub_code=52），
+ *    该路径不下发归因位，按 adzone 归因。
  */
 import {
   createFetchTransport,
@@ -29,8 +30,8 @@ import type {
 } from "./jd-union.ts";
 import { convertPddLinks, readPddUnionConfig } from "./pdd-union.ts";
 import type { PddDeps, PddUnionConfig } from "./pdd-union.ts";
-import { convertTbLinks, readTbUnionConfig } from "./tb-union.ts";
-import type { TbDeps, TbUnionConfig } from "./tb-union.ts";
+import { convertTbLinks, defaultTbPageFetcher, readTbUnionConfig } from "./tb-union.ts";
+import type { TbDeps, TbPageFetcher, TbUnionConfig } from "./tb-union.ts";
 import { resolveShortLink } from "./shortlink.ts";
 import { isAllowedUrl, safeHost } from "./allowlist.ts";
 import { isShopHost, isUpstreamAffiliateLink } from "./shop-link.ts";
@@ -351,6 +352,17 @@ function boundedResolve(deadline: number, resolve: ResolveShortLink): ResolveSho
   };
 }
 
+/** 预算用尽的淘宝短链中间页抓取：与 transport / resolver 共享同一轮 8s 预算 */
+function boundedTbFetchHtml(deadline: number, fetcher: TbPageFetcher): TbPageFetcher {
+  return async (url, signal) => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    const budgetSignal = AbortSignal.timeout(Math.max(300, remaining));
+    const effective = signal ? combineAbortSignals(signal, budgetSignal) : budgetSignal;
+    return fetcher(url, effective);
+  };
+}
+
 /** 单路失败不影响其它路：collect 而不是 Promise.all 裸跑 */
 function guarded(task: Promise<AffiliateLink[]>): Promise<AffiliateLink[]> {
   return task.catch(() => [] as AffiliateLink[]);
@@ -481,6 +493,7 @@ export async function convertAffiliateLinks(
         resolveShortLink: opts.tb?.resolveShortLink
           ? boundedResolve(deadline, opts.tb.resolveShortLink)
           : resolve,
+        fetchHtml: boundedTbFetchHtml(deadline, opts.tb?.fetchHtml ?? defaultTbPageFetcher),
         ...(subUnionId !== undefined ? { subUnionId } : {}),
       });
       return toLinks("tb", results);

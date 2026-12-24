@@ -33,7 +33,7 @@ npm run orders:sync                         # 京东订单按更新时间增量�
 
 ## 已知坑
 
-- 三家网关中淘宝尚未真联调（缺真实凭据）；拼多多 2026-12-23 已用生产真实凭据联调：`pdd.ddk.goods.detail`（goods_sign）正常，`promotion.url.generate` 需先完成 clientId 绑定与 `pid+custom_parameters` 授权备案（否则 50001/20001「非多多客」或 50001/60001「未备案」），`goods_id_list` 已下线（40004/40005）。`affiliate:check` 只证明「配置缺失」，不证明「链路可用」。
+- 三家网关中拼多多 2026-12-23 已用生产真实凭据联调：`pdd.ddk.goods.detail`（goods_sign）正常，`promotion.url.generate` 需先完成 clientId 绑定与 `pid+custom_parameters` 授权备案（否则 50001/20001「非多多客」或 50001/60001「未备案」），`goods_id_list` 已下线（40004/40005）。淘宝 2026-12-24 已用生产真实凭据联调万能转链（见「淘宝万能转链」一节）；旧权限包方法仍不可用。`affiliate:check` 只证明「配置缺失」，不证明「链路可用」。
 - **本机令牌桶不是京东配额**：`JD_UNION_QPS` 默认 10（2026-12-11 从 2 调高）。旧值 2 在批量回填/多帖并发时会把「本机限流」直接记成 `failed`，实测 100 帖 dry-run 掉 93 条、调到 50 qps 后只剩不可转落地页的 ~19%。`requestPromotion` 现在遇到限流会按 `1/qps` 等一个槽位再申请一次（上限 1s），仍失败才记 `failed`。
 - **`failed` 不等于接口坏了**：抽样中剩余失败几乎都是 `v.m.jd.com/landpage/cartShare.action`（购物车分享）与 `jingfen.jd.com/item?u_act_p=coupon&q=<加密>`（加密券页），`extractJdMaterialId` 解不出商品，属正常损耗；真正可转的是京粉 `detail/<数字或加密ID>.html` 与活动页。
 - **回填脚本必须设 `busy_timeout`**：线上库与 web 进程共用同一个 SQLite 文件，better-sqlite3 默认 `busy_timeout=0`，写入撞上应用写锁会直接 `SQLITE_BUSY` 并中断整轮（实测 3000 帖批次跑到 966 行崩）。脚本已设 5000ms 并对单条写失败降级继续。
@@ -111,7 +111,7 @@ npm run orders:sync                         # 京东订单按更新时间增量�
 
 ### 已知坑
 
-- 淘宝 27939 物料接口**已获批**（2026-12-09 生产网关实测：`material.optional.upgrade` + `q` 返回 success，`total_results≈9.8万`；`item.info.get` 对照返回业务码 15 而非权限码 11）；`item.convert` / `general.link.convert` 等邀约制转链接口仍业务码 11。**27939 是关键词搜索型接口，不支持单商品直转**（只传 `item_id` 报「参数 q 与 cat 不能都为空」），且物料 `item_id` 是加密串、无法与正文数字 ID 匹配——因此正文同款转链依旧不可启用，别再尝试。
+- 淘宝 27939 物料接口**已获批**（2026-12-09 生产网关实测：`material.optional.upgrade` + `q` 返回 success，`total_results≈9.8万`；`item.info.get` 对照返回业务码 15 而非权限码 11）；`item.convert` 仍业务码 11。**27939 是关键词搜索型接口，不支持单商品直转**（只传 `item_id` 报「参数 q 与 cat 不能都为空」），且物料 `item_id` 是加密串、无法与正文数字 ID 匹配——正文转链走 2026-12-24 获批的万能转链接口（见下节），不要再试图用 27939 做单商品直转。
 - `TB_MATERIAL_METHOD` 不猜默认值：方法名按权限包发放，猜错只是业务错误。
 - `LINK_TOKEN_SECRET` 与 `TB_MATERIAL_*` 已进 `.env.example` 与 `deploy/generate-secrets.mjs`。
 
@@ -126,6 +126,20 @@ npm run orders:sync                         # 京东订单按更新时间增量�
 5. **收益归因核对（待办，人类）**：联盟后台点击报表是 adzone 归因的最终判据；先在 `/c/<slug>?category=<品类>` 页产生几次点击，再到阿里妈妈后台按时间窗核对 adzone `116355150401` 的点击数。`stat_events` 的 `kind='ui_click'`、`target_type='link'` 只证明站内点击。
 
 - 未配置时：`TB_MATERIAL_ENABLED !== "1"` 或 `TB_MATERIAL_METHOD` 为空即零请求零渲染；没有渲染就没有点击，也不会产生收入。
+
+## 淘宝万能转链（2026-12-24 实测口径）
+
+- **权限**：淘宝联盟新增 scope `28308`（`taobao.tbk.dg.general.link.convert`，淘宝客-推广者-万能转链）已通过；`taobao.tbk.item.convert` 仍 `code=11`（`isv.permission-api-package-limit`）；`taobao.tbk.sc.general.link.convert` 需 session（`code=26`）。
+- **生产配置**：`TB_UNION_ENABLED=1` + `TB_UNION_METHOD=taobao.tbk.dg.general.link.convert`（`TB_UNION_APP_KEY/APP_SECRET/ADZONE_ID` 沿用已有值；`TB_MATERIAL_*` 独立不动）。`TB_UNION_QPS` 默认 2 是本机令牌桶上限，全量回填若需调高，须按 `taobao.tbk.dg.general.link.convert` 自身的网关实测设定；此前「30 并发 0.6s 全部成功」是 27939 物料接口 `taobao.tbk.dg.material.optional.upgrade` 的探测结果，不能外推到万能转链 QPS。
+- **输入形态与实测结果**：
+  - `s.click.taobao.com/t?...` / `uland.taobao.com/...` 直接作为 `material_list` 送网关，成功返回 `coupon_short_url` / `cps_short_url` 等。
+  - `m.tb.cn` / `s.tb.cn` 是 HTML 中间页（HTTP 200，含 `scanError.htm` 字样但通常同时带真实目标），先 GET 抓页抽出 `s.click.taobao.com/t?...` 或 `uland.taobao.com/...` 再送网关（实测 m.tb.cn 30/30、s.tb.cn 3/3 可提取，提取后 12/12 转链成功）。
+  - `item.taobao.com` / `detail.tmall.com` / `chaoshi.tmall.com` 等带数字商品 ID 的直链走 `item_id_list`；`e.tb.cn` / `c.tb.cn` 页面抽出的商品 ID 实测多返回 `code=102 该商品已下架` / `107`，属商品失效而非链路问题。
+  - 单次 `material_list` / `item_id_list` 上限 **5**（请求 6/7 只返回 5 条），代码按 ≤5 分批并去重；返回按 `input_material_url` / `input_item_id` 映射回原链接（等长时按位置兜底），目标优先级 `coupon_short_url` → `cps_short_url` → `coupon_long_url` → `cps_long_url`，逐个过 `validatePromotionUrl` 白名单；单条 `code` 非 0 记 `failed`，不影响同批其它条目。
+- **不下发 `relation_id`**：实测带 `relation_id` 会报 `code=15 sub_code=52「当前pid非渠道专属推广位」`，故万能转链路径不传归因位（按 adzone 归因）；旧 method 路径保留既有 `relation_id` 行为与测试断言。
+- **边界与兼容**：旧 method（`material.optional` / `item.convert` 等）路径保留不变；`TB_UNION_METHOD` 仍必填不猜，缺 method 即零请求。页面抓取默认 `defaultTbPageFetcher`：仅允许 `tb.cn` 域、入口 `assertPublicUrlDeep` 公网校验、`redirect: "manual"`、响应体 2MB 上限；`TbDeps.fetchHtml` 可注入离线测试（3xx 只解析 `location`，最多跟 2 跳 `tb.cn` 中间页，落到 `s.click`/`uland`/商品直链即采用）；`convertAffiliateLinks` 中由 `boundedTbFetchHtml` 与 transport/resolver 共享整轮预算（单帖默认 8s，入库 5s）。
+- **全量回填注意**：淘宝帖约 12.7 万，主形态 `m.tb.cn` 10 万+，每条需一次 HTTP 抓页；`convertGeneral` 抓页按 `TB_PAGE_FETCH_CONCURRENCY=4` 并发波次推进（单页请求受 `config.timeoutMs` 约束），并与 transport/resolver 共享 `boundedTbFetchHtml` 的整轮 deadline（单帖默认 8s，入库 5s）；`rateLimit("tbunion")` 只在 `sendGeneralBatch` 网关调用处消费，抓页不占本机令牌桶。失败只影响单条（`unresolved` 抓不到目标 / `failed` 网关拒绝或限流）。
+- **回归**：`tests/affiliate.test.ts` 新增万能转链用例（HTML 抽取、`material_list` + 无 `relation_id` + 签名、≤5 分批保序与单条失败、`item_id_list` + 非白名单候选跳过、抓页失败 `unresolved` 且零网关请求、302 跳 `s.click`）。
 
 ## 拼多多转链（2026-12-23 代码口径）
 
