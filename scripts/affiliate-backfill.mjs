@@ -8,7 +8,9 @@
  *   node --experimental-strip-types --env-file-if-exists=.env.local scripts/affiliate-backfill.mjs --ids 123,456 --apply
  *
  * 定向参数：
- *   --ids 123,456  只处理指定帖子 id（正整数，逗号/空白分隔，去重，最多 500 个）；仍受 published/候选模式约束
+ *   --ids 123,456       只处理指定帖子 id（正整数，逗号/空白分隔，去重，最多 500 个）；仍受 published/候选模式约束
+ *   --provider jd|pdd|tb|all  只让指定 provider（且其 *_ENABLED=1）参与本轮回填，默认 all
+ *   --budget-ms 20000   覆盖单帖转链预算（1-120000 毫秒正整数，默认沿用 affiliate.ts 的 8000），供淘宝抓页放宽
  *
  * 三种模式：
  *   --resolve  只解析短链（不需要任何联盟凭据），验证 u.jd.com → item.jd.com 这一步是否通
@@ -100,6 +102,66 @@ const ONLY_MISSING = has("--only-missing");
 // 否则 --ids 超过 50 个会被默认 LIMIT 50 静默截断；显式 --limit 保持原口径。
 const DEFAULT_LIMIT = TARGET_IDS ? Math.min(TARGET_IDS.length, MAX_TARGET_IDS) : 50;
 const LIMIT = has("--limit") ? Math.max(1, Number(valueOf("--limit", "50")) || 50) : DEFAULT_LIMIT;
+
+/**
+ * 单选项取值：同时兼容 `--name value` 与 `--name=value`。
+ * 未传返回 null；传了但值为空或吞到下一个 --flag 也返回空串，交由各自校验器 exit 2。
+ */
+const optionValue = (name) => {
+  let found = false;
+  let raw = "";
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === name) {
+      found = true;
+      const next = argv[i + 1] ?? "";
+      raw = next.startsWith("--") ? "" : next;
+    } else if (arg.startsWith(`${name}=`)) {
+      found = true;
+      raw = arg.slice(name.length + 1);
+    }
+  }
+  return found ? raw : null;
+};
+
+const PROVIDERS = ["jd", "pdd", "tb"];
+/** 本轮 provider 过滤：默认 all；非法值在打开数据库前 exit 2。 */
+const SELECTED_PROVIDER = (() => {
+  const raw = optionValue("--provider");
+  if (raw === null) return "all";
+  if (!["all", ...PROVIDERS].includes(raw)) {
+    console.error(
+      `--provider 参数非法：${JSON.stringify(raw)}。用法：--provider jd|pdd|tb|all`
+    );
+    process.exit(2);
+  }
+  return raw;
+})();
+
+/** 模式行展示用的默认预算（与 affiliate.ts 的 DEFAULT_BUDGET_MS 同值）；未传 --budget-ms 时不注入 opts.budgetMs。 */
+const DEFAULT_BUDGET_MS = 8_000;
+/** 单帖转链预算上限（毫秒）：防止误输把单帖预算拉到分钟级，拖慢整轮回填 */
+const MAX_BUDGET_MS = 120_000;
+/** 单帖转链预算覆盖：1-MAX_BUDGET_MS 正整数毫秒，非法或越界在打开数据库前 exit 2。 */
+const BUDGET_MS = (() => {
+  const raw = optionValue("--budget-ms");
+  if (raw === null) return null;
+  if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+    console.error(
+      `--budget-ms 参数非法：${JSON.stringify(raw)} 不是正整数。用法：--budget-ms 20000（1-${MAX_BUDGET_MS}）`
+    );
+    process.exit(2);
+  }
+  const ms = Number(raw);
+  if (ms > MAX_BUDGET_MS) {
+    console.error(
+      `--budget-ms 超出上限：${ms}ms，最多 ${MAX_BUDGET_MS}ms（120s）。`
+    );
+    process.exit(2);
+  }
+  return ms;
+})();
+
 const DB_PATH = process.env.DB_PATH || path.join("data", "zhxb.db");
 
 /**
@@ -160,12 +222,15 @@ if (APPLY && !HAS_PROVIDER) {
   process.exit(2);
 }
 
-// 用于把「平台没配」和「配了但这帖没有可转链接」分开报，避免误导性输出
+// 用于把「平台没配」和「配了但这帖没有可转链接」分开报，避免误导性输出；
+// 同时作为本轮允许参与转链的 provider 白名单（--provider 只做交集过滤，不放宽 *_ENABLED=1）。
 const enabledProviders = [
   process.env.JD_UNION_ENABLED === "1" ? "jd" : "",
   process.env.PDD_UNION_ENABLED === "1" ? "pdd" : "",
   process.env.TB_UNION_ENABLED === "1" ? "tb" : "",
-].filter(Boolean);
+]
+  .filter(Boolean)
+  .filter((provider) => SELECTED_PROVIDER === "all" || provider === SELECTED_PROVIDER);
 
 // 候选只按「正文里有可转链形态」筛选，不再按帖 NOT EXISTS 排除：
 // 一条帖子部分链接已转、部分未转时，整帖排除会永久漏掉剩余链接。
@@ -228,6 +293,8 @@ const rows = db.prepare(CANDIDATE_SQL).all(...(TARGET_IDS ? [...TARGET_IDS, LIMI
 console.log(
   `模式=${RESOLVE_ONLY ? "resolve-only" : APPLY ? "APPLY" : "dry-run"}` +
     `${ONLY_MISSING ? "+only-missing" : ""}${TARGET_IDS ? `  定向ids=${TARGET_IDS.length}` : ""}` +
+    `  provider=${SELECTED_PROVIDER}(${enabledProviders.join("/") || "无"})` +
+    `  budgetMs=${BUDGET_MS ?? DEFAULT_BUDGET_MS}` +
     `  库=${DB_PATH}  候选=${rows.length}` +
     `${HAS_PROVIDER ? "" : "（老库无 provider 列，按 label 过滤）"}`
 );
@@ -323,11 +390,21 @@ for (const row of rows) {
   const diagnostics = [];
   const results = await convertAffiliateLinks(row.content, {
     postId: row.id,
+    // 未传 --budget-ms 时不注入，完全沿用 affiliate.ts 既有默认预算；
+    // 显式传值时只覆盖本轮回填的单帖预算（affiliate.ts 内部仍保证下限 50ms）。
+    ...(BUDGET_MS !== null ? { budgetMs: BUDGET_MS } : {}),
+    // 未选中的 provider 显式传 config:null，覆盖 affiliate.ts 内部的 env 读取，
+    // 保证 --provider 过滤后该路零请求、零结果；选中的仍走原 env 配置。
+    ...(enabledProviders.includes("jd") ? {} : { jd: { config: null } }),
+    ...(enabledProviders.includes("tb") ? {} : { tb: { config: null } }),
     // 与 ingest 同口径：同源 /link/<id> 由 extraUrls 提供候选、sourceUrls 提供 origin，才允许跟随解析成京东商品页。
     extraUrls: [...new Set([row.source_url, ...sourceRedirects])],
     sourceUrls: [row.source_url],
     // 捕获拼多多脱敏诊断（如 detail_goods_id_list_deprecated），供 unresolved/failed 归因。
-    pdd: { onDiagnostic: (info) => diagnostics.push(info) },
+    pdd: {
+      ...(enabledProviders.includes("pdd") ? {} : { config: null }),
+      onDiagnostic: (info) => diagnostics.push(info),
+    },
   });
   if (!results.length) {
     // 区分「平台没配」和「配了但这帖没有可转的链接」，否则会误导成「三平台均未配置」
