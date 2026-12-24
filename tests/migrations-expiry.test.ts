@@ -4,6 +4,9 @@ import assert from "node:assert/strict";
 // PERF-01 的 idx_stat_events_kind_time 用例未列入 package.json scripts.test（信任根不可改），
 // 并入本文件让 npm test 实际执行；独立文件 tests/perf-indexes.test.ts 保留供定向运行。
 import "./perf-indexes.test.ts";
+// ING-01 回归同理：package.json scripts.test 为信任根，本文件不设 DB_PATH、不静态导入 db.ts，
+// 挂载独立测试文件让 npm test 覆盖 deletePost 与 deleted_fingerprints 同事务写入。
+import "./delete-post-fingerprint.test.ts";
 
 import { MIGRATIONS, runMigrations } from "../src/lib/migrations.ts";
 import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "../src/lib/schema.ts";

@@ -119,3 +119,62 @@ test("已有库迁移：v43 老库缺该索引时应用 v44 补齐，重复运�
   assert.deepEqual(second.applied, [], "二次执行 runMigrations 必须幂等");
   db.close();
 });
+
+/* PERF-A：rankPosts 窗口聚合覆盖索引（全部新增断言，不放宽旧断言） */
+const RANK_WINDOW_INDEX = "idx_clicks_rank_window";
+const RANK_WINDOW_INDEX_DEF =
+  /CREATE INDEX IF NOT EXISTS idx_clicks_rank_window ON link_clicks\s*\(\s*created_at\s*,\s*post_id\s*,\s*is_clean\s*\)/i;
+
+test("PERF-A：新库建出 idx_clicks_rank_window 且 rankPosts 窗口聚合走覆盖索引范围检索，无全扫", async () => {
+  const schemaSrc = fs.readFileSync(path.join(ROOT, "src", "lib", "schema.ts"), "utf8");
+  assert.match(
+    schemaSrc,
+    RANK_WINDOW_INDEX_DEF,
+    "POST_DEFAULTS_INDEX_SQL 缺少 idx_clicks_rank_window"
+  );
+
+  // 从 queries.ts 抽出 rankPosts 的真实窗口聚合 SQL，防止测试与生产查询漂移
+  const queriesSrc = fs.readFileSync(path.join(ROOT, "src", "lib", "queries.ts"), "utf8");
+  const subquery =
+    /SELECT post_id,\s*COUNT\(\*\) AS window_clicks,\s*SUM\(CASE WHEN is_clean = 1 THEN 1 ELSE 0 END\) AS window_clicks_clean\s*FROM link_clicks INDEXED BY idx_clicks_rank_window\s*WHERE created_at >= \?\s*GROUP BY post_id/i.exec(
+      queriesSrc
+    )?.[0];
+  assert.ok(subquery, "queries.ts 中找不到 rankPosts 窗口聚合 SQL");
+
+  const db = openDatabase(":memory:");
+  db.raw.exec(SCHEMA_SQL);
+  await runMigrations(db as unknown as Database);
+  db.run("ALTER TABLE post_links ADD COLUMN is_broken INTEGER NOT NULL DEFAULT 0");
+  db.run("ALTER TABLE post_links ADD COLUMN checked_at TEXT NOT NULL DEFAULT ''");
+  db.raw.exec(POST_DEFAULTS_INDEX_SQL);
+  // 幂等：开机必执行段重复执行不得报错
+  db.raw.exec(POST_DEFAULTS_INDEX_SQL);
+
+  assert.ok(indexNames(db, "link_clicks").includes(RANK_WINDOW_INDEX), "新库缺少覆盖索引");
+  assert.deepEqual(
+    indexColumns(db, RANK_WINDOW_INDEX),
+    ["created_at", "post_id", "is_clean"],
+    "索引列序必须为 created_at, post_id, is_clean"
+  );
+
+  const insertSql =
+    "INSERT INTO link_clicks (post_id, link_id, created_at, is_clean) VALUES (?, 1, ?, ?)";
+  for (let i = 0; i < 20_000; i++) {
+    // 模拟真实 1h/3h/6h 窄窗口：仅 100 行落在窗口内，其余为历史行
+    const createdAt =
+      i < 100 ? "2026-12-24 12:00:00" : `2026-01-${String(1 + (i % 28)).padStart(2, "0")} 00:00:00`;
+    db.run(insertSql, [1 + (i % 5000), createdAt, i % 2]);
+  }
+  // 生产不跑 ANALYZE：不得依赖 sqlite_stat1，必须是 INDEXED BY 自身稳定命中覆盖索引
+  const plan = planText(db, `EXPLAIN QUERY PLAN ${subquery.replace("?", "'2026-12-24 12:00:00'")}`);
+  assert.match(
+    plan,
+    /SEARCH link_clicks USING COVERING INDEX idx_clicks_rank_window \(created_at>\?\)/,
+    `rankPosts 窗口聚合未按 created_at 走覆盖索引：\n${plan}`
+  );
+  assert.doesNotMatch(plan, /SCAN link_clicks\b/, `不得全表/全索引扫描 link_clicks：\n${plan}`);
+  assert.doesNotMatch(plan, /USE TEMP B-TREE FOR ORDER BY/, `聚合不应触发排序：\n${plan}`);
+  // 说明：created_at 是范围前缀，SQLite 无法直接按 post_id 分组序读取，
+  // 因此 GROUP BY 本身仍需 TEMP B-TREE FOR GROUP BY；覆盖索引消除的是全扫与回表。
+  db.close();
+});

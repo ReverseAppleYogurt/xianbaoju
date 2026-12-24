@@ -446,6 +446,8 @@ function rankPostsUncached(window: RankWindow, since: string) {
     // window_clicks / window_clicks_clean 由窗口内 link_clicks 一次聚合（GROUP BY post_id）后 LEFT JOIN：
     // 旧写法每行跑 3 次相关子查询，其中 clean COUNT 还在 SELECT 里重复写了两遍。
     // 口径不变：window_clicks 计全部点击、window_clicks_clean 仅 is_clean=1、score 公式不变。
+    // 生产不跑 ANALYZE，无 sqlite_stat1 时自动计划会选旧 idx_clicks_post_time 全索引扫描；
+    // 用 INDEXED BY 固定走开机必执行段建的 (created_at, post_id, is_clean) 覆盖索引。
     `SELECT p.id, p.title, p.hot, p.pv, p.pv_clean,
             c.prefix AS channel_prefix, c.color AS channel_color, c.name AS channel_name,
             IFNULL(w.window_clicks, 0) AS window_clicks,
@@ -456,7 +458,7 @@ function rankPostsUncached(window: RankWindow, since: string) {
        SELECT post_id,
               COUNT(*) AS window_clicks,
               SUM(CASE WHEN is_clean = 1 THEN 1 ELSE 0 END) AS window_clicks_clean
-         FROM link_clicks
+         FROM link_clicks INDEXED BY idx_clicks_rank_window
         WHERE created_at >= ?
         GROUP BY post_id
      ) w ON w.post_id = p.id
@@ -1180,19 +1182,46 @@ export async function togglePin(id: number, pinned: boolean) {
   await run(`UPDATE posts SET is_pinned = ? WHERE id = ?`, [pinned ? 1 : 0, id]);
 }
 
-export async function deletePost(id: number) {
-  // 先删所有子表再删 posts：库里没有外键级联（schema 只有 IF NOT EXISTS 建表），
-  // 漏删子表会在 sql.js 单文件全量落盘的库里留下永久孤儿行，持续推高每次写盘成本。
-  // 四张表都以 post_id 关联（link_clicks 同时带 link_id，但 post_id 就足够定位）。
-  await run(`DELETE FROM link_clicks WHERE post_id = ?`, [id]);
-  await run(`DELETE FROM favorites WHERE post_id = ?`, [id]);
-  await run(`DELETE FROM read_marks WHERE post_id = ?`, [id]);
-  await run(`DELETE FROM push_logs WHERE post_id = ?`, [id]);
-  await run(`DELETE FROM post_links WHERE post_id = ?`, [id]);
-  await run(`DELETE FROM post_images WHERE post_id = ?`, [id]);
-  await run(`DELETE FROM comment_links WHERE post_id = ?`, [id]);
-  await run(`DELETE FROM comments WHERE post_id = ?`, [id]);
-  await run(`DELETE FROM posts WHERE id = ?`, [id]);
+/**
+ * 物理删帖：8 张子表 + posts + 指纹黑名单同一事务内完成（ING-01）。
+ * 默认把 fingerprint 记入 deleted_fingerprints，止住活跃源「删-采-删」循环；
+ * 回收站彻底删除（purgeTrashedAction）传 releaseFingerprint: true 释放指纹以便重采。
+ */
+export async function deletePost(
+  id: number,
+  opts: { releaseFingerprint?: boolean } = {}
+): Promise<void> {
+  const store = await getStore();
+  store.compat.raw.transaction(() => {
+    const db = store.compat.raw;
+    const post = db.prepare(`SELECT fingerprint FROM posts WHERE id = ?`).get(id) as
+      { fingerprint?: string | null } | undefined;
+    const fp = String(post?.fingerprint ?? "");
+    // 先删所有子表再删 posts：库里没有外键级联（schema 只有 IF NOT EXISTS 建表），
+    // 漏删子表会在库里留下永久孤儿行，持续推高每次写盘成本。
+    // 八张表都以 post_id 关联（link_clicks 同时带 link_id，但 post_id 就足够定位）。
+    db.prepare(`DELETE FROM link_clicks WHERE post_id = ?`).run(id);
+    db.prepare(`DELETE FROM favorites WHERE post_id = ?`).run(id);
+    db.prepare(`DELETE FROM read_marks WHERE post_id = ?`).run(id);
+    db.prepare(`DELETE FROM push_logs WHERE post_id = ?`).run(id);
+    db.prepare(`DELETE FROM post_links WHERE post_id = ?`).run(id);
+    db.prepare(`DELETE FROM post_images WHERE post_id = ?`).run(id);
+    db.prepare(`DELETE FROM comment_links WHERE post_id = ?`).run(id);
+    db.prepare(`DELETE FROM comments WHERE post_id = ?`).run(id);
+    db.prepare(`DELETE FROM posts WHERE id = ?`).run(id);
+    if (fp) {
+      if (opts.releaseFingerprint) {
+        db.prepare(`DELETE FROM deleted_fingerprints WHERE fingerprint = ?`).run(fp);
+      } else {
+        db.prepare(
+          `INSERT OR IGNORE INTO deleted_fingerprints (fingerprint, reason, deleted_at)
+           VALUES (?, 'admin-delete', ?)`
+        ).run(fp, stamp());
+      }
+    }
+  })();
+  persist(store);
+  invalidateReadCache();
 }
 
 export async function createChannel(input: {

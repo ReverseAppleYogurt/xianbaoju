@@ -30,10 +30,6 @@ import { isJdLandingPage, resolveShortLink } from "../src/lib/shortlink.ts";
 
 const argv = process.argv.slice(2);
 const has = (name) => argv.includes(name);
-const valueOf = (name, fallback) => {
-  const i = argv.indexOf(name);
-  return i >= 0 && argv[i + 1] ? argv[i + 1] : fallback;
-};
 
 /**
  * 定向回填：--ids 123,456（支持逗号/空白分隔，也兼容 --ids=123,456）。
@@ -98,11 +94,6 @@ const RESOLVE_ONLY = has("--resolve");
 // 只处理「整帖还没有任何 provider 行」的帖子：用于定向补存量积压。
 // 注意这是整帖粒度：部分链接已转的帖子会被跳过，剩余链接仍留给常规回填。
 const ONLY_MISSING = has("--only-missing");
-// 定向 --ids 未显式给 --limit 时默认取指定 ids 数量（仍受 MAX_TARGET_IDS=500 上限约束），
-// 否则 --ids 超过 50 个会被默认 LIMIT 50 静默截断；显式 --limit 保持原口径。
-const DEFAULT_LIMIT = TARGET_IDS ? Math.min(TARGET_IDS.length, MAX_TARGET_IDS) : 50;
-const LIMIT = has("--limit") ? Math.max(1, Number(valueOf("--limit", "50")) || 50) : DEFAULT_LIMIT;
-
 /**
  * 单选项取值：同时兼容 `--name value` 与 `--name=value`。
  * 未传返回 null；传了但值为空或吞到下一个 --flag 也返回空串，交由各自校验器 exit 2。
@@ -123,6 +114,28 @@ const optionValue = (name) => {
   }
   return found ? raw : null;
 };
+
+// 定向 --ids 未显式给 --limit 时默认取指定 ids 数量（仍受 MAX_TARGET_IDS=500 上限约束），
+// 否则 --ids 超过 50 个会被默认 LIMIT 50 静默截断；显式 --limit 保持原口径。
+const DEFAULT_LIMIT = TARGET_IDS ? Math.min(TARGET_IDS.length, MAX_TARGET_IDS) : 50;
+/** 单轮回填条数上限：只接受 1-MAX_LIMIT 正整数，小数进入 SQLite LIMIT 会触发 datatype mismatch */
+const MAX_LIMIT = 10_000;
+const LIMIT = (() => {
+  const raw = optionValue("--limit");
+  if (raw === null) return DEFAULT_LIMIT;
+  if (!/^[1-9]\d*$/.test(raw) || !Number.isSafeInteger(Number(raw))) {
+    console.error(
+      `--limit 参数非法：${JSON.stringify(raw)} 不是正整数。用法：--limit 50（1-${MAX_LIMIT}）`
+    );
+    process.exit(2);
+  }
+  const n = Number(raw);
+  if (n > MAX_LIMIT) {
+    console.error(`--limit 超出上限：${n}，最多 ${MAX_LIMIT}。`);
+    process.exit(2);
+  }
+  return n;
+})();
 
 const PROVIDERS = ["jd", "pdd", "tb"];
 /** 本轮 provider 过滤：默认 all；非法值在打开数据库前 exit 2。 */

@@ -459,6 +459,10 @@ CREATE INDEX IF NOT EXISTS idx_posts_source ON posts(source_name, id DESC);
 CREATE INDEX IF NOT EXISTS idx_links_checked ON post_links(checked_at);
 CREATE INDEX IF NOT EXISTS idx_links_broken ON post_links(is_broken, checked_at);
 CREATE INDEX IF NOT EXISTS idx_clicks_time ON link_clicks(created_at);
+-- rankPosts 窗口聚合（WHERE created_at >= ? GROUP BY post_id，SUM(CASE WHEN is_clean=1 ...)）
+-- 的幂等覆盖索引：created_at 范围直接进入 SEARCH 条件，post_id/is_clean 留在索引内免回表。
+-- 依赖 migrations v46 补的 link_clicks.is_clean，故与其余开机必执行索引同放本段。
+CREATE INDEX IF NOT EXISTS idx_clicks_rank_window ON link_clicks(created_at, post_id, is_clean);
 CREATE INDEX IF NOT EXISTS idx_runs_time ON source_runs(started_at);
 CREATE INDEX IF NOT EXISTS idx_login_codes_created ON login_codes(created_at);
 -- 全新库的 SCHEMA_SQL 已直接建好 expires_at/invalid_score，v21/v23 迁移 guard 返回 true

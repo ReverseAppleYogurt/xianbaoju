@@ -27,6 +27,7 @@ import {
   readTbUnionConfig,
   signTopParams,
   TB_GENERAL_LINK_METHOD,
+  waitTbUnionSlot,
 } from "../src/lib/tb-union.ts";
 import type { TbUnionConfig } from "../src/lib/tb-union.ts";
 import { readVipUnionConfig } from "../src/lib/vip-union.ts";
@@ -1964,4 +1965,160 @@ test("上游短链：正文前 8 个普通链接后接 3.cn，仍能解析并转
   assert.equal(converted[0]?.rawUrl, activity);
   assert.equal(converted[0]?.targetUrl, "https://union.click.jd.com/ours");
   assert.equal(seen.length, 1, "只为我方活动页打一次网关");
+});
+
+/* ---------------- 淘宝本机限流等槽（TB-01） ---------------- */
+
+test("淘宝：convertOne 本机限流等一个槽位后成功，网关只请求一次", async () => {
+  const { transport, seen } = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      tbk_dg_material_optional_response: {
+        result_list: { map_data: [{ click_url: "https://s.click.taobao.com/waited" }] },
+      },
+    }),
+  }));
+  let limitCalls = 0;
+  const rateLimit = () => {
+    limitCalls++;
+    return limitCalls <= 2
+      ? { ok: false, remaining: 0, retryAfter: 1 }
+      : { ok: true, remaining: 99, retryAfter: 0 };
+  };
+  const start = Date.now();
+  const results = await convertTbLinks("https://item.taobao.com/item.htm?id=654321987", {
+    config: { ...TB_CONFIG, qps: 2, timeoutMs: 500 },
+    transport,
+    cached: noCache,
+    rateLimit,
+  });
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, "https://s.click.taobao.com/waited");
+  assert.equal(limitCalls, 3, "等槽轮询直到 rateLimit 返回 ok");
+  assert.equal(seen.length, 1, "等待只轮询本机令牌桶，不增加真实网关请求");
+  assert.ok(Date.now() - start >= 25, "确实等待了槽位");
+});
+
+test("淘宝万能转链：sendGeneralBatch 本机限流等一个槽位后成功", async () => {
+  const { transport, seen } = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      tbk_dg_general_link_convert_response: {
+        data: {
+          material_url_list: {
+            material_url_list: [
+              {
+                input_material_url: "https://s.click.taobao.com/t?e=abc",
+                link_info_dto: { cps_short_url: "https://s.click.taobao.com/waited" },
+              },
+            ],
+          },
+        },
+      },
+    }),
+  }));
+  let limitCalls = 0;
+  const rateLimit = () => {
+    limitCalls++;
+    return limitCalls <= 2
+      ? { ok: false, remaining: 0, retryAfter: 1 }
+      : { ok: true, remaining: 99, retryAfter: 0 };
+  };
+  const results = await convertTbLinks("https://s.click.taobao.com/t?e=abc", {
+    config: { ...TB_GENERAL_CONFIG, qps: 2, timeoutMs: 500 },
+    transport,
+    cached: noCache,
+    rateLimit,
+  });
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, "https://s.click.taobao.com/waited");
+  assert.equal(limitCalls, 3);
+  assert.equal(seen.length, 1);
+});
+
+test("淘宝：rateLimit 始终失败时有界超时，两条路径都不发网关", async () => {
+  const { transport, seen } = recordingTransport(() => ({
+    status: 200,
+    text: JSON.stringify({
+      tbk_dg_material_optional_response: {
+        result_list: { map_data: [{ click_url: "https://s.click.taobao.com/should-not-use" }] },
+      },
+      tbk_dg_general_link_convert_response: {
+        data: { material_url_list: { material_url_list: [] } },
+      },
+    }),
+  }));
+  let limitCalls = 0;
+  const rateLimit = () => {
+    limitCalls++;
+    return { ok: false, remaining: 0, retryAfter: 1 };
+  };
+  const start = Date.now();
+  const legacy = await convertTbLinks("https://item.taobao.com/item.htm?id=654321987", {
+    config: { ...TB_CONFIG, qps: 2, timeoutMs: 100 },
+    transport,
+    cached: noCache,
+    rateLimit,
+  });
+  const general = await convertTbLinks("https://s.click.taobao.com/t?e=abc", {
+    config: { ...TB_GENERAL_CONFIG, qps: 2, timeoutMs: 100 },
+    transport,
+    cached: noCache,
+    rateLimit,
+  });
+  const elapsed = Date.now() - start;
+  assert.equal(legacy[0]?.status, "failed");
+  assert.equal(general[0]?.status, "failed");
+  assert.equal(seen.length, 0, "限流超时不得发网关请求");
+  assert.ok(limitCalls >= 2 && limitCalls <= 10, `限流轮询次数应有界（实际 ${limitCalls}）`);
+  assert.ok(elapsed < 1_000, `等待应有界（实际 ${elapsed}ms）`);
+});
+
+test("淘宝：waitTbUnionSlot 上限 min(1000ms, timeoutMs)、间隔 25-50ms、qps<=0 直接失败", async () => {
+  let clock = 0;
+  const sleeps: number[] = [];
+  const sleep = async (ms: number) => {
+    sleeps.push(ms);
+    clock += ms;
+  };
+  let calls = 0;
+  const neverOk: typeof allowAll = () => {
+    calls++;
+    return { ok: false, remaining: 0, retryAfter: 1 };
+  };
+  const ok = await waitTbUnionSlot(
+    neverOk,
+    { ...TB_CONFIG, qps: 2, timeoutMs: 100 },
+    sleep,
+    () => clock
+  );
+  assert.equal(ok, false);
+  assert.ok(clock <= 100, `等待总时长不超过 min(1000ms, timeoutMs)（实际 ${clock}ms）`);
+  assert.ok(sleeps.length >= 2 && sleeps.every((ms) => ms >= 25 && ms <= 50));
+  assert.ok(calls >= 2);
+
+  let cappedClock = 0;
+  const cappedSleep = async (ms: number) => {
+    cappedClock += ms;
+  };
+  await waitTbUnionSlot(
+    neverOk,
+    { ...TB_CONFIG, qps: 2, timeoutMs: 60_000 },
+    cappedSleep,
+    () => cappedClock
+  );
+  assert.ok(cappedClock <= 1_000, `timeoutMs 很大时仍封顶 1000ms（实际 ${cappedClock}ms）`);
+
+  let zeroCalls = 0;
+  const qpsZero = await waitTbUnionSlot(
+    () => {
+      zeroCalls++;
+      return allowAll();
+    },
+    { ...TB_CONFIG, qps: 0 },
+    sleep,
+    () => clock
+  );
+  assert.equal(qpsZero, false);
+  assert.equal(zeroCalls, 0, "qps<=0 直接失败，不调用 rateLimit");
 });

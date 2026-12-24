@@ -132,6 +132,9 @@ export class SqlJsCompat {
 
 export function openDatabase(filePath: string): SqlJsCompat {
   const raw = new Database(filePath);
+  // CON-03 显式契约：写锁冲突时等待最多 5000ms 再抛 SQLITE_BUSY。
+  // better-sqlite3 默认也是 5000ms，但这里显式声明，避免依赖库默认值变化（语义不变）。
+  raw.pragma("busy_timeout = 5000");
   // WAL：写入只追加 WAL 文件，不再整库重写；NORMAL 在崩溃安全与写性能之间取平衡
   raw.pragma("journal_mode = WAL");
   raw.pragma("synchronous = NORMAL");

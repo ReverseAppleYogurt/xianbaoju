@@ -49,10 +49,24 @@ const ENV_KEYS = [
   "VIP_UNION_PID",
   "TB_MATERIAL_ENABLED",
   "TB_MATERIAL_METHOD",
+  "TB_UNION_ENABLED",
+  "TB_UNION_METHOD",
+  "TB_UNION_QPS",
+  "TB_UNION_TIMEOUT_MS",
 ];
+/** 淘宝联盟诊断键：只报是否已配置与长度，绝不回显任何值 */
+const TB_UNION_STATUS_KEYS = new Set([
+  "TB_UNION_ENABLED",
+  "TB_UNION_METHOD",
+  "TB_UNION_QPS",
+  "TB_UNION_TIMEOUT_MS",
+]);
 
 const jd = readJdUnionConfig();
 const tb = readTbUnionConfig();
+// --tb-probe 自身覆盖 method，不应因 TB_UNION_METHOD 缺失而拒绝执行；
+// 默认 readTbUnionConfig() 的生产门控不变。
+const tbProbeConfig = readTbUnionConfig({ allowMissingMethod: true });
 const tbMaterial = readTbMaterialConfig();
 
 const mask = (value) => {
@@ -199,6 +213,9 @@ async function probeTbGateway(config) {
     console.log("淘宝网关自检：未执行（配置不完整或 TB_UNION_ENABLED≠1，零请求）");
     return;
   }
+  if (!process.env.TB_UNION_METHOD) {
+    console.log("探针覆盖 method=taobao.tbk.dg.general.link.convert（不依赖 TB_UNION_METHOD）");
+  }
   // 复用生产签名口径（buildTbParams + TOP MD5），仅替换 method 与最小探针入参
   const params = buildTbParams(
     { ...config, method: TB_PROBE_METHOD, itemParam: "material_list" },
@@ -263,7 +280,7 @@ console.log("=== 环境变量 ===");
 for (const key of ENV_KEYS) {
   const raw = (process.env[key] ?? "").trim();
   let shown;
-  if (key.endsWith("_SECRET")) shown = maskSecret(raw);
+  if (key.endsWith("_SECRET") || TB_UNION_STATUS_KEYS.has(key)) shown = maskSecret(raw);
   else if (key.endsWith("API_URL")) shown = raw || "(未设置)";
   else shown = mask(raw);
   console.log(`${key.padEnd(24)} ${shown}`);
@@ -282,7 +299,7 @@ console.log(
 
 // 仅显式 --tb-probe 才触发；放在京东流程之前，保证 TB 自检不依赖京东是否配置、也不改其退出码
 if (process.argv.slice(2).includes("--tb-probe")) {
-  await probeTbGateway(tb);
+  await probeTbGateway(tbProbeConfig);
 }
 
 if (!jd) {

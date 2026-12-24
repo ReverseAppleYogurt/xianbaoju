@@ -603,3 +603,36 @@ test("边缘 UA 对齐：19 个 token 全在清单且被边缘正则命中，opt
     assert.ok(!re.test(ua), `边缘正则不应命中：${ua}`);
   }
 });
+
+/* 2026-12-24 WEB-P3：无 facts 描述边界与主导航高亮（全部新增断言，不放宽旧断言） */
+test("describePost：无 facts 且超限时保留标题正文，不得只剩频道前缀", () => {
+  const title = "京东好价抽纸24包29.9元限时秒杀".repeat(6);
+  const limit = 50;
+
+  const noChannel = describePost({ title, content: "领券速来" }, limit);
+  assert.ok(noChannel.startsWith("京东好价抽纸"), `应以标题正文开头：${noChannel}`);
+  assert.ok(noChannel.length <= limit, `无频道无事实超预算：${noChannel.length}`);
+  assert.ok(noChannel.endsWith("…"), "超限时保留省略号");
+
+  const withChannel = describePost({ title, content: "领券速来", channelName: "京东好价" }, limit);
+  assert.ok(withChannel.startsWith("【京东好价】"), "保留频道前缀");
+  assert.ok(
+    withChannel.slice("【京东好价】".length).startsWith("京东好价抽纸"),
+    `频道前缀后应以标题正文开头：${withChannel}`
+  );
+  assert.ok(withChannel.length <= limit, `带频道无事实超预算：${withChannel.length}`);
+  assert.ok(!withChannel.includes("……"), "不得出现双省略号");
+
+  for (const tiny of [1, 2, 5]) {
+    const s = describePost({ title, content: "内容" }, tiny);
+    assert.ok(s.length <= tiny, `无事实 limit=${tiny} 超预算：${s.length}`);
+    assert.ok(s.startsWith("京"), `无事实 limit=${tiny} 仍从标题正文开头：${s}`);
+  }
+});
+
+test("主导航高亮：layout 按 x-pathname 计算 active 并传给 Masthead", () => {
+  const source = readFileSync(new URL("../src/app/(site)/layout.tsx", import.meta.url), "utf8");
+  assert.match(source, /<Masthead active=\{activeNav\} \/>/, "Masthead 必须收到 active");
+  assert.ok(source.includes("(huodong|rank|push|about|help)"), "应覆盖 5 个非首页 NAV key");
+  assert.ok(source.includes('pathname === "/" ? "home" : undefined'), "根路径应映射 home");
+});

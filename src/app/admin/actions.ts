@@ -186,7 +186,7 @@ export async function purgeTrashedAction(id: number) {
   await requireAdminAction();
   const { getPostStatusForReview } = await import("@/lib/queries");
   if ((await getPostStatusForReview(id)) !== "trash") return;
-  await deletePost(id);
+  await deletePost(id, { releaseFingerprint: true });
   refreshAll();
   revalidatePath("/admin/auto-review");
 }

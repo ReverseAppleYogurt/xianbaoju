@@ -62,8 +62,37 @@ export type TbDeps = {
   isAllowed?: ((url: string, extraHosts?: string[]) => boolean) | undefined;
   cached?: typeof cached | undefined;
   rateLimit?: typeof rateLimit | undefined;
+  /** 本机限流等槽（默认 waitTbUnionSlot）；测试可注入以控制等待节奏 */
+  waitTbUnionSlot?: typeof waitTbUnionSlot | undefined;
   subUnionId?: string | undefined;
 };
+
+const TB_SLOT_POLL_MS = 40;
+const TB_SLOT_WAIT_CAP_MS = 1_000;
+const defaultSlotSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 本机令牌桶等一个槽位：轮询 rateLimit（不绕过限流、不提高 qps、不发网关请求），
+ * 直到返回 ok 或达到 min(1000ms, config.timeoutMs) 上限；qps<=0 直接失败。
+ * 成功时已由 rateLimit 扣下该槽位，调用方随后直接发一次网关请求即可。
+ */
+export async function waitTbUnionSlot(
+  limit: typeof rateLimit,
+  config: TbUnionConfig,
+  sleep: (ms: number) => Promise<void> = defaultSlotSleep,
+  nowFn: () => number = Date.now
+): Promise<boolean> {
+  if (!Number.isFinite(config.qps) || config.qps <= 0) return false;
+  const capMs = Math.min(TB_SLOT_WAIT_CAP_MS, config.timeoutMs);
+  const start = nowFn();
+  for (;;) {
+    if (limit("tbunion", config.qps, 1_000).ok) return true;
+    const elapsed = nowFn() - start;
+    // 固定 40ms 轮询，最后一次轮询不得越过上限
+    if (elapsed + TB_SLOT_POLL_MS > capMs) return false;
+    await sleep(TB_SLOT_POLL_MS);
+  }
+}
 
 function env(name: string): string {
   const value = process.env[name];
@@ -81,15 +110,17 @@ function envInt(name: string, fallback: number, min: number, max: number): numbe
 /**
  * TB_UNION_METHOD 必填：不同权限包能调的方法不同，猜一个默认值只会在运行时 400。
  * 缺 method 时整体视为未配置（零请求）。
+ * 仅显式传 { allowMissingMethod: true } 的诊断探针可跳过 method 门控（探针自身覆盖 method），
+ * 生产默认调用行为不变。
  */
-export function readTbUnionConfig(): TbUnionConfig | null {
+export function readTbUnionConfig(opts?: { allowMissingMethod?: boolean }): TbUnionConfig | null {
   if (env("TB_UNION_ENABLED") !== "1") return null;
   const appKey = env("TB_UNION_APP_KEY");
   const appSecret = env("TB_UNION_APP_SECRET");
   const adzoneId = env("TB_UNION_ADZONE_ID");
   const method = env("TB_UNION_METHOD");
   const apiUrl = env("TB_UNION_API_URL") || "https://eco.taobao.com/router/rest";
-  if (!appKey || !appSecret || !adzoneId || !method) return null;
+  if (!appKey || !appSecret || !adzoneId || (!opts?.allowMissingMethod && !method)) return null;
   try {
     const url = new URL(apiUrl);
     if (url.protocol !== "https:" || url.username || url.password) return null;
@@ -104,7 +135,7 @@ export function readTbUnionConfig(): TbUnionConfig | null {
     adzoneId,
     session: env("TB_UNION_SESSION"),
     apiUrl,
-    method,
+    method: method || "",
     itemParam: env("TB_UNION_ITEM_PARAM") || "item_url",
     itemValue,
     timeoutMs: envInt("TB_UNION_TIMEOUT_MS", 3_000, 100, 30_000),
@@ -290,6 +321,7 @@ async function convertOne(
   const resolve = deps.resolveShortLink ?? NOOP_RESOLVE;
   const cacheFn = deps.cached ?? cached;
   const limit = deps.rateLimit ?? rateLimit;
+  const waitSlot = deps.waitTbUnionSlot ?? waitTbUnionSlot;
   const nowFn = deps.now ?? Date.now;
 
   try {
@@ -311,7 +343,7 @@ async function convertOne(
       .digest("hex")}`;
 
     const targetUrl = await cacheFn(cacheKey, config.cacheTtlMs, async () => {
-      if (!limit("tbunion", config.qps, 1_000).ok) throw new Error("tb union rate limited");
+      if (!(await waitSlot(limit, config))) throw new Error("tb union rate limited");
       // 归因位：淘系用 relation_id 做外部唯一标识
       const params = buildTbParams(config, value, {
         timestamp: formatTopTimestamp(nowFn()),
@@ -598,7 +630,8 @@ async function sendGeneralBatch(
   for (const value of values) outcome.set(value, null);
   try {
     const limit = deps.rateLimit ?? rateLimit;
-    if (!limit("tbunion", config.qps, 1_000).ok) return outcome;
+    const waitSlot = deps.waitTbUnionSlot ?? waitTbUnionSlot;
+    if (!(await waitSlot(limit, config))) return outcome;
     const transport = deps.transport ?? NOOP_TRANSPORT;
     const nowFn = deps.now ?? Date.now;
     const params = buildTbGeneralParams(config, kind, values.join(","), {

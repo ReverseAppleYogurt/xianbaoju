@@ -464,12 +464,18 @@ export function describePost(p: PostSeoFields, limit = 120): string {
     // 两个边界必须守住：① 省略号本身占 1 字符，要从 head 预算里扣掉；
     // ② 事实串本身比 limit 还长时只截事实，否则拼出来仍会超预算。
     const factsPart = parts.length > 2 ? parts[parts.length - 1] : "";
-    const head = parts.slice(0, -1).join("").replace(/\s+/g, " ").trim();
-    if (factsPart.length + 1 >= limit) {
-      out = factsPart.slice(0, limit);
+    if (!factsPart) {
+      // 无事实串时不能按 parts.slice(0, -1) 截头：那样会把标题截掉，只剩「【频道】…」。
+      // 直接在完整摘要上按 limit 截断，省略号计入预算。
+      out = limit > 1 ? `${out.slice(0, limit - 1)}…` : out.slice(0, limit);
     } else {
-      const keep = Math.max(0, limit - factsPart.length - 1);
-      out = `${head.slice(0, keep)}…${factsPart}`.trim();
+      const head = parts.slice(0, -1).join("").replace(/\s+/g, " ").trim();
+      if (factsPart.length + 1 >= limit) {
+        out = factsPart.slice(0, limit);
+      } else {
+        const keep = Math.max(0, limit - factsPart.length - 1);
+        out = `${head.slice(0, keep)}…${factsPart}`.trim();
+      }
     }
   }
   return out;
