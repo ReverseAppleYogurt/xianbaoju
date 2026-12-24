@@ -7,6 +7,8 @@ import {
   ICP_NUMBER,
   ICP_NUMBER_FALLBACK,
   ICP_QUERY_URL,
+  MPS_QUERY_URL,
+  MPS_RECORD_NUMBER,
   resolveIcpNumber,
 } from "../src/lib/site-config.ts";
 
@@ -71,6 +73,22 @@ test("页脚、关于页与隐私页都把备案号渲染成安全外链，不�
     assert.doesNotMatch(source, /\{ICP_NUMBER \?/, file);
     assert.doesNotMatch(source, /备案办理中|待填|审核通过后公示/, file);
   }
+});
+
+test("页脚在 ICP 备案之后展示公安备案号并链接官方查询入口", () => {
+  assert.equal(MPS_RECORD_NUMBER, "闽公网安备35040002000293号");
+  assert.equal(MPS_QUERY_URL, "https://beian.mps.gov.cn/#/query/webSearch?code=35040002000293");
+  const source = readSource("src/components/footer.tsx");
+  assert.ok(source.includes("{MPS_RECORD_NUMBER}"), "页脚缺少公安备案号");
+  assert.match(source, /href=\{MPS_QUERY_URL\}/);
+  assert.match(
+    source,
+    /<a\s+href=\{MPS_QUERY_URL\}\s+target="_blank"\s+rel="nofollow noopener noreferrer"\s*>\s*\{MPS_RECORD_NUMBER\}\s*<\/a>/
+  );
+  assert.doesNotMatch(source, /\{MPS_RECORD_NUMBER \?/);
+  const icpIndex = source.indexOf("ICP 备案：");
+  const mpsIndex = source.indexOf("{MPS_RECORD_NUMBER}");
+  assert.ok(icpIndex >= 0 && mpsIndex > icpIndex, "公安备案号必须排在 ICP 备案之后");
 });
 
 test("新测试已注册进 npm test 清单", () => {

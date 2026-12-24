@@ -23,6 +23,10 @@ export const SITE_NAME = read(process.env.NEXT_PUBLIC_SITE_NAME) || "线报局";
 export const LEGAL_ENTITY = read(process.env.NEXT_PUBLIC_LEGAL_ENTITY);
 export const CONTACT_EMAIL = read(process.env.NEXT_PUBLIC_CONTACT_EMAIL);
 export const ICP_NUMBER = resolveIcpNumber(process.env.NEXT_PUBLIC_ICP_NUMBER);
+/** 公安备案查询入口，链接按备案号定位到官方查询页 */
+export const MPS_QUERY_URL = "https://beian.mps.gov.cn/#/query/webSearch?code=35040002000293";
+/** 人类 2026-12-24 提供的公安备案号，与 ICP 备案号并列展示 */
+export const MPS_RECORD_NUMBER = "闽公网安备35040002000293号";
 export const GROUP_NUMBER = read(process.env.NEXT_PUBLIC_GROUP_NUMBER);
 export const GROUP_QR_URL = read(process.env.NEXT_PUBLIC_GROUP_QR_URL);
 /**

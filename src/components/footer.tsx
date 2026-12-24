@@ -7,6 +7,8 @@ import {
   ICP_NUMBER,
   ICP_QUERY_URL,
   LEGAL_ENTITY,
+  MPS_QUERY_URL,
+  MPS_RECORD_NUMBER,
   SITE_NAME,
 } from "@/lib/site-config";
 
@@ -52,6 +54,10 @@ export default function Footer() {
           <br />
           <a href={ICP_QUERY_URL} target="_blank" rel="nofollow noopener noreferrer">
             ICP 备案：{ICP_NUMBER}
+          </a>
+          {" · "}
+          <a href={MPS_QUERY_URL} target="_blank" rel="nofollow noopener noreferrer">
+            {MPS_RECORD_NUMBER}
           </a>
           {" · "}
           {LEGAL_ENTITY ? `运营主体：${LEGAL_ENTITY} · ` : ""}© 2026 {SITE_NAME} All Rights Reserved
