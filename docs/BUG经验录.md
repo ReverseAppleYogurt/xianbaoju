@@ -7101,3 +7101,62 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 磁盘：回填后 `/` 仅剩 9.9G（低于 CD `MIN_FREE_GB=12` 门禁），已执行 `docker builder prune -af` + `docker image prune -f` 恢复至 13G；后续 CD 前需持续观察。
 - 残量/对账：约 1.7 万直转帖 + 10 万+短链帖未回填；淘宝无 `relation_id` 归因，佣金只能在阿里妈妈后台按 adzone `116355150401` 报表核对（待人类点击后确认）。
 - 证据（临时脚本区 `artifacts/taobao-live-cont-20261224/`）：`prod-enable-tb-general.*`、`prod-probe-tb-check.*`、`prod-qps-probe-tb.*`、`prod-recreate-active.*`、`prod-tb-dryrun.*`、`prod-tb-apply-small.*`、`prod-tb-backfill-*`、`prod-tb-direct-*`、`prod-tb-fetchtest.*`、`prod-tb-diag.*`、`prod-tb-final-verify.*`；全程脱敏，无凭据值。
+
+## 一百三十九、第三轮全局工程管理 / Bug 扫描：旧「未修清单」大面积已修、PERF-A 索引必须 INDEXED BY 才生效与 docs 合并冲突消解（2026-12-24）
+
+> 用户指令「读取经验记忆，多角色agent继续待办，工程管理，bug扫描」。审计基线 `origin/master=2446792`（与生产 `.deploy-anchor` 一致），本轮收口提交链至 `7988511`（docs 记录分支基于其后并发提交 `36b3087`）。本轮既有只读扫描，也有 3 组 Coder↔Validator 修复与 docs 经验合并；所有生产写操作未做。
+
+### 139.1 开工与多角色契约
+
+- 开工三步：读全局/项目记忆与 `docs/EXPERIENCE-INDEX.md`（按症状只读第 105/119/121/123 章）→ `AGENT-CODING-STANDARD.md` v3.1 与 `docs/HANDOFF.md` → `docs/INDEX.md` → `AGENTS.md` → `constraints.json` → 现场 `handoff-status --check`（红：HANDOFF 落后 26 提交）、`check-constraints` PASS、`experience-index --check` PASS、`validate-agent-task --self-test` 14/14。
+- 契约 `artifacts/agent-tasks/global-audit-20261224/` 6/6 PASS：Reader×6（治理 gov / 安全 sec / 数据性能 data / Web SEO web / 部署运行时 deploy / 独立证伪 falsify）；`artifacts/agent-tasks/global-fixes-20261224/` 6/6 PASS：3 组 Coder↔Validator 互指（data / tb / web），另做 2 次独立复验（PERF-A 收口、测试覆盖登记），Root 调度与终审。
+- 修复阶段文件名独占并行（14 文件互不重叠），全程不提交不改信任根；主 checkout 中途出现并发会话改动（`footer.tsx`/`site-config.ts`/`icp.test.ts`），本轮未触碰。
+
+### 139.2 旧「未修清单」逐条证伪：12/13 已修，两份 Reader 分歧以代码裁决
+
+- 第 121.4 的 13 项在 HEAD `2446792` 逐条回读：匿名两票举报换 UA（已按 IP 前缀派生 HMAC）、验证码 kind 客户端降级、push subscribe 校验、改密吊销、llms/sitemap 截断后过滤、RSS 广告帖（WEB-01 已随 PR #46 合入，非「分支未提交」）、rank 非法 window、sidebar activeSlug、Ranking 缓存、SearchBox 竞态、TbMaterialPicks Suspense 等 12 项已修；仅「匿名换 IP 网段凑两票」仍成立且属产品权衡。
+- 第 123 残余：CON-01/02/05/06 与 trustRootApprovals 续批（17 条，最早 2027-06-30）均已闭环；DEP-04/05 假阳性维持。
+- 两处 Reader 分歧必须直读代码裁决：① `busy_timeout`——reader-falsify 判仍成立，reader-data 判假阳性；实测 `node_modules/better-sqlite3/lib/database.js` 默认 `timeout: 5000`，真因是「旧文档写默认 0」过时，只做显式 pragma 加固；② cron 锁路径——reader-falsify 只查 `/tmp` 与 `/var/tmp` 得「已全迁」，reader-gov 查 `/var/lock` 发现仍有 9 处（`worker-cron.sh` 等），判「代码层部分已修、服务器迁移待人类」。
+
+### 139.3 ING-01 删帖与指纹黑名单：同事务原子化，测试挂载不动信任根
+
+- 现状：`deletePost` 逐条删 8 张子表与 `posts` 但不写 `deleted_fingerprints`，物理删活跃采集源帖会被重新入库；`purgeTrashedAction` 注释明确要求「释放 fingerprint」，`removeAction`/`batchPostAction` 是硬删应拉黑。
+- 修法：`deletePost(id, opts?: { releaseFingerprint?: boolean })` 在同一 `store.compat.raw.transaction` 内读 `posts.fingerprint` → 删 8 张子表与 `posts` → 默认 `INSERT OR IGNORE INTO deleted_fingerprints (fingerprint, reason, deleted_at) VALUES (?, 'admin-delete', stamp())`，`releaseFingerprint:true` 时 `DELETE` 该指纹；事务外 `persist(store)` + `invalidateReadCache()`；`purgeTrashedAction` 显式释放，其余调用默认拉黑，空指纹与重复删除均为安全 no-op。
+- 测试覆盖：新增 `tests/delete-post-fingerprint.test.ts`（3 用例）未列入 `package.json scripts.test`（信任根不可改），按 `tests/migrations-expiry.test.ts` 导入 `perf-indexes.test.ts` 的先例，在该已登记文件顶部 `import "./delete-post-fingerprint.test.ts";`。不能并入 `queries.test.ts`/`ingest.test.ts`（它们设 `DB_PATH` 并静态导入 `db.ts`，同进程会串库）。
+
+### 139.4 PERF-A：覆盖索引 + INDEXED BY，Validator 首轮抓出「纯写放大」
+
+- 新索引 `idx_clicks_rank_window ON link_clicks(created_at, post_id, is_clean)` 放 `POST_DEFAULTS_INDEX_SQL`（开机必执行）。首版只在测试里 `ANALYZE`，独立 Validator 指出生产代码从不执行 ANALYZE，4 种分布自动计划均选旧 `idx_clicks_post_time`，新索引只增加写放大（插入 +26%~46%、页数 +36%~40%），判 `pass=false`。
+- 收口：`rankPosts` 窗口子查询改 `FROM link_clicks INDEXED BY idx_clicks_rank_window`，测试去掉 ANALYZE 依赖；复验无 `sqlite_stat1` 实测 20k 窄窗 1.92×、20k 宽窗 1.11×、200k 窄窗 6.61×、200k 宽窗 2.09×，结果逐行等价，约 19–30 次调用回本。`USE TEMP B-TREE FOR GROUP BY` 仍存在属预期（`created_at` 为范围前缀），但无 `SCAN link_clicks`、无 `FOR ORDER BY`。
+- 教训：任何依赖 `ANALYZE`/统计信息的索引优化，先确认生产是否会生成 `sqlite_stat1`；若不能，必须有 `INDEXED BY` 或改查询结构，否则索引是纯负担。
+
+### 139.5 淘宝转链与 Web 边界修复
+
+- TB-01（P2）：`convertOne` 与 `sendGeneralBatch` 限流失败即丢。新增 `waitTbUnionSlot`（40ms 轮询 `rateLimit("tbunion", qps, 1000)`，上限 `min(1000ms, timeoutMs)`，`qps<=0` 立即失败），返回 true 时槽位已扣，不提高 QPS、不绕过限流、不增加网关请求；新增 4 个用例（含始终失败有界超时且零请求）。
+- TB-05/TB-07（P3）：`affiliate-check.mjs` 的 `ENV_KEYS` 增加 `TB_UNION_ENABLED/METHOD/QPS/TIMEOUT_MS`（只显示未设置或已设置+长度），`--tb-probe` 走 `readTbUnionConfig({allowMissingMethod:true})`（生产默认仍强制 method）；`--limit` 开库前校验正整数且 ≤10000，非法 exit 2。边界记录：Coder 验证探针时用假凭据向 `eco.taobao.com` 发了 1 次合成请求（返回 `code=29 isv.appkey-not-exists`），已如实标注，后续验证避免真实外呼。
+- Web：`openDatabase` 显式 `busy_timeout=5000`；`describePost` 无 facts 时不再把标题当 facts 截掉，长度不超 limit；`layout.tsx` 基于 `x-pathname` 计算 `activeNav` 传给 `<Masthead active>`（`/huodong` `/rank` `/push` `/about` `/help` 与 `/`，非 NAV 路径不高亮）。
+
+### 139.6 工程管理与 docs 合并冲突
+
+- 经验分支 136/137/138 合入：exp137 需三方合并（`merge-base=e0633bc`，真实差异仅 3 个 docs 文件；直接 `git diff master..branch` 会因基线旧显示大量回退，不能据此判断）。exp138 与 master 并行追加导致 `BUG经验录.md`/`EXPERIENCE-INDEX.md` 冲突，按升序保留 136→137→138 并删除冲突标记，再 `experience-index --write` 重生成 130 章 / 55 建议。
+- 治理文档：`handoff-status.mjs --write` 刷新 §1（落后 0），同步 §2 主线锚点；统一 `docs/INDEX.md` 真值指针/本机 node 路径/建议单范围，并把 `docs/人工待办.md` #22/#24 真发状态与 HANDOFF 对齐。
+
+### 139.7 门禁、环境假红与部署时态
+
+- 本地：`npm test` 975→985/985（+10 新断言：删帖 3 + 淘宝 4 + 索引 1 + SEO 2）、`pretest` 41/41、typecheck 与 lint 0 error（4 既有 warn）、改动 14 文件 prettier PASS、check-constraints PASS、check-test-imports 0、git diff --check 0。
+- `verify --full` 本地两处环境假红不改判定器：`format` 红 7 个未改文件是 Windows `core.autocrlf` 检出 CRLF 与 `.prettierrc.json` `endOfLine: lf` 冲突（CI Linux 检出 LF 绿）；`build` 在「Finalizing page optimization」静默 exit 1，清 `NODE_OPTIONS`、单 worker 仍复现，但 BUILD_ID 与全部 manifest 已写出，属本机沙箱环境，交 GitHub Actions 判定。
+- 远端同 SHA `7988511`：CI `51584201849`、Docker `51584201881`、E2E `51584201826`、Security `51584203637` 均 success；CD `51584748679` 快照时为 in_progress（更早 `51584222243` 因纯文档窗口 skipped），随后 success：`.deploy-anchor HEAD=7988511`（`DEPLOYED_AT_UTC=2026-12-24T12:34:30Z`）、active=`ciying-web-g|3001`。部署前生产锚点为 `2446792`（`09:35:33Z`）、active=`ciying-web|3000`、health 200；`/` 磁盘由 13G 降到 11G，部署完成时进一步降到 **9.8G（低于 CD `MIN_FREE_GB=12`）**，构建期间为避免打断未 prune，部署后需立即清理并持续观察。
+
+### 139.8 可迁移判据与残量
+
+1. 旧经验稿的「未修清单」不能照抄：每轮先让独立 Reader 回读 HEAD 逐条分类「已修/假阳性/仍成立/需现场核对」，并用直读代码裁决 Reader 之间的分歧（本轮 busy_timeout 与 `/var/lock` 两处）。
+2. 修复测试不能改 `package.json scripts.test`（信任根）时，用已登记且不设 `DB_PATH`/不静态导入 `db.ts` 的文件做顶层 side-effect import 挂载，并核对既有 DB 测试不被串库。
+3. 索引优化必须核对生产是否会生成统计信息；依赖自动计划的索引在无 `ANALYZE` 时等于写放大，需 `INDEXED BY` 并用无统计信息的 EXPLAIN 断言锁定。
+4. 独立 Validator 的 `pass=false` 要当门禁：首轮抓出的「纯写放大」与「新测试不进 CI」均在提交前收口复验，不把 Coder 自述当验收。
+5. 三方合并前看 `merge-base`：文档分支基线旧时，`diff master..branch` 会把别人的新代码显示成回退；真实差异用 `diff merge-base branch` 看。
+6. 并行追加型文档冲突保持章号升序 append-only（保留既有章节在前、新章追加在后），索引一律脚本重生成，不手改。
+7. 真值指针只留一处：HANDOFF §0/§1 + 服务器 `.deploy-anchor`；INDEX 顶部与表格里的旧锚点必须标注为历史快照，人工待办不再自称单一真值。
+8. 本地 Windows 的 `format` 假红先查换行符（CRLF vs LF）与 `.prettierrc` 的 `endOfLine`，不要为此重写未改文件制造脏 diff；build 静默退出先查 `NODE_OPTIONS`、磁盘、沙箱 finalization，再交 CI/Docker。
+9. 部署时态要写快照：CI/Docker 双绿 ≠ CD 完成 ≠ 生产已切换；CD 在飞时磁盘低于门禁阈值只报告不并发 prune，避免打断构建。
+10. 证据落点：临时区 `artifacts/global-audit-20261224/`（报告、门禁脚本输出、远端 runs 记录）与 `artifacts/agent-tasks/{global-audit-20261224,global-fixes-20261224,exp139-audit-20261224}/`；代码提交 `16e4cfd`（14 文件 +611/-37）、docs `eb5e3bc`/`8f321e9`、治理 `7988511`。
+11. 残量/待人类：CD `51584748679` 已 success（锚点 `7988511`、active=`ciying-web-g|3001`），但服务器 `/` 磁盘已降至 9.8G，需立即 prune 并复核；standby 容器 env；DEP-01 生产独立 Dockerfile/compose 漂移与 HMAC 密钥进 argv、#53、CON-07、无状态登出、DNS rebinding、剩余 9 处 `/var/lock` 迁移、76 worktree/73 已合并分支清理、门禁接线与 trustFiles 扩充（均须先写 `trustRootApprovals`）；淘宝 1.66 万直转 + 11 万短链未回填，联盟结算对账。
