@@ -267,7 +267,7 @@ function generateCases(): GeneratedCase[] {
     const targetForMode = (role: string): string => {
       if (mode === "jd") return `https://pro.jd.com/mall/active/Act${tag}${role}/index.html`;
       if (mode === "tb") return `https://item.taobao.com/item.htm?id=${digits(rand, 12)}`;
-      return `https://mobile.yangkeduo.com/goods.html?goods_id=${digits(rand, 12)}`;
+      return `https://mobile.yangkeduo.com/goods.html?goods_id=${digits(rand, 12)}&goods_sign=SIGNFUZZ${tag}`;
     };
     const targetKnown = targetForMode("In");
     const targetCn3 = targetForMode("Cn");
