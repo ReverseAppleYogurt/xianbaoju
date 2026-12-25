@@ -2586,6 +2586,16 @@ summary:focus-visible,
   padding: 8px 14px;
 }
 
+/* 沿用 .panel-title 外观，但用独立类名，避免 .home-rail 里的 .panel-title 命中多条
+   而破坏 e2e/home.spec.ts:26 对「热门排行」标题的唯一性断言。 */
+.share-panel-title {
+  font-family: var(--font-serif);
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--color-text);
+  letter-spacing: 2px;
+}
+
 .share-bar {
   display: flex;
   flex-wrap: wrap;

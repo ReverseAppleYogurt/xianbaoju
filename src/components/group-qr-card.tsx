@@ -17,7 +17,7 @@ export default function GroupQrCard() {
   return (
     <section className="panel share-panel" aria-label="QQ 群扫码进群">
       <div className="panel-head">
-        <span className="panel-title">扫码进群</span>
+        <span className="share-panel-title">扫码进群</span>
       </div>
       <div className="share-qr">
         {qrSrc ? (

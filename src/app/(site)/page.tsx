@@ -170,7 +170,7 @@ export default async function HomePage({
         <aside className="home-rail" aria-label="热门排行侧栏">
           <section className="panel share-panel" aria-label="分享本站">
             <div className="panel-head">
-              <span className="panel-title">分享本站</span>
+              <span className="share-panel-title">分享本站</span>
             </div>
             <ShareBar
               title="线报局 - 实时线报 · 好价羊毛一网打尽"
