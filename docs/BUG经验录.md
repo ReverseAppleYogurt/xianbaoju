@@ -7160,3 +7160,54 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 9. 部署时态要写快照：CI/Docker 双绿 ≠ CD 完成 ≠ 生产已切换；CD 在飞时磁盘低于门禁阈值只报告不并发 prune，避免打断构建。
 10. 证据落点：临时区 `artifacts/global-audit-20261224/`（报告、门禁脚本输出、远端 runs 记录）与 `artifacts/agent-tasks/{global-audit-20261224,global-fixes-20261224,exp139-audit-20261224}/`；代码提交 `16e4cfd`（14 文件 +611/-37）、docs `eb5e3bc`/`8f321e9`、治理 `7988511`。
 11. 残量/待人类：CD `51584748679` 已 success（锚点 `7988511`、active=`ciying-web-g|3001`），但服务器 `/` 磁盘已降至 9.8G，需立即 prune 并复核；standby 容器 env；DEP-01 生产独立 Dockerfile/compose 漂移与 HMAC 密钥进 argv、#53、CON-07、无状态登出、DNS rebinding、剩余 9 处 `/var/lock` 迁移、76 worktree/73 已合并分支清理、门禁接线与 trustFiles 扩充（均须先写 `trustRootApprovals`）；淘宝 1.66 万直转 + 11 万短链未回填，联盟结算对账。
+## 一百四十、首页与内容页五平台分享按钮 + 首页 QQ 群扫码进群：纯函数单一真值源、E2E 选择器冲突与 CD 重载瞬态竞态（2026-12-25）
+
+> 用户指令「首页、内容页都设立微信、微博、qq、小红书、抖音分享按钮，首页QQ群链接能不能直接换成扫二维码进群。多角色、尽量多agent加速完成」。代码证据锚点 `9df6243`；docs 分支 `docs/exp140-share-qr-20261225`（独立 worktree `xbj-exp140-share-20261225`，基于 `docs/exp139-audit-20261224`，最大章号 139）按升序 append-only 追加第一百四十章，未合并 master。
+
+### 140.1 多角色契约与开工口径
+
+- 契约目录 `artifacts/agent-tasks/share-buttons-20261225/` 共 8 份：2 Reader（UI 结构与测试/门禁现状）+ 3 Coder（share 纯函数与组件、页面接线、smoke/功能地图）+ 3 Validator（分享口径、页面与 CSP、smoke 与文档）。`scripts/validate-agent-task.mjs --dir` 校验 `RESULT files=8 failed=0`。
+- Coder 与 Validator 为不同 agent，写路径按文件隔离；先契约校验再派发，符合「实现（Coder）与校验（Validator）分离」的角色要求，并发加速不牺牲复核独立性。
+
+### 140.2 五平台分享口径与纯函数单一真值源
+
+- `src/lib/share.ts` 为纯函数单一真值源，导出 `SharePlatform` / `SHARE_PLATFORMS` / `withShareUtm` / `buildShareActions`，首页与内容页共用，不各自拼 URL。
+- 微博 open 链接 `https://service.weibo.com/share/share.php`，QQ open 链接 `https://connect.qq.com/widget/shareqq/index.html`；微信、小红书、抖音无公开通用第三方网页分享 URL，采用 `mode:"copy"` 复制「标题 + 链接」并给出提示，不伪造分享跳转链接。
+- 所有分享链接统一由 `withShareUtm` 注入 `utm_source=<platform>`、`utm_medium=site|post`、`utm_campaign=share`；首页为 `site`，内容页为 `post`。
+- 非法 URL（`javascript:`、相对路径、空串等）返回 `""`，不产出危险链接；安全收敛留在纯函数层，组件只消费 `buildShareActions` 结果。
+
+### 140.3 客户端组件、扫码进群卡片与页面接线
+
+- `src/components/share-bar.tsx` 为 `"use client"`，每按钮带 `data-share=<platform>` 与 `aria-label`；open 类型用 `<a target="_blank" rel="nofollow noopener noreferrer">`；copy 类型用 `navigator.clipboard.writeText`，降级 hidden textarea + `document.execCommand("copy")`；点击后给 1600ms「已复制」反馈并清理定时器。url 为空时挂载后以 `queueMicrotask` 回退 `window.location.href`，SSR 首屏不写 `window`。
+- 因此 SSR HTML 只含 5 个 `data-share`，`utm_source` 在 hydration 后才生成：SSR 断言只能查 `data-share`，不能查 `utm_source`。
+- `src/components/group-qr-card.tsx` 为 Server Component，复用 `groupQrImageSrc(GROUP_QR_IMAGE)`、`isSameOriginGroupQr`、`imgProxyUrl` 清洗链以符合 CSP `img-src 'self' data:`，同源直出；标题用独立 `.share-panel-title`「扫码进群」；`<img src={qrSrc} alt="线报局 QQ 群加群二维码" width={160} height={160} loading="lazy" />` 前加 `eslint-disable-next-line @next/next/no-img-element`；无 src 不渲染破图。
+- `src/app/(site)/page.tsx` 右栏插入「分享本站」ShareBar 与 `<GroupQrCard />`；`src/app/(site)/p/[id]/page.tsx` 把原 `ShareButton` 换成 `<ShareBar ... utmMedium="post" className="share-bar-inline" />`，description 用 `jsonLdDescription`（`PostDetail` 无 `excerpt`）。
+- `src/components/footer.tsx` 群外链分支改为 `<Link href="/about/group">扫码进群</Link>`，不输出原始群外链；`src/app/globals.css` 新增 `.share-panel` / `.share-bar` / `.share-bar-inline` / `.share-qr`，`.home-rail` 补 max-height + overflow-y auto 且 ≤1060px 复位。
+
+### 140.4 测试、功能地图与 E2E 唯一性冲突修复
+
+- `tests/share-buttons.test.ts` 共 7 用例，覆盖纯函数与源码结构；追加进 `package.json scripts.pretest`（`scripts.test` 信任根逐字未改）。`scripts/smoke.mjs` 对 `/` 与 `/p/<id>` 断言 5 个 `data-share`，对 `/` 断言二维码 alt。`docs/features/home.md` 与 `docs/features/post-detail.md` 同步；`home.md` 不变量 13 注明新用户指令覆盖旧「二维码只在 /about/group」口径。
+- E2E 冲突：`3705ba7` 的 E2E `51757993827` 失败 1/50，报错 `strict mode violation: locator('.home-rail').locator('.panel-title') resolved to 3 elements`，新右栏卡片复用 `.panel-title` 破坏了 `e2e/home.spec.ts:26` 的唯一性断言。
+- 修复：右栏卡片标题改用独立 `.share-panel-title`（外观复制 `.panel-title`），提交 `9df6243`，未改 E2E 断言。同 SHA 远端全绿：CI `51759473948` / Docker `51759474024` / E2E `51759473983` / Security audit `51759474000` 均 success。
+
+### 140.5 CD 首次失败重跑与真机验收
+
+- CD 首次 `51759943113` 于 `2026-12-25T09:11:22Z` 报 `FAIL home=000` 并 2 秒内回滚。`deploy/scheduled-deploy.sh:271` 的 `nginx -s reload` notice 与失败同一秒，脚本顺序显示的 `front door health` 与 `app health` 已通过（无对应 fail 日志），nginx error.log 仅 `signal process started`、无 upstream 错误，据此**推断**为重载瞬间 worker 切换导致的 `curl -m 8` 空响应瞬态竞态，非 `9df6243` 代码缺陷（错误日志未直接证明，属间接佐证）。
+- 磁盘处置：首次 `DISK_PREFLY free=10GB` → conservative prune 13GB；重跑前主动 prune 观察到 14GB（手动 prune 输出未单独落盘，重跑 CD 的 `DISK_PREFLY free=13GB`）。以 `workflow_dispatch` 指定 SHA `9df6243...` 重跑 CD `51761637065` success（`DEPLOY_START 09:21:57Z` / `DEPLOY_OK 09:24:09Z window=132s active=ciying-web-g:3001`）。
+- 证据包 `cd-51761637065.zip`：`deploy_rc=0 collect_rc=0`、target/last/anchor/manifest/runner 五处 SHA 一致、`verify-deployment` `RESULT: PASS`；生产 `.deploy-anchor`=`HEAD=9df624358ac6a0116e2aa1b9aa1cd715f21ed34c DEPLOYED_AT_UTC=2026-12-25T09:25:45Z SOURCE=cd-9df624358ac6a0116e2aa1b9aa1cd715f21ed34c`。
+- 真机验收：SSR `/` 与 `/p/586894` 均 5/5 `data-share`、`.share-panel-title` 生效、二维码 alt 1 处、页脚「扫码进群」1 处、`qm.qq.com` 0 处；浏览器 hydration 后 5 按钮全 enabled，微博/QQ 官方 URL 带 `utm_source`/`utm_medium=site|post`，微信/小红书/抖音为复制按钮，点击「分享到微信」MutationObserver 观测到「已复制」→1600ms 后恢复「微信」；二维码 `/group-qr.jpg` 加载完成 `naturalWidth=607`；active 3001 与 nginx `/api/health` 均 200；部署后磁盘 11G（低于 CD `MIN_FREE_GB=12`，下次 CD 前需 prune）。
+
+### 140.6 可迁移判据
+
+1. 无公开通用网页分享 URL 的平台（微信/小红书/抖音）用复制「标题 + 链接」+ 提示，不伪造分享链接；有官方 URL 的微博/QQ 才走 open，UTM 统一在纯函数注入，非法 URL 一律返回空串。
+2. SSR 首屏不写 `window`；url 为空时挂载后 `queueMicrotask` 回退 `window.location.href`，UTM 在客户端生成，故 SSR 断言只能查 `data-share` 而不能查 `utm_source`。
+3. 新右栏卡片勿复用既有 E2E 唯一性选择器类（如 `.panel-title`），改用独立类名（`.share-panel-title`）避开 strict mode violation，不删改 E2E 断言。
+4. 二维码复用同源 / `imgProxyUrl` 清洗链以合 CSP `img-src 'self' data:`，无 src 不渲染破图，页脚群外链改站内「扫码进群」入口。
+5. CD `home=000` 若与 `nginx -s reload` 同秒且前两项 health 通过、nginx 无 upstream 报错，属重载瞬态竞态，按指定 SHA 重跑 CD 并核对五处 SHA 对齐，不擅改 root 信任脚本；复发应提建议单给人类在 home 探针加重试。
+6. CD 构建后磁盘回落易低于 12G，部署前先保守 prune（本轮 10GB → 13GB → 14GB，部署后 11G）。
+
+### 140.7 证据与残量
+
+- 证据（临时脚本区 `artifacts/share-buttons-20261225/`）：`prod-diag.sh` / `.out.txt`、`prod-incident-probe.sh` / `.out.txt`、`prod-accept.sh` / `.out.txt`、`cd-fail-9df.log`、`cd-51761637065.zip` 与 `cd-51761637065/`、`acceptance-summary.md`；角色契约 `artifacts/agent-tasks/share-buttons-20261225/`（8 份）。
+- 证据锚点 `9df6243`；docs 分支 `docs/exp140-share-qr-20261225` 基于 exp139 追加、未合并 master。
+- 残量/待人类：① 生产磁盘 11G 低于 CD `MIN_FREE_GB=12`，下次 CD 前需 prune；② `deploy/scheduled-deploy.sh` 重载瞬时竞态未加重试，留给人类建议单，AI 不擅改 root 信任脚本；③ 本章门禁结果见 `artifacts/share-buttons-20261225/exp140-gates.txt`。
