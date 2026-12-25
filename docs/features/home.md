@@ -3,7 +3,7 @@
 ## 入口
 
 - 路由：`src/app/(site)/page.tsx`（`export const dynamic = "force-dynamic"`，`page.tsx:12`）
-- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/时间段/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位 + 行尾操作菜单）、`pagination.tsx`（数字分页）、`ranking.tsx`（右侧热门排行，前 10）、`back-to-top.tsx`（站点 layout 挂载：滚动超过 400px 后在右下角固定显示，点击平滑回顶）
+- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/时间段/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位 + 行尾操作菜单）、`pagination.tsx`（数字分页）、`ranking.tsx`（右侧热门排行，前 10）、`share-bar.tsx`（5 平台分享栏）、`group-qr-card.tsx`（右栏 QQ 群扫码进群卡片）、`back-to-top.tsx`（站点 layout 挂载：滚动超过 400px 后在右下角固定显示，点击平滑回顶）
 - 数据层：`src/lib/queries.ts` → `listPosts`（`:101`，未缓存实现 `:116`）、`getChannels`（`:67`）、`getPlatforms`（`:89`）、`getActiveAds`（`:1005`）、`rankPosts`（`:385`，15s 缓存）
 - 行转换：`src/lib/feed-items.ts` 的 `toFeedItems`；URL 解析/拼装：`src/lib/post-filters.ts`
 
@@ -19,7 +19,7 @@ npm run seo:audit          # 首页元信息、sitemap、robots、JSON-LD 结构
 
 1. **默认列表排序为 `p.is_pinned DESC, monetizable DESC, p.published_at DESC, p.id DESC`**（`queries.ts` 的 `feedSelect` / `postOrderBy`）：置顶仍最高；`monetizable=1` 表示存在我方转链（`post_links.provider <> ''`，与详情页 `clicks_monetized` 同口径），这类帖子排在普通帖之前，组内按发布时间 / id 倒序。显式价格排序保留价格为主键、全文检索保留相关度 `hits.score` 为主键，转链只作次级键，不覆盖用户主动选择的排序语义。SSE 增量与轮询结果经 `mergeFeedItems` 按同一口径插入（字段由 `toFeedItems` 与 `FeedEvent` 透传）。任何文档/文案不得写成「纯按发布时间倒序」。
 2. **每页 50 条**（`PAGE_SIZE = 50`，`queries.ts:43`），页码参数名 `page`，页码上限 200（`:127`、`:200`）。改这两个数字必须同步 `tests/paging.test.ts` 与分页组件断言。
-3. **首页是零图单行 SSR**：`Feed` 不渲染缩略图；`post_images` 只服务详情页。恢复首页配图会直接拉低 LCP 与首屏条数。
+3. **首页是零图单行 SSR**：`Feed` 不渲染缩略图；`post_images` 只服务详情页。恢复首页配图会直接拉低 LCP 与首屏条数。群二维码在右栏（非 Feed），不破坏本条不变量。
 4. **频道横栏只显示前 16 个 `post_count > 0` 的频道**（`page.tsx:85`）。
 5. **广告位最多插 1 条，且在 Feed 内**（`page.tsx:83`、`:122`；`feed.tsx:465-478`）。`?hideAds=1` 时必须整条消失。
 6. **JSON-LD 必须带 nonce**（`page.tsx:87-102`），序列化只走 `jsonLdSafe`。手写 `<script type="application/ld+json">` 会被 CSP 拦掉。
@@ -29,6 +29,7 @@ npm run seo:audit          # 首页元信息、sitemap、robots、JSON-LD 结构
 10. **首页右侧热门排行固定前 10**：`page.tsx` 传 `limit={10}`，`ranking.tsx` 按 `limit` 裁展示；数据源 `rankPosts("1h")`（15s 缓存），查询失败降级为空不拖垮首页。切 1h/3h/6h 走 `/api/rank`，仍只显示前 10。桌面 ≥1061px 贴右 sticky（栏宽 `clamp(260px, 22vw, 300px)`），≤1060px 落到列表下方。
 11. **首页独立淘宝物料位**：`Feed` 与 `Pagination` 之后（首页信息流最底部）挂载 `TbMaterialPicks`（`materialSlotForCategory(filters.category) ?? defaultMaterialSlot()`，`limit=8`，`rotationKey=home:<page>`，`hideAds` 时整块不渲染，未配置 `TB_MATERIAL_ENABLED`/`TB_MATERIAL_METHOD` 零请求零输出，只传固定白名单词/类目，绝不传搜索词或用户输入）；它与 Feed 内 admin 推广位相互独立，不改变「首页 Feed 零图单行」不变量 3。
 12. **时间段筛选按发布时间下推 SQL**：`dateFrom` / `dateTo` 只接受真实日历日期 `YYYY-MM-DD`（站点时区；非法/空白按不限制，起止反转自动交换），按 `p.published_at` 含首尾整天过滤（`dateFrom 00:00:00` ～ `dateTo 23:59:59`，参数化占位符，不拼接用户输入）；`includeExpired` 等其他查询不受影响；时间段生效时 `ftsUnsupportedFilter` 强制「搜索词 + 时间段」回退 LIKE 分支，避免 FTS 分支只带过期截止、静默丢掉发布时间条件。频道页订阅表单以 hidden 透传这两个字段。
+13. **首页右栏挂载 5 平台分享栏（微信/微博/QQ/小红书/抖音）与 QQ 群扫码进群二维码卡片；页脚原外部群链接改为指向 /about/group 的扫码进群入口；二维码复用 groupQrImageSrc/isSameOriginGroupQr/imgProxyUrl 清洗链，默认 public/group-qr.jpg；此为新用户指令覆盖旧『二维码只在 /about/group』口径**。Feed 零图单行不变量 3 不变（二维码在右栏，不在 Feed）。
 
 ## 已知坑
 

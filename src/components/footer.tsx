@@ -32,19 +32,13 @@ export default function Footer() {
               {channels.map((channel, index) => (
                 <span key={channel.kind}>
                   {index > 0 ? " · " : ""}
-                  {channel.label}：
-                  {channel.href ? (
-                    <a
-                      href={channel.href}
-                      target={channel.kind === "groupLink" ? "_blank" : undefined}
-                      rel={
-                        channel.kind === "groupLink" ? "nofollow noopener noreferrer" : undefined
-                      }
-                    >
-                      {channel.value}
-                    </a>
+                  {channel.kind === "groupLink" ? (
+                    <Link href="/about/group">扫码进群</Link>
                   ) : (
-                    channel.value
+                    <>
+                      {channel.label}：
+                      {channel.href ? <a href={channel.href}>{channel.value}</a> : channel.value}
+                    </>
                   )}
                 </span>
               ))}

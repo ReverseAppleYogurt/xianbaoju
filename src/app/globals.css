@@ -519,6 +519,8 @@ ol {
   grid-row: 1;
   position: sticky;
   top: calc(var(--header-height) + 20px);
+  max-height: calc(100vh - var(--header-height) - 40px);
+  overflow-y: auto;
 }
 
 .home-rail .panel-head {
@@ -572,6 +574,8 @@ ol {
 
   .home-rail {
     position: static;
+    max-height: none;
+    overflow-y: visible;
     margin-top: 22px;
   }
 }
@@ -2568,4 +2572,57 @@ summary:focus-visible,
   .post-gallery-item.is-lead img {
     max-height: 300px;
   }
+}
+
+/* ============================================================
+   Share bar & QR card —— 分享按钮组与扫码进群卡片
+   ============================================================ */
+
+.share-panel {
+  margin-bottom: 14px;
+}
+
+.share-panel .panel-head {
+  padding: 8px 14px;
+}
+
+.share-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+}
+
+.share-bar-inline {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.share-qr {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 14px;
+  font-size: 12px;
+  color: var(--color-text-secondary);
+  text-align: center;
+}
+
+.share-qr img {
+  display: block;
+  width: 160px;
+  height: 160px;
+  max-width: 100%;
+  object-fit: contain;
+  border: 1px solid var(--line);
+  border-radius: var(--radius-md);
+  background: #fff;
+}
+
+.share-qr a {
+  color: var(--color-primary);
 }

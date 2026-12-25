@@ -4,6 +4,7 @@
 
 - 路由：`src/app/(site)/p/[id]/page.tsx`（`dynamic = "force-dynamic"`，`:24`）
 - 同目录：`actions.ts`（点赞/收藏等 Server Action）、`comment-form.tsx`、`loading.tsx`
+- 分享栏：`src/components/share-bar.tsx`（`ShareBar`，替代原 `ShareButton` / 通用「分享本文」按钮）。详情页操作区在「复制链接」之后、「收藏」之前提供 5 平台分享按钮（微信/微博/QQ/小红书/抖音）：微博/QQ 走官方分享跳转，微信/小红书/抖音复制链接并给出提示；UTM 按平台 id 区分（`utm_source` 带平台 id），原通用「分享本文」按钮由平台栏替代。
 - 详情页操作区只保留登录态服务端收藏（`toggleFavoriteAction` → `/favorites`），未登录点击跳转登录；原来的游客「标记兴趣」（`star-button.tsx`，写 localStorage）已移除，旧的本机星标不会自动迁移到收藏；外链直接用 `<a target="_blank" rel="nofollow ...">` 打开，已移除「即将离开本站」确认弹层。
 - 登录用户打开详情页会调用 `markRead(user.id, post.id)` 写入浏览足迹（`/footprints`），游客不写；足迹写失败被 catch 掉，不影响正文渲染。详见 `footprints.md`。
 - 数据：`src/lib/queries.ts` 的 `getPost`（`:226-258`）、`getComments`（`:260-268`）、`getRelated`、`isFavorited`

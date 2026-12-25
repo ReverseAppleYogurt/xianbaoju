@@ -60,6 +60,8 @@ const ROUTES = [
   ["/c/__missing__", 404],
 ];
 
+const SHARE_PLATFORMS = ["wechat", "weibo", "qq", "xiaohongshu", "douyin"];
+
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "xianbaoju-smoke-"));
 const dbPath = path.join(tmpDir, "smoke.db");
 const srcDb = path.join(process.cwd(), "data", "zhxb.db");
@@ -161,6 +163,34 @@ for (const [route, expected] of ROUTES) {
         console.log(`✗ ${route}  x-robots-tag=${robots ?? "(missing)"} (期望 noindex, nofollow)`);
       } else {
         console.log(`✓ ${route}  x-robots-tag: noindex, nofollow`);
+      }
+    }
+    // 首页与详情页复用同一份响应文本，断言 5 平台分享栏与首页群二维码（不额外发请求、不依赖真实 DB 内容）
+    if (route === "/" || route.startsWith("/p/")) {
+      const html = await res.text();
+      const shareHits = [
+        ...html.matchAll(/data-share="(wechat|weibo|qq|xiaohongshu|douyin)"/g),
+      ].map((m) => m[1]);
+      const sharePlatforms = new Set(shareHits);
+      const shareOk =
+        shareHits.length === SHARE_PLATFORMS.length &&
+        SHARE_PLATFORMS.every((p) => sharePlatforms.has(p));
+      if (!shareOk) {
+        failed++;
+        console.log(
+          `✗ ${route}  分享按钮: ${shareHits.length}/${SHARE_PLATFORMS.length} (平台: ${[...sharePlatforms].join(",") || "无"})`
+        );
+      } else {
+        console.log(`✓ ${route}  分享按钮: 5/5`);
+      }
+      if (route === "/") {
+        const qrOk = html.includes('alt="线报局 QQ 群加群二维码"');
+        if (!qrOk) {
+          failed++;
+          console.log('✗ /  群二维码: 未渲染 (缺少 alt="线报局 QQ 群加群二维码")');
+        } else {
+          console.log("✓ /  群二维码: 已渲染");
+        }
       }
     }
   } catch (err) {

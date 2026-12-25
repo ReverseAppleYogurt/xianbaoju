@@ -6,7 +6,7 @@ import { notFound } from "next/navigation";
 import CopyButton from "@/components/copy-button";
 import PostGallery from "@/components/post-gallery";
 import PostDwellTracker from "@/components/post-dwell-tracker";
-import ShareButton from "@/components/share-button";
+import ShareBar from "@/components/share-bar";
 import TbMaterialPicks from "@/components/tb-material-picks";
 import { getComments, getPost, getRelated, isFavorited, markRead, rankPosts } from "@/lib/queries";
 import { renderContent } from "@/lib/html";
@@ -369,7 +369,13 @@ export default async function PostPage({
           <CopyButton text={post.title} label="复制标题" />
           {/* 复制站内 /go：只有可结算主 CTA 才排到 primary[0]，走它才能保留我方归因；原链只在「原文」入口提供。 */}
           {link ? <CopyButton text={`${SITE_URL}/go/${link.id}`} label="复制链接" /> : null}
-          <ShareButton title={post.title} url={postUrl} utmSource="share" utmMedium="post" />
+          <ShareBar
+            title={post.title}
+            url={postUrl}
+            description={jsonLdDescription}
+            utmMedium="post"
+            className="share-bar-inline"
+          />
           <form action={toggleFavoriteAction}>
             <input type="hidden" name="postId" value={post.id} />
             <button className={`btn${favorited ? " btn-brand" : ""}`} type="submit">

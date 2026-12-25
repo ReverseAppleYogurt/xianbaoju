@@ -5,8 +5,10 @@ import { headers } from "next/headers";
 import ChannelBar from "@/components/channel-bar";
 import Feed from "@/components/feed";
 import FilterBar from "@/components/filter-bar";
+import GroupQrCard from "@/components/group-qr-card";
 import Pagination from "@/components/pagination";
 import Ranking from "@/components/ranking";
+import ShareBar from "@/components/share-bar";
 import TbMaterialPicks from "@/components/tb-material-picks";
 import {
   getActiveAds,
@@ -166,10 +168,21 @@ export default async function HomePage({
         </div>
 
         <aside className="home-rail" aria-label="热门排行侧栏">
+          <section className="panel share-panel" aria-label="分享本站">
+            <div className="panel-head">
+              <span className="panel-title">分享本站</span>
+            </div>
+            <ShareBar
+              title="线报局 - 实时线报 · 好价羊毛一网打尽"
+              url={SITE_URL ? `${SITE_URL}/${postFilterQuery(filters)}` : ""}
+              utmMedium="site"
+            />
+          </section>
           <Ranking initial={rank.slice(0, 10)} limit={10} />
           <Link href="/rank/1h" className="rank-more">
             查看完整排行 →
           </Link>
+          <GroupQrCard />
         </aside>
       </div>
     </>
