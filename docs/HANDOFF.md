@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=8583fc7 branch=master generated=2026-12-26T05:02:58.798Z -->
-- 采集时间：`2026-12-26T05:02:58.798Z`
-- 采集时 HEAD：`8583fc7`（分支 `master`，上游 `origin/master`，ahead 2 / behind 0）
-- 工作树：35 个改动（M deploy/digest/send-digest.mjs、 M deploy/discount-digest/send-discount-digest.mjs、 M deploy/health-cron.sh、 M deploy/low-price-digest/send-low-price-digest.mjs、 M deploy/prune-noimage-cron.sh、 M deploy/worker-cron.sh、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md …）
+<!-- head=1828633 branch=master generated=2026-12-26T05:17:40.851Z -->
+- 采集时间：`2026-12-26T05:17:40.851Z`
+- 采集时 HEAD：`1828633`（分支 `master`，上游 `origin/master`，ahead 3 / behind 0）
+- 工作树：0 个改动（干净）
 - 本地最新验证：`artifacts/verify-20261225-110340.json` mode=`full` ok=`false` commit=无锚点（环境失败？）；失败步骤：build-context(1)、format(1)、build(1)
 - 最近提交：
+  - `1828633` 2026-12-26 13:17:32 +0800 fix(audit): close admin/digest/backup/rate-limit defects and merge experience 139-140
   - `8583fc7` 2026-12-26 12:41:53 +0800 docs(exp140): 五平台分享栏与扫码进群、E2E 选择器冲突与 CD 重载瞬态竞态
   - `427e5ce` 2026-12-26 12:41:53 +0800 docs(exp139): third-round global audit and PERF-A INDEXED BY notes
   - `9df6243` 2026-12-25 16:53:46 +0800 fix(share): 右栏标题改用独立类名，避免与热门排行 E2E 选择器冲突
   - `3705ba7` 2026-12-25 16:48:45 +0800 feat(share): 首页与详情页五平台分享栏，首页群链接改为扫码进群
-  - `8d92523` 2026-12-25 11:44:37 +0800 test(guard): 纳入全部测试文件并修复拼多多夹具，新增覆盖率护栏
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
