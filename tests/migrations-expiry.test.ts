@@ -7,6 +7,8 @@ import "./perf-indexes.test.ts";
 // ING-01 回归同理：package.json scripts.test 为信任根，本文件不设 DB_PATH、不静态导入 db.ts，
 // 挂载独立测试文件让 npm test 覆盖 deletePost 与 deleted_fingerprints 同事务写入。
 import "./delete-post-fingerprint.test.ts";
+// 站点二维码契约同理：独立文件不列入 package.json scripts.test 信任根，挂到本入口保证 npm test 实际执行。
+import "./site-qr.test.ts";
 
 import { MIGRATIONS, runMigrations } from "../src/lib/migrations.ts";
 import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "../src/lib/schema.ts";

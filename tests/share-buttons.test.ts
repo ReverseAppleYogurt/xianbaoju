@@ -179,3 +179,37 @@ test("ShareBar 源码契约：data-share / noopener / 复制反馈与 CSP 安全
   assert.ok(lib.includes('parsed.protocol !== "http:" && parsed.protocol !== "https:"'));
   assert.ok(lib.includes('utm_campaign", "share"'));
 });
+
+test("首页右栏源码顺序：Ranking → rank-more → 分享面板（含 SiteQrCard）→ GroupQrCard", () => {
+  const page = readSrc("src/app/(site)/page.tsx");
+  const idxRanking = page.indexOf("<Ranking");
+  const idxRankMore = page.indexOf('className="rank-more"');
+  const idxShare = page.indexOf('aria-label="分享本站"');
+  const idxSiteQr = page.indexOf("<SiteQrCard />");
+  const idxGroup = page.indexOf("<GroupQrCard />");
+
+  assert.ok(idxRanking >= 0, "首页缺少 <Ranking");
+  assert.ok(idxRankMore > idxRanking, "rank-more 必须位于 Ranking 之后");
+  assert.ok(idxShare > idxRanking, "分享面板必须位于 Ranking 之后");
+  assert.match(
+    page,
+    /<Ranking\b[^>]*\/>\s*<Link\b[^>]*className="rank-more"/,
+    "rank-more 应紧跟 Ranking"
+  );
+  assert.ok(idxSiteQr > idxShare, "分享面板内必须含 <SiteQrCard />");
+  const panelEnd = page.indexOf("</section>", idxShare);
+  assert.ok(panelEnd > idxShare && idxSiteQr < panelEnd, "SiteQrCard 应位于分享面板 section 内");
+  assert.ok(idxGroup > idxShare, "GroupQrCard 必须位于分享面板之后");
+});
+
+test("SiteQrCard 源码契约：站点二维码直出且无群二维码文案与危险写法", () => {
+  const card = readSrc("src/components/site-qr-card.tsx");
+
+  assert.ok(card.includes("siteQrDataUrl()"), "必须调用 siteQrDataUrl()");
+  assert.ok(card.includes('alt="扫码打开线报局首页"'), "alt 必须固定为扫码打开线报局首页");
+  assert.ok(card.includes("SITE_QR_URL"), "必须使用 SITE_QR_URL");
+  assert.ok(!card.includes(".panel-title"), "不得使用 .panel-title");
+  assert.ok(!card.includes("线报局 QQ 群加群二维码"), "不得混入群二维码 alt 文案");
+  assert.ok(!/<script[\s>]/i.test(card), "不得含 <script>");
+  assert.ok(!/style=\{\{|\.style\.|\sstyle="/.test(card), "不得含内联 style");
+});

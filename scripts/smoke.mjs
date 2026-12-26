@@ -191,6 +191,54 @@ for (const [route, expected] of ROUTES) {
         } else {
           console.log("✓ /  群二维码: 已渲染");
         }
+        const siteQrAltOk = html.includes('alt="扫码打开线报局首页"');
+        if (!siteQrAltOk) {
+          failed++;
+          console.log('✗ /  首页二维码: 未渲染 (缺少 alt="扫码打开线报局首页")');
+        } else {
+          console.log("✓ /  首页二维码: 已渲染");
+        }
+        // 首页二维码是 data:image/svg+xml，站点 URL 编进 QR 矩阵，SVG 文本不含明文链接
+        const svgDataUrls = [...html.matchAll(/data:image\/svg\+xml,([^"\s]+)/g)].map((m) => m[1]);
+        let siteQrSvgOk = false;
+        for (const raw of svgDataUrls) {
+          try {
+            const svg = decodeURIComponent(raw);
+            if (
+              svg.startsWith("<svg ") &&
+              svg.includes('aria-label="扫码打开线报局首页"') &&
+              svg.includes("<path ")
+            ) {
+              siteQrSvgOk = true;
+              break;
+            }
+          } catch {
+            /* 忽略非法编码 */
+          }
+        }
+        if (svgDataUrls.length === 0 || !siteQrSvgOk) {
+          failed++;
+          console.log(
+            '✗ /  首页二维码 SVG: 未渲染 (缺少含 aria-label="扫码打开线报局首页" 与 <path> 的 SVG data URL)'
+          );
+        } else {
+          console.log("✓ /  首页二维码 SVG: 已渲染");
+        }
+        const siteQrLinkOk = html.includes('<a href="https://xianbaoju.com/"');
+        if (!siteQrLinkOk) {
+          failed++;
+          console.log('✗ /  首页二维码直达链接: 未渲染 (缺少 <a href="https://xianbaoju.com/")');
+        } else {
+          console.log("✓ /  首页二维码直达链接: https://xianbaoju.com/");
+        }
+        const rankIdx = html.indexOf('aria-label="热门排行"');
+        const shareIdx = html.indexOf('aria-label="分享本站"');
+        if (rankIdx === -1 || shareIdx === -1 || rankIdx >= shareIdx) {
+          failed++;
+          console.log(`✗ /  右栏顺序: 热门排行(${rankIdx}) 应在 分享本站(${shareIdx}) 之前`);
+        } else {
+          console.log("✓ /  右栏顺序: 热门排行 → 分享本站");
+        }
       }
     }
   } catch (err) {

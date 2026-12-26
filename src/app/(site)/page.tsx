@@ -9,6 +9,7 @@ import GroupQrCard from "@/components/group-qr-card";
 import Pagination from "@/components/pagination";
 import Ranking from "@/components/ranking";
 import ShareBar from "@/components/share-bar";
+import SiteQrCard from "@/components/site-qr-card";
 import TbMaterialPicks from "@/components/tb-material-picks";
 import {
   getActiveAds,
@@ -168,6 +169,10 @@ export default async function HomePage({
         </div>
 
         <aside className="home-rail" aria-label="热门排行侧栏">
+          <Ranking initial={rank.slice(0, 10)} limit={10} />
+          <Link href="/rank/1h" className="rank-more">
+            查看完整排行 →
+          </Link>
           <section className="panel share-panel" aria-label="分享本站">
             <div className="panel-head">
               <span className="share-panel-title">分享本站</span>
@@ -177,11 +182,8 @@ export default async function HomePage({
               url={SITE_URL ? `${SITE_URL}/${postFilterQuery(filters)}` : ""}
               utmMedium="site"
             />
+            <SiteQrCard />
           </section>
-          <Ranking initial={rank.slice(0, 10)} limit={10} />
-          <Link href="/rank/1h" className="rank-more">
-            查看完整排行 →
-          </Link>
           <GroupQrCard />
         </aside>
       </div>

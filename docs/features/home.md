@@ -3,7 +3,7 @@
 ## 入口
 
 - 路由：`src/app/(site)/page.tsx`（`export const dynamic = "force-dynamic"`，`page.tsx:12`）
-- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/时间段/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位 + 行尾操作菜单）、`pagination.tsx`（数字分页）、`ranking.tsx`（右侧热门排行，前 10）、`share-bar.tsx`（5 平台分享栏）、`group-qr-card.tsx`（右栏 QQ 群扫码进群卡片）、`back-to-top.tsx`（站点 layout 挂载：滚动超过 400px 后在右下角固定显示，点击平滑回顶）
+- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/时间段/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位 + 行尾操作菜单）、`pagination.tsx`（数字分页）、`ranking.tsx`（右侧热门排行，前 10）、`share-bar.tsx`（5 平台分享栏）、`site-qr-card.tsx`（右栏扫码直达 https://xianbaoju.com/ 的 SVG 二维码）、`group-qr-card.tsx`（右栏 QQ 群扫码进群卡片）、`back-to-top.tsx`（站点 layout 挂载：滚动超过 400px 后在右下角固定显示，点击平滑回顶）
 - 数据层：`src/lib/queries.ts` → `listPosts`（`:101`，未缓存实现 `:116`）、`getChannels`（`:67`）、`getPlatforms`（`:89`）、`getActiveAds`（`:1005`）、`rankPosts`（`:385`，15s 缓存）
 - 行转换：`src/lib/feed-items.ts` 的 `toFeedItems`；URL 解析/拼装：`src/lib/post-filters.ts`
 
@@ -29,7 +29,7 @@ npm run seo:audit          # 首页元信息、sitemap、robots、JSON-LD 结构
 10. **首页右侧热门排行固定前 10**：`page.tsx` 传 `limit={10}`，`ranking.tsx` 按 `limit` 裁展示；数据源 `rankPosts("1h")`（15s 缓存），查询失败降级为空不拖垮首页。切 1h/3h/6h 走 `/api/rank`，仍只显示前 10。桌面 ≥1061px 贴右 sticky（栏宽 `clamp(260px, 22vw, 300px)`），≤1060px 落到列表下方。
 11. **首页独立淘宝物料位**：`Feed` 与 `Pagination` 之后（首页信息流最底部）挂载 `TbMaterialPicks`（`materialSlotForCategory(filters.category) ?? defaultMaterialSlot()`，`limit=8`，`rotationKey=home:<page>`，`hideAds` 时整块不渲染，未配置 `TB_MATERIAL_ENABLED`/`TB_MATERIAL_METHOD` 零请求零输出，只传固定白名单词/类目，绝不传搜索词或用户输入）；它与 Feed 内 admin 推广位相互独立，不改变「首页 Feed 零图单行」不变量 3。
 12. **时间段筛选按发布时间下推 SQL**：`dateFrom` / `dateTo` 只接受真实日历日期 `YYYY-MM-DD`（站点时区；非法/空白按不限制，起止反转自动交换），按 `p.published_at` 含首尾整天过滤（`dateFrom 00:00:00` ～ `dateTo 23:59:59`，参数化占位符，不拼接用户输入）；`includeExpired` 等其他查询不受影响；时间段生效时 `ftsUnsupportedFilter` 强制「搜索词 + 时间段」回退 LIKE 分支，避免 FTS 分支只带过期截止、静默丢掉发布时间条件。频道页订阅表单以 hidden 透传这两个字段。
-13. **首页右栏挂载 5 平台分享栏（微信/微博/QQ/小红书/抖音）与 QQ 群扫码进群二维码卡片；页脚原外部群链接改为指向 /about/group 的扫码进群入口；二维码复用 groupQrImageSrc/isSameOriginGroupQr/imgProxyUrl 清洗链，默认 public/group-qr.jpg；此为新用户指令覆盖旧『二维码只在 /about/group』口径**。Feed 零图单行不变量 3 不变（二维码在右栏，不在 Feed）。
+13. **首页右栏顺序：热门排行 + 查看完整排行 → 分享本站（5 平台分享栏：微信/微博/QQ/小红书/抖音 + 扫码直达 https://xianbaoju.com/ 的 SVG 二维码）→ QQ 群扫码进群**；页脚原外部群链接改为指向 /about/group 的扫码进群入口；群二维码复用 groupQrImageSrc/isSameOriginGroupQr/imgProxyUrl 清洗链，默认 public/group-qr.jpg；首页二维码由 `src/lib/site-qr.ts` 零依赖生成 `data:image/svg+xml`，符合 CSP `img-src 'self' data:`，不新增外部请求、不依赖 `NEXT_PUBLIC_*`、不替换群二维码 `public/group-qr.jpg`；此为新用户指令覆盖旧『二维码只在 /about/group』口径。Feed 零图单行不变量 3 不变（二维码在右栏，不在 Feed）。
 
 ## 已知坑
 
