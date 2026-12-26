@@ -7211,3 +7211,53 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 证据（临时脚本区 `artifacts/share-buttons-20261225/`）：`prod-diag.sh` / `.out.txt`、`prod-incident-probe.sh` / `.out.txt`、`prod-accept.sh` / `.out.txt`、`cd-fail-9df.log`、`cd-51761637065.zip` 与 `cd-51761637065/`、`acceptance-summary.md`；角色契约 `artifacts/agent-tasks/share-buttons-20261225/`（8 份）。
 - 证据锚点 `9df6243`；docs 分支 `docs/exp140-share-qr-20261225` 基于 exp139 追加、未合并 master。
 - 残量/待人类：① 生产磁盘 11G 低于 CD `MIN_FREE_GB=12`，下次 CD 前需 prune；② `deploy/scheduled-deploy.sh` 重载瞬时竞态未加重试，留给人类建议单，AI 不擅改 root 信任脚本；③ 本章门禁结果见 `artifacts/share-buttons-20261225/exp140-gates.txt`。
+
+## 一百四十三、便捷分享与自动识别失效/重复帖子：纯函数复用、共享筛选条泄漏与 GitHub API 推送（2026-12-26）
+
+> 用户指令「帮我再多加一些方便操作和分享的方案，还有自动识别失效、重复的帖子」。代码证据锚点 `5b65332`（与本地 `a3a8ec1` 树 SHA `50f2547` 一致）；docs 分支 `docs/exp143-ux-dedupe-20261226`（独立 worktree `xbj-exp143-ux-dedupe-20261226`，基于 master `5b65332`）。
+
+### 143.1 多角色契约与开工口径
+
+- 4 路只读 Reader（UI/分享、失效、重复、测试门禁）→ 5 组独立 Coder/Validator 配对（分享扩展、纯函数库、详情页、列表筛选、测试文档），契约 `artifacts/agent-tasks/convenience-dedupe-20261226/` 共 10 份，`validate-agent-task.mjs --dir` `RESULT files=10 failed=0`；Validator 拦截后另派 2 组不同 agent 补修对 `convenience-dedupe-20261226-fix/`（4 份，`failed=0`），全部终态 `done`/`validated`。
+
+### 143.2 便捷操作与分享方案
+
+- `src/lib/post-share.ts`（纯函数）复用 `SITE_QR_URL` / `siteQrDataUrl`，`postShareUrl(id)` 只接受正整数并生成 `https://xianbaoju.com/p/<id>`，`buildSystemShareText` 仅放行 http/https，`postQrDataUrl(id)` 出 `data:image/svg+xml,`。
+- `src/components/post-share-extras.tsx`（`"use client"`）挂在详情页 `ShareBar` 之后、收藏表单之前：①「系统分享」调 `navigator.share`，`AbortError` 静默，不支持/失败降级复制 `标题 + 链接`（clipboard + textarea 降级，1600ms 反馈与定时器清理）；②「扫码分享」点击展开 144×144 帖子二维码（`<img alt="扫码打开本条线报">`），SSR 首帧仅输出 `aria-expanded="false"`。
+- 列表 `Feed` 的 ⋯/右键菜单新增「分享这条」（系统分享 / 复制 `${origin}/p/${id}` 降级 + toast）。所有新入口一律用 `data-post-share`，**绝不新增 `data-share`**，保住 `scripts/smoke.mjs` 对首页/详情页恰好 5 个 `data-share` 的断言。
+
+### 143.3 自动识别失效与重复帖子
+
+- 失效识别复用现成数据库列（`expires_at` / `expiry_confidence` / `invalid_score` / `invalid_reason`）与每日 `scripts/score-post-validity.mjs` 打分，不再靠前端 90 天启发式猜：`src/lib/post-validity-display.ts` 的 `isPostInvalid`（`invalid_score>=50` 或高置信过期）与 `describeInvalidReason`（按 `invalid_reason` 逗号顺序映射 `source_dead`/`expired`/`comment_dead:N`/`stale`/`no_image`）被 `Feed` 与详情页共同消费，列表角标带原因 title、详情页展示「自动识别：<原因>」。
+- 重复识别分两层且不改入库不变量：`src/lib/dedupe-display.ts` `detectDisplayDuplicates` 在同批 ≤50 条列表上以阈值 0.90（比入库 0.82 保守）+ 价格差>15% 闸门标注「疑似重复」；`src/lib/similar-posts.ts` `findSimilarPosts` 在详情页用 `getSimilarTitles(title,60)` + `similarity>=0.82` 给出「相似线报」及相似度百分比。
+- 筛选五处同改：`src/lib/post-filters.ts` 增 `showExpired`（SQL 层 `includeExpired` 透传至 `listPosts`）与 `hideDuplicates`（客户端降噪），`FilterBar` 增两个无 JS GET checkbox；首页/频道/搜索三页全部透传。`hideDuplicates` 按连通分量每组保留 1 条代表帖、置顶帖始终保留，不回写 `items`、不影响 `mergeFeedItems` 与分页 `total`。
+
+### 143.4 Validator 三处拦截与补修
+
+1. `v5` 判 pass=false：`scripts/smoke.mjs` 误断言 SSR 含 `alt="扫码打开本条线报"`，而二维码默认折叠、仅点击后渲染。补修为断言 `aria-expanded="false"` 与两个 `data-post-share`，并在功能地图注明点击后才渲染；独立复验用真实组件 SSR 渲染 + 负向对照全绿。
+2. `v4` 发现 `FilterBar` 为首页/频道/搜索三页共享，但频道页与搜索页未透传两个新开关，勾选无效；补修四链路（SearchParams 类型 → parsePostFilters → listPosts includeExpired → Feed hideDuplicates），9 组算法用例与四链路静态断言全过。
+3. `v4` 同时指出 `hideDuplicates` 原实现隐藏重复组全部成员；补修为每组保留 1 条代表帖（置顶帖不隐藏）。
+
+### 143.5 门禁、CI/CD 与生产真机验收
+
+- 本地：`npm test` 1028/1028 + pretest 107/107、`typecheck` 0、`lint` 0 errors/4 既有 warn、`check-constraints` PASS、`check-test-coverage` 99/99 可达、`check-test-imports` 违规 0、21 文件 prettier 0、`git diff --check` 0、`check-diff-scope --base 9c76a00` 21/21 pass；`package.json scripts.test` 与基线逐字一致。
+- 远端同 SHA `5b65332`：CI `51948243784` / Docker `51948243772` / E2E `51948243769` / Security `51948243725` 全 success；CI 证据包 `verify-20261226-123343.json` `mode=full / ok=true / failed=0 / 16 步 / gitCommit=startedHead=endedHead=5b65332`；CD `51948596626` success（window=85s、`active=ciying-web|3000`）。生产 `.deploy-anchor`=`5b65332`、`DEPLOYED_AT_UTC=2026-12-26T12:43:10Z`、health 200、磁盘 12469M（≥12G）。
+- 真机 `prod-accept.mjs` → `PROD_ACCEPT_PASS`：首页含 `showExpired`/`hideDuplicates` 两个 checkbox、排行在分享前、5/5 `data-share`、站点与群二维码各 1；详情页 `/p/601648` 5/5 `data-share`、两个 `data-post-share`、`aria-expanded="false"`、「系统分享」「扫码分享」均在；`independent-qr-decoder-lib.mjs` 独立解码 `postQrDataUrl(586894)` 精确还原 `https://xianbaoju.com/p/586894`（version=3/ecc=M/RS 伴随式全 0）。
+
+### 143.6 GitHub HTTPS 端口阻断时的 API 推送（新坑）
+
+- 本轮 `github.com:443` 持续 `Connection was reset` / `Failed to connect`（12+ 次重试），但 `api.github.com` 可达。改用 Git Data API 推送：获取 `refs/heads/master` → 逐个 `git hash-object --stdin` 算 blob SHA、GET `/git/blobs/{sha}` 存在则复用否则 POST 创建 → POST `/git/trees` 带 `base_tree`（树 SHA 与本地 `50f2547` 逐字一致）→ POST `/git/commits` → PATCH `/git/refs/heads/master`。证据脚本 `artifacts/convenience-dedupe-20261226/push-via-api.mjs` / `align-local-commit.mjs`。
+- 两个坑：① GitHub API 会把 author/committer 日期归一化为 UTC `Z` 展示，但传 `+08:00` ISO 时提交对象内部仍保留 `+0800` 偏移，导致 API 提交 SHA（`5b65332`，无尾换行）与本地 `git commit`（`a3a8ec1`，有尾换行）不同；② 用 `git hash-object -t commit -w --stdin` 写入与 API 完全一致的提交字节，再 `update-ref` 本地 master，即可让本地与远端 SHA 严格对齐。
+
+### 143.7 可迁移判据与残量
+
+1. 新增分享入口沿用 `data-post-share` 等独立属性，绝不动 `data-share` 5 平台契约；折叠态二维码的 `alt` 不在 SSR，冒烟只能断言折叠按钮与 `aria-expanded="false"`。
+2. 自动识别优先消费既有数据库列与单一真值源（`post-validity.ts` 打分、`dedupe.ts` 相似度），前端展示层阈值 0.90 比入库 0.82 保守，隐藏重复必须保留代表帖与置顶帖。
+3. 共享组件（如 `FilterBar`）加新参数时必须同步所有调用页，否则出现「控件在但无效」；Validator 的跨路由检查能挡住这类缺口。
+4. `github.com:443` 不可达而 `api.github.com` 可达时，Git Data API 推送可完成同树提交，但须核对树 SHA 并用 `hash-object -t commit` 对齐本地 HEAD。
+5. 残量/待人类：① 订阅频道表单 `src/app/(site)/c/[slug]/page.tsx:155-170` 与 `settings/notify/actions.ts` 未透传两个新筛选，订阅会重置条件；② `ingest.ts:markSourceDead` 把 `source_dead` 追加到 `invalid_reason` 末尾，与每日重算的置顶顺序短暂错位；③ `findSimilarPosts` 未加 `.catch(() => [])`（DB 故障时与既有查询同 500，边际影响小）；④ 生产磁盘 12469M，后续 CD 仍需关注 `MIN_FREE_GB=12`；⑤ 本章 docs 分支未合并 master（按惯例留人决定）。
+
+### 143.8 证据
+
+- `artifacts/convenience-dedupe-20261226/`：`gh-runs.txt`、`verify-evidence.zip`（内含 `verify-20261226-123343.json`）、`prod-status.txt`、`prod-home.html`、`prod-detail.html`、`prod-accept.mjs`/`prod-accept.txt`、`prod-expired-check.txt`、`push-via-api.mjs`、`align-local-commit.mjs`。
+- 角色契约 `artifacts/agent-tasks/convenience-dedupe-20261226/`（10 份）与 `convenience-dedupe-20261226-fix/`（4 份）。
