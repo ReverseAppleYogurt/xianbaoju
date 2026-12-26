@@ -129,3 +129,68 @@ test("前台不再渲染后台入口，且 proxy 挂上了后台闸门", () => {
   assert.match(proxy, /adminGateBlocks\(/);
   assert.match(proxy, /X-Robots-Tag/);
 });
+
+test("purgeDemoAction 复用 demo_purged 幂等闸并写动作级审计", () => {
+  const actions = fs.readFileSync(
+    path.join(process.cwd(), "src", "app", "admin", "actions.ts"),
+    "utf8"
+  );
+  const start = actions.indexOf("export async function purgeDemoAction");
+  assert.ok(start >= 0, "actions.ts 缺少 purgeDemoAction");
+  const end = actions.indexOf("export async function ", start + 1);
+  const body = actions.slice(start, end < 0 ? undefined : end);
+  assert.match(body, /SELECT v FROM channels_meta WHERE k = 'demo_purged'/);
+  assert.match(body, /for \(const sql of PURGE_DEMO_SQL\)/);
+  assert.ok(
+    body.indexOf("SELECT v FROM channels_meta WHERE k = 'demo_purged'") <
+      body.indexOf("for (const sql of PURGE_DEMO_SQL)"),
+    "命中幂等标记必须早于任何 PURGE_DEMO_SQL 执行"
+  );
+  assert.match(body, /if \(purged\?\.v === "1"\)/);
+  assert.match(body, /event:\s*"admin_action",\s*action:\s*"purge_demo"/);
+  assert.ok(
+    (body.match(/event: "admin_action"/g) ?? []).length >= 2,
+    "跳过与执行两条路径都要留动作级审计"
+  );
+  assert.doesNotMatch(body, /password|cookie|ADMIN_SECRET/i);
+});
+
+test("createPostAction 与 addAdAction 收口 channelId、price、position 输入上限", () => {
+  const actions = fs.readFileSync(
+    path.join(process.cwd(), "src", "app", "admin", "actions.ts"),
+    "utf8"
+  );
+  const bodyOf = (fn: string): string => {
+    const start = actions.indexOf(`export async function ${fn}`);
+    assert.ok(start >= 0, `actions.ts 缺少 ${fn}`);
+    const end = actions.indexOf("export async function ", start + 1);
+    return actions.slice(start, end < 0 ? undefined : end);
+  };
+  const create = bodyOf("createPostAction");
+  assert.match(create, /!Number\.isSafeInteger\(channelId\) \|\| channelId <= 0/);
+  assert.match(create, /SELECT id FROM channels WHERE id = \? LIMIT 1/);
+  assert.match(create, /price !== null && \(!Number\.isFinite\(price\) \|\| price < 0\)/);
+  assert.ok(
+    create.indexOf("SELECT id FROM channels WHERE id = ?") < create.indexOf("await createPost(")
+  );
+  assert.ok(create.indexOf("price < 0") < create.indexOf("await createPost("));
+  const addAd = bodyOf("addAdAction");
+  assert.match(addAd, /!Number\.isInteger\(position\) \|\| position < 1 \|\| position > 50/);
+  assert.ok(addAd.indexOf("position > 50") < addAd.indexOf("await createAd("));
+});
+
+test("toggleFavoriteAction 写前校验帖子已发布，阻断孤立收藏", () => {
+  const actions = fs.readFileSync(
+    path.join(process.cwd(), "src", "app", "(site)", "p", "[id]", "actions.ts"),
+    "utf8"
+  );
+  const start = actions.indexOf("export async function toggleFavoriteAction");
+  assert.ok(start >= 0, "详情 actions.ts 缺少 toggleFavoriteAction");
+  const end = actions.indexOf("export async function ", start + 1);
+  const body = actions.slice(start, end < 0 ? undefined : end);
+  assert.match(body, /SELECT id FROM posts WHERE id = \? AND status = 'published' LIMIT 1/);
+  assert.ok(
+    body.indexOf("AND status = 'published'") < body.indexOf("await toggleFavorite("),
+    "已发布校验必须早于 toggleFavorite 写入"
+  );
+});

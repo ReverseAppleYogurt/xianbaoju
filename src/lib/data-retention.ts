@@ -20,8 +20,8 @@ export const RETENTION = {
   emailPendingDays: 30,
   /** nginx 访问日志：与 deploy/logrotate-xianbaoju 的 `rotate 14` 对齐（代码侧只能声明） */
   accessLogDays: 14,
-  /** 站内备份保留（同机 + 每日一次） */
-  backupDays: 30,
+  /** 站内备份保留（同机 + 每日一次；scripts/backup.mjs 按份数轮转，保留最近 7 份 ≈ 7 天，不扩大磁盘占用） */
+  backupDays: 7,
   /** 用户导出/删除操作审计（只含脱敏摘要与计数，不含邮箱原文/IP/UA） */
   userOpLogDays: 180,
 } as const;

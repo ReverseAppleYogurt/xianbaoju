@@ -24,6 +24,7 @@ import { rateLimit } from "./ratelimit.ts";
 import { isAllowedUrl } from "./allowlist.ts";
 import { assertPublicUrl } from "./ssrf.ts";
 import { isUpstreamAffiliateUrl, stripShopMention } from "./jd-union-pure.ts";
+import { waitUnionSlot } from "./jd-union.ts";
 import type { ConvertResult, Transport } from "./jd-union.ts";
 
 export type PddUnionConfig = {
@@ -291,12 +292,6 @@ function validatePromotionUrl(
 const NOOP_TRANSPORT: Transport = async () => ({ status: 0, text: "" });
 const NOOP_RESOLVE = async () => null;
 
-function backoff(ms: number): Promise<void> {
-  return new Promise<void>((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
 type PddRequestFailure = {
   reason: string;
   httpStatus?: number | undefined;
@@ -387,11 +382,9 @@ async function requestPdd(
   nowFn: () => number
 ): Promise<PddRequestResult> {
   try {
-    if (!limit("pddunion", config.qps, 1_000).ok) {
-      // 本机限流先等一个槽位再试一次（对齐 jd-union.requestPromotion），避免批量回填静默丢链
-      const waitMs = Math.min(1_000, Math.max(20, Math.ceil(1_000 / Math.max(1, config.qps))));
-      await backoff(waitMs);
-      if (!limit("pddunion", config.qps, 1_000).ok) return { ok: false, reason: "rate_limited" };
+    // 本机限流有界轮询等槽（复用 jd-union.waitUnionSlot，对齐 tb-union.waitTbUnionSlot）
+    if (!(await waitUnionSlot(limit, "pddunion", config))) {
+      return { ok: false, reason: "rate_limited" };
     }
     const params = buildPddParams(config, method, biz, { timestamp: formatSeconds(nowFn()) });
     let res: { status: number; text: string };

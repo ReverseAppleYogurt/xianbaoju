@@ -963,3 +963,10 @@
 - **豁免风险**：接入 PR CI 后，历史文档其它行引用若未来越界会阻断无关 PR，建议先逐条清查或同时落地 ②；不得放宽任何检查严格度；改 `ci.yml` 会被 `check-diff-scope` 保护，须先审批。
 - **当前状态**：本轮只修文档引用并验证，未改 `.github/workflows/**`、`scripts/check-docs-structure.mjs`、`constraints.json`；建议单交人落地。证据：Emergency run `50839767992`、提交 `5f89d28`、`artifacts/git-fix-20261222/` 下的 `actions-matrix.md`、`docs-recon.md`、`root-gates.txt`。
 - **2026-12-23 已落地**：审批提交 `0405a61` + `4ffd137` 首次将 `check-docs-structure.mjs` 接入 `ci.yml`（放在经验索引门禁之后）；随后 `4ffd137` 的 CI run `51255201721` step 13 FAIL：CI 前序步骤已写入 `artifacts/diff-scope.json` 等，使 `artifact-refs` 从 SKIP 变为校验全量历史引用（123 处缺失），故在下一提交把该 step 前移到 `安装依赖` 之后、任何写入 `artifacts/` 的步骤之前（未改判定器本身与任何严格度）；③ 口径：文档结构门禁只在干净 checkout 上判定（无 `artifacts/` 时 artifact-refs 按设计 SKIP），本地有 `artifacts/` 的缺失引用不应伪造证据取绿；CI 必须把该 step 排在首个写 `artifacts/` 的步骤之前
+
+## #57 CI 建议单：CD nginx reload 瞬态空响应导致 home=000 假失败（2026-12-26，AI 提；交人落地）
+- **现象**：`9df6243` 首次 CD run `51759943113` 于 `2026-12-25T09:11:22Z` 报 `FAIL home=000` 并在 2 秒内回滚；`deploy/scheduled-deploy.sh:271` 的 `nginx -s reload` notice 与失败同秒，脚本顺序显示 `front door health` 与 `app health` 前两项已通过，nginx error.log 仅有 `signal process started` 无 upstream 错误。以 `workflow_dispatch` 指定同一 SHA 重跑 CD `51761637065` success（window=132s，五处 SHA 一致，`verify-deployment` PASS）。证据叙事须区分「脚本顺序推断」「间接佐证」与「日志直接证明」，不得把推断写成日志直接证明（见 BUG经验录 140.5）。
+- **根因层级**：流程 / 探针缺少重试（属 root 信任脚本，AI 不擅改）。重载瞬间 worker 切换导致 `curl -m 8` 空响应的瞬态竞态，非代码缺陷。
+- **建议约束（人类落地）**：在 `deploy/scheduled-deploy.sh` 的 `home` 健康探针加有界重试（例如 3 次、间隔 1–2 秒、`curl -m 8` 保持），并同步更新 `scripts/check-cd.mjs` 静态断言与负测；`deploy/scheduled-deploy.sh` 与 `check-cd.mjs` 均在 `trustFiles` 内，须先写 `trustRootApprovals` 审批条目并单独合并，禁止同提交自批。
+- **豁免风险**：低。仅对瞬态空响应重试，不改变失败判定与回滚语义；持续不可达仍按原路径回滚。
+- **当前状态**：AI 未改 root 信任脚本；本单仅登记待人类决策/落地。

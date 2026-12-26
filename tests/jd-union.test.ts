@@ -1197,3 +1197,127 @@ test("parseJdShortLinks：8 条 SKU 直链后仍保留 pro 活动页与京粉 de
     "返回顺序必须按正文 index 升序"
   );
 });
+
+/* 2026-12-26：对齐 tb-union.waitTbUnionSlot 的有界轮询等槽（40ms，上限 <=1000ms） */
+test("限流：40ms 有界轮询等槽直到成功，只发一次网关请求", async () => {
+  const activityUrl = "https://pro.jd.com/mall/active/RateLimitWaitOk/index.html";
+  const clickURL = "https://union.click.jd.com/wait-slot-ok";
+  const { transport, seen } = makeTransport(() => ({ status: 200, text: clickResponse(clickURL) }));
+  let gate = 0;
+  const results = await convertJdShortLinks(
+    activityUrl,
+    baseDeps({
+      config: { ...CONFIG, timeoutMs: 500 },
+      transport,
+      resolveShortLink: async () => ({ finalUrl: activityUrl }),
+      rateLimit: () => {
+        gate += 1;
+        return gate <= 3
+          ? { ok: false, remaining: 0, retryAfter: 1 }
+          : { ok: true, remaining: 1, retryAfter: 0 };
+      },
+    })
+  );
+  assert.equal(gate, 4, "连续被拒后继续 40ms 轮询 rateLimit，而非一次即放弃");
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(seen.length, 1, "等待只轮询本机令牌桶，不增加网关请求");
+});
+
+test("限流：有界超时后零额外网关请求，等待受 min(1000ms, timeoutMs) 约束", async () => {
+  const activityUrl = "https://pro.jd.com/mall/active/RateLimitWaitTimeout/index.html";
+  const { transport, seen } = makeTransport(() => ({
+    status: 200,
+    text: clickResponse("https://union.click.jd.com/never"),
+  }));
+  let gate = 0;
+  const start = Date.now();
+  const results = await convertJdShortLinks(
+    activityUrl,
+    baseDeps({
+      config: { ...CONFIG, timeoutMs: 120 },
+      transport,
+      resolveShortLink: async () => ({ finalUrl: activityUrl }),
+      rateLimit: () => {
+        gate += 1;
+        return { ok: false, remaining: 0, retryAfter: 1 };
+      },
+    })
+  );
+  const elapsed = Date.now() - start;
+  assert.equal(results[0]?.status, "failed");
+  assert.equal(seen.length, 0, "限流超时不得发网关请求");
+  assert.ok(gate >= 2 && gate <= 5, `轮询次数应有界（实际 ${gate}）`);
+  assert.ok(elapsed < 400, `等待应有界（实际 ${elapsed}ms）`);
+});
+
+test("限流：waitUnionSlot 注入时钟验证 40ms 轮询、上限 min(1000ms, timeoutMs) 与 qps<=0 立即失败", async () => {
+  const { waitUnionSlot } = await import("../src/lib/jd-union.ts");
+  let clock = 0;
+  const sleeps: number[] = [];
+  const sleep = async (ms: number) => {
+    sleeps.push(ms);
+    clock += ms;
+  };
+  let neverCalls = 0;
+  const neverOk = () => {
+    neverCalls += 1;
+    return { ok: false, remaining: 0, retryAfter: 1 };
+  };
+  const timedOut = await waitUnionSlot(
+    neverOk,
+    "jdunion",
+    { qps: 2, timeoutMs: 100 },
+    sleep,
+    () => clock
+  );
+  assert.equal(timedOut, false);
+  assert.ok(clock <= 100, `等待总时长不超过 min(1000ms, timeoutMs)（实际 ${clock}ms）`);
+  assert.ok(sleeps.length >= 2 && sleeps.every((ms) => ms === 40), "固定 40ms 轮询");
+  assert.ok(neverCalls >= 2);
+
+  let bigClock = 0;
+  await waitUnionSlot(
+    neverOk,
+    "jdunion",
+    { qps: 2, timeoutMs: 60_000 },
+    async (ms) => {
+      bigClock += ms;
+    },
+    () => bigClock
+  );
+  assert.ok(bigClock <= 1_000, `timeoutMs 很大时仍封顶 1000ms（实际 ${bigClock}ms）`);
+
+  let waitClock = 0;
+  let okCalls = 0;
+  const succeeded = await waitUnionSlot(
+    () => {
+      okCalls += 1;
+      return okCalls <= 2
+        ? { ok: false, remaining: 0, retryAfter: 1 }
+        : { ok: true, remaining: 1, retryAfter: 0 };
+    },
+    "jdunion",
+    { qps: 2, timeoutMs: 200 },
+    async (ms) => {
+      waitClock += ms;
+    },
+    () => waitClock
+  );
+  assert.equal(succeeded, true);
+  assert.equal(okCalls, 3);
+  assert.equal(waitClock, 80, "等到槽位立即返回，不再多轮询");
+
+  let zeroCalls = 0;
+  const qpsZero = await waitUnionSlot(
+    () => {
+      zeroCalls += 1;
+      return { ok: true, remaining: 1, retryAfter: 0 };
+    },
+    "jdunion",
+    { qps: 0, timeoutMs: 500 },
+    sleep,
+    () => clock
+  );
+  assert.equal(qpsZero, false);
+  assert.equal(zeroCalls, 0, "qps<=0 直接失败，不调用 rateLimit");
+});

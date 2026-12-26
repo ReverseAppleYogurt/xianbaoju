@@ -29,6 +29,30 @@ const source = sourceArg
 const log = (line) => console.log(`[low-price-digest] ${line}`);
 const errorText = (err) => (err instanceof Error ? err.message : String(err));
 
+/** 发送前原子占位：只有抢占成功的实例才能推群，避免重叠执行/崩溃后重复推群。 */
+function claimSentKey(db, key, force, stamp) {
+  const claim = JSON.stringify({ pending: true, stamp });
+  const sql = force
+    ? `INSERT INTO channels_meta (k, v) VALUES (?, ?)
+       ON CONFLICT(k) DO UPDATE SET v = excluded.v`
+    : `INSERT INTO channels_meta (k, v) VALUES (?, ?)
+       ON CONFLICT(k) DO NOTHING`;
+  return db.prepare(sql).run(key, claim).changes === 1 ? claim : null;
+}
+
+/** 发送失败时只释放自己抢占的占位，让后续重试仍可发送。 */
+function releaseClaim(db, key, claim) {
+  db.prepare(`DELETE FROM channels_meta WHERE k = ? AND v = ?`).run(key, claim);
+}
+
+/** 用发送结果替换占位；若占位已被其它实例改写则不覆盖对方标记。 */
+function finalizeClaim(db, key, claim, value) {
+  return (
+    db.prepare(`UPDATE channels_meta SET v = ? WHERE k = ? AND v = ?`).run(value, key, claim)
+      .changes === 1
+  );
+}
+
 async function main() {
   let db;
   try {
@@ -73,11 +97,6 @@ async function main() {
     // 北京时间取日界：cron 的 CRON_TZ 与这里的幂等键必须同口径，否则跨零点会重发。
     const shanghaiDate = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
     const sentKey = lowPriceDigestSentKey(shanghaiDate, source);
-    const sentRow = db.prepare("SELECT v FROM channels_meta WHERE k = ?").get(sentKey);
-    if (sentRow && !force && !dryRun) {
-      log(`北京时间 ${shanghaiDate} source=${source} 今日已发送，跳过（--force 可重发）`);
-      return 0;
-    }
 
     const since = stampMinutesAgo(60 * 24);
     const now = stampMinutesAgo(0);
@@ -124,29 +143,55 @@ async function main() {
       return 0;
     }
 
-    const result = await sendOnebotGroup(message, cfg);
-    if (!result.ok) {
-      log(`发送失败：${result.error ?? "未知错误"}`);
-      return 1;
+    // 发送前原子占位抢占：先查后写在重叠执行或崩溃后会重复推群
+    const stamp = stampMinutesAgo(0);
+    const claim = claimSentKey(db, sentKey, force, stamp);
+    if (!claim) {
+      log(`北京时间 ${shanghaiDate} source=${source} 今日已发送，跳过（--force 可重发）`);
+      return 0;
     }
 
-    const stamp = stampMinutesAgo(0);
-    db.prepare("INSERT OR REPLACE INTO channels_meta (k, v) VALUES (?, ?)").run(
-      sentKey,
-      JSON.stringify({
-        messageId: result.messageId,
-        title,
-        postId: first.id,
-        linkId,
-        finalPrice: first.finalPrice,
-        stamp,
-      })
-    );
-    log(
-      `发送成功 source=${source} messageId=${result.messageId} postId=${first.id} linkId=${linkId}；` +
-        `已写幂等标记 ${sentKey}`
-    );
-    return 0;
+    // 发送外层兜底：异常时只释放属于本实例的占位（DELETE ... WHERE k = ? AND v = ?），
+    // 不触碰其它 source 或已完成的标记；进程硬崩溃残留的 pending 占位由人工 --force 或租约恢复。
+    try {
+      const result = await sendOnebotGroup(message, cfg);
+      if (!result.ok) {
+        releaseClaim(db, sentKey, claim);
+        log(`发送失败：${result.error ?? "未知错误"}`);
+        return 1;
+      }
+
+      if (
+        !finalizeClaim(
+          db,
+          sentKey,
+          claim,
+          JSON.stringify({
+            messageId: result.messageId,
+            title,
+            postId: first.id,
+            linkId,
+            finalPrice: first.finalPrice,
+            stamp,
+          })
+        )
+      ) {
+        log("幂等标记在发送期间被其它实例改写，保留现有标记");
+        return 0;
+      }
+      log(
+        `发送成功 source=${source} messageId=${result.messageId} postId=${first.id} linkId=${linkId}；` +
+          `已写幂等标记 ${sentKey}`
+      );
+      return 0;
+    } catch (err) {
+      try {
+        releaseClaim(db, sentKey, claim);
+      } catch (releaseErr) {
+        log(`释放占位失败：${errorText(releaseErr)}`);
+      }
+      throw err;
+    }
   } catch (err) {
     log(`数据/运行错误：${errorText(err)}`);
     return 1;

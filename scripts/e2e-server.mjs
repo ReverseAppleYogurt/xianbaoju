@@ -7,6 +7,10 @@
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
+import Database from "better-sqlite3";
+
+// e2e.db 含生产用户数据副本，创建起收紧权限
+process.umask(0o077);
 
 const PORT = Number(process.env.E2E_PORT || 3200);
 const root = process.cwd();
@@ -16,7 +20,16 @@ const e2eDb = path.join(dataDir, "e2e.db");
 
 fs.mkdirSync(dataDir, { recursive: true });
 if (fs.existsSync(srcDb)) {
-  fs.copyFileSync(srcDb, e2eDb);
+  // 不能直接 copyFileSync：数据层已切 WAL，只复制主库会丢掉最新写入甚至拿到不一致快照。
+  // 走 SQLite 在线备份 API 自动包含 WAL；先清掉上一轮 e2e 残留的 -wal/-shm 防止错配。
+  for (const suffix of ["-wal", "-shm"]) fs.rmSync(`${e2eDb}${suffix}`, { force: true });
+  const handle = new Database(srcDb, { readonly: true, fileMustExist: true });
+  try {
+    await handle.backup(e2eDb);
+  } finally {
+    handle.close();
+  }
+  fs.chmodSync(e2eDb, 0o600);
 }
 
 // 本地取证可用 E2E_FORCE_DEV=1 绕过陈旧 .next/BUILD_ID，
@@ -33,12 +46,15 @@ const nextBin = path.join(root, "node_modules", "next", "dist", "bin", "next");
 if (useStandalone) {
   const staticSrc = path.join(root, ".next", "static");
   const staticDest = path.join(standaloneDir, ".next", "static");
-  if (fs.existsSync(staticSrc) && !fs.existsSync(staticDest)) {
+  if (fs.existsSync(staticSrc)) {
+    // 强制同步：旧构建残留的 static 目录不得跳过更新
+    fs.rmSync(staticDest, { recursive: true, force: true });
     fs.cpSync(staticSrc, staticDest, { recursive: true });
   }
   const publicSrc = path.join(root, "public");
   const publicDest = path.join(standaloneDir, "public");
-  if (fs.existsSync(publicSrc) && !fs.existsSync(publicDest)) {
+  if (fs.existsSync(publicSrc)) {
+    fs.rmSync(publicDest, { recursive: true, force: true });
     fs.cpSync(publicSrc, publicDest, { recursive: true });
   }
 }

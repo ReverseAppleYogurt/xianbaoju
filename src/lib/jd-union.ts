@@ -535,6 +535,34 @@ function backoff(ms: number): Promise<void> {
   });
 }
 
+const UNION_SLOT_POLL_MS = 40;
+const UNION_SLOT_WAIT_CAP_MS = 1_000;
+const defaultSlotSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+/**
+ * 本机令牌桶有界轮询等槽（对齐 tb-union.waitTbUnionSlot）：轮询 rateLimit，
+ * 不绕过限流、不提高 qps、不发网关请求；上限 min(1000ms, timeoutMs)，40ms 轮询，
+ * qps<=0 立即失败。成功时已由 rateLimit 扣下该槽位，调用方随后直接发一次网关请求。
+ */
+export async function waitUnionSlot(
+  limit: typeof rateLimit,
+  bucket: string,
+  config: { qps: number; timeoutMs: number },
+  sleep: (ms: number) => Promise<void> = defaultSlotSleep,
+  nowFn: () => number = Date.now
+): Promise<boolean> {
+  if (!Number.isFinite(config.qps) || config.qps <= 0) return false;
+  const capMs = Math.min(UNION_SLOT_WAIT_CAP_MS, config.timeoutMs);
+  const start = nowFn();
+  for (;;) {
+    if (limit(bucket, config.qps, 1_000).ok) return true;
+    const elapsed = nowFn() - start;
+    // 固定 40ms 轮询，最后一次轮询不得越过上限
+    if (elapsed + UNION_SLOT_POLL_MS > capMs) return false;
+    await sleep(UNION_SLOT_POLL_MS);
+  }
+}
+
 type RequestArgs = {
   config: JdUnionConfig;
   materialId: string;
@@ -550,13 +578,9 @@ type RequestArgs = {
 async function requestPromotion(args: RequestArgs): Promise<string | null> {
   const { config, materialId, transport, signer, assertPublic, isAllowed, limit, nowFn } = args;
   try {
-    // 本地令牌桶满时先等一个槽位再试一次：2 qps 下批量回填会把「本机限流」直接记成 failed，
-    // 等于把可转链接静默丢掉（实测 100 帖掉 93 条）。等待上限 1s，避免拖垮 5s 入库预算。
-    if (!limit("jdunion", config.qps, 1_000).ok) {
-      const waitMs = Math.min(1_000, Math.max(20, Math.ceil(1_000 / Math.max(1, config.qps))));
-      await backoff(waitMs);
-      if (!limit("jdunion", config.qps, 1_000).ok) return null;
-    }
+    // 本地令牌桶满时有界轮询等槽（对齐 tb-union.waitTbUnionSlot）：上限 min(1000ms, timeoutMs)，
+    // 40ms 轮询，不绕过 rateLimit、不提高 qps、不增加网关请求；避免批量回填把可转链记成 failed。
+    if (!(await waitUnionSlot(limit, "jdunion", config))) return null;
     await assertPublic(config.apiUrl);
 
     const params = buildPromotionParams(config, materialId, {

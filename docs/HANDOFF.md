@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=8f321e9 branch=master generated=2026-12-24T12:21:34.195Z -->
-- 采集时间：`2026-12-24T12:21:34.195Z`
-- 采集时 HEAD：`8f321e9`（分支 `master`，上游 `origin/master`，ahead 5 / behind 0）
-- 工作树：0 个改动（干净）
-- 本地最新验证：`artifacts/verify-20261224-201655.json` mode=`full` ok=`false` commit=`2446792`；失败步骤：format(1)、build(1)
+<!-- head=8583fc7 branch=master generated=2026-12-26T05:02:58.798Z -->
+- 采集时间：`2026-12-26T05:02:58.798Z`
+- 采集时 HEAD：`8583fc7`（分支 `master`，上游 `origin/master`，ahead 2 / behind 0）
+- 工作树：35 个改动（M deploy/digest/send-digest.mjs、 M deploy/discount-digest/send-discount-digest.mjs、 M deploy/health-cron.sh、 M deploy/low-price-digest/send-low-price-digest.mjs、 M deploy/prune-noimage-cron.sh、 M deploy/worker-cron.sh、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md …）
+- 本地最新验证：`artifacts/verify-20261225-110340.json` mode=`full` ok=`false` commit=无锚点（环境失败？）；失败步骤：build-context(1)、format(1)、build(1)
 - 最近提交：
-  - `8f321e9` 2026-12-24 20:21:27 +0800 docs(exp138): merge taobao general link chapter into master
-  - `eb5e3bc` 2026-12-24 20:21:02 +0800 docs(exp136-137): merge in-flight experience chapters into master
-  - `16e4cfd` 2026-12-24 20:20:37 +0800 fix(audit): close atomic delete fingerprint, ranking index, tb rate-limit and web edge defects
-  - `9cdfca0` 2026-12-24 17:52:27 +0800 docs(exp138): 淘宝万能转链落地、生产启用与真实回填
-  - `2446792` 2026-12-24 17:25:44 +0800 style(affiliate-backfill): format with prettier
+  - `8583fc7` 2026-12-26 12:41:53 +0800 docs(exp140): 五平台分享栏与扫码进群、E2E 选择器冲突与 CD 重载瞬态竞态
+  - `427e5ce` 2026-12-26 12:41:53 +0800 docs(exp139): third-round global audit and PERF-A INDEXED BY notes
+  - `9df6243` 2026-12-25 16:53:46 +0800 fix(share): 右栏标题改用独立类名，避免与热门排行 E2E 选择器冲突
+  - `3705ba7` 2026-12-25 16:48:45 +0800 feat(share): 首页与详情页五平台分享栏，首页群链接改为扫码进群
+  - `8d92523` 2026-12-25 11:44:37 +0800 test(guard): 纳入全部测试文件并修复拼多多夹具，新增覆盖率护栏
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -57,13 +57,15 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | 工作线 | 位置 | 状态 | 接手前必须确认 |
 | --- | --- | --- | --- |
 | 物料广告点击归因 / 佣金链接 | `master` @ `66119c2`（2026-12-10，PR #23 合并；PR #26 `5d48900` 官方标记已并入） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿。淘宝联盟：27939 已批（2026-12-09 网关实测），物料广告位已启用（`TB_MATERIAL_ENABLED=1` + `TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade`，频道页品类筛选下真实渲染，`/link` token 302 到 uland）；正文同款转链不可行（27939 为关键词搜索型，无单商品直转）；2026-12-11：候选级 abort signal 修复 66119c2 已上线（CI/Docker/E2E/Security 四路绿，生产锚点=66119c2，health 200） | 京东 `sceneId=2` 已定策不用（经验第九十一章）；淘宝收益归因以阿里妈妈后台报表为准（待核对）；拼多多已于 2026-12-23 启用并回填 8970 条（第一百二十八~一百三十章已于 2026-12-23 并入 master） |
-| 主线发布 | `master` @ `8f321e9`（2026-12-24；含代码修复 `16e4cfd` 与 docs 经验 136/137/138 合并 `eb5e3bc`/`8f321e9`） | 2026-12-24 全局工程管理/Bug 扫描已推送：修复 `deletePost` 与 `deleted_fingerprints` 同事务原子写入（ING-01）、`rankPosts` 覆盖索引 `idx_clicks_rank_window` + `INDEXED BY`（PERF-A，无 ANALYZE 实测 1.9×–6.6×）、淘宝万能转链 `waitTbUnionSlot` 等槽重试与 `--limit` 严格校验、显式 `busy_timeout=5000`、主导航高亮与 `describePost` 无 facts 边界；`npm test` 985/985、`typecheck`/`lint`/`prettier(改动文件)`/`check-constraints`/`check-test-imports`/`git diff --check` 全 0，6/6 契约与独立 Validator 复验 pass。经验录已合并 130 章（含 136/137/138），`experience-index --check` PASS。生产锚点仍为 `2446792`（待 CD 部署 `8f321e9`），active=`ciying-web\|3000`、磁盘 13G | 回滚按 CD 手册；勿强推 master；本地 `verify --full` 的 `format` 红 7 个无关文件系 Windows `core.autocrlf` CRLF 与 `.prettierrc.json` `endOfLine: lf` 冲突（CI Linux 检出 LF 不受影响），`build` 在本机沙箱 finalization 静默退出 1；放行以 CI/Docker 同 SHA 双绿与 `.deploy-anchor` 为准，接手先按 §0 SSH 核对 |
+| 主线发布 | `master` @ `9df6243`（2026-12-25 分享栏与扫码进群，已部署生产；本轮追加 139/140 经验章与 9 组缺陷修复待提交） | 2026-12-26 多角色待办续做：8 路 Reader 扫描 + 9 组独立 Coder/Validator（实现与校验分离，契约 26/26 PASS）；代码修复覆盖后台 `purgeDemoAction` 幂等/建帖输入校验/收藏帖存在性、登录安全 `next` 回跳、页脚扫码进群入口、四处频道色 `safeColor`、JD/PDD 限流有界等槽、淘宝抓页整轮 deadline 组合、备份轮转白名单与隐私披露 7 份/7 天、soak/rotate/restore/e2e-server 数据残留与 fail-closed、三条日报原子占位租约与异常释放；经验录 139/140 章已按 append-only 并入 master（132 章 / 56 条建议）；ci-suggestions 追加 #57（CD reload 瞬态 home=000，交人）。生产当前锚点 `9df6243`（`DEPLOYED_AT_UTC=2026-12-25T09:25:45Z`）、active=`ciying-web-g\|3001`、health 200，磁盘 11GiB 低于 CD `MIN_FREE_GB=12` | 回滚按 CD 手册；勿强推 master；本轮 deploy/ 改动不随 CD 自动上传，需人工同步服务器；本地 `verify --full` 的 `format` 红系 Windows `core.autocrlf` CRLF 与 `.prettierrc.json` `endOfLine: lf` 冲突（CI Linux LF 绿），`build` 本机沙箱 finalization 静默退出 1；放行以 CI/Docker 同 SHA 双绿与 `.deploy-anchor` 为准，接手先按 §0 SSH 核对 |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 | QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 优先 + OneBot 回退、19:00 OneBot 两条独立链路 | **代码已在 master**（`src/lib/qq-notify.ts` 最新 `b5daa4e7...`）；生产 active 容器 `discount-digest/send-discount-digest.mjs` 曾漂移旧版（sha256 前缀 `149f03d0`、无 OneBot 回退，证据 `artifacts/audit-global-20261211/onebot-fallback-drift-20261211.md`），本轮由 Root 同步为 `B5DC34AB...` 并 dry-run 验证；2026-12-23 03:25:52 QQ 服务端 `[KickedOffLine]` 致登录失效（12-05 19:59 曾发生一次）；同日扫码恢复后 `--force` 真发验收通过 `messageId=1432785583`；compose 加 `ACCOUNT=3068796784` 自动快速登录。19:00 此前已恢复（2026-12-10 00:02）。两者均不列为当前已授权代码阻断 | 历史故障读 `docs/BUG经验录.md` 第九十五章；接手先按 §0 SSH 核对 active 容器内脚本 hash/mtime、`ONEBOT_*`/`QMSG_*` 键名（不打印值）、当日日志与幂等键；19:00 补发必须 `DIGEST_SOURCE=manual`；不再要求用户提供 Qmsg key |
 
 **当前阻断：无已授权代码阻断；以下仅待人工决策/动作，不在本轮授权范围**
 
-- trustRootApprovals 后续续期（本轮已续：14 条至 `2027-12-31`、2 条至 `2027-06-30`，已无 `2026-12-31` 到期项）；
+- trustRootApprovals 已有 17 条（15 条至 `2027-12-31`、2 条至 `2027-06-30`，无 `2026-12-31` 到期项）；后续新增审批仍需人类拍板；
+- ci-suggestions #57：`deploy/scheduled-deploy.sh` home 探针加有界重试（root 信任脚本，AI 未改）；
+- 生产磁盘 prune（当前 11GiB < CD `MIN_FREE_GB=12`，主因为 `/srv/xianbaoju/backups` 约 11.1GB 日备）、standby 容器不存在与 `/var/lock` 11 处脚本/9 个陈旧锁文件迁移；
 - 旧 worktree/分支破坏性清理；
 - 服务器 `deploy/scheduled-deploy.sh` 已于 2026-12-23 同步为 `3EB48F68...`（备份 `.deploy-backup/<ts>-sched/`），已完成；
 - 无状态会话吊销设计；

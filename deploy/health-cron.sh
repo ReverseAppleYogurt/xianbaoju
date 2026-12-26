@@ -13,8 +13,8 @@ ENV_FILE="$APP_DIR/.env.local"
 STATE="/var/lib/xianbaoju/health-fails"
 STAMP="$(date -Is)"
 
-TOKEN="$(awk '/^WORKER_TOKEN=/{sub(/^WORKER_TOKEN=/, ""); print; exit}' "$ENV_FILE")"
-TOPIC="$(awk '/^NTFY_TOPIC=/{sub(/^NTFY_TOPIC=/, ""); print; exit}' "$ENV_FILE")"
+TOKEN="$(awk '{ sub(/\r$/, "") } /^WORKER_TOKEN=/{sub(/^WORKER_TOKEN=/, ""); print; exit}' "$ENV_FILE")"
+TOPIC="$(awk '{ sub(/\r$/, "") } /^NTFY_TOPIC=/{sub(/^NTFY_TOPIC=/, ""); print; exit}' "$ENV_FILE")"
 
 # 没有 token 时 /api/health 走匿名分支，永远不返回 stalledSources，
 # 监控会「一直 ok」——这比报错更危险，直接失败让 cron 日志可见。
@@ -43,6 +43,8 @@ esac
 
 # token 走 header 文件，避免出现在 ps 的 argv 里
 HDR=$(mktemp)
+# 任何退出路径（curl 失败/信号/chmod 异常）都清 token 临时文件，不泄漏凭据
+trap 'rm -f "$HDR"' EXIT
 chmod 600 "$HDR"
 printf 'x-worker-token: %s\n' "$TOKEN" > "$HDR"
 # 走 nginx 前门（80）：蓝绿切到 green(3001) 后旧 3000 容器被销毁，直连会恒报"站点不可达"（2026-11-17 扫描 C1）

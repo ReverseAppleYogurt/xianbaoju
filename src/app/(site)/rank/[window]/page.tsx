@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { rankPosts } from "@/lib/queries";
 import type { RankWindow } from "@/lib/types";
+import { safeColor } from "@/lib/safe-url";
 
 export const dynamic = "force-dynamic";
 
@@ -71,7 +72,7 @@ export default async function RankPage({ params }: { params: Promise<{ window: s
                 {index + 1}
               </span>
               <span className="item-title">
-                <b className="prefix" style={{ color: row.channel_color }}>
+                <b className="prefix" style={{ color: safeColor(row.channel_color) }}>
                   {row.channel_prefix}
                 </b>
                 {row.title}

@@ -1,8 +1,9 @@
 import Link from "next/link";
-import { contactChannels } from "@/lib/contact-channels";
+import { contactChannels, groupQrImageSrc, isGroupNumber } from "@/lib/contact-channels";
 import {
   CONTACT_EMAIL,
   GROUP_NUMBER,
+  GROUP_QR_IMAGE,
   GROUP_QR_URL,
   ICP_NUMBER,
   ICP_QUERY_URL,
@@ -18,6 +19,13 @@ export default function Footer() {
     groupNumber: GROUP_NUMBER,
     groupUrl: GROUP_QR_URL,
   });
+  // 群号或站内/代理二维码已足以进群；群外链只用于判定入口，绝不直接输出到页脚
+  const hasGroupEntry = Boolean(
+    groupQrImageSrc(GROUP_QR_IMAGE) ||
+    isGroupNumber(GROUP_NUMBER) ||
+    channels.some((channel) => channel.kind === "groupLink")
+  );
+  const displayChannels = channels.filter((channel) => channel.kind !== "groupLink");
 
   return (
     <footer className="footer">
@@ -27,21 +35,21 @@ export default function Footer() {
             <strong style={{ letterSpacing: 2 }}>{SITE_NAME}</strong>
             <span className="dim"> · 全网线报，一局掌握</span>
           </div>
-          {channels.length ? (
+          {displayChannels.length || hasGroupEntry ? (
             <div style={{ color: "var(--color-text-secondary)", marginBottom: 6 }}>
-              {channels.map((channel, index) => (
+              {displayChannels.map((channel, index) => (
                 <span key={channel.kind}>
                   {index > 0 ? " · " : ""}
-                  {channel.kind === "groupLink" ? (
-                    <Link href="/about/group">扫码进群</Link>
-                  ) : (
-                    <>
-                      {channel.label}：
-                      {channel.href ? <a href={channel.href}>{channel.value}</a> : channel.value}
-                    </>
-                  )}
+                  {channel.label}：
+                  {channel.href ? <a href={channel.href}>{channel.value}</a> : channel.value}
                 </span>
               ))}
+              {hasGroupEntry ? (
+                <span>
+                  {displayChannels.length ? " · " : ""}
+                  <Link href="/about/group">扫码进群</Link>
+                </span>
+              ) : null}
             </div>
           ) : null}
           本站线报由程序采集与人工整理，价格与库存随时间变化，请以下单页为准。

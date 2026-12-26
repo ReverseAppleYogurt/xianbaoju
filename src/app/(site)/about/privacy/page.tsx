@@ -15,7 +15,7 @@ export default function PrivacyPage() {
       <div className="section-title" style={{ marginTop: 0 }}>
         隐私政策
         <span className="dim" style={{ fontSize: 12, letterSpacing: 0 }}>
-          最后更新：2026-12-04
+          最后更新：2026-12-26
         </span>
       </div>
 
@@ -79,8 +79,8 @@ export default function PrivacyPage() {
           }{" "}
           天。
           <br />
-          备份文件包含上述数据的副本，保留 {RETENTION.backupDays}{" "}
-          天；删除请求在相关备份轮转后完全生效。
+          备份文件包含上述数据的副本，每日备份并只保留最近 {RETENTION.backupDays} 份（约{" "}
+          {RETENTION.backupDays} 天）；删除请求在相关备份轮转后完全生效。
           <br />
           邮件订阅：未确认的订阅记录保留 {RETENTION.emailPendingDays} 天（未点击确认即自动清理）；
           已确认记录在你退订后保留该邮箱地址，仅用于「避免再次向该地址误发」与订阅人数统计，

@@ -797,3 +797,126 @@ test("回填：unresolved/failed 打印脱敏归因，不泄漏密钥/完整 URL
 
   fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
+
+/* 2026-12-26：拼多多限流等槽（复用 jd-union.waitUnionSlot），纯离线桩，无任何真实外呼 */
+const PDD_WAIT_CONFIG = {
+  clientId: "pdd-client",
+  clientSecret: "pdd-secret-NEVER-LOG",
+  pid: "1234567_123456789",
+  apiUrl: "https://gw-api.pinduoduo.com/api/router",
+  methodDetail: "pdd.ddk.goods.detail",
+  methodPromotion: "pdd.ddk.goods.promotion.url.generate",
+  timeoutMs: 500,
+  qps: 2,
+  cacheTtlMs: 1_000,
+};
+const PDD_WAIT_URL = "https://mobile.yangkeduo.com/goods.html?goods_sign=SIGN_WAIT_OK";
+const PDD_WAIT_TARGET = "https://p.pinduoduo.com/WaitOk";
+const noCacheWait = async <T>(_key: string, _ttl: number, fn: () => Promise<T>): Promise<T> => fn();
+const pddWaitTransport = () => async () => ({
+  status: 200,
+  text: JSON.stringify({
+    goods_promotion_url_generate_response: {
+      goods_promotion_url_list: [{ mobile_short_url: PDD_WAIT_TARGET }],
+    },
+  }),
+});
+
+test("拼多多：40ms 有界轮询等槽直到成功，只发一次网关请求", async () => {
+  const { convertPddLinks } = await import("../src/lib/pdd-union.ts");
+  let calls = 0;
+  const transport = pddWaitTransport();
+  const wrapped = async () => {
+    calls += 1;
+    return transport();
+  };
+  let gate = 0;
+  const results = await convertPddLinks(PDD_WAIT_URL, {
+    config: PDD_WAIT_CONFIG,
+    transport: wrapped,
+    cached: noCacheWait,
+    rateLimit: () => {
+      gate += 1;
+      return gate <= 3
+        ? { ok: false, remaining: 0, retryAfter: 1 }
+        : { ok: true, remaining: 1, retryAfter: 0 };
+    },
+    onDiagnostic: () => {},
+  });
+  assert.equal(gate, 4, "连续被拒后继续 40ms 轮询 rateLimit，而非一次即放弃");
+  assert.equal(results[0]?.status, "converted");
+  assert.equal(results[0]?.targetUrl, PDD_WAIT_TARGET);
+  assert.equal(calls, 1, "等待只轮询本机令牌桶，不增加网关请求");
+});
+
+test("拼多多：有界超时后零额外网关请求，等待受 min(1000ms, timeoutMs) 约束", async () => {
+  const { convertPddLinks } = await import("../src/lib/pdd-union.ts");
+  let calls = 0;
+  const transport = pddWaitTransport();
+  const wrapped = async () => {
+    calls += 1;
+    return transport();
+  };
+  const diagnostics: string[] = [];
+  let gate = 0;
+  const start = Date.now();
+  const results = await convertPddLinks(PDD_WAIT_URL, {
+    config: { ...PDD_WAIT_CONFIG, timeoutMs: 120 },
+    transport: wrapped,
+    cached: noCacheWait,
+    rateLimit: () => {
+      gate += 1;
+      return { ok: false, remaining: 0, retryAfter: 1 };
+    },
+    onDiagnostic: (info) => diagnostics.push(info.reason),
+  });
+  const elapsed = Date.now() - start;
+  assert.equal(results[0]?.status, "failed");
+  assert.equal(calls, 0, "限流超时不得发网关请求");
+  assert.deepEqual(diagnostics, ["rate_limited"]);
+  assert.ok(gate >= 2 && gate <= 5, `轮询次数应有界（实际 ${gate}）`);
+  assert.ok(elapsed < 400, `等待应有界（实际 ${elapsed}ms）`);
+});
+
+test("拼多多：注入时钟验证 pddunion 桶 40ms 轮询、上限 min(1000ms, timeoutMs) 与 qps<=0", async () => {
+  const { waitUnionSlot } = await import("../src/lib/jd-union.ts");
+  let clock = 0;
+  const sleeps: number[] = [];
+  const sleep = async (ms: number) => {
+    sleeps.push(ms);
+    clock += ms;
+  };
+  const buckets: string[] = [];
+  const timedOut = await waitUnionSlot(
+    (bucket) => {
+      buckets.push(bucket);
+      return { ok: false, remaining: 0, retryAfter: 1 };
+    },
+    "pddunion",
+    { qps: 2, timeoutMs: 100 },
+    sleep,
+    () => clock
+  );
+  assert.equal(timedOut, false);
+  assert.ok(buckets.length >= 2, "连续被拒后轮询 rateLimit");
+  assert.ok(
+    buckets.every((bucket) => bucket === "pddunion"),
+    "必须走 pddunion 限流桶"
+  );
+  assert.ok(clock <= 100, `等待总时长不超过 min(1000ms, timeoutMs)（实际 ${clock}ms）`);
+  assert.ok(sleeps.length >= 2 && sleeps.every((ms) => ms === 40), "固定 40ms 轮询");
+
+  let zeroCalls = 0;
+  const qpsZero = await waitUnionSlot(
+    () => {
+      zeroCalls += 1;
+      return { ok: true, remaining: 1, retryAfter: 0 };
+    },
+    "pddunion",
+    { qps: 0, timeoutMs: 500 },
+    sleep,
+    () => clock
+  );
+  assert.equal(qpsZero, false);
+  assert.equal(zeroCalls, 0, "qps<=0 直接失败，不调用 rateLimit");
+});

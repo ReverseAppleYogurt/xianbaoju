@@ -5,7 +5,8 @@
  * 设计约束：
  * - 内容供给 1.2 万帖/天 → 只发「过去 24h 最值得点的 8 条」，绝不逐帖推送；
  * - 双 opt-in：只有 confirmed_at 非空且未退订的地址才发；
- * - 当日幂等：digest_runs 已有当日 sent>0 就跳过（重跑不会二次群发）；
+ * - 当日幂等：发送前原子占位抢占 digest_runs 当日标记（detail='running'），
+ *   重叠执行或进程崩溃都不会二次群发；--force 可覆盖当日标记；
  * - 公平轮转：按 last_sent_at 升序取人，超过单轮上限的不会被永久饿死；
  * - 单封失败不重试（会被当垃圾源）；每天最多 MAX_PER_RUN 封（默认 300）——
  *   与登录验证码共用同一个 SMTP 账号，免费邮箱有日上限，封号会连带打死邮箱登录；
@@ -52,6 +53,10 @@ const DB_PATH = process.env.DB_PATH || path.join(process.cwd(), "data", "zhxb.db
 const SITE = (process.env.SITE_URL || process.env.NEXT_PUBLIC_SITE_URL || "").replace(/\/+$/, "");
 const rawMax = Number(process.env.DIGEST_MAX_PER_RUN || 300);
 const MAX_PER_RUN = Number.isFinite(rawMax) && rawMax >= 1 ? Math.floor(rawMax) : 300;
+// running 占位的租约窗口（分钟）：超过此时长仍为 detail='running' 视为上一实例崩溃残留，
+// 才允许下一轮原子回收；窗口内的重叠实例一律不得抢占，避免二次群发。
+// recordRun 写下的完成态 detail 非 'running'（即使 sent=0 且 failed>0 也不会被误抢占）。
+const RUN_LEASE_MINUTES = 5;
 
 const clock = siteClock(parseTzOffset(process.env.TZ_OFFSET));
 const today = clock.now().slice(0, 10);
@@ -69,17 +74,31 @@ const replyTo =
     ? contactEmail
     : "";
 
-async function run(db) {
-  // 1) 当日幂等
-  const already = digestRunOf(db, today);
-  if (already && already.sent > 0 && !FORCE) {
-    console.log(
-      `[digest] ${today} 已发送过（sent=${already.sent} failed=${already.failed}），跳过`
-    );
-    return 0;
-  }
+/**
+ * 原子占位抢占当日发送名额：单条 UPSERT，避免「先查后写」在重叠执行时两路都通过。
+ * 非 --force 时已有成功/已完成记录（含 sent=0,failed>0 且 detail 非 'running'）不抢占；
+ * 仅当 running 占位超过 RUN_LEASE_MINUTES 租约时才回收；--force 无条件覆盖。
+ */
+function claimRun(db) {
+  const now = clock.now();
+  const sql = FORCE
+    ? `INSERT INTO digest_runs (digest_date, sent, failed, skipped, detail, created_at)
+       VALUES (?, 0, 0, 0, 'running', ?)
+       ON CONFLICT(digest_date) DO UPDATE SET
+         sent = 0, failed = 0, skipped = 0, detail = 'running', created_at = excluded.created_at`
+    : `INSERT INTO digest_runs (digest_date, sent, failed, skipped, detail, created_at)
+       VALUES (?, 0, 0, 0, 'running', ?)
+       ON CONFLICT(digest_date) DO UPDATE SET
+         sent = 0, failed = 0, skipped = 0, detail = 'running', created_at = excluded.created_at
+       WHERE digest_runs.sent = 0
+         AND digest_runs.detail = 'running'
+         AND digest_runs.created_at < ?`;
+  const params = FORCE ? [today, now] : [today, now, clock.ago(RUN_LEASE_MINUTES)];
+  return db.prepare(sql).run(...params).changes === 1;
+}
 
-  // 2) 清理未确认（隐私政策承诺 30 天）
+async function run(db) {
+  // 1) 清理未确认（隐私政策承诺 30 天）
   if (!DRY) {
     const purged = purgeUnconfirmed(db, clock.ago(30 * 24 * 60));
     if (purged > 0) console.log(`[digest] 清理未确认订阅 ${purged} 条（>30 天）`);
@@ -165,7 +184,15 @@ async function run(db) {
     socketTimeout: 15_000,
   });
 
-  // 6) 发送
+  // 6) 发送前原子抢占当日名额（dry-run 已提前返回，不写任何标记）
+  if (!claimRun(db)) {
+    const already = digestRunOf(db, today);
+    console.log(
+      `[digest] ${today} 已发送过（sent=${already?.sent ?? 0} failed=${already?.failed ?? 0}），跳过`
+    );
+    return 0;
+  }
+
   let sent = 0;
   let failed = 0;
   const errors = [];
@@ -207,7 +234,7 @@ async function run(db) {
   console.log(
     `[digest] date=${today} sent=${sent} failed=${failed} items=${items.length} cap=${MAX_PER_RUN}`
   );
-  return 0;
+  return failed > 0 ? 1 : 0;
 }
 
 let code = 1;

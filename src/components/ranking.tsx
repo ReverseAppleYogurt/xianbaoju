@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import Link from "next/link";
 import type { RankWindow } from "@/lib/types";
+import { safeColor } from "@/lib/safe-url";
 
 export type RankRow = {
   id: number;
@@ -111,7 +112,10 @@ export default function Ranking({ initial, limit = 20 }: { initial: RankRow[]; l
               <li key={row.id}>
                 <Link href={`/p/${row.id}`} target="_blank" rel="noopener">
                   <span className={`rank-no${index < 3 ? ` r${index + 1}` : ""}`}>{index + 1}</span>
-                  <b className="prefix" style={{ color: row.channel_color, marginRight: 2 }}>
+                  <b
+                    className="prefix"
+                    style={{ color: safeColor(row.channel_color), marginRight: 2 }}
+                  >
                     {row.channel_prefix}
                   </b>
                   <span className="rank-title">{row.title}</span>

@@ -14,6 +14,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+// 临时库含生产全量用户数据：创建前收紧 umask，确保目录 0700、拷贝与 WAL 文件 0600，
+// 即便进程被 SIGKILL（无法捕获）导致清理失败，也不会被同机其他用户读取。
+process.umask(0o077);
+
 const arg = (name, fallback = "") => {
   const hit = process.argv.find((a) => a === `--${name}` || a.startsWith(`--${name}=`));
   if (!hit) return fallback;
@@ -35,6 +39,41 @@ const round = (n) => Math.round(n * 10) / 10;
 
 let child = null;
 let tmpDir = null;
+let cleaned = false;
+
+function cleanup() {
+  if (cleaned) return;
+  cleaned = true;
+  if (child && !child.killed) child.kill("SIGKILL");
+  if (tmpDir) {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    } catch {
+      /* 清理失败不掩盖主流程错误 */
+    }
+    tmpDir = null;
+  }
+}
+
+// 退出与信号钩子：正常退出、uncaught、SIGINT/SIGTERM/SIGHUP 都清理临时库；
+// SIGKILL 不可捕获，由上面的 umask 077 + chmod 600 兜底防泄露。
+process.on("exit", cleanup);
+for (const sig of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+  process.on(sig, () => {
+    cleanup();
+    process.exit(128 + (os.constants.signals[sig] ?? 0));
+  });
+}
+process.on("uncaughtException", (err) => {
+  console.error(err);
+  cleanup();
+  process.exit(1);
+});
+process.on("unhandledRejection", (err) => {
+  console.error(err);
+  cleanup();
+  process.exit(1);
+});
 
 // /api/health 的明细字段（sseClients / memory / counts）只对持有 token 的调用方开放，
 // 这里生成一个仅供本次 soak 使用的 token 并注入给子进程，否则采样全是 undefined。
@@ -42,9 +81,13 @@ const HEALTH_TOKEN = process.env.WORKER_TOKEN || process.env.ADMIN_SECRET || "so
 
 async function startServer() {
   tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "xianbaoju-soak-"));
+  fs.chmodSync(tmpDir, 0o700);
   const db = path.join(tmpDir, "soak.db");
   const src = path.join(process.cwd(), "data", "zhxb.db");
-  if (fs.existsSync(src)) fs.copyFileSync(src, db);
+  if (fs.existsSync(src)) {
+    fs.copyFileSync(src, db);
+    fs.chmodSync(db, 0o600);
+  }
 
   // 直接用 node 跑 next 的 bin：Windows 上 node_modules/.bin/next 是 sh 脚本
   const nextBin = path.join("node_modules", "next", "dist", "bin", "next");
@@ -253,7 +296,6 @@ ${samples.map((s) => `| ${s.t} | ${s.rss} | ${s.heap} | ${s.sseClients} | ${s.db
 
   process.exitCode = pass ? 0 : 1;
 } finally {
-  if (child) child.kill("SIGKILL");
-  if (tmpDir) fs.rmSync(tmpDir, { recursive: true, force: true });
+  cleanup();
   void startedAt;
 }

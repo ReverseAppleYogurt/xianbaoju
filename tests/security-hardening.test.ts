@@ -107,3 +107,32 @@ test("采集响应体 2MB 上限在流式与无流回退两条路径都生效", 
   } as unknown as Response;
   await assert.rejects(() => readTextLimited(noBody), /2MB/);
 });
+
+test("排行/足迹四处频道内联色统一走 safeColor()，非法色值安全回退", async () => {
+  const fs = await import("node:fs");
+  const nodePath = await import("node:path");
+  const files = [
+    "src/components/ranking.tsx",
+    "src/app/(site)/rank/[window]/page.tsx",
+    "src/app/(site)/deal-rank/page.tsx",
+    "src/app/(site)/footprints/page.tsx",
+  ];
+  for (const rel of files) {
+    const src = fs.readFileSync(nodePath.join(process.cwd(), rel), "utf8");
+    assert.match(src, /import \{ safeColor \} from "@\/lib\/safe-url";/);
+    assert.match(src, /color: safeColor\((?:row|p)\.channel_color\)/);
+    assert.ok(
+      !/color:\s*(?:row|p)\.channel_color\b/.test(src),
+      `${rel} 仍存在裸 channel_color 内联样式`
+    );
+  }
+  assert.equal(safeColor("#1677ff"), "#1677ff");
+  assert.equal(safeColor("rgb(30 41 59 / 0.9)"), "rgb(30 41 59 / 0.9)");
+  for (const bad of [
+    "#1677ff; background:url(https://evil/x)",
+    "red}</style><script>",
+    "#1677ff/*",
+  ]) {
+    assert.equal(safeColor(bad), "#1677ff", `应安全回退：${bad}`);
+  }
+});

@@ -7,6 +7,7 @@ import { relativeTime } from "@/lib/format";
 import { IconComment } from "@/components/icons";
 import { logoutAction } from "../login/actions";
 import { FOOTPRINT_PAGE_SIZE, decodeCursor, encodeCursor } from "@/lib/footprint-cursor";
+import { safeColor } from "@/lib/safe-url";
 
 export const metadata: Metadata = { title: "浏览足迹", robots: { index: false } };
 export const dynamic = "force-dynamic";
@@ -50,7 +51,7 @@ export default async function FootprintsPage({
           <li key={p.id}>
             <Link href={`/p/${p.id}`}>
               <span className="item-title">
-                <b className="prefix" style={{ color: p.channel_color }}>
+                <b className="prefix" style={{ color: safeColor(p.channel_color) }}>
                   {p.channel_prefix}
                 </b>
                 {p.title}

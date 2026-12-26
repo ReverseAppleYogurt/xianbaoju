@@ -26,14 +26,28 @@ const generated = new Map(
   FIELDS.map((field) => [field, crypto.randomBytes(24).toString("base64url")])
 );
 
+// 保留原换行风格：CRLF 文件不能静默转 LF，否则整文件 diff 被污染
+const crlf = (original.match(/\r\n/g) ?? []).length;
+const lfOnly = (original.match(/(?<!\r)\n/g) ?? []).length;
+const eol = crlf > 0 && crlf >= lfOnly ? "\r\n" : "\n";
+
+const hits = new Set();
 const next = original
   .split(/\r?\n/)
   .map((line) => {
     const match = /^([A-Z0-9_]+)=/.exec(line);
     if (!match || !generated.has(match[1])) return line;
+    hits.add(match[1]);
     return `${match[1]}=${generated.get(match[1])}`;
   })
-  .join("\n");
+  .join(eol);
+
+// fail-closed：四个字段必须全部命中，否则既不写回也不报 applied=true
+const missing = FIELDS.filter((field) => !hits.has(field));
+if (missing.length > 0) {
+  console.error(`[rotate] 缺少目标字段，拒绝写入: ${missing.join(", ")}`);
+  process.exit(1);
+}
 
 if (!apply) {
   console.log(JSON.stringify({ dryRun: true, fields: FIELDS }));
@@ -52,7 +66,11 @@ try {
 }
 
 const tmp = `${target}.rotate-${process.pid}`;
-fs.writeFileSync(tmp, next, { mode: 0o600 });
-fs.renameSync(tmp, target);
+try {
+  fs.writeFileSync(tmp, next, { mode: 0o600 });
+  fs.renameSync(tmp, target);
+} finally {
+  fs.rmSync(tmp, { force: true });
+}
 
 console.log(JSON.stringify({ applied: true, fields: FIELDS, backup }));

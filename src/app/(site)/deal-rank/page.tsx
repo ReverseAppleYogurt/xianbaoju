@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { rankDeals } from "@/lib/queries";
 import type { RankedDeal } from "@/lib/discount";
+import { safeColor } from "@/lib/safe-url";
 
 export const dynamic = "force-dynamic";
 
@@ -46,7 +47,7 @@ export default async function DealRankPage() {
                 {index + 1}
               </span>
               <span className="item-title">
-                <b className="prefix" style={{ color: row.channel_color }}>
+                <b className="prefix" style={{ color: safeColor(row.channel_color) }}>
                   {row.channel_prefix}
                 </b>
                 {row.title}

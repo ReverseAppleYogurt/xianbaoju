@@ -61,5 +61,12 @@ try {
 } catch {
   /* Windows 上可能无效，不阻断 */
 }
-fs.renameSync(tmp, to);
+try {
+  // Windows 上 renameSync 不允许覆盖已存在目标；--force 时先删目标再 rename
+  if (force && fs.existsSync(to)) fs.rmSync(to, { force: true });
+  fs.renameSync(tmp, to);
+} finally {
+  // 中途失败（含 rename 报错）时清理临时文件，避免遗留半截库
+  fs.rmSync(tmp, { force: true });
+}
 console.log(`[restore] 已恢复 ${from} -> ${to}（integrity_check=ok）`);

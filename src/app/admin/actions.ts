@@ -110,11 +110,21 @@ export async function loginAction(formData: FormData) {
   redirect("/admin");
 }
 
-/** 清理演示数据，准备上线（与启动期一次性迁移共用同一组语句，避免两处口径漂移） */
+/** 清理演示数据，准备上线（与启动期一次性迁移共用同一组语句与幂等标记，避免两处口径漂移） */
 export async function purgeDemoAction() {
   await requireAdminAction();
+  // 与启动期 purgeDemoOnce 共用 channels_meta.demo_purged：命中标记直接安全返回，
+  // 避免重复执行 PURGE_DEMO_SQL 误伤上线后产生的新数据。
+  const purged = await one<{ v: string }>(
+    `SELECT v FROM channels_meta WHERE k = 'demo_purged' LIMIT 1`
+  );
+  if (purged?.v === "1") {
+    console.warn(JSON.stringify({ event: "admin_action", action: "purge_demo", skipped: true }));
+    return;
+  }
   for (const sql of PURGE_DEMO_SQL) await run(sql);
   await run(`INSERT OR REPLACE INTO channels_meta (k, v) VALUES ('demo_purged', '1')`);
+  console.warn(JSON.stringify({ event: "admin_action", action: "purge_demo", skipped: false }));
   refreshAll();
   revalidatePath("/admin/sources");
 }
@@ -231,7 +241,14 @@ export async function createPostAction(formData: FormData) {
   const linkUrl = String(formData.get("linkUrl") ?? "").trim();
   const status = String(formData.get("status") ?? "draft");
 
-  if (!channelId || !title) return;
+  // 表单 maxLength/min 只是前端约束：Server Action 必须收口到整数频道、存在性与非负有限价格
+  if (!Number.isSafeInteger(channelId) || channelId <= 0 || !title) return;
+  const channel = await one<{ id: number }>(`SELECT id FROM channels WHERE id = ? LIMIT 1`, [
+    channelId,
+  ]);
+  if (!channel) return;
+  const price = priceRaw ? Number(priceRaw) : null;
+  if (price !== null && (!Number.isFinite(price) || price < 0)) return;
   // 线报正文里「线报」是正常词，这里只做违法违规内容围栏，不套保留名规则。
   if (findContentProblem(title) || findContentProblem(content) || findContentProblem(platform)) {
     redirect("/admin?error=content");
@@ -246,7 +263,7 @@ export async function createPostAction(formData: FormData) {
     title,
     content: content || title,
     platform,
-    price: priceRaw ? Number(priceRaw) : null,
+    price,
     status: status === "published" ? "published" : "draft",
     linkUrl: href || undefined,
   });
@@ -483,7 +500,7 @@ export async function addAdAction(formData: FormData) {
   const position = Number(formData.get("position") ?? 8);
   // 推广位 URL 会被直接放进 <a href>：只填非空会让 javascript: / data: 混进页面
   const adHref = safeExternalHref(url);
-  if (!title || !adHref || !Number.isFinite(position)) {
+  if (!title || !adHref || !Number.isInteger(position) || position < 1 || position > 50) {
     redirect("/admin/ads?error=invalid");
   }
   if (findNameProblem(title) || findContentProblem(description)) {

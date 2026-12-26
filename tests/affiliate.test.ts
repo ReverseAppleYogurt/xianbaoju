@@ -2122,3 +2122,135 @@ test("淘宝：waitTbUnionSlot 上限 min(1000ms, timeoutMs)、间隔 25-50ms、
   assert.equal(qpsZero, false);
   assert.equal(zeroCalls, 0, "qps<=0 直接失败，不调用 rateLimit");
 });
+
+/* ---------------- 淘宝抓页信号联动与解码上限（deadline 实证） ---------------- */
+
+/** 受控抓页桩：不触网，只等注入 signal 取消后返回 null，并记录取消时刻 */
+function controlledTbFetcher() {
+  let captured: AbortSignal | undefined;
+  let abortDelayMs: number | null = null;
+  const started = Date.now();
+  const fetchHtml = async (_url: string, signal: AbortSignal) => {
+    captured = signal;
+    if (signal.aborted) {
+      abortDelayMs = Date.now() - started;
+      return null;
+    }
+    await new Promise<void>((resolve) => {
+      const watchdog = setTimeout(resolve, 2_000);
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(watchdog);
+          resolve();
+        },
+        { once: true }
+      );
+    });
+    abortDelayMs = Date.now() - started;
+    return null;
+  };
+  return {
+    fetchHtml,
+    get signal() {
+      return captured;
+    },
+    get abortDelayMs() {
+      return abortDelayMs;
+    },
+  };
+}
+
+test("淘宝抓页：整轮 deadline 到点取消 fetchHtml，不被 config.timeoutMs 覆盖且零真实网络", async () => {
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: "{}" }));
+  const page = controlledTbFetcher();
+  const started = Date.now();
+  const results = await convertAffiliateLinks("https://m.tb.cn/h.controlled", {
+    postId: 992,
+    budgetMs: 150,
+    jd: { config: null },
+    pdd: { config: null },
+    tb: {
+      config: { ...TB_GENERAL_CONFIG, timeoutMs: 5_000 },
+      fetchHtml: page.fetchHtml,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+    },
+  });
+  assert.ok(page.signal, "抓页必须收到受控 signal");
+  assert.equal(page.signal?.aborted, true, "预算到点后抓页 signal 必须取消");
+  assert.ok(
+    (page.abortDelayMs ?? Infinity) < 1_200,
+    `抓页应在整轮预算内取消，实际 ${page.abortDelayMs}ms（config.timeoutMs=5000）`
+  );
+  assert.equal(seen.length, 0, "预算内未抓到目标，不得发网关请求");
+  assert.equal(
+    results.some((r) => r.status === "converted"),
+    false
+  );
+  assert.ok(Date.now() - started < 1_500, "整轮必须快速返回");
+});
+
+test("淘宝抓页：注入的整轮 deadline signal 与 config.timeoutMs 组合，先到点者取消", async () => {
+  const controller = new AbortController();
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: "{}" }));
+  const page = controlledTbFetcher();
+  const timer = setTimeout(() => controller.abort(new Error("round-deadline")), 80);
+  try {
+    const results = await convertTbLinks("https://m.tb.cn/h.signal", {
+      config: { ...TB_GENERAL_CONFIG, timeoutMs: 5_000 },
+      fetchHtml: page.fetchHtml,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      signal: controller.signal,
+    });
+    assert.ok(page.signal, "抓页必须收到组合 signal");
+    assert.equal(page.signal?.aborted, true, "整轮 deadline 到点必须取消抓页");
+    assert.equal(
+      (page.signal?.reason as Error | undefined)?.message,
+      "round-deadline",
+      "取消原因应来自整轮 deadline"
+    );
+    assert.ok(
+      (page.abortDelayMs ?? Infinity) < 1_000,
+      `应在 ~80ms 取消，实际 ${page.abortDelayMs}ms`
+    );
+    assert.equal(seen.length, 0, "未抓到目标时不得发网关请求");
+    assert.equal(results[0]?.status, "unresolved");
+  } finally {
+    clearTimeout(timer);
+  }
+});
+
+test("淘宝抓页：config.timeoutMs 先于宽松整轮 deadline 到点时按单跳上限取消", async () => {
+  const controller = new AbortController();
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: "{}" }));
+  const page = controlledTbFetcher();
+  const results = await convertTbLinks("https://m.tb.cn/h.hop", {
+    config: { ...TB_GENERAL_CONFIG, timeoutMs: 120 },
+    fetchHtml: page.fetchHtml,
+    transport,
+    cached: noCache,
+    rateLimit: allowAll,
+    signal: controller.signal,
+  });
+  assert.ok(page.signal?.aborted, "config.timeoutMs 到点必须取消抓页");
+  assert.ok(
+    (page.abortDelayMs ?? Infinity) < 1_000,
+    `应在 ~120ms 取消，实际 ${page.abortDelayMs}ms`
+  );
+  assert.equal(seen.length, 0, "不得发网关请求");
+  assert.equal(results[0]?.status, "unresolved");
+  controller.abort();
+});
+
+test("淘宝抓页：HTML 解码窗口与 read-text.ts 2MB 上限一致，400KB 后目标仍可抽取", () => {
+  const material = "https://s.click.taobao.com/t?e=after400k";
+  const html = "x".repeat(400_000) + `<script>var u = "${material}";</script>`;
+  assert.deepEqual(extractTbTargetFromHtml(html), { kind: "material", value: material });
+  const source = readSource("src/lib/tb-union.ts");
+  assert.match(source, /MAX_TEXT_BYTES/);
+  assert.doesNotMatch(source, /\.slice\(0,\s*400_000\)/);
+});

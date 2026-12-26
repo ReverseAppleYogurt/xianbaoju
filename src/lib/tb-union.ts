@@ -21,7 +21,7 @@ import { cached } from "./cache.ts";
 import { rateLimit } from "./ratelimit.ts";
 import { isAllowedUrl } from "./allowlist.ts";
 import { assertPublicUrl, assertPublicUrlDeep } from "./ssrf.ts";
-import { readTextLimited } from "./read-text.ts";
+import { MAX_TEXT_BYTES, readTextLimited } from "./read-text.ts";
 import { isUpstreamAffiliateUrl, stripShopMention } from "./jd-union-pure.ts";
 import type { ConvertResult, Transport } from "./jd-union.ts";
 
@@ -64,8 +64,24 @@ export type TbDeps = {
   rateLimit?: typeof rateLimit | undefined;
   /** 本机限流等槽（默认 waitTbUnionSlot）；测试可注入以控制等待节奏 */
   waitTbUnionSlot?: typeof waitTbUnionSlot | undefined;
+  /** 整轮 deadline signal（可选）：抓页与 config.timeoutMs 取更早到期者，不覆盖既有预算 */
+  signal?: AbortSignal | undefined;
   subUnionId?: string | undefined;
 };
+
+/** 任一输入 signal 先 abort 即 abort：与 affiliate.ts 的 combineAbortSignals 同语义（避免反向依赖） */
+function combineAbortSignals(...signals: AbortSignal[]): AbortSignal {
+  if (typeof AbortSignal.any === "function") return AbortSignal.any(signals);
+  const controller = new AbortController();
+  for (const signal of signals) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
+}
 
 const TB_SLOT_POLL_MS = 40;
 const TB_SLOT_WAIT_CAP_MS = 1_000;
@@ -399,8 +415,9 @@ function isTbShortHost(host: string): boolean {
 
 /** 中间页常把 URL 放在 JSON/JS 字符串里（转义斜杠、\\u0026、&amp;），先还原再抽 */
 function decodeTbPageHtml(html: string): string {
+  // 解码窗口与 read-text.ts 的 2MB 响应体上限对齐，避免大页面尾部目标被截掉
   return html
-    .slice(0, 400_000)
+    .slice(0, MAX_TEXT_BYTES)
     .replace(/\\\//g, "/")
     .replace(/\\u002f/gi, "/")
     .replace(/\\u0026/gi, "&")
@@ -502,11 +519,15 @@ async function resolveTbPageInput(
   deps: TbDeps
 ): Promise<TbGeneralInput | null> {
   const fetchHtml = deps.fetchHtml ?? defaultTbPageFetcher;
+  // 单条短链所有跳共享 config.timeoutMs 上限，并与整轮 deadline 取更早到期者；
+  // 不覆盖 affiliate.ts boundedTbFetchHtml 组合进来的预算 signal。
+  const pageTimeout = AbortSignal.timeout(config.timeoutMs);
   let current = rawUrl;
   for (let hop = 0; hop <= TB_PAGE_MAX_HOPS; hop++) {
     let page: TbPageResult | null;
     try {
-      page = await fetchHtml(current, AbortSignal.timeout(config.timeoutMs));
+      const signal = deps.signal ? combineAbortSignals(deps.signal, pageTimeout) : pageTimeout;
+      page = await fetchHtml(current, signal);
     } catch {
       return null;
     }

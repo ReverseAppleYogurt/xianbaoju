@@ -221,3 +221,47 @@ test("页脚、关于页、交流群页、smoke 路由与测试注册都已接�
     /tests\/mail\.test\.ts tests\/contact-channels\.test\.ts/
   );
 });
+
+test("页脚群入口：仅配群号或二维码时仍有站内扫码进群，且不输出群外链", () => {
+  const footer = readSource("src/components/footer.tsx");
+  assert.match(footer, /groupQrImageSrc\(GROUP_QR_IMAGE\)/);
+  assert.match(footer, /isGroupNumber\(GROUP_NUMBER\)/);
+  assert.match(footer, /channel\.kind === "groupLink"/);
+  assert.match(footer, /channels\.filter\(\(channel\) => channel\.kind !== "groupLink"\)/);
+  assert.match(footer, /<Link href="\/about\/group">扫码进群<\/Link>/);
+  assert.doesNotMatch(footer, /qm\.qq\.com/);
+
+  // 只配群号（无二维码、无群链接）：群号校验通过，入口仍需渲染
+  const groupNumberOnly = contactChannels({ groupNumber: "24681357" });
+  assert.equal(groupQrImageSrc(""), null);
+  assert.equal(isGroupNumber("24681357"), true);
+  assert.deepEqual(
+    groupNumberOnly.map((channel) => channel.kind),
+    ["group"]
+  );
+
+  // 只配二维码（无群号、无群链接）：默认站内二维码校验通过，入口仍需渲染
+  assert.equal(groupQrImageSrc("/group-qr.jpg"), "/group-qr.jpg");
+  assert.deepEqual(contactChannels({}), []);
+
+  // 即使配了合法 https 群链接，群外链也被页脚过滤，不进入 href 输出
+  const withGroupLink = contactChannels({
+    groupUrl: "https://qm.qq.com/cgi-bin/qm/qr?k=abc",
+  });
+  assert.equal(
+    withGroupLink.some((channel) => channel.kind === "groupLink"),
+    true
+  );
+  assert.deepEqual(
+    withGroupLink.filter((channel) => channel.kind !== "groupLink"),
+    []
+  );
+});
+
+test("登录页已登录跳转续传安全 next，空/非法 next 仍回 /favorites", () => {
+  const login = readSource("src/app/(site)/login/page.tsx");
+  assert.match(
+    login,
+    /if \(user\) redirect\(safeNext\(sp\.next\) === "\/" \? "\/favorites" : safeNext\(sp\.next\)\)/
+  );
+});

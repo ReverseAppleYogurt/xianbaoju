@@ -1091,3 +1091,335 @@ test("NapCat 状态：网络异常/超时返回固定脱敏错误码，不含 to
     assert.equal(JSON.stringify(timeout).includes("TOP_SECRET_TOKEN"), false);
   }
 });
+
+test("定时脚本加固：令牌临时文件 trap、CRLF 清理与 docker cp 失败即退出", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const read = (rel: string) => readFileSync(join(root, rel), "utf8");
+  const health = read("deploy/health-cron.sh");
+  const worker = read("deploy/worker-cron.sh");
+  const prune = read("deploy/prune-noimage-cron.sh");
+
+  assert.match(health, /HDR=\$\(mktemp\)/);
+  assert.match(health, /trap 'rm -f "\$HDR"' EXIT/);
+  assert.match(worker, /trap 'rm -f "\$HDR"' EXIT/);
+  assert.match(health, /sub\(\/\\r\$\/, ""\)/);
+  assert.match(worker, /sub\(\/\\r\$\/, ""\)/);
+  assert.match(prune, /^set -eu$/m);
+  assert.match(prune, /if ! sudo docker cp [^\n]*; then[\s\S]*?exit 1[\s\S]*?\nfi/);
+});
+
+test("日报脚本：发送前原子占位抢占幂等标记，失败计数非零返回 1", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const read = (rel: string) => readFileSync(join(root, rel), "utf8");
+  const email = read("deploy/digest/send-digest.mjs");
+  const discount = read("deploy/discount-digest/send-discount-digest.mjs");
+  const lowPrice = read("deploy/low-price-digest/send-low-price-digest.mjs");
+
+  assert.ok(email.includes("detail = 'running'"));
+  assert.match(
+    email,
+    /INSERT INTO digest_runs[\s\S]*?ON CONFLICT\(digest_date\) DO UPDATE SET[\s\S]*?WHERE digest_runs\.sent = 0/
+  );
+  assert.match(email, /return failed > 0 \? 1 : 0;/);
+
+  for (const src of [discount, lowPrice]) {
+    assert.match(
+      src,
+      /INSERT INTO channels_meta \(k, v\) VALUES \(\?, \?\)[\s\S]*?ON CONFLICT\(k\) DO NOTHING/
+    );
+    assert.match(src, /DELETE FROM channels_meta WHERE k = \? AND v = \?/);
+    assert.match(src, /UPDATE channels_meta SET v = \? WHERE k = \? AND v = \?/);
+    assert.ok(src.includes("JSON.stringify({ pending: true, stamp })"));
+    assert.ok(src.includes("--dry-run"));
+    assert.ok(src.includes("--force"));
+  }
+  assert.ok(discount.includes("discount_digest:sent:${shanghaiDate}"));
+  assert.ok(lowPrice.includes("lowPriceDigestSentKey(shanghaiDate, source)"));
+});
+
+test("精选日报 claimRun：running 租约内不可抢占、超时回收、完成态与 --force 语义（SQLite 夹具）", () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const email = readFileSync(join(root, "deploy/digest/send-digest.mjs"), "utf8");
+  const leaseMatch = /const RUN_LEASE_MINUTES\s*=\s*(\d+)/.exec(email);
+  assert.ok(leaseMatch, "RUN_LEASE_MINUTES 应为具名常量");
+  const leaseMinutes = Number(leaseMatch[1]);
+  assert.ok(leaseMinutes >= 5 && leaseMinutes <= 10, "租约窗口应在 5–10 分钟");
+  assert.ok(email.includes("detail = 'running'"));
+  assert.match(
+    email,
+    /WHERE digest_runs\.sent = 0[\s\S]*?AND digest_runs\.detail = 'running'[\s\S]*?AND digest_runs\.created_at < \?/
+  );
+  const forceBranch = /const sql = FORCE\s*\?\s*`([\s\S]*?)`/.exec(email);
+  assert.ok(forceBranch, "--force 分支存在");
+  assert.equal(forceBranch[1].includes("WHERE"), false, "--force 仍无条件覆盖");
+
+  const fnMatch = /function claimRun\(db\)\s*\{[\s\S]*?\n\}/.exec(email);
+  assert.ok(fnMatch, "claimRun 函数存在");
+  const buildClaimRun = new Function(
+    "FORCE",
+    "RUN_LEASE_MINUTES",
+    "today",
+    "clock",
+    `${fnMatch[0]}\nreturn claimRun;`
+  ) as (
+    force: boolean,
+    lease: number,
+    date: string,
+    clock: { now: () => string; ago: (minutes: number) => string }
+  ) => (db: InstanceType<typeof Database>) => boolean;
+
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const fmt = (ms: number) => {
+    const d = new Date(ms + 8 * 60_000); // UTC+8 站点墙钟，与 siteClock 同口径
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(
+      d.getUTCDate()
+    )} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+  };
+  const baseMs = Date.parse("2026-12-26T04:00:00.000Z");
+  const today = fmt(baseMs).slice(0, 10);
+  const fixedClock = (ms: number) => ({
+    now: () => fmt(ms),
+    ago: (minutes: number) => fmt(ms - minutes * 60_000),
+  });
+  const claim = (db: InstanceType<typeof Database>, force: boolean, ms = baseMs) =>
+    buildClaimRun(force, leaseMinutes, today, fixedClock(ms))(db);
+  const row = (db: InstanceType<typeof Database>) =>
+    db
+      .prepare("SELECT sent, failed, detail, created_at FROM digest_runs WHERE digest_date = ?")
+      .get(today) as
+      { sent: number; failed: number; detail: string; created_at: string } | undefined;
+
+  const tmp = mkdtempSync(join(tmpdir(), "xbj-email-claim-"));
+  const db = new Database(join(tmp, "zhxb.db"));
+  db.exec(`
+    CREATE TABLE digest_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      digest_date TEXT NOT NULL UNIQUE,
+      sent INTEGER NOT NULL DEFAULT 0,
+      failed INTEGER NOT NULL DEFAULT 0,
+      skipped INTEGER NOT NULL DEFAULT 0,
+      detail TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+  `);
+  try {
+    assert.equal(claim(db, false), true, "空表首次抢占成功");
+    assert.equal(row(db)?.detail, "running");
+    assert.equal(row(db)?.created_at, fmt(baseMs));
+
+    assert.equal(claim(db, false, baseMs + 60_000), false, "租约内重叠实例不得抢占");
+    assert.equal(
+      claim(db, false, baseMs + (leaseMinutes - 1) * 60_000),
+      false,
+      "租约到期前不得抢占"
+    );
+    assert.equal(row(db)?.created_at, fmt(baseMs), "被拒的抢占不改写原占位时间");
+
+    const expiredMs = baseMs + (leaseMinutes + 1) * 60_000;
+    assert.equal(claim(db, false, expiredMs), true, "租约超时后允许回收崩溃占位");
+    assert.equal(row(db)?.created_at, fmt(expiredMs), "回收后刷新租约起点");
+    assert.equal(claim(db, false, expiredMs + 60_000), false, "回收后新租约内再次拒绝重叠");
+    assert.equal(claim(db, true, expiredMs + 2 * 60_000), true, "--force 无条件覆盖 running");
+
+    const complete = (sent: number, failed: number, detail: string) => {
+      db.prepare("DELETE FROM digest_runs WHERE digest_date = ?").run(today);
+      db.prepare(
+        `INSERT INTO digest_runs (digest_date, sent, failed, skipped, detail, created_at)
+         VALUES (?, ?, ?, 0, ?, ?)`
+      ).run(today, sent, failed, detail, fmt(baseMs - 24 * 3600_000));
+    };
+    complete(3, 0, "");
+    assert.equal(claim(db, false, expiredMs), false, "已成功发送的记录永不抢占");
+    assert.equal(claim(db, true, expiredMs), true, "--force 可覆盖成功记录");
+
+    complete(0, 2, "a***: ECONNREFUSED | b***: ECONNREFUSED");
+    assert.equal(claim(db, false, expiredMs), false, "sent=0,failed>0 完成态不得误抢占");
+    complete(0, 0, "smtp-not-configured");
+    assert.equal(claim(db, false, expiredMs), false, "零发送完成态不得误抢占");
+  } finally {
+    db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("QQ 群日报异常释放占位：两条推送在 finalize 抛错时仅释放自身 pending 占位", async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const date = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+  const discountKey = `discount_digest:sent:${date}`;
+  const manualKey = lowPriceDigestSentKey(date, "manual");
+  const cronKey = lowPriceDigestSentKey(date, "cron");
+  const discount = readFileSync(
+    join(root, "deploy/discount-digest/send-discount-digest.mjs"),
+    "utf8"
+  );
+  const lowPrice = readFileSync(
+    join(root, "deploy/low-price-digest/send-low-price-digest.mjs"),
+    "utf8"
+  );
+  for (const src of [discount, lowPrice]) {
+    assert.match(src, /try \{[\s\S]*?releaseClaim\(db, sentKey, claim\)[\s\S]*?throw err;/);
+    assert.match(src, /DELETE FROM channels_meta WHERE k = \? AND v = \?/);
+  }
+
+  let sendCount = 0;
+  const server = createServer((req, res) => {
+    sendCount += 1;
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => (body += chunk));
+    req.on("end", () => {
+      try {
+        JSON.parse(body);
+      } catch {
+        // 只记录发送次数，响应固定成功
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "ok", retcode: 0, data: { message_id: 7700 + sendCount } }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("本地 OneBot stub 未拿到端口");
+
+  const setup = () => {
+    const tmp = mkdtempSync(join(tmpdir(), "xbj-claim-exception-"));
+    const dbPath = join(tmp, "zhxb.db");
+    const db = new Database(dbPath);
+    db.exec(`
+      CREATE TABLE channels (id INTEGER PRIMARY KEY);
+      CREATE TABLE posts (
+        id INTEGER PRIMARY KEY,
+        channel_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        content TEXT NOT NULL DEFAULT '',
+        coupon TEXT NOT NULL DEFAULT '',
+        price REAL NOT NULL,
+        price_flag TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL,
+        published_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL DEFAULT '',
+        expiry_confidence INTEGER NOT NULL DEFAULT 0,
+        invalid_score INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE channels_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE post_links (
+        id INTEGER PRIMARY KEY,
+        post_id INTEGER NOT NULL,
+        raw_url TEXT NOT NULL DEFAULT '',
+        target_url TEXT NOT NULL DEFAULT '',
+        label TEXT NOT NULL DEFAULT '',
+        clicks INTEGER NOT NULL DEFAULT 0,
+        is_broken INTEGER NOT NULL DEFAULT 0,
+        provider TEXT NOT NULL DEFAULT ''
+      );
+      CREATE TRIGGER finalize_boom BEFORE UPDATE ON channels_meta
+        BEGIN SELECT RAISE(ABORT, 'simulated finalize failure'); END;
+    `);
+    db.prepare("INSERT INTO channels (id) VALUES (1)").run();
+    db.prepare(
+      `INSERT INTO posts
+         (id, channel_id, title, price, status, published_at)
+       VALUES (400002, 1, '测试好货 原价199 到手99', 0.01, 'published', ?)`
+    ).run(stampMinutesAgo(5));
+    db.prepare(
+      `INSERT INTO post_links (id, post_id, raw_url, target_url, label, provider)
+       VALUES (5003, 400002, 'https://item.jd.com/3.html', 'https://u.jd.com/abc', '京东', 'jd')`
+    ).run();
+    return { tmp, dbPath, db };
+  };
+  const run = (
+    script: string,
+    dbPath: string,
+    extraEnv: Record<string, string> = {},
+    args: string[] = []
+  ) =>
+    new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, ["--experimental-strip-types", script, ...args], {
+        cwd: root,
+        env: {
+          ...process.env,
+          NODE_OPTIONS: "",
+          DB_PATH: dbPath,
+          SITE_URL: "https://xianbaoju.com",
+          QMSG_KEY: "",
+          QMSG_GROUP: "",
+          ONEBOT_API_BASE: `http://127.0.0.1:${address.port}`,
+          ONEBOT_GROUP_ID: "1070858812",
+          ONEBOT_TOKEN: "",
+          ...extraEnv,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => (out += chunk));
+      child.stderr?.on("data", (chunk: string) => (out += chunk));
+      child.on("error", reject);
+      child.on("close", (code) => resolve({ code, out }));
+    });
+  const meta = (db: InstanceType<typeof Database>, key: string) =>
+    (db.prepare("SELECT v FROM channels_meta WHERE k = ?").get(key) as { v: string } | undefined)
+      ?.v;
+  const metaCount = (db: InstanceType<typeof Database>) =>
+    (db.prepare("SELECT COUNT(*) AS n FROM channels_meta").get() as { n: number }).n;
+
+  {
+    const { tmp, dbPath, db } = setup();
+    try {
+      const failed = await run("deploy/discount-digest/send-discount-digest.mjs", dbPath);
+      assert.equal(failed.code, 1, failed.out);
+      assert.equal(sendCount, 1);
+      assert.equal(metaCount(db), 0, "finalize 异常后 pending 占位应被释放");
+      assert.equal(meta(db, discountKey), undefined);
+
+      db.exec("DROP TRIGGER finalize_boom;");
+      const ok = await run("deploy/discount-digest/send-discount-digest.mjs", dbPath);
+      assert.equal(ok.code, 0, ok.out);
+      assert.equal(sendCount, 2);
+      assert.equal(JSON.parse(meta(db, discountKey) ?? "{}").channel, "onebot");
+    } finally {
+      db.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  {
+    const { tmp, dbPath, db } = setup();
+    try {
+      const failed = await run("deploy/low-price-digest/send-low-price-digest.mjs", dbPath, {
+        DIGEST_SOURCE: "manual",
+      });
+      assert.equal(failed.code, 1, failed.out);
+      assert.equal(sendCount, 3);
+      assert.equal(metaCount(db), 0, "异常只释放自身占位，不影响 cron 幂等键");
+      assert.equal(meta(db, manualKey), undefined);
+      assert.equal(meta(db, cronKey), undefined);
+
+      db.exec("DROP TRIGGER finalize_boom;");
+      const ok = await run("deploy/low-price-digest/send-low-price-digest.mjs", dbPath, {
+        DIGEST_SOURCE: "manual",
+      });
+      assert.equal(ok.code, 0, ok.out);
+      assert.equal(sendCount, 4);
+      assert.ok(meta(db, manualKey), "manual 幂等键写入成功");
+      assert.equal(meta(db, cronKey), undefined, "manual 真发不占用 cron 幂等键");
+
+      const forced = await run(
+        "deploy/low-price-digest/send-low-price-digest.mjs",
+        dbPath,
+        { DIGEST_SOURCE: "manual" },
+        ["--force"]
+      );
+      assert.equal(forced.code, 0, forced.out);
+      assert.equal(sendCount, 5, "--force 覆盖 manual 幂等键后仍可重发");
+    } finally {
+      db.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  }
+
+  await new Promise<void>((resolve, reject) =>
+    server.close((err) => (err ? reject(err) : resolve()))
+  );
+});

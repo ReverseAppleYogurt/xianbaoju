@@ -56,10 +56,11 @@ export default async function LoginPage({
     reset?: string;
   }>;
 }) {
-  const user = await currentUser();
-  if (user) redirect("/favorites");
-
   const sp = await searchParams;
+  const user = await currentUser();
+  // 已登录也续传安全 next；safeNext 对空/非法值归一为 "/"，此时仍回 /favorites
+  if (user) redirect(safeNext(sp.next) === "/" ? "/favorites" : safeNext(sp.next));
+
   const email = sp.email ?? "";
   const next = safeNext(sp.next);
   // 提交失败（任何 error）后 actions.ts 的 captchaRejected 都会删掉 zh_cap cookie，

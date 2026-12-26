@@ -105,3 +105,33 @@ test("隐私政策引用常量而不是硬编码数字，并覆盖统计与备�
   assert.ok(!/推送日志保留\s*90/.test(src), "不得再写「推送日志 90 天」");
   assert.ok(!/访问日志默认保留\s*30/.test(src), "不得再硬编码访问日志天数");
 });
+
+test("scripts/backup.mjs 轮转白名单不命中用户删除回滚备份", () => {
+  const src = read("scripts/backup.mjs");
+  const literal = /const BACKUP_NAME = \/((?:\\.|[^/\\])+)\/([a-z]*);/.exec(src);
+  assert.ok(literal, "backup.mjs 缺少 BACKUP_NAME 白名单正则");
+  assert.match(
+    literal[1],
+    /^\^zhxb-\\d\{4\}-\\d\{2\}-\\d\{2\}/,
+    "轮转白名单前缀必须是 ^zhxb-YYYY-MM-DD"
+  );
+  assert.match(src, /BACKUP_NAME\.test\(f\)/, "轮转必须使用 BACKUP_NAME 白名单过滤");
+  const re = new RegExp(literal[1], literal[2]);
+  assert.ok(re.test("zhxb-2026-12-26_12-00-00.db"), "合法每日备份必须命中");
+  assert.ok(!re.test("zhxb-user-delete-42-1760000000000.db"), "用户删除回滚备份不得被轮转命中");
+  assert.ok(!re.test("zhxb-pre-fix-651.db"), "临时快照不得被轮转命中");
+});
+
+test("隐私页备份披露与 RETENTION.backupDays 及 scripts/backup.mjs 实际轮转份数一致", () => {
+  const src = read("scripts/backup.mjs");
+  const keep = /\.slice\((\d+)\)/.exec(src);
+  assert.ok(keep, "backup.mjs 的保留份数写法变了，需同步本测试与 RETENTION");
+  assert.equal(
+    Number(keep[1]),
+    RETENTION.backupDays,
+    "backup.mjs 实际保留份数与 RETENTION.backupDays 不一致"
+  );
+  const privacy = read("src/app/(site)/about/privacy/page.tsx");
+  assert.ok(privacy.includes("保留最近 {RETENTION.backupDays} 份"), "隐私页应按份数披露备份保留");
+  assert.ok(!/保留\s*30\s*天/.test(privacy), "隐私页不得残留 30 天备份口径");
+});

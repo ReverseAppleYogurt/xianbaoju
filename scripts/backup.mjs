@@ -52,9 +52,14 @@ try {
 // 备份含用户邮箱、订阅与全量帖子；宿主上默认 0644 等于同机任意用户可读
 fs.chmodSync(dest, 0o600);
 
+// 轮转只认合法命名的每日备份（与 scripts/backup-drill.mjs 的 BACKUP_NAME 同口径）：
+// scripts/delete-user-data.mjs 会在同目录写 zhxb-user-delete-<uid>-<ts>.db 回滚备份，
+// 仅按 .endsWith(".db") 过滤会误删用户的删除回滚点。
+const BACKUP_NAME = /^zhxb-\d{4}-\d{2}-\d{2}(?:[_-].*)?\.db$/;
+
 const files = fs
   .readdirSync(dir)
-  .filter((f) => f.endsWith(".db"))
+  .filter((f) => BACKUP_NAME.test(f))
   .sort()
   .reverse();
 

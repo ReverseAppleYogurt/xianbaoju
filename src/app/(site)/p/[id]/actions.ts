@@ -30,6 +30,12 @@ export async function toggleFavoriteAction(formData: FormData) {
   if (!Number.isInteger(postId) || postId <= 0) return;
   const user = await currentUser();
   if (!user) redirect(`/login?next=/p/${postId}`);
+  // postId 来自客户端隐藏字段：写收藏前必须确认帖子存在且已发布，避免孤立收藏行与收藏数虚高
+  const post = await one<{ id: number }>(
+    `SELECT id FROM posts WHERE id = ? AND status = 'published' LIMIT 1`,
+    [postId]
+  );
+  if (!post) return;
   await toggleFavorite(user.id, postId);
   revalidatePath(`/p/${postId}`);
   revalidatePath("/favorites");

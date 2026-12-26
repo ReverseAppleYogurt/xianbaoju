@@ -22,7 +22,7 @@ if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
   exit 0
 fi
 
-TOKEN="$(awk '/^WORKER_TOKEN=/{sub(/^WORKER_TOKEN=/, ""); print; exit}' "$ENV_FILE")"
+TOKEN="$(awk '{ sub(/\r$/, "") } /^WORKER_TOKEN=/{sub(/^WORKER_TOKEN=/, ""); print; exit}' "$ENV_FILE")"
 
 if [ -z "$TOKEN" ]; then
   echo "$(date -Is) 缺少 WORKER_TOKEN，跳过采集"
