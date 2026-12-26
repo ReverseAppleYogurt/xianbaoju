@@ -7211,3 +7211,56 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 证据（临时脚本区 `artifacts/share-buttons-20261225/`）：`prod-diag.sh` / `.out.txt`、`prod-incident-probe.sh` / `.out.txt`、`prod-accept.sh` / `.out.txt`、`cd-fail-9df.log`、`cd-51761637065.zip` 与 `cd-51761637065/`、`acceptance-summary.md`；角色契约 `artifacts/agent-tasks/share-buttons-20261225/`（8 份）。
 - 证据锚点 `9df6243`；docs 分支 `docs/exp140-share-qr-20261225` 基于 exp139 追加、未合并 master。
 - 残量/待人类：① 生产磁盘 11G 低于 CD `MIN_FREE_GB=12`，下次 CD 前需 prune；② `deploy/scheduled-deploy.sh` 重载瞬时竞态未加重试，留给人类建议单，AI 不擅改 root 信任脚本；③ 本章门禁结果见 `artifacts/share-buttons-20261225/exp140-gates.txt`。
+
+## 一百四十一、多角色续做待办全量收口：首轮 Validator 判阻塞的 digest 自抢占、旧备份压缩解磁盘死锁与 CD 指定 SHA 重跑（2026-12-26）
+> 用户指令「读取经验记忆，多角色agent，尽量多agent加速继续待办」。基线 `master=origin/master=9df6243`（与生产锚点一致），本轮代码主提交 `1828633`（36 文件 +1404/-153）、治理同步 `9324867`，docs 分支 `docs/exp141-backlog-20261226` 基于 `9324867` 按升序 append-only 追加本章（master 最大章号 140）。本章同时记录 User 长期规则「未覆盖项必须逐条附建议」在交付中的落地形态。
+
+### 141.1 开工三步与多角色契约
+- 开工先读全局/项目记忆 + `docs/EXPERIENCE-INDEX.md` → `AGENT-CODING-STANDARD.md` v3.1 + `docs/HANDOFF.md` + `docs/INDEX.md` + `AGENTS.md` + `constraints.json`；现场跑 `handoff-status --check`（记录落后 5 提交）、`check-constraints`（PASS，4 条既有 warn）、`experience-index --check`（0）、`validate-agent-task --self-test`（14/14）。
+- 先把 `docs/exp139-audit-20261224@979768c` 与 `docs/exp140-share-qr-20261225@3edcb9a` cherry-pick 进 master（真实差异仅 docs 两文件，`merge-base=36b3087`；`master..branch` 的 -1016 行是误读），`experience-index --check` 变为 132 章 / 55 建议，再由 Root 追加第 57 条建议并 `--write` 为 132 章 / 56 条。
+- 契约目录 `20261012125003/artifacts/agent-tasks/backlog-20261226-readers/` 8 份（Reader×8）、`.../backlog-20261226-fixes/` 18 份（9 组 Coder↔Validator 互指，另 1 组为 Validator 判阻塞后的不同 agent 补修对）；`validate-agent-task.mjs --dir` 两目录均 `RESULT failed=0`。8 路 Coder 文件独占并行，5 分钟级全部回报；Validator 与 Coder 不同 agent，只读 + 执行校验命令。
+
+### 141.2 八路 Reader 只读扫描与证伪
+- 数据/转链：JD `src/lib/jd-union.ts` 与 PDD `src/lib/pdd-union.ts` 限流仅退避 100ms 重试一次即掉链（TB 已有 `waitTbUnionSlot`）；`src/lib/tb-union.ts` 抓页 `AbortSignal.timeout(config.timeoutMs)` 覆盖整轮 deadline；评论多路转链落地页回写可能丢失（本轮未修，留待后续契约）；热力 total/grid 被 2 万行截断（P3，未修）。
+- Web/后台：`purgeDemoAction` 无幂等闸与审计；`createPostAction` 的 channelId/price 与 `addAdAction` 的 position 校验缺口；登录已登录分支忽略安全 `next`；页脚群入口依赖 `groupLink` 与合规口径不一致；四处 `channel_color` 裸内联样式；`favorites/low-price/admin` 仍有 6 处同类残留（见 141.7 残量）。
+- 脚本/部署：`scripts/backup.mjs` 轮转按 `.endsWith(".db")` 会误删 `zhxb-user-delete-*.db`；隐私页披露 30 天与实际保留 7 份不一致；`soak/rotate-secrets/restore/e2e-server` 的数据残留与换行/fail-closed 缺陷；`health-cron.sh` 令牌临时文件无 trap、`worker/health-cron` awk 未去 `\r`、`prune-noimage-cron.sh` 未检 `docker cp` 失败；三条日报先查后写幂等标记且 `failed>0` 仍返回 0。
+- 治理/生产：HANDOFF §1/§2 漂移（记录 `8f321e9`/锚点 `2446792`/审批 16 条，实际 `9df6243`/锚点 `9df6243`/审批 17 条）；生产 `/` 可用 11571M（约 11GiB）< CD `MIN_FREE_GB=12`，主因 `/srv/xianbaoju/backups` 6 份日备约 11G；`/var/lock` 仍有 11 处脚本与 9 个锁文件；无 standby 容器；测试基线 `pretest 105/105 + test 1012/1012`（本轮前为 986/986），历史上一次 106/105/1 异常两次未复现、不强行归因；`test:contract` 无 `.next/BUILD_ID` 时 0/41 属前置构建缺失，非用例回归。
+
+### 141.3 九组 Coder/Validator 修复清单
+- 后台组：`purgeDemoAction` 读 `channels_meta.demo_purged` 命中即审计后安全返回；`createPostAction` 校验 `channelId` 正安全整数且频道存在、`price` 有限非负；`addAdAction` position 限 1..50 整数；收藏动作写前查 published 帖。
+- Web 组 A：已登录 `/login` 改 `redirect(safeNext(sp.next) === "/" ? "/favorites" : safeNext(sp.next))`；页脚 `groupQrImageSrc || isGroupNumber || groupLink` 任一成立即渲染站内 `/about/group`「扫码进群」并过滤 `groupLink` 外链。Web 组 B：四处 `channel_color` 统一 `safeColor()`。
+- 联盟组：`jd-union.ts` 新增 `waitUnionSlot`（40ms 轮询、上限 `min(1000ms, timeoutMs)`、`qps<=0` 立即失败、成功后扣槽），`pdd-union.ts` 复用并删旧 `backoff`；`tb-union.ts` 用本地镜像 `combineAbortSignals` 将 `deps.signal` 与每跳共享的 `config.timeoutMs` 组合，解码上限改用 `MAX_TEXT_BYTES`（2MB）。
+- 备份组：`scripts/backup.mjs:58` 轮转白名单 `^zhxb-\d{4}-\d{2}-\d{2}(?:[_-].*)?\.db$`（与 `scripts/backup-drill.mjs:39` 一致）；`src/lib/data-retention.ts` `backupDays 30→7`，隐私页改为「只保留最近 7 份（约 7 天）」，不扩大磁盘占用。
+- 运维组：`soak.mjs` umask 077 + 0700/0600 + 退出/信号清理；`rotate-secrets.mjs` 断言 4 字段全命中且保留原换行，否则 fail-closed；`restore.mjs --force` 先删目标再 rename 并清理 tmp；`e2e-server.mjs` 用 better-sqlite3 在线备份替代主库 copy 并强制同步 static/public。
+- 部署组：`health-cron.sh` 加 `trap 'rm -f "$HDR"' EXIT`、两脚本 awk `sub(/\r$/,"")`、`prune-noimage-cron.sh` 改 `set -eu` 且 `docker cp` 失败即退出；三条 digest 脚本改为发送前原子占位（见 141.4）。测试纯追加 26 例，`tests` 0 行删除，`package.json`/`constraints.json`/trustFiles 0 改动。
+
+### 141.4 Validator 首轮判阻塞：digest 自抢占与租约修复
+- 独立 Validator（`bl-v8-deploy`）对原修复判 `pass=false`：`deploy/digest/send-digest.mjs` 的非 `--force` `claimRun` 写 `detail='running'` 却用 `ON CONFLICT ... DO UPDATE ... WHERE digest_runs.sent = 0`，而自身占位正是 `sent=0`，重叠实例第二次 UPSERT 仍 `changes=1` 并会重复群发；新增测试仅正则匹配未暴露该竞态。
+- 派发不同 agent 补修对（`bl-c9-digest-fix` ↔ `bl-v9-digest-fix`）：新增常量 `RUN_LEASE_MINUTES=5`，条件改为 `sent = 0 AND detail = 'running' AND created_at < clock.ago(5)`；完成态 `detail` 非 `running`（含 `sent=0,failed>0`）不可被抢占；`--force` 仍无条件覆盖。两条 QQ 日报在发送外层加 try/catch，异常时按 `WHERE k=? AND v=?` 仅释放自身占位并重抛（退出码 1），保留 `DIGEST_SOURCE=manual` 幂等键与脱敏。
+- 独立复验用临时 SQLite 夹具实跑：首次 true → 租约内 1/4 分钟 false 且 `created_at` 不变 → 6 分钟超时 true 并刷新 → 7 分钟再 false → `sent=3`/`sent=0,failed=2`/`detail=no-content` 均 false → `--force` true（`CLAIM_FIXTURE_OK scenarios=5`）；本地 HTTP stub 子进程验证异常释放自身占位、随后恢复发送、manual 不占 cron 键，日志无 token；复核 `pass=true`。
+
+### 141.5 本地门禁与远端同 SHA 证据
+- 本地：`npm test` pretest 105/105 + test 1012/1012（合计 1117/1117，+26）；`typecheck` 0、`lint` 0 errors/4 既有 warn、改动 30 个可格式化文件 `prettier --check` 0、`check-constraints` PASS、`check-test-imports` 0、`check-test-coverage` 0、`check-diff-scope --base 9df6243` 37/37 pass（需把 git 目录加入 PATH，否则脚本静默 rc=2）、`experience-index --check` 132 章/56 建议、`git diff --check` 0。本地 `check-docs-structure` 在主 checkout 仍因缺 7 个 gitignored 历史 artifacts 判红，干净 worktree 按设计 SKIP→PASS，不伪造证据。
+- 推送 `9324867`（第一次 push 成功；随后 `ls-remote/fetch` 出现 `Recv failure: Connection was reset`，属 GitHub 间歇连接问题，不据此改代码判断）。同 SHA 远端：CI `51901930915`、Docker `51901930803`、E2E `51901930812`、Security `51901930820` 全 success；CI 证据包 `verify-20261226-051859.json`：`mode=full`、`ok=true`、`summary.failed=0`、16/16 步、`environment.gitCommit=startedHead=endedHead=9324867`。
+- 首次 CD `51902321010` 失败：日志 `DISK_PREFLY free=11GB min=12GB` → `DISK_LOW conservative prune before build` → `DISK_AFTER_PRUNE free=11GB` → `FAIL disk free 11GB < 12GB after conservative prune`，与 141.2 生产盘点一致，非代码/探针问题。
+
+### 141.6 旧备份压缩解磁盘死锁与 CD 重跑
+- 先只读盘点：`/srv/xianbaoju/backups` 有 6 份日备（12-21 两份、12-22～12-25 各一份，约 1.7–2.0GB/份，总 11G）；`docker image prune -f` 回收 0B（镜像均为 active/rollback/base/napcat，不可删）。
+- 取舍：不删除任何备份，改为对 5 份旧备份执行 `sudo -n gzip -1 -f`（保留最新 12-25 未压缩供 `backup-drill` 使用），权限仍 0600；`gzip -t` 用 `sudo -n bash -c` 校验 5/5 `GZIP_OK`。注意 ubuntu 普通用户因 backups 目录 0700 做 glob 会报 `No such file or directory`，必须用 `sudo -n bash -c` 或 `sudo -n ls`。磁盘 `11571M → 17561M`（约 11GiB→17.1GiB），压缩后每份 568–638MB。
+- 以 `workflow_dispatch` 指定 SHA `9324867...` 重跑 CD `51903461409` success：`DISK_PREFLY free=17GB min=12GB`、`DEPLOY_START active=ciying-web-g:3001 standby=ciying-web:3000`、`DEPLOY_OK sha=9324867 window=124s active=ciying-web:3000`、`RESULT: PASS`、`ANCHOR_SYNC_OK sha=9324867`；生产 `.deploy-anchor HEAD=9324867 DEPLOYED_AT_UTC=2026-12-26T05:40:21Z`、`scheduled-deploy.last ok=1`、部署后磁盘 14800M（约 14.5GiB）。
+- 切流后第一次探测 8s 超时 000，nginx error.log 仅 `signal process started`，随后连续 5 次 active 3000 与公网 `/api/health` 均 200；与 140.5 的重载瞬态竞态同型，证据叙事仍区分「间接佐证」与「日志直接证明」。建议单 #57 已在 `docs/ci-suggestions.md` 追加。
+
+### 141.7 可迁移判据
+1. 独立 Validator 首轮 `pass=false` 必须当门禁：先回滚/补修再换不同 agent 复验，不能拿 Coder 自报或纯源码正则断言当运行时证明；本轮 SQLite 夹具实跑 `claimRun` 才关闭竞态。
+2. 幂等/租约 SQL 的 `ON CONFLICT DO UPDATE ... WHERE` 不得用本次写入自身会满足的值做抢占条件（如 `sent=0` 匹配自己写的 `sent=0`）；应用 `detail='running'` + `created_at` 租约时间窗与成功/完成态排除，并保留 `--force` 显式覆盖。
+3. 磁盘不足且主要是历史备份时，优先「压缩旧份 + 保留最新未压缩」而非删除；校验压缩包必须提权执行（目录 0700 会让普通用户 glob 假阴性），并在部署后用 `df` 与 `gzip -t` 双证据落盘。
+4. CD 失败先读日志区分两类：`FAIL disk free ... after conservative prune` 是磁盘预检；`home=000` 同秒 `nginx -s reload` 且 nginx 无 upstream 报错是重载瞬态；前者清磁盘后重跑，后者不擅改 root 信任脚本而走建议单。
+5. 并行 Coder 必须文件独占、各自配独立 Validator、互不触碰 trustFiles/`package.json scripts.test`/既有测试断言；测试仅追加到已注册入口，新断言数由 `npm test` 前后计数核对（本轮 1091→1117）。
+6. 本地 Windows 上把多个门禁串进子 `powershell -File` 并嵌套调用 `npm.cmd` 会卡住（`node.exe` 空命令行挂起），改为直接调用 + 输出重定向到文件并分段执行；`check-diff-scope --base` 需显式把 PortableGit 加入 PATH。
+7. 文档章节先 cherry-pick 在飞 docs 分支再写新章（append-only、章号升序），索引只由 `experience-index --write` 生成；HANDOFF §1 用 `handoff-status --write` 刷新，§2 人工同步生产锚点/审批数/磁盘与建议单状态。
+8. 放行核对仍按四件套：同 SHA CI/Docker/E2E/Security + CD 证据包（`mode=full`、`ok=true`、`failed=0`、`gitCommit=startedHead=endedHead`、CD 日志五处 SHA 一致）+ 生产 `.deploy-anchor` 与 `/api/health`，并把中间失败（CD 磁盘失败、切流瞬态）写进交付而非隐去。
+
+### 141.8 证据与残量
+- 证据（临时脚本区 `20261012125003/artifacts/backlog-20261226/` 目录）：gates-local、diff-scope、test.out、gh-runs/gh-detail、gh-ci-evidence 及解包的 CI 证据、cd-fail-51902321010.log、cd-success-51903461409.log、acceptance-summary；另 `20261012125003/artifacts/agent-tasks/backlog-20261226-readers/`（8 契）与 `.../backlog-20261226-fixes/`（18 契）。
+- 分支：代码与文档已进 `origin/master@9324867`；docs 分支 `docs/exp141-backlog-20261226`（worktree `xbj-exp141-backlog-20261226`）仅追加本章，未合并 master。
+- 残量/待人类（每条附建议，按用户 2026-11-11 规则）：① `deploy/` 改动不随 CD 上传，建议维护窗口 `scp` 同步并 dry-run；② #57 重载瞬态与 trustRootApprovals 中 #37/#39/#42/#43/#44/#47/#51/#53/#56 需人类审批后落地，备选维持现状失败时指定 SHA 重跑；③ 生产 `/var/lock` 11 处脚本/9 个陈旧锁与无 standby 容器，建议维护窗口迁移 lock 到 root-owned 目录并确认蓝绿热备；④ 淘宝 1.66 万直转 + 11 万短链未回填、联盟结算对账，建议先分批直转，短链待出口 IP 反爬解除后再评估；⑤ 6 处残留 `channel_color`（favorites/low-price/admin）与评论多路转链回写/热力 total 截断，建议下轮各立独立契约并配夹具测试；⑥ 旧 worktree 与已合并分支清理仍待人类决定。
