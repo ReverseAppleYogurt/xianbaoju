@@ -9,6 +9,8 @@ import "./perf-indexes.test.ts";
 import "./delete-post-fingerprint.test.ts";
 // 站点二维码契约同理：独立文件不列入 package.json scripts.test 信任根，挂到本入口保证 npm test 实际执行。
 import "./site-qr.test.ts";
+// 便捷分享 / 失效识别 / 展示层去重同理：挂到本入口保证 npm test 实际执行。
+import "./convenience-dedupe.test.ts";
 
 import { MIGRATIONS, runMigrations } from "../src/lib/migrations.ts";
 import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "../src/lib/schema.ts";

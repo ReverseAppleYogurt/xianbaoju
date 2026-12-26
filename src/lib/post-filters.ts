@@ -17,6 +17,8 @@ export type PostFilters = {
   dateTo: string;
   coupon: boolean;
   hideAds: boolean;
+  showExpired: boolean;
+  hideDuplicates: boolean;
   sort: "latest" | "priceAsc" | "priceDesc";
 };
 
@@ -29,6 +31,8 @@ export const EMPTY_FILTERS: PostFilters = Object.freeze({
   dateTo: "",
   coupon: false,
   hideAds: false,
+  showExpired: false,
+  hideDuplicates: false,
   sort: "latest",
 });
 
@@ -117,6 +121,8 @@ export function parsePostFilters(raw: RawParams): PostFilters {
     dateTo,
     coupon: first(raw, "coupon") === "1",
     hideAds: first(raw, "hideAds") === "1",
+    showExpired: first(raw, "showExpired") === "1",
+    hideDuplicates: first(raw, "hideDuplicates") === "1",
     // 白名单：非法/缺省一律 latest；first() 天然兼容 string[]
     sort: sort === "priceAsc" || sort === "priceDesc" ? sort : "latest",
   };
@@ -132,6 +138,8 @@ export function hasPostFilters(filters: PostFilters): boolean {
     filters.dateTo !== "" ||
     filters.coupon ||
     filters.hideAds ||
+    filters.showExpired ||
+    filters.hideDuplicates ||
     filters.sort !== "latest"
   );
 }
@@ -148,6 +156,8 @@ export function postFilterQuery(filters: PostFilters, q?: string): string {
   if (filters.dateTo) params.set("dateTo", filters.dateTo);
   if (filters.coupon) params.set("coupon", "1");
   if (filters.hideAds) params.set("hideAds", "1");
+  if (filters.showExpired) params.set("showExpired", "1");
+  if (filters.hideDuplicates) params.set("hideDuplicates", "1");
   if (filters.sort !== "latest") params.set("sort", filters.sort);
   const query = params.toString();
   return query ? `?${query}` : "";
@@ -155,5 +165,5 @@ export function postFilterQuery(filters: PostFilters, q?: string): string {
 
 /** 缓存键必须包含全部筛选维度，否则不同条件会命中同一份列表 */
 export function postFilterCacheKey(filters: PostFilters): string {
-  return `${filters.category}:${filters.platform}:${filters.minPrice ?? ""}:${filters.maxPrice ?? ""}:${filters.dateFrom}:${filters.dateTo}:${filters.coupon ? 1 : 0}:${filters.hideAds ? 1 : 0}:${filters.sort}`;
+  return `${filters.category}:${filters.platform}:${filters.minPrice ?? ""}:${filters.maxPrice ?? ""}:${filters.dateFrom}:${filters.dateTo}:${filters.coupon ? 1 : 0}:${filters.hideAds ? 1 : 0}:${filters.sort}:${filters.showExpired ? 1 : 0}:${filters.hideDuplicates ? 1 : 0}`;
 }

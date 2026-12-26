@@ -137,6 +137,21 @@ export default function FilterBar({
       </label>
 
       <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}>
+        <input type="checkbox" name="showExpired" value="1" defaultChecked={filters.showExpired} />
+        显示已失效
+      </label>
+
+      <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}>
+        <input
+          type="checkbox"
+          name="hideDuplicates"
+          value="1"
+          defaultChecked={filters.hideDuplicates}
+        />
+        隐藏疑似重复
+      </label>
+
+      <label style={{ display: "inline-flex", alignItems: "center", gap: 5, fontSize: 12 }}>
         排序
         <select className="select" name="sort" defaultValue={filters.sort} aria-label="排序">
           <option value="latest">最新发布</option>

@@ -8,6 +8,8 @@ import { safeColor, safeExternalHref } from "@/lib/safe-url";
 // 高亮词表改走轻量实现，避免把服务端的 fts（bm25 / 索引）打进客户端包
 import { extractTerms } from "@/lib/terms";
 import { mergeFeedItems } from "@/lib/feed-merge";
+import { detectDisplayDuplicates } from "@/lib/dedupe-display";
+import { describeInvalidReason, isPostInvalid } from "@/lib/post-validity-display";
 import type { FeedPost } from "@/lib/types";
 import { IconComment, IconCopy, IconExternal, IconFolder } from "./icons";
 import Highlight from "./highlight";
@@ -46,6 +48,7 @@ export default function Feed({
   keyword,
   ad,
   liveEnabled = true,
+  hideDuplicates = false,
 }: {
   items: FeedPost[];
   total: number;
@@ -56,6 +59,8 @@ export default function Feed({
   ad?: { title: string; description: string; url: string; position: number };
   /** 默认开启 SSE；首页同样开启，首屏仍由 SSR 直出，之后实时追加新帖 */
   liveEnabled?: boolean;
+  /** 隐藏疑似重复的普通帖（置顶帖始终保留）；仅在水合后生效 */
+  hideDuplicates?: boolean;
 }) {
   const [items, setItems] = useState<FeedPost[]>(initialItems);
   const [read, setRead] = useState<Set<number>>(new Set());
@@ -80,6 +85,60 @@ export default function Feed({
     for (const p of items) map.set(p.id, plainText(p.content, 300));
     return map;
   }, [items]);
+
+  /** 疑似重复映射：只在客户端水合后计算，避免 SSR 与首帧不一致 */
+  const duplicates = useMemo<ReturnType<typeof detectDisplayDuplicates>>(
+    () => (now > 0 ? detectDisplayDuplicates(items) : new Map()),
+    [items, now]
+  );
+  /**
+   * 隐藏疑似重复时每组只保留 1 条代表帖：按当前 items 顺序遍历，首次遇到的组内成员当选代表，
+   * 同组后续成员进 hiddenIds；置顶帖始终保留（也不会作为 peer 被隐藏）。
+   * items 状态仍参与 mergeFeedItems，排序与置顶不受影响；now > 0 门控保证 SSR 水合一致。
+   */
+  const hiddenIds = useMemo<Set<number>>(() => {
+    if (!hideDuplicates || now <= 0 || duplicates.size === 0) return new Set();
+    // 把 duplicates 里的 peer 关系合并成疑似重复组（连通分量）
+    const parent = new Map<number, number>();
+    const find = (id: number): number => {
+      let root = id;
+      while (parent.has(root) && parent.get(root) !== root) root = parent.get(root)!;
+      let cur = id;
+      while (parent.has(cur) && parent.get(cur) !== cur) {
+        const next = parent.get(cur)!;
+        parent.set(cur, root);
+        cur = next;
+      }
+      return root;
+    };
+    const union = (a: number, b: number) => {
+      const ra = find(a);
+      const rb = find(b);
+      if (ra !== rb) parent.set(ra, rb);
+    };
+    for (const [id, { peers }] of duplicates) {
+      if (!parent.has(id)) parent.set(id, id);
+      for (const peer of peers) {
+        if (!parent.has(peer.id)) parent.set(peer.id, peer.id);
+        union(id, peer.id);
+      }
+    }
+    const representatives = new Set<number>();
+    const hidden = new Set<number>();
+    for (const p of items) {
+      const root = find(p.id);
+      if (representatives.has(root)) {
+        if (p.is_pinned !== 1) hidden.add(p.id);
+      } else {
+        representatives.add(root);
+      }
+    }
+    return hidden;
+  }, [hideDuplicates, items, duplicates, now]);
+  const visibleItems = useMemo(
+    () => (hideDuplicates ? items.filter((p) => !hiddenIds.has(p.id)) : items),
+    [hideDuplicates, items, hiddenIds]
+  );
 
   const itemsRef = useRef(items);
   useEffect(() => {
@@ -459,10 +518,14 @@ export default function Feed({
         onTouchCancel={clearPress}
         onClickCapture={onClickCapture}
       >
-        {items.map((p, index) => {
+        {visibleItems.map((p, index) => {
           const time = now ? relativeTime(p.published_at) : shortStamp(p.published_at);
-          // 水合后才判断过期（now === 0 时 SSR 与客户端一致）
-          const stale = now > 0 && now - parseStamp(p.published_at).getTime() > STALE_MS;
+          // 水合后才判断失效（now === 0 时 SSR 与客户端一致）：
+          // 数据库真实失效信号优先，退化到 90 天基础线报启发式
+          const invalidReason = now > 0 ? describeInvalidReason(p) : "";
+          const stale =
+            now > 0 && (isPostInvalid(p) || now - parseStamp(p.published_at).getTime() > STALE_MS);
+          const dup = duplicates.get(p.id);
           return (
             <Fragment key={p.id}>
               <li
@@ -491,7 +554,19 @@ export default function Feed({
                     </b>
                     <Highlight text={p.title} terms={terms} />
                   </span>
-                  {stale ? <span className="item-stale">已失效</span> : null}
+                  {stale ? (
+                    <span className="item-stale" title={invalidReason || "超过 90 天的基础线报"}>
+                      已失效
+                    </span>
+                  ) : null}
+                  {dup && dup.peers.length > 0 ? (
+                    <span
+                      className="item-stale"
+                      title={`疑似重复：${dup.peers[0].title}（相似 ${Math.round(dup.score * 100)}%）`}
+                    >
+                      疑似重复
+                    </span>
+                  ) : null}
                   {p.price ? (
                     <span className="item-price">
                       <i>¥</i>
@@ -571,7 +646,7 @@ export default function Feed({
         })}
       </ul>
 
-      {items.length === 0 && (
+      {visibleItems.length === 0 && (
         <div className="empty">
           {keyword && keyword !== "empty"
             ? "没有找到相关线报，换个关键词试试，或者"
@@ -628,6 +703,30 @@ export default function Feed({
           </button>
           <button type="button" onClick={() => copy(`${window.location.origin}/p/${menu.post.id}`)}>
             <IconExternal /> 复制站内链接
+          </button>
+          <button
+            type="button"
+            onClick={async () => {
+              const url = `${window.location.origin}/p/${menu.post.id}`;
+              const share = navigator.share;
+              if (share) {
+                try {
+                  await share.call(navigator, { title: menu.post.title, url });
+                } catch (err) {
+                  // 用户取消系统分享面板，静默关闭
+                  if ((err as { name?: string })?.name !== "AbortError") {
+                    await copy(url);
+                    showToast("已复制，去粘贴分享");
+                  }
+                }
+              } else {
+                await copy(url);
+                showToast("已复制，去粘贴分享");
+              }
+              setMenu(null);
+            }}
+          >
+            <IconExternal /> 分享这条
           </button>
           <button
             type="button"

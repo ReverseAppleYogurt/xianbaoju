@@ -36,6 +36,8 @@ type HomeSearchParams = {
   dateTo?: string;
   coupon?: string;
   hideAds?: string;
+  showExpired?: string;
+  hideDuplicates?: string;
   sort?: string;
 };
 
@@ -92,13 +94,15 @@ export default async function HomePage({
     dateTo: sp.dateTo,
     coupon: sp.coupon,
     hideAds: sp.hideAds,
+    showExpired: sp.showExpired,
+    hideDuplicates: sp.hideDuplicates,
     sort: sp.sort,
   });
 
   // 五项查询一次性并行；推广位与排行查询异常降级为空，不拖垮信息流
   const [{ items, total, pages, page: effectivePage }, channels, platforms, ads, rank] =
     await Promise.all([
-      listPosts({ page, filters }),
+      listPosts({ page, filters, includeExpired: filters.showExpired }),
       getChannels(),
       getPlatforms(),
       getActiveAds().catch(() => []),
@@ -151,6 +155,7 @@ export default async function HomePage({
             pageSize={PAGE_SIZE}
             page={effectivePage}
             liveEnabled={!hasPostFilters(filters)}
+            hideDuplicates={filters.hideDuplicates}
           />
 
           <Pagination page={effectivePage} pages={pages} base={`/${postFilterQuery(filters)}`} />

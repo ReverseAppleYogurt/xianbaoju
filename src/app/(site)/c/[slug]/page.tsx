@@ -75,6 +75,8 @@ export default async function ChannelPage({
     dateTo?: string;
     coupon?: string;
     hideAds?: string;
+    showExpired?: string;
+    hideDuplicates?: string;
     sort?: string;
   }>;
 }) {
@@ -91,13 +93,15 @@ export default async function ChannelPage({
     dateTo: sp.dateTo,
     coupon: sp.coupon,
     hideAds: sp.hideAds,
+    showExpired: sp.showExpired,
+    hideDuplicates: sp.hideDuplicates,
     sort: sp.sort,
   });
   // 无效 slug 不能白跑列表/排行/广告查询，也不能把空结果写进跨请求 TTL 缓存
   const user = await currentUser();
   const [{ items, total, pages, page: effectivePage }, rank, ads, subscribedRule, platforms] =
     await Promise.all([
-      listPosts({ slug, page, filters }),
+      listPosts({ slug, page, filters, includeExpired: filters.showExpired }),
       rankPosts("1h"),
       getActiveAds(),
       user ? findPushRule(user.id, "channel", channel.slug) : Promise.resolve(null),
@@ -211,6 +215,7 @@ export default async function ChannelPage({
         // 增量接口 /api/feed 不带筛选条件：开着 SSE 会把不符合条件的淘宝/超价
         // 新帖插进筛选结果，服务端筛选会被静默污染，因此筛选时关掉实时追加。
         liveEnabled={!hasPostFilters(filters)}
+        hideDuplicates={filters.hideDuplicates}
       />
 
       <Pagination

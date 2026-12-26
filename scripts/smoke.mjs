@@ -240,6 +240,26 @@ for (const [route, expected] of ROUTES) {
           console.log("✓ /  右栏顺序: 热门排行 → 分享本站");
         }
       }
+      if (route.startsWith("/p/")) {
+        for (const token of [
+          'data-post-share="system"',
+          'data-post-share="qr-toggle"',
+          'aria-expanded="false"',
+        ]) {
+          if (!html.includes(token)) {
+            failed++;
+            console.log(`✗ ${route}  便捷分享: 未渲染 (缺少 ${token})`);
+          } else {
+            console.log(`✓ ${route}  便捷分享: ${token}`);
+          }
+        }
+        if (shareHits.length !== SHARE_PLATFORMS.length) {
+          failed++;
+          console.log(`✗ ${route}  data-share 数量: ${shareHits.length} (期望 5)`);
+        } else {
+          console.log(`✓ ${route}  data-share 数量: 5/5`);
+        }
+      }
     }
   } catch (err) {
     failed++;

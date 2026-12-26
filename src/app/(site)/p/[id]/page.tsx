@@ -7,8 +7,11 @@ import CopyButton from "@/components/copy-button";
 import PostGallery from "@/components/post-gallery";
 import PostDwellTracker from "@/components/post-dwell-tracker";
 import ShareBar from "@/components/share-bar";
+import PostShareExtras from "@/components/post-share-extras";
 import TbMaterialPicks from "@/components/tb-material-picks";
 import { getComments, getPost, getRelated, isFavorited, markRead, rankPosts } from "@/lib/queries";
+import { describeInvalidReason, isPostInvalid } from "@/lib/post-validity-display";
+import { findSimilarPosts } from "@/lib/similar-posts";
 import { renderContent } from "@/lib/html";
 import { renderCommentContent } from "@/lib/comment-render";
 import {
@@ -153,11 +156,12 @@ export default async function PostPage({
     postImageAlt(post.title, i + 1, galleryImages.length, post.platform)
   );
 
-  const [comments, related, ranked] = await Promise.all([
+  const [comments, related, ranked, similar] = await Promise.all([
     getComments(post.id),
     getRelated(post.id, post.channel_id),
     // 跨频道热门（近 6h），提升单次会话的浏览深度；rankPosts 自带 15s 缓存
     rankPosts("6h").catch(() => []),
+    findSimilarPosts(post.id, post.title, post.price),
   ]);
   // 排除当前帖自身，最多 6 条「热帖榜」
   const hot = ranked.filter((r) => r.id !== post.id).slice(0, 6);
@@ -178,6 +182,7 @@ export default async function PostPage({
   // 无主 CTA 时「展开全文」只能落在原文上，仍走 /go 归因与安全闸门
   const expand = expandTarget(primary.length ? primary : source, post.content);
   const postUrl = `${SITE_URL}/p/${post.id}`;
+  const invalidReason = isPostInvalid(post) ? describeInvalidReason(post) : "";
   const leadImage = post.images[0]?.url || post.image;
   const imageUrl = absoluteImage(leadImage);
   const jsonLdDescription = describePost({
@@ -318,6 +323,11 @@ export default async function PostPage({
 
         <PostDwellTracker key={post.id} postId={post.id} />
         <div className="post-actions">
+          {invalidReason ? (
+            <span className="tag tag-red" title={invalidReason}>
+              自动识别：{invalidReason}
+            </span>
+          ) : null}
           {link ? (
             <>
               {link.is_broken ? <span className="tag tag-red">链接可能已失效</span> : null}
@@ -376,6 +386,7 @@ export default async function PostPage({
             utmMedium="post"
             className="share-bar-inline"
           />
+          <PostShareExtras postId={post.id} title={post.title} url={postUrl} />
           <form action={toggleFavoriteAction}>
             <input type="hidden" name="postId" value={post.id} />
             <button className={`btn${favorited ? " btn-brand" : ""}`} type="submit">
@@ -486,6 +497,24 @@ export default async function PostPage({
                       {r.comment_count}
                     </span>
                   </div>
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+
+      {similar.length > 0 && (
+        <section className="panel similar-panel" style={{ marginTop: 26 }}>
+          <div className="panel-head">
+            <span className="share-panel-title">相似线报</span>
+          </div>
+          <ul className="list">
+            {similar.map((s) => (
+              <li key={s.id}>
+                <Link href={`/p/${s.id}`}>
+                  <span className="item-title">{s.title}</span>
+                  <span className="item-stale">相似 {Math.round(s.score * 100)}%</span>
                 </Link>
               </li>
             ))}

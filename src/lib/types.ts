@@ -49,6 +49,14 @@ export type FeedPost = {
    * SSE 事件与首屏都带该字段，保证实时插入同序。
    */
   monetizable?: number;
+  /** 高置信解析出的截止时间（站点墙钟 YYYY-MM-DD HH:mm），空串 = 未识别 */
+  expires_at?: string;
+  /** 截止时间置信度：0 无 / 1 low / 2 high */
+  expiry_confidence?: number;
+  /** 自动失效评分，>=50 默认不展示 */
+  invalid_score?: number;
+  /** 逗号分隔的失效原因码（source_dead / expired / comment_dead / stale / no_image） */
+  invalid_reason?: string;
 };
 
 export type PostImage = {

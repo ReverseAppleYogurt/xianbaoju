@@ -25,6 +25,8 @@ type SearchParams = {
   dateTo?: string;
   coupon?: string;
   hideAds?: string;
+  showExpired?: string;
+  hideDuplicates?: string;
   sort?: string;
 };
 
@@ -58,6 +60,8 @@ export default async function SearchPage({
     dateTo: sp.dateTo,
     coupon: sp.coupon,
     hideAds: sp.hideAds,
+    showExpired: sp.showExpired,
+    hideDuplicates: sp.hideDuplicates,
     sort: sp.sort,
   });
   // 没搜索词也没筛选条件时保持原来的空态，避免把 /search 变成第二个首页
@@ -67,7 +71,7 @@ export default async function SearchPage({
 
   const [result, platforms] = await Promise.all([
     showResults
-      ? listPosts({ q, page, filters })
+      ? listPosts({ q, page, filters, includeExpired: filters.showExpired })
       : Promise.resolve({ items: [], total: 0, pages: 1, page: 1 }),
     getPlatforms(),
   ]);
@@ -110,6 +114,7 @@ export default async function SearchPage({
         pageSize={PAGE_SIZE}
         page={effectivePage}
         keyword={q || "empty"}
+        hideDuplicates={filters.hideDuplicates}
       />
 
       {total > 0 && (

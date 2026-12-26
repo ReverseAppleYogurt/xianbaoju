@@ -3,9 +3,9 @@
 ## 入口
 
 - 路由：`src/app/(site)/page.tsx`（`export const dynamic = "force-dynamic"`，`page.tsx:12`）
-- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/时间段/券/隐藏广告筛选）、`feed.tsx`（列表 + 广告插位 + 行尾操作菜单）、`pagination.tsx`（数字分页）、`ranking.tsx`（右侧热门排行，前 10）、`share-bar.tsx`（5 平台分享栏）、`site-qr-card.tsx`（右栏扫码直达 https://xianbaoju.com/ 的 SVG 二维码）、`group-qr-card.tsx`（右栏 QQ 群扫码进群卡片）、`back-to-top.tsx`（站点 layout 挂载：滚动超过 400px 后在右下角固定显示，点击平滑回顶）
+- 组件：`src/components/channel-bar.tsx`（频道横栏）、`filter-bar.tsx`（品类/平台/价格/时间段/券/隐藏广告/显示已失效/隐藏疑似重复筛选）、`feed.tsx`（列表 + 失效/疑似重复角标 + 广告插位 + 行尾操作菜单含「分享这条」）、`pagination.tsx`（数字分页）、`ranking.tsx`（右侧热门排行，前 10）、`share-bar.tsx`（5 平台分享栏）、`site-qr-card.tsx`（右栏扫码直达 https://xianbaoju.com/ 的 SVG 二维码）、`group-qr-card.tsx`（右栏 QQ 群扫码进群卡片）、`back-to-top.tsx`（站点 layout 挂载：滚动超过 400px 后在右下角固定显示，点击平滑回顶）
 - 数据层：`src/lib/queries.ts` → `listPosts`（`:101`，未缓存实现 `:116`）、`getChannels`（`:67`）、`getPlatforms`（`:89`）、`getActiveAds`（`:1005`）、`rankPosts`（`:385`，15s 缓存）
-- 行转换：`src/lib/feed-items.ts` 的 `toFeedItems`；URL 解析/拼装：`src/lib/post-filters.ts`
+- 行转换：`src/lib/feed-items.ts` 的 `toFeedItems`；URL 解析/拼装：`src/lib/post-filters.ts`；展示层判定：`src/lib/post-validity-display.ts`、`src/lib/dedupe-display.ts`
 
 ## 命令
 
@@ -30,6 +30,8 @@ npm run seo:audit          # 首页元信息、sitemap、robots、JSON-LD 结构
 11. **首页独立淘宝物料位**：`Feed` 与 `Pagination` 之后（首页信息流最底部）挂载 `TbMaterialPicks`（`materialSlotForCategory(filters.category) ?? defaultMaterialSlot()`，`limit=8`，`rotationKey=home:<page>`，`hideAds` 时整块不渲染，未配置 `TB_MATERIAL_ENABLED`/`TB_MATERIAL_METHOD` 零请求零输出，只传固定白名单词/类目，绝不传搜索词或用户输入）；它与 Feed 内 admin 推广位相互独立，不改变「首页 Feed 零图单行」不变量 3。
 12. **时间段筛选按发布时间下推 SQL**：`dateFrom` / `dateTo` 只接受真实日历日期 `YYYY-MM-DD`（站点时区；非法/空白按不限制，起止反转自动交换），按 `p.published_at` 含首尾整天过滤（`dateFrom 00:00:00` ～ `dateTo 23:59:59`，参数化占位符，不拼接用户输入）；`includeExpired` 等其他查询不受影响；时间段生效时 `ftsUnsupportedFilter` 强制「搜索词 + 时间段」回退 LIKE 分支，避免 FTS 分支只带过期截止、静默丢掉发布时间条件。频道页订阅表单以 hidden 透传这两个字段。
 13. **首页右栏顺序：热门排行 + 查看完整排行 → 分享本站（5 平台分享栏：微信/微博/QQ/小红书/抖音 + 扫码直达 https://xianbaoju.com/ 的 SVG 二维码）→ QQ 群扫码进群**；页脚原外部群链接改为指向 /about/group 的扫码进群入口；群二维码复用 groupQrImageSrc/isSameOriginGroupQr/imgProxyUrl 清洗链，默认 public/group-qr.jpg；首页二维码由 `src/lib/site-qr.ts` 零依赖生成 `data:image/svg+xml`，符合 CSP `img-src 'self' data:`，不新增外部请求、不依赖 `NEXT_PUBLIC_*`、不替换群二维码 `public/group-qr.jpg`；此为新用户指令覆盖旧『二维码只在 /about/group』口径。Feed 零图单行不变量 3 不变（二维码在右栏，不在 Feed）。
+14. **两个新筛选全部留在 URL query**：`showExpired=1`（checkbox「显示已失效」）由 `parsePostFilters` 解析、`page.tsx` 传给 `listPosts({ includeExpired: filters.showExpired })`，默认关闭（失效帖默认不进列表）；`hideDuplicates=1`（checkbox「隐藏疑似重复」）由 `Feed` 在水合后按 `detectDisplayDuplicates(items)`（默认阈值 0.90、价格差 >15% 跳过）隐藏命中的普通帖，置顶帖始终保留。两者都进 `hasPostFilters` / `postFilterQuery` / `postFilterCacheKey`，翻页、分享链接与缓存隔离不丢条件，且筛选生效时 `liveEnabled={!hasPostFilters(filters)}` 关闭 SSE 自动追加。
+15. **列表自动识别角标与菜单分享（均水合后生效，SSR 首帧一致）**：`describeInvalidReason` / `isPostInvalid` 产出「已失效」角标（`title` 带具体原因或 90 天启发式文案），`detectDisplayDuplicates` 产出「疑似重复」角标（`title` 带最佳 peer 标题与相似度）；行尾「⋯」菜单（与右键/长按共用）提供「分享这条」，优先 `navigator.share`，不支持或非 AbortError 失败时回退复制链接并提示，菜单不使用 `data-share`。Feed 零图单行不变量 3 不变。
 
 ## 已知坑
 

@@ -4,7 +4,8 @@
 
 - 路由：`src/app/(site)/p/[id]/page.tsx`（`dynamic = "force-dynamic"`，`:24`）
 - 同目录：`actions.ts`（点赞/收藏等 Server Action）、`comment-form.tsx`、`loading.tsx`
-- 分享栏：`src/components/share-bar.tsx`（`ShareBar`，替代原 `ShareButton` / 通用「分享本文」按钮）。详情页操作区在「复制链接」之后、「收藏」之前提供 5 平台分享按钮（微信/微博/QQ/小红书/抖音）：微博/QQ 走官方分享跳转，微信/小红书/抖音复制链接并给出提示；UTM 按平台 id 区分（`utm_source` 带平台 id），原通用「分享本文」按钮由平台栏替代。
+- 分享栏：`src/components/share-bar.tsx`（`ShareBar`，替代原 `ShareButton` / 通用「分享本文」按钮）。详情页操作区在「复制链接」之后、「收藏」之前提供 5 平台分享按钮（微信/微博/QQ/小红书/抖音）：微博/QQ 走官方分享跳转，微信/小红书/抖音复制链接并给出提示；UTM 按平台 id 区分（`utm_source` 带平台 id），原通用「分享本文」按钮由平台栏替代。紧随其后是 `src/components/post-share-extras.tsx`（`PostShareExtras`，系统分享 + 扫码分享本条），纯函数见 `src/lib/post-share.ts`
+- 自动识别与相似推荐：`src/lib/post-validity-display.ts`（`isPostInvalid` / `describeInvalidReason`）、`src/lib/similar-posts.ts`（`findSimilarPosts`）
 - 详情页操作区只保留登录态服务端收藏（`toggleFavoriteAction` → `/favorites`），未登录点击跳转登录；原来的游客「标记兴趣」（`star-button.tsx`，写 localStorage）已移除，旧的本机星标不会自动迁移到收藏；外链直接用 `<a target="_blank" rel="nofollow ...">` 打开，已移除「即将离开本站」确认弹层。
 - 登录用户打开详情页会调用 `markRead(user.id, post.id)` 写入浏览足迹（`/footprints`），游客不写；足迹写失败被 catch 掉，不影响正文渲染。详见 `footprints.md`。
 - 数据：`src/lib/queries.ts` 的 `getPost`（`:226-258`）、`getComments`（`:260-268`）、`getRelated`、`isFavorited`
@@ -36,6 +37,8 @@ npm run e2e                                    # 详情页交互（灯箱、评�
 8. 灯箱切图必须循环：末张的下一张回第一张，首张的上一张回末张；底部按钮、舞台左右空白点击与左右方向键共用同一组回调，切图后缩放和位移复位，拖动图片后的 click 不得误切图。
 9. **尾部 `@` / `@昵称` 由 `stripShopMention`（`src/lib/jd-union-pure.ts`）统一截断**：渲染（`renderInline`）、淘系/拼多多入库解析、`stripTrackingParams` 共用同一份判定，只在商品/短链 host 上截断且要求 `@` 前是 ID/token；`?x=a@b` 这类查询中间的 `@` 必须保留。
 10. **评论正文链接按占位槽位渲染，且与主 CTA 隔离**：`getComments` 会从独立表 `comment_links` 附加 `links`，详情页评论正文用 `renderCommentContent(c.content, c.links)`（先转义、按 `[链接]` 顺序匹配 `slot`、输出前过 `allowedExternalUrl`，非法/非白名单保持纯文本占位）。评论链接**不得**写入 `post_links` 或影响 `posts.monetizable` / 主按钮选择；站内评论仍拒绝「只有链接」并保留已输入原文。
+11. **便捷分享独立于 5 平台分享栏**：`PostShareExtras` 用 `data-post-share="system"` / `data-post-share="qr-toggle"` 两个按钮，不再挂 `data-share`（详情页 `data-share` 仍恰好 5 个）。系统分享走 `buildSystemShareText(title, url)`（仅 http/https 有效，非法协议清空 `text`/`url` 但保留安全 trim 标题），`navigator.share` 不支持或失败（非 AbortError）回退复制「标题 + 链接」并短暂显示「已复制」；扫码分享走 `postQrDataUrl(postId)` 生成 `data:image/svg+xml,` 内联 SVG（二维码内容由 `postShareUrl` 生成，只接受正整数 id → `https://xianbaoju.com/p/<id>`，非法 id 返回空串不渲染破图），`alt="扫码打开本条线报"`，无 `<script>` / 内联 style / 外部请求，符合 CSP `img-src 'self' data:`。二维码图片在点击扫码分享后才渲染，SSR 首帧只输出两个 `data-post-share` 按钮与 `aria-expanded="false"`。
+12. **自动识别失效原因与「相似线报」**：`isPostInvalid` / `describeInvalidReason` 与列表同口径（`invalid_score >= INVALID_HIDE_SCORE(50)`，或 `expiry_confidence === 2` 且 `expires_at` 已过），命中时操作区渲染 `自动识别：<原因>`（`source_dead`→源站失效、`expired`→已过活动期、`comment_dead`→评论反馈已失效、`stale`→长期未更新、`no_image`→缺少图片，未知码→已失效；非失效返回空串不渲染）。「相似线报」由 `findSimilarPosts(post.id, post.title, post.price)` 在 `getSimilarTitles(title, 60)` 召回后按入库 B12 同口径（价格差 >15% 跳过、`similarity >= 0.82`）精排，排除自身、按分数降序最多 5 条，与「同频道线报」独立展示。
 
 ## 已知坑
 
