@@ -7211,3 +7211,48 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 证据（临时脚本区 `artifacts/share-buttons-20261225/`）：`prod-diag.sh` / `.out.txt`、`prod-incident-probe.sh` / `.out.txt`、`prod-accept.sh` / `.out.txt`、`cd-fail-9df.log`、`cd-51761637065.zip` 与 `cd-51761637065/`、`acceptance-summary.md`；角色契约 `artifacts/agent-tasks/share-buttons-20261225/`（8 份）。
 - 证据锚点 `9df6243`；docs 分支 `docs/exp140-share-qr-20261225` 基于 exp139 追加、未合并 master。
 - 残量/待人类：① 生产磁盘 11G 低于 CD `MIN_FREE_GB=12`，下次 CD 前需 prune；② `deploy/scheduled-deploy.sh` 重载瞬时竞态未加重试，留给人类建议单，AI 不擅改 root 信任脚本；③ 本章门禁结果见 `artifacts/share-buttons-20261225/exp140-gates.txt`。
+
+## 一百四十二、首页排行移到分享上方 + 扫码直达站点二维码：零依赖 QR 编码器、独立解码验收与冒烟断言错位（2026-12-26）
+
+> 用户指令「把首页排行放到分享上面，分享加一个二维码扫码就能让浏览器、微信、qq 之类的直接登录 https://xianbaoju.com/」。代码证据锚点 `9c76a00`；docs 分支 `docs/exp142-home-rank-share-20261226`（独立 worktree `xbj-exp142-home-rank-share-20261226`，基于 master `9c76a00`）。
+
+### 142.1 多角色契约与开工核对
+
+- 开工三步照做：`AGENT-CODING-STANDARD.md` v3.1、`docs/HANDOFF.md` / `docs/INDEX.md` / `AGENTS.md` / `constraints.json`、经验索引与同类章 140；现场 `check-constraints` PASS、`experience-index --check` PASS。**HANDOFF §1 快照停在 `1828633`，现场 HEAD 为 `9324867`，以现场命令为准**。
+- 3 路只读 Reader（首页布局、二维码与 CSP、测试与功能地图）→ 4 组独立 Coder/Validator 配对（QR 编码、页面重排、测试、smoke/文档），契约 `artifacts/agent-tasks/home-rank-share-20261226/` 共 8 份，`validate-agent-task.mjs --dir` `RESULT files=8 failed=0`； Validator 判 `v4-smoke-docs` pass=false 后另派不同 agent 组成补修对 `home-rank-share-20261226-fix/`（2 份，`failed=0`），独立复验 pass=true。两组契约终态均已收口（`done`/`validated`）。
+
+### 142.2 零依赖 QR 编码器与 CSP 合规
+
+- 仓库无二维码库且 CSP 为 `img-src 'self' data:` / `connect-src 'self'`，浏览器侧调用外部二维码 API 会被拦截；新增 npm 依赖会触发 `ci.yml` 的 `npm audit` 阻断。故零新增依赖实现 `src/lib/site-qr.ts`：ISO/IEC 18004 Model 2 字节模式编码器，支持版本 1–10 与 L/M/Q/H，含 GF(256) 0x11D Reed-Solomon、按块交织、8 掩码惩罚择优、BCH(15,5) 0x537/0x5412 格式信息与版本 7–10 的 BCH(18,6) 版本信息；手写 UTF-8 编码，不使用 Buffer/btoa/TextEncoder，SSR 与单测均可直接 import。
+- 固定导出 `SITE_QR_URL = "https://xianbaoju.com/"`、`encodeQrMatrix`、`buildSiteQrSvg`、`siteQrDataUrl`（`data:image/svg+xml,${encodeURIComponent(svg)}`）。默认 `https://xianbaoju.com/`（22 字节）落在版本 2（25×25）、ECC=M、掩码 6、quiet zone 4，单块 16 个 RS 校验码字。
+- `src/components/site-qr-card.tsx` 为 Server Component，嵌在分享面板内（非独立 panel），用 `<img src={siteQrDataUrl()} alt="扫码打开线报局首页" width={160} height={160} loading="lazy" />` 与 `eslint-disable-next-line @next/next/no-img-element`；另给明文 `<a href="https://xianbaoju.com/">` 作为可读直达入口。不复用 `.panel-title`、不复用群二维码 alt、不替换 `public/group-qr.jpg`（避免 `tests/contact-channels.test.ts` 既有断言回归）。
+
+### 142.3 右栏顺序与 E2E 选择器隔离
+
+- `src/app/(site)/page.tsx:170-188` 的 `.home-rail` 新顺序：`<Ranking initial={rank.slice(0, 10)} limit={10} />` → `<Link href="/rank/1h" className="rank-more">` → `<section className="panel share-panel" aria-label="分享本站">`（`.share-panel-title` + 原 `ShareBar` 5 按钮 + `<SiteQrCard />`）→ `<GroupQrCard />`。`rank-more` 紧跟 Ranking，未拆散；`src/app/globals.css:2640-2666` 追加 `.share-qr-site` 系列样式，未覆盖 `.home-rail` / `.panel-title` / `.share-panel-title` / `.share-qr` 既有规则。
+- `.home-rail` 内 `.panel-title` 仍仅来自 `ranking.tsx:82`（「热门排行」），保住 `e2e/home.spec.ts:26` 的 strict mode 唯一性断言（沿用 140.4 教训）。
+
+### 142.4 测试与独立 Validator 拦截
+
+- `tests/site-qr.test.ts` 7 用例（URL 常量、版本 2 方阵与定位/时序图形、独立 BCH 格式信息、SVG/data URL 安全、边界与确定性），经 `tests/migrations-expiry.test.ts:11` side-effect import 进入 `npm test`（不改 `package.json` 信任根）；`tests/share-buttons.test.ts` 末尾纯追加 2 例（右栏源码顺序、SiteQrCard 契约）。
+- 独立 Validator `v1-qr` 不信任编码器自检，另写独立解码器 `artifacts/home-rank-share-20261226/independent-qr-decoder.mjs`：从 SVG `<path d>` 解析矩阵 → 剔除 quiet zone → 读格式信息 → 反掩码 → 反交织 → RS 伴随式全 0 → 字节模式还原，7 组输入（含 L/M/Q/H 与自定义 size/margin）全部精确还原 `https://xianbaoju.com/`，`VERDICT: INDEPENDENT_DECODE_PASS`。
+- **Validator 关键拦截**：`v4-smoke-docs` 判 pass=false——`scripts/smoke.mjs` 新增断言误以为 `data:image/svg+xml` 解码后含明文 `https://xianbaoju.com/`，实际 URL 被编码进 QR 矩阵，SVG 文本并无明文，断言必然失败。另派 `coder-smoke-fix` ↔ `validator-smoke-fix` 补修为：断言解码后 SVG 含 `<svg ` / `aria-label="扫码打开线报局首页"` / `<path `，并断言 `<a href="https://xianbaoju.com/"` 明文直达链接；独立复验 `ALL_PASS`。
+
+### 142.5 门禁、CI/CD 与生产真机验收
+
+- 本地：`npm test` 1019/1019 + pretest 107/107、`npm run typecheck` 0、`npm run lint` 0 errors/4 既有 warn、`check-constraints` PASS、`check-diff-scope --base 9324867` 9/9 pass、`check-test-coverage` 98/98 可达、`check-test-imports` 违规 0、改动 9 文件 prettier 0、`git diff --check` 0。
+- 远端同 SHA `9c76a00`：CI `51941501415` / Docker `51941501366` / E2E `51941501367` / Security `51941501397` 全 success；CI 证据包 `verify-20261226-113219.json` `mode=full / ok=true / summary.failed=0 / 16 步 / gitCommit=startedHead=endedHead=9c76a00`。CD `51941904505` success（window=94s、`active=ciying-web-g|3001`），生产 `.deploy-anchor` `HEAD=9c76a00... DEPLOYED_AT_UTC=2026-12-26T11:43:13Z`、scheduled-deploy `ok=1`、health 200、部署后磁盘 13636M（≥12G）。
+- 真机 SSR `https://xianbaoju.com/` 验收（`prod-accept.mjs` → `LIVE_ACCEPT_PASS`）：`rankIdx=114391 < shareIdx=117426 < groupIdx=124734`、5/5 `data-share`、群二维码 alt 与站点二维码 alt 各 1、`<a href="https://xianbaoju.com/">` 命中；从线上 HTML 提取 SVG data URL 交给独立解码器，`version=2 / ecc=M / mask=6 / allSyndromesZero=true / decodedUrl=https://xianbaoju.com/`。
+
+### 142.6 可迁移判据
+
+1. 无二维码库且 CSP 收紧时，纯函数自包含 QR Model 2 编码器 + `data:image/svg+xml` 是零依赖、零外链、可单测的最优解；固定站点 URL 直接编码为常量，不依赖 `NEXT_PUBLIC_*`（构建期变量漂移不影响扫码目标）。
+2. 二维码把文本编进矩阵而非 SVG 文本；冒烟/E2E 断言只能查 SVG 结构（`<svg` / `<path` / `aria-label` / `alt`）与明文 `<a href>`，不能期待 `decodeURIComponent(dataUrl)` 含目标 URL。
+3. 新卡片继续遵守 140.4 的选择器隔离：`.home-rail` 内新面板标题用 `.share-panel-title` 等非 `.panel-title` 类名，排序只动 DOM 兄弟节点顺序，不动 `rank-more` 与既有断言。
+4. 二维码正确性不能只靠编码器自检与结构单测；独立解码器（解析 SVG → 格式 BCH → 反掩码 → 反交织 → RS 伴随式 → 字节模式还原）加线上 HTML 实测，才能证明「扫码直达指定 URL」而非仅「渲染了一个方块」。
+5. 多角色 Validator 判 pass=false 后必须换不同 agent 组成补修对并独立复验；本轮 `smoke` 断言错位由 Validator 在生产前拦住，避免 CD 后回滚。
+
+### 142.7 证据与残量
+
+- 证据（临时脚本区 `artifacts/home-rank-share-20261226/`）：`gh-runs.txt`、`verify-evidence.zip`（内含 `verify-20261226-113219.json`）、`prod-status.txt`、`prod-ssr.html`、`prod-accept.mjs`/`prod-accept.txt`、`independent-qr-decoder.mjs`/`independent-decode-output.txt`；角色契约 `artifacts/agent-tasks/home-rank-share-20261226/`（8 份）与 `home-rank-share-20261226-fix/`（2 份）。
+- 残量/待人类：① 本章 docs 分支未合并 master（按惯例留人决定）；② 本机真实 `node scripts/smoke.mjs` 因无 `next build` 产物无法端到端跑（CI 与生产真机 SSR 已替代验收）；③ 生产磁盘 13636M，后续 CD 仍需关注 `MIN_FREE_GB=12`；④ `deploy/scheduled-deploy.sh` home 探针重载瞬态竞态建议单 #57 待人类审批。
