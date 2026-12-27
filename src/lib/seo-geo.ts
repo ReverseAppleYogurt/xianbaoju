@@ -69,7 +69,7 @@ export function normalizeSite(raw?: string): string {
  * Googlebot / Bingbot / Baiduspider，它们与其余传统搜索引擎同由 `*` 组覆盖。
  */
 
-/** 既有屏蔽项保持不变；/go/ 与 /link/ 是联盟跳转，/admin /api /settings /favorites 是薄内容或私有页 */
+/** 既有屏蔽项保持不变；/go/ 与 /link/ 是联盟跳转，/admin /api /settings /favorites 是薄内容或私有页；/feedback 是 noindex 表单页，禁止爬虫消耗抓取预算 */
 export const BLOCKED_PATHS = [
   "/go/",
   "/link/",
@@ -78,6 +78,7 @@ export const BLOCKED_PATHS = [
   "/api/",
   "/settings/",
   "/favorites",
+  "/feedback",
 ] as const;
 
 /**

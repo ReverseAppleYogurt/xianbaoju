@@ -11,6 +11,14 @@ import "./delete-post-fingerprint.test.ts";
 import "./site-qr.test.ts";
 // 便捷分享 / 失效识别 / 展示层去重同理：挂到本入口保证 npm test 实际执行。
 import "./convenience-dedupe.test.ts";
+// 2026-12-27 流量提升批次（OG 位图、可发现性、站内链接、RSS/SWR、UTM、robots 抓取预算）：
+// scripts.test 为信任根不可改，挂到本入口保证 npm test 实际执行。
+import "./traffic-og.test.ts";
+import "./traffic-discovery.test.ts";
+import "./traffic-internal-links.test.ts";
+import "./traffic-rss.test.ts";
+import "./traffic-utm.test.ts";
+import "./traffic-robots.test.ts";
 
 import { MIGRATIONS, runMigrations } from "../src/lib/migrations.ts";
 import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "../src/lib/schema.ts";

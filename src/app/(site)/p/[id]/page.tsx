@@ -28,12 +28,23 @@ import { currentUser } from "@/lib/user-auth";
 import { isStorableImage } from "@/lib/post-images";
 import { safeColor, safeExternalHref } from "@/lib/safe-url";
 import { postImageAlt } from "@/lib/post-facts";
-import { SITE_NAME, SITE_URL, describePost, isoDay, jsonLdSafe } from "@/lib/seo-geo";
+import {
+  SITE_NAME,
+  SITE_URL,
+  describePost,
+  isoDay,
+  jsonLdSafe,
+  normalizeSite,
+} from "@/lib/seo-geo";
 import { toggleFavoriteAction } from "./actions";
 import CommentForm from "./comment-form";
 import { IconComment, IconExternal, IconFolder } from "@/components/icons";
 
 export const dynamic = "force-dynamic";
+
+/** 站点绝对地址与默认 OG 位图（与根布局口径一致，避免尾斜杠拼出 //opengraph-image） */
+const SITE_ORIGIN = normalizeSite(SITE_URL);
+const SITE_OG_IMAGE = `${SITE_ORIGIN}/opengraph-image`;
 
 /** generateMetadata 与页面在同一请求内共用一次查询，详情页不再查两遍 getPost */
 const getPostOnce = cache((id: number) => getPost(id));
@@ -74,10 +85,12 @@ export async function generateMetadata({
     // 至少让搜索引擎不要收录（页面组件仍会 notFound() 渲染 404 UI）。
     return { title: "线报不存在", robots: { index: false, follow: false } };
   }
-  // og:image 由社交平台服务端抓取，只输出通过安全校验的 https 外链，
-  // 避免把 IP 字面量、内网地址、http/SVG 之类不可抓取的 URL 塞进分享卡片。
+  // og:image 由社交平台服务端抓取：裸外链图床有防盗链会 403，
+  // 合规首图统一经同源签名代理 /api/img 输出绝对地址；无合规图回退站点 PNG 位图。
   const rawImage = absoluteImage(post.images[0]?.url || post.image);
-  const image = isStorableImage(rawImage) ? rawImage : "";
+  const image = isStorableImage(rawImage)
+    ? `${SITE_ORIGIN}${imgProxyUrl(rawImage)}`
+    : SITE_OG_IMAGE;
   // 结构化摘要：频道+平台+券后价+来源，替代正文碎片（提升搜索摘要相关性与 CTR）
   const description = describePost({
     title: post.title,
@@ -103,6 +116,8 @@ export async function generateMetadata({
         "application/json": `/p/${post.id}.facts.json`,
       },
     },
+    // 失效/过期帖仍返回 200 正文，必须在 metadata 阶段给 noindex,follow 避免继续被收录
+    ...(isPostInvalid(post) ? { robots: { index: false, follow: true } } : {}),
     openGraph: {
       type: "article",
       title: post.title,
@@ -112,15 +127,15 @@ export async function generateMetadata({
       locale: "zh_CN",
       publishedTime: day,
       modifiedTime: day,
-      ...(image ? { images: [image] } : {}),
+      images: [image],
     },
-    // 页面级 twitter 是整对象替换根布局那份，card/title/description 必须写全，
+    // 页面级 twitter 是整对象替换根布局那份，card/title/description/images 必须写全，
     // 否则分享卡片只剩图片、丢标题与描述
     twitter: {
-      card: image ? ("summary_large_image" as const) : ("summary" as const),
+      card: "summary_large_image",
       title: post.title,
       description,
-      ...(image ? { images: [image] } : {}),
+      images: [image],
     },
   };
 }
@@ -185,6 +200,12 @@ export default async function PostPage({
   const invalidReason = isPostInvalid(post) ? describeInvalidReason(post) : "";
   const leadImage = post.images[0]?.url || post.image;
   const imageUrl = absoluteImage(leadImage);
+  // Article.image 同样走 /api/img 代理的绝对地址，无合规图时回退站点 OG 位图
+  const jsonLdImages = [...post.images.map((i) => absoluteImage(i.url)), imageUrl]
+    .filter((u) => isStorableImage(u))
+    .filter((u, i, arr) => arr.indexOf(u) === i)
+    .map((u) => `${SITE_ORIGIN}${imgProxyUrl(u)}`);
+  if (!jsonLdImages.length) jsonLdImages.push(SITE_OG_IMAGE);
   const jsonLdDescription = describePost({
     title: post.title,
     content: post.content,
@@ -227,11 +248,7 @@ export default async function PostPage({
       author: { "@type": "Organization", "@id": `${SITE_URL}/#organization`, name: SITE_NAME },
       publisher: { "@type": "Organization", "@id": `${SITE_URL}/#organization` },
       isPartOf: { "@type": "WebSite", "@id": `${SITE_URL}/#website` },
-      ...(post.images.length
-        ? { image: post.images.map((i) => absoluteImage(i.url)).filter(Boolean) }
-        : imageUrl
-          ? { image: [imageUrl] }
-          : {}),
+      image: jsonLdImages,
       mainEntityOfPage: { "@type": "WebPage", "@id": postUrl },
       // 内容是聚合而来：用 isBasedOn 指向原文，比把第三方内容声称为本站原创更准确
       ...(originalHref ? { isBasedOn: originalHref } : {}),
@@ -405,7 +422,7 @@ export default async function PostPage({
               {sourceLink.label || "查看原文"} ↗
             </a>
           ) : null}
-          <Link className="btn btn-ghost" href={`/feedback?post=${post.id}`}>
+          <Link className="btn btn-ghost" href={`/feedback?post=${post.id}`} rel="nofollow">
             举报失效 / 反馈
           </Link>
           <Link className="btn btn-ghost" href={`/c/${post.channel_slug}`}>

@@ -11,7 +11,7 @@ export const metadata: Metadata = {
   title: "留言反馈",
   description: "线报失效、活动结束、内容纠错与功能建议，都可以在这里留言反馈。",
   alternates: { canonical: "/feedback" },
-  robots: { index: false },
+  robots: { index: false, follow: false },
 };
 
 const ERRORS: Record<string, string> = {

@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { buildSystemShareText, postQrDataUrl } from "../lib/post-share.ts";
+import { buildSystemShareText, postQrDataUrl, postShareUrl } from "../lib/post-share.ts";
 
 type PostShareExtrasProps = {
   postId: number;
@@ -23,7 +23,9 @@ export default function PostShareExtras({ postId, title, url }: PostShareExtrasP
   const [copied, setCopied] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const qrSrc = postQrDataUrl(postId);
+  const qrSrc = postQrDataUrl(postId, "qr_post");
+  // 系统分享与不支持 navigator.share 时的复制兜底共用同一条带 UTM 的链接
+  const systemShareUrl = postShareUrl(postId, "system_share") || url;
 
   useEffect(() => {
     return () => {
@@ -41,7 +43,7 @@ export default function PostShareExtras({ postId, title, url }: PostShareExtrasP
   };
 
   const copyFallback = async () => {
-    const text = `${title} ${url}`;
+    const text = `${title} ${systemShareUrl}`;
     try {
       await navigator.clipboard.writeText(text);
     } catch {
@@ -58,7 +60,7 @@ export default function PostShareExtras({ postId, title, url }: PostShareExtrasP
   };
 
   const handleSystemShare = async () => {
-    const payload = buildSystemShareText(title, url);
+    const payload = buildSystemShareText(title, systemShareUrl);
     if (typeof navigator.share === "function" && payload.url) {
       try {
         await navigator.share(payload);

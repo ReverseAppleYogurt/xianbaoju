@@ -36,6 +36,15 @@ export async function GET() {
     { path: "/about", priority: "0.4", changefreq: "monthly" },
     { path: "/about/privacy", priority: "0.3", changefreq: "monthly" },
     { path: "/about/terms", priority: "0.3", changefreq: "monthly" },
+    { path: "/deal-rank", priority: "0.7", changefreq: "daily" },
+    { path: "/low-price", priority: "0.7", changefreq: "daily" },
+    { path: "/help", priority: "0.5", changefreq: "monthly" },
+    { path: "/?category=food", priority: "0.7", changefreq: "hourly" },
+    { path: "/?category=baby", priority: "0.7", changefreq: "hourly" },
+    { path: "/?category=appliance", priority: "0.7", changefreq: "hourly" },
+    { path: "/?category=digital", priority: "0.7", changefreq: "hourly" },
+    { path: "/?category=home", priority: "0.7", changefreq: "hourly" },
+    { path: "/?category=beauty", priority: "0.7", changefreq: "hourly" },
   ];
 
   const entries: SitemapEntry[] = [

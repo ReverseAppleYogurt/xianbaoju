@@ -38,7 +38,7 @@ export default async function LowPricePage() {
       <ul className="list">
         {rows.map((row, index) => (
           <li key={row.id}>
-            <Link href={`/p/${row.id}`} target="_blank" rel="noopener">
+            <Link href={`/p/${row.id}`}>
               <span
                 className={`rank-no${index < 3 ? ` r${index + 1}` : ""}`}
                 style={{ flex: "0 0 26px", fontSize: 14 }}

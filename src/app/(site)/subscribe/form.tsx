@@ -1,7 +1,8 @@
 "use client";
 
-import { useActionState } from "react";
+import { useEffect, useActionState, useRef } from "react";
 
+import { normalizeSubscribeChannel } from "@/lib/stat-collect";
 import { subscribeAction, type SubscribeState } from "./actions";
 
 const initial: SubscribeState = { ok: false, message: "" };
@@ -9,9 +10,19 @@ const initial: SubscribeState = { ok: false, message: "" };
 /** 订阅表单：渐进增强——JS 不可用时 submit 走原生 POST（server action 仍生效）。 */
 export default function SubscribeForm() {
   const [state, action, pending] = useActionState(subscribeAction, initial);
+  const channelRef = useRef<HTMLInputElement>(null);
+
+  // 客户端同步 window.location.search 到隐藏字段：SSR 首帧恒为空串，避免 hydration 不一致；
+  // 直接写 DOM 属性而非 effect 内 setState，避免级联渲染（react-hooks/set-state-in-effect）
+  useEffect(() => {
+    if (!channelRef.current) return;
+    const utm = new URLSearchParams(window.location.search).get("utm_source");
+    channelRef.current.value = normalizeSubscribeChannel(utm);
+  }, []);
 
   return (
     <form action={action} style={{ display: "grid", gap: 10 }}>
+      <input ref={channelRef} type="hidden" name="channel" defaultValue="" />
       <label
         htmlFor="subscribe-email"
         style={{ fontSize: 13, color: "var(--color-text-secondary)" }}

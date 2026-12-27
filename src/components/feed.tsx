@@ -532,12 +532,13 @@ export default function Feed({
                 data-id={p.id}
                 data-tooltip={tipTexts.get(p.id) ?? ""}
                 className={read.has(p.id) ? "visited" : undefined}
+                // 主链接与 .item-meta 同排但不嵌套 <a>：频道名可独立链到 /c/{slug}
+                style={{ display: "flex", flexWrap: "wrap", alignItems: "center" }}
               >
                 <Link
                   href={`/p/${p.id}`}
-                  target="_blank"
-                  rel="noopener"
                   onClick={() => markRead(p.id)}
+                  style={{ flex: "1 1 0", minWidth: 0 }}
                 >
                   {/* 列表一律零图：缩略图要么走 optimizer 生成响应式候选（HTML 翻倍），
                       要么直连第三方图床（首屏多 N 次跨域请求 + 防盗链破图）。
@@ -573,21 +574,32 @@ export default function Feed({
                       {p.price}
                     </span>
                   ) : null}
-                  <div className="item-meta">
-                    <time dateTime={p.published_at} suppressHydrationWarning>
-                      {time}
-                    </time>
-                    <span className="meta-icon">
-                      <IconComment />
-                      {p.comment_count}
+                </Link>
+                <div className="item-meta" style={{ paddingRight: 12 }}>
+                  <time dateTime={p.published_at} suppressHydrationWarning>
+                    {time}
+                  </time>
+                  <span className="meta-icon">
+                    <IconComment />
+                    {p.comment_count}
+                  </span>
+                  {p.platform ? (
+                    <span className="platform">
+                      <IconFolder />
+                      {p.platform}
                     </span>
-                    {p.platform ? (
-                      <span className="platform">
-                        <IconFolder />
-                        {p.platform}
-                      </span>
-                    ) : null}
-                    {p.channel_name ? (
+                  ) : null}
+                  {p.channel_name ? (
+                    p.channel_slug ? (
+                      <Link
+                        href={`/c/${p.channel_slug}`}
+                        className="source-name"
+                        style={{ fontSize: 11, opacity: 0.75, textDecoration: "none" }}
+                        title={p.channel_name}
+                      >
+                        {p.channel_name}
+                      </Link>
+                    ) : (
                       <span
                         className="source-name"
                         style={{ fontSize: 11, opacity: 0.75 }}
@@ -595,10 +607,17 @@ export default function Feed({
                       >
                         {p.channel_name}
                       </span>
-                    ) : null}
-                  </div>
-                </Link>
-                <div style={{ display: "flex", justifyContent: "flex-end", padding: "0 8px 4px" }}>
+                    )
+                  ) : null}
+                </div>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "flex-end",
+                    padding: "0 8px 4px",
+                    flex: "0 0 100%",
+                  }}
+                >
                   <button
                     type="button"
                     aria-label={`更多操作：${p.title.slice(0, 40)}`}

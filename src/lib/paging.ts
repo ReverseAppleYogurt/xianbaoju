@@ -13,6 +13,9 @@
 /** listPosts 的页码封顶；sitemap 分片上限也复用此值，避免索引声明取不到的分片 */
 export const LIST_POSTS_MAX_PAGE = 200;
 
+/** 列表页允许搜索引擎索引的最大页码；更深的分页仍可访问（follow），但 noindex 防止薄内容泛滥 */
+export const INDEXABLE_PAGE_LIMIT = 10;
+
 export function buildPageUrls(
   sourceUrl: string,
   opts: { pages?: number; pageUrl?: string } = {}

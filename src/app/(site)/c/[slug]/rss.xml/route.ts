@@ -1,11 +1,18 @@
 import { getChannelBySlug, listPosts } from "@/lib/queries";
 import { channelRssFeedOptions } from "@/lib/post-filters";
 import { escapeXml } from "@/lib/html";
-import { plainSummary } from "@/lib/seo-geo";
+import { normalizeSite, plainSummary } from "@/lib/seo-geo";
+import { parseStamp } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-const SITE = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+const SITE = normalizeSite(process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000");
+
+/** 站点时区裸时间戳 -> RFC 822 pubDate（显式 GMT，与 published_at 指向同一时刻） */
+export function channelRssPubDate(publishedAt: string, fallback: Date = new Date()): string {
+  const d = parseStamp(publishedAt);
+  return (Number.isFinite(d.getTime()) ? d : fallback).toUTCString();
+}
 
 export async function GET(_req: Request, ctx: { params: Promise<{ slug: string }> }) {
   const { slug } = await ctx.params;
@@ -28,7 +35,7 @@ ${items
       <title>${escapeXml(p.title)}</title>
       <link>${escapeXml(`${SITE}/p/${p.id}`)}</link>
       <guid isPermaLink="false">${escapeXml(`${SITE}/p/${p.id}`)}</guid>
-      <pubDate>${escapeXml(new Date(p.published_at.replace(" ", "T")).toUTCString())}</pubDate>
+      <pubDate>${escapeXml(channelRssPubDate(p.published_at))}</pubDate>
       <description>${escapeXml(plainSummary(p.content, 200))}</description>
     </item>`
   )
@@ -39,7 +46,7 @@ ${items
   return new Response(xml, {
     headers: {
       "Content-Type": "application/rss+xml; charset=utf-8",
-      "Cache-Control": "public, max-age=300",
+      "Cache-Control": "public, max-age=300, stale-while-revalidate=600",
     },
   });
 }

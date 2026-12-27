@@ -71,6 +71,18 @@ export default function Sidebar({
         <SideLink href="/push" className="side-link">
           线报推送
         </SideLink>
+        <SideLink href="/subscribe" className="side-link">
+          订阅每日精选
+        </SideLink>
+        <SideLink href="/rss.xml" className="side-link">
+          全站 RSS
+        </SideLink>
+        <SideLink href="/deal-rank" className="side-link">
+          最划算排行
+        </SideLink>
+        <SideLink href="/low-price" className="side-link">
+          最低价排行
+        </SideLink>
         <SideLink href="/settings/notify" className="side-link">
           推送设置
         </SideLink>

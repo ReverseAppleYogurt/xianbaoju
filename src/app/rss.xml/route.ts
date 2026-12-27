@@ -1,11 +1,35 @@
 import { listPosts } from "@/lib/queries";
 import { EMPTY_FILTERS } from "@/lib/post-filters";
 import { absoluteJumpLinks, escapeXml, renderContent } from "@/lib/html";
-import { plainSummary } from "@/lib/seo-geo";
+import { normalizeSite, plainSummary } from "@/lib/seo-geo";
+import { parseStamp } from "@/lib/format";
 
 export const dynamic = "force-dynamic";
 
-const SITE = process.env.NEXT_PUBLIC_SITE_URL || process.env.SITE_URL || "http://localhost:3000";
+const SITE = normalizeSite(
+  process.env.NEXT_PUBLIC_SITE_URL || process.env.SITE_URL || "http://localhost:3000"
+);
+
+const IMAGE_MIME_BY_EXT: Record<string, string> = {
+  png: "image/png",
+  webp: "image/webp",
+  gif: "image/gif",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+};
+
+/** 按图片扩展名推断 enclosure MIME；无扩展名或未知扩展名回落 image/jpeg */
+export function enclosureMimeType(imageUrl: string): string {
+  const pathname = imageUrl.split(/[?#]/, 1)[0];
+  const ext = /\.([a-z0-9]+)$/i.exec(pathname)?.[1]?.toLowerCase();
+  return ext && Object.hasOwn(IMAGE_MIME_BY_EXT, ext) ? IMAGE_MIME_BY_EXT[ext] : "image/jpeg";
+}
+
+/** 站点时区裸时间戳 -> RFC 822 pubDate（显式 GMT，与 published_at 指向同一时刻） */
+export function rssPubDate(publishedAt: string, fallback: Date = new Date()): string {
+  const d = parseStamp(publishedAt);
+  return (Number.isFinite(d.getTime()) ? d : fallback).toUTCString();
+}
 
 /**
  * 全站 RSS（阅读器渠道获客）：
@@ -38,15 +62,15 @@ ${items
     // 相对图片地址补全为绝对地址，否则第三方阅读器无法加载
     const image = p.image ? new URL(p.image, SITE).toString() : "";
     const enclosure = image
-      ? `\n      <enclosure url="${escapeXml(image)}" type="image/jpeg" />`
+      ? `\n      <enclosure url="${escapeXml(image)}" type="${enclosureMimeType(image)}" />`
       : "";
     return `    <item>
       <title>${escapeXml(p.title)}</title>
       <link>${escapeXml(url)}</link>
-      <guid isPermaLink="false">${escapeXml(url)}</guid>
+      <guid isPermaLink="true">${escapeXml(url)}</guid>
       <category>${escapeXml(p.channel_name)}</category>
       ${p.author ? `<author>${escapeXml(p.author)}</author>` : ""}
-      <pubDate>${escapeXml(new Date(p.published_at.replace(" ", "T")).toUTCString())}</pubDate>
+      <pubDate>${escapeXml(rssPubDate(p.published_at))}</pubDate>
       <description>${escapeXml(plainSummary(p.content, 200))}</description>
       <content:encoded>${escapeXml(absoluteJumpLinks(renderContent(p.content, p.id), SITE))}</content:encoded>${enclosure}
     </item>`;

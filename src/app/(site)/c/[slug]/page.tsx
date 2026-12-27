@@ -17,6 +17,7 @@ import {
   PAGE_SIZE,
 } from "@/lib/queries";
 import { hasPostFilters, parsePostFilters, postFilterQuery } from "@/lib/post-filters";
+import { buildListingSeo, type ListingSearchParams } from "@/lib/listing-seo";
 import { toFeedItems } from "@/lib/feed-items";
 import { safeColor } from "@/lib/safe-url";
 import { currentUser } from "@/lib/user-auth";
@@ -34,7 +35,7 @@ export async function generateMetadata({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{ page?: string }>;
+  searchParams: Promise<ListingSearchParams>;
 }): Promise<Metadata> {
   // Next 16：params 与 searchParams 都是 Promise；互不依赖，并行 await
   const [{ slug }, sp] = await Promise.all([params, searchParams]);
@@ -44,18 +45,14 @@ export async function generateMetadata({
     // 这里至少让搜索引擎不要收录（页面组件仍会 notFound() 渲染 404 UI）。
     return { title: "频道不存在", robots: { index: false, follow: false } };
   }
-  // 与 queries.ts 的 page 封顶一致，避免 ?page=999999 生成不存在的 canonical
-  const page = Math.min(Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1), 200);
-  return {
-    title: page > 1 ? `${channel.name}线报（第 ${page} 页）` : `${channel.name}线报`,
-    description: `${channel.name}频道：${channel.description || "实时更新线报"}。线报局实时聚合。`,
-    // 自引用：第 1 页 /c/{slug}，第 2 页起 ?page=n；筛选参数仍按既有策略丢弃，
-    // 避免每个筛选组合变成独立可索引页
-    alternates: {
-      canonical: page > 1 ? `/c/${channel.slug}?page=${page}` : `/c/${channel.slug}`,
-      types: { "application/rss+xml": "/rss.xml" },
-    },
-  };
+  return buildListingSeo({
+    kind: "channel",
+    slug: channel.slug,
+    channelName: channel.name,
+    channelDescription: channel.description,
+    postCount: channel.post_count,
+    searchParams: sp,
+  });
 }
 
 export default async function ChannelPage({
@@ -63,27 +60,15 @@ export default async function ChannelPage({
   searchParams,
 }: {
   params: Promise<{ slug: string }>;
-  searchParams: Promise<{
-    page?: string;
-    sub?: string;
-    unsub?: string;
-    category?: string;
-    platform?: string;
-    minPrice?: string;
-    maxPrice?: string;
-    dateFrom?: string;
-    dateTo?: string;
-    coupon?: string;
-    hideAds?: string;
-    showExpired?: string;
-    hideDuplicates?: string;
-    sort?: string;
-  }>;
+  searchParams: Promise<ListingSearchParams>;
 }) {
   const [{ slug }, sp] = await Promise.all([params, searchParams]);
   const channel = await getChannelOnce(slug);
   if (!channel) notFound();
-  const page = Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1);
+  // 与 buildListingSeo 的 firstValue 同口径：重复 ?page 取首个值，保证 canonical 与列表页码一致；
+  // Math.floor 必不可少：?page=2.5 会让 OFFSET 变成小数，SQLite 侧静默跳过/重复条目
+  const rawPage = Array.isArray(sp.page) ? sp.page[0] : sp.page;
+  const page = Math.max(1, Math.floor(Number(rawPage || "1")) || 1);
   const filters = parsePostFilters({
     category: sp.category,
     platform: sp.platform,

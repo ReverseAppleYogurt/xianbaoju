@@ -46,7 +46,7 @@ export async function GET(_req: Request, ctx: { params: Promise<{ page: string }
   return new Response(xml, {
     headers: {
       "Content-Type": "application/xml; charset=utf-8",
-      "Cache-Control": "public, max-age=600",
+      "Cache-Control": "public, max-age=600, stale-while-revalidate=600",
     },
   });
 }

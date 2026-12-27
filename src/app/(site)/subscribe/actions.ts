@@ -6,6 +6,7 @@ import { normalizeEmail, subscribeEmail } from "@/lib/email-subscribers";
 import { checkSubscribeLimit } from "@/lib/login-limits";
 import { mailConfigured, sendSubscribeConfirm } from "@/lib/mail";
 import { clientIp } from "@/lib/req";
+import { normalizeSubscribeChannel } from "@/lib/stat-collect";
 import { resolveSiteOrigin } from "@/lib/site-origin";
 
 export type SubscribeState = { ok: boolean; message: string };
@@ -34,8 +35,9 @@ export async function subscribeAction(
     return { ok: false, message: "提交太频繁，请稍后再试。" };
   }
 
-  const rawChannel = String(formData.get("channel") ?? "").trim();
-  const channel = /^[a-z0-9][a-z0-9-]{0,63}$/.test(rawChannel) ? rawChannel : "";
+  // 白名单归一复用 stat-collect 的 CHANNEL_SLUG_RE（与原内联正则完全一致），
+  // 不记录邮箱 / 渠道原文到日志，SMTP 未配置时依旧提前降级返回
+  const channel = normalizeSubscribeChannel(formData.get("channel"));
 
   // 先判 SMTP：未配置就别写库，避免留下一堆永远收不到确认信的待确认记录
   if (!mailConfigured()) {

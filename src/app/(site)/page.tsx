@@ -22,52 +22,23 @@ import {
 import { toFeedItems } from "@/lib/feed-items";
 import { hasPostFilters, parsePostFilters, postFilterQuery } from "@/lib/post-filters";
 import { defaultMaterialSlot, materialSlotForCategory } from "@/lib/tb-material-keyword";
+import { buildListingSeo, type ListingSearchParams } from "@/lib/listing-seo";
+import { POST_CATEGORIES } from "@/lib/post-categories";
 import { SITE_NAME, SITE_URL, itemListJsonLd, jsonLdSafe } from "@/lib/seo-geo";
 
 export const dynamic = "force-dynamic";
 
-type HomeSearchParams = {
-  page?: string;
-  category?: string;
-  platform?: string;
-  minPrice?: string;
-  maxPrice?: string;
-  dateFrom?: string;
-  dateTo?: string;
-  coupon?: string;
-  hideAds?: string;
-  showExpired?: string;
-  hideDuplicates?: string;
-  sort?: string;
-};
-
 /**
- * 首页 metadata：title 用 absolute 跳过根布局的 "%s - 线报局" 模板，
- * 否则会输出「线报局 - 实时线报… - 线报局」。
- * 用 generateMetadata 而非常量 metadata，只为拿到 searchParams 生成自引用 canonical：
- * /?page=2 不能 canonical 回 /，否则第 2 页起的内容在索引里会被并进首页。
+ * 首页 metadata 统一由 buildListingSeo 生成：absolute title 跳过根布局模板，
+ * 分页/品类落地页自引用 canonical，筛选组合与深分页 noindex,follow，
+ * 并补回页面级 alternates 的 RSS autodiscovery。
  */
 export async function generateMetadata({
   searchParams,
 }: {
-  searchParams: Promise<{ page?: string }>;
+  searchParams: Promise<ListingSearchParams>;
 }): Promise<Metadata> {
-  const sp = await searchParams;
-  // 与 queries.ts 的 page 封顶保持一致，避免 ?page=999999 生成不存在的 canonical
-  const page = Math.min(Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1), 200);
-  return {
-    title: {
-      absolute:
-        page > 1 ? `线报局 · 最新线报（第 ${page} 页）` : "线报局 - 实时线报 · 好价羊毛一网打尽",
-    },
-    description:
-      "线报局实时聚合全网电商活动、红包、好价与羊毛线报，按频道与热度整理，支持 Bark / ntfy / 钉钉 / 飞书 推送，站内持续更新。",
-    alternates: {
-      canonical: page > 1 ? `/?page=${page}` : "/",
-      // 页面级 alternates 会整体覆盖根布局的 alternates，RSS autodiscovery 必须补回
-      types: { "application/rss+xml": "/rss.xml" },
-    },
-  };
+  return buildListingSeo({ kind: "home", searchParams: await searchParams });
 }
 
 /**
@@ -80,11 +51,13 @@ export async function generateMetadata({
 export default async function HomePage({
   searchParams,
 }: {
-  searchParams: Promise<HomeSearchParams>;
+  searchParams: Promise<ListingSearchParams>;
 }) {
   const sp = await searchParams;
+  // 与 buildListingSeo 的 firstValue 同口径：重复 ?page 取首个值，保证 canonical 与列表页码一致；
   // Math.floor 必不可少：?page=2.5 会让 OFFSET 变成小数，SQLite 侧静默跳过/重复条目
-  const page = Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1);
+  const rawPage = Array.isArray(sp.page) ? sp.page[0] : sp.page;
+  const page = Math.max(1, Math.floor(Number(rawPage || "1")) || 1);
   const filters = parsePostFilters({
     category: sp.category,
     platform: sp.platform,
@@ -111,12 +84,22 @@ export default async function HomePage({
   const topChannels = channels.filter((c) => c.post_count > 0).slice(0, 16);
   // 首页物料位：有合法品类筛选用对应固定词，否则用默认白名单品类（用户输入永不进物料接口）
   const materialSlot = materialSlotForCategory(filters.category) ?? defaultMaterialSlot();
+  // 品类落地页用 parsePostFilters 白名单化后的品类名（与 metadata 同取首个值），
+  // 避免把原始 category query 写进 H1 / 结构化数据，也兼容 Next 16 的 string[] 参数
+  const categoryKey = filters.category;
+  const categoryLabel = categoryKey
+    ? POST_CATEGORIES.find((c) => c.key === categoryKey)?.label
+    : undefined;
   // 列表页 ItemList：放 body 流、带与 CSP 同一 nonce，走唯一 jsonLdSafe 入口
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   const itemList = jsonLdSafe(
     itemListJsonLd(
       SITE_URL,
-      effectivePage > 1 ? `线报局最新线报第${effectivePage}页` : `${SITE_NAME}最新线报`,
+      categoryLabel
+        ? `${categoryLabel}线报${effectivePage > 1 ? `第${effectivePage}页` : ""}`
+        : effectivePage > 1
+          ? `线报局最新线报第${effectivePage}页`
+          : `${SITE_NAME}最新线报`,
       items.map((p) => ({ id: p.id, title: p.title }))
     )
   );
@@ -129,9 +112,11 @@ export default async function HomePage({
         dangerouslySetInnerHTML={{ __html: itemList }}
       />
       <h1 className="sr-only">
-        {effectivePage > 1
-          ? `线报局 · 最新线报（第 ${effectivePage} 页）`
-          : "线报局 · 全网实时好价与羊毛线报"}
+        {categoryLabel
+          ? `${categoryLabel} · 最新好价线报${effectivePage > 1 ? `（第 ${effectivePage} 页）` : ""}`
+          : effectivePage > 1
+            ? `线报局 · 最新线报（第 ${effectivePage} 页）`
+            : "线报局 · 全网实时好价与羊毛线报"}
       </h1>
 
       <div className="home-grid">

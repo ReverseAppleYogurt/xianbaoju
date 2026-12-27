@@ -396,3 +396,69 @@ CI 建议单
 **环境备注（非代码问题）**：首轮 full verify 失败于 C 盘仅剩 9MB 的 `ENOSPC`，以及 `NODE_OPTIONS` 注入的 safe-delete shim 拦截 build 的 `unlink`；清理空间 + 临时目录指向 D 盘 + 清空 `NODE_OPTIONS` 后 11/11。工作树仅剩 `docs/ci-suggestions.md`（其它会话改动，未纳入本轮提交）。
 
 **仍未闭环**（见第 6 节）：~~线上 HTTP/443 与 `NEXT_PUBLIC_SITE_URL`~~（#1 已于 2026-12-04 随 HTTPS 上线闭环；剩余为站长平台接入、www/DNSPod 与证书续期观察）、部署后 `seo:audit --url` 探活（#1/#2）、`seo:audit` 接入 CI（#6）、sitemap 发现性取舍（#15）、`CCBot`/`Bytespider` 口径（#8）、数据层轻量化（#9/#10/#12）。
+
+---
+
+## 9. 2026-12-27 流量瓶颈实测与站长平台提交清单
+
+> 章节编号说明：本轮为末尾追加，保留历史第 9、10 节原文不改，故按需求标题沿用「9.」作为 2026-12-27 实测与提交清单的新章节编号（不与历史「9. 下一步待办」混淆；引用时以完整标题区分）。
+> 定位：基于 2026-12-27 生产只读实测与已落地代码改动，区分「技术面已就绪」与「人类必须在站长平台完成的动作」。**本节不自判放行，验证与提交结论以平台后台与现场命令为准。**
+
+### 9.1 实测基线（采样窗口与口径）
+
+- **采样窗口与口径**：2026-12-27 对生产机只读采集，窗口为最近 **7d**；「nginx」口径为 `/var/log/nginx/xianbaoju.access.log` 请求数与外部 `Referer` 归类，「DB」口径为 `stat_events` / pageview 表 7d 汇总；以下均为当时现场读数，会随日期漂移。
+- **nginx 7d 总请求 862543，搜索引擎外部 Referer 仅 550 条（约 78/天）**：`m.baidu.com` 433、`bing` 110、`google` 4。搜索引擎自然引荐几乎为零。
+- **DB 7d pageview 159751**：`search=91`、`utm=15`、`direct=157933`。`direct` 占绝对多数且含大量机器/伪装 UA 请求，**不可当作真实用户直访量**；`search` 与 `utm` 合计仅 106。
+- **`/feedback?post=` 7d 共 74915 次，其中 71141 次为爬虫**：反馈表单被爬虫高频消耗抓取预算，已由本轮代码从 robots 与 metadata 两侧收口（见 9.3）。
+- **AI 抓取与引荐倒挂**：AI 类爬虫抓取 20 万+ 详情页，但 AI 站点引荐（`sourceType="ai"`）仅 1–15 次；抓取量并不能自动转化为可引用曝光或回流。
+- **站长验证状态**：DNS TXT 为空；首页无 `google-site-verification` 与 `msvalidate.01` meta；百度文件验证路径实测 200 / 32B（文件已落盘、nginx 精确 location 生效，但尚未在百度站长后台完成验证与 sitemap 提交）。
+- **归因结论**：与 `docs/BUG经验录.md` 第五十九章一致——技术可抓取性是必要条件但非充分条件；当前瓶颈是「**从未在站长平台验证并主动提交 sitemap + 新站考察期 + 真实外链与自然搜索需求不足**」，不是 robots/meta/SSR/sitemap 实现故障，不应回头重写已就绪的 SEO/GEO 主体。
+
+### 9.2 技术面已就绪 vs 人类必须完成的站长平台动作
+
+**技术面已就绪（勿重复返工）**
+
+| 已闭环项 | 证据 / 章节 |
+| --- | --- |
+| SEO/GEO 主体与多轮修复、L1 放行、24h 后真实可抓 | `docs/BUG经验录.md` 第十四章；本手册第 3、10 节 |
+| sitemap 主表 + 索引 + 分片上限与磁盘预检收口 | `docs/BUG经验录.md` 第四十七章（`LIST_POSTS_MAX_PAGE=200`、199 片上限） |
+| HTTPS 已开通：80→301、443 200，证书含 `xianbaoju.com` + `www`，HSTS/CSP 生效 | `docs/BUG经验录.md` 第五十章；本手册第 6 节 #1 当前态。**旧注释/历史记录中「443 未开、公网只开 80、`domain_https=000`」属过时口径**，不再作为待办依据 |
+| 新站搜不到的正确归因与百度验证文件落盘方式 | `docs/BUG经验录.md` 第五十九章（模拟四种爬虫 UA 200、`X-Robots-Tag: none`、sitemap 分片全 200；`.html` 验证文件必须走 `/var/www/verification/` + nginx 精确 `location = /文件名`，放 `public/` 会被 Next.js 当路由返回 404） |
+| AI 爬虫三层策略（robots / nginx / fail2ban）单一真值源，训练爬虫拒绝、搜索/引用与用户代访放行 | `docs/BUG经验录.md` 第一百三十七章；`src/lib/ai-crawler-policy.ts` |
+| 五平台分享栏与扫码进群、UTM 纯函数单一真值源 | `docs/BUG经验录.md` 第一百四十章；`src/lib/share.ts` |
+| 本轮 2026-12-27 流量改动 | 见 9.3（代码行为已落地；未提交/部署状态以现场 `git status` 与 `.deploy-anchor` 为准） |
+
+**人类必须在站长平台完成（Agent 无法代做账号与所有权确认）**
+
+| 平台 | 所有权验证（DNS TXT 当前为空，按平台选一种） | 提交动作与目的 |
+| --- | --- | --- |
+| **百度站长** | 文件验证优先：`/var/www/verification/baidu_verify_*.html` 已 200 / 32B（**无 DNS TXT 可用**）；或 HTML 标签验证：在 `.env.local` 配 `BAIDU_SITE_VERIFICATION` 后输出 `baidu-site-verification` meta（restart 生效，无需 rebuild） | 后台完成验证 → 开启**普通收录**（手动提交 + 可按需开自动提交/API）→ 提交 `https://xianbaoju.com/sitemap-index.xml`；对应 7d 中 `m.baidu.com` 433 条的主要增量来源 |
+| **Bing Webmaster** | **单独添加 DNS TXT 记录**（不与百度/Google 共用；如改用 meta 则配 `BING_SITE_VERIFICATION` 输出 `msvalidate.01`） | 验证通过后提交同一 `https://xianbaoju.com/sitemap-index.xml`；Bing 索引是 Copilot / ChatGPT 搜索曝光的上游入口（对应 `bing` 110 条） |
+| **Google Search Console** | DNS TXT 或 meta（配 `GOOGLE_SITE_VERIFICATION` 输出 `google-site-verification`，当前首页无该 meta） | 验证通过后提交同一 sitemap；注意 `Google-Extended` / `Applebot-Extended` 仅是训练 opt-out token，不影响 `Googlebot` 收录（对应 `google` 4 条） |
+| **搜狗 / 360 站长** | 按平台要求放验证文件或 HTML meta | 验证后提交同一 `https://xianbaoju.com/sitemap-index.xml`；中文搜索补充入口 |
+| **神马搜索** | 不单独做验证 | 依赖百度收录导入，先完成百度普通收录与 sitemap 提交，再观察神马侧同步 |
+| **新站考察期与外链建设（持续运营）** | 无平台验证项 | 搜索引擎对新站有考察期；需持续产出真实可引用内容、建设自然外部链接与真实分享回流（勿刷量/伪装 UA），按周观察站长平台索引覆盖率、抓取频次、真实搜索点击与 AI 引荐数 |
+
+> 操作约束：① 三个验证 meta 均为配置驱动（`src/app/layout.tsx`），不配就不输出；`NEXT_PUBLIC_*` 为构建期变量，改动需 rebuild，普通验证变量 restart 即可。② **线上 nginx 与 `deploy/nginx.conf` 模板已漂移，绝不可为加验证 location 重跑 `deploy/setup-server.sh`**，会覆盖 `root.txt` 与百度验证文件等精确规则；先备份 `/etc/nginx/sites-available/xianbaoju`，照抄 `location = /文件名 { root /var/www/verification; }`，`nginx -t` PASS 后再 reload（第五十九章 59.3、ci-suggestions #47 / BUG经验录 52.5）。③ 提交入口统一为 `https://xianbaoju.com/sitemap-index.xml`（内部已列主表与分片；robots 同时声明主表 + 索引双入口）。
+
+### 9.3 本轮代码改动口径（2026-12-27，已落地行为）
+
+| 改动面 | 实际代码行为 |
+| --- | --- |
+| **OG 位图 + 代理图** | 新增 `src/app/opengraph-image.tsx`：next/og 生成 1200×630 PNG 位图（纯 CSS 几何底纹 + 系统字体栈，不请求外部图片/字体），替代原 `/icon.svg` 空白分享卡片；`NEXT_PUBLIC_OG_IMAGE_URL` 仍可覆盖。根布局 openGraph/twitter 写全 `width/height/alt`；详情页 OG/Twitter/JSON-LD 图片优先取合规首图经 `imgProxyUrl()` 输出 `/api/img` 同源签名代理绝对地址，无合规图回退 `${normalizeSite(SITE_URL)}/opengraph-image` |
+| **失效帖 noindex** | `src/app/(site)/p/[id]/page.tsx` 的 `generateMetadata` 对 `isPostInvalid(post)` 增加 `robots: { index: false, follow: true }`（正文仍 200，避免继续被收录）；不存在帖维持 `noindex,nofollow` 软 404 |
+| **品类落地页与筛选/深分页 noindex** | 新增 `src/lib/listing-seo.ts` 单一真值源 + `CATEGORY_SEO`（6 个白名单品类独立 title/description）：首页仅合法 `category` 且无其他筛选/排序参数时可索引，canonical `/?category=<key>`；其余筛选/排序/组合与频道页 `?category` 一律 `noindex,follow`、canonical 回收到干净页；`page > INDEXABLE_PAGE_LIMIT(10)` 深分页 `noindex,follow`（查询仍封顶 200）；空频道 `noindex,follow`；所有分支补回 RSS autodiscovery |
+| **sitemap 补榜单与品类入口** | `sitemap.xml` 静态页新增 `/deal-rank`、`/low-price`、`/help` 与 6 个 `/?category=<key>`；`/sitemap-index.xml` 继续按可见列表总数声明主表 + 分片，`robots.txt` 双入口不变 |
+| **站内链接与频道内链** | `feed.tsx`、`rank/[window]/page.tsx`、`deal-rank/page.tsx`、`low-price/page.tsx` 的站内 `/p/` 详情链接去掉 `target="_blank"`（站外链接仍 `_blank` + `noopener`）；Feed 的 `.item-meta` 移出主 `<a>`，频道名独立链 `/c/{slug}`，避免嵌套 `<a>`；`/nav` 新增 6 品类入口，footer/sidebar 补排行与订阅/RSS 入口，`Ranking` 补完整排行链接 |
+| **RSS 规范化与 SWR** | `/rss.xml` 与 `/c/[slug]/rss.xml` 使用 `normalizeSite` 去尾斜杠、`parseStamp` 输出显式 GMT `pubDate`、`enclosureMimeType` 按扩展名推断 MIME；`guid isPermaLink="true"` 仅 `/rss.xml`（频道 RSS 仍 `isPermaLink="false"`）；仅上述 5 个端点（`/c/[slug]/rss.xml`、`/sitemap-index.xml`、`/sitemap/posts/[page]`、`/llms.txt`、`/llms-full.txt`）在 `max-age` 外追加 `stale-while-revalidate=600`，`/rss.xml` 与 `/sitemap.xml` 保持精确 `public, max-age=300`（既有契约锁定） |
+| **UTM 归因** | `withEntryUtm` 复用 `withShareUtm`（http/https 白名单、保留原查询参数、`utm_campaign=share`）；系统分享追加 `utm_source=system_share`、帖子二维码追加 `utm_source=qr_post`，均带 `utm_medium=post`；五平台分享栏沿用 `utm_medium=site\|post`；订阅表单从 URL `utm_source` 经 `normalizeSubscribeChannel` 归一（小写、下划线转连字符）写入 `email_subscribers.channel_slug` |
+| **`/feedback` robots disallow** | `src/lib/seo-geo.ts` 的 `BLOCKED_PATHS` 新增 `/feedback`（`*` 与全部 AI 放行 UA 组均 `Disallow: /feedback`）；`/feedback` 页 metadata 为 `noindex,nofollow`；详情页 `/feedback?post=` 链接带 `rel=nofollow`，切断爬虫消耗抓取预算与沿反馈链接下钻 |
+
+### 9.4 未覆盖项（如实列出）
+
+- **CJK 字体**：`/opengraph-image` 用系统字体栈（含 `PingFang SC` / `Microsoft YaHei` 回退），未嵌入 CJK 字体文件；不请求外部字体以免外链依赖，因此容器/渲染环境缺中文字体时分享图中文可能掉字形，需在真机核对一次 PNG 输出。
+- **多实例 `IMG_PROXY_SECRET`**：`/api/img` 签名代理依赖 `IMG_PROXY_SECRET`；多实例或蓝绿并行期间各实例必须配置同一 secret，否则详情页 OG 代理图会跨实例 403。
+- **`utm_medium` / `utm_campaign` 落库**：`src/lib/stat.ts` 的 `classifyTraffic` 只读取 `utm_source` 归 `sourceType="utm"`，`utm_medium` 与 `utm_campaign` 未写入 `stat_events` / pageview 维度；目前只能按 `utm_source` 区分分享入口（如 `system_share` / `qr_post` / 五平台 id）。
+- **CDN**：未接入 CDN，nginx 公网 10r/s 限流与抓取预算仍由单机承担；大流量或集中抓取时仍需按第 6 节 #7 评估缓存与限流。
+- **nginx 漂移不得重跑 `deploy/setup-server.sh`**：线上配置含手工验证 location 与 `root.txt` 规则，模板未同步；任何验证文件落盘前先备份、`nginx -t` PASS 后 reload，绝不重跑初始化脚本覆盖（见 9.2 操作约束）。
+- **站长平台报表自动化未接**：索引覆盖率、抓取错误、真实搜索点击与 AI 引荐仍需人工从各平台后台导出；`/api/img` access log 关闭，抓取 UA 排障依赖 nginx 其余日志（第 6 节 #13）。

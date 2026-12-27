@@ -80,6 +80,8 @@ export default function Footer() {
           <Link href="/help">使用帮助</Link>
           <Link href="/push">推送配置</Link>
           <Link href="/nav">全部频道</Link>
+          <Link href="/deal-rank">最划算排行</Link>
+          <Link href="/low-price">最低价排行</Link>
           <a href="/rss.xml">RSS</a>
           <a href="/sitemap.xml">站点地图</a>
         </div>

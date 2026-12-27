@@ -92,6 +92,9 @@ export default function Ranking({ initial, limit = 20 }: { initial: RankRow[]; l
             </button>
           ))}
         </div>
+        <Link href="/rank/1h" className="rank-all-link">
+          完整排行 →
+        </Link>
       </div>
       <ul className="rank-list" aria-busy={loading} style={{ opacity: loading ? 0.5 : 1 }}>
         {error && !loading ? (

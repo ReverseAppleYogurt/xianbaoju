@@ -37,6 +37,15 @@ export function withShareUtm(url: string, source: string, medium: string): strin
   }
 }
 
+/**
+ * 非五平台分享入口（系统分享 / 帖子二维码等）的 UTM 归因：
+ * 复用 withShareUtm 的 http/https 协议白名单、查询参数保留与编码检查，
+ * 默认 utm_campaign=share；非法 URL 返回空串。
+ */
+export function withEntryUtm(url: string, source: string, medium: string): string {
+  return withShareUtm(url, source, medium);
+}
+
 export type ShareAction = {
   platform: SharePlatform;
   label: string;

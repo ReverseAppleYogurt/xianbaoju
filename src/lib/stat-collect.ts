@@ -52,6 +52,19 @@ export function parsePostProxySegment(raw: string): string | null {
 }
 
 export const CHANNEL_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
+
+/**
+ * 订阅来源归一：与 src/app/(site)/subscribe/actions.ts 的 channel 正则白名单同口径，
+ * 把 URL 的 utm_source 收拢为小写 slug（下划线转连字符），不合法一律返回 ""，
+ * 避免把原始 query 透传进 email_subscribers.channel_slug。
+ */
+export function normalizeSubscribeChannel(raw: unknown): string {
+  const value = String(raw ?? "")
+    .trim()
+    .toLowerCase()
+    .replace(/_/g, "-");
+  return CHANNEL_SLUG_RE.test(value) ? value : "";
+}
 const RANK_WINDOWS = new Set(["1h", "3h", "6h"]);
 const ABOUT_SUBPAGES = new Set(["terms", "privacy", "group"]);
 

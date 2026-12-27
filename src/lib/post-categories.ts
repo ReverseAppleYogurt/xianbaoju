@@ -123,6 +123,40 @@ export const POST_CATEGORIES = [
 
 export type CategoryKey = (typeof POST_CATEGORIES)[number]["key"];
 
+/** 6 个品类落地页的独立 SEO 文案（纯数据，键集合与 POST_CATEGORIES 一致） */
+export const CATEGORY_SEO: Record<CategoryKey, { title: string; description: string }> = {
+  food: {
+    title: "食品生鲜好价线报 - 零食水果生鲜优惠券实时更新",
+    description:
+      "线报局食品生鲜频道：实时汇总零食、坚果、咖啡、乳品、水果、生鲜与米面粮油的好价、红包和优惠券线报，持续更新。",
+  },
+  baby: {
+    title: "母婴育儿好价线报 - 奶粉纸尿裤辅食优惠实时更新",
+    description:
+      "线报局母婴育儿频道：实时汇总奶粉、纸尿裤、辅食、奶瓶、童装与孕妇用品的好价和优惠券线报，按热度整理。",
+  },
+  appliance: {
+    title: "家用电器好价线报 - 空调冰箱洗衣机优惠实时更新",
+    description:
+      "线报局家用电器频道：实时汇总空调、冰箱、洗衣机、电视、热水器、电饭煲与扫地机的好价和优惠券线报，持续更新。",
+  },
+  digital: {
+    title: "数码电子好价线报 - 手机耳机显卡优惠实时更新",
+    description:
+      "线报局数码电子频道：实时汇总手机、耳机、平板、笔记本、显卡、固态硬盘与充电宝的好价和优惠券线报，按热度整理。",
+  },
+  home: {
+    title: "家居日用好价线报 - 纸巾洗衣液家清优惠实时更新",
+    description:
+      "线报局家居日用频道：实时汇总纸巾、洗衣液、洗发水、牙膏、毛巾与收纳床品的好价和优惠券线报，持续更新。",
+  },
+  beauty: {
+    title: "美妆个护好价线报 - 口红面膜护肤优惠实时更新",
+    description:
+      "线报局美妆个护频道：实时汇总口红、面膜、粉底、护肤精华、香水与洗面奶的好价和优惠券线报，按热度整理。",
+  },
+};
+
 const CATEGORY_KEYS = new Set<string>(POST_CATEGORIES.map((c) => c.key));
 
 /** URL 参数白名单：非法值一律当作「不筛选」，避免拼进 SQL。 */

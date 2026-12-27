@@ -10,6 +10,15 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic";
 
+const categoryLinkStyle = {
+  display: "block",
+  padding: "12px 14px",
+  border: "var(--border)",
+  borderRadius: 8,
+  fontSize: 13,
+  fontWeight: 500,
+};
+
 export default async function NavPage() {
   const allChannels = await getChannels();
   // 空频道点进去就是空列表，对访客没有价值；但全部为空时仍回退展示，避免整页空白
@@ -31,6 +40,38 @@ export default async function NavPage() {
           每个频道对应一个采集源分组
         </span>
       </div>
+
+      <section style={{ marginBottom: 26 }}>
+        <h2 style={{ fontSize: 14, marginBottom: 10, color: "var(--color-text-secondary)" }}>
+          按品类浏览
+        </h2>
+        <div
+          style={{
+            display: "grid",
+            gridTemplateColumns: "repeat(auto-fill, minmax(210px, 1fr))",
+            gap: 10,
+          }}
+        >
+          <Link href="/?category=food" style={categoryLinkStyle}>
+            食品生鲜
+          </Link>
+          <Link href="/?category=baby" style={categoryLinkStyle}>
+            母婴育儿
+          </Link>
+          <Link href="/?category=appliance" style={categoryLinkStyle}>
+            家用电器
+          </Link>
+          <Link href="/?category=digital" style={categoryLinkStyle}>
+            数码电子
+          </Link>
+          <Link href="/?category=home" style={categoryLinkStyle}>
+            家居日用
+          </Link>
+          <Link href="/?category=beauty" style={categoryLinkStyle}>
+            美妆个护
+          </Link>
+        </div>
+      </section>
 
       {groups.map((group) => (
         <section key={group.name} style={{ marginBottom: 26 }}>

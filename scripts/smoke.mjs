@@ -47,6 +47,7 @@ const ROUTES = [
   ["/llms.txt", 200],
   ["/llms-full.txt", 200],
   ["/manifest.webmanifest", 200],
+  ["/opengraph-image", 200],
   ["/robots.txt", 200],
   ["/api/health", 200],
   ["/api/feed?since=0", 200],
@@ -163,6 +164,38 @@ for (const [route, expected] of ROUTES) {
         console.log(`✗ ${route}  x-robots-tag=${robots ?? "(missing)"} (期望 noindex, nofollow)`);
       } else {
         console.log(`✓ ${route}  x-robots-tag: noindex, nofollow`);
+      }
+    }
+    // 2026-12-27 流量提升：站点 OG 位图、robots 抓取预算与 sitemap 发现入口
+    if (route === "/opengraph-image") {
+      const typeOk = (res.headers.get("content-type") ?? "").includes("image/png");
+      if (!typeOk) {
+        failed++;
+        console.log(
+          `✗ ${route}  content-type=${res.headers.get("content-type") ?? "(missing)"} (期望 image/png)`
+        );
+      } else {
+        console.log("✓ /opengraph-image  content-type: image/png");
+      }
+    }
+    if (route === "/robots.txt") {
+      const body = await res.text();
+      if (!body.includes("Disallow: /feedback")) {
+        failed++;
+        console.log("✗ /robots.txt  缺少 Disallow: /feedback");
+      } else {
+        console.log("✓ /robots.txt  Disallow: /feedback");
+      }
+    }
+    if (route === "/sitemap.xml") {
+      const body = await res.text();
+      for (const token of ["/deal-rank", "/low-price", "/?category=food"]) {
+        if (!body.includes(token)) {
+          failed++;
+          console.log(`✗ /sitemap.xml  缺少发现入口 ${token}`);
+        } else {
+          console.log(`✓ /sitemap.xml  发现入口: ${token}`);
+        }
       }
     }
     // 首页与详情页复用同一份响应文本，断言 5 平台分享栏与首页群二维码（不额外发请求、不依赖真实 DB 内容）

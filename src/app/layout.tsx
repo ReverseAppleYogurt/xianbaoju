@@ -4,8 +4,12 @@ import "./globals.css";
 import WorkCurtain from "@/components/work-curtain";
 import { OG_IMAGE_URL } from "@/lib/site-config";
 import { SITE_URL, jsonLdSafe, normalizeSite, siteJsonLd } from "@/lib/seo-geo";
-// 只接受 https 的自定义分享图；未配置时保持现有 /icon.svg，避免输出无效或外域图片
-const OG_IMAGE = /^https:\/\//.test(OG_IMAGE_URL) ? OG_IMAGE_URL : `${SITE_URL}/icon.svg`;
+// 只接受 https 的自定义分享图；未配置时回落到 /opengraph-image 生成的 1200×630 PNG 位图
+// （社交平台抓取器不渲染 SVG，原图标不能作为分享卡片；NEXT_PUBLIC_OG_IMAGE_URL 仍可覆盖）
+const OG_IMAGE = /^https:\/\//.test(OG_IMAGE_URL)
+  ? OG_IMAGE_URL
+  : `${normalizeSite(SITE_URL)}/opengraph-image`;
+const OG_IMAGE_ALT = "线报局 · 实时线报 · 好价羊毛一网打尽";
 
 const SITE_TITLE = "线报局 - 实时监控 · AI 精选 · 好价羊毛一网打尽";
 const SITE_DESCRIPTION =
@@ -41,12 +45,14 @@ export const metadata: Metadata = {
     title: "线报局 - 全网线报，一局掌握",
     description: "实时线报流 · AI 精选 · 多通道推送",
     locale: "zh_CN",
-    images: [{ url: OG_IMAGE }],
+    images: [{ url: OG_IMAGE, width: 1200, height: 630, alt: OG_IMAGE_ALT }],
   },
+  // Next 16 的 twitter 是整对象替换：images 必须显式写全，否则图片/尺寸/alt 丢失
   twitter: {
     card: "summary_large_image",
     title: SITE_TITLE,
     description: SITE_DESCRIPTION,
+    images: [{ url: OG_IMAGE, width: 1200, height: 630, alt: OG_IMAGE_ALT }],
   },
   robots: { index: true, follow: true },
   // canonical 由各页面自行声明，根级声明会污染所有子页
