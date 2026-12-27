@@ -136,3 +136,81 @@ test("排行/足迹四处频道内联色统一走 safeColor()，非法色值安�
     assert.equal(safeColor(bad), "#1677ff", `应安全回退：${bad}`);
   }
 });
+
+test("9 处 DB 频道内联色统一走 safeColor()，不留裸颜色表达式", async () => {
+  const fs = await import("node:fs");
+  const nodePath = await import("node:path");
+  const read = (rel: string) => fs.readFileSync(nodePath.join(process.cwd(), rel), "utf8");
+
+  const importFiles = [
+    "src/app/(site)/favorites/page.tsx",
+    "src/app/(site)/low-price/page.tsx",
+    "src/app/admin/(protected)/sources/page.tsx",
+    "src/app/admin/(protected)/page.tsx",
+    "src/app/admin/(protected)/auto-review/page.tsx",
+    "src/app/admin/(protected)/channels/page.tsx",
+    "src/components/sidebar.tsx",
+    "src/app/(site)/nav/page.tsx",
+    "tests/security-hardening.test.ts",
+  ];
+  for (const rel of importFiles) {
+    assert.match(
+      read(rel),
+      /import \{[^}]*\bsafeColor\b[^}]*\} from ["'][^"']*safe-url(?:\.ts)?["'];/,
+      `${rel} 缺少 safeColor import`
+    );
+  }
+
+  const cases = [
+    {
+      rel: "src/app/(site)/favorites/page.tsx",
+      bare: /color:\s*p\.channel_color\b/,
+      wrapped: /color: safeColor\(p\.channel_color\)/,
+    },
+    {
+      rel: "src/app/(site)/low-price/page.tsx",
+      bare: /color:\s*row\.channel_color\b/,
+      wrapped: /color: safeColor\(row\.channel_color\)/,
+    },
+    {
+      rel: "src/app/admin/(protected)/sources/page.tsx",
+      bare: /color:\s*s\.channel_color\b/,
+      wrapped: /color: safeColor\(s\.channel_color(?:\s*\?\?\s*"")?\)/,
+    },
+    {
+      rel: "src/app/admin/(protected)/page.tsx",
+      bare: /color:\s*p\.channel_color\b/,
+      wrapped: /color: safeColor\(p\.channel_color\)/,
+      expected: 2,
+    },
+    {
+      rel: "src/app/admin/(protected)/auto-review/page.tsx",
+      bare: /color:\s*p\.channel_color\b/,
+      wrapped: /color: safeColor\(p\.channel_color\)/,
+    },
+    {
+      rel: "src/app/admin/(protected)/channels/page.tsx",
+      bare: /color:\s*c\.color\b/,
+      wrapped: /color: safeColor\(c\.color\)/,
+    },
+    {
+      rel: "src/components/sidebar.tsx",
+      bare: /background:\s*c\.color\b/,
+      wrapped: /background: safeColor\(c\.color\)/,
+    },
+    {
+      rel: "src/app/(site)/nav/page.tsx",
+      bare: /background:\s*c\.color\b/,
+      wrapped: /background: safeColor\(c\.color\)/,
+    },
+  ];
+  let wrappedTotal = 0;
+  for (const item of cases) {
+    const src = read(item.rel);
+    assert.ok(!item.bare.test(src), `${item.rel} 仍存在裸频道色内联样式`);
+    const hits = src.match(new RegExp(item.wrapped.source, "g")) ?? [];
+    assert.ok(hits.length > 0, `${item.rel} 缺少 safeColor(...) 包裹调用`);
+    wrappedTotal += hits.length;
+  }
+  assert.equal(wrappedTotal, 9, "应覆盖全部 9 处 DB 频道内联色");
+});

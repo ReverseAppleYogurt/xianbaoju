@@ -250,3 +250,73 @@ test("首页/频道页源码接线：category 用白名单 filters.category、pa
     assert.ok(!src.includes("Number(sp.page ?? 1)"), `${name} 不得直接 Number(sp.page)`);
   }
 });
+
+/* 2026-12-27 搜索页重复 page 参数：与首页/频道页/buildListingSeo 取首值 + Math.floor 同口径 */
+test("搜索页源码接线：page/q 取首个值（兼容 string[]），保留 noindex,follow", () => {
+  const src = readSrc("src/app/(site)/search/page.tsx");
+  assert.ok(
+    src.includes("Array.isArray(sp.page) ? sp.page[0] : sp.page"),
+    "搜索页 page 应与 metadata firstValue 同口径取首个值"
+  );
+  assert.ok(
+    src.includes('const page = Math.max(1, Math.floor(Number(rawPage || "1")) || 1);'),
+    "搜索页 page 解析表达式应与首页/频道页逐字一致"
+  );
+  assert.ok(!src.includes("Number(sp.page ?? 1)"), "搜索页不得直接 Number(sp.page ?? 1)");
+  assert.ok(
+    src.includes("const rawQ = Array.isArray(sp.q) ? sp.q[0] : sp.q;"),
+    "搜索页 q 应先取首个值，避免数组调用 .trim() 崩"
+  );
+  assert.equal(
+    (src.match(/const rawQ = Array\.isArray\(sp\.q\) \? sp\.q\[0\] : sp\.q;/g) ?? []).length,
+    2,
+    "generateMetadata 与页面主体都应先取 q 首个值"
+  );
+  assert.ok(
+    src.includes("robots: { index: false, follow: true }"),
+    "搜索页必须保留 robots: { index: false, follow: true }"
+  );
+  assert.ok(!src.includes("buildListingSeo"), "搜索页不引入 buildListingSeo/canonical");
+});
+
+test("搜索页 page/q 口径：与 buildListingSeo 首值语义一致，重复/小数/空串/非法均有确定页码", () => {
+  const parsePage = (sp: { page?: string | string[] | undefined }) => {
+    const rawPage = Array.isArray(sp.page) ? sp.page[0] : sp.page;
+    return Math.max(1, Math.floor(Number(rawPage || "1")) || 1);
+  };
+  const parseQ = (sp: { q?: string | string[] | undefined }) => {
+    const rawQ = Array.isArray(sp.q) ? sp.q[0] : sp.q;
+    return (rawQ ?? "").trim();
+  };
+
+  // 单一真值锚点：重复 ?page=2&page=3 取首值 2
+  assert.equal(
+    buildListingSeo({ kind: "home", searchParams: { page: ["2", "3"] } }).alternates?.canonical,
+    "/?page=2"
+  );
+
+  const cases: Array<{ page: string | string[] | undefined; expected: number }> = [
+    { page: ["2", "3"], expected: 2 },
+    { page: "2.5", expected: 2 },
+    { page: "", expected: 1 },
+    { page: "abc", expected: 1 },
+    { page: undefined, expected: 1 },
+    { page: ["3", "2"], expected: 3 },
+  ];
+  for (const { page, expected } of cases) {
+    const parsed = parsePage({ page });
+    assert.equal(parsed, expected, `page=${JSON.stringify(page)}`);
+    assert.equal(
+      buildListingSeo({ kind: "home", searchParams: { page } }).alternates?.canonical,
+      parsed === 1 ? "/" : `/?page=${parsed}`,
+      `canonical 应与解析页码一致：page=${JSON.stringify(page)}`
+    );
+  }
+  // ?page=2&page=3 得到 2，不会误触发仅 page===1 时的 recordSearchQuery
+  assert.notEqual(parsePage({ page: ["2", "3"] }), 1);
+
+  // q 为数组时取首值不崩，且与页面主体 .trim() 口径一致
+  assert.equal(parseQ({ q: ["纸巾", "洗衣液"] }), "纸巾");
+  assert.equal(parseQ({ q: " 纸巾 " }), "纸巾");
+  assert.equal(parseQ({}), "");
+});

@@ -58,7 +58,7 @@ check "web service running" "cd '$APP_DIR' && docker compose ps --status running
 check "backup sidecar uid 999" "cd '$APP_DIR' && docker compose exec -T backup id -u | grep -qx 999"
 check "data dir 700/999" "[ \"\$(stat -c '%a %u' '$APP_DIR/data')\" = '700 999' ]"
 check "backups dir 700/999" "[ \"\$(stat -c '%a %u' '$APP_DIR/backups')\" = '700 999' ]"
-check "backup files not world/group readable" "! find '$APP_DIR/backups' -name 'zhxb-*.db' -perm /077 -print -quit | grep -q ."
+check "backup files not world/group readable" "! find '$APP_DIR/backups' -name 'zhxb-*.db*' -perm /077 -print -quit | grep -q ."
 check "nginx config valid" 'nginx -t'
 check "cron installed" '[ -f /etc/cron.d/xianbaoju ]'
 check "worker cron log 0600" '[ "$(stat -c %a /var/log/xianbaoju-worker.log 2>/dev/null)" = 600 ]'

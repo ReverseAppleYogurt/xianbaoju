@@ -7211,3 +7211,53 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 证据（临时脚本区 `artifacts/share-buttons-20261225/`）：`prod-diag.sh` / `.out.txt`、`prod-incident-probe.sh` / `.out.txt`、`prod-accept.sh` / `.out.txt`、`cd-fail-9df.log`、`cd-51761637065.zip` 与 `cd-51761637065/`、`acceptance-summary.md`；角色契约 `artifacts/agent-tasks/share-buttons-20261225/`（8 份）。
 - 证据锚点 `9df6243`；docs 分支 `docs/exp140-share-qr-20261225` 基于 exp139 追加、未合并 master。
 - 残量/待人类：① 生产磁盘 11G 低于 CD `MIN_FREE_GB=12`，下次 CD 前需 prune；② `deploy/scheduled-deploy.sh` 重载瞬时竞态未加重试，留给人类建议单，AI 不擅改 root 信任脚本；③ 本章门禁结果见 `artifacts/share-buttons-20261225/exp140-gates.txt`。
+
+---
+
+## 一百四十五、CD 磁盘预检反复失败的备份根因根治与多角色待办收口（2026-12-27）
+
+> 用户给出 CD workflow「CD / deploy Failed in 5 minutes and 40 seconds / 5」截图，要求「读取经验记忆，多角色agent，尽量多agent加速完成待办和彻底解决并保持不复发」。章号 141–144 已由在飞 docs 分支占用，本章在 master 上取 145 避免重号；代码锚点为本轮提交（上文基线 `4cb4ea8`）。
+
+### 145.1 现象：先确认截图对应哪一次运行，再谈修
+
+- GitHub API 按持续时间与 annotation 数核对：CD run `51902321010`（`9324867`，job `05:21:43Z→05:27:23Z` = 5m40s，5 条 `::error::`）与截图逐项吻合；`::error::` 中最关键一行是 `FAIL disk free 11GB < 12GB after conservative prune`，前置 `DISK_PREFLY free=11GB min=12GB`。
+- 现场核对：当前 master HEAD `4cb4ea8`，CD `52106333352` success，生产 `.deploy-anchor`=`4cb4ea8`、`scheduled-deploy.last` `ok=1`、`active=ciying-web-g|3001`、公网 `/api/health` 200。即截图是**历史失败**，但生产磁盘仍只有 `11597M`（11.3GB < 12GB），同型失败必然复发——判断标准是「当前磁盘构成」，不是「上一次 CD 是否绿」。
+- 同型历史：`51346627114`（12-23，`FAIL disk free 11GB < 12GB`）、`51759943113`（12-25，`DISK_PREFLY free=10GB`，后为 `FAIL home=000`）、`51902321010`（12-26）。磁盘预检是真实的阻断，不是环境假红。
+
+### 145.2 根因：备份链路的「三重口径不一致」
+
+- `scripts/backup.mjs:38` 每天生成约 2GB 未压缩 `zhxb-*.db`，`BACKUP_NAME` 只认 `.db` 且 `.slice(7)` 保留 7 份 ≈ 14GB，与生产数据库 2.1GB、Docker 约 4GB 同盘（`docker-compose.yml:63` `./backups:/backups`）。
+- `deploy/scheduled-deploy.sh:113-124` 的保守清理只做 `docker builder prune -af` 与 `docker image prune -f`，**不碰 `/srv/xianbaoju/backups`**；`docker image prune -f` 实测回收 0B，因此 prune 后仍为 11GB → 硬失败。
+- 人工为救急压缩的 `zhxb-*.db.gz` 不匹配 `\.db$`：轮转永不删除、永不纳管（永久残留）；`docker-compose.yml:210` 健康检查只找 `.db`，`deploy/verify-deployment.sh:61` 也只查 `.db` 权限，`.gz` 逃逸审计。
+
+### 145.3 根治实现：压缩、轮转、健康检查与恢复链统一口径
+
+- `scripts/backup.mjs`：`process.umask(0o077)` < `handle.backup(dest)` < `fs.chmodSync(dest, 0o600)` 顺序与 `.slice(7)` 全部保留以守住既有断言；新增 opt-in `BACKUP_COMPRESS === "1"`，用 Node 内置 `node:zlib` + `pipeline` 流式 gzip 到 `${dest}.gz.tmp` → `chmodSync(tmp, 0o600)` → `renameSync` → `rmSync(dest)`，异常清理 tmp 且保留原 `.db`；默认不压缩使 `tests/backup-drill.test.ts` 既有断言不变。`BACKUP_NAME` 扩为 `/^zhxb-\d{4}-\d{2}-\d{2}(?:[_-].*)?\.db(?:\.gz)?$/`，`.db` 与 `.db.gz` 同池按文件名倒序轮转，历史手工 `.gz` 一并纳管。
+- `docker-compose.yml`：backup 服务加 `BACKUP_COMPRESS: ${BACKUP_COMPRESS:-1}`；healthcheck 改为 `find /backups \( -name 'zhxb-*.db' -o -name 'zhxb-*.db.gz' \) -mmin -1560 | grep -q .`（YAML 双引号串内括号必须写 `\\(`、`\\)`，见 145.5 事故）。
+- `scripts/backup-drill.mjs` 与 `scripts/restore.mjs`：`BACKUP_NAME` 同步接受 `.gz`，`node:zlib` 流式解压到 0600 临时 `.db` 再做 `PRAGMA integrity_check` 与恢复，finally 清理临时文件；`report.backupPath/backupBytes` 保持原 `.gz`；`restore.mjs` 的 `--force` / tmp rename 字面串一字未改（`tests/security-config.test.ts` 锁定）。
+- `deploy/verify-deployment.sh:61` 权限门禁 glob 扩为 `zhxb-*.db*`，压缩备份不得 0644 逃逸。稳态 7 份压缩备份约 4.1GB，比原 14GB 少约 10GB，压缩瞬时峰值后仍高于 `MIN_FREE_GB=12`。
+
+### 145.4 多角色契约、独立校验与真实拦截
+
+- 契约 `artifacts/agent-tasks/cd-disk-20261227/` 共 12 份（4 Reader + 4 Coder + 4 Validator，Coder/Validator 为不同 agent 且互指），`validate-agent-task.mjs --dir` 为 `RESULT files=12 failed=0`；Coder 文件独占并行。
+- 独立 Validator 4/4 `pass=true`，拦截与补修：① Coder 并行期 typecheck 交叉临时报错（管理员 Sources 的 `string | undefined` 需用 `?? ""`、`tests/backup-drill.test.ts` 的 `delete env.BACKUP_COMPRESS` 需 `NodeJS.ProcessEnv` 类型）与 `docker-compose.yml`/测试文件 Prettier 格式，均在集成前修净；② 故障注入验证压缩失败时清理 `.gz.tmp` 且保留原 `.db`；③ 9 份混合 `.db`/`.db.gz` 实跑轮转只留 7 份且 `zhxb-user-delete-*` 不被误删；④ `.gz` 端到端 backup-drill / restore 与坏包负例、零临时残留。
+- 本地集成门禁：`npm test` 1067/1067、`typecheck` 0、`lint` 0 errors/4 既有 warn、`format:check` 0、`verify:constraints` PASS、`check-docker.mjs` PASS。
+
+### 145.5 生产处置与带外同步的 YAML 转义事故
+
+- 立即止血：清 Docker build cache 3.72GB + `gzip -1` 旧备份 1.37GB，磁盘 `11597M → 16299M`，`ciying-backup` 仍 healthy；随后再压缩最后一份未压缩 `.db`，当前 `15590M`。
+- 关键部署边界：`docker-compose.yml` 与 `deploy/` 被 `.github/workflows/cd.yml:210-224` 从 CD 包排除，生产真值在 root-owned `/etc/xianbaoju/docker-compose.yml`（`deploy/scheduled-deploy.sh:37` `TRUSTED_COMPOSE`）。本轮先备份到 `/srv/xianbaoju/.deploy-backup/20261227T134525Z/`，再按行最小补丁同步两份 compose（保留 `/etc` 副本的 `dockerfile: /etc/xianbaoju/Dockerfile` 两行）与 `/srv/xianbaoju/deploy/verify-deployment.sh`。
+- 事故与修复：首版补丁把 healthcheck 的括号写成 YAML 未转义的 `\(`，`docker compose config` 报 `go-yaml load error: found unknown escape character`。改为 `\\(` / `\\)` 后 `COMPOSE_CONFIG_OK`，`--force-recreate backup` 成功；教训是**带外手改 compose 必须先 `docker compose config --quiet` 再 recreate**，且必须与仓库文件逐字对齐。
+
+### 145.6 并行收口的两项存量待办
+
+- 搜索页 `src/app/(site)/search/page.tsx` 复用 `ListingSearchParams`，`q`/`page` 均取数组首值，`page` 与首页/频道页逐字一致（`Math.floor` + 空/NaN 兜底 1），消除 `?page=2&page=3` 得 NaN 回退首页并误触发 `recordSearchQuery` 的偏差；`robots: { index: false, follow: true }` 与 Suspense/物料位 props 不变；`tests/traffic-discovery.test.ts` 纯追加 2 例。
+- 9 处 DB 频道色裸进内联 style（favorites、low-price、admin sources/home×2/auto-review/channels、sidebar、nav）统一走 `safeColor()`（`src/lib/safe-url.ts:55`），`tests/security-hardening.test.ts` 纯追加 1 例；全库 Grep 复核无漏点。
+
+### 145.7 可迁移判据与残量
+
+1. 看到「CD 失败 5m40s / 5 annotations」先按 run 时长与 `::error::` 内容定位具体 run，再核对当前生产锚点与磁盘；**上一次 CD 绿不等于下一次不会因同一根因再红**。
+2. 存储型根因要靠生成侧 + 轮转侧 + 健康检查 + 恢复侧 + 验收侧同口径收口；只手工压缩旧文件、不改轮转正则，`.gz` 会永久残留而 `.db` 继续长满磁盘。
+3. 保留既有测试锁死的字面串时，opt-in 环境变量（默认关）是让生产启用压缩又不改既有断言的最小路径；压缩用 Node 内置 `node:zlib` 以免镜像 runner 段缺外部命令。
+4. `docker-compose.yml` / `deploy/` 不随 CD 上传，带外同步必须先备份、保留 `/etc` 副本特有行、再 `docker compose config --quiet` 验语法，最后才 recreate；多行 YAML 双引号串中的正则括号要写 `\\(`。
+5. 残量/待人类：① `docs/ci-suggestions.md` #57（`deploy/scheduled-deploy.sh` home 探针有界重试）与新增 #58（保守 prune 纳管备份目录预算）属 root 信任脚本，AI 未擅改，须人类审批后单独合并；② `deploy/` 与 compose 的带外同步需随版本留痕；③ 站长平台验证与 sitemap 提交、CDN、nginx 模板漂移仍待人类；④ docs 分支 exp141–144 未合并 master，本章取 145 避免重号。

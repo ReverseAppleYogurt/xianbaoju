@@ -6,6 +6,7 @@ import {
   type AutoReviewLogRow,
 } from "@/lib/queries";
 import { shortStamp } from "@/lib/format";
+import { safeColor } from "@/lib/safe-url";
 import { purgeTrashedAction, restoreTrashedAction, runAutoReviewAction } from "../../actions";
 
 export const dynamic = "force-dynamic";
@@ -152,7 +153,7 @@ export default async function AdminAutoReview() {
               <tr key={p.id}>
                 <td className="mono">{p.id}</td>
                 <td>
-                  <span className="prefix" style={{ color: p.channel_color }}>
+                  <span className="prefix" style={{ color: safeColor(p.channel_color) }}>
                     {p.channel_prefix}
                   </span>
                   {p.title}

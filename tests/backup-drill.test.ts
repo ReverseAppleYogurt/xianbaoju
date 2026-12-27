@@ -205,3 +205,98 @@ test("备份脚本：已存在的备份目录会被显式收紧为 0700", () => 
     assert.equal(fs.statSync(dir).mode & 0o777, 0o700, "已存在的备份目录也必须收紧为 0700");
   }
 });
+
+test("备份脚本：BACKUP_COMPRESS=1 产出 0600 的 .db.gz，解压后可被 better-sqlite3 打开且 integrity ok", () => {
+  const dir = path.join(TMP_DIR, `backup-gzip-${Date.now()}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const result = spawnSync(process.execPath, [path.join(root, "scripts/backup.mjs")], {
+    cwd: root,
+    env: { ...process.env, DB_PATH: DB_FILE, BACKUP_DIR: dir, BACKUP_COMPRESS: "1" },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const entries = fs.readdirSync(dir);
+  const gz = entries.filter((f) => /^zhxb-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.db\.gz$/.test(f));
+  const plain = entries.filter((f) => /^zhxb-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.db$/.test(f));
+  assert.equal(gz.length, 1, "压缩模式应恰好生成一份 .db.gz");
+  assert.equal(plain.length, 0, "压缩模式不得残留未压缩 .db");
+  assert.equal(entries.length, 1, "不得留下 .gz.tmp 等临时文件");
+  const gzPath = path.join(dir, gz[0]);
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(gzPath).mode & 0o777, 0o600, "压缩备份权限必须是 0600");
+  }
+  const zlib = require("node:zlib") as typeof import("node:zlib");
+  const restored = path.join(TMP_DIR, `restored-${Date.now()}.db`);
+  fs.writeFileSync(restored, zlib.gunzipSync(fs.readFileSync(gzPath)));
+  const opened = new Database(restored, { readonly: true, fileMustExist: true });
+  try {
+    const check = opened.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
+    assert.equal(check.integrity_check, "ok");
+    const row = opened.prepare("SELECT COUNT(*) AS n FROM users").get() as { n: number };
+    assert.ok(row.n >= 1, "解压后的备份应保留原始用户数据");
+  } finally {
+    opened.close();
+    fs.rmSync(restored, { force: true });
+  }
+});
+
+test("备份脚本：轮转统一纳管 .db 与 .db.gz，保留最近 7 份且不动用户删除回滚备份", () => {
+  const dir = path.join(TMP_DIR, `backup-rotate-${Date.now()}`);
+  fs.mkdirSync(dir, { recursive: true });
+  for (let i = 1; i <= 9; i += 1) {
+    const suffix = i === 9 || i % 2 === 0 ? ".db.gz" : ".db";
+    const name = `zhxb-2026-01-${String(i).padStart(2, "0")}_00-00-00${suffix}`;
+    fs.writeFileSync(path.join(dir, name), Buffer.from(`stub-${i}`));
+  }
+  const rollback = "zhxb-user-delete-42-1760000000000.db";
+  fs.writeFileSync(path.join(dir, rollback), Buffer.from("rollback"));
+
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    DB_PATH: DB_FILE,
+    BACKUP_DIR: dir,
+  };
+  delete env.BACKUP_COMPRESS;
+  const result = spawnSync(process.execPath, [path.join(root, "scripts/backup.mjs")], {
+    cwd: root,
+    env,
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+
+  const entries = fs.readdirSync(dir);
+  const backups = entries.filter((f) => /^zhxb-\d{4}-\d{2}-\d{2}(?:[_-].*)?\.db(?:\.gz)?$/.test(f));
+  assert.equal(backups.length, 7, "9 份历史 + 1 份新备份，轮转后应保留 7 份");
+  assert.ok(entries.includes(rollback), "zhxb-user-delete-* 回滚备份不得被轮转删除");
+  assert.ok(backups.includes("zhxb-2026-01-09_00-00-00.db.gz"), "最新的 .gz 备份不得被误删");
+  assert.ok(!backups.includes("zhxb-2026-01-01_00-00-00.db"), "最旧的 .db 应被轮转删除");
+  assert.ok(!backups.includes("zhxb-2026-01-02_00-00-00.db.gz"), "历史手工 .gz 也应纳入轮转");
+  assert.ok(
+    backups.some((f) => f.endsWith(".db.gz")),
+    "保留的 7 份中应包含 .gz"
+  );
+});
+
+test("备份脚本：压缩与轮转静态断言（BACKUP_NAME / BACKUP_COMPRESS / compose / verify）", () => {
+  const backupSrc = fs.readFileSync(path.join(root, "scripts/backup.mjs"), "utf8");
+  const composeSrc = fs.readFileSync(path.join(root, "docker-compose.yml"), "utf8");
+  const verifySrc = fs.readFileSync(path.join(root, "deploy/verify-deployment.sh"), "utf8");
+  const nameLine = backupSrc.split(/\r?\n/).find((l) => l.startsWith("const BACKUP_NAME = ")) ?? "";
+  assert.match(nameLine, /\^zhxb-\\d\{4\}-\\d\{2\}-\\d\{2\}/, "BACKUP_NAME 前缀须保持不变");
+  assert.ok(nameLine.includes("(?:\\.gz)?"), "BACKUP_NAME 尾部须同时接受 .db 与 .db.gz");
+  assert.match(
+    backupSrc,
+    /process\.env\.BACKUP_COMPRESS === "1"/,
+    "压缩须由 BACKUP_COMPRESS=1 opt-in"
+  );
+  assert.match(backupSrc, /from "node:zlib"/, "压缩须使用 Node 内置 node:zlib");
+  assert.ok(!/\b(?:spawnSync|execSync|child_process)\b/.test(backupSrc), "不得调用外部 gzip 命令");
+  assert.match(
+    composeSrc,
+    /BACKUP_COMPRESS: \$\{BACKUP_COMPRESS:-1\}/,
+    "sidecar 默认开启压缩且可显式关闭"
+  );
+  assert.match(composeSrc, /zhxb-\*\.db\.gz/, "compose healthcheck 须覆盖 .db.gz");
+  assert.match(composeSrc, /-mmin -1560/, "compose healthcheck 的 1560 分钟窗口须保持不变");
+  assert.match(verifySrc, /zhxb-\*\.db\*/, "verify-deployment.sh 须覆盖 .db.gz 权限检查");
+});

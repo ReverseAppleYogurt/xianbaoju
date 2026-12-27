@@ -5,6 +5,7 @@ import { listFavorites } from "@/lib/queries";
 import { currentUser } from "@/lib/user-auth";
 import { relativeTime } from "@/lib/format";
 import { displayAccountLabel } from "@/lib/oauth-identity";
+import { safeColor } from "@/lib/safe-url";
 import { IconComment } from "@/components/icons";
 import { logoutAction } from "../login/actions";
 
@@ -37,7 +38,7 @@ export default async function FavoritesPage() {
           <li key={p.id}>
             <Link href={`/p/${p.id}`}>
               <span className="item-title">
-                <b className="prefix" style={{ color: p.channel_color }}>
+                <b className="prefix" style={{ color: safeColor(p.channel_color) }}>
                   {p.channel_prefix}
                 </b>
                 {p.title}

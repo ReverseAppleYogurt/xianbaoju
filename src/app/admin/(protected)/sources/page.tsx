@@ -8,6 +8,7 @@ import {
   listBrokenLinks,
 } from "@/lib/queries";
 import { parseStamp, shortStamp } from "@/lib/format";
+import { safeColor } from "@/lib/safe-url";
 import type { Source, SourceRun } from "@/lib/types";
 import {
   addSourceAction,
@@ -276,7 +277,7 @@ export default async function AdminSources({
               <tr key={s.id}>
                 <td className="mono">{s.id}</td>
                 <td>
-                  <span className="prefix" style={{ color: s.channel_color }}>
+                  <span className="prefix" style={{ color: safeColor(s.channel_color ?? "") }}>
                     {s.channel_prefix}
                   </span>
                   {s.name}

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { rankLowestPrices } from "@/lib/queries";
+import { safeColor } from "@/lib/safe-url";
 import type { RankedLowPrice } from "@/lib/price-rank";
 
 export const dynamic = "force-dynamic";
@@ -46,7 +47,7 @@ export default async function LowPricePage() {
                 {index + 1}
               </span>
               <span className="item-title">
-                <b className="prefix" style={{ color: row.channel_color }}>
+                <b className="prefix" style={{ color: safeColor(row.channel_color) }}>
                   {row.channel_prefix}
                 </b>
                 {row.title}

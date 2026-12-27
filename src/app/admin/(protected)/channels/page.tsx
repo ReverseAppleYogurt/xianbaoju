@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { getChannels } from "@/lib/queries";
+import { safeColor } from "@/lib/safe-url";
 import { createChannelAction, toggleChannelAction } from "../../actions";
 
 export const dynamic = "force-dynamic";
@@ -42,7 +43,7 @@ export default async function AdminChannels({
             <tr key={c.id}>
               <td className="mono">{c.id}</td>
               <td>
-                <span className="prefix" style={{ color: c.color, marginRight: 0 }}>
+                <span className="prefix" style={{ color: safeColor(c.color), marginRight: 0 }}>
                   {c.prefix}
                 </span>
               </td>

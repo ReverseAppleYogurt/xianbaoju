@@ -8,34 +8,23 @@ import TbMaterialPicks from "@/components/tb-material-picks";
 import { getPlatforms, listPosts, PAGE_SIZE } from "@/lib/queries";
 import { hasPostFilters, parsePostFilters, postFilterQuery } from "@/lib/post-filters";
 import { materialSlotForCategory } from "@/lib/tb-material-keyword";
+import type { ListingSearchParams } from "@/lib/listing-seo";
 import { toFeedItems } from "@/lib/feed-items";
 import { clientIpFromHeaders } from "@/lib/client-ip";
 import { recordSearchQuery } from "@/lib/suggest";
 
 export const dynamic = "force-dynamic";
 
-type SearchParams = {
-  q?: string;
-  page?: string;
-  category?: string;
-  platform?: string;
-  minPrice?: string;
-  maxPrice?: string;
-  dateFrom?: string;
-  dateTo?: string;
-  coupon?: string;
-  hideAds?: string;
-  showExpired?: string;
-  hideDuplicates?: string;
-  sort?: string;
-};
+type SearchParams = ListingSearchParams;
 
 export async function generateMetadata({
   searchParams,
 }: {
   searchParams: Promise<SearchParams>;
 }): Promise<Metadata> {
-  const { q } = await searchParams;
+  const sp = await searchParams;
+  const rawQ = Array.isArray(sp.q) ? sp.q[0] : sp.q;
+  const q = (rawQ ?? "").trim();
   return {
     title: q ? `搜索「${q}」` : "搜索",
     description: q ? `线报局中关于「${q}」的最新线报。` : "搜索全站线报",
@@ -49,8 +38,10 @@ export default async function SearchPage({
   searchParams: Promise<SearchParams>;
 }) {
   const sp = await searchParams;
-  const q = (sp.q ?? "").trim();
-  const page = Math.max(1, Math.floor(Number(sp.page ?? 1)) || 1);
+  const rawQ = Array.isArray(sp.q) ? sp.q[0] : sp.q;
+  const q = (rawQ ?? "").trim();
+  const rawPage = Array.isArray(sp.page) ? sp.page[0] : sp.page;
+  const page = Math.max(1, Math.floor(Number(rawPage || "1")) || 1);
   const filters = parsePostFilters({
     category: sp.category,
     platform: sp.platform,

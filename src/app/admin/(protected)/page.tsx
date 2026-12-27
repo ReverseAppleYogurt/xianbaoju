@@ -12,6 +12,7 @@ import { securityWarnings } from "@/lib/auth";
 import { shortStamp } from "@/lib/format";
 import { autoReviewConfig } from "@/lib/auto-review-runner";
 import { plainText } from "@/lib/html";
+import { safeColor } from "@/lib/safe-url";
 import {
   approveAction,
   batchPostAction,
@@ -195,7 +196,7 @@ export default async function AdminHome({
                   <td className="mono">{p.id}</td>
                   <td style={{ maxWidth: 520 }}>
                     <div>
-                      <span className="prefix" style={{ color: p.channel_color }}>
+                      <span className="prefix" style={{ color: safeColor(p.channel_color) }}>
                         {p.channel_prefix}
                       </span>
                       {p.title}
@@ -302,7 +303,7 @@ export default async function AdminHome({
             <tr key={p.id}>
               <td className="mono">{p.id}</td>
               <td>
-                <span className="prefix" style={{ color: p.channel_color }}>
+                <span className="prefix" style={{ color: safeColor(p.channel_color) }}>
                   {p.channel_prefix}
                 </span>
                 <Link href={`/p/${p.id}`} target="_blank">

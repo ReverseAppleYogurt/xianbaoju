@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getChannels } from "@/lib/queries";
+import { safeColor } from "@/lib/safe-url";
 
 export const metadata: Metadata = {
   title: "全部频道",
@@ -103,7 +104,7 @@ export default async function NavPage() {
                     width: 30,
                     height: 30,
                     borderRadius: 7,
-                    background: c.color,
+                    background: safeColor(c.color),
                     color: "#fff",
                     display: "grid",
                     placeItems: "center",

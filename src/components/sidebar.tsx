@@ -1,4 +1,5 @@
 import type { ChannelWithCount } from "@/lib/types";
+import { safeColor } from "@/lib/safe-url";
 import SideLink from "./side-link";
 
 /**
@@ -51,7 +52,7 @@ export default function Sidebar({
               href={`/c/${c.slug}`}
               className={`side-link${activeSlug === c.slug ? " active" : ""}`}
             >
-              <span className="side-avatar" style={{ background: c.color }}>
+              <span className="side-avatar" style={{ background: safeColor(c.color) }}>
                 {c.prefix}
               </span>
               <span style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>

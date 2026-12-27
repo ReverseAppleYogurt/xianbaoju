@@ -5,6 +5,8 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { createGzip } from "node:zlib";
+import { pipeline } from "node:stream/promises";
 import Database from "better-sqlite3";
 
 // 备份文件（含在线复制进行中的目标与 SQLite 附属文件）必须从创建起就是 0600：
@@ -52,10 +54,32 @@ try {
 // 备份含用户邮箱、订阅与全量帖子；宿主上默认 0644 等于同机任意用户可读
 fs.chmodSync(dest, 0o600);
 
+// opt-in 压缩：仅 BACKUP_COMPRESS=1 时把 .db 压成 .db.gz（流式，不依赖外部 gzip 命令），
+// 先写 .gz.tmp 再 rename；失败时清理 tmp 并保留原 .db，避免压缩中断导致备份丢失。
+// 未设置时行为完全不变（默认仍产出单份 .db）。
+if (process.env.BACKUP_COMPRESS === "1") {
+  const gz = `${dest}.gz`;
+  const tmp = `${gz}.tmp`;
+  try {
+    await pipeline(
+      fs.createReadStream(dest),
+      createGzip(),
+      fs.createWriteStream(tmp, { mode: 0o600 })
+    );
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, gz);
+  } catch (err) {
+    fs.rmSync(tmp, { force: true });
+    throw err;
+  }
+  fs.rmSync(dest);
+}
+
 // 轮转只认合法命名的每日备份（与 scripts/backup-drill.mjs 的 BACKUP_NAME 同口径）：
 // scripts/delete-user-data.mjs 会在同目录写 zhxb-user-delete-<uid>-<ts>.db 回滚备份，
 // 仅按 .endsWith(".db") 过滤会误删用户的删除回滚点。
-const BACKUP_NAME = /^zhxb-\d{4}-\d{2}-\d{2}(?:[_-].*)?\.db$/;
+// 尾部同时接受 .db 与 .db.gz，历史手工 .gz 与压缩后的新备份一并纳入 7 份轮转。
+const BACKUP_NAME = /^zhxb-\d{4}-\d{2}-\d{2}(?:[_-].*)?\.db(?:\.gz)?$/;
 
 const files = fs
   .readdirSync(dir)

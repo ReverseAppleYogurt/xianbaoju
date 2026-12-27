@@ -11,13 +11,20 @@
  * 用法：node scripts/restore.mjs --from data/backups/zhxb-xxx.db [--to data/zhxb.db] [--force]
  */
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
+import { pipeline } from "node:stream/promises";
 import Database from "better-sqlite3";
 
 const args = process.argv.slice(2);
 const arg = (name) => {
-  const i = args.indexOf(`--${name}`);
-  return i >= 0 ? args[i + 1] : undefined;
+  const flag = `--${name}`;
+  const hit = args.find((a) => a === flag || a.startsWith(`${flag}=`));
+  if (!hit) return undefined;
+  if (hit.startsWith(`${flag}=`)) return hit.slice(flag.length + 1) || undefined;
+  const i = args.indexOf(flag);
+  return i >= 0 && args[i + 1] && !args[i + 1].startsWith("--") ? args[i + 1] : undefined;
 };
 
 const from = arg("from");
@@ -41,32 +48,61 @@ if (fs.existsSync(to) && !force) {
   process.exit(1);
 }
 
-const probe = new Database(from, { readonly: true, fileMustExist: true });
-let integrity = "unknown";
-try {
-  integrity = String(probe.pragma("integrity_check", { simple: true }));
-} finally {
-  probe.close();
-}
-if (integrity !== "ok") {
-  console.error(`[restore] 备份完整性校验失败: ${integrity}`);
-  process.exit(1);
-}
+let unpackDir = "";
+const cleanupUnpack = () => {
+  if (unpackDir) {
+    fs.rmSync(unpackDir, { recursive: true, force: true, maxRetries: 10 });
+    unpackDir = "";
+  }
+};
 
-fs.mkdirSync(path.dirname(to), { recursive: true });
-const tmp = `${to}.restore-${process.pid}`;
-fs.copyFileSync(from, tmp);
 try {
-  fs.chmodSync(tmp, 0o600);
-} catch {
-  /* Windows 上可能无效，不阻断 */
+  let fromFile = from;
+  if (from.endsWith(".gz")) {
+    // 压缩备份先流式解压到 0600 临时 .db，再用于完整性校验与复制
+    unpackDir = fs.mkdtempSync(path.join(os.tmpdir(), "zhxb-restore-unpack-"));
+    const unpacked = path.join(unpackDir, "backup.db");
+    await pipeline(
+      fs.createReadStream(from),
+      zlib.createGunzip(),
+      fs.createWriteStream(unpacked, { mode: 0o600, flags: "wx" })
+    );
+    fs.chmodSync(unpacked, 0o600);
+    fromFile = unpacked;
+  }
+
+  const probe = new Database(fromFile, { readonly: true, fileMustExist: true });
+  let integrity = "unknown";
+  try {
+    integrity = String(probe.pragma("integrity_check", { simple: true }));
+  } finally {
+    probe.close();
+  }
+  if (integrity !== "ok") {
+    console.error(`[restore] 备份完整性校验失败: ${integrity}`);
+    cleanupUnpack();
+    process.exitCode = 1;
+  } else {
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    const tmp = `${to}.restore-${process.pid}`;
+    fs.copyFileSync(fromFile, tmp);
+    try {
+      fs.chmodSync(tmp, 0o600);
+    } catch {
+      /* Windows 上可能无效，不阻断 */
+    }
+    try {
+      // Windows 上 renameSync 不允许覆盖已存在目标；--force 时先删目标再 rename
+      if (force && fs.existsSync(to)) fs.rmSync(to, { force: true });
+      fs.renameSync(tmp, to);
+    } finally {
+      // 中途失败（含 rename 报错）时清理临时文件，避免遗留半截库
+      fs.rmSync(tmp, { force: true });
+      cleanupUnpack();
+    }
+    console.log(`[restore] 已恢复 ${from} -> ${to}（integrity_check=ok）`);
+  }
+} catch (err) {
+  cleanupUnpack();
+  throw err;
 }
-try {
-  // Windows 上 renameSync 不允许覆盖已存在目标；--force 时先删目标再 rename
-  if (force && fs.existsSync(to)) fs.rmSync(to, { force: true });
-  fs.renameSync(tmp, to);
-} finally {
-  // 中途失败（含 rename 报错）时清理临时文件，避免遗留半截库
-  fs.rmSync(tmp, { force: true });
-}
-console.log(`[restore] 已恢复 ${from} -> ${to}（integrity_check=ok）`);

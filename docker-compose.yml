@@ -148,6 +148,7 @@ services:
       # 与 web 指向同一个库文件，backup.mjs 会跟随 DB_PATH
       DB_PATH: /app/data/zhxb.db
       BACKUP_DIR: /backups
+      BACKUP_COMPRESS: ${BACKUP_COMPRESS:-1}
       TZ: Asia/Shanghai
       NODE_ENV: production
     # 覆盖镜像里的降权 entrypoint：这里不需要 chown 数据卷，只要一个死循环
@@ -207,7 +208,11 @@ services:
     # 备份进程永不退出（失败也只 sleep），没有 healthcheck 时「连续失败」在 docker ps 里
     # 仍显示 Up；这里用「30 小时内是否有新备份文件」作为健康判据。
     healthcheck:
-      test: ["CMD-SHELL", "find /backups -name 'zhxb-*.db' -mmin -1560 | grep -q ."]
+      test:
+        [
+          "CMD-SHELL",
+          "find /backups \\( -name 'zhxb-*.db' -o -name 'zhxb-*.db.gz' \\) -mmin -1560 | grep -q .",
+        ]
       interval: 1h
       timeout: 10s
       retries: 2
