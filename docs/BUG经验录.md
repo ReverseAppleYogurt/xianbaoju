@@ -7261,3 +7261,70 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 - `artifacts/convenience-dedupe-20261226/`：`gh-runs.txt`、`verify-evidence.zip`（内含 `verify-20261226-123343.json`）、`prod-status.txt`、`prod-home.html`、`prod-detail.html`、`prod-accept.mjs`/`prod-accept.txt`、`prod-expired-check.txt`、`push-via-api.mjs`、`align-local-commit.mjs`。
 - 角色契约 `artifacts/agent-tasks/convenience-dedupe-20261226/`（10 份）与 `convenience-dedupe-20261226-fix/`（4 份）。
+
+## 一百四十四、网站流量太少的多 Agent 定位与治理：站长平台验证缺口、生产只读基线、8 组技术面修复与 4 处 Validator 拦截（2026-12-27）
+
+> 用户指令「读取经验记忆，多角色agent，尽量多agent解决网站流量太少的问题」。代码证据锚点 `4cb4ea8d66dfac2823a64de0fef8669464d3af13`（44 文件 +1586/-145）；docs 分支 `docs/exp144-traffic-20261227`（独立 worktree `xbj-exp144-traffic-20261227`，基于 `docs/exp143-ux-dedupe-20261226` 追加）。
+
+### 144.1 先量再改：生产只读基线（采样窗口 2026-12-21 ~ 12-27）
+
+- 7d nginx 862543 请求；外部搜索引擎 Referer 仅 550（m.baidu.com 433、bing 110、google 4、baidu 2、so 1），约 78 次/天。
+- DB 7d `stat_events`：crawler=314662、pageview=159751（is_clean=158925、visitor_key=55594）、click=13463；pageview 来源 direct=157933、external=1712（其中自家 IP 1355）、search=91、utm=15。
+- `/feedback?post=` 7d 74915 次（71141 为爬虫，页面已 noindex）；AI 训练/搜索爬虫抓 20 万+ 详情页，AI 引荐仅 1–15/7d。
+- 站长平台：DNS TXT 为空、首页无 Google/Bing 验证 meta、百度文件验证 200/32B；HTTPS 实测 80→301、443→200、HSTS 生效（旧注释「443 未开」已过时）。
+- 定性：技术底座已就绪，主因是**新站未被站长平台验证与 sitemap 提交**，叠加抓取预算被 `/feedback?post=` 与筛选/排序/深分页稀释、分享卡片图为 SVG/裸外链不可抓、站内链接新窗与频道名无内链。
+
+### 144.2 多角色分工与契约
+
+- 8 路只读 Reader（生产实测、SEO、发现性、内容、性能、增长、测试边界、文档）→ 7 组独立 Coder/Validator 配对 + 3 组补修 + 1 组文档补修 + 1 份 Reporter；契约 `artifacts/agent-tasks/traffic-20261227-readers/`（8 份）、`traffic-20261227-fixes/`（15 份）、`traffic-20261227-fixes2/`（6 份）、`traffic-20261227-fixes3/`（2 份）共 31 份，`validate-agent-task.mjs --dir` 全 PASS；12 路独立 Validator 最终均 pass=true，实现与校验分离。
+
+### 144.3 技术面 8 组改动
+
+1. 分享卡片位图：新增 `src/app/opengraph-image.tsx`（`next/og` `ImageResponse` 1200×630 PNG）；`src/app/layout.tsx` 默认 OG 由 `${SITE_URL}/icon.svg` 改 `/opengraph-image` 并写全 images 的 width/height/alt；详情页 `generateMetadata` 首图走 `${SITE_ORIGIN}${imgProxyUrl(rawImage)}` 签名代理、`twitter.card` 恒 `summary_large_image`（无图回退站点位图），`isPostInvalid(post)` 返回 `robots:{index:false,follow:true}`，JSON-LD image 同走代理。
+2. 列表页索引收敛：新增 `src/lib/listing-seo.ts` `buildListingSeo` —— 干净分页自引用可索引，`page > INDEXABLE_PAGE_LIMIT(10)`（`src/lib/paging.ts`）noindex,follow；首页单一白名单品类 `/?category=<key>` canonical 可索引；其余筛选/排序参数与零帖频道 noindex,follow；所有分支补回 RSS alternates。`src/lib/post-categories.ts` 追加 6 品类 `CATEGORY_SEO`（`POST_CATEGORIES` 不变），首页与 `/c/[slug]` 改用 `buildListingSeo`。
+3. 内链与发现入口：`/nav`、sitemap staticPages 增 `/deal-rank`、`/low-price`、`/help` 与 6 个 `/?category=<key>`；`footer`/`sidebar`/`ranking` 增 `/deal-rank`、`/low-price`、`/subscribe`、`/rss.xml`、`/rank/1h` 静态 Link；`feed`、`/rank/[window]`、`/deal-rank`、`/low-price` 站内 `/p/` 去掉 `target="_blank"`，`.item-meta` 移出主 `<a>`，频道名非空 slug 渲染 `/c/{slug}` 内链（`src/lib/feed-items.ts` 透传 `channel_slug: p.channel_slug || ""`，站外链接/广告仍 `_blank`）。
+4. RSS 纠偏：`src/app/rss.xml/route.ts` 用 `normalizeSite()`、导出 `rssPubDate()`（`parseStamp` 后 `toUTCString()` 修 8 小时偏移）、`guid isPermaLink="true"`；频道 RSS 用 `channelRssPubDate()`、`guid isPermaLink="false"`；频道/搜索/`sitemap-index`/`sitemap/posts/[page]`/`llms.txt`/`llms-full.txt` 中 5 端点加 `stale-while-revalidate=600`，`/rss.xml` 与 `/sitemap.xml` 保持精确 `public, max-age=300`。
+5. 入口 UTM：`src/lib/share.ts` 增 `withEntryUtm(url, source, medium)`（委托 `withShareUtm`，`utm_campaign=share`，非法 URL 返回 `""`）；`src/lib/post-share.ts` `postShareUrl(postId, source?)` 默认逐字 `https://xianbaoju.com/p/<id>`，带 source（`ENTRY_SOURCE_RE` 白名单）追加 UTM；`post-share-extras.tsx` 的 `qr_post`/`system_share` 透传 source。
+6. 订阅归因：`src/lib/stat-collect.ts` 增 `normalizeSubscribeChannel`（trim/小写/`_`→`-`、`CHANNEL_SLUG_RE` 白名单），订阅表单 effect 内把 URL `utm_source` 归一值写入隐藏字段 `channel`，`actions.ts` 落 `email_subscribers.channel_slug`；`src/lib/stat.ts` 未改（`classifyTraffic` 两键被 `assert.deepEqual` 锁定）。
+7. 抓取预算：`src/lib/seo-geo.ts` `BLOCKED_PATHS` 追加 `"/feedback"`（`*` 与 9 个放行组经 `disallow = [...BLOCKED_PATHS]` 同步），`/feedback` 页面 `robots:{index:false,follow:false}`，详情页 `/feedback?post=` 链接加 `rel="nofollow"`。
+8. 测试与文档：新增 6 个测试文件 +33 用例（`tests/traffic-og.test.ts`、`traffic-discovery.test.ts`、`traffic-internal-links.test.ts`、`traffic-rss.test.ts`、`traffic-utm.test.ts`、`traffic-robots.test.ts`），经 `tests/migrations-expiry.test.ts` 顶部 side-effect import 挂载，未改 `scripts.test`；`scripts/smoke.mjs` 断言 `/opengraph-image` 200 + `image/png`、robots 含 `Disallow: /feedback`、sitemap 含 `/deal-rank`/`/low-price`/`/?category=food`；`docs/SEO-GEO管理手册.md` 增 §9、`docs/人工待办.md` 增 P0、`docs/features/home.md` 不变量 16–18、`docs/features/post-detail.md` 不变量 13–15。
+
+### 144.4 Validator 拦下的 4 处缺陷与补修
+
+1. `traffic-v-discovery` 判 pass=false：`src/app/(site)/page.tsx` 对重复 query 参数 `?category=food&category=baby`（`string[]`）调 `normalizeCategory(sp.category)` 的 `.trim()` 抛 TypeError 致首页 500；`?page=2&page=3` 组件得 NaN 与 canonical 不一致。改用白名单化后的 `filters.category`、`page` 取首值并 `Math.floor`，补回归测试；独立复验 pass=true。
+2. `traffic-v-feed` 判 pass=false：`src/lib/feed-items.ts` 把 `channel_slug` 裁成 `""`，首屏 SSR 可抓 `/c/{slug}` 内链为 0 → 改为透传 `p.channel_slug || ""` 并补运行时测试；独立复验 pass=true。
+3. `traffic-v-rss` 判 pass=false：`tests/traffic-rss.test.ts` 的 `type ResolveHook` 超 prettier 行宽致 `format:check` 退出 1 → 仅 `prettier --write` 该文件；复验 pass=true。
+4. `traffic-v-docs` 判 pass=false：`docs/features/home.md`、`docs/SEO-GEO管理手册.md` 泛称 sitemap/RSS/llms 均带 SWR，实际仅 5 个端点、`/rss.xml` 与 `/sitemap.xml` 精确 `max-age=300` → 精确收窄并注明 `guid isPermaLink="true"` 仅 `/rss.xml`；复验 pass=true。
+
+### 144.5 门禁、CI/CD 与生产复核
+
+- 本地：`npm test` 1061/1061（+33、pretest 同步通过）、`typecheck` 0、`lint` 0 errors/4 既有 warn、`format:check` 0、`seo:audit` 34 PASS/0 FAIL/2 WARN、`verify:constraints` PASS、`check-test-imports` 0、`check-test-coverage` 0、`experience-index --check` 0、`git diff --check` 0、`check-diff-scope --base 5b65332` 36/36 pass；`package.json scripts.test` 未改。
+- 本机 `npm run verify -- --full` 环境假红：build-context 因 git 不在 PATH（补 PATH 后单独通过）、build 在 Collecting page data 后静默 exit 1（HANDOFF 已知本机沙箱问题），其余 14 步通过；smoke/契约/E2E 以干净 runner CI 为准，未为此改判定器。`check-docs-structure` 的 `artifact-refs` 7 处历史缺失为存量假红，未放宽。
+- 远端同 SHA `4cb4ea8`：CI `52105896343` / Docker `52105896357` / E2E `52105896522` / Security `52105896374` 全 success；CI 证据包 `verify-20261227-120644.json` `mode=full / ok=true / summary.failed=0 / environment.gitCommit=4cb4ea8 / 16 步 exit 0`；CD `52106333352` success（window=109s）。
+- 生产 `.deploy-anchor` HEAD=`4cb4ea8d66dfac2823a64de0fef8669464d3af13`、`DEPLOYED_AT_UTC=2026-12-27T12:18:00Z`、active=`ciying-web-g|3001`、`/api/health` 200、磁盘 40G 已用 70%。
+- 线上复核：`/opengraph-image` 200 `image/png`；`/p/612992` `og:image`/`twitter:image` 为 `/api/img?u=...&s=...` 签名代理、`twitter:card=summary_large_image`、feedback 链接 `rel="nofollow"`；`/robots.txt` 含 `Disallow: /feedback`；`/sitemap.xml` 含 `/deal-rank`、`/low-price`、`/?category=food`。
+
+### 144.6 人类必须自己做的平台动作（决定真实流量回升）
+
+- 百度搜索资源平台：文件验证（现有 200/32B）或 HTML 标签验证（无 DNS TXT）→ 普通收录 → 提交 `https://xianbaoju.com/sitemap-index.xml`。
+- Bing Webmaster Tools：单独 DNS TXT 验证 → 提交同一 sitemap（喂 Copilot / ChatGPT 搜索）。
+- Google Search Console：DNS TXT 或 meta 验证 → 提交同一 sitemap。
+- 搜狗/360 文件或 meta 验证；神马依赖百度导入。随后等新站考察期并做外链建设。
+- 红线：代码侧技术底座已就绪，平台验证与「提交 sitemap + 请求收录」只能由账号持有人操作，AI 不代办。
+
+### 144.7 可迁移判据
+
+1. 「流量少」先做生产只读量化（nginx Referer 来源分布 + DB `stat_events` 来源分类 + 站长平台验证状态 + 爬虫黑洞 URL），再决定改代码，不凭感觉改首页。
+2. `/feedback`、筛选/排序/深分页这类低价值或无限组合 URL 要用单一真值源（`BLOCKED_PATHS` + `buildListingSeo`）统一收敛，避免只改一处导致 robots 与页面 meta 口径漂移。
+3. 分享卡片图用 `next/og` 位图（`/opengraph-image`）+ 合规首图走签名图片代理，不能用 SVG 或裸外链（主流平台与 AI 摘要器不抓）。
+4. Next 16 metadata 是整对象替换：详情页 `openGraph`/`twitter` 必须显式写全 images 的 width/height/alt 与 `summary_large_image`，否则回退不到默认。
+5. `robots`/canonical 解析必须兼容 `string | string[]`（重复 query 参数），`page` 取首值并 `Math.floor`；首页/频道/搜索共用筛选时口径要一致（本轮搜索页 `Number(sp.page ?? 1)` 仍待对齐）。
+6. 抓取预算与 UTM 归因是两回事：前者靠 noindex/robots/内链，后者靠 `withShareUtm`/`withEntryUtm` 单一函数；未落库字段（`utm_medium`/`utm_campaign`）不得臆造写入。
+7. 站内链接去掉 `target="_blank"` 并给可抓链接文本（频道名 → `/c/{slug}`），搜索引擎才能传递权重；`channel_slug` 这类字段在渲染层不得裁剪为空。
+8. 新增测试不改 `scripts.test` 时继续用 `tests/migrations-expiry.test.ts` 顶层 side-effect import 挂载；`traffic-rss.test.ts` 用 Node 22 `module.registerHooks` 解析 `@/` 直达路由纯 helper，避免启动整站。
+
+### 144.8 证据与残量
+
+- 证据（临时脚本区 `artifacts/traffic-20261227/`）：`acceptance-summary.md`、`run-gates.ps1`、`gates.txt`、`verify-full.txt`、`build.txt`、`wait-ci.ps1`、`wait-cd.ps1`、`ci-status.txt`、`cd-status.txt`、`ci-artifacts.txt`、`verify-evidence.zip`、`gen-reader-contracts.mjs`、`gen-fix-contracts.mjs`、`gen-fix2-contracts.mjs`、`gen-fix3-contracts.mjs`；角色契约 `artifacts/agent-tasks/traffic-20261227-readers/`（8 份）、`traffic-20261227-fixes/`（15 份）、`traffic-20261227-fixes2/`（6 份）、`traffic-20261227-fixes3/`（2 份）。
+- 证据锚点 `4cb4ea8`；docs 分支 `docs/exp144-traffic-20261227`（独立 worktree `xbj-exp144-traffic-20261227`，基于 `docs/exp143-ux-dedupe-20261226` 追加、未合并 master）。
+- 残量/待人类：① OG 中文依赖 Google Fonts 动态加载（线上可达，不可达时中文变方框）；② `utm_medium`/`utm_campaign` 未落库（`classifyTraffic` 被 `assert.deepEqual` 锁定 + `proxy.ts`/`queries.ts` 不在写范围）；③ `src/app/(site)/search/page.tsx:53` 仍 `Number(sp.page ?? 1)` 与首页首值口径不一致（非阻断）；④ 无 CDN/边缘缓存；nginx 与仓库模板漂移，禁止重跑 `deploy/setup-server.sh`；⑤ 站长平台验证与 sitemap 提交见 144.6，待人类执行。
