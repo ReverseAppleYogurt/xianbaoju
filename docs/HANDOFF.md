@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=1828633 branch=master generated=2026-12-26T05:17:40.851Z -->
-- 采集时间：`2026-12-26T05:17:40.851Z`
-- 采集时 HEAD：`1828633`（分支 `master`，上游 `origin/master`，ahead 3 / behind 0）
+<!-- head=aa47ee4 branch=master generated=2026-12-27T14:14:57.864Z -->
+- 采集时间：`2026-12-27T14:14:57.864Z`
+- 采集时 HEAD：`aa47ee4`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
 - 工作树：0 个改动（干净）
-- 本地最新验证：`artifacts/verify-20261225-110340.json` mode=`full` ok=`false` commit=无锚点（环境失败？）；失败步骤：build-context(1)、format(1)、build(1)
+- 本地最新验证：`artifacts/verify-20261227-200137.json` mode=`full` ok=`false` commit=无锚点（环境失败？）；失败步骤：build-context(1)、build(1)
 - 最近提交：
-  - `1828633` 2026-12-26 13:17:32 +0800 fix(audit): close admin/digest/backup/rate-limit defects and merge experience 139-140
-  - `8583fc7` 2026-12-26 12:41:53 +0800 docs(exp140): 五平台分享栏与扫码进群、E2E 选择器冲突与 CD 重载瞬态竞态
-  - `427e5ce` 2026-12-26 12:41:53 +0800 docs(exp139): third-round global audit and PERF-A INDEXED BY notes
-  - `9df6243` 2026-12-25 16:53:46 +0800 fix(share): 右栏标题改用独立类名，避免与热门排行 E2E 选择器冲突
-  - `3705ba7` 2026-12-25 16:48:45 +0800 feat(share): 首页与详情页五平台分享栏，首页群链接改为扫码进群
+  - `aa47ee4` 2026-12-27 21:53:38 +0800 fix(cd): 根治备份磁盘增长导致的磁盘预检复发并收口待办
+  - `4cb4ea8` 2026-12-27 20:04:29 +0800 feat(traffic): improve organic discovery, share cards and crawl budget
+  - `5b65332` 2026-12-26 20:25:02 +0800 feat(ux): 系统分享与帖子二维码、失效原因与疑似重复自动识别
+  - `9c76a00` 2026-12-26 19:25:53 +0800 feat(home): 首页排行移至分享上方并新增扫码直达站点二维码
+  - `9324867` 2026-12-26 13:17:42 +0800 docs(governance): refresh HANDOFF anchor and backlog status
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -64,8 +64,8 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 **当前阻断：无已授权代码阻断；以下仅待人工决策/动作，不在本轮授权范围**
 
 - trustRootApprovals 已有 17 条（15 条至 `2027-12-31`、2 条至 `2027-06-30`，无 `2026-12-31` 到期项）；后续新增审批仍需人类拍板；
-- ci-suggestions #57：`deploy/scheduled-deploy.sh` home 探针加有界重试（root 信任脚本，AI 未改）；
-- 生产磁盘 prune（当前 11GiB < CD `MIN_FREE_GB=12`，主因为 `/srv/xianbaoju/backups` 约 11.1GB 日备）、standby 容器不存在与 `/var/lock` 11 处脚本/9 个陈旧锁文件迁移；
+- ci-suggestions #57：`deploy/scheduled-deploy.sh` home 探针加有界重试（root 信任脚本，AI 未改）；#58：CD 保守 prune 不覆盖备份目录磁盘预算（root 信任脚本，AI 未改）；
+- 生产磁盘已由备份压缩与统一 7 份轮转根治（2026-12-27 `aa47ee4` 上线后 `free=14568M` ≈ 14.2GB > `MIN_FREE_GB=12`，7 份 `.db.gz` 均 0600，`ciying-backup` healthy）；仍待评估：standby 容器不存在与 `/var/lock` 11 处脚本/9 个陈旧锁文件迁移；
 - 旧 worktree/分支破坏性清理；
 - 服务器 `deploy/scheduled-deploy.sh` 已于 2026-12-23 同步为 `3EB48F68...`（备份 `.deploy-backup/<ts>-sched/`），已完成；
 - 无状态会话吊销设计；
