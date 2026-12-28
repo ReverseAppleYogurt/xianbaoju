@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=7319455 branch=master generated=2026-12-28T03:30:10.309Z -->
-- 采集时间：`2026-12-28T03:30:10.309Z`
-- 采集时 HEAD：`7319455`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
-- 工作树：0 个改动（干净）
+<!-- head=936b505 branch=master generated=2026-12-28T07:35:52.402Z -->
+- 采集时间：`2026-12-28T07:35:52.402Z`
+- 采集时 HEAD：`936b505`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+- 工作树：2 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md）
 - 本地最新验证：`artifacts/verify-20261228-032107.json` mode=`full` ok=`true` commit=`7319455`；无失败步骤
 - 最近提交：
+  - `936b505` 2026-12-28 15:35:16 +0800 fix(backlog): 多角色续做待办七组独立 Coder/Validator 收口围栏/SEO/统计/时区/删号/评论/运维脚本
+  - `1c476fd` 2026-12-28 03:30:41 +0000 docs(handoff): 登记 7319455 上线证据、#53 落地与磁盘清理
   - `7319455` 2026-12-28 03:13:00 +0000 fix(backlog): 多角色续做待办八组收口与第147章经验落账 8 路 Reader + 8 组独立 Coder/Validator（24/24 契约 PASS）修复： 频道订阅保留 showExpired/hideDuplicates、后台 platform/code 内容围栏、 点击热力 SQL 全量聚合消除 20000 行截断、评论多路落地页唯一归位、 STAT_RETENTION_DAYS 空值回退 180 天与 cron 去 CRLF、备份压缩日志与 演练混排审计、两条 QQ 日报 pending 5 分钟租约接管、#53 部署验收诊断与 可证伪自检；docs 追加第 147 章与 #53 落地记录，清理 HANDOFF 过期行。
   - `c398f5b` 2026-12-28 09:04:54 +0800 docs(handoff): 登记 #57/#58 上线证据与 88457db 锚点
   - `88457db` 2026-12-28 00:40:00 +0000 fix(cd): 落地 #57/#58 健康探针重试与磁盘预算兜底，合并经验 141-146 审批 49fbf19 先行；scheduled-deploy.sh 加 home 探针 3 次有界重试与 DISK_LOW 备份压缩兜底（0600/999:999、排除最新/用户删除回滚/5 分钟内文件、不降 MIN_FREE_GB）；check-cd.mjs 补 4 断言与 10 负测（103/103）；新增回归测试；docs 分支 141-144 升序并入 master 并追加第 146 章。
-  - `49fbf19` 2026-12-28 08:01:45 +0800 approve: #57/#58 trust root changes for scheduled-deploy and check-cd
-  - `eae7892` 2026-12-27 22:14:59 +0800 docs(handoff): 刷新 2026-12-27 CD 磁盘根治与上线锚点
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -58,6 +58,7 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | --- | --- | --- | --- |
 | 物料广告点击归因 / 佣金链接 | `master` @ `66119c2`（2026-12-10，PR #23 合并；PR #26 `5d48900` 官方标记已并入） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿。淘宝联盟：27939 已批（2026-12-09 网关实测），物料广告位已启用（`TB_MATERIAL_ENABLED=1` + `TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade`，频道页品类筛选下真实渲染，`/link` token 302 到 uland）；正文同款转链不可行（27939 为关键词搜索型，无单商品直转）；2026-12-11：候选级 abort signal 修复 66119c2 已上线（CI/Docker/E2E/Security 四路绿，生产锚点=66119c2，health 200） | 京东 `sceneId=2` 已定策不用（经验第九十一章）；淘宝收益归因以阿里妈妈后台报表为准（待核对）；拼多多已于 2026-12-23 启用并回填 8970 条（第一百二十八~一百三十章已于 2026-12-23 并入 master） |
 | 主线发布 | `master` @ `7319455`（2026-12-28 多角色待办八组收口，已部署生产，经验第 147 章） | 8 路 Reader + 8 组独立 Coder/Validator（24/24 契约 PASS，均做变异证伪并逐字节恢复）：频道订阅筛选透传、后台 platform/code 内容围栏、点击热力 SQL 全量聚合、评论多路落地页唯一归位、STAT_RETENTION_DAYS 空值回退 180 天与 cron 去 CRLF、备份压缩日志与演练混排审计、两条 QQ 日报 pending 5 分钟租约、#53 部署验收诊断与可证伪自检。同 SHA CI/Docker/E2E/Security/CD 五路全绿（CD `52216447763`），生产 `.deploy-anchor=7319455`、`active=ciying-web-g\|3001`、health 200、清 build cache 后磁盘 `15332M` | 回滚按 CD 手册；勿强推 master；`deploy/` 与 compose 不随 CD 上传，带外同步需备份+语法校验+`integrity-baseline`；本机 `test:contract` 因无 `.next/BUILD_ID` 红属已知前置构建缺失，放行以 CI 证据包 `mode=full/ok=true/failed=0/gitCommit=startedHead=endedHead=7319455` 与双绿为准 |
+| 多角色续做待办（第 148 章） | `master` @ `936b505`（2026-12-28，7 组独立 Coder/Validator） | 8 路 Reader 分域盘点取 7 组文件独占修复（14 份契约 `--dir` 全 PASS，7 位独立 Validator 做移除修复→变红→逐字节恢复→复绿）：内容围栏 `\p{C}` 与后台 JSON/整数校验、SEO 只删 script 标签与详情页站点原点归一、统计 channels 排除 `ui_click`、时区 `TZ_OFFSET > SITE_TZ > UTC+8` 单一真值、删号清理 `user_oauth` 与回调自愈、评论手打 `[链接]` 转义与 `?url=` 中转页转链、validity-score cron 源路径与 digest 早退保护 running 租约/smoke SIGTERM 等待。本地 `npm test` 1092/1092、`check-guards` 19/19、`check-diff-scope --base HEAD~1` 22/22、`format/typecheck/lint/verify:constraints` 全绿；证据 `20261012125003/artifacts/backlog-20261228-b/` | 既有 `tests/jump.test.ts:260` 源码锁定与 SEO 组冲突已用「页内先归一 SITE_URL」消解，勿放宽既有断言；`deploy/` 下 2 个脚本改动不随 CD 上传，生产生效需带外同步（备份 + `bash -n`）；放行以同 SHA CI/Docker 双绿与证据包为准 |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 | QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 优先 + OneBot 回退、19:00 OneBot 两条独立链路 | **代码已在 master**（`src/lib/qq-notify.ts` 最新 `b5daa4e7...`）；生产 active 容器 `discount-digest/send-discount-digest.mjs` 曾漂移旧版（sha256 前缀 `149f03d0`、无 OneBot 回退，证据 `artifacts/audit-global-20261211/onebot-fallback-drift-20261211.md`），本轮由 Root 同步为 `B5DC34AB...` 并 dry-run 验证；2026-12-23 03:25:52 QQ 服务端 `[KickedOffLine]` 致登录失效（12-05 19:59 曾发生一次）；同日扫码恢复后 `--force` 真发验收通过 `messageId=1432785583`；compose 加 `ACCOUNT=3068796784` 自动快速登录。19:00 此前已恢复（2026-12-10 00:02）。两者均不列为当前已授权代码阻断 | 历史故障读 `docs/BUG经验录.md` 第九十五章；接手先按 §0 SSH 核对 active 容器内脚本 hash/mtime、`ONEBOT_*`/`QMSG_*` 键名（不打印值）、当日日志与幂等键；19:00 补发必须 `DIGEST_SOURCE=manual`；不再要求用户提供 Qmsg key |
 

@@ -7556,3 +7556,30 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 可迁移判据：① 统计类 `LIMIT N` + JS 聚合与同页其它 SQL 口径不一致时，优先 SQL 全量聚合并用 >N 行夹具证伪；② 跨请求映射（短链→落地页→推广链）必须显式记录「输入→落地页」唯一映射并排除歧义，单组回落仅限唯一候选；③ 租约抢占条件不得匹配自身新写入的值（沿用 141.4），硬崩溃恢复靠过期 pending 租约而非人工 `--force`；④ 脚本告警/自检必须从真实执行路径提取，自检内部自造断言与真实门禁脱钩会被可证伪验证抓出；⑤ 后台动作新增展示字段时，逐字段核对 `findContentProblem` 是否覆盖，而非只检 title/content/name。
 - 残量/待人类：站长平台验证与 sitemap 提交（第 144 章 144.6）、CDN、standby 容器、服务器侧 `/var/lock` 陈旧锁清理、`deploy/backup-env.sh` 与 #53 block 规则、淘宝 1.66 万直转与 11 万短链回填（受出口 IP 反爬阻塞）、旧 worktree/分支清理、nginx 模板漂移均需人类决策或账号动作；`deploy/` 与 compose 不随 CD 上传，带外同步需备份+`bash -n`/`docker compose config --quiet`。
 
+## 一百四十八、多角色续做待办：七组独立 Coder/Validator 收口围栏/SEO/统计/时区/删号/评论/运维脚本（2026-12-28）
+
+> 用户指令「读取经验记忆，尽量多角色多agent加速完成待办」。基线 `master=origin/master=1c476fd`，生产锚点 `7319455`；本轮不触碰 `trustFiles`、`rules` 数组与 `scripts.test`，8 路只读 Reader 分域盘点后取 7 组文件独占的 Coder↔Validator（14 份契约 `validate-agent-task.mjs --dir` 全 PASS），证据落工作区 `artifacts/backlog-20261228-b/` 与 `artifacts/agent-tasks/backlog-20261228-b-{readers,fixes}/`。
+
+### 148.1 八路 Reader 盘点与已修项证伪
+
+- 开工三步照旧：全局/项目记忆 + `EXPERIENCE-INDEX.md` → `AGENT-CODING-STANDARD.md` v3.1、入口链与 `validate-agent-task --self-test`（14/14）；现场 `handoff-status --check`、`experience-index --check`、`check-constraints`（PASS，4 条既有 warn）全绿。
+- 8 路 Reader 按安全/前台 SEO/统计数据/联盟转链/部署 cron/脚本护栏/认证通知/残量核实只读分域；残量域逐条核对 HANDOFF §2、#53/#57/#58 与第 147 章 147.3 后确认「无 C 类可落地项」，其余均属人类账号、审批或服务器带外同步，因此本轮转向对代码内真实可证伪缺陷的七组收口（先证伪已修项，避免照旧清单重复修）。
+- 7 位独立 Validator 均做「移除修复→新增断言变红→逐字节恢复并核对 SHA256→复绿」；不得与 Coder 同 agent。
+
+### 148.2 七组修复与独立验证
+
+- ① 内容围栏与后台输入：`src/lib/content-guard.ts` 的 `INVISIBLE` 由 `\p{Cf}` 扩到 `\p{C}`（堵住 `\ue000` 私用区 Co 与 Cn 绕过保留名/违禁词）；`src/app/admin/actions.ts` 的 `addSourceAction` 把 `channelId/intervalMin` 改 `Number.isSafeInteger` 且 config 仅接受非 null 非数组 object，`addPushChannelAction` 补 `findNameProblem` 与拒绝数组 config；`tests/content-guard.test.ts` 纯追加 3 例（10/10）。
+- ② SEO 文案与站点原点：`src/lib/seo-geo.ts` 的 `mdSafe`/`plainSummary` 去掉 `.replace(/script/gi,"")` 全局删词，改定向清理 `<script>` 标签及内联内容，不再把 JavaScript 削成 Java；`describePost` 仅当标题含 `/[\p{L}\p{N}]/u` 可读字符时采用标题，否则退回正文；`src/app/(site)/p/[id]/page.tsx` 页内 `SITE_URL as RAW_SITE_URL` → `const SITE_URL = normalizeSite(RAW_SITE_URL)`、绝对地址统一 `${SITE_ORIGIN}/` 消除尾斜杠双斜杠。`tests/seo-geo.test.ts` 纯追加 3 例（与 `tests/jump.test.ts` 合计 50/50）。
+- ③ 统计渠道口径：`src/lib/stat.ts` 的 `channels` 查询补 `AND kind IN ('pageview','click')`，阻断带 `channelSlug` 的 `ui_click` 以 `clicks=0/pv=0` 幽灵行污染频道榜；`tests/stat.test.ts` 追加夹具（33/33）。
+- ④ 时区与保留期：`scripts/prune-stat-events.mjs` 新增 `tzOffsetMinutes()` 按 `TZ_OFFSET > SITE_TZ > UTC+8` 解析（SITE_TZ 用 Intl longOffset 含夏令时），`scripts/aggregate-stats.mjs` 改为复用同一函数；`resolveRetentionDays` 第 29–33 行未动；`tests/retention.test.ts` 纯追加 2 例（16/16）。
+- ⑤ 删号 OAuth 残留：`src/lib/queries.ts` 的 `deleteUserAccount` 事务补 `DELETE FROM user_oauth WHERE user_id = ?` 与按 `user_id` 精确删除的 `deleteOAuthBinding`；OAuth 回调在 `setUserCookie` 前校验 `getUser`，陈旧绑定按 `(provider, uid, user_id)` 清理后重建自愈，末尾兜底阻止无效会话与登录统计；`tests/queries.test.ts` 追加 1 例（47/47，`oauth-login.test.ts` 12/12）。
+- ⑥ 评论占位与中转页：`src/lib/comment-links.ts` 在 URL 替换前把手打 `[链接]` 转义为全角，避免抢走推广链接槽位；`src/lib/comment-link-store.ts` 向 `convertAffiliateLinks` 传 `extraUrls=[...keyToRaw.values()].map(embeddedTargetOf).filter(Boolean)` 让 `?url=` 中转页真实路径可转链；`tests/comment-links.test.ts` 纯追加 2 例（14/14）。
+- ⑦ 运维脚本与租约：`deploy/validity-score-cron.sh` 源改 `/srv/xianbaoju/scripts/score-post-validity.mjs` 并 `set -euo pipefail`、cp 失败即停、node RC 保留；`deploy/digest/send-digest.mjs` 早退 UPSERT 加 `WHERE digest_runs.detail != 'running'` 且 `purgeUnconfirmed` 移到 `claimRun` 之后；`scripts/smoke.mjs` 等 `exit` 事件或超时后再 SIGKILL；`tests/qq-notify.test.ts` 追加 running 租约夹具（29/29）。
+
+### 148.3 Validator 拦截、门禁证据与可迁移判据
+
+- **跨组冲突拦截**：独立 Validator 查出 ② 组把 `page.tsx:398` 改成 `${SITE_ORIGIN}/go/...` 与既有 `tests/jump.test.ts:260` 的源码锁定 `text={`${SITE_URL}/go/${link.id}`}` 冲突；既有断言不得放宽，改为页内先归一 `SITE_URL` 再保留该字面，两套断言与运行期归一同时成立。另 Coder 曾把 ES import 别名写成 `SITE_URL: RAW_SITE_URL`（TS1005），须用 `as`。
+- **门禁证据**：`format:check` 0、`typecheck` 0、`lint` 0 errors/4 既有 warn、`npm test` **1092/1092**（基线 1081 +11；首次全跑时既有 `statClickHeat` 20257 行夹具偶发窗口抖动 `0 !== 20257`，复跑即绿）、`verify:constraints` PASS、`check-guards` 19/19、`check-test-imports` 0、`check-test-coverage` 0、`check-diff-scope --base HEAD~1` 22/22 PASS、`check-cd --self-test` 0、`experience-index --check` 0、`handoff-status --check` 0、`bash -n deploy/validity-score-cron.sh` 0。Windows 侧 `check-guards`/`check-diff-scope` 需要 PATH 同时含 node 目录与 PortableGit `cmd`/`bin`，否则影子仓库 `git init` 与 `spawnSync git` 报 ENOENT 假红。
+- **可迁移判据**：① 内容围栏归一化必须用 `\p{C}` 覆盖全部控制/私用/未分配码位，仅 `\p{Cf}` 会被私用区绕过；② 后台 JSON 配置字段校验须验解析后「非 null 非数组 object」，仅 `JSON.parse` 或 `typeof === "object"` 均会把 `null`/`[]` 放进库；③ 既有源码锁定断言与修复冲突时，优先让运行期变量归一而非改既有断言；④ 时区口径多处重复时收敛到单一 `tzOffsetMinutes()`，并保留原默认值函数行以免既有静态断言漂移；⑤ 删号清理必须覆盖所有用户外键表（含 `user_oauth`），OAuth 回调签发 cookie 前要校验用户仍存在；⑥ 并发早退写状态必须用条件 UPSERT 保护另一实例的 `running` 租约。
+- **残量/待人类**：与第 147 章 147.3 一致（站长平台验证、CDN、standby 容器、旧 worktree/分支清理、`deploy/backup-env.sh`、DNS rebinding IP pinning、nginx 模板漂移、`deploy/` 带外同步）；`deploy/` 下本轮改动不随 CD 上传，需维护窗口带外同步（备份 + `bash -n` + `docker compose config --quiet`）。
+
