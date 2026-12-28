@@ -36,12 +36,44 @@ const BATCH = Math.max(500, Number(process.env.STAT_PRUNE_BATCH) || 5000);
 
 /** 站点时区墙钟偏移：与 format.ts / prune.mjs 同口径（8 / +08:00 / -0530），默认 UTC+8。
  * 不能 Number("480")——那会变成 480 小时偏移把 cutoff 推错并误删窗口内数据。
- * 时/分越界（如 15:00 或 8:99）与 format.ts 一致拒绝，回退 UTC+8。 */
+ * 优先级 TZ_OFFSET > SITE_TZ > UTC+8：TZ_OFFSET 时/分越界（如 15:00 或 8:99）与 format.ts
+ * 一致拒绝并回退 UTC+8；无有效 TZ_OFFSET 时 SITE_TZ 支持 IANA 名称（含夏令时）或固定偏移，
+ * 非法则回退 UTC+8。 */
 const OFFSET_RE = /^([+-]?)(\d{1,2})(?::?(\d{2}))?$/;
-function tzOffsetMinutes() {
+function offsetFromIntlName(name) {
+  if (name === "GMT") return 0;
+  const m = /^GMT([+-])(\d{2}):?(\d{2})$/.exec(name);
+  if (!m) return null;
+  const hh = Number(m[2]);
+  const mm = Number(m[3]);
+  if (hh > 14 || mm > 59) return null;
+  return (m[1] === "-" ? -1 : 1) * (hh * 60 + mm);
+}
+/** SITE_TZ 的当前分钟偏移（IANA 含夏令时，或固定偏移）；未设置/非法返回 null */
+export function siteTzOffsetMinutes(now = new Date()) {
+  const zone = (process.env.SITE_TZ ?? "").trim();
+  if (!zone) return null;
+  const m = OFFSET_RE.exec(zone);
+  if (m) {
+    const hh = Number(m[2]);
+    const mm = Number(m[3] ?? 0);
+    if (hh > 14 || mm > 59) return null;
+    return (m[1] === "-" ? -1 : 1) * (hh * 60 + mm);
+  }
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", {
+      timeZone: zone,
+      timeZoneName: "longOffset",
+    }).formatToParts(now);
+    return offsetFromIntlName(parts.find((p) => p.type === "timeZoneName")?.value ?? "");
+  } catch {
+    return null;
+  }
+}
+export function tzOffsetMinutes() {
   const raw = (process.env.TZ_OFFSET ?? "").trim();
   const m = OFFSET_RE.exec(raw);
-  if (!m) return 8 * 60;
+  if (!m) return siteTzOffsetMinutes() ?? 8 * 60;
   const hh = Number(m[2]);
   const mm = Number(m[3] ?? 0);
   if (hh > 14 || mm > 59) return 8 * 60; // 现实时区最大 ±14

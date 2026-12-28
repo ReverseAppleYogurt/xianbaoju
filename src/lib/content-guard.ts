@@ -20,8 +20,8 @@ export const RESERVED_NAME_MESSAGE = "该名称包含平台保留字，请更换
 export const NAME_VIOLATION_MESSAGE = "名称不符合平台规范，请更换后重试。";
 export const CONTENT_VIOLATION_MESSAGE = "内容包含违法违规或不符合社区规范的信息，请修改后提交。";
 
-// Cf/M 必须整体剔除：只列几个零宽码位会漏掉 U+FE0F、U+034F 这类组合/格式字符。
-const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\p{Cf}\p{M}]/gu;
+// C（Cc/Cf/Co/Cn 等全部控制、私用、未分配码位）与 M 必须整体剔除：只列几个零宽码位会漏掉 U+E000、U+FE0F、U+034F 等字符。
+const INVISIBLE = /[\u0000-\u001f\u007f-\u009f\p{C}\p{M}]/gu;
 const SEPARATORS = /[\s\p{P}\p{S}]/gu;
 const LEET: Record<string, string> = {
   "@": "a",

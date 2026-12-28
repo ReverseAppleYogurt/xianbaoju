@@ -207,3 +207,58 @@ test("后台采集源 platform 与活动 platform/code 均过内容围栏", () =
     assert.ok(at >= 0 && activityWrite > at, `活动 ${needle} 必须先过围栏再写库`);
   }
 });
+
+test("私用区 Co 与未分配码位 Cn 也不能绕过内容围栏与保留名", () => {
+  for (const ch of ["\ue000", "\uf8ff", "\u0378", "\u{f0000}"]) {
+    assert.equal(findContentProblem(`组${ch}织卖淫`), CONTENT_VIOLATION_MESSAGE, ch);
+    assert.equal(findReservedNameProblem(`线${ch}报局`), RESERVED_NAME_MESSAGE, ch);
+    assert.equal(findNameProblem(`线${ch}报局`), RESERVED_NAME_MESSAGE, ch);
+  }
+  assert.equal(findContentProblem("线报局今日精选线报\ue000"), null);
+});
+
+test("采集源 channelId/intervalMin 只接受安全整数且 config 必须是 JSON 对象", () => {
+  const actions = readSource("src/app/admin/actions.ts");
+  const source = actions.slice(
+    actions.indexOf("export async function addSourceAction"),
+    actions.indexOf("export async function toggleSourceAction")
+  );
+  assert.ok(source.includes("Number.isSafeInteger(channelId)"), "channelId 必须用安全整数校验");
+  assert.ok(source.includes("Number.isSafeInteger(intervalMin)"), "intervalMin 必须用安全整数校验");
+  assert.ok(!source.includes("Number.isFinite"), "采集源不得再用 Number.isFinite 放行小数");
+
+  const configGuard = source.slice(
+    source.indexOf("JSON.parse(config)"),
+    source.indexOf("const nameTaken")
+  );
+  assert.ok(configGuard.includes("!parsedConfig"), "config 解析结果不得为 null");
+  assert.ok(configGuard.includes('typeof parsedConfig !== "object"'), "config 必须是 object");
+  assert.ok(configGuard.includes("Array.isArray(parsedConfig)"), "config 不得为数组");
+  assert.ok(
+    configGuard.includes('redirect("/admin/sources?error=invalid")'),
+    "非法 config 仍重定向 /admin/sources?error=invalid"
+  );
+  assert.ok(
+    source.indexOf("Array.isArray(parsedConfig)") < source.indexOf("createSource("),
+    "config 校验必须先于写库"
+  );
+});
+
+test("推送通道名称过围栏且 config 拒绝数组", () => {
+  const actions = readSource("src/app/admin/actions.ts");
+  assert.ok(
+    actions.includes('findContentProblem, findNameProblem } from "@/lib/content-guard"'),
+    "actions.ts 必须导入 findNameProblem"
+  );
+  const push = actions.slice(
+    actions.indexOf("export async function addPushChannelAction"),
+    actions.indexOf("export async function testPushAction")
+  );
+  const nameGuard = push.indexOf("if (findNameProblem(name)) return;");
+  const writeAt = push.indexOf("createPushChannel(");
+  assert.ok(nameGuard >= 0 && writeAt > nameGuard, "推送通道名称必须先过围栏再写库");
+  const arrayCheck = push.indexOf("Array.isArray(parsed)");
+  assert.ok(arrayCheck >= 0, "推送通道 config 必须拒绝数组");
+  assert.ok(arrayCheck < push.indexOf("assertPushChannelConfig("), "数组校验必须先于配置断言");
+  assert.ok(arrayCheck < writeAt, "数组校验必须先于写库");
+});

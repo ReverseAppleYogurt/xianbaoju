@@ -6,23 +6,21 @@
  *   node scripts/aggregate-stats.mjs --all            # 从最早事件重算到昨天
  *
  * 数据层与 scripts/prune.mjs 一致：better-sqlite3 + WAL，DB_PATH 从 env 读，默认 data/zhxb.db。
- * 日期用 TZ_OFFSET（默认 UTC+8）换算后取 UTC 字段，不依赖容器/宿主机本地时区。
+ * 日期用 TZ_OFFSET > SITE_TZ > UTC+8 换算后取 UTC 字段，不依赖容器/宿主机本地时区。
  * 幂等：先 DELETE 当日 stat_daily 再整批重插，全程单事务；stat_events 只读，永不删除。
  */
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
+import { tzOffsetMinutes } from "./prune-stat-events.mjs";
 
 const root = process.cwd();
 const file = path.resolve(root, process.env.DB_PATH ?? "data/zhxb.db");
 const arg = process.argv[2];
 
 const pad = (n) => String(n).padStart(2, "0");
-// 与 prune.mjs 同一套偏移算法：容器 TZ 不一定是 Asia/Shanghai
-const offsetMatch = /^([+-]?)(\d{1,2})(?::?(\d{2}))?$/.exec((process.env.TZ_OFFSET ?? "").trim());
-const offsetMin = offsetMatch
-  ? (offsetMatch[1] === "-" ? -1 : 1) * (Number(offsetMatch[2]) * 60 + Number(offsetMatch[3] ?? 0))
-  : 8 * 60; // 默认 Asia/Shanghai = UTC+8
+// 与 prune-stat-events.mjs 共用同一套偏移优先级（TZ_OFFSET > SITE_TZ > UTC+8，含夏令时）
+const offsetMin = tzOffsetMinutes();
 
 const ymd = (ms) => {
   const d = new Date(ms);

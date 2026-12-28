@@ -398,6 +398,7 @@ async function statOverviewInner(): Promise<{
             COUNT(CASE WHEN kind = 'pageview' THEN 1 END) AS pv
        FROM stat_events
       WHERE created_at >= ? AND created_at < ? AND channel_slug <> ''
+        AND kind IN ('pageview', 'click')
       GROUP BY channel_slug
       ORDER BY clicks DESC, pv DESC
       LIMIT 10`,

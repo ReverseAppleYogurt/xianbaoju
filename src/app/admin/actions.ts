@@ -402,9 +402,9 @@ export async function addSourceAction(formData: FormData) {
   if (url && !sourceHref) redirect("/admin/sources?error=invalid");
   if (
     !name ||
-    !Number.isFinite(channelId) ||
+    !Number.isSafeInteger(channelId) ||
     channelId <= 0 ||
-    !Number.isFinite(intervalMin) ||
+    !Number.isSafeInteger(intervalMin) ||
     intervalMin <= 0
   ) {
     redirect("/admin/sources?error=invalid");
@@ -413,9 +413,14 @@ export async function addSourceAction(formData: FormData) {
   if (findNameProblem(name) || findContentProblem(platform)) {
     redirect("/admin/sources?error=content");
   }
+  // config 必须是 JSON 对象：null / 数组 / 标量会让 fetchers 读取 cfg.limit 时崩溃
+  let parsedConfig: unknown;
   try {
-    JSON.parse(config);
+    parsedConfig = JSON.parse(config);
   } catch {
+    redirect("/admin/sources?error=invalid");
+  }
+  if (!parsedConfig || typeof parsedConfig !== "object" || Array.isArray(parsedConfig)) {
     redirect("/admin/sources?error=invalid");
   }
   const nameTaken = await one<{ taken: number }>(
@@ -454,6 +459,7 @@ export async function addPushChannelAction(formData: FormData) {
   const config = String(formData.get("config") ?? "").trim() || "{}";
 
   if (!name) return;
+  if (findNameProblem(name)) return;
   if (!ALLOWED_PUSH_TYPES.has(type)) return;
   let parsed: unknown;
   try {
@@ -461,7 +467,7 @@ export async function addPushChannelAction(formData: FormData) {
   } catch {
     return;
   }
-  if (!parsed || typeof parsed !== "object") return;
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return;
   try {
     // 与 /api/push/test 同一口径：入库后再校验就晚了（采集时会真发请求）
     await assertPushChannelConfig(parsed as Record<string, unknown>);

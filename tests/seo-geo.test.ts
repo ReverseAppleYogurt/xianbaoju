@@ -636,3 +636,61 @@ test("主导航高亮：layout 按 x-pathname 计算 active 并传给 Masthead",
   assert.ok(source.includes("(huodong|rank|push|about|help)"), "应覆盖 5 个非首页 NAV key");
   assert.ok(source.includes('pathname === "/" ? "home" : undefined'), "根路径应映射 home");
 });
+
+/* 2026-12-28 b2 SEO/GEO 回归：脚本标签净化、纯符号标题退回正文、详情页绝对地址归一化（全部新增断言，不放宽旧断言） */
+test("mdSafe / plainSummary：只删 script 标签及其内联内容，不把 JavaScript 削成 Java", () => {
+  assert.equal(mdSafe("JavaScript 好价"), "JavaScript 好价");
+  assert.equal(plainSummary("JavaScript 好价"), "JavaScript 好价");
+  assert.equal(mdSafe("<script>alert('xss')</script>JavaScript 好价"), "JavaScript 好价");
+  assert.equal(plainSummary("<script>alert('xss')</script>JavaScript 好价"), "JavaScript 好价");
+  assert.equal(mdSafe('好价 <script type="text/javascript">evil()</script> 速来'), "好价 速来");
+  assert.equal(
+    plainSummary('好价 <script type="text/javascript">evil()</script> 速来'),
+    "好价 速来"
+  );
+  assert.equal(mdSafe("alert('x') 好价"), "好价");
+  assert.equal(plainSummary("alert('x') 好价"), "好价");
+  assert.ok(
+    llmsPostLine(SITE, { id: 7, title: "JavaScript 好价", published_at: "2026-12-28" }).includes(
+      "JavaScript 好价"
+    )
+  );
+});
+
+test("describePost：纯符号标题退回正文摘要，正文也无可读字符才回退「线报」", () => {
+  const withBody = describePost({
+    title: "！！！",
+    content: "限时好价 29.9 元",
+    channelName: "京东好价",
+  });
+  assert.ok(withBody.includes("【京东好价】限时好价 29.9 元"), `应退回正文摘要：${withBody}`);
+  assert.ok(!withBody.includes("！！！"), "不得输出纯符号标题");
+
+  const symbolOnly = describePost({ title: "！！！", content: "？？？", channelName: "京东好价" });
+  assert.equal(symbolOnly, "【京东好价】线报");
+
+  const alnumTitle = describePost({
+    title: "!!!A1!!!",
+    content: "限时好价",
+    channelName: "京东好价",
+  });
+  assert.ok(alnumTitle.includes("【京东好价】!!!A1!!!"), "含字母数字的标题仍应优先采用");
+});
+
+test("详情页绝对地址：统一用 SITE_ORIGIN 拼接，避免 SITE_URL 尾斜杠产出 //", () => {
+  const source = readFileSync(
+    new URL("../src/app/(site)/p/[id]/page.tsx", import.meta.url),
+    "utf8"
+  );
+  assert.match(source, /const SITE_URL = normalizeSite\(RAW_SITE_URL\)/);
+  assert.match(source, /const SITE_ORIGIN = normalizeSite\(SITE_URL\)/);
+  assert.ok(
+    source.includes("text={`${SITE_URL}/go/${link.id}`}"),
+    "复制链接保留站内 /go 源码锁定，运行期 SITE_URL 已归一"
+  );
+  assert.ok(
+    (source.match(/\$\{SITE_ORIGIN\}\//g) || []).length >= 7,
+    "postUrl / JSON-LD @id / 面包屑应使用 SITE_ORIGIN"
+  );
+  assert.match(source, /new URL\(url, SITE_URL\)/, "absoluteImage 的 base 保持不动");
+});

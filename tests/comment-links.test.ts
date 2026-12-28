@@ -344,3 +344,88 @@ test("评论链接多候选：结果 rawUrl 无映射时不猜组、不串写", 
     assert.equal(row.target_url, "");
   }
 });
+
+// —— b2-comment-links 追加回归断言（纯追加，不改既有断言） ——
+test("站内评论字面 [链接] 转义后不抢真实推广链接槽位", () => {
+  const prepared = prepareSiteComment("看[链接]下单 https://u.jd.com/abc");
+  assert.equal(prepared.text, "看[链接]下单");
+  assert.equal(prepared.content, "看［链接］下单 [链接]");
+  assert.deepEqual(prepared.urls, ["https://u.jd.com/abc"]);
+  assert.equal(countCommentLinkSlots(prepared.content), prepared.urls.length);
+
+  const html = renderCommentContent(prepared.content, [
+    {
+      slot: 0,
+      raw_url: "https://u.jd.com/abc",
+      target_url: "https://union-click.jd.com/ours",
+      provider: "jd",
+      label: "去京东购买",
+    },
+  ]);
+  assert.ok(html.startsWith("看［链接］下单 <a "), "推广链接必须落在真实的 URL 占位上");
+  assert.ok(html.includes('href="https://union-click.jd.com/ours"'));
+  assert.ok(!html.includes("下单 [链接]"), "手打字面 [链接] 不得被渲染成占位槽");
+
+  const multi = prepareSiteComment("[链接]A https://u.jd.com/a1 [链接]B https://u.jd.com/b2");
+  assert.equal(multi.content, "［链接］A [链接] ［链接］B [链接]");
+  assert.deepEqual(multi.urls, ["https://u.jd.com/a1", "https://u.jd.com/b2"]);
+});
+
+test("评论链接 ?url= 中转页：真实 convertAffiliateLinks（JD config/transport 桩）可转链并归位", async () => {
+  const { convertAffiliateLinks } = await import("../src/lib/affiliate.ts");
+  const postId = 9005;
+  const wrapper = "https://source.example.com/jump?url=https%3A%2F%2Fitem.jd.com%2F100555.html";
+  const target = "https://union.click.jd.com/our-555";
+  const transportBodies: string[] = [];
+
+  await storeCommentLinkCandidates(501, postId, [wrapper]);
+
+  const converted = await convertPendingCommentLinks({
+    postId,
+    budgetMs: 1000,
+    resolveShortLink: fixtureResolve({}),
+    convert: (body, opts) =>
+      convertAffiliateLinks(body, {
+        ...opts,
+        jd: {
+          config: {
+            appKey: "jd-key",
+            appSecret: "jd-secret-test",
+            pid: "1234567",
+            siteId: "7654321",
+            positionId: "99887766",
+            apiUrl: "https://api.jd.com/routerjson",
+            sceneId: "2",
+            timeoutMs: 1000,
+            maxRetries: 0,
+            qps: 100,
+            cacheTtlMs: 1000,
+          },
+          transport: async (req) => {
+            transportBodies.push(req.body);
+            return {
+              status: 200,
+              text: JSON.stringify({
+                jd_union_open_promotion_common_get_response: {
+                  result: JSON.stringify({ code: "200", data: { clickURL: target } }),
+                },
+              }),
+            };
+          },
+          cached: async (_key, _ttl, fn) => fn(),
+          rateLimit: () => ({ ok: true, remaining: 100, retryAfter: 0 }),
+          assertPublic: async () => {},
+        },
+        pdd: { config: null },
+        tb: { config: null },
+      }),
+  });
+
+  assert.ok(transportBodies.length > 0, "真实转链必须对解包出的官方落地页发起网关请求");
+  assert.equal(converted, 1);
+  const rows = await readFixtureLinks(postId);
+  assert.equal(rows[0]?.raw_url, wrapper);
+  assert.equal(rows[0]?.target_url, target);
+  assert.equal(rows[0]?.provider, "jd");
+  assert.equal(rows[0]?.label, "去京东购买");
+});

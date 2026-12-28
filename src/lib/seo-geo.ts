@@ -326,8 +326,9 @@ export function stripControlChars(value: unknown): string {
 /** 标题来自外部采集，压成单行纯文本；同时限制长度，避免超长行撑爆 AI 上下文 */
 export function mdSafe(value: unknown): string {
   return stripControlChars(value)
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "")
+    .replace(/<\/?script\b[^>]*>/gi, "")
     .replace(/[\\`<>]/g, "")
-    .replace(/script/gi, "")
     .replace(/alert\s*\([^)]*\)/gi, "")
     .replace(/[[\]]/g, "")
     .replace(/\|/g, "/")
@@ -450,7 +451,8 @@ export function describePost(p: PostSeoFields, limit = 120): string {
   // 标题优先用原始标题；若标题里没有可读中文/字母数字（纯符号），退回正文摘要
   const cleanTitle = plainSummary(p.title || "", limit);
   const body = plainSummary(p.content || "", limit);
-  parts.push(cleanTitle || body || "线报");
+  const readable = /[\p{L}\p{N}]/u;
+  parts.push(readable.test(cleanTitle) ? cleanTitle : readable.test(body) ? body : "线报");
   const facts: string[] = [];
   if (p.platform) facts.push(String(p.platform));
   if (p.price !== null && p.price !== undefined && p.price !== "") facts.push(`券后￥${p.price}`);
@@ -485,8 +487,8 @@ export function describePost(p: PostSeoFields, limit = 120): string {
 /** 把正文压成一行可读摘要，去掉外链明文（URL 会吃掉大半预算且常被截断） */
 export function plainSummary(content: string, limit = 160): string {
   const text = stripControlChars(content)
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script\s*>/gi, "")
     .replace(/<[^>]*>/g, "")
-    .replace(/script/gi, "")
     .replace(/alert\s*\([^)]*\)/gi, "")
     .replace(/https?:\/\/[^\s\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]+/g, " ")
     .replace(/\s+/g, " ")

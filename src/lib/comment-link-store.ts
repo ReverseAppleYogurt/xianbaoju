@@ -163,6 +163,9 @@ export async function convertPendingCommentLinks(opts: {
       postId,
       budgetMs: opts.budgetMs ?? COMMENT_AFFILIATE_BUDGET_MS,
       resolveShortLink: trackedResolve,
+      // ?url= 中转页不在 sourceUrls 推导的 origins 内，resolveInboundCandidates 会过滤掉它；
+      // 仅把 embeddedTargetOf 解包出的内层目标交给 affiliateExtraUrls 白名单筛后再转链。
+      extraUrls: [...keyToRaw.values()].map(embeddedTargetOf).filter(Boolean),
     });
   } catch {
     return 0;

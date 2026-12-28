@@ -1818,6 +1818,20 @@ export async function createOAuthBinding(
   return changes === 1;
 }
 
+/** 清理陈旧绑定；传 userId 时只删指向该用户的那条，避免误删并发重建的新绑定 */
+export async function deleteOAuthBinding(
+  provider: string,
+  providerUid: string,
+  userId?: number
+): Promise<boolean> {
+  const changes = await runWithChanges(
+    `DELETE FROM user_oauth
+     WHERE provider = ? AND provider_uid = ?${userId === undefined ? "" : " AND user_id = ?"}`,
+    userId === undefined ? [provider, providerUid] : [provider, providerUid, userId]
+  );
+  return changes > 0;
+}
+
 /**
  * 注册：建号时就带上密码哈希。
  * OR IGNORE 与 createUser 同理（并发注册同一邮箱只落一行），但返回值必须是
@@ -2199,6 +2213,7 @@ export async function deleteUserAccount(
     counts.emailSubscribers = options.includeEmailSubscription
       ? del(`DELETE FROM email_subscribers WHERE email = ?`, [email])
       : 0;
+    counts.oauthBindings = del(`DELETE FROM user_oauth WHERE user_id = ?`, [userId]);
     counts.users = del(`DELETE FROM users WHERE id = ? AND email = ?`, [userId, email]);
     if (counts.users !== 1) throw new Error("USER_DELETE_CONFLICT");
 

@@ -29,6 +29,7 @@ import {
 import {
   createOAuthBinding,
   createUser,
+  deleteOAuthBinding,
   findOAuthBinding,
   findUserByEmail,
   getUser,
@@ -176,6 +177,15 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ prov
     }
     let binding = await findOAuthBinding(provider, uid);
     let userId = binding?.user_id;
+    let boundUser = userId ? await getUser(userId) : undefined;
+    // 残留绑定可能指向已删用户：setUserCookie 会静默不写 cookie，回调仍 307 到 next。
+    // 只删这条陈旧绑定，再走下方新建用户 + 新建绑定的自愈路径。
+    if (binding && !boundUser) {
+      await deleteOAuthBinding(provider, uid, binding.user_id);
+      binding = undefined;
+      userId = undefined;
+      boundUser = undefined;
+    }
     if (!userId) {
       await createUser(email, oauthDisplayName(provider, identity.nickname));
       const user = await findUserByEmail(email);
@@ -186,14 +196,16 @@ export async function GET(req: NextRequest, { params }: { params: Promise<{ prov
         binding = await findOAuthBinding(provider, uid);
         userId = binding?.user_id ?? userId;
       }
-    } else if (nameCandidate) {
+    } else if (nameCandidate && boundUser) {
       // 平台侧改过名就同步过来（含保留字追加的平台标记）；中性回落名不覆盖已有昵称
       const display = oauthDisplayName(provider, identity.nickname);
-      const user = await getUser(userId);
-      if (user && user.nickname !== display) {
-        await updateUserNickname(user.id, display);
+      if (boundUser.nickname !== display) {
+        await updateUserNickname(boundUser.id, display);
       }
     }
+
+    // 兜底：并发重建/重查绑定时可能指向不存在的用户，不签发无效会话也不记登录统计
+    if (!(await getUser(userId))) return fail("oauth_failed");
 
     await setUserCookie(userId);
     // OAuth 登录成功同样计入「登录时段分布」；只记去标识化维度，不记邮箱/user id。

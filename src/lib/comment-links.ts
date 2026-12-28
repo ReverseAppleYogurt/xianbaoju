@@ -20,6 +20,9 @@ const COMMENT_URL_RE = /https?:\/\/[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+/g;
 /** 紧贴 URL 尾部的标点/提及符不属于链接本身 */
 const URL_TRAILING_RE = /[.,;:!?'"@)\]}，。；：！？、）】》」』]+$/;
 
+/** 用户手打的 `[链接]` 转义形态：全角括号不与占位符冲突，语义仍可读 */
+const ESCAPED_LITERAL_PLACEHOLDER = "［链接］";
+
 /** 评论正文中 `[链接]` 占位数量 */
 export function countCommentLinkSlots(content: string): number {
   return (String(content ?? "").match(/\[链接\]/g) ?? []).length;
@@ -53,6 +56,7 @@ export function prepareSiteComment(raw: string): { text: string; content: string
   const text = input.replace(COMMENT_URL_RE, " ").replace(/\s+/g, " ").trim();
   const urls = extractCommentUrls(input);
   const content = input
+    .replace(/\[链接\]/g, ESCAPED_LITERAL_PLACEHOLDER)
     .replace(COMMENT_URL_RE, COMMENT_LINK_PLACEHOLDER)
     .replace(/\s+/g, " ")
     .trim()

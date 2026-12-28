@@ -64,6 +64,7 @@ const ROUTES = [
 const SHARE_PLATFORMS = ["wechat", "weibo", "qq", "xiaohongshu", "douyin"];
 
 const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "xianbaoju-smoke-"));
+const cleanup = () => fs.rmSync(tmpDir, { recursive: true, force: true });
 const dbPath = path.join(tmpDir, "smoke.db");
 const srcDb = path.join(process.cwd(), "data", "zhxb.db");
 if (fs.existsSync(srcDb)) fs.copyFileSync(srcDb, dbPath);
@@ -126,6 +127,7 @@ for (let i = 0; i < 60; i++) {
 if (!ready) {
   console.error("✗ 服务未就绪");
   server.kill("SIGKILL");
+  cleanup();
   process.exit(1);
 }
 
@@ -138,7 +140,7 @@ for (let i = 0; i < 40 && !postId; i++) {
 if (!postId) {
   console.error("✗ 冒烟库没有已发布帖子，无法验证 /p/<id> 200");
   server.kill("SIGKILL");
-  fs.rmSync(tmpDir, { recursive: true, force: true });
+  cleanup();
   process.exit(1);
 }
 const postRoute = ROUTES.find(([route]) => route === "/p/1");
@@ -300,10 +302,13 @@ for (const [route, expected] of ROUTES) {
   }
 }
 
-server.kill("SIGTERM");
-await sleep(800);
-if (!server.killed) server.kill("SIGKILL");
-fs.rmSync(tmpDir, { recursive: true, force: true });
+// server.killed 在发信号瞬间即为 true，不能用来判断进程是否真的退出
+if (server.exitCode === null && server.signalCode === null) {
+  server.kill("SIGTERM");
+  await Promise.race([new Promise((resolve) => server.once("exit", resolve)), sleep(1500)]);
+  if (server.exitCode === null && server.signalCode === null) server.kill("SIGKILL");
+}
+cleanup();
 
 console.log(failed === 0 ? "\n✓ 冒烟通过" : `\n✗ ${failed} 条失败`);
 process.exit(failed === 0 ? 0 : 1);

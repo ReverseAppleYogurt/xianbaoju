@@ -97,19 +97,27 @@ function claimRun(db) {
   return db.prepare(sql).run(...params).changes === 1;
 }
 
-async function run(db) {
-  // 1) 清理未确认（隐私政策承诺 30 天）
-  if (!DRY) {
-    const purged = purgeUnconfirmed(db, clock.ago(30 * 24 * 60));
-    if (purged > 0) console.log(`[digest] 清理未确认订阅 ${purged} 条（>30 天）`);
-  }
+/**
+ * 早退路径写完成态：绝不覆盖另一实例持有的 detail='running' 租约。
+ * 抢占成功后收尾用 digest-core 的 recordRun，正常覆盖本进程的 running 占位。
+ */
+function recordEarlyExit(db, { date, sent, failed, skipped, detail, stamp }) {
+  db.prepare(
+    `INSERT INTO digest_runs (digest_date, sent, failed, skipped, detail, created_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(digest_date) DO UPDATE SET sent=excluded.sent, failed=excluded.failed,
+       skipped=excluded.skipped, detail=excluded.detail
+     WHERE digest_runs.detail != 'running'`
+  ).run(date, sent, failed, skipped, String(detail || "").slice(0, 500), stamp);
+}
 
+async function run(db) {
   // 3) 取人
   const subscribers = listActiveSubscribers(db, MAX_PER_RUN);
   if (!subscribers.length) {
     console.log("[digest] 暂无已确认订阅者，跳过");
     if (!DRY) {
-      recordRun(db, {
+      recordEarlyExit(db, {
         date: today,
         sent: 0,
         failed: 0,
@@ -126,7 +134,7 @@ async function run(db) {
   if (!items.length) {
     console.log("[digest] 过去 24h 无内容，跳过");
     if (!DRY) {
-      recordRun(db, {
+      recordEarlyExit(db, {
         date: today,
         sent: 0,
         failed: 0,
@@ -161,7 +169,7 @@ async function run(db) {
   const host = (process.env.SMTP_HOST || "").trim();
   if (!host) {
     console.log("[digest] SMTP_HOST 未配置，跳过");
-    recordRun(db, {
+    recordEarlyExit(db, {
       date: today,
       sent: 0,
       failed: 0,
@@ -192,6 +200,10 @@ async function run(db) {
     );
     return 0;
   }
+
+  // 清理未确认（隐私政策承诺 30 天）：仅在抢占成功后写库，避免重叠实例误删
+  const purged = purgeUnconfirmed(db, clock.ago(30 * 24 * 60));
+  if (purged > 0) console.log(`[digest] 清理未确认订阅 ${purged} 条（>30 天）`);
 
   let sent = 0;
   let failed = 0;

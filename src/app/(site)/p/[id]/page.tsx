@@ -30,7 +30,7 @@ import { safeColor, safeExternalHref } from "@/lib/safe-url";
 import { postImageAlt } from "@/lib/post-facts";
 import {
   SITE_NAME,
-  SITE_URL,
+  SITE_URL as RAW_SITE_URL,
   describePost,
   isoDay,
   jsonLdSafe,
@@ -43,6 +43,7 @@ import { IconComment, IconExternal, IconFolder } from "@/components/icons";
 export const dynamic = "force-dynamic";
 
 /** 站点绝对地址与默认 OG 位图（与根布局口径一致，避免尾斜杠拼出 //opengraph-image） */
+const SITE_URL = normalizeSite(RAW_SITE_URL);
 const SITE_ORIGIN = normalizeSite(SITE_URL);
 const SITE_OG_IMAGE = `${SITE_ORIGIN}/opengraph-image`;
 
@@ -196,7 +197,7 @@ export default async function PostPage({
   const bodyContent = stripExpandPlaceholder(post.content);
   // 无主 CTA 时「展开全文」只能落在原文上，仍走 /go 归因与安全闸门
   const expand = expandTarget(primary.length ? primary : source, post.content);
-  const postUrl = `${SITE_URL}/p/${post.id}`;
+  const postUrl = `${SITE_ORIGIN}/p/${post.id}`;
   const invalidReason = isPostInvalid(post) ? describeInvalidReason(post) : "";
   const leadImage = post.images[0]?.url || post.image;
   const imageUrl = absoluteImage(leadImage);
@@ -245,9 +246,9 @@ export default async function PostPage({
       ...(post.channel_name || post.platform
         ? { keywords: [post.channel_name, post.platform].filter(Boolean).join(",") }
         : {}),
-      author: { "@type": "Organization", "@id": `${SITE_URL}/#organization`, name: SITE_NAME },
-      publisher: { "@type": "Organization", "@id": `${SITE_URL}/#organization` },
-      isPartOf: { "@type": "WebSite", "@id": `${SITE_URL}/#website` },
+      author: { "@type": "Organization", "@id": `${SITE_ORIGIN}/#organization`, name: SITE_NAME },
+      publisher: { "@type": "Organization", "@id": `${SITE_ORIGIN}/#organization` },
+      isPartOf: { "@type": "WebSite", "@id": `${SITE_ORIGIN}/#website` },
       image: jsonLdImages,
       mainEntityOfPage: { "@type": "WebPage", "@id": postUrl },
       // 内容是聚合而来：用 isBasedOn 指向原文，比把第三方内容声称为本站原创更准确
@@ -257,12 +258,12 @@ export default async function PostPage({
       "@context": "https://schema.org",
       "@type": "BreadcrumbList",
       itemListElement: [
-        { "@type": "ListItem", position: 1, name: "首页", item: `${SITE_URL}/` },
+        { "@type": "ListItem", position: 1, name: "首页", item: `${SITE_ORIGIN}/` },
         {
           "@type": "ListItem",
           position: 2,
           name: post.channel_name,
-          item: `${SITE_URL}/c/${post.channel_slug}`,
+          item: `${SITE_ORIGIN}/c/${post.channel_slug}`,
         },
         { "@type": "ListItem", position: 3, name: post.title, item: postUrl },
       ],

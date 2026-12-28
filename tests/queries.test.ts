@@ -1357,3 +1357,38 @@ test("上游评论落库：saveUpstreamComments 按槽位写 comment_links，空
     else process.env.TB_UNION_ENABLED = savedEnv.tb;
   }
 });
+
+test("账号删除：deleteUserAccount 一并清理 user_oauth 绑定，不遗留指向已删用户的陈旧绑定", async () => {
+  await freshDb();
+  const email = "oauth-delete-cleanup@example.test";
+  const userId = await queries.createUser(email, "OAuth 删除测试");
+  assert.ok(userId > 0, "应创建测试用户");
+  assert.equal(await queries.createOAuthBinding(userId, "qq", "oauth-delete-uid"), true);
+  assert.equal(
+    (await queries.findOAuthBinding("qq", "oauth-delete-uid"))?.user_id,
+    userId,
+    "删除前绑定应指向该用户"
+  );
+
+  const counts = await queries.deleteUserAccount(userId, email, {
+    audit: {
+      userId,
+      email,
+      operation: "delete",
+      requestId: "test-oauth-delete-cleanup",
+      channel: "web",
+      detail: {},
+    },
+  });
+  assert.equal(counts?.users, 1);
+  assert.equal(counts?.oauthBindings, 1);
+  assert.equal(
+    (await queries.findOAuthBinding("qq", "oauth-delete-uid")) ?? null,
+    null,
+    "删除账号后不应残留 OAuth 绑定"
+  );
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM user_oauth WHERE user_id = ?", [userId]),
+    0
+  );
+});

@@ -1617,3 +1617,105 @@ test("QQ 群日报 claimSentKey：过期 pending 租约接管、fresh pending/�
     );
   }
 });
+
+test("精选日报早退不覆盖 running 租约，抢占前不清理未确认订阅（SQLite 夹具）", async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const tmp = mkdtempSync(join(tmpdir(), "xbj-email-early-"));
+  const dbPath = join(tmp, "zhxb.db");
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const fmt = (ms: number) => {
+    const d = new Date(ms + 8 * 60_000); // UTC+8 站点墙钟，与 siteClock 同口径
+    return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(
+      d.getUTCDate()
+    )} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`;
+  };
+  const now = fmt(Date.now());
+  const longAgo = fmt(Date.now() - 31 * 24 * 3600_000);
+  const date = now.slice(0, 10);
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE digest_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      digest_date TEXT NOT NULL UNIQUE,
+      sent INTEGER NOT NULL DEFAULT 0,
+      failed INTEGER NOT NULL DEFAULT 0,
+      skipped INTEGER NOT NULL DEFAULT 0,
+      detail TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE email_subscribers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      email TEXT NOT NULL UNIQUE,
+      token TEXT NOT NULL,
+      confirmed_at TEXT,
+      unsubscribed_at TEXT,
+      last_sent_at TEXT,
+      created_at TEXT NOT NULL
+    );
+    CREATE TABLE posts (
+      id INTEGER PRIMARY KEY,
+      channel_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      price TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL,
+      published_at TEXT NOT NULL
+    );
+    CREATE TABLE channels (id INTEGER PRIMARY KEY, name TEXT NOT NULL DEFAULT '');
+    CREATE TABLE link_clicks (post_id INTEGER NOT NULL, created_at TEXT NOT NULL);
+  `);
+  db.prepare(
+    `INSERT INTO digest_runs (digest_date, sent, failed, skipped, detail, created_at)
+     VALUES (?, 0, 0, 0, 'running', ?)`
+  ).run(date, now);
+  db.prepare(
+    `INSERT INTO email_subscribers (email, token, confirmed_at, created_at)
+     VALUES ('a@example.com', 'tok-a', ?, ?)`
+  ).run(now, now);
+  db.prepare(
+    `INSERT INTO email_subscribers (email, token, confirmed_at, created_at)
+     VALUES ('old@example.com', 'tok-old', NULL, ?)`
+  ).run(longAgo);
+
+  const result = await new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+    const child = spawn(process.execPath, ["deploy/digest/send-digest.mjs"], {
+      cwd: root,
+      env: {
+        ...process.env,
+        NODE_OPTIONS: "",
+        DB_PATH: dbPath,
+        SITE_URL: "https://xianbaoju.com",
+        TZ_OFFSET: "480",
+        ENV_FILE: join(tmp, "missing.env"),
+      },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    let out = "";
+    child.stdout?.setEncoding("utf8");
+    child.stderr?.setEncoding("utf8");
+    child.stdout?.on("data", (chunk: string) => (out += chunk));
+    child.stderr?.on("data", (chunk: string) => (out += chunk));
+    child.on("error", reject);
+    child.on("close", (code) => resolve({ code, out }));
+  });
+
+  try {
+    assert.equal(result.code, 0, result.out);
+    assert.match(result.out, /过去 24h 无内容，跳过/);
+    const run = db
+      .prepare(
+        "SELECT sent, failed, skipped, detail, created_at FROM digest_runs WHERE digest_date = ?"
+      )
+      .get(date) as
+      | { sent: number; failed: number; skipped: number; detail: string; created_at: string }
+      | undefined;
+    assert.equal(run?.detail, "running", "早退不得覆盖另一实例持有的 running 租约");
+    assert.equal(run?.created_at, now, "早退不得改写租约起点");
+    const unconfirmed = db
+      .prepare("SELECT email FROM email_subscribers WHERE email = 'old@example.com'")
+      .get();
+    assert.ok(unconfirmed, "未抢占成功前不得清理未确认订阅");
+  } finally {
+    db.close();
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});

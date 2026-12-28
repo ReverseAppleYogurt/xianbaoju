@@ -1589,3 +1589,41 @@ test("statClickHeat：超过 20000 行时 total/grid 不截断，与 pages 全�
   assert.equal(heat.pages.find((p) => p.path === "/a")?.clicks, 6750 + boundary.length);
   assert.equal(heat.pages.find((p) => p.path === "/b")?.clicks, 13500);
 });
+
+test("statOverview().channels：只统计 pageview/click，带 channelSlug 的 ui_click 不得混入频道榜", async () => {
+  await freshDb();
+  const rec = (over: Partial<StatRecord>): StatRecord => ({
+    kind: "pageview",
+    targetType: "site",
+    targetId: 0,
+    path: "/",
+    channelSlug: "",
+    visitorKey: "v1",
+    sourceType: "direct",
+    source: "",
+    region: "test-region",
+    ...over,
+  });
+  await stat.recordStat(
+    rec({ kind: "click", channelSlug: "deals", path: "/go/1", visitorKey: "v-click" })
+  );
+  // 复现 material-click.ts 写入：后台推广位点击以 ui_click 落库且带非空 channelSlug。
+  // channels 若漏掉 kind IN ('pageview','click')，该 slug 会以 clicks=0/pv=0 的幽灵行污染频道榜。
+  await stat.recordStat(
+    rec({
+      kind: "ui_click",
+      targetType: "link",
+      channelSlug: "tb-material",
+      path: "/link",
+      visitorKey: "v-ui",
+      extra: '{"feature":"tb-material"}',
+    })
+  );
+
+  const overview = await stat.statOverview();
+  assert.deepEqual(overview.channels, [{ channel_slug: "deals", clicks: 1, pv: 0 }]);
+  assert.ok(
+    !overview.channels.some((row) => row.channel_slug === "tb-material"),
+    "ui_click 带 channelSlug 不得进入频道榜"
+  );
+});

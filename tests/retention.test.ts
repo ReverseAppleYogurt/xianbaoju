@@ -193,3 +193,89 @@ test("三个 cron 读取 .env.local 的 DB_PATH / TZ_OFFSET / WORKER_TOKEN 均�
     }
   }
 });
+
+test("删除 STAT_RETENTION_DAYS 后 resolveRetentionDays() 与 RETENTION.statEventDays 一致", async () => {
+  const prevDays = process.env.STAT_RETENTION_DAYS;
+  const prevTz = process.env.TZ_OFFSET;
+  try {
+    delete process.env.STAT_RETENTION_DAYS;
+    process.env.TZ_OFFSET = "8";
+    const specifier = `../scripts/prune-stat-events.mjs?no-days&v=${Date.now()}`;
+    const mod = (await import(specifier)) as {
+      resolveRetentionDays: (value?: string) => number;
+    };
+    assert.equal(
+      mod.resolveRetentionDays(),
+      RETENTION.statEventDays,
+      "删除 STAT_RETENTION_DAYS 后必须回退默认 180 天，不得被第 31 行默认值改成 30 天"
+    );
+  } finally {
+    if (prevDays === undefined) delete process.env.STAT_RETENTION_DAYS;
+    else process.env.STAT_RETENTION_DAYS = prevDays;
+    if (prevTz === undefined) delete process.env.TZ_OFFSET;
+    else process.env.TZ_OFFSET = prevTz;
+  }
+});
+
+test("仅配 SITE_TZ=America/New_York 时 cutoffStamp(180) 按 IANA 当前偏移（冬令时 -300 / 夏令时 -240）计算", async () => {
+  const prevDays = process.env.STAT_RETENTION_DAYS;
+  const prevTz = process.env.TZ_OFFSET;
+  const prevSiteTz = process.env.SITE_TZ;
+  try {
+    delete process.env.STAT_RETENTION_DAYS;
+    delete process.env.TZ_OFFSET;
+    process.env.SITE_TZ = "America/New_York";
+    const tzName =
+      new Intl.DateTimeFormat("en-US", {
+        timeZone: "America/New_York",
+        timeZoneName: "longOffset",
+      })
+        .formatToParts(new Date())
+        .find((p) => p.type === "timeZoneName")?.value ?? "";
+    const gm = /^GMT([+-])(\d{2}):?(\d{2})$/.exec(tzName);
+    assert.ok(gm, `Intl 未能解析 America/New_York 偏移：${tzName}`);
+    const expectedMin = (gm[1] === "-" ? -1 : 1) * (Number(gm[2]) * 60 + Number(gm[3]));
+    assert.ok(expectedMin === -300 || expectedMin === -240, `预期偏移异常：${expectedMin}`);
+
+    const specifier = `../scripts/prune-stat-events.mjs?site-tz-ny&v=${Date.now()}`;
+    const mod = (await import(specifier)) as {
+      cutoffStamp: (days?: number) => string;
+      siteTzOffsetMinutes: (now?: Date) => number | null;
+    };
+    assert.equal(mod.siteTzOffsetMinutes(), expectedMin);
+    const now = Date.now();
+    const cutoffMs = Date.parse(`${mod.cutoffStamp(180).replace(" ", "T")}Z`);
+    const expectedCutoff = now - 180 * 24 * 3600 * 1000 + expectedMin * 60_000;
+    assert.ok(
+      Math.abs(cutoffMs - expectedCutoff) < 5_000,
+      "cutoffStamp(180) 必须按 SITE_TZ 当前偏移计算"
+    );
+    const wrongUtc8 = now - 180 * 24 * 3600 * 1000 + 8 * 3600 * 1000;
+    assert.ok(Math.abs(cutoffMs - wrongUtc8) > 11 * 3600 * 1000, "不得回退成 UTC+8 默认偏移");
+    // 仍在 180 天窗口内的事件（now - 179.5d）不得落在 cutoff 之前
+    const withinCreatedAt = new Date(now - 179.5 * 24 * 3600 * 1000)
+      .toISOString()
+      .slice(0, 19)
+      .replace("T", " ");
+    assert.ok(withinCreatedAt >= mod.cutoffStamp(180), "180 天内的事件不得被误判为过期");
+    // TZ_OFFSET 仍优先于 SITE_TZ；非法 SITE_TZ 回退 UTC+8
+    process.env.TZ_OFFSET = "8";
+    const overrideMod = (await import(
+      `../scripts/prune-stat-events.mjs?tz-override&v=${Date.now()}`
+    )) as { siteTzOffsetMinutes: (now?: Date) => number | null; tzOffsetMinutes: () => number };
+    assert.equal(overrideMod.tzOffsetMinutes(), 480, "TZ_OFFSET 必须优先于 SITE_TZ");
+    delete process.env.TZ_OFFSET;
+    process.env.SITE_TZ = "Invalid/Zone";
+    const invalidMod = (await import(
+      `../scripts/prune-stat-events.mjs?tz-invalid&v=${Date.now()}`
+    )) as { tzOffsetMinutes: () => number };
+    assert.equal(invalidMod.tzOffsetMinutes(), 8 * 60, "非法 SITE_TZ 应回退 UTC+8");
+  } finally {
+    if (prevDays === undefined) delete process.env.STAT_RETENTION_DAYS;
+    else process.env.STAT_RETENTION_DAYS = prevDays;
+    if (prevTz === undefined) delete process.env.TZ_OFFSET;
+    else process.env.TZ_OFFSET = prevTz;
+    if (prevSiteTz === undefined) delete process.env.SITE_TZ;
+    else process.env.SITE_TZ = prevSiteTz;
+  }
+});
