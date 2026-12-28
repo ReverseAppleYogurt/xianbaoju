@@ -21,8 +21,9 @@ if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
   exit 0
 fi
 
-DB_FROM_ENV="$(awk '/^DB_PATH=/{sub(/^DB_PATH=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null || true)"
-TZ_FROM_ENV="$(awk '/^TZ_OFFSET=/{sub(/^TZ_OFFSET=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null || true)"
+# .env.local 可能带 CRLF（Windows 手工编辑），取值后统一 tr -d '\r' 去回车（与 activities-prune-cron.sh 同口径）。
+DB_FROM_ENV="$(awk '/^DB_PATH=/{sub(/^DB_PATH=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null | tr -d '\r' || true)"
+TZ_FROM_ENV="$(awk '/^TZ_OFFSET=/{sub(/^TZ_OFFSET=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null | tr -d '\r' || true)"
 case "$DB_FROM_ENV" in
   /app/data/*) DB_FROM_ENV="$APP_DIR/data/${DB_FROM_ENV#/app/data/}" ;;
 esac

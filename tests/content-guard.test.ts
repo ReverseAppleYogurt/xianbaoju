@@ -164,3 +164,46 @@ test("所有用户内容写入入口都接了围栏，失败提示也有对应�
     assert.ok(readSource(file).includes(needle), `${file} 缺少 ${needle}`);
   }
 });
+
+test("后台采集源 platform 与活动 platform/code 均过内容围栏", () => {
+  // 这些违规文案正是可能出现在 platform / code 字段的短文案
+  for (const raw of ["网络赌博平台开户送彩金", "casino bonus", "刷单返利日赚百元"]) {
+    assert.equal(findContentProblem(raw), CONTENT_VIOLATION_MESSAGE, raw);
+  }
+
+  const actions = readSource("src/app/admin/actions.ts");
+  const actionBody = (start: string, end: string) => {
+    const from = actions.indexOf(start);
+    assert.ok(from >= 0, `actions.ts 缺少 ${start}`);
+    const to = actions.indexOf(end, from + start.length);
+    assert.ok(to > from, `actions.ts 缺少 ${end}`);
+    return actions.slice(from, to);
+  };
+
+  const source = actionBody(
+    "export async function addSourceAction",
+    "export async function toggleSourceAction"
+  );
+  const sourceGuard = source.indexOf("findContentProblem(platform)");
+  const sourceWrite = source.indexOf("createSource(");
+  assert.ok(sourceGuard >= 0 && sourceWrite > sourceGuard, "采集源 platform 必须先过围栏再写库");
+  assert.ok(
+    source.slice(sourceGuard, sourceWrite).includes('redirect("/admin/sources?error=content")'),
+    "采集源围栏命中后重定向 /admin/sources?error=content"
+  );
+
+  const activity = actionBody(
+    "export async function addActivityAction",
+    "export async function toggleActivityAction"
+  );
+  const activityWrite = activity.indexOf("createActivity(");
+  for (const needle of [
+    "findContentProblem(title)",
+    "findContentProblem(content)",
+    "findContentProblem(platform)",
+    "findContentProblem(code)",
+  ]) {
+    const at = activity.indexOf(needle);
+    assert.ok(at >= 0 && activityWrite > at, `活动 ${needle} 必须先过围栏再写库`);
+  }
+});

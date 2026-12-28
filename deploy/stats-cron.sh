@@ -30,8 +30,9 @@ if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
 fi
 
 # DB_PATH / TZ_OFFSET 走 .env.local，不写进 crontab；留空时脚本内默认 data/zhxb.db 与 UTC+8。
-DB_FROM_ENV="$(awk '/^DB_PATH=/{sub(/^DB_PATH=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null || true)"
-TZ_FROM_ENV="$(awk '/^TZ_OFFSET=/{sub(/^TZ_OFFSET=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null || true)"
+# .env.local 可能带 CRLF（Windows 手工编辑），取值后统一 tr -d '\r' 去回车（与 activities-prune-cron.sh 同口径）。
+DB_FROM_ENV="$(awk '/^DB_PATH=/{sub(/^DB_PATH=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null | tr -d '\r' || true)"
+TZ_FROM_ENV="$(awk '/^TZ_OFFSET=/{sub(/^TZ_OFFSET=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null | tr -d '\r' || true)"
 # .env.local 给容器写的是 /app/data/zhxb.db；cron 在宿主机执行，必须映射回挂载目录，
 # 否则 node 会报 "找不到 /app/data/zhxb.db"（2026-11-19 线上实测）。
 case "$DB_FROM_ENV" in

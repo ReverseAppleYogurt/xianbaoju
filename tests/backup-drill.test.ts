@@ -300,3 +300,70 @@ test("备份脚本：压缩与轮转静态断言（BACKUP_NAME / BACKUP_COMPRESS
   assert.match(composeSrc, /-mmin -1560/, "compose healthcheck 的 1560 分钟窗口须保持不变");
   assert.match(verifySrc, /zhxb-\*\.db\*/, "verify-deployment.sh 须覆盖 .db.gz 权限检查");
 });
+
+// b28-c6-backup-log：压缩模式日志须指向实际产物 .db.gz，而不是已删除的 .db
+test("备份脚本：BACKUP_COMPRESS=1 日志打印 .gz 产物路径而非已删除的 .db", () => {
+  const dir = path.join(TMP_DIR, `backup-gzip-log-${Date.now()}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const result = spawnSync(process.execPath, [path.join(root, "scripts/backup.mjs")], {
+    cwd: root,
+    env: { ...process.env, DB_PATH: DB_FILE, BACKUP_DIR: dir, BACKUP_COMPRESS: "1" },
+    encoding: "utf8",
+  });
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const entries = fs.readdirSync(dir);
+  assert.equal(entries.length, 1, "压缩模式应仅有一份 .db.gz 产物");
+  assert.match(entries[0], /^zhxb-\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}\.db\.gz$/);
+
+  const line = result.stdout.split(/\r?\n/).find((l) => l.includes("[backup] 已备份到"));
+  assert.ok(line, "必须打印备份产物路径");
+  const match = line.match(/^\[backup\] 已备份到 (.+)（保留最近 7 份）$/);
+  assert.ok(match, `日志格式异常: ${line}`);
+  const logged = match[1];
+  assert.equal(logged, path.join(dir, entries[0]), "日志须指向实际存在的 .db.gz 产物");
+  assert.ok(fs.existsSync(logged));
+  // 剥掉合法的 .db.gz 后，stdout 不应再出现已删除的 .db 路径
+  assert.ok(
+    !result.stdout.replace(/\.db\.gz/g, "").includes(logged.slice(0, -3)),
+    "压缩模式不得打印已删除的 .db 路径"
+  );
+});
+
+// b28-c6-backup-log：混排 .db/.db.gz 时有意跳过跨格式体积启发式，但须有可观测审计输出
+test("备份演练：混排 .db/.db.gz 跳过体积启发式并打印可观测审计", () => {
+  const { dir, out } = drillDirCase("mixed-formats");
+  const plain = path.join(dir, "zhxb-2026-12-01_00-00-00.db");
+  const gz = path.join(dir, "zhxb-2026-12-02_00-00-00.db.gz");
+  fs.copyFileSync(DB_FILE, plain);
+  const zlib = require("node:zlib") as typeof import("node:zlib");
+  fs.writeFileSync(gz, zlib.gzipSync(fs.readFileSync(DB_FILE)));
+  assert.ok(
+    fs.statSync(gz).size * 1.5 < fs.statSync(plain).size,
+    "需保证压缩备份显著小于未压缩备份，以证伪跨格式体积误报"
+  );
+  const now = Date.now();
+  fs.utimesSync(plain, (now - 86400000) / 1000, (now - 86400000) / 1000);
+  fs.utimesSync(gz, now / 1000, now / 1000);
+
+  const result = spawnSync(process.execPath, [script, `--out-dir=${out}`], {
+    cwd: root,
+    env: { ...process.env, DB_PATH: DB_FILE, BACKUP_DIR: dir },
+    encoding: "utf8",
+  });
+  const lines = result.stdout.trim().split(/\r?\n/);
+  const report = JSON.parse(lines[lines.length - 1] ?? "{}") as {
+    ok: boolean;
+    errors: string[];
+    warnings: string[];
+    backupPath: string;
+  };
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.equal(report.ok, true, report.errors?.join("; "));
+  assert.equal(report.backupPath, gz, "应选中 mtime 最新的压缩备份");
+  assert.deepEqual(report.warnings, [], "混排时不得做跨格式字节比较产生体积误报");
+  assert.match(
+    result.stderr,
+    /\[backup-drill\] WARN_SIZE_SKIP mixed \.db\/\.db\.gz; size heuristic skipped/,
+    "跳过体积启发式须有可观测审计输出"
+  );
+});

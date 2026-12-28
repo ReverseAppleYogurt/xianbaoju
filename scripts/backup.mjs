@@ -91,4 +91,6 @@ for (const old of files.slice(7)) {
   fs.rmSync(path.join(dir, old), { force: true });
 }
 
-console.log(`[backup] 已备份到 ${dest}（保留最近 7 份）`);
+// 压缩模式已删除临时 .db，日志必须指向实际存在的 .db.gz 产物，避免运维按已删路径找备份
+const artifact = process.env.BACKUP_COMPRESS === "1" ? `${dest}.gz` : dest;
+console.log(`[backup] 已备份到 ${artifact}（保留最近 7 份）`);

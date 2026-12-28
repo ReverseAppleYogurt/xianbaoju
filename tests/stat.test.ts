@@ -1518,3 +1518,74 @@ test("v47 回填迁移：v46 存量行回填为 1，重复执行幂等", async (
   );
   old.close();
 });
+
+test("statClickHeat：超过 20000 行时 total/grid 不截断，与 pages 全量口径一致，损坏 extra 不计入 grid", async () => {
+  await freshDb();
+  const { stampMinutesAgo } = await import("../src/lib/format.ts");
+  const since = stampMinutesAgo(7 * 24 * 60);
+  const baseRows = 20250; // 9 × 2250，超过旧实现的 LIMIT 20000
+  const perBucket = baseRows / 9;
+
+  await db.run(
+    `WITH RECURSIVE seq(n) AS (
+       SELECT 1 UNION ALL SELECT n + 1 FROM seq WHERE n < ?
+     )
+     INSERT INTO stat_events (kind, target_type, target_id, path, channel_slug, visitor_key,
+       source_type, source, extra, created_at)
+     SELECT 'ui_click', 'site', 0,
+            CASE WHEN n % 3 = 0 THEN '/a' ELSE '/b' END, '', 'heat' || n,
+            'direct', '',
+            '{"g":' || (((n - 1) % 9) + 1) || ',"el":"a"}', ?
+       FROM seq`,
+    [baseRows, since]
+  );
+
+  // 边界行：非法/损坏/空 extra 全部计入 total 与 pages，但不计入 grid
+  const boundary: Array<[string, string]> = [
+    ["not-json", "/a"],
+    ['{"g":1.5}', "/a"],
+    ['{"g":"3"}', "/a"],
+    ['{"g":0}', "/a"],
+    ['{"g":10}', "/a"],
+    ["{}", "/a"],
+    ["", "/a"],
+  ];
+  for (const [extra, pathValue] of boundary) {
+    await db.run(
+      `INSERT INTO stat_events (kind, target_type, target_id, path, channel_slug, visitor_key,
+         source_type, source, extra, created_at)
+       VALUES ('ui_click', 'site', 0, ?, '', 'boundary', 'direct', '', ?, ?)`,
+      [pathValue, extra, since]
+    );
+  }
+  // 窗口外与错误 kind 不应进入任何口径
+  const oldStamp = stampMinutesAgo(8 * 24 * 60);
+  await db.run(
+    `INSERT INTO stat_events (kind, target_type, target_id, path, channel_slug, visitor_key,
+       source_type, source, extra, created_at)
+     VALUES ('ui_click', 'site', 0, '/a', '', 'out', 'direct', '', '{"g":1}', ?)`,
+    [oldStamp]
+  );
+  await db.run(
+    `INSERT INTO stat_events (kind, target_type, target_id, path, channel_slug, visitor_key,
+       source_type, source, extra, created_at)
+     VALUES ('click', 'site', 0, '/a', '', 'wrong', 'direct', '', '{"g":1}', ?)`,
+    [since]
+  );
+
+  const heat = await stat.statClickHeat(7);
+  const expectedTotal = baseRows + boundary.length;
+  assert.equal(heat.total, expectedTotal, "total 为近 7 天全量 ui_click，不受 LIMIT 20000 截断");
+  assert.deepEqual(
+    heat.grid,
+    Array<number>(9).fill(perBucket),
+    "九宫格每桶恰 2250，损坏/非法 g 不计入"
+  );
+  assert.equal(
+    heat.pages.reduce((sum, p) => sum + p.clicks, 0),
+    heat.total,
+    "pages 合计与 total 口径一致"
+  );
+  assert.equal(heat.pages.find((p) => p.path === "/a")?.clicks, 6750 + boundary.length);
+  assert.equal(heat.pages.find((p) => p.path === "/b")?.clicks, 13500);
+});

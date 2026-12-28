@@ -65,10 +65,9 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 
 - trustRootApprovals 已有 18 条（16 条至 `2027-12-31`、2 条至 `2027-06-30`，无 `2026-12-31` 到期项）；后续新增审批仍需人类拍板；
 - ci-suggestions #57/#58：已由人类批准（审批 `49fbf19`）并随 `88457db` 落地上线（CD `52198350137` success，`HOME_RETRY attempt=1 code=200`，`check-cd` 103/103），详见 BUG经验录第 146 章；
-- 生产磁盘已由备份压缩与统一 7 份轮转根治（2026-12-28 `88457db` 上线后清 build cache 5.393GB，`free=15870M` ≈ 15.5GB > `MIN_FREE_GB=12`，7 份 `.db.gz` 均 0600，`ciying-backup` healthy）；仍待评估：standby 容器不存在与 `/var/lock` 11 处脚本/9 个陈旧锁文件迁移；
+- 生产磁盘已由备份压缩与统一 7 份轮转根治（2026-12-28 `88457db` 上线后清 build cache 5.393GB，`free=15849M` ≈ 15.5GB > `MIN_FREE_GB=12`，7 份 `.db.gz` 均 0600，`ciying-backup` healthy）；#57/#58 已上线通过 CD `52198350137` 验收、17:00/19:00 日报 2026-12-27 均真发成功；仍待评估：standby 容器不存在与 `/var/lock` 11 处脚本/9 个陈旧锁文件迁移；
 - 旧 worktree/分支破坏性清理；
 - 服务器 `deploy/scheduled-deploy.sh` 已于 2026-12-28 同步为 `b9ee23e8...`（对应 `88457db`，备份 `.deploy-backup/20261228T004213Z/scheduled-deploy.sh`，`bash -n` 0、SHA256 与仓库一致），已完成；
-- 无状态会话吊销设计；
 - DNS rebinding connection-layer TOCTOU 修复；
 - cron lock/status 文件迁移到 root-owned 目录的服务器侧落地确认（代码已在 master，见 `9498bcf`）；
 - 17:00 日报已恢复验收：NapCat 扫码后 OneBot `online=true`（user `3068796784` / nickname `1号线报员`），2026-12-23 `--force` 真发成功 `channel=onebot messageId=1432785583`、已写幂等 `discount_digest:sent:2026-12-23`，立即重跑提示今日已发送跳过；`/srv/xianbaoju-napcat/compose.yaml` 已加 `ACCOUNT=3068796784`（备份 `.deploy-backup/20261223T060201Z-napcat-compose/`）支持重启自动快速登录，QQ 服务端 `KickedOffLine` 使 token 失效时仍需扫码一次。

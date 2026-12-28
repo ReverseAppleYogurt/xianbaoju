@@ -915,6 +915,7 @@
 - **建议约束**：① 落地统一备份入口 `deploy/backup-env.sh`：接收源 `.env.local`，用 `mktemp -d -p /srv/xianbaoju/.deploy-backup env-<ts>-XXXX` 生成目录、`install -m 600` 写入，stdout 只打印归档路径，禁止在 `$APP_DIR` 顶层留 `.env*`；配套文档（`AGENTS.md`/`docs/CD-AUTOMATION.md`）把「改线上 `.env` 前先备份」的命令换成该脚本。② 增强可诊断性：`verify-deployment.sh` 的 `check()` 在 FAIL 时打印 `env_leaks()` 命中的具体路径（不改白名单语义、不放宽门禁、不删负测），使下次复发从日志即可定位。③ 若人类认可，把「顶层禁止 `.env.local.bak-*`」写成 `constraints.json` 的 block 规则或 `scripts/backup-drill.mjs` 的前置检查（规则数组与检查严格度仅人类可改，AI 只出文本）。
 - **豁免风险**：备份脚本写 `.deploy-backup/env-*` 子目录会被现有 `env_leaks()` prune，合法；但须确保脚本本身不被 CD 包覆盖（顶层 `deploy/` 已在 CD 归档排除清单内，脚本需人工 scp 到服务器并 `chmod 755`）。诊断增强只打印路径不打印内容，避免密钥泄露；若路径含敏感词也应只输出 basename。禁止以「减少误报」为由把 `.env.local.bak-*` 加进白名单——那会掩盖真泄漏，违反 `constraints.json` 的「不放宽扫描严格度」。
 - **当前状态**：本次未改 `cd.yml` / `verify-deployment.sh` / `check-cd.mjs`（后两者属信任根，需先有审批条目）；现场归档与自检已做，建议单交人落地。证据：`artifacts/gh-codeql-workflow-20261209.md`、CD #103/#104 job 日志、SSH 现场输出。
+- **2026-12-28 诊断增强已落地（第 147 章）**：`deploy/verify-deployment.sh` 的 `check()` 支持可选诊断参数，`env_leak_diag()` 在 FAIL 时只输出命中文件 basename（`hits=.env.leak`），不打印路径/内容；`env_leaks()` 白名单与 prune 列表一字未改，`--self-test` 直接提取并实跑真实门禁行做可证伪验证（首版自造 diag_line 被独立 Validator 判阻塞，补修后独立复验 pass）。统一备份入口 `deploy/backup-env.sh` 与 block 规则仍待人类决定。
 
 ---
 

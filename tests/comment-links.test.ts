@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { register } from "node:module";
 import Database from "better-sqlite3";
 
 import {
@@ -151,4 +152,195 @@ test("迁移 v45：创建 comment_links 表与唯一 index，且可重复执行"
 
 test("占位符常量与渲染输入一致", () => {
   assert.equal(COMMENT_LINK_PLACEHOLDER, "[链接]");
+});
+
+// —— b28-c4-comment-links 追加夹具：多候选落地页回写归位（纯追加，不改既有断言） ——
+const { after: afterCommentLinksFixtures } = await import("node:test");
+const fsFixture = await import("node:fs");
+const osFixture = await import("node:os");
+const pathFixture = await import("node:path");
+
+const fixtureDir = fsFixture.mkdtempSync(
+  pathFixture.join(osFixture.tmpdir(), "xbj-comment-links-")
+);
+process.env.DB_PATH = pathFixture.join(fixtureDir, "test.db");
+delete process.env.SEED_DEMO;
+register("./support/loader.mjs", import.meta.url);
+
+const dbFixture = await import("../src/lib/db.ts");
+const { embeddedTargetOf } = await import("../src/lib/inbound-links.ts");
+const { convertPendingCommentLinks, storeCommentLinkCandidates } =
+  await import("../src/lib/comment-link-store.ts");
+type FixtureConvert = NonNullable<Parameters<typeof convertPendingCommentLinks>[0]["convert"]>;
+
+afterCommentLinksFixtures(async () => {
+  await dbFixture.closeStore();
+  fsFixture.rmSync(fixtureDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+/** 离线 resolver 夹具：按短链返回落地页，无网络 */
+function fixtureResolve(resolutions: Record<string, string>) {
+  return async (rawUrl: string) => {
+    const finalUrl = resolutions[rawUrl] ?? "";
+    return finalUrl ? { finalUrl } : null;
+  };
+}
+
+/**
+ * 模拟 convertAffiliateLinks：输入为多条短链的同批文本，经 opts.resolveShortLink 解析出
+ * 落地页后，provider 以落地页作为 rawUrl 返回 converted 结果（复现线上丢回写的形态）。
+ */
+function fixtureConverter(targets: Record<string, string>): FixtureConvert {
+  return (async (body, opts) => {
+    const urls = String(body)
+      .split("\n")
+      .map((u) => u.trim())
+      .filter(Boolean);
+    const out: Awaited<ReturnType<FixtureConvert>> = [];
+    for (const url of urls) {
+      const resolved = await opts?.resolveShortLink?.(url, AbortSignal.timeout(1000));
+      const landing = resolved?.finalUrl ?? embeddedTargetOf(url) ?? url;
+      out.push({
+        provider: "jd",
+        rawUrl: landing,
+        status: "converted",
+        targetUrl: targets[landing] ?? "",
+        label: "去京东购买",
+      });
+    }
+    return out;
+  }) as FixtureConvert;
+}
+
+async function readFixtureLinks(postId: number) {
+  return dbFixture.all<{
+    comment_id: number;
+    slot: number;
+    raw_url: string;
+    target_url: string;
+    provider: string;
+    label: string;
+  }>(
+    `SELECT comment_id, slot, raw_url, target_url, provider, label FROM comment_links
+      WHERE post_id = ? ORDER BY comment_id ASC, slot ASC`,
+    [postId]
+  );
+}
+
+test("评论链接多候选：不同短链同批转出落地页 rawUrl 时各自归位、不串写", async () => {
+  const postId = 9001;
+  const shortA = "https://t.cn/A1";
+  const shortB = "https://3.cn/B2";
+  const landingA = "https://item.jd.com/111.html";
+  const landingB = "https://item.jd.com/222.html";
+  const targetA = "https://union-click.jd.com/our-111";
+  const targetB = "https://union-click.jd.com/our-222";
+
+  await storeCommentLinkCandidates(101, postId, [shortA]);
+  await storeCommentLinkCandidates(102, postId, [shortB, shortA]); // 重复候选共用同一结果
+
+  const converted = await convertPendingCommentLinks({
+    postId,
+    budgetMs: 1000,
+    resolveShortLink: fixtureResolve({ [shortA]: landingA, [shortB]: landingB }),
+    convert: fixtureConverter({ [landingA]: targetA, [landingB]: targetB }),
+  });
+
+  assert.equal(converted, 3);
+  const rows = await readFixtureLinks(postId);
+  const bySlot = new Map(rows.map((r) => [`${r.comment_id}:${r.slot}`, r]));
+  const a1 = bySlot.get("101:0");
+  const b1 = bySlot.get("102:0");
+  const b2 = bySlot.get("102:1");
+  assert.equal(a1?.raw_url, shortA);
+  assert.equal(a1?.target_url, targetA, "A 行必须拿 A 短链的推广链");
+  assert.equal(a1?.provider, "jd");
+  assert.equal(a1?.label, "去京东购买");
+  assert.equal(b1?.raw_url, shortB);
+  assert.equal(b1?.target_url, targetB, "B 行必须拿 B 短链的推广链");
+  assert.equal(b1?.provider, "jd");
+  assert.equal(b2?.raw_url, shortA);
+  assert.equal(b2?.target_url, targetA, "重复短链行共用 A 的结果");
+  assert.equal(b2?.provider, "jd");
+});
+
+test("评论链接多候选：中转页 ?url= 无网络解包成落地页时同样正确归位", async () => {
+  const postId = 9003;
+  const wrapperA = "https://source.example.com/jump?url=https%3A%2F%2Fitem.jd.com%2F333.html";
+  const wrapperB = "https://source.example.com/jump?url=https%3A%2F%2Fitem.jd.com%2F444.html";
+  const landingA = "https://item.jd.com/333.html";
+  const landingB = "https://item.jd.com/444.html";
+  const targetA = "https://union-click.jd.com/our-333";
+  const targetB = "https://union-click.jd.com/our-444";
+
+  await storeCommentLinkCandidates(301, postId, [wrapperA]);
+  await storeCommentLinkCandidates(302, postId, [wrapperB]);
+
+  const converted = await convertPendingCommentLinks({
+    postId,
+    budgetMs: 1000,
+    resolveShortLink: fixtureResolve({}),
+    convert: fixtureConverter({ [landingA]: targetA, [landingB]: targetB }),
+  });
+
+  assert.equal(converted, 2);
+  const rows = await readFixtureLinks(postId);
+  assert.equal(rows[0]?.target_url, targetA);
+  assert.equal(rows[0]?.provider, "jd");
+  assert.equal(rows[1]?.target_url, targetB);
+  assert.equal(rows[1]?.provider, "jd");
+});
+
+test("评论链接多候选：多条短链映射到同一落地页（歧义）时不误写任何一行", async () => {
+  const postId = 9002;
+  const shortA = "https://t.cn/SAME1";
+  const shortB = "https://dwz.cn/SAME2";
+  const sharedLanding = "https://item.jd.com/777.html";
+  const sharedTarget = "https://union-click.jd.com/our-777";
+
+  await storeCommentLinkCandidates(201, postId, [shortA]);
+  await storeCommentLinkCandidates(202, postId, [shortB]);
+
+  const converted = await convertPendingCommentLinks({
+    postId,
+    budgetMs: 1000,
+    resolveShortLink: fixtureResolve({
+      [shortA]: sharedLanding,
+      [shortB]: sharedLanding,
+    }),
+    convert: fixtureConverter({ [sharedLanding]: sharedTarget }),
+  });
+
+  assert.equal(converted, 0);
+  const rows = await readFixtureLinks(postId);
+  assert.equal(rows.length, 2);
+  for (const row of rows) {
+    assert.equal(row.provider, "", "歧义落地页不得写到任何候选行");
+    assert.equal(row.target_url, "");
+    assert.equal(row.label, "");
+  }
+});
+
+test("评论链接多候选：结果 rawUrl 无映射时不猜组、不串写", async () => {
+  const postId = 9004;
+  const shortA = "https://t.cn/UNK1";
+  const shortB = "https://3.cn/UNK2";
+  const unknownLanding = "https://item.jd.com/999.html";
+  const target = "https://union-click.jd.com/our-999";
+
+  await storeCommentLinkCandidates(401, postId, [shortA]);
+  await storeCommentLinkCandidates(402, postId, [shortB]);
+
+  const converted = await convertPendingCommentLinks({
+    postId,
+    budgetMs: 1000,
+    resolveShortLink: fixtureResolve({}),
+    convert: fixtureConverter({ [unknownLanding]: target }),
+  });
+
+  assert.equal(converted, 0);
+  for (const row of await readFixtureLinks(postId)) {
+    assert.equal(row.provider, "");
+    assert.equal(row.target_url, "");
+  }
 });

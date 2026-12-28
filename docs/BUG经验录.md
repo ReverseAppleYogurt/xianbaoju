@@ -7525,3 +7525,34 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 3. 压缩产物 `0600` 与属主 `999:999` 是 backup sidecar 轮转与权限门禁的前提；产物须过 `gzip -t` 并以 `mv -n` 落位，失败保留原 `.db`。
 4. `deploy/` 与 compose 不随 CD 上传，带外同步需先备份、按行最小补丁、`bash -n` / `docker compose config --quiet` 验语法并同步 `integrity-baseline`，禁止重跑 `deploy/setup-server.sh`。
 5. 残量/待人类：#57/#58 已随 `88457db` 上线并经 CD `52198350137` 真机验收；站长平台验证与 sitemap 提交（见第 144 章 144.6）、CDN、standby 容器与 `/var/lock` 迁移仍待人类；本地 `check-docs-structure` 的 7 处历史 `artifact-refs` 缺失属存量假红，不放宽判定器也不伪造证据取绿。
+
+---
+
+## 一百四十七、多角色续做待办：八组独立 Coder/Validator 收口统计/围栏/转链/备份/日报与诊断可证伪性（2026-12-28）
+
+> 用户指令「读取经验记忆，多角色agent，尽量多agent继续待办」。基线 `master=origin/master=c398f5b`，生产锚点 `88457db`；本轮不触碰 `trustFiles`、`rules` 数组与 `scripts.test`，8 组 Coder/Validator 文件独占并行，证据落工作区 `artifacts/backlog-20261228/` 与 `artifacts/agent-tasks/backlog-20261228-{readers,fixes}/`。
+
+### 147.1 开工三步与 8 路只读盘点
+
+- 先读全局/项目记忆与 `docs/EXPERIENCE-INDEX.md`（138 章 / 57 建议）→ `AGENT-CODING-STANDARD.md` v3.1、`docs/HANDOFF.md`、`docs/INDEX.md`、`AGENTS.md`、`constraints.json`；现场 `handoff-status --check`、`check-constraints`（PASS，4 条既有 warn）、`experience-index --check`、`validate-agent-task --self-test`（14/14）均通过。
+- 8 路 Reader 按治理/备份/前台 SEO/联盟/后台安全/统计数据/测试护栏/生产 CI 分域只读，契约 `backlog-20261228-readers/` 8/8 PASS；核对过期记忆：无状态会话吊销（`users.auth_epoch` + `user-auth.ts` 逐请求比对）已实现、9 处 `safeColor` 已收口、#57/#58 已随 `88457db` 上线、17:00/19:00 日报 12-27 真发成功（HANDOFF §2 已同步清理）。
+- 生产只读：`/srv/xianbaoju/.deploy-anchor=88457db`、`active=ciying-web|3000`、磁盘 `15849M`（59%）、7 份 `.db.gz` 均 0600、`ciying-backup` healthy、无 standby 容器、`/var/lock` 9 个陈旧锁、nginx 与仓库模板漂移；`c398f5b` 四路 workflow 与 CD 均 success。
+
+### 147.2 八组修复与独立 Validator 可证伪验证
+
+- 契约 `backlog-20261228-fixes/` 16 份（8 Coder ↔ 8 Validator，不同 agent 互指，`validate-agent-task.mjs --dir` 16/16 PASS）；全部 Validator 均做「移除修复→测试变红→逐字节恢复并核对 SHA256→复绿」。
+- ① 频道订阅筛选透传：`src/app/(site)/c/[slug]/page.tsx` 表单与 `settings/notify/actions.ts` 的 `parsePostFilters` 补 `showExpired`/`hideDuplicates`，登录后回跳与未登录 `next` 均保真；`tests/traffic-discovery.test.ts` 追加 2 例（14/14）。
+- ② 后台内容围栏：`src/app/admin/actions.ts` 的 `addSourceAction.platform`、`addActivityAction.platform/code` 补 `findContentProblem` 写前闸门；`tests/content-guard.test.ts` 追加 1 例（7/7），三项变异分别变红。
+- ③ 点击热力截断根治：`src/lib/stat.ts` 的 `statClickHeat` 去掉 `LIMIT 20000` + JS 聚合，改单条 SQLite 全量 SQL 聚合（`json_valid`/`json_type` 守卫后 `json_extract`，损坏 extra 仍计入 total 但不进 grid），与 `pages` 同口径；`tests/stat.test.ts` 追加 20257 行夹具（32/32），加回 LIMIT 变异即红。
+- ④ 评论多路转链回写：`src/lib/comment-link-store.ts` 用 `landingToKey` + 歧义排除把落地页 `rawUrl` 唯一归位到原短链键，多候选不再直接跳过也不串写；`convertPendingCommentLinks` 仅加可选注入，`convertAffiliateLinks` 签名未变；`tests/comment-links.test.ts` 追加 4 例（12/12）、`queries.test.ts` 46/46。
+- ⑤ 统计清理与 cron 换行：`scripts/prune-stat-events.mjs` 导出 `resolveRetentionDays`，空/空白 `STAT_RETENTION_DAYS` 视为未设置→180 天（最小 30 天 clamp 不变），直接执行守卫保持 cron 调用语义；`deploy/{stats,captcha-prune,worker-fast}-cron.sh` 的 env 读取补 `| tr -d '\r'`；`tests/retention.test.ts` 14/14。
+- ⑥ 备份日志与演练审计：`scripts/backup.mjs` 压缩模式末行改打印实际 `.db.gz`，`umask/handle.backup/chmod` 三序与 7 份轮转一字不动；`scripts/backup-drill.mjs` 混排体积启发式跳过时输出 stderr `WARN_SIZE_SKIP` 可观测审计而不误报；`tests/backup-drill.test.ts` 13/13。
+- ⑦ 两条 QQ 日报 pending 租约：`deploy/discount-digest/send-discount-digest.mjs` 与 `deploy/low-price-digest/send-low-price-digest.mjs` 新增 `RUN_LEASE_MINUTES=5`，`claimSentKey` 用 `BEGIN IMMEDIATE` 仅接管过期 pending，fresh pending/完成态仍阻断、`--force` 不变；`tests/qq-notify.test.ts` 追加子进程 + 临时 SQLite + HTTP stub 夹具（28/28），把 `leaseCutoff` 改为 `stampMinutesAgo(0)` 即红。
+- ⑧ #53 诊断增强与可证伪性补修：`deploy/verify-deployment.sh` 的 `check()` 支持可选诊断参数，`env_leak_diag()` 只在 FAIL 时输出 basename（`hits=.env.leak`），白名单与 prune 列表不变。首轮独立 Validator 判 `pass=false`——自检自造 `diag_line` 与真实门禁 L86 脱钩，删接线后仍 PASS；派不同 agent 补修为从 `BASH_SOURCE[0]` 提取并实跑真实门禁行，变异即红，独立复验 `pass=true`。
+
+### 147.3 门禁证据、放行口径与残量
+
+- 本地：`format:check` 0、`typecheck` 0、`lint` 0 errors/4 既有 warn、`npm test` **1081/1081**（较基线 1072 +9）、`verify:constraints` PASS、`check-guards` PASS、`check-cd --self-test` 0 / `check-cd.negative.mjs` 103/103、`check-test-imports` 0、`check-test-coverage` 0、`check-diff-scope --base HEAD~1` 24/24 PASS、`experience-index --check` 0、`handoff-status --check` 0；`test:contract` 因本机无 `.next/BUILD_ID` 红（已知前置构建缺失，CI 干净 runner 判定）、`check-diff-scope --base HEAD` 按设计 fail-closed exit 2、`check-docs-structure` 7 处历史 `artifact-refs` 属存量假红。
+- 可迁移判据：① 统计类 `LIMIT N` + JS 聚合与同页其它 SQL 口径不一致时，优先 SQL 全量聚合并用 >N 行夹具证伪；② 跨请求映射（短链→落地页→推广链）必须显式记录「输入→落地页」唯一映射并排除歧义，单组回落仅限唯一候选；③ 租约抢占条件不得匹配自身新写入的值（沿用 141.4），硬崩溃恢复靠过期 pending 租约而非人工 `--force`；④ 脚本告警/自检必须从真实执行路径提取，自检内部自造断言与真实门禁脱钩会被可证伪验证抓出；⑤ 后台动作新增展示字段时，逐字段核对 `findContentProblem` 是否覆盖，而非只检 title/content/name。
+- 残量/待人类：站长平台验证与 sitemap 提交（第 144 章 144.6）、CDN、standby 容器、服务器侧 `/var/lock` 陈旧锁清理、`deploy/backup-env.sh` 与 #53 block 规则、淘宝 1.66 万直转与 11 万短链回填（受出口 IP 反爬阻塞）、旧 worktree/分支清理、nginx 模板漂移均需人类决策或账号动作；`deploy/` 与 compose 不随 CD 上传，带外同步需备份+`bash -n`/`docker compose config --quiet`。
+

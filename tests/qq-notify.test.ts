@@ -1423,3 +1423,197 @@ test("QQ 群日报异常释放占位：两条推送在 finalize 抛错时仅释�
     server.close((err) => (err ? reject(err) : resolve()))
   );
 });
+
+test("QQ 群日报 claimSentKey：过期 pending 租约接管、fresh pending/已完成阻断与 --force 覆盖（子进程 + SQLite/HTTP stub）", async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const date = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+  const targets = [
+    {
+      script: "deploy/discount-digest/send-discount-digest.mjs",
+      key: `discount_digest:sent:${date}`,
+      channel: "onebot",
+    },
+    {
+      script: "deploy/low-price-digest/send-low-price-digest.mjs",
+      key: lowPriceDigestSentKey(date, "cron"),
+      channel: undefined,
+    },
+  ];
+  let sendCount = 0;
+  const server = createServer((req, res) => {
+    sendCount += 1;
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => (body += chunk));
+    req.on("end", () => {
+      try {
+        JSON.parse(body);
+      } catch {
+        // 只记发送次数，响应固定成功
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "ok", retcode: 0, data: { message_id: 8000 + sendCount } }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("本地 OneBot stub 未拿到端口");
+
+  const withDb = async (
+    fn: (dbPath: string, db: InstanceType<typeof Database>) => Promise<void>
+  ) => {
+    const tmp = mkdtempSync(join(tmpdir(), "xbj-digest-lease-"));
+    const dbPath = join(tmp, "zhxb.db");
+    const db = new Database(dbPath);
+    try {
+      db.exec(`
+        CREATE TABLE channels (id INTEGER PRIMARY KEY);
+        CREATE TABLE posts (
+          id INTEGER PRIMARY KEY,
+          channel_id INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          content TEXT NOT NULL DEFAULT '',
+          coupon TEXT NOT NULL DEFAULT '',
+          price REAL NOT NULL,
+          price_flag TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL,
+          published_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL DEFAULT '',
+          expiry_confidence INTEGER NOT NULL DEFAULT 0,
+          invalid_score INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE channels_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+        CREATE TABLE post_links (
+          id INTEGER PRIMARY KEY,
+          post_id INTEGER NOT NULL,
+          raw_url TEXT NOT NULL DEFAULT '',
+          target_url TEXT NOT NULL DEFAULT '',
+          label TEXT NOT NULL DEFAULT '',
+          clicks INTEGER NOT NULL DEFAULT 0,
+          is_broken INTEGER NOT NULL DEFAULT 0,
+          provider TEXT NOT NULL DEFAULT ''
+        );
+      `);
+      db.prepare("INSERT INTO channels (id) VALUES (1)").run();
+      db.prepare(
+        `INSERT INTO posts
+           (id, channel_id, title, price, status, published_at)
+         VALUES (400003, 1, '测试好货 原价199 到手99', 0.01, 'published', ?)`
+      ).run(stampMinutesAgo(5));
+      db.prepare(
+        `INSERT INTO post_links (id, post_id, raw_url, target_url, label, provider)
+         VALUES (5004, 400003, 'https://item.jd.com/4.html', 'https://u.jd.com/abc', '京东', 'jd')`
+      ).run();
+      await fn(dbPath, db);
+    } finally {
+      db.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+
+  const run = (script: string, dbPath: string, args: string[] = []) =>
+    new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, ["--experimental-strip-types", script, ...args], {
+        cwd: root,
+        env: {
+          ...process.env,
+          NODE_OPTIONS: "",
+          DB_PATH: dbPath,
+          SITE_URL: "https://xianbaoju.com",
+          ONEBOT_API_BASE: `http://127.0.0.1:${address.port}`,
+          ONEBOT_GROUP_ID: "1070858812",
+          ONEBOT_TOKEN: "TOP_SECRET",
+          QMSG_KEY: "",
+          QMSG_GROUP: "",
+          DIGEST_SOURCE: "cron",
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      });
+      let out = "";
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => (out += chunk));
+      child.stderr?.on("data", (chunk: string) => (out += chunk));
+      child.on("error", reject);
+      child.on("close", (code) => resolve({ code, out }));
+    });
+  const meta = (db: InstanceType<typeof Database>, key: string) => {
+    const row = db.prepare("SELECT v FROM channels_meta WHERE k = ?").get(key) as
+      { v: string } | undefined;
+    return row ? (JSON.parse(row.v) as Record<string, unknown>) : undefined;
+  };
+  const seed = (db: InstanceType<typeof Database>, key: string, value: string) =>
+    db.prepare("INSERT INTO channels_meta (k, v) VALUES (?, ?)").run(key, value);
+  const assertNoSecret = (out: string) => assert.ok(!out.includes("TOP_SECRET"), out);
+
+  try {
+    for (const { script, key, channel } of targets) {
+      // ① 过期 pending（>5min）：崩溃残留应被原子接管并替换为完成标记
+      await withDb(async (dbPath, db) => {
+        seed(db, key, JSON.stringify({ pending: true, stamp: stampMinutesAgo(8) }));
+        const before = sendCount;
+        const result = await run(script, dbPath);
+        assert.equal(result.code, 0, result.out);
+        assertNoSecret(result.out);
+        assert.equal(sendCount, before + 1, `${script}: 过期 pending 应被接管并发送`);
+        const value = meta(db, key);
+        assert.equal(value?.pending, undefined, `${script}: pending 应被完成标记替换`);
+        assert.equal(
+          value?.channel,
+          channel,
+          `${script}: out=${result.out} meta=${JSON.stringify(value)} key=${key}`
+        );
+        assert.equal(value?.messageId, 8000 + sendCount);
+        assert.notEqual(value?.stamp, stampMinutesAgo(8), `${script}: 租约起点应刷新`);
+      });
+
+      // ② 租约内 fresh pending（<5min）：不得抢占，也不得改写占位
+      await withDb(async (dbPath, db) => {
+        const fresh = JSON.stringify({ pending: true, stamp: stampMinutesAgo(1) });
+        seed(db, key, fresh);
+        const before = sendCount;
+        const skipped = await run(script, dbPath);
+        assert.equal(skipped.code, 0, skipped.out);
+        assertNoSecret(skipped.out);
+        assert.match(skipped.out, /今日已发送/);
+        assert.equal(sendCount, before, `${script}: fresh pending 不得发送`);
+        assert.equal(JSON.stringify(meta(db, key)), fresh, `${script}: fresh pending 不得改写`);
+
+        const forced = await run(script, dbPath, ["--force"]);
+        assert.equal(forced.code, 0, forced.out);
+        assertNoSecret(forced.out);
+        assert.equal(sendCount, before + 1, `${script}: --force 可覆盖 fresh pending`);
+        assert.equal(meta(db, key)?.pending, undefined);
+        assert.equal(meta(db, key)?.messageId, 8000 + sendCount);
+      });
+
+      // ③ 已完成标记（即使 stamp 很久以前）：绝不被当作过期 pending 回退
+      await withDb(async (dbPath, db) => {
+        const completed = JSON.stringify({
+          channel: "onebot",
+          messageId: 77777,
+          title: "旧完成标记",
+          stamp: stampMinutesAgo(120),
+        });
+        seed(db, key, completed);
+        const before = sendCount;
+        const skipped = await run(script, dbPath);
+        assert.equal(skipped.code, 0, skipped.out);
+        assertNoSecret(skipped.out);
+        assert.match(skipped.out, /今日已发送/);
+        assert.equal(sendCount, before, `${script}: 已完成标记不得重发`);
+        assert.equal(JSON.stringify(meta(db, key)), completed, `${script}: 已完成标记不得改写`);
+
+        const forced = await run(script, dbPath, ["--force"]);
+        assert.equal(forced.code, 0, forced.out);
+        assertNoSecret(forced.out);
+        assert.equal(sendCount, before + 1, `${script}: --force 仍覆盖已完成标记`);
+        assert.equal(meta(db, key)?.messageId, 8000 + sendCount);
+      });
+    }
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+  }
+});

@@ -12,6 +12,7 @@ import { buildListingSeo } from "../src/lib/listing-seo.ts";
 import { INDEXABLE_PAGE_LIMIT, LIST_POSTS_MAX_PAGE } from "../src/lib/paging.ts";
 import { CATEGORY_SEO, POST_CATEGORIES } from "../src/lib/post-categories.ts";
 import { parsePostFilters } from "../src/lib/post-filters.ts";
+import { postFilterQuery } from "../src/lib/post-filters.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const readSrc = (rel: string) => readFileSync(resolve(ROOT, rel), "utf8");
@@ -319,4 +320,60 @@ test("搜索页 page/q 口径：与 buildListingSeo 首值语义一致，重复/
   assert.equal(parseQ({ q: ["纸巾", "洗衣液"] }), "纸巾");
   assert.equal(parseQ({ q: " 纸巾 " }), "纸巾");
   assert.equal(parseQ({}), "");
+});
+
+/* 2026-12-28 频道订阅回跳：showExpired / hideDuplicates 两开关不得在表单与动作中丢失 */
+test("频道订阅表单隐藏字段：showExpired / hideDuplicates 与 coupon/hideAds 同口径布尔转 1/空串", () => {
+  const page = readSrc("src/app/(site)/c/[slug]/page.tsx");
+  const form = page.slice(page.indexOf("<form action={toggleChannelSubscribeAction}>"));
+  assert.ok(
+    form.includes(
+      '<input type="hidden" name="showExpired" value={filters.showExpired ? "1" : ""} />'
+    ),
+    "订阅表单缺少 showExpired 隐藏字段（或与布尔转 1/空串口径不一致）"
+  );
+  assert.ok(
+    form.includes(
+      '<input type="hidden" name="hideDuplicates" value={filters.hideDuplicates ? "1" : ""} />'
+    ),
+    "订阅表单缺少 hideDuplicates 隐藏字段（或与布尔转 1/空串口径不一致）"
+  );
+});
+
+test("频道订阅动作：parsePostFilters 读取 showExpired / hideDuplicates，postFilterQuery 与未登录 next 均保留", () => {
+  const actions = readSrc("src/app/(site)/settings/notify/actions.ts");
+  const parseBlock = actions.slice(
+    actions.indexOf("const filters = parsePostFilters({"),
+    actions.indexOf("const filterQuery = postFilterQuery(filters)")
+  );
+  assert.ok(
+    parseBlock.includes('showExpired: text(formData, "showExpired"),'),
+    "订阅动作未把 showExpired 交给 parsePostFilters"
+  );
+  assert.ok(
+    parseBlock.includes('hideDuplicates: text(formData, "hideDuplicates"),'),
+    "订阅动作未把 hideDuplicates 交给 parsePostFilters"
+  );
+  assert.ok(
+    actions.includes('new URLSearchParams(postFilterQuery(filters).replace(/^\\?/, ""))'),
+    "未登录 next 应复用同一 filters 序列化结果"
+  );
+
+  // 按表单提交的 "1"/"" 口径走 parsePostFilters → postFilterQuery 往返
+  const both = parsePostFilters({ showExpired: "1", hideDuplicates: "1" });
+  assert.equal(both.showExpired, true);
+  assert.equal(both.hideDuplicates, true);
+  assert.equal(postFilterQuery(both), "?showExpired=1&hideDuplicates=1");
+
+  const neither = parsePostFilters({ showExpired: "", hideDuplicates: "" });
+  assert.equal(neither.showExpired, false);
+  assert.equal(neither.hideDuplicates, false);
+  assert.equal(postFilterQuery(neither), "");
+
+  const onlyExpired = parsePostFilters({
+    coupon: "1",
+    showExpired: "1",
+    hideDuplicates: "",
+  });
+  assert.equal(postFilterQuery(onlyExpired), "?coupon=1&showExpired=1");
 });

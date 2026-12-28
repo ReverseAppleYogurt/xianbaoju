@@ -135,3 +135,61 @@ test("隐私页备份披露与 RETENTION.backupDays 及 scripts/backup.mjs 实�
   assert.ok(privacy.includes("保留最近 {RETENTION.backupDays} 份"), "隐私页应按份数披露备份保留");
   assert.ok(!/保留\s*30\s*天/.test(privacy), "隐私页不得残留 30 天备份口径");
 });
+
+test("STAT_RETENTION_DAYS 为空或纯空白时 prune-stat-events 按 180 天而非 30 天计算 cutoff", async () => {
+  const prevDays = process.env.STAT_RETENTION_DAYS;
+  const prevTz = process.env.TZ_OFFSET;
+  try {
+    process.env.TZ_OFFSET = "8";
+    for (const raw of ["", "   ", "\t\r\n"]) {
+      process.env.STAT_RETENTION_DAYS = raw;
+      // 每次带不同查询串重新求值模块，确保 env 在模块加载前生效
+      const specifier = `../scripts/prune-stat-events.mjs?case=${encodeURIComponent(raw)}&v=${Date.now()}`;
+      const mod = (await import(specifier)) as {
+        resolveRetentionDays: (value?: string) => number;
+        cutoffStamp: (days?: number) => string;
+      };
+      assert.equal(
+        mod.resolveRetentionDays(),
+        RETENTION.statEventDays,
+        `STAT_RETENTION_DAYS=${JSON.stringify(raw)} 应按默认 180 天处理`
+      );
+      const now = Date.now();
+      const cutoffMs = Date.parse(`${mod.cutoffStamp().replace(" ", "T")}Z`);
+      const expected180 = now - RETENTION.statEventDays * 24 * 3600 * 1000 + 8 * 3600 * 1000;
+      const wrong30 = now - 30 * 24 * 3600 * 1000 + 8 * 3600 * 1000;
+      assert.ok(Math.abs(cutoffMs - expected180) < 5_000, "cutoffStamp() 必须按 180 天计算");
+      assert.ok(
+        Math.abs(cutoffMs - wrong30) > 100 * 24 * 3600 * 1000,
+        "cutoffStamp() 不得被 empty=0 退化成 30 天"
+      );
+      // 非空数值解析与 30 天下限仍按原口径生效
+      assert.equal(mod.resolveRetentionDays("45"), 45);
+      assert.equal(mod.resolveRetentionDays("10"), 30);
+      assert.equal(mod.resolveRetentionDays("bad"), RETENTION.statEventDays);
+    }
+  } finally {
+    if (prevDays === undefined) delete process.env.STAT_RETENTION_DAYS;
+    else process.env.STAT_RETENTION_DAYS = prevDays;
+    if (prevTz === undefined) delete process.env.TZ_OFFSET;
+    else process.env.TZ_OFFSET = prevTz;
+  }
+});
+
+test("三个 cron 读取 .env.local 的 DB_PATH / TZ_OFFSET / WORKER_TOKEN 均去除 CRLF", () => {
+  for (const rel of [
+    "deploy/stats-cron.sh",
+    "deploy/captcha-prune-cron.sh",
+    "deploy/worker-fast-cron.sh",
+  ]) {
+    const src = read(rel);
+    assert.ok(!src.includes("\r\n"), `${rel} 必须保持 LF 换行`);
+    const envLines = src
+      .split("\n")
+      .filter((line) => /^[^#]*\bawk\b.*(DB_PATH|TZ_OFFSET|WORKER_TOKEN)=/.test(line));
+    assert.ok(envLines.length > 0, `${rel} 未找到 env 读取行`);
+    for (const line of envLines) {
+      assert.ok(line.includes("| tr -d '\\r'"), `${rel} 的 env 读取未去 \\r: ${line}`);
+    }
+  }
+});

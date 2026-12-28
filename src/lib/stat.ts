@@ -1188,37 +1188,39 @@ export async function statClickHeat(days = 7): Promise<StatClickHeat> {
   const fallback: StatClickHeat = { total: 0, pages: [], grid: Array<number>(9).fill(0) };
   try {
     const since = stampMinutesAgo(Math.min(90, Math.max(1, Math.floor(days) || 7)) * 24 * 60);
-    const rows = await all<{ extra: string }>(
-      `SELECT extra FROM stat_events
-        WHERE kind = 'ui_click' AND created_at >= ? AND extra <> ''
-        ORDER BY created_at DESC LIMIT 20000`,
+    // 一次全量聚合同时算 total 与九宫格，不受 LIMIT 截断；与下方 pages 的全量 GROUP BY 同口径。
+    // json_valid 外层嵌套 CASE 保证损坏/非 JSON 的 extra 绝不进入 json_type/json_extract
+    // （SQLite 对 AND 项不保证求值顺序）；仅合法 JSON 整数 1..9 计入 grid，其余仍计入 total。
+    const heat = await one<Record<string, number>>(
+      `SELECT COUNT(*) AS total,
+              SUM(CASE WHEN g = 1 THEN 1 ELSE 0 END) AS g1,
+              SUM(CASE WHEN g = 2 THEN 1 ELSE 0 END) AS g2,
+              SUM(CASE WHEN g = 3 THEN 1 ELSE 0 END) AS g3,
+              SUM(CASE WHEN g = 4 THEN 1 ELSE 0 END) AS g4,
+              SUM(CASE WHEN g = 5 THEN 1 ELSE 0 END) AS g5,
+              SUM(CASE WHEN g = 6 THEN 1 ELSE 0 END) AS g6,
+              SUM(CASE WHEN g = 7 THEN 1 ELSE 0 END) AS g7,
+              SUM(CASE WHEN g = 8 THEN 1 ELSE 0 END) AS g8,
+              SUM(CASE WHEN g = 9 THEN 1 ELSE 0 END) AS g9
+         FROM (SELECT CASE WHEN json_valid(extra)
+                           THEN CASE WHEN json_type(extra, '$.g') = 'integer'
+                                     THEN CAST(json_extract(extra, '$.g') AS INTEGER)
+                                     ELSE 0 END
+                           ELSE 0 END AS g
+                 FROM stat_events
+                WHERE kind = 'ui_click' AND created_at >= ?)`,
       [since]
     );
-    const grid = Array<number>(9).fill(0);
-    const byPath = new Map<string, number>();
-    let total = 0;
-    for (const r of rows) {
-      let g = 0;
-      try {
-        const parsed = JSON.parse(r.extra) as { g?: unknown };
-        const n = Number(parsed.g);
-        if (Number.isInteger(n) && n >= 1 && n <= 9) g = n;
-      } catch {
-        /* extra 损坏按无桶处理 */
-      }
-      total += 1;
-      if (g > 0) grid[g - 1] += 1;
-    }
-    // 路径聚合单独查（GROUP BY 走索引，比在 JS 里聚合 2 万行省内存）
+    const grid = Array.from({ length: 9 }, (_, i) => Number(heat?.[`g${i + 1}`] ?? 0));
+    // 路径聚合单独查（GROUP BY 走索引，比在 JS 里聚合全量行省内存）
     const pathRows = await all<{ path: string; c: number }>(
       `SELECT path, COUNT(*) AS c FROM stat_events
         WHERE kind = 'ui_click' AND created_at >= ? AND path <> ''
         GROUP BY path ORDER BY c DESC LIMIT 10`,
       [since]
     );
-    for (const r of pathRows) byPath.set(String(r.path), Number(r.c));
     return {
-      total,
+      total: Number(heat?.total ?? 0),
       pages: pathRows.map((r) => ({ path: String(r.path), clicks: Number(r.c) })),
       grid,
     };

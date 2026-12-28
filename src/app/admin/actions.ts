@@ -409,7 +409,10 @@ export async function addSourceAction(formData: FormData) {
   ) {
     redirect("/admin/sources?error=invalid");
   }
-  if (findNameProblem(name)) redirect("/admin/sources?error=content");
+  // sources.platform 会随采集结果进入公开线报，必须和 createPostAction 同一内容围栏口径
+  if (findNameProblem(name) || findContentProblem(platform)) {
+    redirect("/admin/sources?error=content");
+  }
   try {
     JSON.parse(config);
   } catch {
@@ -543,7 +546,13 @@ export async function addActivityAction(formData: FormData) {
   const official = formData.get("official") === "1" ? 1 : 0;
 
   if (!isSafeSlug(key) || !title) redirect("/admin/activities?error=invalid");
-  if (findContentProblem(title) || findContentProblem(content)) {
+  // platform 与 code 均会在活动页公开渲染，必须与 title/content 同过内容围栏
+  if (
+    findContentProblem(title) ||
+    findContentProblem(content) ||
+    findContentProblem(platform) ||
+    findContentProblem(code)
+  ) {
     redirect("/admin/activities?error=invalid");
   }
   // 活动链接会被直接放进 <a href>：必须归一化为 http(s)，挡住 javascript:/data:

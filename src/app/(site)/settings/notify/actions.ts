@@ -126,6 +126,8 @@ export async function toggleChannelSubscribeAction(formData: FormData) {
     dateTo: text(formData, "dateTo"),
     coupon: text(formData, "coupon"),
     hideAds: text(formData, "hideAds"),
+    showExpired: text(formData, "showExpired"),
+    hideDuplicates: text(formData, "hideDuplicates"),
     sort: text(formData, "sort"),
   });
   const filterQuery = postFilterQuery(filters).replace(/^\?/, "&");

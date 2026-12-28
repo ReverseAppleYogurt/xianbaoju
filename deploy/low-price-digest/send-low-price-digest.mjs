@@ -29,15 +29,51 @@ const source = sourceArg
 const log = (line) => console.log(`[low-price-digest] ${line}`);
 const errorText = (err) => (err instanceof Error ? err.message : String(err));
 
-/** 发送前原子占位：只有抢占成功的实例才能推群，避免重叠执行/崩溃后重复推群。 */
-function claimSentKey(db, key, force, stamp) {
+// pending 占位的租约窗口（分钟）：超过此时长仍为 pending 视为上一实例硬崩溃残留，
+// 才允许下一轮原子接管；窗口内的 fresh pending 与任何已完成标记一律不抢占。
+const RUN_LEASE_MINUTES = 5;
+
+/**
+ * 发送前原子占位：单事务内先抢空键，冲突时仅当已有值是过期（stamp 早于租约窗口）
+ * 的 pending 占位才覆盖接管，避免重叠执行/崩溃后重复推群，也不回退已完成标记。
+ * --force 走单条 UPSERT 无条件覆盖。
+ */
+function claimSentKey(db, key, force, stamp, leaseCutoff) {
   const claim = JSON.stringify({ pending: true, stamp });
-  const sql = force
-    ? `INSERT INTO channels_meta (k, v) VALUES (?, ?)
-       ON CONFLICT(k) DO UPDATE SET v = excluded.v`
-    : `INSERT INTO channels_meta (k, v) VALUES (?, ?)
-       ON CONFLICT(k) DO NOTHING`;
-  return db.prepare(sql).run(key, claim).changes === 1 ? claim : null;
+  if (force) {
+    return db
+      .prepare(
+        `INSERT INTO channels_meta (k, v) VALUES (?, ?)
+         ON CONFLICT(k) DO UPDATE SET v = excluded.v`
+      )
+      .run(key, claim).changes === 1
+      ? claim
+      : null;
+  }
+  // BEGIN IMMEDIATE 让「插入 + 过期 pending 回收」对其他连接原子可见。
+  return db
+    .transaction(() => {
+      const inserted =
+        db
+          .prepare(
+            `INSERT INTO channels_meta (k, v) VALUES (?, ?)
+           ON CONFLICT(k) DO NOTHING`
+          )
+          .run(key, claim).changes === 1;
+      if (inserted) return claim;
+      const recovered =
+        db
+          .prepare(
+            `UPDATE channels_meta SET v = ?
+            WHERE k = ?
+              AND json_valid(v)
+              AND json_extract(v, '$.pending') = 1
+              AND json_extract(v, '$.stamp') < ?`
+          )
+          .run(claim, key, leaseCutoff).changes === 1;
+      return recovered ? claim : null;
+    })
+    .immediate();
 }
 
 /** 发送失败时只释放自己抢占的占位，让后续重试仍可发送。 */
@@ -145,14 +181,15 @@ async function main() {
 
     // 发送前原子占位抢占：先查后写在重叠执行或崩溃后会重复推群
     const stamp = stampMinutesAgo(0);
-    const claim = claimSentKey(db, sentKey, force, stamp);
+    const claim = claimSentKey(db, sentKey, force, stamp, stampMinutesAgo(RUN_LEASE_MINUTES));
     if (!claim) {
       log(`北京时间 ${shanghaiDate} source=${source} 今日已发送，跳过（--force 可重发）`);
       return 0;
     }
 
     // 发送外层兜底：异常时只释放属于本实例的占位（DELETE ... WHERE k = ? AND v = ?），
-    // 不触碰其它 source 或已完成的标记；进程硬崩溃残留的 pending 占位由人工 --force 或租约恢复。
+    // 不触碰其它 source 或已完成的标记；进程硬崩溃残留的 pending 占位超过
+    // RUN_LEASE_MINUTES 租约后由下一轮 claimSentKey 原子接管（也可人工 --force）。
     try {
       const result = await sendOnebotGroup(message, cfg);
       if (!result.ok) {

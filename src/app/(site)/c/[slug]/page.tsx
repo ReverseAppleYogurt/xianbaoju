@@ -148,6 +148,8 @@ export default async function ChannelPage({
           <input type="hidden" name="dateTo" value={filters.dateTo} />
           <input type="hidden" name="coupon" value={filters.coupon ? "1" : ""} />
           <input type="hidden" name="hideAds" value={filters.hideAds ? "1" : ""} />
+          <input type="hidden" name="showExpired" value={filters.showExpired ? "1" : ""} />
+          <input type="hidden" name="hideDuplicates" value={filters.hideDuplicates ? "1" : ""} />
           <input type="hidden" name="sort" value={filters.sort} />
           <button className={`btn${subscribedRule ? " btn-brand" : ""}`} type="submit">
             {subscribedRule ? "已订阅 · 取消" : user ? "订阅本频道" : "登录后订阅本频道"}

@@ -15,20 +15,23 @@
  */
 import { createRequire } from "node:module";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 
 const require = createRequire(import.meta.url);
-const Database = require("better-sqlite3");
 
 const DB_PATH =
   process.env.DB_PATH && path.isAbsolute(process.env.DB_PATH)
     ? process.env.DB_PATH
     : path.join(process.cwd(), "data/zhxb.db");
-const RETENTION_DAYS = Math.max(
-  30,
-  Number.isFinite(Number(process.env.STAT_RETENTION_DAYS))
-    ? Number(process.env.STAT_RETENTION_DAYS)
-    : 180
-);
+
+/** 保留天数：空串/纯空白/undefined 视为未设置（180 天）；非空数值仍按 30 天下限 clamp。
+ * Number("") === 0 是有限数，若不先排除空白会被 clamp 成 30 天，静默缩短默认保留期。 */
+export function resolveRetentionDays(raw = process.env.STAT_RETENTION_DAYS) {
+  const value = typeof raw === "string" ? raw.trim() : raw;
+  if (value === undefined || value === null || value === "") return 180;
+  return Math.max(30, Number.isFinite(Number(value)) ? Number(value) : 180);
+}
+const RETENTION_DAYS = resolveRetentionDays();
 const BATCH = Math.max(500, Number(process.env.STAT_PRUNE_BATCH) || 5000);
 
 /** 站点时区墙钟偏移：与 format.ts / prune.mjs 同口径（8 / +08:00 / -0530），默认 UTC+8。
@@ -44,31 +47,35 @@ function tzOffsetMinutes() {
   if (hh > 14 || mm > 59) return 8 * 60; // 现实时区最大 ±14
   return (m[1] === "-" ? -1 : 1) * (hh * 60 + mm);
 }
-function cutoffStamp() {
-  const d = new Date(Date.now() - RETENTION_DAYS * 24 * 3600 * 1000 + tzOffsetMinutes() * 60_000);
+export function cutoffStamp(retentionDays = RETENTION_DAYS) {
+  const d = new Date(Date.now() - retentionDays * 24 * 3600 * 1000 + tzOffsetMinutes() * 60_000);
   return d.toISOString().slice(0, 19).replace("T", " ");
 }
 
-const db = new Database(DB_PATH);
-try {
-  db.pragma("journal_mode = WAL");
-  db.pragma("busy_timeout = 5000");
-  const cutoff = cutoffStamp();
-  let removed = 0;
-  // stat_daily 只聚合 pageview/click，但不依赖明细存在——删明细不影响已聚合行
-  for (;;) {
-    const info = db
-      .prepare(
-        "DELETE FROM stat_events WHERE rowid IN (SELECT rowid FROM stat_events WHERE created_at < ? LIMIT ?)"
-      )
-      .run(cutoff, BATCH);
-    const n = Number(info.changes ?? 0);
-    removed += n;
-    if (n < BATCH) break;
+// 仅作为 cron 脚本直接执行时连接数据库；被测试 import 纯函数时不得触碰 DB。
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const Database = require("better-sqlite3");
+  const db = new Database(DB_PATH);
+  try {
+    db.pragma("journal_mode = WAL");
+    db.pragma("busy_timeout = 5000");
+    const cutoff = cutoffStamp();
+    let removed = 0;
+    // stat_daily 只聚合 pageview/click，但不依赖明细存在——删明细不影响已聚合行
+    for (;;) {
+      const info = db
+        .prepare(
+          "DELETE FROM stat_events WHERE rowid IN (SELECT rowid FROM stat_events WHERE created_at < ? LIMIT ?)"
+        )
+        .run(cutoff, BATCH);
+      const n = Number(info.changes ?? 0);
+      removed += n;
+      if (n < BATCH) break;
+    }
+    console.log(
+      JSON.stringify({ event: "stat_prune", cutoff, retentionDays: RETENTION_DAYS, removed })
+    );
+  } finally {
+    db.close();
   }
-  console.log(
-    JSON.stringify({ event: "stat_prune", cutoff, retentionDays: RETENTION_DAYS, removed })
-  );
-} finally {
-  db.close();
 }

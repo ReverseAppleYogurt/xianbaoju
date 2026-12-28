@@ -13,7 +13,10 @@
 import { all, run } from "./db";
 import { isAllowedUrl } from "./allowlist.ts";
 import { stripTrackingParams } from "./jd-union.ts";
+import type { ResolveShortLink } from "./jd-union.ts";
 import { convertAffiliateLinks } from "./affiliate.ts";
+import { embeddedTargetOf } from "./inbound-links.ts";
+import { resolveShortLink } from "./shortlink.ts";
 import { MAX_COMMENT_LINKS, trimCommentUrl } from "./comment-links.ts";
 import type { CommentLink } from "./types";
 
@@ -73,6 +76,10 @@ export async function convertPendingCommentLinks(opts: {
   postId: number;
   commentIds?: readonly number[];
   budgetMs?: number;
+  /** 仅测试注入：默认走真实 convertAffiliateLinks */
+  convert?: typeof convertAffiliateLinks;
+  /** 仅测试注入：默认走真实 resolveShortLink（与 convertAffiliateLinks 默认同源） */
+  resolveShortLink?: ResolveShortLink;
 }): Promise<number> {
   const postId = Number(opts.postId);
   if (!Number.isSafeInteger(postId) || postId <= 0) return 0;
@@ -104,6 +111,7 @@ export async function convertPendingCommentLinks(opts: {
 
   // 输入按 stripTrackingParams 归一化去重；同一原始链接出现在多个评论/槽位时共用结果。
   const byKey = new Map<string, PendingRow[]>();
+  const keyToRaw = new Map<string, string>();
   const bodyParts: string[] = [];
   for (const row of rows) {
     const raw = String(row.raw_url ?? "").trim();
@@ -115,15 +123,46 @@ export async function convertPendingCommentLinks(opts: {
       continue;
     }
     byKey.set(key, [row]);
+    keyToRaw.set(key, raw);
     bodyParts.push(raw);
   }
   if (!bodyParts.length) return 0;
 
+  // convertAffiliateLinks 会把 t.cn / 3.cn 等短链与 ?url= 中转页先解析成官方落地页
+  // 再交给 provider，结果的 rawUrl 因此是落地页而非原短链。多候选时仅靠 rawUrl 反查
+  // byKey 会全部落空；这里在 resolver 上记录「落地页 → 原始输入 key」的唯一映射，
+  // 只在映射无歧义时归位，绝不把 A 行的推广链写到 B 行。
+  const landingToKey = new Map<string, string>();
+  const ambiguousLandings = new Set<string>();
+  const recordLanding = (inputKey: string, landingUrl: string | null) => {
+    const landingKey = landingUrl ? normalizeKey(landingUrl) : "";
+    if (!landingKey || landingKey === inputKey) return;
+    const prev = landingToKey.get(landingKey);
+    if (prev && prev !== inputKey) {
+      ambiguousLandings.add(landingKey);
+      landingToKey.delete(landingKey);
+      return;
+    }
+    if (ambiguousLandings.has(landingKey)) return;
+    landingToKey.set(landingKey, inputKey);
+  };
+  for (const [key, raw] of keyToRaw) recordLanding(key, embeddedTargetOf(raw));
+
+  const resolve = opts.resolveShortLink ?? resolveShortLink;
+  const trackedResolve: ResolveShortLink = async (rawUrl, signal) => {
+    const inputKey = normalizeKey(rawUrl);
+    const resolved = await resolve(rawUrl, signal);
+    const finalUrl = String(resolved?.finalUrl ?? "").trim();
+    if (finalUrl && byKey.has(inputKey)) recordLanding(inputKey, finalUrl);
+    return resolved;
+  };
+
   let results;
   try {
-    results = await convertAffiliateLinks(bodyParts.join("\n"), {
+    results = await (opts.convert ?? convertAffiliateLinks)(bodyParts.join("\n"), {
       postId,
       budgetMs: opts.budgetMs ?? COMMENT_AFFILIATE_BUDGET_MS,
+      resolveShortLink: trackedResolve,
     });
   } catch {
     return 0;
@@ -134,9 +173,12 @@ export async function convertPendingCommentLinks(opts: {
   for (const result of results) {
     if (result.status !== "converted" || !result.targetUrl) continue;
     if (!isAllowedUrl(result.targetUrl, [])) continue;
-    const key = normalizeKey(String(result.rawUrl ?? ""));
-    // 极短链等被 inbound 解析成新落地页时 rawUrl 会变；只有单一候选时仍可安全归位
-    const targets = byKey.get(key) ?? (singleGroupKey ? byKey.get(singleGroupKey) : undefined);
+    const rawKey = normalizeKey(String(result.rawUrl ?? ""));
+    // 优先按解析映射归位；未命中映射时才按原输入精确匹配。歧义落地页不猜组，
+    // 单一候选组时沿用既有安全回落。
+    const mappedKey = rawKey ? landingToKey.get(rawKey) : undefined;
+    const key = mappedKey ?? (byKey.has(rawKey) ? rawKey : "");
+    const targets = byKey.get(key || singleGroupKey);
     if (!targets?.length) continue;
     for (const row of targets) {
       try {

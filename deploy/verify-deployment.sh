@@ -8,7 +8,8 @@ DOMAIN="${DOMAIN:-}"
 APP_DIR="${APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 fail=0
 check() {
-  if eval "$2" >/dev/null 2>&1; then echo "PASS  $1"; else echo "FAIL  $1"; fail=1; fi
+  # 可选第 3 参数为 FAIL 诊断后缀（仅在失败时输出，不参与 eval）
+  if eval "$2" >/dev/null 2>&1; then echo "PASS  $1"; else echo "FAIL  $1${3:+ $3}"; fail=1; fi
 }
 todo() {
   if eval "$2" >/dev/null 2>&1; then echo "PASS  $1"; else echo "TODO  $1 (see #16)"; fi
@@ -34,22 +35,53 @@ env_leaks() {
     ! -path "$APP_DIR/.env.local" ! -path "$APP_DIR/deploy/.env.production" -print
 }
 
+# 2026-12-28 采纳 ci-suggestions #53 诊断增强：只输出命中文件的 basename（逗号分隔），
+# 不输出完整路径或文件内容，避免把密钥写进 CD 日志；白名单与 fail=1 门禁语义不变。
+env_leak_basenames() {
+  local p names=""
+  while IFS= read -r p || [ -n "$p" ]; do
+    [ -n "$p" ] || continue
+    if [ -n "$names" ]; then names="$names,${p##*/}"; else names="${p##*/}"; fi
+  done
+  printf '%s' "$names"
+}
+env_leak_diag() {
+  printf 'hits=%s' "$(env_leaks | env_leak_basenames)"
+}
+
 if [ "${1:-}" = "--self-test" ]; then
+  script_path="${BASH_SOURCE[0]}"
+  # 直接从脚本源码取真实门禁行；自检不再另造 diag_line，删除第 3 参数会让本自检必然失败。
+  gate_line=$(grep -E '^check "no unexpected \.env files in app tree"' "$script_path" | head -n 1)
+  gate_diag_arg=$(
+    if [ -n "$gate_line" ]; then
+      check() { printf '%s' "${3:-}"; }
+      eval "$(printf '%s\n' "$gate_line" | sed 's/\$/\\$/g')"
+    fi
+  )
   tmp=$(mktemp -d)
   mkdir -p "$tmp/deploy"
   : > "$tmp/.env.local"             # 必需，必须放过
   : > "$tmp/deploy/.env.production" # 必需，必须放过
   : > "$tmp/.env.example"           # 模板，必须放过
-  : > "$tmp/.env.leak"              # 真实泄漏，必须被抓到
+  printf 'SELFTEST_DO_NOT_LEAK=1\n' > "$tmp/.env.leak" # 真实泄漏，必须被抓到且内容不得外泄
   APP_DIR="$tmp"
   hits=$(env_leaks)
+  # 在自检临时目录中直接执行真实门禁行，取真实 FAIL 输出（含第 3 参数诊断后缀）
+  gate_out=$(eval "$gate_line" 2>&1)
+  gate_fail_status=$(eval "$gate_line" >/dev/null 2>&1; printf '%s' "$fail")
   rm -rf "$tmp"
   if printf '%s\n' "$hits" | grep -q '/\.env\.leak$' &&
-     ! printf '%s\n' "$hits" | grep -Eq '/\.env\.local$|/deploy/\.env\.production$|/\.env\.example$'; then
-    echo "PASS  env-leak gate self-test (allowlist 放过必需文件，.env.leak 被抓)"
+     ! printf '%s\n' "$hits" | grep -Eq '/\.env\.local$|/deploy/\.env\.production$|/\.env\.example$' &&
+     case "$gate_diag_arg" in *env_leak_diag*) true ;; *) false ;; esac &&
+     printf '%s\n' "$gate_out" | grep -q '^FAIL  no unexpected \.env files in app tree hits=\.env\.leak$' &&
+     ! printf '%s\n' "$gate_out" | grep -q "$tmp" &&
+     ! printf '%s\n' "$gate_out" | grep -q 'SELFTEST_DO_NOT_LEAK' &&
+     [ "$gate_fail_status" = 1 ]; then
+    echo "PASS  env-leak gate self-test (allowlist 放过必需文件，真实门禁行接 env_leak_diag、抓到 .env.leak 且诊断行只含 basename)"
     exit 0
   fi
-  echo "FAIL  env-leak gate self-test: hits=$hits"
+  echo "FAIL  env-leak gate self-test: gate_line=$gate_line gate_diag_arg=$gate_diag_arg gate_fail_status=$gate_fail_status"
   exit 1
 fi
 
@@ -64,7 +96,7 @@ check "cron installed" '[ -f /etc/cron.d/xianbaoju ]'
 check "worker cron log 0600" '[ "$(stat -c %a /var/log/xianbaoju-worker.log 2>/dev/null)" = 600 ]'
 check "health cron log 0600" '[ "$(stat -c %a /var/log/xianbaoju-health.log 2>/dev/null)" = 600 ]'
 # .env 门禁函数 env_leaks 与其负向自检已在文件开头定义（见上方 #29 说明）
-check "no unexpected .env files in app tree" '[ -z "$(env_leaks)" ]'
+check "no unexpected .env files in app tree" '[ -z "$(env_leaks)" ]' "$(env_leak_diag)"
 
 # 2026-11-11 线上故障回归：首页能开，但点任意站内链接整页崩到 error boundary。
 # 两个直接可观测指标，任何一条不满足都说明「站点看起来活着、实际不可用」：

@@ -145,6 +145,9 @@ try {
         report.warnings.push(warning);
         console.error(`[backup-drill] WARN ${warning}`);
       }
+    } else {
+      // 仅打印可观测审计，不写入 report.warnings：跨格式字节比较会产生压缩比误报
+      console.error("[backup-drill] WARN_SIZE_SKIP mixed .db/.db.gz; size heuristic skipped");
     }
   }
 
