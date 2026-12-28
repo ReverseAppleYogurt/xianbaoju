@@ -354,6 +354,18 @@
         "expiresAt": "2027-12-31",
         "reason": "#52 + #56：① CD 纯文档/空提交判定窗口从 ${SHA}^..${SHA} 改为「上次成功部署锚点 → 本次目标 SHA」区间（打印区间 commits / 运行时文件 / 判定理由 / 上次锚点，锚点非祖先时拒绝回退），并给 check-cd.mjs 增补可证伪窗口断言与正反向负测（代码+文档必部署、纯文档跳过、锚点前移拒绝）；② 将 check-docs-structure.mjs 作为独立 step 接入 ci.yml push/PR（置于经验索引门禁之后、外循环验证之前，不动 CI_ANCHORS 与 gateBlock 安全模板）。只改判定窗口与接线，不放宽 rules 数组、tests 既有断言或任何检查严格度。",
         "source": "用户 2026-12-23「批准，直接上线」明确批准 #52/#56 落地；审批条目先单独提交并推送，判定器/工作流改动后提交，禁止同一提交自批。"
+      },
+      {
+        "files": [
+          "deploy/scheduled-deploy.sh",
+          "scripts/check-cd.mjs",
+          "scripts/check-cd.negative.mjs"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2026-12-27",
+        "expiresAt": "2027-12-31",
+        "reason": "#57/#58：① home 健康探针加有界重试（仅针对 nginx reload 瞬态空响应，curl -m 8 保持，持续不可达仍按原路径回滚，不改变失败判定与回滚语义）；② DISK_LOW 分支加入备份目录预算检查/只读报告（不降低 MIN_FREE_GB=12、不放宽镜像/回滚保护，不误删 zhxb-user-delete-* 与正在写入的 .gz.tmp）；③ scripts/check-cd.mjs 同步补静态断言与 scripts/check-cd.negative.mjs 可证伪负测。只扩大/加强门禁与可观测性，不改 rules 数组、不放宽 tests 既有断言或任何检查严格度。",
+        "source": "用户 2026-12-27「批准，多角色agent，尽量多agent加速完成」明确批准 docs/ci-suggestions.md #57/#58 落地；审批条目先单独提交并 push，被批准的三个文件改动后提交，禁止同一提交自批。"
       }
     ],
     "mustExist": [
