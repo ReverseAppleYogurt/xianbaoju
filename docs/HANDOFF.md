@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=4e2f7b9 branch=master generated=2026-12-28T12:57:38.545Z -->
-- 采集时间：`2026-12-28T12:57:38.545Z`
-- 采集时 HEAD：`4e2f7b9`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
-- 工作树：0 个改动（干净）
+<!-- head=cfc6761 branch=master generated=2026-12-28T15:19:21.246Z -->
+- 采集时间：`2026-12-28T15:19:21.246Z`
+- 采集时 HEAD：`cfc6761`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+- 工作树：1 个改动（M docs/BUG经验录.md）
 - 本地最新验证：`artifacts/verify-20261228-124427.json` mode=`full` ok=`true` commit=`22393eb`；无失败步骤
 - 最近提交：
+  - `cfc6761` 2026-12-28 22:59:14 +0800 fix(digest): 17:00 最划算日报 OneBot 补可结算链接与 1000 码点标题
+  - `b1eb810` 2026-12-28 22:26:19 +0800 fix(cd): #59 CSP GET 探针有界重试与 PIPESTATUS 失败捕获
+  - `c3f8a3b` 2026-12-28 20:57:38 +0800 docs(handoff): 刷新 HEAD 至 4e2f7b9（与 #59 审批合并后）
   - `4e2f7b9` 2026-12-28 20:57:17 +0800 docs(handoff): 登记第149章同SHA五路全绿、生产锚点与CI证据包
   - `c8f7ca4` 2026-12-28 21:04:00 +0800 chore(governance): 登记 #59 人类审批（CD CSP 探针有界重试与失败捕获修复）
-  - `22393eb` 2026-12-28 20:44:09 +0800 docs(handoff): 登记第149章十组多角色收口与本地门禁证据
-  - `3a45f42` 2026-12-28 20:43:51 +0800 fix(backlog): 多角色十组独立 Coder/Validator 收口围栏/SEO/迁移统计/评论回补/转链预算/运维脚本/时区/删号/推送/缓存
-  - `5cf2ddf` 2026-12-28 15:56:21 +0800 docs(handoff): 登记第148章上线证据与 CD 重跑锚点
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
