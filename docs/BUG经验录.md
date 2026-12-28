@@ -7652,7 +7652,7 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 - **Qmsg 路径仍无链接**：若生产配置合法 `QMSG_KEY`/`QMSG_GROUP`，17:00 会优先 Qmsg 并继续发纯标题；要在 Qmsg 上带可点击链接需另选通道或合规短链服务，属产品/协议决策，本轮不改变 Qmsg 文案。
 - **入库上游标题自带 `…`**：`621524` 等帖的标题在采集/入库阶段已截断，本轮只消除日报的二次截断（上限提到 1000 码点）；还原完整标题需上游数据侧处理，不属日报脚本范围。
-- **deploy/ 带外同步与回滚**：本 Coder 只改文档，代码与生产部署由另一 Coder / 维护窗口执行；`/srv/xianbaoju/deploy/discount-digest/send-discount-digest.mjs` 必须先备份到 `/srv/xianbaoju/.deploy-backup/<时间戳>/` 再 `sudo install -D -m 644` 覆盖、`docker compose --env-file .env.local up -d --build` 重建、容器内 `-e SITE_URL=https://xianbaoju.com --dry-run` 验收；回滚即把备份覆盖回去再 rebuild。禁止重跑 `deploy/setup-server.sh` 覆盖服务器漂移的 nginx 配置。
-- **真机群发与长标题风险未验收**：未向真实 QQ 群执行 `--force` 真发；1000 码点标题叠加 OneBot CQ/群消息长度与风控限制的影响需真机 dry-run + 手动验收确认，若出现超长拒收应另立口径，不得私自放宽现有校验或删断言取绿。
+- **deploy/ 带外同步与回滚**：同 SHA `cfc6761` 五路 workflow 全绿、`DEPLOY_OK window=176s active=ciying-web:3000` 后，已把 `/srv/xianbaoju/deploy/discount-digest/send-discount-digest.mjs` 备份到 `/srv/xianbaoju/.deploy-backup/20261228-231400/discount-digest/` 再 `sudo install -D -m 644` 覆盖、`docker compose --env-file .env.local up -d --build` 重建；容器内 `-e SITE_URL=https://xianbaoju.com --dry-run` 实测 `将发送（OneBot）：线报局今日最划算：…\nhttps://xianbaoju.com/p/621524`（榜首无推广链回落），19:00 仍为 `/go/945831`，健康探针 200；回滚即把备份覆盖回去再 rebuild。禁止重跑 `deploy/setup-server.sh` 覆盖服务器漂移的 nginx 配置。
+- **真机群发与长标题风险未验收**：未向真实 QQ 群执行 `--force` 真发；1000 码点标题叠加 OneBot 群消息长度与风控限制仍待下一次 17:00 真发观察，若出现超长拒收应另立口径，不得私自放宽现有校验或删断言取绿。
 - **同类漂移建议单**：`deploy/` 顶层不随 CD 上传已多次复发，建议人类在 CD 中显式提示「检测到 `deploy/**` 变更需手工安装」，而不是静默跳过（与第一百一十二章 112.7 第 6 条一致）。
 
