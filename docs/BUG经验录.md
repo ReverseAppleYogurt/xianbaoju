@@ -7483,7 +7483,7 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 ## 一百四十六、#57/#58 落地：CD 健康探针有界重试与磁盘预算兜底（2026-12-27）
 
-> 用户 2026-12-27「批准，多角色agent，尽量多agent加速完成」批准 `docs/ci-suggestions.md` #57/#58 落地；本章登记人类审批与部署器/判定器的既定设计及多角色验证口径。审批锚点 `49fbf19`、基线 `eae7892`；实现与外循环证据按并行契约收口后另行引用，本章不预写未产生的 run id 或未实测的断言计数。
+> 用户 2026-12-27「批准，多角色agent，尽量多agent加速完成」批准 `docs/ci-suggestions.md` #57/#58 落地；本章登记人类审批、部署器/判定器实现与多角色验证口径。审批锚点 `49fbf19`、基线 `eae7892`；实现提交 `88457dbcbc7ab9627f39772c0a1696aed50d6602`（GitHub HTTPS 443 被阻断时经 Git Data API 推送并逐字对齐本地 commit 对象，远端与本地 SHA 一致）。
 
 ### 146.1 人类批准与审批先行
 
@@ -7509,13 +7509,14 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 - `scripts/check-cd.mjs` 的 `runDeployChecks`（`:1208` 起）提供部署脚本静态护栏，`DEPLOY_BAD_CASES`（`:1124` 起）与 `scripts/check-cd.negative.mjs` 负责可证伪负测：逐条破坏断言依赖的片段，必须被 `runDeployChecks` 捕获。
 - 同步范围：#57 的 3 次上界、1–2s 间隔、`-m 8` 保留、`fail "home=$home"` 保留与 `nginx -s reload` 不被删除；#58 的 `DISK_LOW` 门限、目录 `700/999` 与非符号链接、白名单/排除项、`umask 077`/`gzip -1`/`chmod 600`/`chown 999:999`/`gzip -t`/`mv -n`、不降 `MIN_FREE_GB=12`，均补静态断言，并在 `DEPLOY_BAD_CASES` 增加对应反例使每条断言可被证伪。
-- 断言与反例的准确数量以落地后 `node scripts/check-cd.mjs --self-test` 与 `node scripts/check-cd.negative.mjs` 的实测输出为准，本章不预填数字；`scripts/check-guards.mjs` 继续核验负测计数，不放宽任何检查严格度。
+- 落地实测：`node scripts/check-cd.mjs --self-test` 与 `node scripts/check-cd.negative.mjs` 均为 `PASS（反例 103/103 被正确捕获）`（基线 93/93，新增 4 条 `runDeployChecks` 断言与 10 条 `DEPLOY_BAD_CASES` 可证伪负测）；`node scripts/check-guards.mjs` `PASS（failed=0, guards=19）`；独立 Validator 以内存变异验证把 `chown 999:999` 改为 `0:0`、`for attempt in 1 2 3` 改为 `1` 均被抓红。不放宽任何检查严格度。
 
 ### 146.5 多角色契约与验证口径
 
 - 契约 `artifacts/agent-tasks/cd-root-20261227/` 共 12 份：4 Reader（`cdroot-r1-deploy` / `cdroot-r2-checker` / `cdroot-r3-docs` / `cdroot-r4-approval`，只读盘点部署脚本、判定器、文档与审批约束）→ 4 Coder（`cdroot-c1-deploy` / `cdroot-c2-checker` / `cdroot-c3-docs` / `cdroot-t4-tests`，按独占路径并行）→ 4 Validator（`cdroot-v1-deploy` / `cdroot-v2-checker` / `cdroot-v3-docs` / `cdroot-v4-tests`，与 Coder 为不同 agent 且互指）。
 - 顺序红线：审批先于任何 trustFiles 改动；Coder 仅在 `49fbf19` 进入基线后改动各自独占文件，Validator 只读 + 执行校验命令，实现与判定分离。
-- 本地与外循环证据口径一致：`bash -n deploy/scheduled-deploy.sh`、`node scripts/check-guards.mjs`、`check-cd --self-test`、`node --check`、`check-diff-scope`、`experience-index --check`、`check-docs-structure`、`npm test` 与 `check-test-coverage`；外循环按放行四件套核对——全部步骤退出码 0、证据包 `mode` 非 `only` 且 `ok=true`/`failed=0`、证据包 `gitCommit` 与提交后 HEAD（`startedHead`/`endedHead` 双锚）一致、`ci.yml` 与 `docker.yml` 同 SHA 双绿，生产部署后再用 `deploy/verify-deployment.sh` 与 `.deploy-anchor` 真机验收。具体 run id 与证据包待对应运行产生后登记，本章不预写。
+- 本地与外循环证据口径一致：`bash -n deploy/scheduled-deploy.sh` 0、`npm test` 1072/1072、`typecheck`/`lint`/`format:check`/`verify:constraints`/`check-test-coverage`/`check-docker`/`check-guards`/`check-cd --self-test` 103/103/`check-diff-scope --base 49fbf19` 7/7/`experience-index --check` 全 0；`check-docs-structure` 除 7 处历史 `artifact-refs` 外全 OK。
+- 外循环同 SHA `88457db`：CI `52197916208` / Docker `52197916175` / E2E `52197916230` / Security `52197916218` / CD `52198350137` 全 success；CI 证据包 `mode=full / ok=true / failed=0 / gitCommit=88457db / steps=16`；CD 证据包 `deploy-sha-alignment` 的 target/last/anchor/manifest/runner 五处 SHA 全等 `88457db`。生产 `.deploy-anchor`=`88457db`、`active=ciying-web|3000`、`/api/health` 200、`verify-deployment` PASS，部署日志出现 `HOME_RETRY attempt=1 code=200`（#57 新代码线上真实执行）；`deploy/scheduled-deploy.sh` 带外同步前备份至 `/srv/xianbaoju/.deploy-backup/20261228T004213Z/`，`bash -n` 0、SHA256 与仓库一致；部署后清 Docker build cache 5.393GB，磁盘 `15870M` ≈ 15.5GB。
 
 ### 146.6 可迁移判据与残量
 
@@ -7523,4 +7524,4 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 2. 重试只针对有明确瞬态证据的探针，次数、间隔与单次 `-m` 均须有界，并完整保留原失败日志、rollback 与 `exit 2`，不把持续故障洗绿。
 3. 压缩产物 `0600` 与属主 `999:999` 是 backup sidecar 轮转与权限门禁的前提；产物须过 `gzip -t` 并以 `mv -n` 落位，失败保留原 `.db`。
 4. `deploy/` 与 compose 不随 CD 上传，带外同步需先备份、按行最小补丁、`bash -n` / `docker compose config --quiet` 验语法并同步 `integrity-baseline`，禁止重跑 `deploy/setup-server.sh`。
-5. 残量/待人类：#57/#58 实现与外循环证据待并行 Coder/Validator 及人类放行；站长平台验证与 sitemap 提交（见第 144 章 144.6）、CDN、standby 容器与 `/var/lock` 迁移仍待人类；本地 `check-docs-structure` 的 7 处历史 `artifact-refs` 缺失属存量假红，不放宽判定器也不伪造证据取绿。
+5. 残量/待人类：#57/#58 已随 `88457db` 上线并经 CD `52198350137` 真机验收；站长平台验证与 sitemap 提交（见第 144 章 144.6）、CDN、standby 容器与 `/var/lock` 迁移仍待人类；本地 `check-docs-structure` 的 7 处历史 `artifact-refs` 缺失属存量假红，不放宽判定器也不伪造证据取绿。

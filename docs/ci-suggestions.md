@@ -969,7 +969,7 @@
 - **根因层级**：流程 / 探针缺少重试（属 root 信任脚本，AI 不擅改）。重载瞬间 worker 切换导致 `curl -m 8` 空响应的瞬态竞态，非代码缺陷。
 - **建议约束（人类落地）**：在 `deploy/scheduled-deploy.sh` 的 `home` 健康探针加有界重试（例如 3 次、间隔 1–2 秒、`curl -m 8` 保持），并同步更新 `scripts/check-cd.mjs` 静态断言与负测；`deploy/scheduled-deploy.sh` 与 `check-cd.mjs` 均在 `trustFiles` 内，须先写 `trustRootApprovals` 审批条目并单独合并，禁止同提交自批。
 - **豁免风险**：低。仅对瞬态空响应重试，不改变失败判定与回滚语义；持续不可达仍按原路径回滚。
-- **当前状态**：2026-12-27 人类已批准（审批 49fbf19），落地与验收见 BUG经验录第 146 章。
+- **当前状态**：2026-12-27 人类已批准（审批 `49fbf19`），已落地于 `88457db`（home 探针 3 次有界重试 + `check-cd.mjs` 103/103 负测），CD `52198350137` success 且生产日志出现 `HOME_RETRY attempt=1 code=200`；详见 BUG经验录第 146 章。
 
 ## #58 CI 建议单：CD 保守 prune 不覆盖备份目录预算，磁盘预检失败第 3 次复发（2026-12-27，AI 提；交人落地）
 - **复发问题**：CD `51346627114`（12-23）、`51902321010`（12-26，即用户截图 5m40s / 5 annotations）均因 `DISK_PREFLY free=11GB < 12GB` 且 `FAIL disk free 11GB < 12GB after conservative prune` 失败；`deploy/scheduled-deploy.sh:113-124` 的保守清理只做 `docker builder prune -af` + `docker image prune -f`，不检查也不约束 `/srv/xianbaoju/backups` 增长（主因是 7 份未压缩 2GB 日备 + 手工 `.gz` 永不轮转）。
@@ -977,4 +977,4 @@
 - **根因层级**：流程 / 磁盘预算缺少跨目录守门（root 信任脚本）。
 - **建议约束（人类落地）**：在 `deploy/scheduled-deploy.sh` 的 `DISK_LOW` 分支加入「备份目录预算」检查/只读报告（例如备份目录超过阈值时输出明确 FAIL 指引，或经审批后按保留份数与 0600 权限安全压缩/轮转最旧备份，绝不删最新备份与用户删除回滚点），并同步 `scripts/check-cd.mjs` 静态断言与负测；两文件均在 `trustFiles`，须先写 `trustRootApprovals` 条目并单独合并，禁止同提交自批。
 - **豁免风险**：低。仅扩大保守清理的可观测性与安全边界，不降低 `MIN_FREE_GB=12`、不放宽镜像/回滚保护；须防误删 `zhxb-user-delete-*` 与正在写入的 `.gz.tmp`。
-- **当前状态**：2026-12-27 人类已批准（审批 49fbf19），落地与验收见 BUG经验录第 146 章。
+- **当前状态**：2026-12-27 人类已批准（审批 `49fbf19`），已落地于 `88457db`（`compact_backup_dbs` 仅压缩旧 `.db` 为 0600/999:999 `.db.gz`，不降 `MIN_FREE_GB=12`，配 4 条静态断言与 10 条负测）；CD `52198350137` success，生产 7 份 `.db.gz` 均 0600、磁盘 15870M；详见 BUG经验录第 146 章。

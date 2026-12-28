@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=aa47ee4 branch=master generated=2026-12-27T14:14:57.864Z -->
-- 采集时间：`2026-12-27T14:14:57.864Z`
-- 采集时 HEAD：`aa47ee4`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
-- 工作树：0 个改动（干净）
+<!-- head=88457db branch=master generated=2026-12-28T01:04:47.154Z -->
+- 采集时间：`2026-12-28T01:04:47.154Z`
+- 采集时 HEAD：`88457db`（分支 `master`，上游 `origin/master`，ahead 1 / behind 0）
+- 工作树：2 个改动（M docs/BUG经验录.md、 M docs/ci-suggestions.md）
 - 本地最新验证：`artifacts/verify-20261227-200137.json` mode=`full` ok=`false` commit=无锚点（环境失败？）；失败步骤：build-context(1)、build(1)
 - 最近提交：
+  - `88457db` 2026-12-28 00:40:00 +0000 fix(cd): 落地 #57/#58 健康探针重试与磁盘预算兜底，合并经验 141-146 审批 49fbf19 先行；scheduled-deploy.sh 加 home 探针 3 次有界重试与 DISK_LOW 备份压缩兜底（0600/999:999、排除最新/用户删除回滚/5 分钟内文件、不降 MIN_FREE_GB）；check-cd.mjs 补 4 断言与 10 负测（103/103）；新增回归测试；docs 分支 141-144 升序并入 master 并追加第 146 章。
+  - `49fbf19` 2026-12-28 08:01:45 +0800 approve: #57/#58 trust root changes for scheduled-deploy and check-cd
+  - `eae7892` 2026-12-27 22:14:59 +0800 docs(handoff): 刷新 2026-12-27 CD 磁盘根治与上线锚点
   - `aa47ee4` 2026-12-27 21:53:38 +0800 fix(cd): 根治备份磁盘增长导致的磁盘预检复发并收口待办
   - `4cb4ea8` 2026-12-27 20:04:29 +0800 feat(traffic): improve organic discovery, share cards and crawl budget
-  - `5b65332` 2026-12-26 20:25:02 +0800 feat(ux): 系统分享与帖子二维码、失效原因与疑似重复自动识别
-  - `9c76a00` 2026-12-26 19:25:53 +0800 feat(home): 首页排行移至分享上方并新增扫码直达站点二维码
-  - `9324867` 2026-12-26 13:17:42 +0800 docs(governance): refresh HANDOFF anchor and backlog status
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -63,11 +63,11 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 
 **当前阻断：无已授权代码阻断；以下仅待人工决策/动作，不在本轮授权范围**
 
-- trustRootApprovals 已有 17 条（15 条至 `2027-12-31`、2 条至 `2027-06-30`，无 `2026-12-31` 到期项）；后续新增审批仍需人类拍板；
-- ci-suggestions #57：`deploy/scheduled-deploy.sh` home 探针加有界重试；#58：CD 保守 prune 不覆盖备份目录磁盘预算；两条均已批准（49fbf19），落地见 146 章；
-- 生产磁盘已由备份压缩与统一 7 份轮转根治（2026-12-27 `aa47ee4` 上线后 `free=14568M` ≈ 14.2GB > `MIN_FREE_GB=12`，7 份 `.db.gz` 均 0600，`ciying-backup` healthy）；仍待评估：standby 容器不存在与 `/var/lock` 11 处脚本/9 个陈旧锁文件迁移；
+- trustRootApprovals 已有 18 条（16 条至 `2027-12-31`、2 条至 `2027-06-30`，无 `2026-12-31` 到期项）；后续新增审批仍需人类拍板；
+- ci-suggestions #57/#58：已由人类批准（审批 `49fbf19`）并随 `88457db` 落地上线（CD `52198350137` success，`HOME_RETRY attempt=1 code=200`，`check-cd` 103/103），详见 BUG经验录第 146 章；
+- 生产磁盘已由备份压缩与统一 7 份轮转根治（2026-12-28 `88457db` 上线后清 build cache 5.393GB，`free=15870M` ≈ 15.5GB > `MIN_FREE_GB=12`，7 份 `.db.gz` 均 0600，`ciying-backup` healthy）；仍待评估：standby 容器不存在与 `/var/lock` 11 处脚本/9 个陈旧锁文件迁移；
 - 旧 worktree/分支破坏性清理；
-- 服务器 `deploy/scheduled-deploy.sh` 已于 2026-12-23 同步为 `3EB48F68...`（备份 `.deploy-backup/<ts>-sched/`），已完成；
+- 服务器 `deploy/scheduled-deploy.sh` 已于 2026-12-28 同步为 `b9ee23e8...`（对应 `88457db`，备份 `.deploy-backup/20261228T004213Z/scheduled-deploy.sh`，`bash -n` 0、SHA256 与仓库一致），已完成；
 - 无状态会话吊销设计；
 - DNS rebinding connection-layer TOCTOU 修复；
 - cron lock/status 文件迁移到 root-owned 目录的服务器侧落地确认（代码已在 master，见 `9498bcf`）；
