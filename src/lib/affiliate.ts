@@ -8,7 +8,8 @@
  * 3. 整轮共享一个预算（默认 8s）：超预算后新的网络调用直接失败，避免一帖 8 条短链把
  *    ingestBatch / /api/import 拖到分钟级。上游任意短链（t.cn / dwz.cn / 3.cn 等）与
  *    来源站同源中转页由 inbound-links.ts 判定、resolveInboundCandidates 并发解析回官方
- *    落地页后才交给 provider；每候选最多 1 次 resolver，整轮 resolver 调用 ≤ AFFILIATE_MAX_LINKS。
+ *    落地页后才交给 provider；商店首页/非商品落地页在消费预算前即排除，有效输出 ≤ AFFILIATE_MAX_LINKS，
+ *    整轮 resolver 尝试次数另有 MAX_RESOLVER_ATTEMPTS 硬上界防请求风暴。
  * 4. 只有 status === "converted" 且 targetUrl 存在的结果，调用方才允许写 post_links。
  * 5. 归因位统一为 `post_<id>`：京东 subUnionId、拼多多 custom_parameters、淘宝旧 method
  *    的 relation_id；淘宝万能转链接口不接受 relation_id（实测 code=15/sub_code=52），
@@ -34,7 +35,7 @@ import { convertTbLinks, defaultTbPageFetcher, readTbUnionConfig } from "./tb-un
 import type { TbDeps, TbPageFetcher, TbUnionConfig } from "./tb-union.ts";
 import { resolveShortLink } from "./shortlink.ts";
 import { isAllowedUrl, safeHost } from "./allowlist.ts";
-import { isShopHost, isUpstreamAffiliateLink } from "./shop-link.ts";
+import { isShopHost, isShopProductOrActivityPage, isUpstreamAffiliateLink } from "./shop-link.ts";
 import { isJingfenDetailUrl } from "./jd-union-pure.ts";
 import {
   embeddedTargetOf,
@@ -172,8 +173,9 @@ export function affiliateExtraUrls(
       // u.jd.com 真短链交给 provider 跟随；京粉 detail/<数字>.html 是 sceneId=1
       // 唯一可下发的联盟商品链接，必须放进转链输入（仍不作 target_url 展示）。
       if (!isProviderHandledShortLink(raw, host) && !isJingfenDetailUrl(raw)) continue;
-    } else if (!isShopHost(host)) {
-      // weibo / smzdm / cjx8 / news.ixbk.net 等来源页不是商品落地页
+    } else if (!isShopProductOrActivityPage(raw)) {
+      // weibo / smzdm / cjx8 / news.ixbk.net 等来源页，以及 www.jd.com / www.vip.com
+      // 等商店首页都不是商品/活动落地页
       continue;
     }
     out.push(raw);
@@ -216,7 +218,7 @@ function isOfficialAffiliateLanding(raw: string): boolean {
     if (/(^|\.)cfe(?:\.m)?\.jd\.com$/.test(host)) return false;
     if (url.pathname.toLowerCase().includes("risk_handler")) return false;
   }
-  return isShopHost(safeHost(raw)) && !isUpstreamAffiliateLink(raw);
+  return isShopProductOrActivityPage(raw) && !isUpstreamAffiliateLink(raw);
 }
 
 /**
@@ -237,14 +239,17 @@ function isProviderHandledUrl(raw: string): boolean {
  * 上游正文 / 来源页里的任意短链（t.cn、dwz.cn、3.cn 等）与同源中转页 → 官方落地页。
  *
  * 候选 = 正文 URL 字面量（extractInboundUrls，扫描窗口 INBOUND_SCAN_LIMIT=64）∪ opts.extraUrls，正文在前。
- * 每条候选最多 1 次 resolver，整轮 resolver 调用 ≤ AFFILIATE_MAX_LINKS（输出同样 ≤ AFFILIATE_MAX_LINKS）：
+ * 每条候选最多 1 次 resolver；有效解析/输出 ≤ AFFILIATE_MAX_LINKS，商店首页等被排除项
+ * 计入跳过不占预算，总 resolver 调用另有 AFFILIATE_MAX_LINKS * 2 硬上限防请求风暴：
  * 1. 无网络优先：已知短链 / 同源中转页先 `embeddedTargetOf` 解包 `?url=`，
  *    目标直接过 `isOfficialAffiliateLanding` 就收集，不发请求；
- * 2. 否则仅对「已知短链域或同源中转页」发起跟随（1200ms 超时），全部并发、保序收集，
+ * 2. 否则仅对「已知短链域或同源中转页」发起跟随（1200ms 超时），分批并发、保序收集，
  *    单条失败只丢自己；
- * 3. 解析结果必须落在官方落地页白名单（京东 item/pro/活动页、京粉 detail、淘系/拼多多商品页），
- *    上游归因链（u.jd.com / 3.cn / tb.cn / s.click / uland / p.pinduoduo）一律丢弃——
- *    佣金必须归我方，绝不把上游联盟链当转链输入。
+ * 3. 解析结果必须落在官方落地页白名单且具商品/活动页形态（京东 item/pro/活动页、京粉 detail、
+ *    淘系/拼多多商品页），商店首页/纯域根（www.jd.com、www.vip.com 等）与上游归因链
+ *    （u.jd.com / 3.cn / tb.cn / s.click / uland / p.pinduoduo）一律丢弃——
+ *    佣金必须归我方，绝不把上游联盟链当转链输入。被排除的商店首页计入「跳过」，
+ *    不消耗 AFFILIATE_MAX_LINKS 解析/候选预算，避免 8 条首页把第 9 条真实落地页挤出。
  */
 async function resolveInboundCandidates(
   body: string,
@@ -265,27 +270,68 @@ async function resolveInboundCandidates(
     for (const value of extraUrls) pushCandidate(String(value ?? ""));
   }
 
-  let resolveCalls = 0;
-  const evaluate = async (raw: string): Promise<string | null> => {
+  type ResolveOutcome = { finalUrl: string | null; skipped: boolean };
+  // 分批并发：单批最多占满有效预算，跳过商店首页后释放名额继续解析后继候选；
+  // 同时保留 resolver 总调用硬上限，防止单帖大量无效短链造成请求风暴。
+  const MAX_RESOLVER_ATTEMPTS = AFFILIATE_MAX_LINKS * 2;
+  const settled: (string | null)[] = new Array(candidates.length).fill(null);
+  const toResolve: { index: number; raw: string }[] = [];
+  for (let index = 0; index < candidates.length; index++) {
+    const raw = candidates[index];
+    if (!raw) continue;
     const controlled = isKnownShortenerUrl(raw) || isSourceRedirectUrl(raw, origins);
-    if (!controlled) return null;
+    if (!controlled) continue;
     // 无网络解包：wrapper 的 ?url= 已是官方落地页时直接收集
     const embedded = embeddedTargetOf(raw);
-    if (embedded && isOfficialAffiliateLanding(embedded)) return embedded;
-    if (isProviderHandledUrl(raw)) return null;
-    // 只对受控候选发起跟随，且整轮 resolver 调用有硬上限
-    if (resolveCalls >= AFFILIATE_MAX_LINKS) return null;
-    resolveCalls++;
-    try {
-      const resolved = await resolve(raw, AbortSignal.timeout(1_200));
-      const finalUrl = String(resolved?.finalUrl ?? "").trim();
-      return finalUrl && isOfficialAffiliateLanding(finalUrl) ? finalUrl : null;
-    } catch {
-      return null;
+    if (embedded && isOfficialAffiliateLanding(embedded)) {
+      settled[index] = embedded;
+      continue;
     }
-  };
+    if (isProviderHandledUrl(raw)) continue;
+    toResolve.push({ index, raw });
+  }
 
-  const settled = await Promise.all(candidates.map(evaluate));
+  let resolveCalls = 0;
+  let attempts = 0;
+  for (let start = 0; start < toResolve.length;) {
+    const slot = Math.min(
+      AFFILIATE_MAX_LINKS - resolveCalls,
+      MAX_RESOLVER_ATTEMPTS - attempts,
+      toResolve.length - start
+    );
+    if (slot <= 0) break;
+    const batch = toResolve.slice(start, start + slot);
+    start += batch.length;
+    attempts += batch.length;
+    const outcomes = await Promise.all(
+      batch.map(async ({ raw }): Promise<ResolveOutcome> => {
+        try {
+          const resolved = await resolve(raw, AbortSignal.timeout(1_200));
+          const finalUrl = String(resolved?.finalUrl ?? "").trim();
+          if (finalUrl && isOfficialAffiliateLanding(finalUrl)) {
+            return { finalUrl, skipped: false };
+          }
+          // 落在 shop 白名单域却不是商品/活动页（商店首页/纯域根、风控页、上游归因链）：
+          // 计入跳过，不消耗解析/候选预算
+          return {
+            finalUrl: null,
+            skipped: Boolean(finalUrl) && isShopHost(safeHost(finalUrl)),
+          };
+        } catch {
+          return { finalUrl: null, skipped: false };
+        }
+      })
+    );
+    let skipped = 0;
+    for (let i = 0; i < batch.length; i++) {
+      const item = batch[i];
+      if (!item) continue;
+      settled[item.index] = outcomes[i]?.finalUrl ?? null;
+      if (outcomes[i]?.skipped) skipped++;
+    }
+    resolveCalls += batch.length - skipped;
+  }
+
   const out: string[] = [];
   const seenOut = new Set<string>();
   for (const finalUrl of settled) {

@@ -12,6 +12,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { register } from "node:module";
+import { pathToFileURL } from "node:url";
 
 // src/ 内部 import 不带扩展名，测试进程补一个 .ts 解析钩子（见 tests/support/loader.mjs）
 register("./support/loader.mjs", import.meta.url);
@@ -269,4 +270,151 @@ test("订阅密钥材料校验：p256dh 65 字节 0x04 开头、auth 16 字节 b
     /isValidPushSubscriptionKeyMaterial\(body\.keys\.p256dh, body\.keys\.auth\)/
   );
   assert.match(routeSrc, /badRequest\("订阅信息不合法"\)/);
+});
+
+test("停用通道的在途失败不得把 enabled 复活为 1（bumpPushFail 保留当前 enabled）", async () => {
+  await queries.createPushChannel({ name: "在途失败通道", type: "bark", config: "{}" });
+  const created = (await queries.getPushChannels()).find((c) => c.name === "在途失败通道");
+  assert.ok(created, "新通道应可查到");
+
+  await queries.togglePushChannel(created.id, false);
+  const disabled = (await queries.getPushChannels()).find((c) => c.id === created.id);
+  assert.equal(disabled?.enabled, 0);
+  assert.equal(disabled?.fail_count, 0);
+
+  // 模拟在途 dispatchPost 对已停用通道发送失败后调用 bumpPushFail(id, false)
+  await queries.bumpPushFail(created.id, false);
+  const after = (await queries.getPushChannels()).find((c) => c.id === created.id);
+  assert.equal(after?.enabled, 0, "非致命失败不能把已停用通道静默复活为 1");
+  assert.equal(after?.fail_count, 1, "fail_count 仍应增加");
+
+  // 启用通道的致命失败仍应自动停用
+  await queries.togglePushChannel(created.id, true);
+  await queries.bumpPushFail(created.id, true);
+  const fatal = (await queries.getPushChannels()).find((c) => c.id === created.id);
+  assert.equal(fatal?.enabled, 0, "致命失败仍应自动停用");
+  assert.equal(fatal?.fail_count, 100);
+});
+
+/**
+ * 用最小 loader 加载真实 /api/push/subscribe route：
+ * ratelimit 与 client-ip 走真实实现，DB/鉴权/推送校验用桩。
+ * 这样断言落在真实的 clientIp() -> checkLimit() -> rateLimit() 链路上。
+ */
+async function loadSubscribeRoute() {
+  const root = process.cwd();
+  const realUrl = (rel: string) => pathToFileURL(path.join(root, rel)).href;
+  const reqStub = `
+    import { clientIpFromHeaders } from ${JSON.stringify(realUrl("src/lib/client-ip.ts"))};
+    export const clientIp = async () =>
+      clientIpFromHeaders(new Headers(globalThis.__pushSubHeaders ?? {}));
+  `;
+  const stubs: Record<string, string> = {
+    queries:
+      "export const savePushSubscription = async () => {};" +
+      "export const deletePushSubscription = async () => {};" +
+      "export const getPushSubscriptionOwner = async () => undefined;",
+    "user-auth": "export const currentUser = async () => null;",
+    push:
+      "export const isAllowedPushSubscriptionEndpoint = () => true;" +
+      "export const isValidPushSubscriptionKeyMaterial = () => true;",
+  };
+  const loaderSource = `
+    export async function resolve(specifier, context, nextResolve) {
+      if (specifier === 'next/server') return nextResolve('next/server.js', context);
+      if (specifier === '@/lib/ratelimit') {
+        return nextResolve(${JSON.stringify(realUrl("src/lib/ratelimit.ts"))}, context);
+      }
+      if (specifier === '@/lib/req') {
+        return {
+          url: 'data:text/javascript,' + encodeURIComponent(${JSON.stringify(reqStub)}),
+          format: 'module',
+          shortCircuit: true,
+        };
+      }
+      if (specifier.startsWith('@/lib/')) {
+        const stubs = ${JSON.stringify(stubs)};
+        const source = stubs[specifier.slice(6)] ?? 'export {};';
+        return {
+          url: 'data:text/javascript,' + encodeURIComponent(source),
+          format: 'module',
+          shortCircuit: true,
+        };
+      }
+      return nextResolve(specifier, context);
+    }
+  `;
+  register(`data:text/javascript,${encodeURIComponent(loaderSource)}`);
+  const routeUrl = pathToFileURL(path.join(root, "src/app/api/push/subscribe/route.ts")).href;
+  return (await import(routeUrl)) as {
+    POST: (req: unknown) => Promise<Response>;
+    DELETE: (req: unknown) => Promise<Response>;
+  };
+}
+
+test("未配 TRUST_PROXY 时 11 个不同 XFF 订阅/退订不得被 local 桶误 429", async () => {
+  const previous = process.env.TRUST_PROXY;
+  delete process.env.TRUST_PROXY;
+  const g = globalThis as { __pushSubHeaders?: Record<string, string> };
+  const body = {
+    endpoint: "https://fcm.googleapis.com/fcm/send/rate-limit-test",
+    keys: { p256dh: "p", auth: "a" },
+  };
+  const makeReq = (xff: string) => ({
+    headers: new Headers({ "content-type": "application/json", "x-forwarded-for": xff }),
+    json: async () => body,
+  });
+  try {
+    const { POST, DELETE } = await loadSubscribeRoute();
+    // client-ip.ts 在 TRUST_PROXY 未设时忽略 XFF 并返回 "local"；
+    // 旧实现的 push-sub:local / push-unsub:local 10 次/分钟桶会把第 11 个客户端误 429。
+    for (let i = 1; i <= 11; i++) {
+      const xff = `203.0.113.${i}`;
+      g.__pushSubHeaders = { "x-forwarded-for": xff };
+      const res = await POST(makeReq(xff));
+      assert.equal(res.status, 200, `第 ${i} 个不同 XFF 订阅请求不应被 local 桶误 429`);
+    }
+    for (let i = 1; i <= 11; i++) {
+      const xff = `198.51.100.${i}`;
+      g.__pushSubHeaders = { "x-forwarded-for": xff };
+      const res = await DELETE(makeReq(xff));
+      assert.equal(res.status, 200, `第 ${i} 个不同 XFF 退订请求不应被订阅占满的 local 桶锁死`);
+    }
+  } finally {
+    delete g.__pushSubHeaders;
+    if (previous === undefined) delete process.env.TRUST_PROXY;
+    else process.env.TRUST_PROXY = previous;
+  }
+});
+
+test("配了 TRUST_PROXY 时仍保留按真实 IP 的 10 次/分钟订阅限流，且不影响退订桶", async () => {
+  const previous = process.env.TRUST_PROXY;
+  process.env.TRUST_PROXY = "nginx";
+  const g = globalThis as { __pushSubHeaders?: Record<string, string> };
+  const body = {
+    endpoint: "https://fcm.googleapis.com/fcm/send/rate-limit-real-ip",
+    keys: { p256dh: "p", auth: "a" },
+  };
+  const makeReq = (realIp: string) => ({
+    headers: new Headers({ "content-type": "application/json", "x-real-ip": realIp }),
+    json: async () => body,
+  });
+  try {
+    const { POST, DELETE } = await loadSubscribeRoute();
+    for (let i = 1; i <= 10; i++) {
+      g.__pushSubHeaders = { "x-real-ip": "192.0.2.77" };
+      assert.equal((await POST(makeReq("192.0.2.77"))).status, 200);
+    }
+    g.__pushSubHeaders = { "x-real-ip": "192.0.2.77" };
+    const limited = await POST(makeReq("192.0.2.77"));
+    assert.equal(limited.status, 429, "真实 IP 的第 11 次订阅仍应 429");
+    assert.ok(Number(limited.headers.get("Retry-After")) >= 1);
+
+    g.__pushSubHeaders = { "x-real-ip": "192.0.2.88" };
+    assert.equal((await DELETE(makeReq("192.0.2.88"))).status, 200, "退订不应被订阅桶锁死");
+  } finally {
+    delete g.__pushSubHeaders;
+    if (previous === undefined) delete process.env.TRUST_PROXY;
+    else process.env.TRUST_PROXY = previous;
+  }
 });

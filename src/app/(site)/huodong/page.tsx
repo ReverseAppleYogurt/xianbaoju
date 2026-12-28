@@ -7,12 +7,31 @@ import { getActivitiesWithState } from "@/lib/queries";
 import { safeColor, safeExternalHref } from "@/lib/safe-url";
 import type { Activity } from "@/lib/types";
 
-export const metadata: Metadata = {
+type HuodongSearchParams = { cat?: string | string[]; official?: string | string[] };
+
+const BASE_METADATA: Metadata = {
   title: "红包活动",
   description:
     "线报局红包活动聚合：京东超级红包、淘宝超级红包、拼多多百亿补贴等活动入口与口令，含玩法路径与加码时间，实时更新，失效可反馈。",
   alternates: { canonical: "/huodong" },
 };
+
+/**
+ * 与 buildListingSeo 同口径：?cat=... / ?official=1 筛选变体内容高度重复，
+ * 一律 noindex,follow 并把 canonical 回收到干净页 /huodong；干净页保持 index,follow。
+ */
+export async function generateMetadata({
+  searchParams,
+}: {
+  searchParams: Promise<HuodongSearchParams>;
+}): Promise<Metadata> {
+  const { cat, official } = await searchParams;
+  const filtered = cat !== undefined || official !== undefined;
+  return {
+    ...BASE_METADATA,
+    robots: filtered ? { index: false, follow: true } : { index: true, follow: true },
+  };
+}
 
 export const dynamic = "force-dynamic";
 
@@ -136,11 +155,12 @@ function ActivityCard({ activity }: { activity: Activity }) {
 export default async function HuodongPage({
   searchParams,
 }: {
-  searchParams: Promise<{ cat?: string; official?: string }>;
+  searchParams: Promise<HuodongSearchParams>;
 }) {
   const params = await searchParams;
-  const cat = toCat(params.cat);
-  const officialOnly = params.official === "1";
+  const cat = toCat(Array.isArray(params.cat) ? params.cat[0] : params.cat);
+  const officialOnly =
+    (Array.isArray(params.official) ? params.official[0] : params.official) === "1";
   // 过期活动即时下线：查询层只返回进行中的活动，页面不再展示「已结束 / 存档」区。
   const { live } = await getActivitiesWithState();
 

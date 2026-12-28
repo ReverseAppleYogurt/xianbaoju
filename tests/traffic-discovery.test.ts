@@ -13,6 +13,7 @@ import { INDEXABLE_PAGE_LIMIT, LIST_POSTS_MAX_PAGE } from "../src/lib/paging.ts"
 import { CATEGORY_SEO, POST_CATEGORIES } from "../src/lib/post-categories.ts";
 import { parsePostFilters } from "../src/lib/post-filters.ts";
 import { postFilterQuery } from "../src/lib/post-filters.ts";
+import { normalizeSite } from "../src/lib/seo-geo.ts";
 
 const ROOT = resolve(import.meta.dirname, "..");
 const readSrc = (rel: string) => readFileSync(resolve(ROOT, rel), "utf8");
@@ -376,4 +377,104 @@ test("频道订阅动作：parsePostFilters 读取 showExpired / hideDuplicates�
     hideDuplicates: "",
   });
   assert.equal(postFilterQuery(onlyExpired), "?coupon=1&showExpired=1");
+});
+
+/* 2026-12-28 分享链接站点原点归一：与详情页 SITE_URL 归一口径一致，尾斜杠不得产出 //?utm_source=... */
+test("首页分享 URL 先 normalizeSite(SITE_URL) 再拼 query，带尾斜杠不出现 //?", () => {
+  const home = readSrc("src/app/(site)/page.tsx");
+  assert.match(home, /normalizeSite/);
+  assert.match(home, /const shareSiteUrl = normalizeSite\(SITE_URL\);/);
+  assert.ok(
+    home.includes('url={shareSiteUrl ? `${shareSiteUrl}/${postFilterQuery(filters)}` : ""}'),
+    "首页分享地址必须用归一后的 shareSiteUrl，不得直接用原始 SITE_URL"
+  );
+  assert.ok(!home.includes("url={SITE_URL ?"), "首页不得未归一就把 SITE_URL 拼进分享链接");
+
+  for (const raw of [
+    "https://xianbaoju.com/",
+    "https://xianbaoju.com///",
+    "https://xianbaoju.com",
+  ]) {
+    const root = normalizeSite(raw);
+    const clean = `${root}/${""}`;
+    const filtered = `${root}/${"?category=food"}`;
+    assert.equal(clean, "https://xianbaoju.com/", raw);
+    assert.equal(filtered, "https://xianbaoju.com/?category=food", raw);
+    assert.ok(!clean.includes("//?") && !filtered.includes("//?"), raw);
+  }
+});
+
+test("/huodong 元数据：筛选变体 noindex,follow + canonical=/huodong，干净页保持可索引", async () => {
+  const src = readSrc("src/app/(site)/huodong/page.tsx");
+  assert.ok(
+    !/export const metadata\b/.test(src),
+    "静态 metadata 会让所有 ?cat=/official=1 变体继承 index,follow"
+  );
+  assert.match(src, /export async function generateMetadata/);
+  assert.match(src, /alternates:\s*\{\s*canonical:\s*"\/huodong"\s*\}/);
+  assert.match(src, /const filtered = cat !== undefined \|\| official !== undefined;/);
+  assert.match(
+    src,
+    /robots:\s*filtered \? \{ index: false, follow: true \} : \{ index: true, follow: true \}/
+  );
+  assert.match(
+    src,
+    /const cat = toCat\(Array\.isArray\(params\.cat\) \? params\.cat\[0\] : params\.cat\);/,
+    "页面筛选需兼容 Next 16 的 string[] query"
+  );
+
+  // 从源码中提取 generateMetadata 实际执行，避免只做字面量匹配：
+  // 去掉 TS 类型注解后以 BASE_METADATA 注入，直接断言每个查询变体的返回值
+  const sigStart = src.indexOf("export async function generateMetadata");
+  const bodyStart = src.indexOf("Promise<Metadata> {", sigStart);
+  assert.ok(bodyStart > sigStart, "generateMetadata 应声明 Promise<Metadata> 返回类型");
+  let brace = 0;
+  let end = -1;
+  for (let i = src.indexOf("{", bodyStart); i < src.length; i++) {
+    if (src[i] === "{") brace += 1;
+    else if (src[i] === "}") {
+      brace -= 1;
+      if (brace === 0) {
+        end = i + 1;
+        break;
+      }
+    }
+  }
+  assert.ok(end > sigStart, "generateMetadata 缺少闭合大括号");
+  const fnSrc = src
+    .slice(sigStart, end)
+    .replace(/^export /, "")
+    .replace(/:\s*\{[\s\S]*?\}\):\s*Promise<Metadata>/, ")");
+  assert.ok(!fnSrc.includes("Promise<"), "generateMetadata 类型注解剥离失败");
+  const base: Metadata = {
+    title: "红包活动",
+    description: "红包活动描述",
+    alternates: { canonical: "/huodong" },
+  };
+  const generate = new Function("BASE_METADATA", `${fnSrc}; return generateMetadata;`)(
+    base
+  ) as (arg: {
+    searchParams: Promise<Record<string, string | string[] | undefined>>;
+  }) => Promise<Metadata>;
+
+  const clean = await generate({ searchParams: Promise.resolve({}) });
+  assert.equal(clean.alternates?.canonical, "/huodong");
+  assert.deepEqual(clean.robots, { index: true, follow: true }, "干净 /huodong 必须可索引");
+
+  for (const searchParams of [
+    { cat: "jd" },
+    { cat: "index" },
+    { cat: "unknown" },
+    { official: "1" },
+    { cat: "jd", official: "1" },
+    { cat: ["jd", "taobao"], official: ["1"] },
+  ]) {
+    const meta = await generate({ searchParams: Promise.resolve(searchParams) });
+    assert.equal(meta.alternates?.canonical, "/huodong", JSON.stringify(searchParams));
+    assert.deepEqual(
+      meta.robots,
+      { index: false, follow: true },
+      `筛选变体必须 noindex,follow：${JSON.stringify(searchParams)}`
+    );
+  }
 });

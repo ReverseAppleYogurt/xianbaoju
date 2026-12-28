@@ -10,7 +10,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -161,4 +163,212 @@ test("check-cd.mjs 同步三个负测 id：DEPLOY_BAD_CASES 与 runDeployChecks"
     /for\s*\(\s*const\s*\[id,\s*mutate\]\s*of\s*DEPLOY_BAD_CASES\s*\)/,
     "自测必须遍历 DEPLOY_BAD_CASES 执行反例"
   );
+});
+
+// egress-guard.sh apply 的原子/可回滚切换：用 stub ip/docker/iptables 在临时目录复现
+// 「del_all 后第 2 条 -A 返回 1」的真实故障，断言失败不留半套出站闸门、旧规则集原样保留。
+function findBash(): string | undefined {
+  if (process.env.BASH_BIN && fs.existsSync(process.env.BASH_BIN)) return process.env.BASH_BIN;
+  // Windows 上 PATH 中的 bash.exe 可能是 PortableGit\bin 的 Cygwin 版，
+  // 它与下方 stub 的 MSYS POSIX PATH 不兼容；优先选 Git Bash 的 usr\bin\bash.exe。
+  const candidates =
+    process.platform === "win32"
+      ? [
+          "C:\\Users\\Administrator\\.workbuddy\\binaries\\PortableGit\\versions\\1.3.0\\usr\\bin\\bash.exe",
+          "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
+        ]
+      : [];
+  const explicit = candidates.find((c) => fs.existsSync(c));
+  if (explicit) return explicit;
+  if (spawnSync("bash", ["--version"], { stdio: "ignore" }).status === 0) return "bash";
+  return undefined;
+}
+
+const STUB_IPTABLES = `#!/usr/bin/env bash
+set -u
+echo "$*" >> "$STUB_LOG"
+case "$1" in
+  -S)
+    printf '%s\\n' '-P DOCKER-USER ACCEPT'
+    cat "$STUB_BASE" "$STUB_STATE"
+    ;;
+  -L)
+    n=0
+    printf '%s\\n' 'Chain DOCKER-USER (1 references)' 'num  target  prot  opt  source  destination'
+    while IFS= read -r line; do
+      [ -n "$line" ] || continue
+      n=$((n + 1))
+      printf '%s  %s\\n' "$n" "$(printf '%s\\n' "$line" | sed 's#-m comment --comment "xbj-egress"#/* xbj-egress */#')"
+    done < <(cat "$STUB_BASE" "$STUB_STATE")
+    ;;
+  -A)
+    shift 2
+    count=$(( $(cat "$STUB_COUNTER") + 1 ))
+    printf '%s\\n' "$count" > "$STUB_COUNTER"
+    if [ -n "\${STUB_FAIL_AT:-}" ] && [ "$count" -eq "$STUB_FAIL_AT" ]; then
+      echo "stub iptables: forced -A failure #$count" >&2
+      exit 1
+    fi
+    opts=""
+    jump=""
+    while [ "$#" -gt 0 ]; do
+      if [ "$1" = "-m" ] && [ "\${2:-}" = "comment" ]; then
+        shift 2
+      elif [ "$1" = "--comment" ] && [ "$#" -ge 2 ]; then
+        opts="$opts -m comment --comment \\"$2\\""
+        shift 2
+      elif [ "$1" = "-j" ] && [ "$#" -ge 2 ]; then
+        jump="-j $2"
+        shift 2
+      else
+        opts="$opts $1"
+        shift
+      fi
+    done
+    printf '%s\\n' "-A DOCKER-USER$opts $jump" >> "$STUB_STATE"
+    ;;
+  -D)
+    base_count=0
+    while IFS= read -r bline; do
+      [ -n "$bline" ] && base_count=$((base_count + 1))
+    done < "$STUB_BASE"
+    target_file="$STUB_STATE"
+    idx="$3"
+    if [ "$3" -le "$base_count" ]; then
+      target_file="$STUB_BASE"
+    else
+      idx=$(($3 - base_count))
+    fi
+    n=0
+    : > "$target_file.tmp"
+    while IFS= read -r line; do
+      n=$((n + 1))
+      [ "$n" -eq "$idx" ] || printf '%s\\n' "$line" >> "$target_file.tmp"
+    done < "$target_file"
+    mv -f "$target_file.tmp" "$target_file"
+    ;;
+  *) echo "stub iptables: unexpected args: $*" >&2; exit 2 ;;
+esac
+`;
+
+function setupEgressStub(initialMarkRules: string[]) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xbj-egress-stub-"));
+  const bin = path.join(dir, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  const state = path.join(dir, "state.txt");
+  const base = path.join(dir, "base.txt");
+  const counter = path.join(dir, "counter");
+  const log = path.join(dir, "log.txt");
+  // Docker 自身的非标记规则：备份与 del_all 均不得触碰
+  fs.writeFileSync(base, "-A DOCKER-USER -j RETURN\n", "utf8");
+  fs.writeFileSync(
+    state,
+    initialMarkRules.length ? `${initialMarkRules.join("\n")}\n` : "",
+    "utf8"
+  );
+  fs.writeFileSync(counter, "0\n", "utf8");
+  fs.writeFileSync(log, "", "utf8");
+  const writeStub = (name: string, body: string) => {
+    const target = path.join(bin, name);
+    fs.writeFileSync(target, body, { encoding: "utf8", mode: 0o755 });
+    fs.chmodSync(target, 0o755);
+  };
+  writeStub(
+    "ip",
+    "#!/usr/bin/env bash\necho '3: br-a1b2c3d4e5f6@if12: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500'\n"
+  );
+  writeStub("docker", "#!/usr/bin/env bash\necho '172.18.0.0/16'\n");
+  writeStub("iptables", STUB_IPTABLES);
+  return { dir, bin, state, base, counter, log };
+}
+
+function runEgressApply(stub: ReturnType<typeof setupEgressStub>, failAt = 0) {
+  const bash = findBash();
+  assert.ok(bash, "需要 bash 才能执行 deploy/egress-guard.sh");
+  const env: NodeJS.ProcessEnv = {
+    ...process.env,
+    STUB_STATE: stub.state,
+    STUB_BASE: stub.base,
+    STUB_COUNTER: stub.counter,
+    STUB_LOG: stub.log,
+    STUB_FAIL_AT: failAt > 0 ? String(failAt) : "",
+  };
+  if (process.platform === "win32") {
+    // Git Bash 使用 POSIX 形式且冒号分隔的 PATH；保留自带 coreutils 所在目录
+    const toPosix = (p: string) =>
+      `/${p
+        .replace(/\\/g, "/")
+        .replace(/^([A-Za-z]):/, "$1")
+        .toLowerCase()}`;
+    const usrBin = path.dirname(bash);
+    const gitRoot = path.resolve(usrBin, "..", "..");
+    env.PATH = [stub.bin, usrBin, path.join(gitRoot, "bin"), path.join(gitRoot, "cmd")]
+      .map(toPosix)
+      .join(":");
+  } else {
+    env.PATH = `${stub.bin}${path.delimiter}${process.env.PATH ?? ""}`;
+  }
+  return spawnSync(bash, [path.join(ROOT, "deploy/egress-guard.sh"), "apply"], {
+    cwd: ROOT,
+    encoding: "utf8",
+    env,
+  });
+}
+
+const OLD_EGRESS_RULES = [
+  '-A DOCKER-USER -i br-old1 -d 169.254.169.254/32 -m comment --comment "xbj-egress" -j DROP',
+  '-A DOCKER-USER -i br-old1 -d 10.0.0.0/8 -m comment --comment "xbj-egress" -j DROP',
+];
+
+test("egress-guard apply：第 2 条 -A 失败时回放备份，规则集未变且不留半套出站闸门", () => {
+  const stub = setupEgressStub(OLD_EGRESS_RULES);
+  try {
+    const res = runEgressApply(stub, 2);
+    assert.notEqual(res.status, 0, "apply 必须如实失败");
+    assert.match(res.stderr, /forced -A failure #2|egress-guard apply failed/);
+    assert.doesNotMatch(res.stdout, /^APPLIED/m, "失败时不得宣称 APPLIED");
+    assert.equal(
+      fs.readFileSync(stub.state, "utf8"),
+      `${OLD_EGRESS_RULES.join("\n")}\n`,
+      "第 2 条 -A 失败后旧规则集必须按原顺序完整恢复，规则集未变"
+    );
+    assert.equal(
+      fs.readFileSync(stub.base, "utf8"),
+      "-A DOCKER-USER -j RETURN\n",
+      "非标记规则不得被改动"
+    );
+    assert.match(
+      fs.readFileSync(stub.log, "utf8"),
+      /^-D DOCKER-USER /m,
+      "失败时必须删除半套新规则并回放备份"
+    );
+  } finally {
+    fs.rmSync(stub.dir, { recursive: true, force: true });
+  }
+});
+
+test("egress-guard apply：成功时一次装齐 5 条期望规则并仅清理旧标记规则", () => {
+  const stub = setupEgressStub(OLD_EGRESS_RULES);
+  try {
+    const res = runEgressApply(stub);
+    assert.equal(res.status, 0, res.stderr || res.stdout);
+    assert.match(res.stdout, /^APPLIED bridge=br-a1b2c3d4e5f6 subnet=172\.18\.0\.0\/16$/m);
+    const rules = fs.readFileSync(stub.state, "utf8").trim().split("\n");
+    assert.equal(rules.length, 5, "应恰好保留 5 条期望规则，旧标记规则已清理");
+    assert.equal(
+      rules[0],
+      '-A DOCKER-USER -i br-a1b2c3d4e5f6 -d 172.18.0.0/16 -m comment --comment "xbj-egress" -j RETURN'
+    );
+    assert.equal(
+      rules[1],
+      '-A DOCKER-USER -i br-a1b2c3d4e5f6 -d 169.254.169.254/32 -m comment --comment "xbj-egress" -j DROP'
+    );
+    assert.equal(
+      fs.readFileSync(stub.base, "utf8"),
+      "-A DOCKER-USER -j RETURN\n",
+      "非标记规则不得被删除"
+    );
+  } finally {
+    fs.rmSync(stub.dir, { recursive: true, force: true });
+  }
 });

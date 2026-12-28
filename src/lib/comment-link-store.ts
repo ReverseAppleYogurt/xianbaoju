@@ -37,6 +37,30 @@ function normalizeKey(raw: string): string {
 }
 
 /**
+ * 落地页归一：短链 302 常落到 http://item.jd.com/...，而 provider 解析输入时会把
+ * 官方直链归一成 https:// 后以落地页作为 rawUrl 返回。构建与查找映射表两侧必须做同一
+ * 归一，否则同帖多条短链会因协议差全部落空；仅规范 http/https、80 端口与 host 大小写，
+ * 查询参数保持原样，避免不同 query 的落地页被误判为同一歧义。
+ */
+function normalizeLandingKey(raw: string): string {
+  const cleaned = String(raw ?? "").trim();
+  if (!cleaned) return "";
+  let normalized = cleaned;
+  try {
+    const url = new URL(cleaned);
+    if (url.protocol === "http:" || url.protocol === "https:") {
+      url.protocol = "https:";
+      if (url.port === "80") url.port = "";
+      url.hostname = url.hostname.toLowerCase();
+      normalized = url.toString();
+    }
+  } catch {
+    /* 非 URL 输入沿用通用归一 */
+  }
+  return normalizeKey(normalized);
+}
+
+/**
  * 写入评论链接候选行（raw_url 按 slot 保存，转链字段暂为空串）。
  * 幂等：同 (comment_id, slot) 已存在则跳过，不覆盖已有转链结果。
  */
@@ -135,7 +159,7 @@ export async function convertPendingCommentLinks(opts: {
   const landingToKey = new Map<string, string>();
   const ambiguousLandings = new Set<string>();
   const recordLanding = (inputKey: string, landingUrl: string | null) => {
-    const landingKey = landingUrl ? normalizeKey(landingUrl) : "";
+    const landingKey = normalizeLandingKey(landingUrl ?? "");
     if (!landingKey || landingKey === inputKey) return;
     const prev = landingToKey.get(landingKey);
     if (prev && prev !== inputKey) {
@@ -176,11 +200,14 @@ export async function convertPendingCommentLinks(opts: {
   for (const result of results) {
     if (result.status !== "converted" || !result.targetUrl) continue;
     if (!isAllowedUrl(result.targetUrl, [])) continue;
-    const rawKey = normalizeKey(String(result.rawUrl ?? ""));
+    const rawUrl = String(result.rawUrl ?? "");
+    const rawKey = normalizeLandingKey(rawUrl);
+    const originalKey = normalizeKey(rawUrl);
     // 优先按解析映射归位；未命中映射时才按原输入精确匹配。歧义落地页不猜组，
     // 单一候选组时沿用既有安全回落。
     const mappedKey = rawKey ? landingToKey.get(rawKey) : undefined;
-    const key = mappedKey ?? (byKey.has(rawKey) ? rawKey : "");
+    const key =
+      mappedKey ?? (byKey.has(originalKey) ? originalKey : byKey.has(rawKey) ? rawKey : "");
     const targets = byKey.get(key || singleGroupKey);
     if (!targets?.length) continue;
     for (const row of targets) {

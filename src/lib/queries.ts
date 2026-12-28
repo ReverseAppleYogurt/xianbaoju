@@ -1580,11 +1580,12 @@ export async function deletePushChannel(id: number) {
 }
 
 export async function bumpPushFail(id: number, disable: boolean) {
-  await run(`UPDATE push_channels SET fail_count = fail_count + ?, enabled = ? WHERE id = ?`, [
-    disable ? 100 : 1,
-    disable ? 0 : 1,
-    id,
-  ]);
+  // 在途 dispatchPost 对已停用通道发送失败时不能把 enabled 复活为 1：
+  // 失败只累增 fail_count；致命错误仅自动停用，绝不主动启用。
+  await run(
+    `UPDATE push_channels SET fail_count = fail_count + ?${disable ? ", enabled = 0" : ""} WHERE id = ?`,
+    [disable ? 100 : 1, id]
+  );
 }
 
 export async function logPush(input: {

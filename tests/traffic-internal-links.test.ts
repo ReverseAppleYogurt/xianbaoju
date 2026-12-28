@@ -17,6 +17,7 @@ const SOURCES = [
   "src/app/(site)/rank/[window]/page.tsx",
   "src/app/(site)/deal-rank/page.tsx",
   "src/app/(site)/low-price/page.tsx",
+  "src/components/ranking.tsx",
 ];
 const readSrc = (rel: string) => readFileSync(resolve(ROOT, rel), "utf8");
 
@@ -56,7 +57,7 @@ function openingTags(src: string, tagName: string): string[] {
 const detailLinks = (src: string) =>
   openingTags(src, "Link").filter((tag) => /href=\{`\/p\//.test(tag));
 
-test("四个列表/排行文件的站内 /p/ 详情链接不使用 target=_blank", () => {
+test("五个列表/排行文件的站内 /p/ 详情链接不使用 target=_blank", () => {
   for (const rel of SOURCES) {
     const src = readSrc(rel);
     const links = detailLinks(src);

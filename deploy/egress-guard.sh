@@ -55,6 +55,34 @@ add_rule() {
   }
 }
 
+# 先构建完整期望规则集再切换：只有全部 -A 成功才离开切换阶段。
+# 任一失败时由调用方删除半套新规则并回放备份，不会留下「旧规则已 del_all、
+# 新规则只装了一半」的半套出站闸门（元数据 DROP / RFC1918 DROP 丢失）。
+apply_expected() {
+  del_all
+  local spec
+  for spec in "$@"; do
+    add_rule "$spec" || return 1
+  done
+}
+
+# 回放 iptables -S 备份的 $MARK 规则，恢复切换前的规则集与顺序。
+restore_rules() {
+  local backup="$1" line
+  del_all
+  while IFS= read -r line; do
+    case "$line" in
+      "-A DOCKER-USER "*)
+        # 去掉 -S 输出里的引号（变量展开不会二次剥引号），避免注释被回放成 ""xbj-egress""
+        line="${line//\"/}"
+        # iptables -S 输出须按空格拆词展开（-m comment --comment "xbj-egress"）
+        # shellcheck disable=SC2086
+        "$IPTABLES_BIN" -A ${line#-A } >/dev/null 2>&1 || echo "WARN  failed to restore rule: $line" >&2
+        ;;
+    esac
+  done <<< "$backup"
+}
+
 case "$MODE" in
   apply)
     set -e
@@ -62,13 +90,21 @@ case "$MODE" in
       echo "FAIL  docker bridge/subnet not ready (bridge='$BRIDGE' subnet='$SUBNET')"
       exit 1
     fi
-    del_all
+    # 切换前备份当前 $MARK 规则集（-S 行可直接按 -A 参数回放）
+    backup="$("$IPTABLES_BIN" -S DOCKER-USER 2>/dev/null | grep -F -- "--comment \"$MARK\"" || true)"
     # 顺序即优先级：容器网桥内部通信先放行，再逐段 DROP。
-    add_rule "-i $BRIDGE -d $SUBNET -j RETURN"
-    add_rule "-i $BRIDGE -d 169.254.169.254/32 -j DROP"
-    add_rule "-i $BRIDGE -d 10.0.0.0/8 -j DROP"
-    add_rule "-i $BRIDGE -d 172.16.0.0/12 -j DROP"
-    add_rule "-i $BRIDGE -d 192.168.0.0/16 -j DROP"
+    expected=(
+      "-i $BRIDGE -d $SUBNET -j RETURN"
+      "-i $BRIDGE -d 169.254.169.254/32 -j DROP"
+      "-i $BRIDGE -d 10.0.0.0/8 -j DROP"
+      "-i $BRIDGE -d 172.16.0.0/12 -j DROP"
+      "-i $BRIDGE -d 192.168.0.0/16 -j DROP"
+    )
+    if ! apply_expected "${expected[@]}"; then
+      restore_rules "$backup"
+      echo "FAIL  egress-guard apply failed; previous rules restored" >&2
+      exit 1
+    fi
     echo "APPLIED bridge=$BRIDGE subnet=$SUBNET"
     "$IPTABLES_BIN" -S DOCKER-USER | grep "$MARK"
     ;;

@@ -7,7 +7,7 @@ import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { isWorkerAuthorized, unauthorized } from "@/lib/worker-auth";
 import { isSafeSlug, safeExternalHref } from "@/lib/safe-url";
-import { findContentProblem } from "@/lib/content-guard";
+import { findContentProblem, findNameProblem } from "@/lib/content-guard";
 import { stripTags } from "@/lib/html";
 
 export const dynamic = "force-dynamic";
@@ -69,7 +69,9 @@ export async function POST(req: NextRequest) {
   // sourceUrl 的 host 会进入转链动态白名单，先过同一套结构闸门
   const sourceUrl = safeExternalHref(body.sourceUrl ?? "") ?? "";
   const platform = String(body.platform ?? "").slice(0, 20);
-  if (findContentProblem(sourceName) || findContentProblem(platform)) {
+  // sourceName 是对外展示的来源名称：与后台来源名一致走名称闸门（保留字 + 内容规范），
+  // 避免用 "线报局" 冒充官方来源；命中时直接拒绝整批导入，不进入 ingestItems 写库。
+  if (findNameProblem(sourceName) || findContentProblem(platform)) {
     return NextResponse.json({ error: "内容不符合规范" }, { status: 400 });
   }
 

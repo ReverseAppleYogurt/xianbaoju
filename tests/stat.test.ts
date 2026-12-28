@@ -1149,6 +1149,50 @@ test("访客深度分析：登录时段/留存/停留退出/点击热力/爬虫/
   ]);
 });
 
+test("statCrawlers/statSecurity：source='' 与 'other' 同窗合并为单条 other，name 不重复且 hits 相加", async () => {
+  await freshDb();
+  const base: StatRecord = {
+    kind: "crawler",
+    targetType: "site",
+    targetId: 0,
+    path: "/",
+    channelSlug: "",
+    visitorKey: "",
+    sourceType: "crawler",
+    source: "",
+  };
+  const insert = (kind: "crawler" | "sec", source: string) =>
+    stat.recordStat({
+      ...base,
+      kind,
+      sourceType: kind === "crawler" ? "crawler" : "security",
+      source,
+    });
+  await insert("crawler", "");
+  await insert("crawler", "");
+  await insert("crawler", "other");
+  await insert("crawler", "Google");
+  const crawlers = await stat.statCrawlers(7);
+  assert.equal(crawlers.total, 4);
+  assert.deepEqual(crawlers.brands, [
+    { name: "other", hits: 3 },
+    { name: "Google", hits: 1 },
+  ]);
+  assert.equal(new Set(crawlers.brands.map((b) => b.name)).size, crawlers.brands.length);
+
+  await insert("sec", "");
+  await insert("sec", "other");
+  await insert("sec", "admin_blocked");
+  const sec = await stat.statSecurity();
+  assert.equal(sec.total, 3);
+  assert.deepEqual(sec.kinds, [
+    { name: "other", hits: 2 },
+    { name: "admin_blocked", hits: 1 },
+  ]);
+  assert.equal(new Set(sec.kinds.map((k) => k.name)).size, sec.kinds.length);
+  await freshDb();
+});
+
 test("statRegionClicks：今日 click 按大区聚合，排除 pageview 与窗口外事件", async () => {
   await freshDb();
   const event = (over: Partial<StatRecord>): StatRecord => ({

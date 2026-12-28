@@ -39,6 +39,25 @@ const VARIANTS: Record<string, string> = {
   寚: "宝",
 };
 
+// 受限的西里尔同形字 → 拉丁：仅收字形几乎与拉丁一致的字母，不做整表音译，
+// 避免把正常中文/日文/俄文词误归一成保留名或违禁词。
+// а U+0430→a, е U+0435→e, і U+0456→i, ј U+0458→j, к U+043A→k, м U+043C→m,
+// о U+043E→o, р U+0440→p, с U+0441→c, у U+0443→y, х U+0445→x
+const HOMOGLYPHS: Record<string, string> = {
+  а: "a",
+  е: "e",
+  і: "i",
+  ј: "j",
+  к: "k",
+  м: "m",
+  о: "o",
+  р: "p",
+  с: "c",
+  у: "y",
+  х: "x",
+};
+const HOMOGLYPH_RE = /[аеіјкмопрсху]/g;
+
 /** 归一化只用于比对，不改写入库内容：全角、分隔符、零宽字符和常见形近字不再能绕过名单。 */
 function compact(value: string): string {
   return value
@@ -47,6 +66,7 @@ function compact(value: string): string {
     .replace(INVISIBLE, "")
     .replace(/[@013457]/g, (ch) => LEET[ch] ?? ch)
     .replace(/[線報寳寚]/g, (ch) => VARIANTS[ch] ?? ch)
+    .replace(HOMOGLYPH_RE, (ch) => HOMOGLYPHS[ch] ?? ch)
     .replace(SEPARATORS, "");
 }
 

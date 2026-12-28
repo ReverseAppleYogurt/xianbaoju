@@ -367,3 +367,56 @@ test("备份演练：混排 .db/.db.gz 跳过体积启发式并打印可观测�
     "跳过体积启发式须有可观测审计输出"
   );
 });
+
+// 清理过期活动的 reader.backup() 同样会生成含用户邮箱的整库快照（BUG经验录 126）：
+// umask 必须在创建快照前收紧，chmodSync 保留作完成后的兜底。
+test("auto-prune-activities：umask(0o077) 早于 reader.backup 且保留 chmodSync 兜底", () => {
+  const src = fs.readFileSync(path.join(root, "scripts/auto-prune-activities.mjs"), "utf8");
+  const umaskAt = src.search(/process\.umask\(\s*0o077\s*\)/);
+  const backupAt = src.indexOf("reader.backup(backup)");
+  const chmodAt = src.indexOf("fs.chmodSync(backup, 0o600)");
+  assert.ok(umaskAt >= 0, "auto-prune-activities.mjs 必须在创建快照前设置 process.umask(0o077)");
+  assert.ok(backupAt > umaskAt, "process.umask(0o077) 必须早于 reader.backup(backup)");
+  assert.ok(chmodAt > backupAt, "保留 fs.chmodSync(backup, 0o600) 作为完成后的兜底");
+});
+
+test("auto-prune-activities：--apply 生成的 .bak-activities-auto-* 整库快照权限为 600", () => {
+  const dir = path.join(TMP_DIR, `auto-prune-${Date.now()}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const dbFile = path.join(dir, "activities.db");
+  const sqlite = new Database(dbFile);
+  try {
+    sqlite.exec(
+      "CREATE TABLE activities (id INTEGER PRIMARY KEY, key TEXT, title TEXT, platform TEXT, end_at TEXT)"
+    );
+    sqlite
+      .prepare("INSERT INTO activities (key,title,platform,end_at) VALUES (?,?,?,?)")
+      .run("expired-key", "expired activity", "jd", "2020-01-01 00:00:00");
+  } finally {
+    sqlite.close();
+  }
+
+  const result = spawnSync(
+    process.execPath,
+    [path.join(root, "scripts/auto-prune-activities.mjs"), "--apply"],
+    {
+      cwd: dir,
+      env: { ...process.env, DB_PATH: dbFile },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const report = JSON.parse(result.stdout.trim()) as {
+    backup: string;
+    deleted: number;
+  };
+  assert.match(report.backup, /\.bak-activities-auto-\d+$/, "应生成活动清理整库快照");
+  assert.equal(report.deleted, 1, "过期活动应被物理删除");
+  if (process.platform !== "win32") {
+    assert.equal(
+      fs.statSync(report.backup).mode & 0o777,
+      0o600,
+      "整库快照权限必须是 0600，umask 022 下的 0644 会泄漏用户邮箱"
+    );
+  }
+});

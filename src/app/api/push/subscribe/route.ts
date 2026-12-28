@@ -24,13 +24,27 @@ function badRequest(error: string) {
   return NextResponse.json({ error }, { status: 400 });
 }
 
+/**
+ * 订阅/退订限流：TRUST_PROXY 未设时 clientIp() 恒为 "local"（见 client-ip.ts），
+ * per-IP 桶会退化成全站桶，10 次/分钟会让 11 个不同客户端被误 429，且订阅与退订互相锁死。
+ * 参照 checkSubscribeLimit：local 跳过 per-IP 桶，只走独立的高上限全局桶兜底。
+ */
+function checkLimit(ip: string, action: "sub" | "unsub") {
+  const local = ip === "local";
+  return rateLimit(
+    local ? `push-${action}:__global` : `push-${action}:${ip}`,
+    local ? 200 : 10,
+    60_000
+  );
+}
+
 export async function POST(req: NextRequest) {
   const contentType = req.headers.get("content-type") ?? "";
   if (!contentType.toLowerCase().startsWith("application/json")) {
     return NextResponse.json({ error: "unsupported media type" }, { status: 415 });
   }
   const ip = await clientIp();
-  const limited = rateLimit(`push-sub:${ip}`, 10, 60_000);
+  const limited = checkLimit(ip, "sub");
   if (!limited.ok) {
     return NextResponse.json(
       { error: "too many requests" },
@@ -80,7 +94,7 @@ export async function DELETE(req: NextRequest) {
     return NextResponse.json({ error: "unsupported media type" }, { status: 415 });
   }
   const ip = await clientIp();
-  const limited = rateLimit(`push-unsub:${ip}`, 10, 60_000);
+  const limited = checkLimit(ip, "unsub");
   if (!limited.ok) {
     return NextResponse.json(
       { error: "too many requests" },

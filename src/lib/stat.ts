@@ -1237,11 +1237,13 @@ export type StatCrawlers = { total: number; brands: Array<{ name: string; hits: 
 export async function statCrawlers(days = 7): Promise<StatCrawlers> {
   try {
     const since = stampMinutesAgo(Math.min(90, Math.max(1, Math.floor(days) || 7)) * 24 * 60);
-    const rows = await all<{ source: string; c: number }>(
-      `SELECT CASE WHEN source = '' THEN 'other' ELSE source END AS source, COUNT(*) AS c
+    // GROUP BY 必须用归一化表达式：若写 GROUP BY source，SQLite 会按基表 source 列分组，
+    // source='' 与 source='other' 分成两组却都输出 name='other'（重复品牌、hits 未合并）。
+    const rows = await all<{ brand: string; c: number }>(
+      `SELECT CASE WHEN source = '' THEN 'other' ELSE source END AS brand, COUNT(*) AS c
          FROM stat_events
         WHERE kind = 'crawler' AND created_at >= ?
-        GROUP BY source ORDER BY c DESC LIMIT 10`,
+        GROUP BY CASE WHEN source = '' THEN 'other' ELSE source END ORDER BY c DESC LIMIT 10`,
       [since]
     );
     const totalRow = await one<{ c: number }>(
@@ -1250,7 +1252,7 @@ export async function statCrawlers(days = 7): Promise<StatCrawlers> {
     );
     return {
       total: Number(totalRow?.c ?? 0),
-      brands: rows.map((r) => ({ name: String(r.source), hits: Number(r.c) })),
+      brands: rows.map((r) => ({ name: String(r.brand), hits: Number(r.c) })),
     };
   } catch (err) {
     console.warn("[stat] statCrawlers 失败", err instanceof Error ? err.message : String(err));
@@ -1276,11 +1278,12 @@ export type StatSecurity = {
 export async function statSecurity(): Promise<StatSecurity> {
   try {
     const since = stampMinutesAgo(24 * 60);
-    const kinds = await all<{ source: string; c: number }>(
-      `SELECT CASE WHEN source = '' THEN 'other' ELSE source END AS source, COUNT(*) AS c
+    // 与 statCrawlers 同理：按归一化表达式分组，避免 source='' / 'other' 输出两条 name='other'。
+    const kinds = await all<{ signal: string; c: number }>(
+      `SELECT CASE WHEN source = '' THEN 'other' ELSE source END AS signal, COUNT(*) AS c
          FROM stat_events
         WHERE kind = 'sec' AND created_at >= ?
-        GROUP BY source ORDER BY c DESC LIMIT 10`,
+        GROUP BY CASE WHEN source = '' THEN 'other' ELSE source END ORDER BY c DESC LIMIT 10`,
       [since]
     );
     const ips = await all<{
@@ -1305,7 +1308,7 @@ export async function statSecurity(): Promise<StatSecurity> {
     );
     return {
       total: Number(totalRow?.c ?? 0),
-      kinds: kinds.map((r) => ({ name: String(r.source), hits: Number(r.c) })),
+      kinds: kinds.map((r) => ({ name: String(r.signal), hits: Number(r.c) })),
       ips: ips.map((r) => ({
         label: String(r.label ?? ""),
         ip: String(r.ip ?? ""),

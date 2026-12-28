@@ -40,7 +40,9 @@ export async function cached<T>(key: string, ttlMs: number, fn: () => Promise<T>
   const holder: { task?: Promise<T> } = {};
   const task = (async () => {
     try {
-      const value = await fn();
+      // 推到微任务执行 fn：同步抛错时 finally 才会晚于 holder.task/running.set，
+      // 否则登记不会被删除，该 key 会永久缓存 rejected promise。
+      const value = await Promise.resolve().then(fn);
       // 失效期间完成的旧查询不能把陈旧值重新写进缓存（含 in-flight 回写）
       if (generation() === gen) map.set(key, { value, expiresAt: Date.now() + ttlMs });
       if (map.size > 500) {

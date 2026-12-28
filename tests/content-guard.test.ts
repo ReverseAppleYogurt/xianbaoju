@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
+import { register } from "node:module";
 
 import {
   CONTENT_VIOLATION_MESSAGE,
@@ -261,4 +262,91 @@ test("推送通道名称过围栏且 config 拒绝数组", () => {
   assert.ok(arrayCheck >= 0, "推送通道 config 必须拒绝数组");
   assert.ok(arrayCheck < push.indexOf("assertPushChannelConfig("), "数组校验必须先于配置断言");
   assert.ok(arrayCheck < writeAt, "数组校验必须先于写库");
+});
+
+test("西里尔同形字不能绕过保留名，且正常中文/日文/俄文词不误伤", () => {
+  for (const raw of [
+    "хianbaoju", // х U+0445→x
+    "хіаnbaоju", // і U+0456→i, а U+0430→a, о U+043E→o
+    "хianbaoju.com",
+  ]) {
+    assert.equal(findReservedNameProblem(raw), RESERVED_NAME_MESSAGE, raw);
+    assert.equal(findNameProblem(raw), RESERVED_NAME_MESSAGE, raw);
+  }
+  for (const raw of ["优惠情报君", "セール情報", "Привет мир", "новости про скидки"]) {
+    assert.equal(findReservedNameProblem(raw), null, raw);
+  }
+});
+
+test("西里尔同形字不能绕过违禁词，且正常俄文文案不误伤", () => {
+  for (const raw of [
+    "cаsino bonus", // а U+0430→a
+    "cаsіno bonus", // а U+0430→a, і U+0456→i, о U+043E→o
+  ]) {
+    assert.equal(findContentProblem(raw), CONTENT_VIOLATION_MESSAGE, raw);
+  }
+  for (const raw of [
+    "俄文新闻：новости про скидки",
+    "Привет, это обычная скидка на товары",
+    "线报局今日线报：满 100 减 20",
+    "セール情報のお知らせ",
+  ]) {
+    assert.equal(findContentProblem(raw), null, raw);
+  }
+});
+
+test("导入来源名走名称闸门：冒充官方来源或西里尔同形字直接拒绝且不写库", async () => {
+  const { pathToFileURL } = await import("node:url");
+  register("./support/loader.mjs", import.meta.url);
+  const guardUrl = pathToFileURL(path.join(ROOT, "src/lib/content-guard.ts")).href;
+  const loaderSource = `
+    export async function resolve(specifier, context, nextResolve) {
+      if (specifier === "next/server") return nextResolve("next/server.js", context);
+      if (specifier.startsWith("@/lib/")) {
+        const stubs = {
+          "content-guard": 'export * from ${JSON.stringify(guardUrl)};',
+          "affiliate": 'export const extractAnchorHrefs = () => [];',
+          "db": 'export const flushNow = async () => {};',
+          "ingest": 'export const externalSourceId = (name) => name; export const ingestItems = async (arg) => { (globalThis.__importIngestCalls ??= []).push(arg); return { added: 0, skipped: 0, pushed: 0, ids: [] }; };',
+          "queries": 'export const getChannelBySlug = async () => ({ id: 1 });',
+          "ratelimit": 'export const rateLimit = () => ({ ok: true });',
+          "req": 'export const clientIp = async () => "127.0.0.1";',
+          "worker-auth": 'export const isWorkerAuthorized = () => true; export const unauthorized = () => ({});',
+          "safe-url": 'export const isSafeSlug = () => true; export const safeExternalHref = () => null;',
+          "html": 'export const stripTags = (value) => value;',
+        };
+        const source = stubs[specifier.slice(6)] ?? 'export {};';
+        return { url: 'data:text/javascript,' + encodeURIComponent(source), format: 'module', shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    }
+  `;
+  register(`data:text/javascript,${encodeURIComponent(loaderSource)}`);
+
+  const routeUrl = pathToFileURL(path.join(ROOT, "src/app/api/import/route.ts")).href;
+  const { POST } = (await import(routeUrl)) as { POST: (req: unknown) => Promise<Response> };
+  const { NextRequest } = await import("next/server.js");
+  const makeReq = (sourceName: string) =>
+    new NextRequest("http://127.0.0.1:3000/api/import", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-worker-token": "unit-test" },
+      body: JSON.stringify({
+        sourceName,
+        channelSlug: "xianbaoku",
+        items: [{ title: "正常线报", url: "https://example.com/a" }],
+      }),
+    });
+
+  const g = globalThis as unknown as { __importIngestCalls?: unknown[] };
+  g.__importIngestCalls = [];
+  for (const name of ["线报局", "хianbaoju"]) {
+    const res = await POST(makeReq(name));
+    assert.equal(res.status, 400, name);
+    assert.equal(g.__importIngestCalls?.length, 0, `${name} 命中保留名后不得写库`);
+  }
+  const ok = await POST(makeReq("外部采集"));
+  assert.equal(ok.status, 200);
+  assert.equal(g.__importIngestCalls?.length, 1, "合法来源名仍正常入库");
+  assert.equal((g.__importIngestCalls?.[0] as { sourceName: string }).sourceName, "外部采集");
+  delete g.__importIngestCalls;
 });

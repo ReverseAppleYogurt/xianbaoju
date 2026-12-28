@@ -2,6 +2,11 @@
  * Qmsg 酱 3.0 群消息：凭证只在服务端读取，任何日志都不能出现 key 或完整请求 URL。
  */
 
+/** Node 22 的 AbortSignal.timeout 超时 reason.name 是 TimeoutError，外部取消才是 AbortError */
+function isAbortOrTimeout(err: unknown): boolean {
+  return err instanceof Error && (err.name === "AbortError" || err.name === "TimeoutError");
+}
+
 export function resolveQmsgConfig(
   env: Record<string, string | undefined> = process.env
 ): { key: string; group: string; apiBase: string } | null {
@@ -89,7 +94,7 @@ export async function sendQmsgGroup(
     // fetch 的错误对象可能带完整 URL（含 key），只返回固定脱敏文案。
     return {
       ok: false,
-      error: err instanceof Error && err.name === "AbortError" ? "请求超时或已取消" : "发送异常",
+      error: isAbortOrTimeout(err) ? "请求超时或已取消" : "发送异常",
     };
   }
 }
@@ -235,7 +240,7 @@ export async function sendOnebotGroup(
     // fetch 的错误对象可能带完整 URL 或 Authorization 头，只返回固定脱敏文案。
     return {
       ok: false,
-      error: err instanceof Error && err.name === "AbortError" ? "请求超时或已取消" : "发送异常",
+      error: isAbortOrTimeout(err) ? "请求超时或已取消" : "发送异常",
     };
   }
 }

@@ -95,6 +95,11 @@ async function seed() {
                 VALUES ('user@example.com','secret-token',?,?)`,
     [now, now]
   );
+  await db.run(
+    `INSERT INTO user_oauth (user_id,provider,provider_uid,created_at)
+                VALUES (42,'mock','uid-42',?),(43,'mock','uid-43',?)`,
+    [now, now]
+  );
 }
 
 test("迁移 v20：新库含 user_ops_log，二次迁移幂等", async () => {
@@ -151,6 +156,8 @@ test("删除：仅删目标用户关联数据，保留站点通道/他人数据�
   assert.equal(await count("SELECT COUNT(*) AS c FROM users WHERE id=43"), 1);
   assert.equal(await count("SELECT COUNT(*) AS c FROM favorites WHERE user_id=42"), 0);
   assert.equal(await count("SELECT COUNT(*) AS c FROM favorites WHERE user_id=43"), 1);
+  assert.equal(await count("SELECT COUNT(*) AS c FROM user_oauth WHERE user_id=42"), 0);
+  assert.equal(await count("SELECT COUNT(*) AS c FROM user_oauth WHERE user_id=43"), 1);
   assert.equal(await count("SELECT COUNT(*) AS c FROM push_channels WHERE id=2 AND user_id=0"), 1);
   assert.equal(await count("SELECT COUNT(*) AS c FROM push_logs WHERE channel_id=1"), 0);
   assert.equal(
@@ -205,7 +212,7 @@ test("CLI 演练：导出/删除默认 dry-run，apply 落文件/备份/审计",
       mode: string;
       writtenPath?: string;
       backupPath?: string;
-      plan?: { applied?: { users?: number } };
+      plan?: { oauthBindings?: number; applied?: { users?: number; oauthBindings?: number } };
     };
   };
 
@@ -225,6 +232,8 @@ test("CLI 演练：导出/删除默认 dry-run，apply 落文件/备份/审计",
 
   const deleteDry = run("scripts/delete-user-data.mjs", ["--user-id=42", "--json"]);
   assert.equal(deleteDry.mode, "dry-run");
+  assert.equal(deleteDry.plan?.oauthBindings, 1);
+  assert.equal(await count("SELECT COUNT(*) AS c FROM user_oauth WHERE user_id=42"), 1);
   assert.equal(fs.existsSync(path.join(TMP_DIR, "test.db.bak-user-dry")), false);
 
   const deleteApply = run("scripts/delete-user-data.mjs", [
@@ -236,5 +245,8 @@ test("CLI 演练：导出/删除默认 dry-run，apply 落文件/备份/审计",
   ]);
   assert.equal(deleteApply.mode, "apply");
   assert.equal(deleteApply.plan?.applied?.users, 1);
+  assert.equal(deleteApply.plan?.applied?.oauthBindings, 1);
+  assert.equal(await count("SELECT COUNT(*) AS c FROM user_oauth WHERE user_id=42"), 0);
+  assert.equal(await count("SELECT COUNT(*) AS c FROM user_oauth WHERE user_id=43"), 1);
   assert.ok(fs.existsSync(String(deleteApply.backupPath)));
 });

@@ -5,6 +5,8 @@ import os from "node:os";
 import path from "node:path";
 import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
+import { FTS_SCHEMA_SQL, registerFtsFunctions } from "../src/lib/fts.ts";
+import { SqlJsCompat } from "../src/lib/sqlite-driver.ts";
 
 const require = createRequire(import.meta.url);
 const Database = require("better-sqlite3");
@@ -27,6 +29,10 @@ test("平台回填：dry-run 不写库，apply 只填平台，二次运行 chang
   const dbPath = path.join(dir, "test.db");
   const outDir = path.join(dir, "artifacts");
   const db = new Database(dbPath);
+  // 与真实库一致：posts 上有调用 cjk_tokens() 的 FTS 触发器，--apply 的 UPDATE 会触发 posts_fts_au
+  registerFtsFunctions(
+    new SqlJsCompat(db) as unknown as Parameters<typeof registerFtsFunctions>[0]
+  );
   db.exec(
     `CREATE TABLE posts (
        id INTEGER PRIMARY KEY,
@@ -36,6 +42,7 @@ test("平台回填：dry-run 不写库，apply 只填平台，二次运行 chang
        platform TEXT NOT NULL DEFAULT ''
      )`
   );
+  db.exec(FTS_SCHEMA_SQL);
   const insert = db.prepare(
     "INSERT INTO posts (id, title, content, source_url, platform) VALUES (?, ?, ?, ?, ?)"
   );
@@ -64,6 +71,17 @@ test("平台回填：dry-run 不写库，apply 只填平台，二次运行 chang
     verify.close();
     return rows.map((row) => row.platform);
   };
+  const ftsPlatforms = () => {
+    const verify = new Database(dbPath, { readonly: true });
+    const rows = verify
+      .prepare("SELECT docid, platform FROM posts_fts ORDER BY docid")
+      .all() as Array<{
+      docid: number;
+      platform: string;
+    }>;
+    verify.close();
+    return rows.map((row) => row.platform);
+  };
 
   const dry = run("--dry-run");
   assert.equal(dry.mode, "dry-run");
@@ -79,6 +97,11 @@ test("平台回填：dry-run 不写库，apply 只填平台，二次运行 chang
   assert.equal(applied.after.empty, 1);
   assert.ok(applied.backupPath && fs.existsSync(applied.backupPath));
   assert.deepEqual(platforms(), ["京东", "淘宝", "", "苏宁"]);
+  assert.deepEqual(
+    ftsPlatforms(),
+    ["京 东", "淘 宝", "", "苏 宁"],
+    "--apply 的 UPDATE 必须通过 posts_fts_au 用 cjk_tokens 同步索引"
+  );
 
   const again = run("--apply");
   assert.equal(again.scanned, 1, "无平台线索的那条仍会被扫到，但不应产生变更");

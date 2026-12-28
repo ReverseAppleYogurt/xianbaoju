@@ -93,6 +93,8 @@ try {
         loginCodes: db
           .prepare("SELECT COUNT(*) AS c FROM login_codes WHERE email=?")
           .get(user.email).c,
+        oauthBindings: db.prepare("SELECT COUNT(*) AS c FROM user_oauth WHERE user_id=?").get(uid)
+          .c,
         emailSubscribers: INCLUDE_SUB
           ? db.prepare("SELECT COUNT(*) AS c FROM email_subscribers WHERE email=?").get(user.email)
               .c
@@ -140,6 +142,7 @@ try {
           result.emailSubscribers = INCLUDE_SUB
             ? del("DELETE FROM email_subscribers WHERE email=?", [user.email])
             : 0;
+          result.oauthBindings = del("DELETE FROM user_oauth WHERE user_id=?", [uid]);
           result.users = del("DELETE FROM users WHERE id=? AND email=?", [uid, user.email]);
           if (result.users !== 1) throw new Error("USER_DELETE_CONFLICT");
           db.prepare(

@@ -30,7 +30,7 @@ import {
 type SentBody = { msg?: string; group?: string };
 type FetchCall = { url: string; method?: string; body: SentBody };
 
-function stubFetch(respond: (call: FetchCall) => Response) {
+function stubFetch(respond: (call: FetchCall) => Response | Promise<Response>) {
   const calls: FetchCall[] = [];
   const original = globalThis.fetch;
   globalThis.fetch = (async (input: unknown, init?: unknown) => {
@@ -155,6 +155,45 @@ test("发送异常：错误信息脱敏，绝不回传含 key 的 URL", async ()
     assert.ok(!(result.error ?? "").includes("SECRET_KEY"));
   } finally {
     globalThis.fetch = original;
+  }
+});
+
+test("Node 22 AbortSignal.timeout 的 TimeoutError 归入「请求超时或已取消」，而非「发送异常」", async () => {
+  // 用 1ms 真超时产生 Node 22 的 DOMException('TimeoutError')，不是手造 AbortError。
+  // AbortSignal.timeout 的定时器是 unref 的，必须有 ref 的保活定时器才能等到 abort 事件。
+  const shortTimeout = async (): Promise<Response> => {
+    const keepAlive = setTimeout(() => {}, 50);
+    try {
+      const signal = AbortSignal.timeout(1);
+      await new Promise<void>((resolve) =>
+        signal.addEventListener("abort", () => resolve(), { once: true })
+      );
+      assert.equal(signal.reason.name, "TimeoutError");
+      assert.ok(signal.reason instanceof Error);
+      throw signal.reason;
+    } finally {
+      clearTimeout(keepAlive);
+    }
+  };
+  const qmsgStub = stubFetch(shortTimeout);
+  const onebotStub = stubFetch(shortTimeout);
+  try {
+    const qmsg = await sendQmsgGroup("好货", {
+      key: "SECRET_KEY",
+      group: "1070858812",
+      apiBase: "https://qmsg.zendee.cn",
+    });
+    assert.deepEqual(qmsg, { ok: false, error: "请求超时或已取消" });
+
+    const onebot = await sendOnebotGroup("好货", {
+      apiBase: "http://host.docker.internal:5700",
+      token: "TOP_SECRET",
+      groupId: "1070858812",
+    });
+    assert.deepEqual(onebot, { ok: false, error: "请求超时或已取消" });
+  } finally {
+    qmsgStub.restore();
+    onebotStub.restore();
   }
 });
 

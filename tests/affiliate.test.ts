@@ -32,7 +32,11 @@ import {
 import type { TbUnionConfig } from "../src/lib/tb-union.ts";
 import { readVipUnionConfig } from "../src/lib/vip-union.ts";
 import { extractJdaUrl, isJdLandingPage, resolveShortLink } from "../src/lib/shortlink.ts";
-import { isUpstreamAffiliateLink, pickShopLink } from "../src/lib/shop-link.ts";
+import {
+  isShopProductOrActivityPage,
+  isUpstreamAffiliateLink,
+  pickShopLink,
+} from "../src/lib/shop-link.ts";
 
 const ROOT = path.resolve(import.meta.dirname, "..");
 const readSource = (relative: string) => fs.readFileSync(path.join(ROOT, relative), "utf8");
@@ -1799,6 +1803,80 @@ test("上游短链：单帖 resolver 调用不超过 8（9 条 t.cn 只解析前
   assert.ok(resolverCalls <= AFFILIATE_MAX_LINKS, `resolver 调用 ${resolverCalls} 次必须 ≤ 8`);
   assert.deepEqual(results, []);
   assert.equal(seen.length, 0);
+});
+
+test("官方落地页形态：商店首页/纯域根排除，京东/淘系/拼多多商品与活动页保留", () => {
+  for (const homepage of [
+    "https://www.vip.com/",
+    "https://www.jd.com/",
+    "https://www.jd.com/?cu=true&utm_source=x",
+    "https://www.taobao.com/index.html",
+    "https://www.tmall.com/",
+    "https://www.pinduoduo.com/",
+    "https://www.meituan.com/",
+  ]) {
+    assert.equal(isShopProductOrActivityPage(homepage), false, `商店首页应排除：${homepage}`);
+  }
+  for (const landing of [
+    "https://item.jd.com/100207553379.html",
+    "https://item.m.jd.com/product/100207553379.html",
+    "https://pro.jd.com/mall/active/ABCDEFGH/index.html",
+    "https://pro.m.jd.com/mall/active/2xgcc7tN17DxZvKs7XQchcootw4h/index.html",
+    "https://item.taobao.com/item.htm?id=654321987",
+    "https://detail.tmall.com/item.htm?id=111222333",
+    "https://mobile.yangkeduo.com/goods.html?goods_id=123456789",
+    "https://mobile.yangkeduo.com/duo_coupon_landing.html?goods_id=123456789&goods_sign=SIGN123456",
+  ]) {
+    assert.equal(isShopProductOrActivityPage(landing), true, `合法落地页应保留：${landing}`);
+  }
+});
+
+test("上游短链：前 8 条 302 到商店首页不耗尽预算，第 9 条活动页仍解析并转我方推广链", async () => {
+  const homepages = [
+    "https://www.vip.com/",
+    "https://www.jd.com/",
+    "https://www.taobao.com/",
+    "https://www.tmall.com/",
+    "https://www.pinduoduo.com/",
+    "https://www.jd.com/?cu=true&utm_source=x",
+    "https://www.vip.com/index.html",
+    "https://www.meituan.com/",
+  ];
+  const activity = "https://pro.jd.com/mall/active/ABCDEFGH/index.html";
+  const shortLinks = Array.from({ length: 9 }, (_, i) => `https://t.cn/A6home${i}`);
+  const resolvedUrls: string[] = [];
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: OURS_CLICK }));
+
+  const results = await convertAffiliateLinks(shortLinks.join(" "), {
+    postId: 160,
+    jd: {
+      config: { ...JD_CONFIG, sceneId: "1" },
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    pdd: { config: null },
+    tb: { config: null },
+    resolveShortLink: async (url) => {
+      resolvedUrls.push(url);
+      const index = shortLinks.indexOf(url);
+      return { finalUrl: index < 8 ? homepages[index] : activity };
+    },
+  });
+
+  assert.equal(
+    resolvedUrls.length,
+    9,
+    "8 条商店首页被计为跳过而不耗尽解析预算，第 9 条也必须进入 resolver"
+  );
+  assert.equal(resolvedUrls[8], shortLinks[8], "第 9 条短链必须被解析");
+  const converted = results.filter((link) => link.status === "converted");
+  assert.equal(converted.length, 1, "只有第 9 条活动页产出推广链");
+  assert.equal(converted[0]?.rawUrl, activity);
+  assert.equal(converted[0]?.provider, "jd");
+  assert.equal(converted[0]?.targetUrl, "https://union.click.jd.com/ours");
+  assert.equal(seen.length, 1, "只为活动页打一次网关");
 });
 
 test("上游短链：来源站 ?url= wrapper 无网络解包，直接转我方推广链", async () => {

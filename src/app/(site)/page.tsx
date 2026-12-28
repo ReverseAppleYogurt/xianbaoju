@@ -24,7 +24,7 @@ import { hasPostFilters, parsePostFilters, postFilterQuery } from "@/lib/post-fi
 import { defaultMaterialSlot, materialSlotForCategory } from "@/lib/tb-material-keyword";
 import { buildListingSeo, type ListingSearchParams } from "@/lib/listing-seo";
 import { POST_CATEGORIES } from "@/lib/post-categories";
-import { SITE_NAME, SITE_URL, itemListJsonLd, jsonLdSafe } from "@/lib/seo-geo";
+import { SITE_NAME, SITE_URL, itemListJsonLd, jsonLdSafe, normalizeSite } from "@/lib/seo-geo";
 
 export const dynamic = "force-dynamic";
 
@@ -90,6 +90,8 @@ export default async function HomePage({
   const categoryLabel = categoryKey
     ? POST_CATEGORIES.find((c) => c.key === categoryKey)?.label
     : undefined;
+  // 分享链接先归一站点根地址（与详情页 SITE_URL 归一口径一致），避免 NEXT_PUBLIC_SITE_URL 带尾斜杠产出 //?utm_source=...
+  const shareSiteUrl = normalizeSite(SITE_URL);
   // 列表页 ItemList：放 body 流、带与 CSP 同一 nonce，走唯一 jsonLdSafe 入口
   const nonce = (await headers()).get("x-nonce") ?? undefined;
   const itemList = jsonLdSafe(
@@ -169,7 +171,7 @@ export default async function HomePage({
             </div>
             <ShareBar
               title="线报局 - 实时线报 · 好价羊毛一网打尽"
-              url={SITE_URL ? `${SITE_URL}/${postFilterQuery(filters)}` : ""}
+              url={shareSiteUrl ? `${shareSiteUrl}/${postFilterQuery(filters)}` : ""}
               utmMedium="site"
             />
             <SiteQrCard />

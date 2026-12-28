@@ -23,6 +23,18 @@ export type Migration = {
    * 若库已被手工/并发加过同名列，guard 探测到就直接记录版本、跳过 SQL，避免 duplicate column 让启动失败。
    */
   guard?: (db: Database) => boolean;
+  /**
+   * 逐句守卫（下标与 sql 对齐）：返回 true 表示仅跳过这一句，其余语句照常执行。
+   * 用于一条迁移包含多列 ALTER 时按单列独立探测，避免单列 guard 命中跳过整段 sql
+   * （半列库里其余列缺失会让后续 POST_DEFAULTS_INDEX_SQL 抛 no such column）。
+   * 元素为 undefined 表示该句无条件执行。
+   */
+  sqlGuards?: Array<((db: Database) => boolean) | undefined>;
+  /**
+   * 不受 guard 影响的幂等语句（如存量 UPDATE 回填），在同一事务内始终执行。
+   * 用于把「补列」与「存量回填」拆开：列已存在使 guard 命中时，回填仍照常执行。
+   */
+  unguardedSql?: string[];
 };
 
 /**
@@ -239,22 +251,22 @@ export const MIGRATIONS: Migration[] = [
     // 后台统计多元化：设备大类 / 国内大区 / IPv4 /24 脱敏标签。
     // 三列都是常量默认值的可选维度，值来自 stat-dimensions.ts 的纯函数，
     // 不存完整 IP / UA（沿用 stat_events 的去标识化基线）。
-    // guard 探测 stat_events 是否已有 device 列：新库 schema.ts 已建、或并发手工加过时跳过 ALTER。
+    // 逐列独立 guard/ALTER（单列单迁移语义）：旧版只用 device 做整段 guard，
+    // 仅 device 已存在的半列老库会跳过 region/ip_label 补列，导致 POST_DEFAULTS_INDEX_SQL
+    // 建 idx_stat_events_ip_label 时抛 no such column: ip_label。
     version: 11,
     name: "stat_events_dimensions",
-    guard: (db) => {
-      try {
-        db.run("SELECT device FROM stat_events LIMIT 1");
-        return true;
-      } catch {
-        return false;
-      }
-    },
     sql: [
       `ALTER TABLE stat_events ADD COLUMN device TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE stat_events ADD COLUMN region TEXT NOT NULL DEFAULT ''`,
       `ALTER TABLE stat_events ADD COLUMN ip_label TEXT NOT NULL DEFAULT ''`,
       `CREATE INDEX IF NOT EXISTS idx_stat_events_ip_label ON stat_events (ip_label, created_at)`,
+    ],
+    sqlGuards: [
+      (db) => hasColumn(db, "stat_events", "device"),
+      (db) => hasColumn(db, "stat_events", "region"),
+      (db) => hasColumn(db, "stat_events", "ip_label"),
+      undefined,
     ],
   },
   {
@@ -711,21 +723,15 @@ export const MIGRATIONS: Migration[] = [
   {
     // 可结算转链标记（2026-12-16）：59bde7b 在 feedSelect 里用 EXISTS(post_links) 当排序键，
     // SQLite 无法走索引，20k/30k 行实测慢 50-100 倍（全量扫 + TEMP B-TREE）。
-    // 物化成 posts.monetizable 列，列表默认排序即可直接命中索引；存量行在此回填。
-    // 新库 SCHEMA_SQL 已含该列，guard 返回 true 跳过整段 sql；索引与触发器在
-    // POST_DEFAULTS_INDEX_SQL 里幂等创建（新库/老库都生效，不依赖本迁移是否被跳过）。
+    // 物化成 posts.monetizable 列，列表默认排序即可直接命中索引；索引与触发器在
+    // POST_DEFAULTS_INDEX_SQL 里幂等创建（新库/老库都生效）。
+    // guard 只管补列（列已存在时跳过 ALTER），存量回填放进 unguardedSql：
+    // 即使新库/半列老库已有 monetizable 列使 guard 命中，幂等 UPDATE 也照常执行，避免排序退化。
     version: 43,
     name: "posts_monetizable",
-    guard: (db) => {
-      try {
-        db.run("SELECT monetizable FROM posts LIMIT 1");
-        return true;
-      } catch {
-        return false;
-      }
-    },
-    sql: [
-      `ALTER TABLE posts ADD COLUMN monetizable INTEGER NOT NULL DEFAULT 0`,
+    guard: (db) => hasColumn(db, "posts", "monetizable"),
+    sql: [`ALTER TABLE posts ADD COLUMN monetizable INTEGER NOT NULL DEFAULT 0`],
+    unguardedSql: [
       `UPDATE posts SET monetizable = 1
         WHERE EXISTS (SELECT 1 FROM post_links l WHERE l.post_id = posts.id AND l.provider <> '')`,
     ],
@@ -790,6 +796,16 @@ export const MIGRATIONS: Migration[] = [
   },
 ];
 
+/** 单列探测：sql.js 兼容层下 guard 用 db.run("SELECT ...") 触发「列不存在」异常 */
+function hasColumn(db: Database, table: string, column: string): boolean {
+  try {
+    db.run(`SELECT ${column} FROM ${table} LIMIT 1`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 const CREATE_MIGRATIONS_TABLE = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
   version INTEGER PRIMARY KEY,
@@ -841,9 +857,17 @@ export async function runMigrations(db: Database): Promise<{ applied: number[] }
   for (const migration of pending) {
     db.run("BEGIN");
     try {
+      // guard 命中时跳过整段 sql；未命中时按 sqlGuards 逐句独立探测，
+      // 保证多列 ALTER 不会因为其中一列已存在而跳过其余列。
       if (!migration.guard || !migration.guard(db)) {
-        for (const statement of migration.sql) db.run(statement);
+        for (let i = 0; i < migration.sql.length; i++) {
+          const sqlGuard = migration.sqlGuards?.[i];
+          if (sqlGuard && sqlGuard(db)) continue;
+          db.run(migration.sql[i]);
+        }
       }
+      // 存量回填等幂等语句不受 guard 影响，与补列在同一事务内执行。
+      for (const statement of migration.unguardedSql ?? []) db.run(statement);
       db.run("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)", [
         migration.version,
         migration.name,

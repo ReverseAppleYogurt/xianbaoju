@@ -60,6 +60,7 @@ test("未确认订阅的清理窗口与 RETENTION.emailPendingDays 一致", () =
 
 test("访问日志天数与 logrotate 配置一致（rotate 14）", () => {
   const src = read("deploy/logrotate-xianbaoju");
+  assert.ok(!src.includes("\r"), "deploy/logrotate-xianbaoju 必须保持 LF 换行（BUG经验录 11.1）");
   const match = /rotate\s+(\d+)/.exec(src);
   assert.ok(match, "logrotate 配置里没有 rotate 指令");
   assert.equal(Number(match[1]), RETENTION.accessLogDays);

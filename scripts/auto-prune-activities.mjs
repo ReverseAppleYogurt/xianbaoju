@@ -23,6 +23,11 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 
+// 与 scripts/backup.mjs 同口径：reader.backup() 会先按进程 umask（默认 022）创建
+// 0644 的目标快照，整库复制窗口里同机低权用户可读到用户邮箱。在创建任何文件前
+// 把 umask 收到 077，完成后再 chmodSync(0o600) 兜底。
+process.umask(0o077);
+
 const root = process.cwd();
 const file = path.resolve(root, process.env.DB_PATH ?? "data/zhxb.db");
 const apply = process.argv.includes("--apply");
@@ -111,6 +116,7 @@ if (apply && rows.length > 0) {
   const reader = new Database(file, { readonly: true, fileMustExist: true });
   try {
     await reader.backup(backup);
+    fs.chmodSync(backup, 0o600);
   } finally {
     reader.close();
   }

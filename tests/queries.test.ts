@@ -483,6 +483,21 @@ test("缓存失效：旧任务结束不能删掉新任务的 in-flight 登记", 
   assert.equal(calls, 2, "不能因旧任务结束而重复执行 fn");
 });
 
+test("缓存：fn 同步抛错后不复用 rejected promise，后续调用成功", async () => {
+  const key = `sync-throw-${Date.now()}`;
+  let calls = 0;
+  const boom: () => Promise<string> = () => {
+    calls += 1;
+    throw new Error("boom");
+  };
+  await assert.rejects(cached(key, 60_000, boom), /boom/);
+  const g = globalThis as unknown as { __zhxbCacheInflight?: Map<string, unknown> };
+  assert.equal(g.__zhxbCacheInflight?.has(key), false, "同步抛错后必须清掉 in-flight 登记");
+  assert.equal(await cached(key, 60_000, async () => "ok"), "ok", "不能复用 rejected promise");
+  assert.equal(await cached(key, 60_000, async () => "still-ok"), "ok", "成功结果应正常缓存");
+  assert.equal(calls, 1);
+});
+
 test("详情图集：legacy 回退不接受 http / IP 字面量图片", async () => {
   await freshDb();
   const id = await seedPost({ title: "脏 legacy 图" });

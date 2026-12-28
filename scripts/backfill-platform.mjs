@@ -15,6 +15,8 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 import { inferPlatform } from "../src/lib/post-platforms.ts";
+import { registerFtsFunctions } from "../src/lib/fts.ts";
+import { SqlJsCompat } from "../src/lib/sqlite-driver.ts";
 
 const root = process.cwd();
 const dbPath = path.resolve(root, process.env.DB_PATH || "data/zhxb.db");
@@ -39,6 +41,9 @@ if (!fs.existsSync(dbPath)) {
 
 const db = new Database(dbPath);
 db.pragma("busy_timeout = 30000");
+// 真实库的 posts_fts_au 触发器调用 cjk_tokens()，不注册会在 --apply 时
+// 抛 SqliteError: no such function: cjk_tokens 并回滚整个批次。
+registerFtsFunctions(new SqlJsCompat(db));
 const startedAt = new Date().toISOString();
 
 const hasColumn = db

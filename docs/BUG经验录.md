@@ -7583,3 +7583,33 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - **可迁移判据**：① 内容围栏归一化必须用 `\p{C}` 覆盖全部控制/私用/未分配码位，仅 `\p{Cf}` 会被私用区绕过；② 后台 JSON 配置字段校验须验解析后「非 null 非数组 object」，仅 `JSON.parse` 或 `typeof === "object"` 均会把 `null`/`[]` 放进库；③ 既有源码锁定断言与修复冲突时，优先让运行期变量归一而非改既有断言；④ 时区口径多处重复时收敛到单一 `tzOffsetMinutes()`，并保留原默认值函数行以免既有静态断言漂移；⑤ 删号清理必须覆盖所有用户外键表（含 `user_oauth`），OAuth 回调签发 cookie 前要校验用户仍存在；⑥ 并发早退写状态必须用条件 UPSERT 保护另一实例的 `running` 租约。
 - **残量/待人类**：与第 147 章 147.3 一致（站长平台验证、CDN、standby 容器、旧 worktree/分支清理、`deploy/backup-env.sh`、DNS rebinding IP pinning、nginx 模板漂移、`deploy/` 带外同步）；`deploy/` 下本轮改动不随 CD 上传，需维护窗口带外同步（备份 + `bash -n` + `docker compose config --quiet`）。
 
+## 一百四十九、多角色续做待办：十组独立 Coder/Validator 收口围栏/SEO/迁移统计/评论回补/转链预算/运维脚本/时区/删号/推送/缓存（2026-12-28）
+
+> 用户指令「读取经验记忆，多角色尽量多agent继续待办」。基线 `master=origin/master=5cf2ddf`，生产锚点 `9acc181`；本轮仍不触碰 `rules`、信任根与 `scripts.test`，8 路只读 Reader 分域盘点 24 项候选缺陷后，取 10 组文件独占的 Coder↔Validator（28 份契约 `validate-agent-task.mjs --dir` 均 failed=0），证据落工作区 `artifacts/backlog-20261228-c/` 与 `artifacts/agent-tasks/backlog-20261228-c-{readers,fixes}/`。
+
+### 149.1 开工三步与八路 Reader 证伪
+
+- 全局/项目记忆 + `docs/EXPERIENCE-INDEX.md`（140 章 / 57 建议）→ `AGENT-CODING-STANDARD.md` v3.1、`docs/HANDOFF.md`、`docs/INDEX.md`、`AGENTS.md`、`constraints.json`；现场 `handoff-status --check`、`experience-index --check`、`check-constraints`（PASS，4 条既有 warn）、`validate-agent-task --self-test`（14/14）全绿。生产只读核对 `.deploy-anchor=9acc181`、`scheduled-deploy.last ok=1`、磁盘 13G 可用（68%）。
+- 8 路 Reader 按安全认证/前台 SEO/数据迁移统计/联盟转链/部署 cron/辅助脚本/推送通知/性能文档漂移只读分域；逐项排除第 144/146/147/148 章已修项后再报「能写出具体失败用例」的真实缺陷，共 24 项；本轮落地其中 10 组高价值、可证伪且文件独占的修复。
+
+### 149.2 十组修复与独立 Validator 可证伪验证
+
+- 10 位 Validator 与 Coder 为不同 agent 并互指，全部执行「移除核心修复 → 新增断言变红 → 逐字节恢复并核对 SHA256 → 复绿」，既有断言零放宽/删除。
+- ① 安全围栏与 OAuth：`src/app/api/import/route.ts` 的 `sourceName` 改走 `findNameProblem` 堵住「线报局」冒充官方来源；`src/lib/oauth-state.ts` 解码复用 `safeNext` 拒绝 `//evil.com`；`src/lib/content-guard.ts` 增加 11 个高置信西里尔同形字映射（`хianbaoju`/`cаsino bonus` 命中，正常中/日/俄文不误伤）。`tests/content-guard.test.ts`、`tests/oauth-login.test.ts` 追加 4 例（26/26）。
+- ② 前台 SEO 与内链：首页分享 URL 页内 `normalizeSite(SITE_URL)` 消除尾斜杠双斜杠；`src/components/ranking.tsx` 站内 `/p/` 去 `target="_blank"` 并纳入 `tests/traffic-internal-links.test.ts` 的 `SOURCES`（四个来源扩到五个）；`/huodong` 筛选变体改 `generateMetadata` 输出 `noindex,follow` + canonical `/huodong`，兼容 `string[]`（21/21、`seo:audit` 34 PASS/0 FAIL）。同步修正 `docs/features/home.md:36` 与 `docs/SEO-GEO管理手册.md:452` 的旧口径。
+- ③ 迁移与统计 SQL：`src/lib/migrations.ts` 新增 `sqlGuards`/`unguardedSql`，v11 三列逐列 guard 修复半列老库建索引失败、v43 列已存在时仍执行 `monetizable` 存量回填（未新增 >47 迁移版本）；`src/lib/stat.ts` 的 `statCrawlers`/`statSecurity` 按归一表达式分组消除两条 `other` 重复项（四文件 122/122；既有 `statClickHeat` 偶发分钟边界抖动已如实区分）。
+- ④ 评论回补与落地页：`src/lib/comment-link-store.ts` 新增 `normalizeLandingKey()` 统一 http→https/去 80 端口/host 小写并保留 query；`scripts/comment-links-backfill.mjs` 按「落地页→输入键」唯一映射回写、传 `extraUrls` 支持 `?url=` 中转页，修复同帖多短链回写 0 行（17/17）。
+- ⑤ 转链预算与商店域：`src/lib/shop-link.ts` 新增 `isShopProductOrActivityPage`，`src/lib/affiliate.ts` 在消费有效预算前排除商店首页与非商品落地页、另设 `MAX_RESOLVER_ATTEMPTS=AFFILIATE_MAX_LINKS*2` 硬上界，9 条 t.cn 前 8 条落 `www.vip.com`/`www.jd.com` 时第 9 条活动页仍能转链；`isShopHost`/`AFFILIATE_MAX_LINKS=8` 与有效形态白名单不变（四文件 173/173）。
+- ⑥ 运维脚本加固：`deploy/egress-guard.sh` apply 先备份 `iptables -S` 规则、失败时删除半套新规则并回放旧规则；`deploy/logrotate-xianbaoju` 实测转 LF（CR=0）；`scripts/auto-prune-activities.mjs` 备份前 `umask(0o077)` + `chmodSync(0o600)`；`tests/cd-probe-backup-budget.test.ts` 补 stub iptables 失败回滚与成功装齐 5 条规则用例（38/38、`bash -n` 0）。
+- ⑦ 清理时区收敛：`scripts/prune.mjs` 与 `scripts/prune-activities.mjs` 改为导入 `prune-stat-events.mjs` 已导出的 `cutoffStamp`/`tzOffsetMinutes` 单一真值，`TZ_OFFSET=15:00` 越界回退 +8、仅配 `SITE_TZ` 按 IANA longOffset 计算，避免多删 1 天窗口内数据（20/20）。
+- ⑧ 删号 CLI 补 OAuth：`scripts/delete-user-data.mjs` 的 plan 增 `oauthBindings`、apply 事务在 `DELETE FROM users` 前删 `user_oauth`，与 web 路径一致（5/5）。
+- ⑨ 推送与通知：`src/lib/queries.ts` 的 `bumpPushFail` 不再无条件写 `enabled=?`（致命失败仍自动停用）；`src/app/api/push/subscribe/route.ts` 对 `local` IP 跳过 per-IP 10 次/分钟桶改走独立 200 次/分钟兜底、真实 IP 限流不变；`src/lib/qq-notify.ts` 把 `TimeoutError` 与 `AbortError` 一并归为「请求超时或已取消」（43/43）。
+- ⑩ 缓存与回填触发器：`src/lib/cache.ts` 改 `await Promise.resolve().then(fn)` 使 `fn` 同步抛错时 `finally` 晚于 `holder.task` 登记，不再永久缓存 rejected promise；`scripts/backfill-platform.mjs` 注册 `registerFtsFunctions(new SqlJsCompat(db))`，真实 FTS 触发器下 `--apply` 不再报 `no such function: cjk_tokens`（49/49）。
+
+### 149.3 门禁、 Validator 拦截与可迁移判据
+
+- **Validator 与全量门禁拦截**：全量 `npm test` 首次 1110/1112，两红均为新增 egress-guard stub 用例在 PATH 含 `PortableGit\bin\bash.exe`（Cygwin 版，与 MSYS POSIX stub PATH 不兼容）时 `findBash()` 选错解释器；改为 Windows 上优先显式 `usr\bin\bash.exe` 后复绿，未放宽任何断言。另修复 `docs/features/home.md`、`docs/SEO-GEO管理手册.md` 与 `src/lib/affiliate.ts` 头部注释三处文档漂移。
+- **门禁证据**：`format:check` 0、`typecheck` 0、`lint` 0 errors/4 既有 warn、`verify:constraints` PASS、`check-guards` PASS、`check-test-imports` 0、`check-test-coverage` 0、`check-cd --self-test` 0（103/103）、`experience-index --check` 0、`handoff-status --check` 0、`bash -n deploy/egress-guard.sh` 0、`validate-agent-task --dir` readers 8/8 与 fixes 20/20。Windows 侧 PATH 需同时含 node、PortableGit `cmd`/`bin`/`usr\bin`。
+- **可迁移判据**：① 名称类导入闸门须与用户可见展示名同口径（`findNameProblem`），只过正文围栏会让官方名被冒充；② 内容围栏比对需做受限同形字归一，但只作用于比对不改入库原文；③ OAuth state 解码端也要过 `safeNext`，只在签发端校验挡不住篡改后的 state；④ 迁移多列 ALTER 必须逐列 guard，且「补列」与「存量回填」不能同受一个 guard 保护；⑤ GROUP BY 与输出别名同名时 SQLite 优先按基表列分组，需按归一表达式分组；⑥ 出站闸门 apply 必须先备份可回放的完整规则集，失败不留半套；⑦ 时区口径收敛到单一 `cutoffStamp`/`tzOffsetMinutes` 并保留既有默认行，避免多处自实现漂移；⑧ 进程内缓存的 in-flight 登记必须在同步异常路径也能清理（`Promise.resolve().then(fn)` 延后执行）；⑨ 带 FTS 触发器的库用裸 better-sqlite3 连接写 `posts` 会报 `no such function: cjk_tokens`，须先注册 FTS 自定义函数。
+- **残量/待人类**：与第 148 章 148.3 一致（站长平台验证与 sitemap 提交、CDN、standby 容器、旧 worktree/分支清理、`deploy/backup-env.sh`、DNS rebinding IP pinning、nginx 模板漂移）；`deploy/egress-guard.sh` 与 `deploy/logrotate-xianbaoju`、`scripts/auto-prune-activities.mjs`、`scripts/prune*.mjs` 不随 CD 上传，生产生效需维护窗口带外同步（备份 + `bash -n` + `docker compose config --quiet`）。
+

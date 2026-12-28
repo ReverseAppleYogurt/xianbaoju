@@ -20,6 +20,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
+import { cutoffStamp, tzOffsetMinutes } from "./prune-stat-events.mjs";
 
 const root = process.cwd();
 const file = path.resolve(root, process.env.DB_PATH ?? "data/zhxb.db");
@@ -33,14 +34,10 @@ if (!fs.existsSync(file)) {
   process.exit(1);
 }
 
-const pad = (n) => String(n).padStart(2, "0");
-// Same site-timezone convention as scripts/prune.mjs, but keep full HH:MM:SS.
-const match = /^([+-]?)(\d{1,2})(?::?(\d{2}))?$/.exec((process.env.TZ_OFFSET ?? "").trim());
-const offsetMin = match
-  ? (match[1] === "-" ? -1 : 1) * (Number(match[2]) * 60 + Number(match[3] ?? 0))
-  : 8 * 60;
-const shifted = new Date(Date.now() - retentionDays * 86_400_000 + offsetMin * 60_000);
-const cutoff = `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} ${pad(shifted.getUTCHours())}:${pad(shifted.getUTCMinutes())}:${pad(shifted.getUTCSeconds())}`;
+// Single source of truth with scripts/prune-stat-events.mjs / scripts/prune.mjs,
+// keeping full HH:MM:SS for activity end_at comparison.
+const offsetMin = tzOffsetMinutes();
+const cutoff = cutoffStamp(retentionDays);
 
 const db = new Database(file, { readonly: !apply, fileMustExist: true });
 const where = "end_at IS NOT NULL AND TRIM(end_at) <> '' AND end_at < ?";

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 
 import { MIGRATIONS, runMigrations } from "../src/lib/migrations.ts";
-import { SCHEMA_SQL } from "../src/lib/schema.ts";
+import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "../src/lib/schema.ts";
 import { openDatabase, type SqlJsCompat } from "../src/lib/sqlite-driver.ts";
 
 /**
@@ -47,6 +47,34 @@ function columnNames(db: SqlJsCompat, table: string): string[] {
   if (!res.length) return [];
   const nameAt = res[0].columns.indexOf("name");
   return res[0].values.map((v) => String(v[nameAt]));
+}
+
+function indexNames(db: SqlJsCompat, table: string): string[] {
+  const res = db.exec(`PRAGMA index_list(${table})`);
+  if (!res.length) return [];
+  const nameAt = res[0].columns.indexOf("name");
+  return res[0].values.map((v) => String(v[nameAt]));
+}
+
+/** 把 schema_migrations 预置到 vN，模拟已执行过 v1..vN 的老库 */
+function markApplied(db: SqlJsCompat, through: number): void {
+  db.exec(
+    `CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at TEXT NOT NULL)`
+  );
+  for (let v = 1; v <= through; v++) {
+    db.run("INSERT INTO schema_migrations (version, name, applied_at) VALUES (?, ?, ?)", [
+      v,
+      "legacy",
+      "2026-12-28T00:00:00.000Z",
+    ]);
+  }
+}
+
+/** 复刻 db.ts:130-131 的 ensureDefaults 补列 + POST_DEFAULTS_INDEX_SQL */
+function applyPostDefaults(db: SqlJsCompat): void {
+  db.run("ALTER TABLE post_links ADD COLUMN is_broken INTEGER NOT NULL DEFAULT 0");
+  db.run("ALTER TABLE post_links ADD COLUMN checked_at TEXT NOT NULL DEFAULT ''");
+  db.run(POST_DEFAULTS_INDEX_SQL);
 }
 
 test("v24 给老库补 posts.group_key，默认空串", () => {
@@ -107,5 +135,95 @@ test("新库 SCHEMA_SQL 自带三列，runMigrations 二次执行零迁移", asy
   const second = await runMigrations(db as never);
   assert.ok(first.applied.length > 0);
   assert.deepEqual(second.applied, []);
+  db.close();
+});
+
+test("v10 半列库（仅 stat_events.device 已存在）：迁移补齐 region/ip_label，启动建索引不抛错", async () => {
+  // 复刻 db.ts 的真实启动顺序：SCHEMA_SQL → runMigrations → ensureDefaults 等价补列 → POST_DEFAULTS_INDEX_SQL。
+  const db = openDatabase(":memory:");
+  db.exec(`CREATE TABLE stat_events (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind TEXT NOT NULL, target_type TEXT NOT NULL, target_id INTEGER NOT NULL DEFAULT 0,
+    path TEXT NOT NULL DEFAULT '', channel_slug TEXT NOT NULL DEFAULT '',
+    visitor_key TEXT NOT NULL DEFAULT '', source_type TEXT NOT NULL DEFAULT 'direct',
+    source TEXT NOT NULL DEFAULT '', device TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL)`);
+  db.raw.exec(SCHEMA_SQL);
+  markApplied(db, 10);
+  db.run(
+    `INSERT INTO stat_events (kind, target_type, source, device, created_at)
+     VALUES ('crawler', 'site', 'Google', 'bot', '2026-12-28 08:00:00')`
+  );
+
+  // v11 逐列 guard：device 已存在仅跳过该列 ALTER，region/ip_label 仍须独立补列
+  const guards = migration(11).sqlGuards ?? [];
+  assert.equal(guards.length, migration(11).sql.length, "v11 逐句守卫应与 sql 一一对齐");
+  assert.equal(guards[0]?.(db as never), true, "device 已存在应跳过该列 ALTER");
+  assert.equal(guards[1]?.(db as never), false, "缺 region 应执行补列");
+  assert.equal(guards[2]?.(db as never), false, "缺 ip_label 应执行补列");
+  assert.equal(columnNames(db, "stat_events").includes("region"), false);
+  assert.equal(columnNames(db, "stat_events").includes("ip_label"), false);
+
+  await assert.doesNotReject(() => runMigrations(db as never), "startup migrations 不应抛错");
+  const cols = columnNames(db, "stat_events");
+  for (const name of ["device", "region", "ip_label"]) {
+    assert.ok(cols.includes(name), `迁移后缺少 stat_events.${name}`);
+  }
+  const row = db.exec("SELECT device, region, ip_label FROM stat_events")[0].values[0];
+  assert.deepEqual(row.map(String), ["bot", "", ""], "历史行补列默认值应为 ''");
+
+  assert.doesNotThrow(() => applyPostDefaults(db), "POST_DEFAULTS_INDEX_SQL 不应抛 no such column");
+  assert.ok(indexNames(db, "stat_events").includes("idx_stat_events_ip_label"));
+  assert.deepEqual((await runMigrations(db as never)).applied, [], "二次执行必须幂等");
+  db.close();
+});
+
+test("v43 半列库（monetizable 已存在时 guard 命中）：拆出的无 guard 回填仍把存量帖置 1", async () => {
+  const legacy = SCHEMA_SQL.replace(/^\s*monetizable INTEGER NOT NULL DEFAULT 0,?\r?\n/m, "");
+  assert.notEqual(legacy, SCHEMA_SQL, "SCHEMA_SQL 应包含 posts.monetizable 列");
+  const db = openDatabase(":memory:");
+  db.raw.exec(legacy);
+  // 模拟老库在 v43 执行前已手工/并发预建 monetizable（旧 guard 会跳过整段 sql 含回填）
+  db.run("ALTER TABLE posts ADD COLUMN monetizable INTEGER NOT NULL DEFAULT 0");
+  db.run(
+    `INSERT INTO posts (id, channel_id, title, published_at, created_at) VALUES
+       (1, 1, '有转链', '2026-12-28 08:00:00', '2026-12-28 08:00:00'),
+       (2, 1, '只有原链', '2026-12-28 10:00:00', '2026-12-28 10:00:00'),
+       (3, 1, '无链接', '2026-12-28 09:00:00', '2026-12-28 09:00:00')`
+  );
+  db.run(
+    `INSERT INTO post_links (post_id, raw_url, target_url, provider) VALUES
+       (1, 'https://u.jd.com/a', 'https://union-click.jd.com/a', 'jd'),
+       (2, 'https://item.jd.com/2.html', 'https://item.jd.com/2.html', '')`
+  );
+
+  const m43 = migration(43);
+  assert.equal(
+    m43.guard?.(db as never),
+    true,
+    "已有 monetizable 列时 v43 guard 应命中，跳过 ALTER"
+  );
+  assert.deepEqual(m43.sql, [
+    `ALTER TABLE posts ADD COLUMN monetizable INTEGER NOT NULL DEFAULT 0`,
+  ]);
+  assert.ok(
+    m43.unguardedSql?.some((sql) => sql.includes("UPDATE posts SET monetizable = 1")),
+    "存量回填必须拆到不受 guard 影响的 unguardedSql"
+  );
+  const first = await runMigrations(db as never);
+  assert.ok(first.applied.includes(43), "应应用 v43（guard 命中跳过补列但执行回填）");
+  const res = db.exec("SELECT id, monetizable FROM posts ORDER BY id");
+  assert.deepEqual(
+    res[0].values.map((row) => [Number(row[0]), Number(row[1])]),
+    [
+      [1, 1],
+      [2, 0],
+      [3, 0],
+    ],
+    "provider 非空的存量帖回填 1，其余保持 0"
+  );
+
+  assert.doesNotThrow(() => applyPostDefaults(db));
+  assert.deepEqual((await runMigrations(db as never)).applied, [], "二次执行必须幂等");
   db.close();
 });

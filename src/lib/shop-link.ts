@@ -76,6 +76,71 @@ export function isShopHost(host: string): boolean {
   return SHOP_HOSTS.some((shop) => hostMatches(h, shop));
 }
 
+/** 纯首页/域根路径（无论带什么 utm/cu/spm 追踪参数都不是商品或活动页） */
+const HOME_PATHS = new Set([
+  "",
+  "/",
+  "/index",
+  "/index.html",
+  "/index.htm",
+  "/default.html",
+  "/default.htm",
+]);
+
+/** 只承载商城门户的域：真实商品/活动页落在 item/pro/detail/mobile 等专用子域 */
+const SHOP_PORTAL_HOSTS = new Set([
+  "jd.com",
+  "www.jd.com",
+  "m.jd.com",
+  "taobao.com",
+  "www.taobao.com",
+  "tmall.com",
+  "www.tmall.com",
+  "tmall.hk",
+  "www.tmall.hk",
+  "vip.com",
+  "www.vip.com",
+  "m.vip.com",
+  "pinduoduo.com",
+  "www.pinduoduo.com",
+  "yangkeduo.com",
+  "www.yangkeduo.com",
+  "meituan.com",
+  "www.meituan.com",
+  "ele.me",
+  "www.ele.me",
+  "douyin.com",
+  "www.douyin.com",
+]);
+
+/** 门户域上仍算商品/活动页的路径形态（保守放行，避免误杀合法落地页） */
+const PRODUCT_PATH_RE =
+  /(?:\.html?|\.shtml)$|(?:^|\/)(?:goods|detail|item|product|mall\/active|active|promotion|coupon)(?:\/|$)/i;
+
+/**
+ * 官方商品/活动落地页形态判定：在 shop 域白名单内，且不是商店首页/纯域根。
+ *
+ * isShopHost 只按域后缀放行，会把 t.cn 等短链 302 到的 www.vip.com、www.jd.com 等
+ * 商店首页当成「官方落地页」，前 8 条首页就能耗尽 AFFILIATE_MAX_LINKS 的解析/输出预算，
+ * 第 9 条真正可转的商品/活动页反而零解析。这里在消费预算前按「官方域白名单 +
+ * 商品/活动页形态」排除首页/纯域根；严格保留 item.jd.com、pro.jd.com/mall/active/...、
+ * item.taobao.com / detail.tmall.com、mobile.yangkeduo.com 等既有有效形态。
+ */
+export function isShopProductOrActivityPage(rawUrl: string): boolean {
+  try {
+    const url = new URL(rawUrl);
+    if (url.protocol !== "http:" && url.protocol !== "https:") return false;
+    const host = url.hostname.toLowerCase().replace(/\.$/, "");
+    if (!isShopHost(host)) return false;
+    const path = url.pathname.replace(/\/+$/, "").toLowerCase();
+    if (HOME_PATHS.has(path)) return false;
+    if (SHOP_PORTAL_HOSTS.has(host) && !PRODUCT_PATH_RE.test(path)) return false;
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /** 由落地页域名推断平台名；认不出返回空串 */
 export function shopPlatformOf(targetUrl: string): string {
   const host = safeHost(targetUrl);

@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import type { OAuthProvider } from "./oauth-config";
+import { safeNext } from "./safe-url";
 
 export const OAUTH_STATE_COOKIE = "zh_oauth_state";
 /** 写入与删除必须使用同一 path，否则浏览器不会删除 state cookie。 */
@@ -50,7 +51,11 @@ export function decodeOAuthState(raw: string, secret: string, now = Date.now()):
     if (!Number.isFinite(value.expiresAt) || value.expiresAt < now) return null;
     if (typeof value.nonce !== "string" || value.nonce.length < 16) return null;
     if (typeof value.next !== "string" || !value.next.startsWith("/")) return null;
-    return value;
+    const next = safeNext(value.next);
+    // safeNext 把非法目标一律回退到 "/"；而 "/" 本身是 start 路由生成的合法默认目标，
+    // 因此只拒绝「非 "/" 输入被归一成 "/"」的协议相对/编码绕过（如 //evil.com）。
+    if (next === "/" && value.next !== "/") return null;
+    return { ...value, next };
   } catch {
     return null;
   }

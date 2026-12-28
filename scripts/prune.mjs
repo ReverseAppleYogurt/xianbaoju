@@ -21,6 +21,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
+import { cutoffStamp } from "./prune-stat-events.mjs";
 
 const root = process.cwd();
 const file = path.resolve(root, process.env.DB_PATH ?? "data/zhxb.db");
@@ -31,19 +32,13 @@ if (!fs.existsSync(file)) {
   process.exit(1);
 }
 
-const pad = (n) => String(n).padStart(2, "0");
-// 与 src/lib/format.ts 的站点时区口径一致：容器 TZ 不一定是 Asia/Shanghai，
-// 用进程本地 new Date() 会让 cutoff 偏最多一天，进而误删当天记录。
-const offsetMatch = /^([+-]?)(\d{1,2})(?::?(\d{2}))?$/.exec((process.env.TZ_OFFSET ?? "").trim());
-const offsetMin = offsetMatch
-  ? (offsetMatch[1] === "-" ? -1 : 1) * (Number(offsetMatch[2]) * 60 + Number(offsetMatch[3] ?? 0))
-  : 8 * 60; // 默认 Asia/Shanghai = UTC+8
-const shifted = new Date(Date.now() - days * 86_400_000 + offsetMin * 60_000);
-const cutoff = `${shifted.getUTCFullYear()}-${pad(shifted.getUTCMonth() + 1)}-${pad(shifted.getUTCDate())} 00:00:00`;
+// 与 src/lib/format.ts / scripts/prune-stat-events.mjs 单一时区口径一致：
+// cutoffStamp 内部按 TZ_OFFSET > SITE_TZ(IANA/固定偏移) > UTC+8 解析，越界或非法回退 UTC+8；
+// 容器 TZ 不一定是 Asia/Shanghai，用进程本地 new Date() 会让 cutoff 偏最多一天。
+const cutoff = `${cutoffStamp(days).slice(0, 10)} 00:00:00`;
 // 用户操作审计保留 180 天（与 RETENTION.userOpLogDays 对齐），不随 30 天明细窗口缩短
 const opDays = 180;
-const opShifted = new Date(Date.now() - opDays * 86_400_000 + offsetMin * 60_000);
-const opCutoff = `${opShifted.getUTCFullYear()}-${pad(opShifted.getUTCMonth() + 1)}-${pad(opShifted.getUTCDate())} 00:00:00`;
+const opCutoff = `${cutoffStamp(opDays).slice(0, 10)} 00:00:00`;
 
 const sizeBefore = fs.statSync(file).size;
 

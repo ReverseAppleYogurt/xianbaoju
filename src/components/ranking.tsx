@@ -113,7 +113,7 @@ export default function Ranking({ initial, limit = 20 }: { initial: RankRow[]; l
           <>
             {visible.map((row, index) => (
               <li key={row.id}>
-                <Link href={`/p/${row.id}`} target="_blank" rel="noopener">
+                <Link href={`/p/${row.id}`}>
                   <span className={`rank-no${index < 3 ? ` r${index + 1}` : ""}`}>{index + 1}</span>
                   <b
                     className="prefix"

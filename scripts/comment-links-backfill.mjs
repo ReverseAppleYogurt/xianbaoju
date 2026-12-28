@@ -32,8 +32,10 @@ import { convertAffiliateLinks } from "../src/lib/affiliate.ts";
 import { isAllowedUrl } from "../src/lib/allowlist.ts";
 import { fetchCjx8Comments } from "../src/lib/cjx8-comment-fetch.ts";
 import { MAX_COMMENT_LINKS, trimCommentUrl } from "../src/lib/comment-links.ts";
+import { embeddedTargetOf } from "../src/lib/inbound-links.ts";
 import { parseIxbkComments } from "../src/lib/ixbk-comments.ts";
 import { stripTrackingParams } from "../src/lib/jd-union.ts";
+import { resolveShortLink } from "../src/lib/shortlink.ts";
 import { assertPublicUrlDeep } from "../src/lib/ssrf.ts";
 
 const argv = process.argv.slice(2);
@@ -204,6 +206,25 @@ async function fetchIxbkHtml(rawUrl) {
   throw new Error("重定向超过 3 跳");
 }
 
+/** 与 comment-link-store.ts 同口径：落地页两侧统一协议/80 端口/host 大小写，保留查询参数 */
+function normalizeLandingKey(raw) {
+  const cleaned = String(raw ?? "").trim();
+  if (!cleaned) return "";
+  let normalized = cleaned;
+  try {
+    const url = new URL(cleaned);
+    if (url.protocol === "http:" || url.protocol === "https:") {
+      url.protocol = "https:";
+      if (url.port === "80") url.port = "";
+      url.hostname = url.hostname.toLowerCase();
+      normalized = url.toString();
+    }
+  } catch {
+    /* 非 URL 输入沿用通用归一 */
+  }
+  return stripTrackingParams(normalized) || normalized;
+}
+
 const stats = {
   postsScanned: 0,
   pagesFetched: 0,
@@ -278,23 +299,56 @@ for (const sourceKey of selected) {
 
     // 整帖候选链接合并成一次转链（与入库同口径：未配置平台零请求）
     const uniqueUrls = [];
-    const seenUrls = new Set();
+    const keyToRaw = new Map();
     for (const t of targets) {
       for (const u of t.links) {
         const clean = trimCommentUrl(u);
         if (!clean) continue;
         const key = stripTrackingParams(clean) || clean;
-        if (seenUrls.has(key)) continue;
-        seenUrls.add(key);
+        if (keyToRaw.has(key)) continue;
+        keyToRaw.set(key, clean);
         uniqueUrls.push(clean);
       }
     }
     stats.linksFound += targets.reduce((n, t) => n + t.links.length, 0);
 
+    // 与 comment-link-store.ts 同口径：convertAffiliateLinks 会把 t.cn / 3.cn 短链与
+    // ?url= 中转页解析成官方落地页再交给 provider，结果的 rawUrl 是落地页而非原短链。
+    // 显式记录「落地页 → 原始输入键」的唯一映射，只在映射无歧义时归位，绝不串写。
+    const landingToKey = new Map();
+    const ambiguousLandings = new Set();
+    const recordLanding = (inputKey, landingUrl) => {
+      const landingKey = normalizeLandingKey(landingUrl);
+      if (!landingKey || landingKey === inputKey) return;
+      const prev = landingToKey.get(landingKey);
+      if (prev && prev !== inputKey) {
+        ambiguousLandings.add(landingKey);
+        landingToKey.delete(landingKey);
+        return;
+      }
+      if (ambiguousLandings.has(landingKey)) return;
+      landingToKey.set(landingKey, inputKey);
+    };
+    for (const [key, raw] of keyToRaw) recordLanding(key, embeddedTargetOf(raw));
+
+    const trackedResolve = async (rawUrl, signal) => {
+      const inputKey = stripTrackingParams(rawUrl) || String(rawUrl ?? "");
+      const resolved = await resolveShortLink(rawUrl, signal);
+      const finalUrl = String(resolved?.finalUrl ?? "").trim();
+      if (finalUrl && keyToRaw.has(inputKey)) recordLanding(inputKey, finalUrl);
+      return resolved;
+    };
+
     let results = [];
     if (uniqueUrls.length) {
       try {
-        results = await convertAffiliateLinks(uniqueUrls.join("\n"), { postId: Number(post.id) });
+        results = await convertAffiliateLinks(uniqueUrls.join("\n"), {
+          postId: Number(post.id),
+          resolveShortLink: trackedResolve,
+          // ?url= 中转页不在 sourceUrls 推导的 origins 内；仅把 embeddedTargetOf 解包出的
+          // 内层目标交给 affiliateExtraUrls 白名单筛后再转链。
+          extraUrls: [...keyToRaw.values()].map(embeddedTargetOf).filter(Boolean),
+        });
       } catch {
         results = [];
       }
@@ -303,10 +357,18 @@ for (const sourceKey of selected) {
     for (const result of results) {
       if (result.status !== "converted" || !result.targetUrl) continue;
       if (!isAllowedUrl(result.targetUrl, [])) continue;
-      const key = stripTrackingParams(String(result.rawUrl ?? "")) || String(result.rawUrl ?? "");
-      if (!resultByKey.has(key)) resultByKey.set(key, result);
+      const rawUrl = String(result.rawUrl ?? "");
+      const landingKey = normalizeLandingKey(rawUrl);
+      const inputKey = stripTrackingParams(rawUrl) || rawUrl;
+      const mappedKey =
+        (landingKey ? landingToKey.get(landingKey) : undefined) ??
+        (landingKey ? landingToKey.get(inputKey) : undefined);
+      const key = mappedKey ?? (keyToRaw.has(inputKey) ? inputKey : "");
+      // 歧义落地页不猜组；同一输入键先到先得，避免重复结果覆盖
+      if (!key || resultByKey.has(key)) continue;
+      resultByKey.set(key, result);
     }
-    const singleKey = seenUrls.size === 1 ? [...seenUrls][0] : "";
+    const singleKey = keyToRaw.size === 1 ? [...keyToRaw.keys()][0] : "";
 
     let postConverted = 0;
     let postWritten = 0;

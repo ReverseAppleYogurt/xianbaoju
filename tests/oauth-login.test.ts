@@ -98,6 +98,40 @@ test("state 往返、篡改、过期与非法字段", () => {
   assert.equal(decodeOAuthState("", secret, now), null);
 });
 
+test("decodeOAuthState 复用 safeNext：拒绝外域与编码绕过，保留合法站内相对路径", () => {
+  const secret = "unit-test-secret";
+  const now = 1_800_000_000_000;
+  const encode = (next: string) =>
+    encodeOAuthState(
+      { provider: "qq", next, expiresAt: now + OAUTH_STATE_TTL_MS, nonce: newOAuthNonce() },
+      secret
+    );
+  for (const bad of [
+    "//evil.com",
+    "///evil.com",
+    "//evil.com/path",
+    "/\\evil.com",
+    "/%2f%2fevil.com",
+    "/%2F%2Fevil.com",
+    "https://evil.com",
+    "/\u0000//evil.com",
+  ]) {
+    assert.equal(decodeOAuthState(encode(bad), secret, now), null, bad);
+  }
+  for (const good of [
+    "/",
+    "/favorites",
+    "/p/123?tag=100%",
+    "/favorites?from=login#top",
+    "/?next=/favorites",
+  ]) {
+    const state = decodeOAuthState(encode(good), secret, now);
+    assert.ok(state, good);
+    assert.equal(state!.next, good, good);
+    assert.equal(new URL(state!.next, "https://xianbaoju.com").origin, "https://xianbaoju.com");
+  }
+});
+
 test("第三方 uid 归一化与合成邮箱不回显 uid", () => {
   assert.equal(normalizeOAuthUid("  AB_12-9 "), "AB_12-9");
   assert.equal(normalizeOAuthUid("../admin"), "");
