@@ -979,3 +979,10 @@
 - **建议约束（人类落地）**：在 `deploy/scheduled-deploy.sh` 的 `DISK_LOW` 分支加入「备份目录预算」检查/只读报告（例如备份目录超过阈值时输出明确 FAIL 指引，或经审批后按保留份数与 0600 权限安全压缩/轮转最旧备份，绝不删最新备份与用户删除回滚点），并同步 `scripts/check-cd.mjs` 静态断言与负测；两文件均在 `trustFiles`，须先写 `trustRootApprovals` 条目并单独合并，禁止同提交自批。
 - **豁免风险**：低。仅扩大保守清理的可观测性与安全边界，不降低 `MIN_FREE_GB=12`、不放宽镜像/回滚保护；须防误删 `zhxb-user-delete-*` 与正在写入的 `.gz.tmp`。
 - **当前状态**：2026-12-27 人类已批准（审批 `49fbf19`），已落地于 `88457db`（`compact_backup_dbs` 仅压缩旧 `.db` 为 0600/999:999 `.db.gz`，不降 `MIN_FREE_GB=12`，配 4 条静态断言与 10 条负测）；CD `52198350137` success，生产 7 份 `.db.gz` 均 0600、磁盘 15870M；详见 BUG经验录第 146 章。
+
+## #59 CI 建议单：CD 单次 CSP 探针超时误回滚且真实 FAIL 未进 ::error::（2026-12-28，用户截图驱动；已落地）
+- **现象**：用户上传「[ReverseAppleYogurt/xianbaoju] Run failed: CD - master (9acc181) ... CD: All jobs have failed」截图，对应 CD `52249842788`（6m31s，`FAIL CSP header missing → ROLLBACK`）；同 SHA 重跑 `52251243183` 16s `DEPLOY_OK`。与原第 20.4 章（2026-11-15）同型复发，且最终 `::error::` 只报 `deploy_rc=2 collect_rc=0`，未带出 `FAIL` 行。
+- **根因层级**：流程 / 探针无重试 + 失败捕获取管道状态（root 信任脚本，须先有审批条目）。
+- **建议约束（人类落地）**：① CSP 探针由单次 `curl -sSI -m 5` 改 GET + 3 次有界重试（`--connect-timeout 3 --max-time 15` + `CSP_RETRY` 日志 + HTTP 200 且非空 enforce CSP，3 次全败仍 fail 回滚）；② `cd.yml` 用 `set +e` + `PIPESTATUS[0]` 捕获 deploy_rc，并在最终 `::error::` 带出 console 末条 `FAIL`；③ `check-cd.mjs` 同步补静态断言与可证伪负测。
+- **豁免风险**：低。仅增强瞬态健壮性与可观测性，`MIN_FREE_GB=12`、`fail→rollback→exit 2`、`tests/**` 既有断言与检查严格度均未放宽。
+- **当前状态**：2026-12-28 人类审批 `c8f7ca4`（#59，先单独提交推送），主体提交 `b1eb810` 已落地；`check-cd --self-test` 112/112、`check-guards` 19/19、`check-diff-scope --base c8f7ca4` 5/5；同 SHA CI `52315179500` / Docker `52315179466` / E2E `52315179406` / CD `52315878743` 全 success；生产 `.deploy-anchor=b1eb810`、`active=ciying-web-g|3001`、health 200，`scheduled-deploy.sh` 已带外同步（SHA256 `933ddd08…46a24`）。详见 BUG经验录第 151 章。

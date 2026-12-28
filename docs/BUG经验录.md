@@ -7614,3 +7614,40 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - **外循环与上线证据**：实现提交 `3a45f42`（43 文件 +1968/-121），HANDOFF 提交 `22393eb`，同 SHA 五路全绿：CI `52297621995`、`Docker` `52297622085`、`E2E` `52297622030`、`Security audit` `52297622144`、CD `52298151600` 均 success；CI 证据包 `artifacts/verify-20261228-124427.json`（mode=full/ok=true/failed=0/16 步全 0/environment.gitCommit=startedHead=endedHead=22393eb）；生产 `.deploy-anchor=22393eb`、`scheduled-deploy.last ok=1 window=95s`、`active=ciying-web-g|3001`、`127.0.0.1:3001/api/health=200`、`https://xianbaoju.com/api/health=200`，磁盘 `12G`（71%），`check-diff-scope --base 5cf2ddf` 44/44 PASS。
 - **残量/待人类**：与第 148 章 148.3 一致（站长平台验证与 sitemap 提交、CDN、standby 容器、旧 worktree/分支清理、`deploy/backup-env.sh`、DNS rebinding IP pinning、nginx 模板漂移）；`deploy/egress-guard.sh` 与 `deploy/logrotate-xianbaoju`、`scripts/auto-prune-activities.mjs`、`scripts/prune*.mjs` 不随 CD 上传，生产生效需维护窗口带外同步（备份 + `bash -n` + `docker compose config --quiet`）。
 
+
+## 一百五十一、CD 单次 CSP 探针误回滚与失败捕获掩盖：#59 有界重试和 PIPESTATUS（2026-12-28）
+
+### 151.1 现象与根因
+
+- **用户截图对应**：邮件「[ReverseAppleYogurt/xianbaoju] Run failed: CD - master (9acc181) ... CD: All jobs have failed / CD / deploy Failed in 6 minutes and 31 seconds」即 CD run `52249842788`（`workflow_run`，2026-12-28T07:40:41Z→07:47:19Z）；同 SHA 手动 `workflow_dispatch` 重跑 `52251243183` 16s `DEPLOY_OK`，证明非代码缺陷而是瞬态探针竞态。
+- **根因 A（误回滚）**：`deploy/scheduled-deploy.sh:349-350` 仅用单次 `curl -sSI -m 5 http://127.0.0.1/ | grep -qi '^content-security-policy:'` 判 CSP；切流瞬间 nginx reload 竞态导致 5.0s 超时，控制台仅得 `FAIL CSP header missing → ROLLBACK begin/done`，与第 20.4 章（2026-11-15 同类误回滚，建议「12×2s 或 3 次重试」一直未落地）同型复发。
+- **根因 B（真实 FAIL 被掩盖）**：`.github/workflows/cd.yml:334` 的 `) 2>&1 | tee "$evidence_dir/deploy-console.log" || deploy_rc=$?` 把管道当 `||` 左操作数豁免外层 errexit，且 `$?` 是管道状态而非子 shell 状态；GH Actions bash step 默认 `-eo pipefail`，外层未 `set +e` 时也会在 PIPESTATUS 赋值前提前退出。最终 `::error::` 只报 `deploy_rc=2 collect_rc=0`，真实 `FAIL CSP header missing` 只留在 artifact 里。
+
+### 151.2 实现口径（#59 人类审批，审批先于改动）
+
+- **审批先行**：`c8f7ca4` 仅在 `constraints.json` 的 `agentPathScope.trustRootApprovals` 追加 #59（files = `.github/workflows/cd.yml`、`deploy/scheduled-deploy.sh`、`scripts/check-cd.mjs`、`scripts/check-cd.negative.mjs`，2027-12-31 到期），单独提交并推送后才提交主体修复 `b1eb810`，禁止同提交自批。
+- **① CSP 探针**：`deploy/scheduled-deploy.sh:349-364` 改 GET + 3 次有界重试（`curl -sS -D - -o /dev/null --connect-timeout 3 --max-time 15 -w '\nCSP_HTTP=%{http_code}'`），用 `sed` 抽状态码、`grep -m 1 -i '^content-security-policy:'` 锚定冒号排除 Report-Only、去首尾空白判非空；成功写 `CSP_OK`、失败写 `CSP_RETRY` 诊断日志；`[ "$csp_ok" -eq 1 ] || fail "CSP header missing"` 仍在 `ACTIVE_FILE` 提交之前，3 次全败仍走 `fail→rollback→exit 2`，`MIN_FREE_GB=12` 与回滚语义未动。`set -euo pipefail` 下 curl/grep/sed 的预期非零全部 `|| true` 保护，避免绕过 rollback 直接退出。
+- **② 失败捕获**：`cd.yml:253` 增 `set +e`（关闭 GH 默认外层 errexit，内层仍 `set -euo pipefail`）；管道紧接下一行 `deploy_rc=${PIPESTATUS[0]}`；最终 `::error::` 从 `deploy-console.log` 用 `grep -E '^[0-9]{4}-...Z FAIL ' | tail -n 1` 提取 `console_last_fail` 并带出。
+- **③ 判定器**：`scripts/check-cd.mjs` 增 `deploy-csp-probe-retry`、`deploy-pipestatus-capture`、`deploy-console-last-fail` 三断言与 9 条可证伪负测；`failure-evidence-fail` 的 `failureCapture` 与 `GOOD`/`BAD_CASES` 同步从 `|| deploy_rc=$?` 迁到 `PIPESTATUS[0]`，`--self-test` 103→112/112。`scripts/check-cd.negative.mjs` 动态解析计数，无需改动。
+
+### 151.3 多角色分工、门禁与证据
+
+- **10 角色 9 契约**：3 Reader（runtime / workflow / guard）+ 2 文件独占 Coder + 2 独立 Validator + 1 Reporter + Root，`validate-agent-task --dir artifacts/agent-tasks/cd59-fix` 9/9 PASS。两位 Validator 做移除/退化变异→变红→逐字节恢复并核对 SHA256；其中 `cspOkIdx` 顺序需与实际脚本「先判 200+非空 CSP、后打 CSP_RETRY 日志」一致（两者都在循环体 `done` 前），Coder 实读后修正了规格与字面量的矛盾。
+- **行为证伪**：stub curl 前置 PATH 实测 CSP 探针三场景：首次 200+enforce → `CSP_OK attempt=1`；前两次 000 第三次成功 → 两次 `CSP_RETRY` 后 `CSP_OK`；三次无头或仅 Report-Only → `FAIL CSP header missing` exit 2；去掉 `[ -n "$csp_value" ]` 后 Report-Only 被误判 `CSP_OK`，证明非空 enforce 判定有效。cd.yml 最小 bash 片段验证 `deploy_rc=2` 且 `console_last_fail` 带出 FAIL；`set +e→set -e` 变异跳过证据回传判红。
+- **本地门禁**：`bash -n` 0（stderr 空）、`check-workflow-shell` 13/13、`check-cd` 67/67、`--self-test` 112/112、`check-cd.negative` 112/112、`check-guards` 19/19、`check-diff-scope --base c8f7ca4` 5/5、`check-constraints` PASS、`format:check` PASS。
+- **外循环与生产**：代码提交 `b1eb810`（3 文件 +102/-9），同 SHA CI `52315179500`（step15 放行证据门禁 success）/ Docker `52315179466` / E2E `52315179406` / CD `52315878743` 全 success；生产 `.deploy-anchor=b1eb810`、`scheduled-deploy.last ok=1 window=387s`、`active=ciying-web-g|3001`、health 200、磁盘 13.7G。因 `deploy/` 不随 CD 上传，带外同步 `scheduled-deploy.sh`（SHA256 `933ddd08738b0e154ab738b8b950e45f674ed59c001369ef6363123641946a24`、备份 `/srv/xianbaoju/.deploy-backup/20261228T144638Z/scheduled-deploy.sh`、`bash -n` 0、`BASELINE_INIT_OK files=436`）。证据：`20261012125003/artifacts/cd59-fix/`（`gates-local.txt`、`gh-runs.json`、`ci-jobs.json`、`wait-runs.mjs`）与 `artifacts/agent-tasks/cd59-fix/`。
+
+### 151.4 可迁移判据
+
+1. **切流后所有验收探针统一带重试窗口**（第 20.4 章建议拖了 43 天才因同型故障落地）：单次 HEAD + 5s 在 nginx reload 瞬态窗口必然偶发误回滚；重试仍需保留原失败语义（3 次全败照常 fail/rollback），不能改成「失败仅告警」。
+2. **CI shell 默认 `-eo pipefail` 与脚本内 `set -uo pipefail` 不是一回事**：要把管道结果交给后续证据收集逻辑，必须显式 `set +e` 并紧跟管道下一行取 `PIPESTATUS[0]`；`|| deploy_rc=$?` 既豁免 errexit 又取管道状态，失败原因容易被后续的「包未被消费」掩盖。
+3. **失败诊断要在 `::error::` 里带出真实末条 FAIL**：从 console 按时间戳 + `FAIL ` 过滤取末条（不能取全文件末行，否则拿到 ROLLBACK/WARN），否则邮件只有笼统错误码。
+4. **静态门禁的 needle 顺序必须跟真实脚本一致**：当「成功判定」写在「重试日志」之前时，不可照抄另一探针的 ordering；独立循环变量名（`csp_attempt` vs `attempt`）避免 `indexOf` 误命中既有 home 循环，并用 `stripComments` 防注释假绿。
+5. **信任根改动审批先于判定器**：#59 单独推送后才改 `cd.yml`/`scheduled-deploy.sh`/`check-cd.mjs`，`check-diff-scope --base c8f7ca4` 5/5 放行；`deploy/` 顶层不随 CD 上传已多次复发，生产生效必须带外备份 + install + `bash -n` + integrity baseline。
+
+### 151.5 未覆盖项 / 交人事项
+
+- CI `verify-evidence.zip` 未认证下载返回 401（job log 403），本轮放行依据 CI step15「放行证据门禁（四件套机器校验）」success + CD 生产落盘四 SHA 对齐；如需 JSON 证据包需在授权会话下载。
+- 生产新 CSP 探针仅经 stub curl 行为证伪，尚未经历一次真实部署触发的重试路径；后续 CD 日志若见 `CSP_RETRY` 即可实证。
+- 并发会话正在共享工作树写第 150 章（17:00 日报链接），本轮经验落在独立 `docs/exp151-cd59-csp-20261228` 分支，未触碰其活跃文件；是否并入 master 由人决定。
+- HANDOFF §1/§2 刷新与经验索引重算在独立分支完成（未在主线工作树执行，避免覆盖并发提交）。
