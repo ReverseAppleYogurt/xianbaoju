@@ -116,6 +116,62 @@ if [ "${free_gb:-0}" -lt "$MIN_FREE_GB" ]; then
   log "DISK_LOW conservative prune before build"
   docker builder prune -af >>"$LOG" 2>&1 || { log "FAIL docker builder prune"; exit 2; }
   docker image prune -f >>"$LOG" 2>&1 || { log "FAIL docker image prune"; exit 2; }
+  # #58: 仅在 prune 后仍低于 MIN_FREE_GB 时，保守压缩备份目录里的未压缩旧 .db。
+  # 只动白名单内、非最新、5 分钟前写入的 .db；绝不碰 .db.gz、不降阈值、不因单文件失败中断复核。
+  compact_backup_dbs() {
+    local backup_dir="$APP_DIR/backups" stat_line name f tmp before_mb after_mb freed_mb
+    if [ ! -d "$backup_dir" ] || [ -L "$backup_dir" ]; then
+      log "DISK_BACKUP_COMPACT file=- freed_mb=0 reason=backup-dir-unsafe path=$backup_dir"
+      return 0
+    fi
+    stat_line=$(stat -c '%a %u' -- "$backup_dir" 2>/dev/null || true)
+    if [ "$stat_line" != "700 999" ]; then
+      log "DISK_BACKUP_COMPACT file=- freed_mb=0 reason=backup-dir-perms stat=$stat_line path=$backup_dir"
+      return 0
+    fi
+    local -a names=()
+    mapfile -t names < <(
+      find "$backup_dir" -maxdepth 1 -type f \
+        -name 'zhxb-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.db' \
+        ! -name 'zhxb-user-delete-*' ! -name '*.gz.tmp' \
+        -printf '%f\n' | LC_ALL=C sort -r
+    )
+    if [ "${#names[@]}" -le 1 ]; then
+      log "DISK_BACKUP_COMPACT file=- freed_mb=0 reason=no-candidates count=${#names[@]}"
+      return 0
+    fi
+    # names 按文件名倒序，跳过最新一份（备份保留），再逐份检查时间戳与压缩产物。
+    for name in "${names[@]:1}"; do
+      f="$backup_dir/$name"
+      if [ -z "$(find "$f" -maxdepth 0 -type f -mmin +5 -print -quit 2>/dev/null)" ]; then
+        log "DISK_BACKUP_COMPACT file=$name freed_mb=0 reason=too-recent"
+        continue
+      fi
+      if [ -e "$f.gz" ] || [ -L "$f.gz" ]; then
+        log "DISK_BACKUP_COMPACT file=$name freed_mb=0 reason=gz-exists"
+        continue
+      fi
+      before_mb=$(df -BM -- "$backup_dir" | awk 'NR == 2 { gsub("M", "", $4); print $4 }')
+      tmp="$f.gz.$$.tmp"
+      if ( umask 077; gzip -1 -c -- "$f" > "$tmp" ) &&
+         chmod 600 -- "$tmp" &&
+         chown 999:999 -- "$tmp" &&
+         [ -s "$tmp" ] &&
+         gzip -t -- "$tmp" &&
+         mv -n -- "$tmp" "$f.gz" 2>/dev/null &&
+         [ ! -e "$tmp" ]; then
+        rm -f -- "$f"
+        after_mb=$(df -BM -- "$backup_dir" | awk 'NR == 2 { gsub("M", "", $4); print $4 }')
+        freed_mb=$(( ${before_mb:-0} - ${after_mb:-0} ))
+        [ "$freed_mb" -ge 0 ] || freed_mb=0
+        log "DISK_BACKUP_COMPACT file=$name freed_mb=$freed_mb"
+      else
+        log "DISK_BACKUP_COMPACT file=$name freed_mb=0 reason=compact-failed (original .db kept)"
+        rm -f -- "$tmp" 2>/dev/null || true
+      fi
+    done
+  }
+  compact_backup_dbs
   free_mb=$(df -BM / | awk 'NR == 2 { gsub("M", "", $4); print $4 }')
   free_gb=$(( ${free_mb:-0} / 1024 ))
   log "DISK_AFTER_PRUNE free=${free_gb}GB"
@@ -282,7 +338,13 @@ done
 [ "$code" = "200" ] || fail "front door health=$code"
 health=$(curl -s -m 5 "http://127.0.0.1:$STANDBY_PORT/api/health" 2>/dev/null || true)
 printf '%s' "$health" | grep -q '"ok":true' || fail "app health=$health"
-home=$(curl -s -o /dev/null -m 8 -w '%{http_code}' http://127.0.0.1/ 2>/dev/null || true)
+home=""
+for attempt in 1 2 3; do
+  home=$(curl -s -o /dev/null -m 8 -w '%{http_code}' http://127.0.0.1/ 2>/dev/null || true)
+  log "HOME_RETRY attempt=$attempt code=$home"
+  [ "$home" = "200" ] && break
+  sleep 2
+done
 [ "$home" = "200" ] || fail "home=$home"
 curl -sSI -m 5 http://127.0.0.1/ 2>/dev/null | grep -qi '^content-security-policy:' ||
   fail "CSP header missing"

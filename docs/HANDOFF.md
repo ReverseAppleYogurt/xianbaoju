@@ -64,7 +64,7 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 **当前阻断：无已授权代码阻断；以下仅待人工决策/动作，不在本轮授权范围**
 
 - trustRootApprovals 已有 17 条（15 条至 `2027-12-31`、2 条至 `2027-06-30`，无 `2026-12-31` 到期项）；后续新增审批仍需人类拍板；
-- ci-suggestions #57：`deploy/scheduled-deploy.sh` home 探针加有界重试（root 信任脚本，AI 未改）；#58：CD 保守 prune 不覆盖备份目录磁盘预算（root 信任脚本，AI 未改）；
+- ci-suggestions #57：`deploy/scheduled-deploy.sh` home 探针加有界重试；#58：CD 保守 prune 不覆盖备份目录磁盘预算；两条均已批准（49fbf19），落地见 146 章；
 - 生产磁盘已由备份压缩与统一 7 份轮转根治（2026-12-27 `aa47ee4` 上线后 `free=14568M` ≈ 14.2GB > `MIN_FREE_GB=12`，7 份 `.db.gz` 均 0600，`ciying-backup` healthy）；仍待评估：standby 容器不存在与 `/var/lock` 11 处脚本/9 个陈旧锁文件迁移；
 - 旧 worktree/分支破坏性清理；
 - 服务器 `deploy/scheduled-deploy.sh` 已于 2026-12-23 同步为 `3EB48F68...`（备份 `.deploy-backup/<ts>-sched/`），已完成；

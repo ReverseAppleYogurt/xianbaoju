@@ -7212,11 +7212,228 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 证据锚点 `9df6243`；docs 分支 `docs/exp140-share-qr-20261225` 基于 exp139 追加、未合并 master。
 - 残量/待人类：① 生产磁盘 11G 低于 CD `MIN_FREE_GB=12`，下次 CD 前需 prune；② `deploy/scheduled-deploy.sh` 重载瞬时竞态未加重试，留给人类建议单，AI 不擅改 root 信任脚本；③ 本章门禁结果见 `artifacts/share-buttons-20261225/exp140-gates.txt`。
 
+## 一百四十一、多角色续做待办全量收口：首轮 Validator 判阻塞的 digest 自抢占、旧备份压缩解磁盘死锁与 CD 指定 SHA 重跑（2026-12-26）
+> 用户指令「读取经验记忆，多角色agent，尽量多agent加速继续待办」。基线 `master=origin/master=9df6243`（与生产锚点一致），本轮代码主提交 `1828633`（36 文件 +1404/-153）、治理同步 `9324867`，docs 分支 `docs/exp141-backlog-20261226` 基于 `9324867` 按升序 append-only 追加本章（master 最大章号 140）。本章同时记录 User 长期规则「未覆盖项必须逐条附建议」在交付中的落地形态。
+
+### 141.1 开工三步与多角色契约
+- 开工先读全局/项目记忆 + `docs/EXPERIENCE-INDEX.md` → `AGENT-CODING-STANDARD.md` v3.1 + `docs/HANDOFF.md` + `docs/INDEX.md` + `AGENTS.md` + `constraints.json`；现场跑 `handoff-status --check`（记录落后 5 提交）、`check-constraints`（PASS，4 条既有 warn）、`experience-index --check`（0）、`validate-agent-task --self-test`（14/14）。
+- 先把 `docs/exp139-audit-20261224@979768c` 与 `docs/exp140-share-qr-20261225@3edcb9a` cherry-pick 进 master（真实差异仅 docs 两文件，`merge-base=36b3087`；`master..branch` 的 -1016 行是误读），`experience-index --check` 变为 132 章 / 55 建议，再由 Root 追加第 57 条建议并 `--write` 为 132 章 / 56 条。
+- 契约目录 `20261012125003/artifacts/agent-tasks/backlog-20261226-readers/` 8 份（Reader×8）、`.../backlog-20261226-fixes/` 18 份（9 组 Coder↔Validator 互指，另 1 组为 Validator 判阻塞后的不同 agent 补修对）；`validate-agent-task.mjs --dir` 两目录均 `RESULT failed=0`。8 路 Coder 文件独占并行，5 分钟级全部回报；Validator 与 Coder 不同 agent，只读 + 执行校验命令。
+
+### 141.2 八路 Reader 只读扫描与证伪
+- 数据/转链：JD `src/lib/jd-union.ts` 与 PDD `src/lib/pdd-union.ts` 限流仅退避 100ms 重试一次即掉链（TB 已有 `waitTbUnionSlot`）；`src/lib/tb-union.ts` 抓页 `AbortSignal.timeout(config.timeoutMs)` 覆盖整轮 deadline；评论多路转链落地页回写可能丢失（本轮未修，留待后续契约）；热力 total/grid 被 2 万行截断（P3，未修）。
+- Web/后台：`purgeDemoAction` 无幂等闸与审计；`createPostAction` 的 channelId/price 与 `addAdAction` 的 position 校验缺口；登录已登录分支忽略安全 `next`；页脚群入口依赖 `groupLink` 与合规口径不一致；四处 `channel_color` 裸内联样式；`favorites/low-price/admin` 仍有 6 处同类残留（见 141.7 残量）。
+- 脚本/部署：`scripts/backup.mjs` 轮转按 `.endsWith(".db")` 会误删 `zhxb-user-delete-*.db`；隐私页披露 30 天与实际保留 7 份不一致；`soak/rotate-secrets/restore/e2e-server` 的数据残留与换行/fail-closed 缺陷；`health-cron.sh` 令牌临时文件无 trap、`worker/health-cron` awk 未去 `\r`、`prune-noimage-cron.sh` 未检 `docker cp` 失败；三条日报先查后写幂等标记且 `failed>0` 仍返回 0。
+- 治理/生产：HANDOFF §1/§2 漂移（记录 `8f321e9`/锚点 `2446792`/审批 16 条，实际 `9df6243`/锚点 `9df6243`/审批 17 条）；生产 `/` 可用 11571M（约 11GiB）< CD `MIN_FREE_GB=12`，主因 `/srv/xianbaoju/backups` 6 份日备约 11G；`/var/lock` 仍有 11 处脚本与 9 个锁文件；无 standby 容器；测试基线 `pretest 105/105 + test 1012/1012`（本轮前为 986/986），历史上一次 106/105/1 异常两次未复现、不强行归因；`test:contract` 无 `.next/BUILD_ID` 时 0/41 属前置构建缺失，非用例回归。
+
+### 141.3 九组 Coder/Validator 修复清单
+- 后台组：`purgeDemoAction` 读 `channels_meta.demo_purged` 命中即审计后安全返回；`createPostAction` 校验 `channelId` 正安全整数且频道存在、`price` 有限非负；`addAdAction` position 限 1..50 整数；收藏动作写前查 published 帖。
+- Web 组 A：已登录 `/login` 改 `redirect(safeNext(sp.next) === "/" ? "/favorites" : safeNext(sp.next))`；页脚 `groupQrImageSrc || isGroupNumber || groupLink` 任一成立即渲染站内 `/about/group`「扫码进群」并过滤 `groupLink` 外链。Web 组 B：四处 `channel_color` 统一 `safeColor()`。
+- 联盟组：`jd-union.ts` 新增 `waitUnionSlot`（40ms 轮询、上限 `min(1000ms, timeoutMs)`、`qps<=0` 立即失败、成功后扣槽），`pdd-union.ts` 复用并删旧 `backoff`；`tb-union.ts` 用本地镜像 `combineAbortSignals` 将 `deps.signal` 与每跳共享的 `config.timeoutMs` 组合，解码上限改用 `MAX_TEXT_BYTES`（2MB）。
+- 备份组：`scripts/backup.mjs:58` 轮转白名单 `^zhxb-\d{4}-\d{2}-\d{2}(?:[_-].*)?\.db$`（与 `scripts/backup-drill.mjs:39` 一致）；`src/lib/data-retention.ts` `backupDays 30→7`，隐私页改为「只保留最近 7 份（约 7 天）」，不扩大磁盘占用。
+- 运维组：`soak.mjs` umask 077 + 0700/0600 + 退出/信号清理；`rotate-secrets.mjs` 断言 4 字段全命中且保留原换行，否则 fail-closed；`restore.mjs --force` 先删目标再 rename 并清理 tmp；`e2e-server.mjs` 用 better-sqlite3 在线备份替代主库 copy 并强制同步 static/public。
+- 部署组：`health-cron.sh` 加 `trap 'rm -f "$HDR"' EXIT`、两脚本 awk `sub(/\r$/,"")`、`prune-noimage-cron.sh` 改 `set -eu` 且 `docker cp` 失败即退出；三条 digest 脚本改为发送前原子占位（见 141.4）。测试纯追加 26 例，`tests` 0 行删除，`package.json`/`constraints.json`/trustFiles 0 改动。
+
+### 141.4 Validator 首轮判阻塞：digest 自抢占与租约修复
+- 独立 Validator（`bl-v8-deploy`）对原修复判 `pass=false`：`deploy/digest/send-digest.mjs` 的非 `--force` `claimRun` 写 `detail='running'` 却用 `ON CONFLICT ... DO UPDATE ... WHERE digest_runs.sent = 0`，而自身占位正是 `sent=0`，重叠实例第二次 UPSERT 仍 `changes=1` 并会重复群发；新增测试仅正则匹配未暴露该竞态。
+- 派发不同 agent 补修对（`bl-c9-digest-fix` ↔ `bl-v9-digest-fix`）：新增常量 `RUN_LEASE_MINUTES=5`，条件改为 `sent = 0 AND detail = 'running' AND created_at < clock.ago(5)`；完成态 `detail` 非 `running`（含 `sent=0,failed>0`）不可被抢占；`--force` 仍无条件覆盖。两条 QQ 日报在发送外层加 try/catch，异常时按 `WHERE k=? AND v=?` 仅释放自身占位并重抛（退出码 1），保留 `DIGEST_SOURCE=manual` 幂等键与脱敏。
+- 独立复验用临时 SQLite 夹具实跑：首次 true → 租约内 1/4 分钟 false 且 `created_at` 不变 → 6 分钟超时 true 并刷新 → 7 分钟再 false → `sent=3`/`sent=0,failed=2`/`detail=no-content` 均 false → `--force` true（`CLAIM_FIXTURE_OK scenarios=5`）；本地 HTTP stub 子进程验证异常释放自身占位、随后恢复发送、manual 不占 cron 键，日志无 token；复核 `pass=true`。
+
+### 141.5 本地门禁与远端同 SHA 证据
+- 本地：`npm test` pretest 105/105 + test 1012/1012（合计 1117/1117，+26）；`typecheck` 0、`lint` 0 errors/4 既有 warn、改动 30 个可格式化文件 `prettier --check` 0、`check-constraints` PASS、`check-test-imports` 0、`check-test-coverage` 0、`check-diff-scope --base 9df6243` 37/37 pass（需把 git 目录加入 PATH，否则脚本静默 rc=2）、`experience-index --check` 132 章/56 建议、`git diff --check` 0。本地 `check-docs-structure` 在主 checkout 仍因缺 7 个 gitignored 历史 artifacts 判红，干净 worktree 按设计 SKIP→PASS，不伪造证据。
+- 推送 `9324867`（第一次 push 成功；随后 `ls-remote/fetch` 出现 `Recv failure: Connection was reset`，属 GitHub 间歇连接问题，不据此改代码判断）。同 SHA 远端：CI `51901930915`、Docker `51901930803`、E2E `51901930812`、Security `51901930820` 全 success；CI 证据包 `verify-20261226-051859.json`：`mode=full`、`ok=true`、`summary.failed=0`、16/16 步、`environment.gitCommit=startedHead=endedHead=9324867`。
+- 首次 CD `51902321010` 失败：日志 `DISK_PREFLY free=11GB min=12GB` → `DISK_LOW conservative prune before build` → `DISK_AFTER_PRUNE free=11GB` → `FAIL disk free 11GB < 12GB after conservative prune`，与 141.2 生产盘点一致，非代码/探针问题。
+
+### 141.6 旧备份压缩解磁盘死锁与 CD 重跑
+- 先只读盘点：`/srv/xianbaoju/backups` 有 6 份日备（12-21 两份、12-22～12-25 各一份，约 1.7–2.0GB/份，总 11G）；`docker image prune -f` 回收 0B（镜像均为 active/rollback/base/napcat，不可删）。
+- 取舍：不删除任何备份，改为对 5 份旧备份执行 `sudo -n gzip -1 -f`（保留最新 12-25 未压缩供 `backup-drill` 使用），权限仍 0600；`gzip -t` 用 `sudo -n bash -c` 校验 5/5 `GZIP_OK`。注意 ubuntu 普通用户因 backups 目录 0700 做 glob 会报 `No such file or directory`，必须用 `sudo -n bash -c` 或 `sudo -n ls`。磁盘 `11571M → 17561M`（约 11GiB→17.1GiB），压缩后每份 568–638MB。
+- 以 `workflow_dispatch` 指定 SHA `9324867...` 重跑 CD `51903461409` success：`DISK_PREFLY free=17GB min=12GB`、`DEPLOY_START active=ciying-web-g:3001 standby=ciying-web:3000`、`DEPLOY_OK sha=9324867 window=124s active=ciying-web:3000`、`RESULT: PASS`、`ANCHOR_SYNC_OK sha=9324867`；生产 `.deploy-anchor HEAD=9324867 DEPLOYED_AT_UTC=2026-12-26T05:40:21Z`、`scheduled-deploy.last ok=1`、部署后磁盘 14800M（约 14.5GiB）。
+- 切流后第一次探测 8s 超时 000，nginx error.log 仅 `signal process started`，随后连续 5 次 active 3000 与公网 `/api/health` 均 200；与 140.5 的重载瞬态竞态同型，证据叙事仍区分「间接佐证」与「日志直接证明」。建议单 #57 已在 `docs/ci-suggestions.md` 追加。
+
+### 141.7 可迁移判据
+1. 独立 Validator 首轮 `pass=false` 必须当门禁：先回滚/补修再换不同 agent 复验，不能拿 Coder 自报或纯源码正则断言当运行时证明；本轮 SQLite 夹具实跑 `claimRun` 才关闭竞态。
+2. 幂等/租约 SQL 的 `ON CONFLICT DO UPDATE ... WHERE` 不得用本次写入自身会满足的值做抢占条件（如 `sent=0` 匹配自己写的 `sent=0`）；应用 `detail='running'` + `created_at` 租约时间窗与成功/完成态排除，并保留 `--force` 显式覆盖。
+3. 磁盘不足且主要是历史备份时，优先「压缩旧份 + 保留最新未压缩」而非删除；校验压缩包必须提权执行（目录 0700 会让普通用户 glob 假阴性），并在部署后用 `df` 与 `gzip -t` 双证据落盘。
+4. CD 失败先读日志区分两类：`FAIL disk free ... after conservative prune` 是磁盘预检；`home=000` 同秒 `nginx -s reload` 且 nginx 无 upstream 报错是重载瞬态；前者清磁盘后重跑，后者不擅改 root 信任脚本而走建议单。
+5. 并行 Coder 必须文件独占、各自配独立 Validator、互不触碰 trustFiles/`package.json scripts.test`/既有测试断言；测试仅追加到已注册入口，新断言数由 `npm test` 前后计数核对（本轮 1091→1117）。
+6. 本地 Windows 上把多个门禁串进子 `powershell -File` 并嵌套调用 `npm.cmd` 会卡住（`node.exe` 空命令行挂起），改为直接调用 + 输出重定向到文件并分段执行；`check-diff-scope --base` 需显式把 PortableGit 加入 PATH。
+7. 文档章节先 cherry-pick 在飞 docs 分支再写新章（append-only、章号升序），索引只由 `experience-index --write` 生成；HANDOFF §1 用 `handoff-status --write` 刷新，§2 人工同步生产锚点/审批数/磁盘与建议单状态。
+8. 放行核对仍按四件套：同 SHA CI/Docker/E2E/Security + CD 证据包（`mode=full`、`ok=true`、`failed=0`、`gitCommit=startedHead=endedHead`、CD 日志五处 SHA 一致）+ 生产 `.deploy-anchor` 与 `/api/health`，并把中间失败（CD 磁盘失败、切流瞬态）写进交付而非隐去。
+
+### 141.8 证据与残量
+- 证据（临时脚本区 `20261012125003/artifacts/backlog-20261226/` 目录）：gates-local、diff-scope、test.out、gh-runs/gh-detail、gh-ci-evidence 及解包的 CI 证据、cd-fail-51902321010.log、cd-success-51903461409.log、acceptance-summary；另 `20261012125003/artifacts/agent-tasks/backlog-20261226-readers/`（8 契）与 `.../backlog-20261226-fixes/`（18 契）。
+- 分支：代码与文档已进 `origin/master@9324867`；docs 分支 `docs/exp141-backlog-20261226`（worktree `xbj-exp141-backlog-20261226`）仅追加本章，未合并 master。
+- 残量/待人类（每条附建议，按用户 2026-11-11 规则）：① `deploy/` 改动不随 CD 上传，建议维护窗口 `scp` 同步并 dry-run；② #57 重载瞬态与 trustRootApprovals 中 #37/#39/#42/#43/#44/#47/#51/#53/#56 需人类审批后落地，备选维持现状失败时指定 SHA 重跑；③ 生产 `/var/lock` 11 处脚本/9 个陈旧锁与无 standby 容器，建议维护窗口迁移 lock 到 root-owned 目录并确认蓝绿热备；④ 淘宝 1.66 万直转 + 11 万短链未回填、联盟结算对账，建议先分批直转，短链待出口 IP 反爬解除后再评估；⑤ 6 处残留 `channel_color`（favorites/low-price/admin）与评论多路转链回写/热力 total 截断，建议下轮各立独立契约并配夹具测试；⑥ 旧 worktree 与已合并分支清理仍待人类决定。
+---
+
+## 一百四十二、首页排行移到分享上方 + 扫码直达站点二维码：零依赖 QR 编码器、独立解码验收与冒烟断言错位（2026-12-26）
+
+> 用户指令「把首页排行放到分享上面，分享加一个二维码扫码就能让浏览器、微信、qq 之类的直接登录 https://xianbaoju.com/」。代码证据锚点 `9c76a00`；docs 分支 `docs/exp142-home-rank-share-20261226`（独立 worktree `xbj-exp142-home-rank-share-20261226`，基于 master `9c76a00`）。
+
+### 142.1 多角色契约与开工核对
+
+- 开工三步照做：`AGENT-CODING-STANDARD.md` v3.1、`docs/HANDOFF.md` / `docs/INDEX.md` / `AGENTS.md` / `constraints.json`、经验索引与同类章 140；现场 `check-constraints` PASS、`experience-index --check` PASS。**HANDOFF §1 快照停在 `1828633`，现场 HEAD 为 `9324867`，以现场命令为准**。
+- 3 路只读 Reader（首页布局、二维码与 CSP、测试与功能地图）→ 4 组独立 Coder/Validator 配对（QR 编码、页面重排、测试、smoke/文档），契约 `artifacts/agent-tasks/home-rank-share-20261226/` 共 8 份，`validate-agent-task.mjs --dir` `RESULT files=8 failed=0`； Validator 判 `v4-smoke-docs` pass=false 后另派不同 agent 组成补修对 `home-rank-share-20261226-fix/`（2 份，`failed=0`），独立复验 pass=true。两组契约终态均已收口（`done`/`validated`）。
+
+### 142.2 零依赖 QR 编码器与 CSP 合规
+
+- 仓库无二维码库且 CSP 为 `img-src 'self' data:` / `connect-src 'self'`，浏览器侧调用外部二维码 API 会被拦截；新增 npm 依赖会触发 `ci.yml` 的 `npm audit` 阻断。故零新增依赖实现 `src/lib/site-qr.ts`：ISO/IEC 18004 Model 2 字节模式编码器，支持版本 1–10 与 L/M/Q/H，含 GF(256) 0x11D Reed-Solomon、按块交织、8 掩码惩罚择优、BCH(15,5) 0x537/0x5412 格式信息与版本 7–10 的 BCH(18,6) 版本信息；手写 UTF-8 编码，不使用 Buffer/btoa/TextEncoder，SSR 与单测均可直接 import。
+- 固定导出 `SITE_QR_URL = "https://xianbaoju.com/"`、`encodeQrMatrix`、`buildSiteQrSvg`、`siteQrDataUrl`（`data:image/svg+xml,${encodeURIComponent(svg)}`）。默认 `https://xianbaoju.com/`（22 字节）落在版本 2（25×25）、ECC=M、掩码 6、quiet zone 4，单块 16 个 RS 校验码字。
+- `src/components/site-qr-card.tsx` 为 Server Component，嵌在分享面板内（非独立 panel），用 `<img src={siteQrDataUrl()} alt="扫码打开线报局首页" width={160} height={160} loading="lazy" />` 与 `eslint-disable-next-line @next/next/no-img-element`；另给明文 `<a href="https://xianbaoju.com/">` 作为可读直达入口。不复用 `.panel-title`、不复用群二维码 alt、不替换 `public/group-qr.jpg`（避免 `tests/contact-channels.test.ts` 既有断言回归）。
+
+### 142.3 右栏顺序与 E2E 选择器隔离
+
+- `src/app/(site)/page.tsx:170-188` 的 `.home-rail` 新顺序：`<Ranking initial={rank.slice(0, 10)} limit={10} />` → `<Link href="/rank/1h" className="rank-more">` → `<section className="panel share-panel" aria-label="分享本站">`（`.share-panel-title` + 原 `ShareBar` 5 按钮 + `<SiteQrCard />`）→ `<GroupQrCard />`。`rank-more` 紧跟 Ranking，未拆散；`src/app/globals.css:2640-2666` 追加 `.share-qr-site` 系列样式，未覆盖 `.home-rail` / `.panel-title` / `.share-panel-title` / `.share-qr` 既有规则。
+- `.home-rail` 内 `.panel-title` 仍仅来自 `ranking.tsx:82`（「热门排行」），保住 `e2e/home.spec.ts:26` 的 strict mode 唯一性断言（沿用 140.4 教训）。
+
+### 142.4 测试与独立 Validator 拦截
+
+- `tests/site-qr.test.ts` 7 用例（URL 常量、版本 2 方阵与定位/时序图形、独立 BCH 格式信息、SVG/data URL 安全、边界与确定性），经 `tests/migrations-expiry.test.ts:11` side-effect import 进入 `npm test`（不改 `package.json` 信任根）；`tests/share-buttons.test.ts` 末尾纯追加 2 例（右栏源码顺序、SiteQrCard 契约）。
+- 独立 Validator `v1-qr` 不信任编码器自检，另写独立解码器 `artifacts/home-rank-share-20261226/independent-qr-decoder.mjs`：从 SVG `<path d>` 解析矩阵 → 剔除 quiet zone → 读格式信息 → 反掩码 → 反交织 → RS 伴随式全 0 → 字节模式还原，7 组输入（含 L/M/Q/H 与自定义 size/margin）全部精确还原 `https://xianbaoju.com/`，`VERDICT: INDEPENDENT_DECODE_PASS`。
+- **Validator 关键拦截**：`v4-smoke-docs` 判 pass=false——`scripts/smoke.mjs` 新增断言误以为 `data:image/svg+xml` 解码后含明文 `https://xianbaoju.com/`，实际 URL 被编码进 QR 矩阵，SVG 文本并无明文，断言必然失败。另派 `coder-smoke-fix` ↔ `validator-smoke-fix` 补修为：断言解码后 SVG 含 `<svg ` / `aria-label="扫码打开线报局首页"` / `<path `，并断言 `<a href="https://xianbaoju.com/"` 明文直达链接；独立复验 `ALL_PASS`。
+
+### 142.5 门禁、CI/CD 与生产真机验收
+
+- 本地：`npm test` 1019/1019 + pretest 107/107、`npm run typecheck` 0、`npm run lint` 0 errors/4 既有 warn、`check-constraints` PASS、`check-diff-scope --base 9324867` 9/9 pass、`check-test-coverage` 98/98 可达、`check-test-imports` 违规 0、改动 9 文件 prettier 0、`git diff --check` 0。
+- 远端同 SHA `9c76a00`：CI `51941501415` / Docker `51941501366` / E2E `51941501367` / Security `51941501397` 全 success；CI 证据包 `verify-20261226-113219.json` `mode=full / ok=true / summary.failed=0 / 16 步 / gitCommit=startedHead=endedHead=9c76a00`。CD `51941904505` success（window=94s、`active=ciying-web-g|3001`），生产 `.deploy-anchor` `HEAD=9c76a00... DEPLOYED_AT_UTC=2026-12-26T11:43:13Z`、scheduled-deploy `ok=1`、health 200、部署后磁盘 13636M（≥12G）。
+- 真机 SSR `https://xianbaoju.com/` 验收（`prod-accept.mjs` → `LIVE_ACCEPT_PASS`）：`rankIdx=114391 < shareIdx=117426 < groupIdx=124734`、5/5 `data-share`、群二维码 alt 与站点二维码 alt 各 1、`<a href="https://xianbaoju.com/">` 命中；从线上 HTML 提取 SVG data URL 交给独立解码器，`version=2 / ecc=M / mask=6 / allSyndromesZero=true / decodedUrl=https://xianbaoju.com/`。
+
+### 142.6 可迁移判据
+
+1. 无二维码库且 CSP 收紧时，纯函数自包含 QR Model 2 编码器 + `data:image/svg+xml` 是零依赖、零外链、可单测的最优解；固定站点 URL 直接编码为常量，不依赖 `NEXT_PUBLIC_*`（构建期变量漂移不影响扫码目标）。
+2. 二维码把文本编进矩阵而非 SVG 文本；冒烟/E2E 断言只能查 SVG 结构（`<svg` / `<path` / `aria-label` / `alt`）与明文 `<a href>`，不能期待 `decodeURIComponent(dataUrl)` 含目标 URL。
+3. 新卡片继续遵守 140.4 的选择器隔离：`.home-rail` 内新面板标题用 `.share-panel-title` 等非 `.panel-title` 类名，排序只动 DOM 兄弟节点顺序，不动 `rank-more` 与既有断言。
+4. 二维码正确性不能只靠编码器自检与结构单测；独立解码器（解析 SVG → 格式 BCH → 反掩码 → 反交织 → RS 伴随式 → 字节模式还原）加线上 HTML 实测，才能证明「扫码直达指定 URL」而非仅「渲染了一个方块」。
+5. 多角色 Validator 判 pass=false 后必须换不同 agent 组成补修对并独立复验；本轮 `smoke` 断言错位由 Validator 在生产前拦住，避免 CD 后回滚。
+
+### 142.7 证据与残量
+
+- 证据（临时脚本区 `artifacts/home-rank-share-20261226/`）：`gh-runs.txt`、`verify-evidence.zip`（内含 `verify-20261226-113219.json`）、`prod-status.txt`、`prod-ssr.html`、`prod-accept.mjs`/`prod-accept.txt`、`independent-qr-decoder.mjs`/`independent-decode-output.txt`；角色契约 `artifacts/agent-tasks/home-rank-share-20261226/`（8 份）与 `home-rank-share-20261226-fix/`（2 份）。
+- 残量/待人类：① 本章 docs 分支未合并 master（按惯例留人决定）；② 本机真实 `node scripts/smoke.mjs` 因无 `next build` 产物无法端到端跑（CI 与生产真机 SSR 已替代验收）；③ 生产磁盘 13636M，后续 CD 仍需关注 `MIN_FREE_GB=12`；④ `deploy/scheduled-deploy.sh` home 探针重载瞬态竞态建议单 #57 待人类审批。
+---
+
+## 一百四十三、便捷分享与自动识别失效/重复帖子：纯函数复用、共享筛选条泄漏与 GitHub API 推送（2026-12-26）
+
+> 用户指令「帮我再多加一些方便操作和分享的方案，还有自动识别失效、重复的帖子」。代码证据锚点 `5b65332`（与本地 `a3a8ec1` 树 SHA `50f2547` 一致）；docs 分支 `docs/exp143-ux-dedupe-20261226`（独立 worktree `xbj-exp143-ux-dedupe-20261226`，基于 master `5b65332`）。
+
+### 143.1 多角色契约与开工口径
+
+- 4 路只读 Reader（UI/分享、失效、重复、测试门禁）→ 5 组独立 Coder/Validator 配对（分享扩展、纯函数库、详情页、列表筛选、测试文档），契约 `artifacts/agent-tasks/convenience-dedupe-20261226/` 共 10 份，`validate-agent-task.mjs --dir` `RESULT files=10 failed=0`；Validator 拦截后另派 2 组不同 agent 补修对 `convenience-dedupe-20261226-fix/`（4 份，`failed=0`），全部终态 `done`/`validated`。
+
+### 143.2 便捷操作与分享方案
+
+- `src/lib/post-share.ts`（纯函数）复用 `SITE_QR_URL` / `siteQrDataUrl`，`postShareUrl(id)` 只接受正整数并生成 `https://xianbaoju.com/p/<id>`，`buildSystemShareText` 仅放行 http/https，`postQrDataUrl(id)` 出 `data:image/svg+xml,`。
+- `src/components/post-share-extras.tsx`（`"use client"`）挂在详情页 `ShareBar` 之后、收藏表单之前：①「系统分享」调 `navigator.share`，`AbortError` 静默，不支持/失败降级复制 `标题 + 链接`（clipboard + textarea 降级，1600ms 反馈与定时器清理）；②「扫码分享」点击展开 144×144 帖子二维码（`<img alt="扫码打开本条线报">`），SSR 首帧仅输出 `aria-expanded="false"`。
+- 列表 `Feed` 的 ⋯/右键菜单新增「分享这条」（系统分享 / 复制 `${origin}/p/${id}` 降级 + toast）。所有新入口一律用 `data-post-share`，**绝不新增 `data-share`**，保住 `scripts/smoke.mjs` 对首页/详情页恰好 5 个 `data-share` 的断言。
+
+### 143.3 自动识别失效与重复帖子
+
+- 失效识别复用现成数据库列（`expires_at` / `expiry_confidence` / `invalid_score` / `invalid_reason`）与每日 `scripts/score-post-validity.mjs` 打分，不再靠前端 90 天启发式猜：`src/lib/post-validity-display.ts` 的 `isPostInvalid`（`invalid_score>=50` 或高置信过期）与 `describeInvalidReason`（按 `invalid_reason` 逗号顺序映射 `source_dead`/`expired`/`comment_dead:N`/`stale`/`no_image`）被 `Feed` 与详情页共同消费，列表角标带原因 title、详情页展示「自动识别：<原因>」。
+- 重复识别分两层且不改入库不变量：`src/lib/dedupe-display.ts` `detectDisplayDuplicates` 在同批 ≤50 条列表上以阈值 0.90（比入库 0.82 保守）+ 价格差>15% 闸门标注「疑似重复」；`src/lib/similar-posts.ts` `findSimilarPosts` 在详情页用 `getSimilarTitles(title,60)` + `similarity>=0.82` 给出「相似线报」及相似度百分比。
+- 筛选五处同改：`src/lib/post-filters.ts` 增 `showExpired`（SQL 层 `includeExpired` 透传至 `listPosts`）与 `hideDuplicates`（客户端降噪），`FilterBar` 增两个无 JS GET checkbox；首页/频道/搜索三页全部透传。`hideDuplicates` 按连通分量每组保留 1 条代表帖、置顶帖始终保留，不回写 `items`、不影响 `mergeFeedItems` 与分页 `total`。
+
+### 143.4 Validator 三处拦截与补修
+
+1. `v5` 判 pass=false：`scripts/smoke.mjs` 误断言 SSR 含 `alt="扫码打开本条线报"`，而二维码默认折叠、仅点击后渲染。补修为断言 `aria-expanded="false"` 与两个 `data-post-share`，并在功能地图注明点击后才渲染；独立复验用真实组件 SSR 渲染 + 负向对照全绿。
+2. `v4` 发现 `FilterBar` 为首页/频道/搜索三页共享，但频道页与搜索页未透传两个新开关，勾选无效；补修四链路（SearchParams 类型 → parsePostFilters → listPosts includeExpired → Feed hideDuplicates），9 组算法用例与四链路静态断言全过。
+3. `v4` 同时指出 `hideDuplicates` 原实现隐藏重复组全部成员；补修为每组保留 1 条代表帖（置顶帖不隐藏）。
+
+### 143.5 门禁、CI/CD 与生产真机验收
+
+- 本地：`npm test` 1028/1028 + pretest 107/107、`typecheck` 0、`lint` 0 errors/4 既有 warn、`check-constraints` PASS、`check-test-coverage` 99/99 可达、`check-test-imports` 违规 0、21 文件 prettier 0、`git diff --check` 0、`check-diff-scope --base 9c76a00` 21/21 pass；`package.json scripts.test` 与基线逐字一致。
+- 远端同 SHA `5b65332`：CI `51948243784` / Docker `51948243772` / E2E `51948243769` / Security `51948243725` 全 success；CI 证据包 `verify-20261226-123343.json` `mode=full / ok=true / failed=0 / 16 步 / gitCommit=startedHead=endedHead=5b65332`；CD `51948596626` success（window=85s、`active=ciying-web|3000`）。生产 `.deploy-anchor`=`5b65332`、`DEPLOYED_AT_UTC=2026-12-26T12:43:10Z`、health 200、磁盘 12469M（≥12G）。
+- 真机 `prod-accept.mjs` → `PROD_ACCEPT_PASS`：首页含 `showExpired`/`hideDuplicates` 两个 checkbox、排行在分享前、5/5 `data-share`、站点与群二维码各 1；详情页 `/p/601648` 5/5 `data-share`、两个 `data-post-share`、`aria-expanded="false"`、「系统分享」「扫码分享」均在；`independent-qr-decoder-lib.mjs` 独立解码 `postQrDataUrl(586894)` 精确还原 `https://xianbaoju.com/p/586894`（version=3/ecc=M/RS 伴随式全 0）。
+
+### 143.6 GitHub HTTPS 端口阻断时的 API 推送（新坑）
+
+- 本轮 `github.com:443` 持续 `Connection was reset` / `Failed to connect`（12+ 次重试），但 `api.github.com` 可达。改用 Git Data API 推送：获取 `refs/heads/master` → 逐个 `git hash-object --stdin` 算 blob SHA、GET `/git/blobs/{sha}` 存在则复用否则 POST 创建 → POST `/git/trees` 带 `base_tree`（树 SHA 与本地 `50f2547` 逐字一致）→ POST `/git/commits` → PATCH `/git/refs/heads/master`。证据脚本 `artifacts/convenience-dedupe-20261226/push-via-api.mjs` / `align-local-commit.mjs`。
+- 两个坑：① GitHub API 会把 author/committer 日期归一化为 UTC `Z` 展示，但传 `+08:00` ISO 时提交对象内部仍保留 `+0800` 偏移，导致 API 提交 SHA（`5b65332`，无尾换行）与本地 `git commit`（`a3a8ec1`，有尾换行）不同；② 用 `git hash-object -t commit -w --stdin` 写入与 API 完全一致的提交字节，再 `update-ref` 本地 master，即可让本地与远端 SHA 严格对齐。
+
+### 143.7 可迁移判据与残量
+
+1. 新增分享入口沿用 `data-post-share` 等独立属性，绝不动 `data-share` 5 平台契约；折叠态二维码的 `alt` 不在 SSR，冒烟只能断言折叠按钮与 `aria-expanded="false"`。
+2. 自动识别优先消费既有数据库列与单一真值源（`post-validity.ts` 打分、`dedupe.ts` 相似度），前端展示层阈值 0.90 比入库 0.82 保守，隐藏重复必须保留代表帖与置顶帖。
+3. 共享组件（如 `FilterBar`）加新参数时必须同步所有调用页，否则出现「控件在但无效」；Validator 的跨路由检查能挡住这类缺口。
+4. `github.com:443` 不可达而 `api.github.com` 可达时，Git Data API 推送可完成同树提交，但须核对树 SHA 并用 `hash-object -t commit` 对齐本地 HEAD。
+5. 残量/待人类：① 订阅频道表单 `src/app/(site)/c/[slug]/page.tsx:155-170` 与 `settings/notify/actions.ts` 未透传两个新筛选，订阅会重置条件；② `ingest.ts:markSourceDead` 把 `source_dead` 追加到 `invalid_reason` 末尾，与每日重算的置顶顺序短暂错位；③ `findSimilarPosts` 未加 `.catch(() => [])`（DB 故障时与既有查询同 500，边际影响小）；④ 生产磁盘 12469M，后续 CD 仍需关注 `MIN_FREE_GB=12`；⑤ 本章 docs 分支未合并 master（按惯例留人决定）。
+
+### 143.8 证据
+
+- `artifacts/convenience-dedupe-20261226/`：`gh-runs.txt`、`verify-evidence.zip`（内含 `verify-20261226-123343.json`）、`prod-status.txt`、`prod-home.html`、`prod-detail.html`、`prod-accept.mjs`/`prod-accept.txt`、`prod-expired-check.txt`、`push-via-api.mjs`、`align-local-commit.mjs`。
+- 角色契约 `artifacts/agent-tasks/convenience-dedupe-20261226/`（10 份）与 `convenience-dedupe-20261226-fix/`（4 份）。
+---
+
+## 一百四十四、网站流量太少的多 Agent 定位与治理：站长平台验证缺口、生产只读基线、8 组技术面修复与 4 处 Validator 拦截（2026-12-27）
+
+> 用户指令「读取经验记忆，多角色agent，尽量多agent解决网站流量太少的问题」。代码证据锚点 `4cb4ea8d66dfac2823a64de0fef8669464d3af13`（44 文件 +1586/-145）；docs 分支 `docs/exp144-traffic-20261227`（独立 worktree `xbj-exp144-traffic-20261227`，基于 `docs/exp143-ux-dedupe-20261226` 追加）。
+
+### 144.1 先量再改：生产只读基线（采样窗口 2026-12-21 ~ 12-27）
+
+- 7d nginx 862543 请求；外部搜索引擎 Referer 仅 550（m.baidu.com 433、bing 110、google 4、baidu 2、so 1），约 78 次/天。
+- DB 7d `stat_events`：crawler=314662、pageview=159751（is_clean=158925、visitor_key=55594）、click=13463；pageview 来源 direct=157933、external=1712（其中自家 IP 1355）、search=91、utm=15。
+- `/feedback?post=` 7d 74915 次（71141 为爬虫，页面已 noindex）；AI 训练/搜索爬虫抓 20 万+ 详情页，AI 引荐仅 1–15/7d。
+- 站长平台：DNS TXT 为空、首页无 Google/Bing 验证 meta、百度文件验证 200/32B；HTTPS 实测 80→301、443→200、HSTS 生效（旧注释「443 未开」已过时）。
+- 定性：技术底座已就绪，主因是**新站未被站长平台验证与 sitemap 提交**，叠加抓取预算被 `/feedback?post=` 与筛选/排序/深分页稀释、分享卡片图为 SVG/裸外链不可抓、站内链接新窗与频道名无内链。
+
+### 144.2 多角色分工与契约
+
+- 8 路只读 Reader（生产实测、SEO、发现性、内容、性能、增长、测试边界、文档）→ 7 组独立 Coder/Validator 配对 + 3 组补修 + 1 组文档补修 + 1 份 Reporter；契约 `artifacts/agent-tasks/traffic-20261227-readers/`（8 份）、`traffic-20261227-fixes/`（15 份）、`traffic-20261227-fixes2/`（6 份）、`traffic-20261227-fixes3/`（2 份）共 31 份，`validate-agent-task.mjs --dir` 全 PASS；12 路独立 Validator 最终均 pass=true，实现与校验分离。
+
+### 144.3 技术面 8 组改动
+
+1. 分享卡片位图：新增 `src/app/opengraph-image.tsx`（`next/og` `ImageResponse` 1200×630 PNG）；`src/app/layout.tsx` 默认 OG 由 `${SITE_URL}/icon.svg` 改 `/opengraph-image` 并写全 images 的 width/height/alt；详情页 `generateMetadata` 首图走 `${SITE_ORIGIN}${imgProxyUrl(rawImage)}` 签名代理、`twitter.card` 恒 `summary_large_image`（无图回退站点位图），`isPostInvalid(post)` 返回 `robots:{index:false,follow:true}`，JSON-LD image 同走代理。
+2. 列表页索引收敛：新增 `src/lib/listing-seo.ts` `buildListingSeo` —— 干净分页自引用可索引，`page > INDEXABLE_PAGE_LIMIT(10)`（`src/lib/paging.ts`）noindex,follow；首页单一白名单品类 `/?category=<key>` canonical 可索引；其余筛选/排序参数与零帖频道 noindex,follow；所有分支补回 RSS alternates。`src/lib/post-categories.ts` 追加 6 品类 `CATEGORY_SEO`（`POST_CATEGORIES` 不变），首页与 `/c/[slug]` 改用 `buildListingSeo`。
+3. 内链与发现入口：`/nav`、sitemap staticPages 增 `/deal-rank`、`/low-price`、`/help` 与 6 个 `/?category=<key>`；`footer`/`sidebar`/`ranking` 增 `/deal-rank`、`/low-price`、`/subscribe`、`/rss.xml`、`/rank/1h` 静态 Link；`feed`、`/rank/[window]`、`/deal-rank`、`/low-price` 站内 `/p/` 去掉 `target="_blank"`，`.item-meta` 移出主 `<a>`，频道名非空 slug 渲染 `/c/{slug}` 内链（`src/lib/feed-items.ts` 透传 `channel_slug: p.channel_slug || ""`，站外链接/广告仍 `_blank`）。
+4. RSS 纠偏：`src/app/rss.xml/route.ts` 用 `normalizeSite()`、导出 `rssPubDate()`（`parseStamp` 后 `toUTCString()` 修 8 小时偏移）、`guid isPermaLink="true"`；频道 RSS 用 `channelRssPubDate()`、`guid isPermaLink="false"`；频道/搜索/`sitemap-index`/`sitemap/posts/[page]`/`llms.txt`/`llms-full.txt` 中 5 端点加 `stale-while-revalidate=600`，`/rss.xml` 与 `/sitemap.xml` 保持精确 `public, max-age=300`。
+5. 入口 UTM：`src/lib/share.ts` 增 `withEntryUtm(url, source, medium)`（委托 `withShareUtm`，`utm_campaign=share`，非法 URL 返回 `""`）；`src/lib/post-share.ts` `postShareUrl(postId, source?)` 默认逐字 `https://xianbaoju.com/p/<id>`，带 source（`ENTRY_SOURCE_RE` 白名单）追加 UTM；`post-share-extras.tsx` 的 `qr_post`/`system_share` 透传 source。
+6. 订阅归因：`src/lib/stat-collect.ts` 增 `normalizeSubscribeChannel`（trim/小写/`_`→`-`、`CHANNEL_SLUG_RE` 白名单），订阅表单 effect 内把 URL `utm_source` 归一值写入隐藏字段 `channel`，`actions.ts` 落 `email_subscribers.channel_slug`；`src/lib/stat.ts` 未改（`classifyTraffic` 两键被 `assert.deepEqual` 锁定）。
+7. 抓取预算：`src/lib/seo-geo.ts` `BLOCKED_PATHS` 追加 `"/feedback"`（`*` 与 9 个放行组经 `disallow = [...BLOCKED_PATHS]` 同步），`/feedback` 页面 `robots:{index:false,follow:false}`，详情页 `/feedback?post=` 链接加 `rel="nofollow"`。
+8. 测试与文档：新增 6 个测试文件 +33 用例（`tests/traffic-og.test.ts`、`traffic-discovery.test.ts`、`traffic-internal-links.test.ts`、`traffic-rss.test.ts`、`traffic-utm.test.ts`、`traffic-robots.test.ts`），经 `tests/migrations-expiry.test.ts` 顶部 side-effect import 挂载，未改 `scripts.test`；`scripts/smoke.mjs` 断言 `/opengraph-image` 200 + `image/png`、robots 含 `Disallow: /feedback`、sitemap 含 `/deal-rank`/`/low-price`/`/?category=food`；`docs/SEO-GEO管理手册.md` 增 §9、`docs/人工待办.md` 增 P0、`docs/features/home.md` 不变量 16–18、`docs/features/post-detail.md` 不变量 13–15。
+
+### 144.4 Validator 拦下的 4 处缺陷与补修
+
+1. `traffic-v-discovery` 判 pass=false：`src/app/(site)/page.tsx` 对重复 query 参数 `?category=food&category=baby`（`string[]`）调 `normalizeCategory(sp.category)` 的 `.trim()` 抛 TypeError 致首页 500；`?page=2&page=3` 组件得 NaN 与 canonical 不一致。改用白名单化后的 `filters.category`、`page` 取首值并 `Math.floor`，补回归测试；独立复验 pass=true。
+2. `traffic-v-feed` 判 pass=false：`src/lib/feed-items.ts` 把 `channel_slug` 裁成 `""`，首屏 SSR 可抓 `/c/{slug}` 内链为 0 → 改为透传 `p.channel_slug || ""` 并补运行时测试；独立复验 pass=true。
+3. `traffic-v-rss` 判 pass=false：`tests/traffic-rss.test.ts` 的 `type ResolveHook` 超 prettier 行宽致 `format:check` 退出 1 → 仅 `prettier --write` 该文件；复验 pass=true。
+4. `traffic-v-docs` 判 pass=false：`docs/features/home.md`、`docs/SEO-GEO管理手册.md` 泛称 sitemap/RSS/llms 均带 SWR，实际仅 5 个端点、`/rss.xml` 与 `/sitemap.xml` 精确 `max-age=300` → 精确收窄并注明 `guid isPermaLink="true"` 仅 `/rss.xml`；复验 pass=true。
+
+### 144.5 门禁、CI/CD 与生产复核
+
+- 本地：`npm test` 1061/1061（+33、pretest 同步通过）、`typecheck` 0、`lint` 0 errors/4 既有 warn、`format:check` 0、`seo:audit` 34 PASS/0 FAIL/2 WARN、`verify:constraints` PASS、`check-test-imports` 0、`check-test-coverage` 0、`experience-index --check` 0、`git diff --check` 0、`check-diff-scope --base 5b65332` 36/36 pass；`package.json scripts.test` 未改。
+- 本机 `npm run verify -- --full` 环境假红：build-context 因 git 不在 PATH（补 PATH 后单独通过）、build 在 Collecting page data 后静默 exit 1（HANDOFF 已知本机沙箱问题），其余 14 步通过；smoke/契约/E2E 以干净 runner CI 为准，未为此改判定器。`check-docs-structure` 的 `artifact-refs` 7 处历史缺失为存量假红，未放宽。
+- 远端同 SHA `4cb4ea8`：CI `52105896343` / Docker `52105896357` / E2E `52105896522` / Security `52105896374` 全 success；CI 证据包 `verify-20261227-120644.json` `mode=full / ok=true / summary.failed=0 / environment.gitCommit=4cb4ea8 / 16 步 exit 0`；CD `52106333352` success（window=109s）。
+- 生产 `.deploy-anchor` HEAD=`4cb4ea8d66dfac2823a64de0fef8669464d3af13`、`DEPLOYED_AT_UTC=2026-12-27T12:18:00Z`、active=`ciying-web-g|3001`、`/api/health` 200、磁盘 40G 已用 70%。
+- 线上复核：`/opengraph-image` 200 `image/png`；`/p/612992` `og:image`/`twitter:image` 为 `/api/img?u=...&s=...` 签名代理、`twitter:card=summary_large_image`、feedback 链接 `rel="nofollow"`；`/robots.txt` 含 `Disallow: /feedback`；`/sitemap.xml` 含 `/deal-rank`、`/low-price`、`/?category=food`。
+
+### 144.6 人类必须自己做的平台动作（决定真实流量回升）
+
+- 百度搜索资源平台：文件验证（现有 200/32B）或 HTML 标签验证（无 DNS TXT）→ 普通收录 → 提交 `https://xianbaoju.com/sitemap-index.xml`。
+- Bing Webmaster Tools：单独 DNS TXT 验证 → 提交同一 sitemap（喂 Copilot / ChatGPT 搜索）。
+- Google Search Console：DNS TXT 或 meta 验证 → 提交同一 sitemap。
+- 搜狗/360 文件或 meta 验证；神马依赖百度导入。随后等新站考察期并做外链建设。
+- 红线：代码侧技术底座已就绪，平台验证与「提交 sitemap + 请求收录」只能由账号持有人操作，AI 不代办。
+
+### 144.7 可迁移判据
+
+1. 「流量少」先做生产只读量化（nginx Referer 来源分布 + DB `stat_events` 来源分类 + 站长平台验证状态 + 爬虫黑洞 URL），再决定改代码，不凭感觉改首页。
+2. `/feedback`、筛选/排序/深分页这类低价值或无限组合 URL 要用单一真值源（`BLOCKED_PATHS` + `buildListingSeo`）统一收敛，避免只改一处导致 robots 与页面 meta 口径漂移。
+3. 分享卡片图用 `next/og` 位图（`/opengraph-image`）+ 合规首图走签名图片代理，不能用 SVG 或裸外链（主流平台与 AI 摘要器不抓）。
+4. Next 16 metadata 是整对象替换：详情页 `openGraph`/`twitter` 必须显式写全 images 的 width/height/alt 与 `summary_large_image`，否则回退不到默认。
+5. `robots`/canonical 解析必须兼容 `string | string[]`（重复 query 参数），`page` 取首值并 `Math.floor`；首页/频道/搜索共用筛选时口径要一致（本轮搜索页 `Number(sp.page ?? 1)` 仍待对齐）。
+6. 抓取预算与 UTM 归因是两回事：前者靠 noindex/robots/内链，后者靠 `withShareUtm`/`withEntryUtm` 单一函数；未落库字段（`utm_medium`/`utm_campaign`）不得臆造写入。
+7. 站内链接去掉 `target="_blank"` 并给可抓链接文本（频道名 → `/c/{slug}`），搜索引擎才能传递权重；`channel_slug` 这类字段在渲染层不得裁剪为空。
+8. 新增测试不改 `scripts.test` 时继续用 `tests/migrations-expiry.test.ts` 顶层 side-effect import 挂载；`traffic-rss.test.ts` 用 Node 22 `module.registerHooks` 解析 `@/` 直达路由纯 helper，避免启动整站。
+
+### 144.8 证据与残量
+
+- 证据（临时脚本区 `artifacts/traffic-20261227/`）：`acceptance-summary.md`、`run-gates.ps1`、`gates.txt`、`verify-full.txt`、`build.txt`、`wait-ci.ps1`、`wait-cd.ps1`、`ci-status.txt`、`cd-status.txt`、`ci-artifacts.txt`、`verify-evidence.zip`、`gen-reader-contracts.mjs`、`gen-fix-contracts.mjs`、`gen-fix2-contracts.mjs`、`gen-fix3-contracts.mjs`；角色契约 `artifacts/agent-tasks/traffic-20261227-readers/`（8 份）、`traffic-20261227-fixes/`（15 份）、`traffic-20261227-fixes2/`（6 份）、`traffic-20261227-fixes3/`（2 份）。
+- 证据锚点 `4cb4ea8`；docs 分支 `docs/exp144-traffic-20261227`（独立 worktree `xbj-exp144-traffic-20261227`，基于 `docs/exp143-ux-dedupe-20261226` 追加、未合并 master）。
+- 残量/待人类：① OG 中文依赖 Google Fonts 动态加载（线上可达，不可达时中文变方框）；② `utm_medium`/`utm_campaign` 未落库（`classifyTraffic` 被 `assert.deepEqual` 锁定 + `proxy.ts`/`queries.ts` 不在写范围）；③ `src/app/(site)/search/page.tsx:53` 仍 `Number(sp.page ?? 1)` 与首页首值口径不一致（非阻断）；④ 无 CDN/边缘缓存；nginx 与仓库模板漂移，禁止重跑 `deploy/setup-server.sh`；⑤ 站长平台验证与 sitemap 提交见 144.6，待人类执行。
 ---
 
 ## 一百四十五、CD 磁盘预检反复失败的备份根因根治与多角色待办收口（2026-12-27）
 
-> 用户给出 CD workflow「CD / deploy Failed in 5 minutes and 40 seconds / 5」截图，要求「读取经验记忆，多角色agent，尽量多agent加速完成待办和彻底解决并保持不复发」。章号 141–144 已由在飞 docs 分支占用，本章在 master 上取 145 避免重号；代码锚点为本轮提交（上文基线 `4cb4ea8`）。
+> 用户给出 CD workflow「CD / deploy Failed in 5 minutes and 40 seconds / 5」截图，要求「读取经验记忆，多角色agent，尽量多agent加速完成待办和彻底解决并保持不复发」。141–144 章已于本轮并入 master，本章在 145 保持原位；代码锚点为本轮提交（上文基线 `4cb4ea8`）。
 
 ### 145.1 现象：先确认截图对应哪一次运行，再谈修
 
@@ -7260,4 +7477,50 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 2. 存储型根因要靠生成侧 + 轮转侧 + 健康检查 + 恢复侧 + 验收侧同口径收口；只手工压缩旧文件、不改轮转正则，`.gz` 会永久残留而 `.db` 继续长满磁盘。
 3. 保留既有测试锁死的字面串时，opt-in 环境变量（默认关）是让生产启用压缩又不改既有断言的最小路径；压缩用 Node 内置 `node:zlib` 以免镜像 runner 段缺外部命令。
 4. `docker-compose.yml` / `deploy/` 不随 CD 上传，带外同步必须先备份、保留 `/etc` 副本特有行、再 `docker compose config --quiet` 验语法，最后才 recreate；多行 YAML 双引号串中的正则括号要写 `\\(`。
-5. 残量/待人类：① `docs/ci-suggestions.md` #57（`deploy/scheduled-deploy.sh` home 探针有界重试）与新增 #58（保守 prune 纳管备份目录预算）属 root 信任脚本，AI 未擅改，须人类审批后单独合并；② `deploy/` 与 compose 的带外同步需随版本留痕；③ 站长平台验证与 sitemap 提交、CDN、nginx 模板漂移仍待人类；④ docs 分支 exp141–144 未合并 master，本章取 145 避免重号。
+5. 残量/待人类：① `docs/ci-suggestions.md` #57（`deploy/scheduled-deploy.sh` home 探针有界重试）与新增 #58（保守 prune 纳管备份目录预算）属 root 信任脚本，AI 未擅改，须人类审批后单独合并；② `deploy/` 与 compose 的带外同步需随版本留痕；③ 站长平台验证与 sitemap 提交、CDN、nginx 模板漂移仍待人类；④ docs 分支 exp141–144 已于本轮按升序并入 master（内容树见 141–144 章）。
+
+---
+
+## 一百四十六、#57/#58 落地：CD 健康探针有界重试与磁盘预算兜底（2026-12-27）
+
+> 用户 2026-12-27「批准，多角色agent，尽量多agent加速完成」批准 `docs/ci-suggestions.md` #57/#58 落地；本章登记人类审批与部署器/判定器的既定设计及多角色验证口径。审批锚点 `49fbf19`、基线 `eae7892`；实现与外循环证据按并行契约收口后另行引用，本章不预写未产生的 run id 或未实测的断言计数。
+
+### 146.1 人类批准与审批先行
+
+- 提案来源：`docs/ci-suggestions.md` #57（CD nginx reload 瞬态空响应导致 `home=000` 假失败，2026-12-26）与 #58（CD 保守 prune 不覆盖备份目录预算、磁盘预检失败第 3 次复发，2026-12-27）；两者涉及 `deploy/scheduled-deploy.sh`、`scripts/check-cd.mjs`、`scripts/check-cd.negative.mjs`，均在 `trustFiles` 内。
+- 人类批准：用户明确「批准，多角色agent，尽量多agent加速完成」。审批单独提交 `49fbf19`，仅追加 `constraints.json` 的 `trustRootApprovals` 一条，`rules`、`writeAllow`、`forbidden` 与既有审批零改动；`check-diff-scope --base eae7892` 对审批改动 1/1 pass（计入审批提交本身当前 2/2 pass），审批先进入基线后再改判定器与部署脚本，禁止同一提交自批。
+- 为何不复用 2026-12-07 旧审批：12-07 的几条审批目的限定在治理扫描扩大 `trustFiles` 覆盖、CD 登录降权与受限 sudoers 白名单、`--now` 队列格式与 tar 安全解包等 R1 加固；审批效力以「文件 + 理由 + 目的」为界，不是对同一文件后续任意行为变更的空白授权。home 探针重试与备份目录预算压缩引入新的部署行为和失败判定边界，属审批目的外扩，必须重新由人类拍板并单独提交审批条目。
+
+### 146.2 #57：home 探针有界重试
+
+- 现状与证据边界：`deploy/scheduled-deploy.sh:285` 单次 `curl -s -o /dev/null -m 8 -w '%{http_code}' http://127.0.0.1/`，随即 `[ "$home" = "200" ] || fail "home=$home"`；`:271` 的 `nginx -s reload` 与失败同秒，前两项 health 已通过、nginx error.log 无 upstream 错误。按 140.5 / 141.6 口径只作「重载瞬态」的间接佐证，不写成日志直接证明。
+- 设计：对 home 探针加有界重试 3 次、间隔 1–2 秒，保持 `curl -m 8` 不变；3 次均非 200 时仍走原 `fail "home=$home"` → `rollback` → `exit 2`，不掩盖持续不可达，不改变失败判定与回滚语义。
+- 与 `front door health` 的区别：`:276-282` 的 12×2s 循环是重载后对前门整体就绪的宽窗口等待（`-m 5`），面向所有 worker 切换；home 是针对 `/` 空响应的窄瞬态探针（`-m 8`），次数与间隔严格有界。二者职责不同，不合并也不取消任何一道检查；`nginx -s reload` 命令与触发位置保持不变。
+
+### 146.3 #58：DISK_LOW 备份目录预算兜底
+
+- 触发条件：仅 `DISK_PREFLY free < MIN_FREE_GB` 进入 `DISK_LOW` 分支（`deploy/scheduled-deploy.sh:113-124`）后做备份目录预算兜底；磁盘充足时不触碰 `/srv/xianbaoju/backups`。
+- 目录护栏：备份目录须存在、为 `700/999`（属主 uid 999、属组 gid 999、权限 0700）且非符号链接（`-d` 与 `! -L` 双检），否则明确报错退出，不执行压缩。
+- 白名单与排除：只压缩未压缩的旧 `zhxb-*.db`，排除最新一份、最近 5 分钟内写入的文件、`zhxb-user-delete-*` 回滚点与 `.gz.tmp` 进行中临时文件；不删除任何备份、不删 `.db.gz`、不碰 tagged 镜像（`ciying-xianbao:latest` / `:rollback`）。
+- 压缩落位流水线：`umask 077` + `gzip -1` 到临时文件 → `chmod 600` → `chown 999:999`（供 backup sidecar 后续轮转）→ `gzip -t` 校验 → `mv -n` 不覆盖目标；任一步失败清理临时文件并保留原 `.db`。
+- 与生成侧分工：第 145 章已在 `scripts/backup.mjs` 落地 opt-in `BACKUP_COMPRESS=1`（`docker-compose.yml` 默认 1）与 `.db`/`.db.gz` 统一 7 份轮转；#58 是部署器在 `DISK_LOW` 时对存量旧 `.db` 的预算兜底，不降低 `MIN_FREE_GB=12`、不放宽镜像与回滚保护。
+
+### 146.4 静态断言与可证伪负测同步
+
+- `scripts/check-cd.mjs` 的 `runDeployChecks`（`:1208` 起）提供部署脚本静态护栏，`DEPLOY_BAD_CASES`（`:1124` 起）与 `scripts/check-cd.negative.mjs` 负责可证伪负测：逐条破坏断言依赖的片段，必须被 `runDeployChecks` 捕获。
+- 同步范围：#57 的 3 次上界、1–2s 间隔、`-m 8` 保留、`fail "home=$home"` 保留与 `nginx -s reload` 不被删除；#58 的 `DISK_LOW` 门限、目录 `700/999` 与非符号链接、白名单/排除项、`umask 077`/`gzip -1`/`chmod 600`/`chown 999:999`/`gzip -t`/`mv -n`、不降 `MIN_FREE_GB=12`，均补静态断言，并在 `DEPLOY_BAD_CASES` 增加对应反例使每条断言可被证伪。
+- 断言与反例的准确数量以落地后 `node scripts/check-cd.mjs --self-test` 与 `node scripts/check-cd.negative.mjs` 的实测输出为准，本章不预填数字；`scripts/check-guards.mjs` 继续核验负测计数，不放宽任何检查严格度。
+
+### 146.5 多角色契约与验证口径
+
+- 契约 `artifacts/agent-tasks/cd-root-20261227/` 共 12 份：4 Reader（`cdroot-r1-deploy` / `cdroot-r2-checker` / `cdroot-r3-docs` / `cdroot-r4-approval`，只读盘点部署脚本、判定器、文档与审批约束）→ 4 Coder（`cdroot-c1-deploy` / `cdroot-c2-checker` / `cdroot-c3-docs` / `cdroot-t4-tests`，按独占路径并行）→ 4 Validator（`cdroot-v1-deploy` / `cdroot-v2-checker` / `cdroot-v3-docs` / `cdroot-v4-tests`，与 Coder 为不同 agent 且互指）。
+- 顺序红线：审批先于任何 trustFiles 改动；Coder 仅在 `49fbf19` 进入基线后改动各自独占文件，Validator 只读 + 执行校验命令，实现与判定分离。
+- 本地与外循环证据口径一致：`bash -n deploy/scheduled-deploy.sh`、`node scripts/check-guards.mjs`、`check-cd --self-test`、`node --check`、`check-diff-scope`、`experience-index --check`、`check-docs-structure`、`npm test` 与 `check-test-coverage`；外循环按放行四件套核对——全部步骤退出码 0、证据包 `mode` 非 `only` 且 `ok=true`/`failed=0`、证据包 `gitCommit` 与提交后 HEAD（`startedHead`/`endedHead` 双锚）一致、`ci.yml` 与 `docker.yml` 同 SHA 双绿，生产部署后再用 `deploy/verify-deployment.sh` 与 `.deploy-anchor` 真机验收。具体 run id 与证据包待对应运行产生后登记，本章不预写。
+
+### 146.6 可迁移判据与残量
+
+1. 审批先于判定器：root 信任脚本与门禁改动必须先由人类批准并单独提交，审批目的不可跨用途复用；`check-diff-scope --base` 是审批边界的机器证据。
+2. 重试只针对有明确瞬态证据的探针，次数、间隔与单次 `-m` 均须有界，并完整保留原失败日志、rollback 与 `exit 2`，不把持续故障洗绿。
+3. 压缩产物 `0600` 与属主 `999:999` 是 backup sidecar 轮转与权限门禁的前提；产物须过 `gzip -t` 并以 `mv -n` 落位，失败保留原 `.db`。
+4. `deploy/` 与 compose 不随 CD 上传，带外同步需先备份、按行最小补丁、`bash -n` / `docker compose config --quiet` 验语法并同步 `integrity-baseline`，禁止重跑 `deploy/setup-server.sh`。
+5. 残量/待人类：#57/#58 实现与外循环证据待并行 Coder/Validator 及人类放行；站长平台验证与 sitemap 提交（见第 144 章 144.6）、CDN、standby 容器与 `/var/lock` 迁移仍待人类；本地 `check-docs-structure` 的 7 处历史 `artifact-refs` 缺失属存量假红，不放宽判定器也不伪造证据取绿。

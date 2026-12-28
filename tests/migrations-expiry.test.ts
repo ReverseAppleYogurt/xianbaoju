@@ -19,6 +19,8 @@ import "./traffic-internal-links.test.ts";
 import "./traffic-rss.test.ts";
 import "./traffic-utm.test.ts";
 import "./traffic-robots.test.ts";
+// #57/#58 蓝绿部署探针/备份预算静态不变量同理：scripts.test 为信任根不可改，挂到本入口保证 npm test 实际执行。
+import "./cd-probe-backup-budget.test.ts";
 
 import { MIGRATIONS, runMigrations } from "../src/lib/migrations.ts";
 import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "../src/lib/schema.ts";

@@ -44,6 +44,28 @@ const TRUSTED_COMPOSE_NEEDLE = "TRUSTED_COMPOSE=/etc/xianbaoju/docker-compose.ym
 const COMPOSE_ARGS_NEEDLE =
   'COMPOSE_ARGS=(-f "$TRUSTED_COMPOSE" --project-directory "$APP_DIR" --env-file "$APP_DIR/.env.local")';
 const KEEP_DIR_SYMLINK_NEEDLE = "--keep-directory-symlink";
+// #57：home 探针有界重试（nginx reload 瞬态空响应），失败判定与回滚语义不变。
+const HOME_LOOP_NEEDLE = "for attempt in 1 2 3; do";
+const HOME_CURL_NEEDLE =
+  "home=$(curl -s -o /dev/null -m 8 -w '%{http_code}' http://127.0.0.1/ 2>/dev/null || true)";
+const HOME_RETRY_LOG_NEEDLE = 'log "HOME_RETRY attempt=$attempt code=$home"';
+const HOME_FAIL_NEEDLE = '[ "$home" = "200" ] || fail "home=$home"';
+// #58：DISK_LOW 备份目录预算兜底（白名单 / 权限 / 不删 .db.gz），硬门禁保持 12GB。
+const DISK_LOW_NEEDLE = 'log "DISK_LOW conservative prune before build"';
+const BACKUP_COMPACT_FN_NEEDLE = "compact_backup_dbs() {";
+const BACKUP_DIR_NEEDLE = 'local backup_dir="$APP_DIR/backups"';
+const BACKUP_DB_WHITELIST_NEEDLE = "-name 'zhxb-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]*.db'";
+const BACKUP_USER_DELETE_GUARD_NEEDLE = "! -name 'zhxb-user-delete-*'";
+const BACKUP_GZ_TMP_GUARD_NEEDLE = "! -name '*.gz.tmp'";
+const BACKUP_GZ_EXISTS_NEEDLE = '[ -e "$f.gz" ] || [ -L "$f.gz" ]';
+const BACKUP_CHMOD_NEEDLE = 'chmod 600 -- "$tmp"';
+const BACKUP_CHOWN_NEEDLE = 'chown 999:999 -- "$tmp"';
+const BACKUP_COMPACT_CALL_NEEDLE = "\n  compact_backup_dbs\n";
+const MIN_FREE_NEEDLE = 'MIN_FREE_GB="${MIN_FREE_GB:-12}"';
+const DISK_HARD_GATE_NEEDLE =
+  "FAIL disk free ${free_gb}GB < ${MIN_FREE_GB}GB after conservative prune";
+const FAIL_FN_NEEDLE = 'fail() { log "FAIL $1"; rollback; exit 2; }';
+const ROLLBACK_TAG_NEEDLE = "docker tag ciying-xianbao:rollback ciying-xianbao:latest || true";
 const SUDOERS_PATH = join(ROOT, "deploy", "cd-sudoers.conf");
 const HEX40_PATTERN = "[0-9a-f]".repeat(40);
 const SUDOERS_EVIDENCE_NEEDLE = `/tmp/xbj-deploy/evidence-${HEX40_PATTERN}`;
@@ -1202,6 +1224,39 @@ const DEPLOY_BAD_CASES = [
     "deploy-compose-trust-root",
     (s) => s.replace(COMPOSE_ARGS_NEEDLE, "COMPOSE_ARGS=(--env-file .env.local)"),
   ],
+  ["deploy-home-probe-retry", (s) => s.replace(HOME_LOOP_NEEDLE, "for attempt in 1; do")],
+  [
+    "deploy-home-probe-retry",
+    (s) =>
+      s.replace(
+        HOME_CURL_NEEDLE,
+        "home=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1/ 2>/dev/null || true)"
+      ),
+  ],
+  ["deploy-home-probe-retry", (s) => s.replace(HOME_FAIL_NEEDLE, '[ "$home" = "200" ] || true')],
+  [
+    "deploy-disk-backup-budget",
+    (s) =>
+      s.replace(
+        `${BACKUP_USER_DELETE_GUARD_NEEDLE} ${BACKUP_GZ_TMP_GUARD_NEEDLE}`,
+        BACKUP_GZ_TMP_GUARD_NEEDLE
+      ),
+  ],
+  ["deploy-disk-backup-budget", (s) => s.replace(BACKUP_CHOWN_NEEDLE, 'chown 0:0 -- "$tmp"')],
+  ["deploy-disk-backup-budget", (s) => s.replace(BACKUP_CHMOD_NEEDLE, 'chmod 644 -- "$tmp"')],
+  ["deploy-disk-backup-budget", (s) => s.replace(BACKUP_GZ_EXISTS_NEEDLE, ":")],
+  [
+    "deploy-disk-hard-gate-unchanged",
+    (s) => s.replace(MIN_FREE_NEEDLE, 'MIN_FREE_GB="${MIN_FREE_GB:-6}"'),
+  ],
+  [
+    "deploy-disk-hard-gate-unchanged",
+    (s) => s.replace(`{ log "${DISK_HARD_GATE_NEEDLE}"; exit 2; }`, ":"),
+  ],
+  [
+    "deploy-rollback-semantics-unchanged",
+    (s) => s.replace(FAIL_FN_NEEDLE, 'fail() { log "FAIL $1"; exit 2; }'),
+  ],
 ];
 
 /** 部署脚本回滚路径的静态护栏：先还原旧文件，再清理新版本独有文件，且失败有真实兜底。 */
@@ -1272,6 +1327,61 @@ function runDeployChecks(raw) {
     "deploy-compose-trust-root",
     text.includes(TRUSTED_COMPOSE_NEEDLE) && text.includes(COMPOSE_ARGS_NEEDLE),
     "build/up 必须读取 root-owned 固定 compose，而不是包内 compose"
+  );
+  const homeLoopIdx = text.indexOf(HOME_LOOP_NEEDLE);
+  const homeCurlIdx = text.indexOf(HOME_CURL_NEEDLE);
+  const homeRetryLogIdx = text.indexOf(HOME_RETRY_LOG_NEEDLE);
+  const homeDoneIdx = homeLoopIdx >= 0 ? text.indexOf("\ndone", homeLoopIdx) : -1;
+  const homeFailIdx = text.indexOf(HOME_FAIL_NEEDLE);
+  check(
+    "deploy-home-probe-retry",
+    homeLoopIdx >= 0 &&
+      homeCurlIdx > homeLoopIdx &&
+      homeRetryLogIdx > homeCurlIdx &&
+      homeDoneIdx > homeRetryLogIdx &&
+      homeFailIdx > homeDoneIdx,
+    'home 探针必须是有界重试（1 2 3 + curl -m 8 + HOME_RETRY 日志），持续失败仍 fail "home=$home" 触发回滚'
+  );
+  const diskLowIdx = text.indexOf(DISK_LOW_NEEDLE);
+  const compactFnIdx = text.indexOf(BACKUP_COMPACT_FN_NEEDLE);
+  const backupDirIdx = text.indexOf(BACKUP_DIR_NEEDLE);
+  const whitelistIdx = text.indexOf(BACKUP_DB_WHITELIST_NEEDLE);
+  const userDeleteIdx = text.indexOf(BACKUP_USER_DELETE_GUARD_NEEDLE);
+  const gzTmpIdx = text.indexOf(BACKUP_GZ_TMP_GUARD_NEEDLE);
+  const gzExistsIdx = text.indexOf(BACKUP_GZ_EXISTS_NEEDLE);
+  const chmodIdx = text.indexOf(BACKUP_CHMOD_NEEDLE);
+  const chownIdx = text.indexOf(BACKUP_CHOWN_NEEDLE);
+  const compactCallIdx = text.indexOf(BACKUP_COMPACT_CALL_NEEDLE);
+  const hardGateIdx = text.indexOf(DISK_HARD_GATE_NEEDLE);
+  check(
+    "deploy-disk-backup-budget",
+    diskLowIdx >= 0 &&
+      compactFnIdx > diskLowIdx &&
+      backupDirIdx > compactFnIdx &&
+      whitelistIdx > backupDirIdx &&
+      userDeleteIdx > whitelistIdx &&
+      gzTmpIdx > userDeleteIdx &&
+      gzExistsIdx > gzTmpIdx &&
+      chmodIdx > gzExistsIdx &&
+      chownIdx > chmodIdx &&
+      compactCallIdx > chownIdx &&
+      compactCallIdx < hardGateIdx,
+    "DISK_LOW 分支必须调用备份目录预算守护：白名单旧 .db、跳过 zhxb-user-delete-* / *.gz.tmp / 已存在 .db.gz、临时文件 chmod 600 + chown 999:999"
+  );
+  const minFreeDefaults = text.match(/MIN_FREE_GB="\$\{MIN_FREE_GB:-\d+\}"/gu) || [];
+  check(
+    "deploy-disk-hard-gate-unchanged",
+    text.includes(MIN_FREE_NEEDLE) &&
+      text.includes(DISK_HARD_GATE_NEEDLE) &&
+      minFreeDefaults.length === 1,
+    "磁盘硬门禁不得放宽：MIN_FREE_GB 默认 12 且 prune 后仍不足必须 FAIL 退出"
+  );
+  check(
+    "deploy-rollback-semantics-unchanged",
+    text.includes(FAIL_FN_NEEDLE) &&
+      text.includes(ROLLBACK_TAG_NEEDLE) &&
+      text.includes('printf \'%s|%s\\n\' "$ACTIVE_NAME" "$ACTIVE_PORT" > "$ACTIVE_FILE" || true'),
+    "失败仍必须走 fail→rollback→exit 2，并恢复 active 指针与 rollback 镜像 tag"
   );
   return rows;
 }
