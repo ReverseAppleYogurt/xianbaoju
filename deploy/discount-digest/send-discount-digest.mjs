@@ -99,6 +99,7 @@ async function main() {
       resolveQmsgConfig,
       resolveOnebotConfig,
       buildDiscountMessage,
+      buildDiscountDigestMessage,
       sendQmsgGroup,
       sendOnebotGroup,
     } = qmsg;
@@ -133,10 +134,14 @@ async function main() {
 
     const since = stampMinutesAgo(60 * 24);
     const now = stampMinutesAgo(0);
+    // 带出该帖第一条可结算推广链 id（与最低价日报同口径）：有则发 /go/{linkId}，无则回落 /p/{postId}。
     const rows = db
       .prepare(
-        `SELECT id, title, content, coupon, price, price_flag, published_at
-           FROM posts
+        `SELECT p.id, p.title, p.content, p.coupon, p.price, p.price_flag, p.published_at,
+                (SELECT l.id FROM post_links l
+                  WHERE l.post_id = p.id AND l.provider <> '' AND l.is_broken = 0
+                  ORDER BY l.id ASC LIMIT 1) AS affiliate_link_id
+           FROM posts p
           WHERE status = 'published'
             AND published_at >= ?
             AND (expires_at = '' OR expiry_confidence <> 2 OR expires_at > ?)
@@ -152,16 +157,35 @@ async function main() {
       return 0;
     }
 
+    const siteUrl = process.env.SITE_URL ?? "https://xianbaoju.com";
     const title = String(first.title ?? "");
-    const message = buildDiscountMessage(title);
-    if (!message) {
-      log(`第一名 #${first.id} 标题清洗后为空（Qmsg 禁 URL/IPv4/连续数字），跳过`);
+    // Qmsg 3.0 禁 URL，只能用剥离后的文案；OneBot 走带可点击链接的长标题文案。
+    const qmsgMessage = buildDiscountMessage(title);
+    const onebotMessage = buildDiscountDigestMessage(
+      title,
+      siteUrl,
+      Number(first.affiliate_link_id),
+      Number(first.id)
+    );
+    const canSendQmsg = Boolean(qmsgCfg && qmsgMessage);
+    const canSendOnebot = Boolean(onebotCfg && onebotMessage);
+    if (!qmsgMessage && !onebotMessage) {
+      log(`第一名 #${first.id} 标题清洗后为空或 SITE_URL 不合法，跳过`);
+      return 0;
+    }
+    if (!dryRun && !canSendQmsg && !canSendOnebot) {
+      log(`第一名 #${first.id} 当前可用通道无可发送文案，跳过`);
       return 0;
     }
 
     if (dryRun) {
-      log(`mode=DRY-RUN 候选=${rows.length} 第一名=#${first.id}`);
-      log(`将发送：${message}`);
+      log(
+        `mode=DRY-RUN 候选=${rows.length} 第一名=#${first.id} 推广链=${
+          first.affiliate_link_id || "-"
+        }`
+      );
+      log(`将发送（Qmsg）：${qmsgMessage}`);
+      log(`将发送（OneBot）：${onebotMessage.replace(/\n/g, "\\n")}`);
       log("未发送，未写幂等标记（去掉 --dry-run 即真实发送；--force 可覆盖当日标记）");
       return 0;
     }
@@ -180,8 +204,8 @@ async function main() {
     try {
       let channel = "";
       let messageId;
-      if (qmsgCfg) {
-        const qmsgResult = await sendQmsgGroup(message, qmsgCfg);
+      if (qmsgCfg && qmsgMessage) {
+        const qmsgResult = await sendQmsgGroup(qmsgMessage, qmsgCfg);
         if (qmsgResult.ok) {
           channel = "qmsg";
           messageId = qmsgResult.msgId;
@@ -189,8 +213,8 @@ async function main() {
           log(`Qmsg 发送失败：${qmsgResult.error ?? "未知错误"}`);
         }
       }
-      if (!channel && onebotCfg) {
-        const onebotResult = await sendOnebotGroup(message, onebotCfg);
+      if (!channel && onebotCfg && onebotMessage) {
+        const onebotResult = await sendOnebotGroup(onebotMessage, onebotCfg);
         if (onebotResult.ok) {
           channel = "onebot";
           messageId = onebotResult.messageId;
@@ -204,19 +228,24 @@ async function main() {
         return 1;
       }
 
+      const linkId = Number(first.affiliate_link_id) || undefined;
       const idField = channel === "qmsg" ? "msgId" : "messageId";
       if (
         !finalizeClaim(
           db,
           sentKey,
           claim,
-          JSON.stringify({ channel, [idField]: messageId, title, stamp })
+          JSON.stringify({ channel, [idField]: messageId, title, postId: first.id, linkId, stamp })
         )
       ) {
         log("幂等标记在发送期间被其它实例改写，保留现有标记");
         return 0;
       }
-      log(`发送成功 channel=${channel} ${idField}=${messageId}；已写幂等标记 ${sentKey}`);
+      log(
+        `发送成功 channel=${channel} ${idField}=${messageId} postId=${first.id} linkId=${
+          linkId ?? "-"
+        }；已写幂等标记 ${sentKey}`
+      );
       return 0;
     } catch (err) {
       try {

@@ -99,10 +99,55 @@ export async function sendQmsgGroup(
   }
 }
 
-/** 最划算日报消息：与 Qmsg 共用标题清洗口径，Qmsg 失败时回退 OneBot 也用同一文案。 */
+/** 最划算日报消息：与 Qmsg 共用标题清洗口径，Qmsg 禁 URL 故只能用于 Qmsg 通道。 */
 export function buildDiscountMessage(title: string): string {
   const cleaned = formatQmsgTitle(title);
   return cleaned ? `线报局今日最划算：${cleaned}` : "";
+}
+
+/** 最划算日报 OneBot 标题上限（按码点计，避免截断代理对） */
+export const DIGEST_TITLE_MAX_CHARS = 1000;
+
+/**
+ * 最划算日报 OneBot 消息：OneBot 允许标题含 URL/IPv4/长数字，因此不做 Qmsg 式剥离，
+ * 并放宽到 1000 码点；末尾带可点击链接，优先站内推广跳转 /go/{linkId}，否则回落详情页 /p/{postId}。
+ */
+export function buildDiscountDigestMessage(
+  title: string,
+  siteUrl: string,
+  linkId: number,
+  postId: number
+): string {
+  const cleaned = String(title ?? "")
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+  const chars = Array.from(cleaned);
+  const safeTitle =
+    chars.length > DIGEST_TITLE_MAX_CHARS
+      ? `${chars.slice(0, DIGEST_TITLE_MAX_CHARS).join("")}…`
+      : cleaned;
+  if (!safeTitle) return "";
+
+  const rawSite = String(siteUrl ?? "").trim();
+  // 与 buildLowPriceMessage 完全一致的站点校验：只做原样拼接，不做 URL 编码。
+  if (!/^https?:\/\/[^\s/?#]+/i.test(rawSite) || /[\s\u0000-\u001f\u007f-\u009f?#]/.test(rawSite)) {
+    return "";
+  }
+  const site = rawSite.replace(/\/+$/, "");
+  if (!site) return "";
+
+  const goId = Number(linkId);
+  const detailId = Number(postId);
+  const path =
+    Number.isSafeInteger(goId) && goId > 0
+      ? `/go/${goId}`
+      : Number.isSafeInteger(detailId) && detailId > 0
+        ? `/p/${detailId}`
+        : "";
+  if (!path) return "";
+
+  return `线报局今日最划算：${safeTitle}\n${site}${path}`;
 }
 
 /**

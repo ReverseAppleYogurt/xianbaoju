@@ -15,6 +15,7 @@ import {
   resolveOnebotConfig,
   buildLowPriceMessage,
   buildDiscountMessage,
+  buildDiscountDigestMessage,
   sendOnebotGroup,
   lowPriceDigestSentKey,
 } from "../src/lib/qq-notify.ts";
@@ -587,6 +588,16 @@ test("最划算日报：Qmsg/OneBot 回退、缺配置、dry-run 与当日幂等
         invalid_score INTEGER NOT NULL DEFAULT 0
       );
       CREATE TABLE channels_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+      CREATE TABLE post_links (
+        id INTEGER PRIMARY KEY,
+        post_id INTEGER NOT NULL,
+        raw_url TEXT NOT NULL DEFAULT '',
+        target_url TEXT NOT NULL DEFAULT '',
+        label TEXT NOT NULL DEFAULT '',
+        clicks INTEGER NOT NULL DEFAULT 0,
+        is_broken INTEGER NOT NULL DEFAULT 0,
+        provider TEXT NOT NULL DEFAULT ''
+      );
     `);
     db.prepare("INSERT INTO channels (id) VALUES (1)").run();
     db.prepare(
@@ -594,6 +605,10 @@ test("最划算日报：Qmsg/OneBot 回退、缺配置、dry-run 与当日幂等
          (id, channel_id, title, price, status, published_at)
        VALUES (400001, 1, ?, 99, 'published', ?)`
     ).run("测试好货 原价199 到手99", stampMinutesAgo(5));
+    db.prepare(
+      `INSERT INTO post_links (id, post_id, raw_url, target_url, label, provider)
+       VALUES (6001, 400001, 'https://item.tb.com/1.html', 'https://s.tb.cn/abc', '淘宝', 'tb')`
+    ).run();
     return { tmp, dbPath, logPath, db };
   };
 
@@ -1756,5 +1771,252 @@ test("精选日报早退不覆盖 running 租约，抢占前不清理未确认�
   } finally {
     db.close();
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("最划算日报 OneBot 文案：1000 码点长标题、/go 优先、/p 回落与站点校验", () => {
+  const title250 = "好".repeat(239) + " 原价199 到手99";
+  assert.equal(Array.from(title250).length, 250);
+  assert.equal(
+    buildDiscountDigestMessage(title250, "https://xianbaoju.com", 7001, 400001),
+    `线报局今日最划算：${title250}\nhttps://xianbaoju.com/go/7001`
+  );
+
+  // linkId 合法时优先站内推广跳转；linkId 非法时回落详情页 /p/<postId>
+  assert.equal(
+    buildDiscountDigestMessage("好货", "https://xianbaoju.com", 7001, 400001),
+    "线报局今日最划算：好货\nhttps://xianbaoju.com/go/7001"
+  );
+  for (const linkId of [0, -1, 1.5, NaN, Number.MAX_SAFE_INTEGER + 1]) {
+    assert.equal(
+      buildDiscountDigestMessage("好货", "https://xianbaoju.com", linkId, 400001),
+      "线报局今日最划算：好货\nhttps://xianbaoju.com/p/400001"
+    );
+  }
+
+  // 控制字符/空白归一 + 站点尾斜杠归一
+  assert.equal(
+    buildDiscountDigestMessage("  好货\n 限时 ", "https://xianbaoju.com///", 1, 2),
+    "线报局今日最划算：好货 限时\nhttps://xianbaoju.com/go/1"
+  );
+
+  // 空标题、非法站点、两者 ID 均非法返回 ""
+  assert.equal(buildDiscountDigestMessage("", "https://xianbaoju.com", 1, 2), "");
+  assert.equal(buildDiscountDigestMessage("   \n ", "https://xianbaoju.com", 1, 2), "");
+  for (const site of [
+    "javascript:alert(1)",
+    "https://xianbaoju.com/?a=1",
+    "https://xianbaoju.com/#x",
+    "https://xianbaoju.com/a b",
+    "https://xianbaoju.com\n/x",
+    "not-a-url",
+  ]) {
+    assert.equal(buildDiscountDigestMessage("好货", site, 1, 2), "", site);
+  }
+  assert.equal(buildDiscountDigestMessage("好货", "https://xianbaoju.com", 0, -1), "");
+
+  // OneBot 允许标题里的 URL/IPv4/长数字，原样保留（不同于 Qmsg 路径）
+  const raw = "好货 https://x.cn/go?a=1 地址 1.2.3.4 订单 123456789 元";
+  assert.equal(
+    buildDiscountDigestMessage(raw, "https://xianbaoju.com", 7001, 400001),
+    `线报局今日最划算：${raw}\nhttps://xianbaoju.com/go/7001`
+  );
+
+  // 超 1000 码点按码点截断并带 "…"，不切碎 emoji 代理对
+  const long = "好😀".repeat(600);
+  const result = buildDiscountDigestMessage(long, "https://xianbaoju.com", 0, 400001);
+  const expectedTitle = `线报局今日最划算：${"好😀".repeat(500)}…`;
+  assert.equal(result, `${expectedTitle}\nhttps://xianbaoju.com/p/400001`);
+  assert.equal(Array.from(result.split("\n")[0]).length, "线报局今日最划算：".length + 1001);
+  assert.ok(!result.includes("\uFFFD"));
+});
+
+test("最划算日报 OneBot 子进程：/go 推广链、无链 /p 回落与 250 码点长标题不截断", async () => {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const date = new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Shanghai" });
+  const sentKey = `discount_digest:sent:${date}`;
+  const messages: string[] = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => (body += chunk));
+    req.on("end", () => {
+      try {
+        messages.push(String(JSON.parse(body).message ?? ""));
+      } catch {
+        messages.push("");
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({ status: "ok", retcode: 0, data: { message_id: 9000 + messages.length } })
+      );
+    });
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("本地 OneBot stub 未拿到端口");
+
+  const withDb = async (
+    fn: (dbPath: string, db: InstanceType<typeof Database>) => Promise<void>
+  ) => {
+    const tmp = mkdtempSync(join(tmpdir(), "xbj-discount-onebot-"));
+    const dbPath = join(tmp, "zhxb.db");
+    const db = new Database(dbPath);
+    try {
+      db.exec(`
+        CREATE TABLE channels (id INTEGER PRIMARY KEY);
+        CREATE TABLE posts (
+          id INTEGER PRIMARY KEY,
+          channel_id INTEGER NOT NULL,
+          title TEXT NOT NULL,
+          content TEXT NOT NULL DEFAULT '',
+          coupon TEXT NOT NULL DEFAULT '',
+          price REAL NOT NULL,
+          price_flag TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL,
+          published_at TEXT NOT NULL,
+          expires_at TEXT NOT NULL DEFAULT '',
+          expiry_confidence INTEGER NOT NULL DEFAULT 0,
+          invalid_score INTEGER NOT NULL DEFAULT 0
+        );
+        CREATE TABLE channels_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+        CREATE TABLE post_links (
+          id INTEGER PRIMARY KEY,
+          post_id INTEGER NOT NULL,
+          raw_url TEXT NOT NULL DEFAULT '',
+          target_url TEXT NOT NULL DEFAULT '',
+          label TEXT NOT NULL DEFAULT '',
+          clicks INTEGER NOT NULL DEFAULT 0,
+          is_broken INTEGER NOT NULL DEFAULT 0,
+          provider TEXT NOT NULL DEFAULT ''
+        );
+      `);
+      db.prepare("INSERT INTO channels (id) VALUES (1)").run();
+      await fn(dbPath, db);
+    } finally {
+      db.close();
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+  const run = (dbPath: string) =>
+    new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ["--experimental-strip-types", "deploy/discount-digest/send-discount-digest.mjs"],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            NODE_OPTIONS: "",
+            DB_PATH: dbPath,
+            SITE_URL: "https://xianbaoju.com",
+            QMSG_KEY: "",
+            QMSG_GROUP: "",
+            ONEBOT_API_BASE: `http://127.0.0.1:${address.port}`,
+            ONEBOT_GROUP_ID: "1070858812",
+            ONEBOT_TOKEN: "",
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        }
+      );
+      let out = "";
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => (out += chunk));
+      child.stderr?.on("data", (chunk: string) => (out += chunk));
+      child.on("error", reject);
+      child.on("close", (code) => resolve({ code, out }));
+    });
+  const meta = (db: InstanceType<typeof Database>) => {
+    const row = db.prepare("SELECT v FROM channels_meta WHERE k = ?").get(sentKey) as
+      { v: string } | undefined;
+    return row ? (JSON.parse(row.v) as Record<string, unknown>) : undefined;
+  };
+  const seedPost = (db: InstanceType<typeof Database>, id: number, title: string) =>
+    db
+      .prepare(
+        `INSERT INTO posts (id, channel_id, title, price, status, published_at)
+         VALUES (?, 1, ?, 99, 'published', ?)`
+      )
+      .run(id, title, stampMinutesAgo(5));
+  const seedLink = (
+    db: InstanceType<typeof Database>,
+    id: number,
+    postId: number,
+    provider: string
+  ) =>
+    db
+      .prepare(
+        `INSERT INTO post_links (id, post_id, raw_url, target_url, label, provider)
+         VALUES (?, ?, 'https://item.tb.com/1.html', 'https://s.tb.cn/abc', '淘宝', ?)`
+      )
+      .run(id, postId, provider);
+
+  try {
+    // ① 带 tb 推广链：群消息落到 /go/7001，幂等 JSON 记录 postId/linkId
+    await withDb(async (dbPath, db) => {
+      seedPost(db, 400010, "测试好货 原价199 到手99");
+      seedLink(db, 7001, 400010, "tb");
+      const before = messages.length;
+      const result = await run(dbPath);
+      assert.equal(result.code, 0, result.out);
+      assert.match(result.out, /channel=onebot/);
+      assert.match(result.out, /postId=400010 linkId=7001/);
+      assert.equal(messages.length, before + 1);
+      assert.equal(
+        messages[before],
+        "线报局今日最划算：测试好货 原价199 到手99\nhttps://xianbaoju.com/go/7001"
+      );
+      const value = meta(db);
+      assert.equal(value?.channel, "onebot");
+      assert.equal(value?.messageId, 9000 + messages.length);
+      assert.equal(value?.title, "测试好货 原价199 到手99");
+      assert.equal(value?.postId, 400010);
+      assert.equal(value?.linkId, 7001);
+    });
+
+    // ② 只有 provider 为空的原链：回落 /p/<postId>
+    await withDb(async (dbPath, db) => {
+      seedPost(db, 400011, "只有原链好货 原价199 到手99");
+      seedLink(db, 7002, 400011, "");
+      const before = messages.length;
+      const result = await run(dbPath);
+      assert.equal(result.code, 0, result.out);
+      assert.match(result.out, /channel=onebot/);
+      assert.match(result.out, /postId=400011 linkId=-/);
+      assert.equal(messages.length, before + 1);
+      assert.equal(
+        messages[before],
+        "线报局今日最划算：只有原链好货 原价199 到手99\nhttps://xianbaoju.com/p/400011"
+      );
+      assert.equal(meta(db)?.postId, 400011);
+      assert.equal(meta(db)?.linkId, undefined);
+    });
+
+    // ③ 250 码点长标题：不再在 200 码点处截断
+    await withDb(async (dbPath, db) => {
+      const longTitle = "好".repeat(239) + " 原价199 到手99";
+      assert.equal(Array.from(longTitle).length, 250);
+      seedPost(db, 400012, longTitle);
+      seedLink(db, 7003, 400012, "tb");
+      const before = messages.length;
+      const result = await run(dbPath);
+      assert.equal(result.code, 0, result.out);
+      assert.equal(messages.length, before + 1);
+      assert.equal(
+        messages[before],
+        `线报局今日最划算：${longTitle}\nhttps://xianbaoju.com/go/7003`
+      );
+      assert.equal(
+        Array.from(messages[before].split("\n")[0]).length,
+        "线报局今日最划算：".length + 250
+      );
+      assert.ok(messages[before].includes("好".repeat(239)));
+    });
+  } finally {
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
   }
 });

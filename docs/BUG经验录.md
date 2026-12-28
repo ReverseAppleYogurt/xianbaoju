@@ -7614,3 +7614,45 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - **外循环与上线证据**：实现提交 `3a45f42`（43 文件 +1968/-121），HANDOFF 提交 `22393eb`，同 SHA 五路全绿：CI `52297621995`、`Docker` `52297622085`、`E2E` `52297622030`、`Security audit` `52297622144`、CD `52298151600` 均 success；CI 证据包 `artifacts/verify-20261228-124427.json`（mode=full/ok=true/failed=0/16 步全 0/environment.gitCommit=startedHead=endedHead=22393eb）；生产 `.deploy-anchor=22393eb`、`scheduled-deploy.last ok=1 window=95s`、`active=ciying-web-g|3001`、`127.0.0.1:3001/api/health=200`、`https://xianbaoju.com/api/health=200`，磁盘 `12G`（71%），`check-diff-scope --base 5cf2ddf` 44/44 PASS。
 - **残量/待人类**：与第 148 章 148.3 一致（站长平台验证与 sitemap 提交、CDN、standby 容器、旧 worktree/分支清理、`deploy/backup-env.sh`、DNS rebinding IP pinning、nginx 模板漂移）；`deploy/egress-guard.sh` 与 `deploy/logrotate-xianbaoju`、`scripts/auto-prune-activities.mjs`、`scripts/prune*.mjs` 不随 CD 上传，生产生效需维护窗口带外同步（备份 + `bash -n` + `docker compose config --quiet`）。
 
+## 一百五十、17:00 最划算日报补链接与去二次截断：通道文案分叉、可结算链接优先与 deploy/ 带外同步（2026-12-28）
+
+### 150.1 现象与生产只读基线
+
+- 用户反馈：QQ 群 17:00「今日最划算」没有链接、长标题被截断；19:00「今日最低价」正常发出 `/go/<linkId>`。
+- 2026-12-28 生产只读核对：17:00 当日幂等元数据为 `{"channel":"onebot",...}`，即实际已由 OneBot 成功送达，不是「没发出去」。
+- 同口径只读查近 24h 榜首的 `post_links`：12-26 帖 `588402` 有 tb 推广链 `879398`、12-27 帖 `600809` 有 tb 推广链 `901479`、12-28 帖 `621524` 只有 `provider=''` 的原链 `937306`；12-28 榜首标题 53 字本身带 `…`，来自入库上游而非日报文案截断。
+- 现场基线：磁盘 `13677M/65%`、`active=ciying-web|3000`、`.deploy-anchor=c3f8a3b`。
+- 结论边界：有推广链的日子与无推广链的日子并存，因此「补链接」必须同时定义**优先 `/go/{linkId}`**与**无推广链时回落到什么**，不能简单照抄 19:00 的「无链就跳过」。
+
+### 150.2 根因证伪
+
+- 证伪「OneBot 发不了链接」：19:00 日报已在生产长期走 OneBot 发 `https://xianbaoju.com/go/<linkId>`（第一百一十二章），且 17:00 幂等 `channel=onebot` 证明 OneBot 通道本身可用；瓶颈在 17:00 生成的文案，不在机器人。
+- 证伪「库里没有可结算推广链」：12-26/12-27 榜首均有 tb 推广链（`879398`/`901479`），只是脚本 SELECT 根本没取 `affiliate_link_id`，也没生成 `/go/` 链接。
+- 证伪「都是日报文案把标题截短」：`formatQmsgTitle()` 确实按码点截 200 字并剥离 URL/IPv4/≥6 位连续数字，构成**二次截断**；但 12-28 帖 `621524` 53 字标题自带的 `…` 在入库时就已存在，属于上游截断，改日报只能消除二次截断，不能还原原文。
+- 证伪「Qmsg 凭证/幂等故障」：`channel=onebot` 说明 Qmsg 配置缺失或失败后已成功回退，幂等标记已写；问题不是发送链路失败。
+- 真正根因：17:00 无条件使用 `buildDiscountMessage(title)`（`= formatQmsgTitle(title)` 拼纯标题），把为 Qmsg 3.0（禁 URL/IPv4/长数字、200 字上限）设计的文案复用到实际生产通道 OneBot；Qmsg 协议约束泄漏到了非 Qmsg 通道。
+
+### 150.3 实现口径（文档同步，代码由另一 Coder 落地）
+
+- `src/lib/qq-notify.ts`：新增 `DIGEST_TITLE_MAX_CHARS=1000` 与 `buildDiscountDigestMessage(title, siteUrl, linkId, postId)`，仅 OneBot 路径使用。标题清控制字符/折叠空白、按码点上限 1000（超出截到 1000 并补 `…`），**不再沿用 `formatQmsgTitle()` 的 URL/IPv4/长数字剥离**；站点须 `http(s)://` 开头且无空白/控制字符/query/hash，链接原样拼接；消息为 `线报局今日最划算：${标题}\n${链接}`。
+- 链接口径：`linkId`（来自 `provider<>''` 且 `is_broken=0` 的 `post_links.id`，即可结算推广链）为正安全整数时优先 `${site}/go/${linkId}`；否则回落 `${site}/p/${postId}`。17:00 是信息播报，与 19:00「无推广链则跳过、绝不发 `/p/`」（第一百一十二章、`docs/features/low-price.md` 不变量 #1/#3）**有意区分**，不得把两条日报的链接策略强行统一。
+- `deploy/discount-digest/send-discount-digest.mjs`：SELECT 增加 `affiliate_link_id` 子查询，选品仍由 `rankByDiscount(rows, 1)` 唯一决定、不另写价格解析；Qmsg 优先/失败回退 OneBot、幂等键、占位抢占与 `RUN_LEASE_MINUTES=5` 租约全部不变；幂等 JSON 增加 `postId`/`linkId`（无推广链走 `/p/` 回落时 `linkId` 键省略，等价 0）。
+- 命令口径：容器内 dry-run / `--force` 均显式注入 `-e SITE_URL=https://xianbaoju.com`；Qmsg 路径仍调用 `buildDiscountMessage(title)` 发纯标题。
+- 文档同步：`docs/features/deal-rank.md` 的不变量 #1 改为按通道分叉、命令补 `SITE_URL`、已知坑补 `deploy/` 带外同步与上游标题自带 `…`；不变量 #3 补 `postId`/`linkId`。
+
+### 150.4 可迁移判据
+
+1. **协议约束只能约束对应通道**：Qmsg 3.0 的禁 URL/IPv4/长数字与 200 字上限是 `formatQmsgTitle()` 的存在理由，不能作为「所有通道统一文案」的共用清洗器；新增通道文案函数前先按 `channel` 分叉，别在原函数上叠加开关。
+2. **「无推广链」不是同一种业务语义**：以变现为目标的日报（19:00）宁可跳过也不发 `/p/`；以信息播报为目标的日报（17:00）可回落详情页。改任一条前先确认其产品口径，避免照抄另一条导致「明明有榜首却没消息」或「错发不可结算链接」。
+3. **排查「没链接」按三层顺序**：先看幂等 `channel`（Qmsg 路径必然无链接）→ 再看 SELECT 是否真的取了 `affiliate_link_id` 与该帖是否存在 `provider<>'' AND is_broken=0` 的行 → 最后才看文案生成函数。不要只盯机器人或 cron。
+4. **区分两类「标题被截断」**：码点 200 与 1000 属外发清洗，上游入库自带 `…` 属数据事实；修复范围写到文档与验收口径里，避免把上游问题误记为日报已修。
+5. **交付链分离再次复现**：`src/lib` 随 CD 更新、`deploy/` 顶层被 CD 归档排除（第一百一十二章 112.5、第一百四十七/一百四十八/一百四十九章残量）。同时改两侧时，CD success 与 `.deploy-anchor` 不能证明生产脚本已更新，必须手工 install + rebuild + 容器内 `--dry-run` 复验。
+
+### 150.5 未覆盖项 / 交人事项
+
+- **Qmsg 路径仍无链接**：若生产配置合法 `QMSG_KEY`/`QMSG_GROUP`，17:00 会优先 Qmsg 并继续发纯标题；要在 Qmsg 上带可点击链接需另选通道或合规短链服务，属产品/协议决策，本轮不改变 Qmsg 文案。
+- **入库上游标题自带 `…`**：`621524` 等帖的标题在采集/入库阶段已截断，本轮只消除日报的二次截断（上限提到 1000 码点）；还原完整标题需上游数据侧处理，不属日报脚本范围。
+- **deploy/ 带外同步与回滚**：本 Coder 只改文档，代码与生产部署由另一 Coder / 维护窗口执行；`/srv/xianbaoju/deploy/discount-digest/send-discount-digest.mjs` 必须先备份到 `/srv/xianbaoju/.deploy-backup/<时间戳>/` 再 `sudo install -D -m 644` 覆盖、`docker compose --env-file .env.local up -d --build` 重建、容器内 `-e SITE_URL=https://xianbaoju.com --dry-run` 验收；回滚即把备份覆盖回去再 rebuild。禁止重跑 `deploy/setup-server.sh` 覆盖服务器漂移的 nginx 配置。
+- **真机群发与长标题风险未验收**：未向真实 QQ 群执行 `--force` 真发；1000 码点标题叠加 OneBot CQ/群消息长度与风控限制的影响需真机 dry-run + 手动验收确认，若出现超长拒收应另立口径，不得私自放宽现有校验或删断言取绿。
+- **同类漂移建议单**：`deploy/` 顶层不随 CD 上传已多次复发，建议人类在 CD 中显式提示「检测到 `deploy/**` 变更需手工安装」，而不是静默跳过（与第一百一十二章 112.7 第 6 条一致）。
+
