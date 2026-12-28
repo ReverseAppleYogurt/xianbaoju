@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=88457db branch=master generated=2026-12-28T01:04:47.154Z -->
-- 采集时间：`2026-12-28T01:04:47.154Z`
-- 采集时 HEAD：`88457db`（分支 `master`，上游 `origin/master`，ahead 1 / behind 0）
-- 工作树：2 个改动（M docs/BUG经验录.md、 M docs/ci-suggestions.md）
-- 本地最新验证：`artifacts/verify-20261227-200137.json` mode=`full` ok=`false` commit=无锚点（环境失败？）；失败步骤：build-context(1)、build(1)
+<!-- head=7319455 branch=master generated=2026-12-28T03:30:10.309Z -->
+- 采集时间：`2026-12-28T03:30:10.309Z`
+- 采集时 HEAD：`7319455`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+- 工作树：0 个改动（干净）
+- 本地最新验证：`artifacts/verify-20261228-032107.json` mode=`full` ok=`true` commit=`7319455`；无失败步骤
 - 最近提交：
+  - `7319455` 2026-12-28 03:13:00 +0000 fix(backlog): 多角色续做待办八组收口与第147章经验落账 8 路 Reader + 8 组独立 Coder/Validator（24/24 契约 PASS）修复： 频道订阅保留 showExpired/hideDuplicates、后台 platform/code 内容围栏、 点击热力 SQL 全量聚合消除 20000 行截断、评论多路落地页唯一归位、 STAT_RETENTION_DAYS 空值回退 180 天与 cron 去 CRLF、备份压缩日志与 演练混排审计、两条 QQ 日报 pending 5 分钟租约接管、#53 部署验收诊断与 可证伪自检；docs 追加第 147 章与 #53 落地记录，清理 HANDOFF 过期行。
+  - `c398f5b` 2026-12-28 09:04:54 +0800 docs(handoff): 登记 #57/#58 上线证据与 88457db 锚点
   - `88457db` 2026-12-28 00:40:00 +0000 fix(cd): 落地 #57/#58 健康探针重试与磁盘预算兜底，合并经验 141-146 审批 49fbf19 先行；scheduled-deploy.sh 加 home 探针 3 次有界重试与 DISK_LOW 备份压缩兜底（0600/999:999、排除最新/用户删除回滚/5 分钟内文件、不降 MIN_FREE_GB）；check-cd.mjs 补 4 断言与 10 负测（103/103）；新增回归测试；docs 分支 141-144 升序并入 master 并追加第 146 章。
   - `49fbf19` 2026-12-28 08:01:45 +0800 approve: #57/#58 trust root changes for scheduled-deploy and check-cd
   - `eae7892` 2026-12-27 22:14:59 +0800 docs(handoff): 刷新 2026-12-27 CD 磁盘根治与上线锚点
-  - `aa47ee4` 2026-12-27 21:53:38 +0800 fix(cd): 根治备份磁盘增长导致的磁盘预检复发并收口待办
-  - `4cb4ea8` 2026-12-27 20:04:29 +0800 feat(traffic): improve organic discovery, share cards and crawl budget
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -57,15 +57,15 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | 工作线 | 位置 | 状态 | 接手前必须确认 |
 | --- | --- | --- | --- |
 | 物料广告点击归因 / 佣金链接 | `master` @ `66119c2`（2026-12-10，PR #23 合并；PR #26 `5d48900` 官方标记已并入） | 已上线：入口覆盖、`MAX_LINKS` P1、短链 `@昵称` 截断下沉到 `jd-union-pure` 并区分 path/query、`sceneId` 闸门；四路 workflow 全绿。淘宝联盟：27939 已批（2026-12-09 网关实测），物料广告位已启用（`TB_MATERIAL_ENABLED=1` + `TB_MATERIAL_METHOD=taobao.tbk.dg.material.optional.upgrade`，频道页品类筛选下真实渲染，`/link` token 302 到 uland）；正文同款转链不可行（27939 为关键词搜索型，无单商品直转）；2026-12-11：候选级 abort signal 修复 66119c2 已上线（CI/Docker/E2E/Security 四路绿，生产锚点=66119c2，health 200） | 京东 `sceneId=2` 已定策不用（经验第九十一章）；淘宝收益归因以阿里妈妈后台报表为准（待核对）；拼多多已于 2026-12-23 启用并回填 8970 条（第一百二十八~一百三十章已于 2026-12-23 并入 master） |
-| 主线发布 | `master` @ `9df6243`（2026-12-25 分享栏与扫码进群，已部署生产；本轮追加 139/140 经验章与 9 组缺陷修复待提交） | 2026-12-26 多角色待办续做：8 路 Reader 扫描 + 9 组独立 Coder/Validator（实现与校验分离，契约 26/26 PASS）；代码修复覆盖后台 `purgeDemoAction` 幂等/建帖输入校验/收藏帖存在性、登录安全 `next` 回跳、页脚扫码进群入口、四处频道色 `safeColor`、JD/PDD 限流有界等槽、淘宝抓页整轮 deadline 组合、备份轮转白名单与隐私披露 7 份/7 天、soak/rotate/restore/e2e-server 数据残留与 fail-closed、三条日报原子占位租约与异常释放；经验录 139/140 章已按 append-only 并入 master（132 章 / 56 条建议）；ci-suggestions 追加 #57（CD reload 瞬态 home=000，交人）。生产当前锚点 `9df6243`（`DEPLOYED_AT_UTC=2026-12-25T09:25:45Z`）、active=`ciying-web-g\|3001`、health 200，磁盘 11GiB 低于 CD `MIN_FREE_GB=12` | 回滚按 CD 手册；勿强推 master；本轮 deploy/ 改动不随 CD 自动上传，需人工同步服务器；本地 `verify --full` 的 `format` 红系 Windows `core.autocrlf` CRLF 与 `.prettierrc.json` `endOfLine: lf` 冲突（CI Linux LF 绿），`build` 本机沙箱 finalization 静默退出 1；放行以 CI/Docker 同 SHA 双绿与 `.deploy-anchor` 为准，接手先按 §0 SSH 核对 |
+| 主线发布 | `master` @ `7319455`（2026-12-28 多角色待办八组收口，已部署生产，经验第 147 章） | 8 路 Reader + 8 组独立 Coder/Validator（24/24 契约 PASS，均做变异证伪并逐字节恢复）：频道订阅筛选透传、后台 platform/code 内容围栏、点击热力 SQL 全量聚合、评论多路落地页唯一归位、STAT_RETENTION_DAYS 空值回退 180 天与 cron 去 CRLF、备份压缩日志与演练混排审计、两条 QQ 日报 pending 5 分钟租约、#53 部署验收诊断与可证伪自检。同 SHA CI/Docker/E2E/Security/CD 五路全绿（CD `52216447763`），生产 `.deploy-anchor=7319455`、`active=ciying-web-g\|3001`、health 200、清 build cache 后磁盘 `15332M` | 回滚按 CD 手册；勿强推 master；`deploy/` 与 compose 不随 CD 上传，带外同步需备份+语法校验+`integrity-baseline`；本机 `test:contract` 因无 `.next/BUILD_ID` 红属已知前置构建缺失，放行以 CI 证据包 `mode=full/ok=true/failed=0/gitCommit=startedHead=endedHead=7319455` 与双绿为准 |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 | QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 优先 + OneBot 回退、19:00 OneBot 两条独立链路 | **代码已在 master**（`src/lib/qq-notify.ts` 最新 `b5daa4e7...`）；生产 active 容器 `discount-digest/send-discount-digest.mjs` 曾漂移旧版（sha256 前缀 `149f03d0`、无 OneBot 回退，证据 `artifacts/audit-global-20261211/onebot-fallback-drift-20261211.md`），本轮由 Root 同步为 `B5DC34AB...` 并 dry-run 验证；2026-12-23 03:25:52 QQ 服务端 `[KickedOffLine]` 致登录失效（12-05 19:59 曾发生一次）；同日扫码恢复后 `--force` 真发验收通过 `messageId=1432785583`；compose 加 `ACCOUNT=3068796784` 自动快速登录。19:00 此前已恢复（2026-12-10 00:02）。两者均不列为当前已授权代码阻断 | 历史故障读 `docs/BUG经验录.md` 第九十五章；接手先按 §0 SSH 核对 active 容器内脚本 hash/mtime、`ONEBOT_*`/`QMSG_*` 键名（不打印值）、当日日志与幂等键；19:00 补发必须 `DIGEST_SOURCE=manual`；不再要求用户提供 Qmsg key |
 
 **当前阻断：无已授权代码阻断；以下仅待人工决策/动作，不在本轮授权范围**
 
 - trustRootApprovals 已有 18 条（16 条至 `2027-12-31`、2 条至 `2027-06-30`，无 `2026-12-31` 到期项）；后续新增审批仍需人类拍板；
-- ci-suggestions #57/#58：已由人类批准（审批 `49fbf19`）并随 `88457db` 落地上线（CD `52198350137` success，`HOME_RETRY attempt=1 code=200`，`check-cd` 103/103），详见 BUG经验录第 146 章；
-- 生产磁盘已由备份压缩与统一 7 份轮转根治（2026-12-28 `88457db` 上线后清 build cache 5.393GB，`free=15849M` ≈ 15.5GB > `MIN_FREE_GB=12`，7 份 `.db.gz` 均 0600，`ciying-backup` healthy）；#57/#58 已上线通过 CD `52198350137` 验收、17:00/19:00 日报 2026-12-27 均真发成功；仍待评估：standby 容器不存在与 `/var/lock` 11 处脚本/9 个陈旧锁文件迁移；
+- ci-suggestions #57/#58：已由人类批准（审批 `49fbf19`）并随 `88457db` 落地上线（CD `52198350137` success，`HOME_RETRY attempt=1 code=200`，`check-cd` 103/103），详见 BUG经验录第 146 章；#53 的 `verify-deployment.sh` 诊断增强已随 `7319455` 落地（统一备份入口 `deploy/backup-env.sh` 与 block 规则仍待人类决定）；
+- 生产磁盘已由备份压缩与统一 7 份轮转根治（2026-12-28 `7319455` 上线后清 build cache 2.615GB，`free=15332M` ≈ 15.0GB > `MIN_FREE_GB=12`，7 份 `.db.gz` 均 0600，`ciying-backup` healthy）；#57/#58 已上线通过 CD `52198350137` 验收、17:00/19:00 日报 2026-12-27 均真发成功；仍待评估：standby 容器不存在与 `/var/lock` 11 处脚本/9 个陈旧锁文件迁移；
 - 旧 worktree/分支破坏性清理；
 - 服务器 `deploy/scheduled-deploy.sh` 已于 2026-12-28 同步为 `b9ee23e8...`（对应 `88457db`，备份 `.deploy-backup/20261228T004213Z/scheduled-deploy.sh`，`bash -n` 0、SHA256 与仓库一致），已完成；
 - DNS rebinding connection-layer TOCTOU 修复；
