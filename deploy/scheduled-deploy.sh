@@ -346,8 +346,22 @@ for attempt in 1 2 3; do
   sleep 2
 done
 [ "$home" = "200" ] || fail "home=$home"
-curl -sSI -m 5 http://127.0.0.1/ 2>/dev/null | grep -qi '^content-security-policy:' ||
-  fail "CSP header missing"
+# #59: GET + 3 次有界重试（nginx reload 瞬态超时不误回滚），仍要求 200 + 非空 enforce CSP。
+csp_ok=0
+for csp_attempt in 1 2 3; do
+  csp_out=$(curl -sS -D - -o /dev/null --connect-timeout 3 --max-time 15 -w '\nCSP_HTTP=%{http_code}' http://127.0.0.1/ 2>/dev/null || true)
+  csp_code=$(printf '%s\n' "$csp_out" | tr -d '\r' | sed -n 's/^CSP_HTTP=//p' | tail -n 1 || true)
+  csp_enforce=$(printf '%s\n' "$csp_out" | tr -d '\r' | grep -m 1 -i '^content-security-policy:' || true)
+  csp_value=$(printf '%s' "${csp_enforce#*:}" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+  if [ "$csp_code" = "200" ] && [ -n "$csp_value" ]; then
+    csp_ok=1
+    log "CSP_OK attempt=$csp_attempt code=$csp_code enforce=present"
+    break
+  fi
+  log "CSP_RETRY attempt=$csp_attempt code=${csp_code:-none}"
+  sleep 2
+done
+[ "$csp_ok" -eq 1 ] || fail "CSP header missing"
 
 # all acceptance checks passed: now commit the new active backend
 printf '%s|%s\n' "$STANDBY_NAME" "$STANDBY_PORT" > "$ACTIVE_FILE"

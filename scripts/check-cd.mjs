@@ -50,6 +50,15 @@ const HOME_CURL_NEEDLE =
   "home=$(curl -s -o /dev/null -m 8 -w '%{http_code}' http://127.0.0.1/ 2>/dev/null || true)";
 const HOME_RETRY_LOG_NEEDLE = 'log "HOME_RETRY attempt=$attempt code=$home"';
 const HOME_FAIL_NEEDLE = '[ "$home" = "200" ] || fail "home=$home"';
+// #59：CSP GET 探针 3 次有界重试（单次 HEAD 5s 超时误报 CSP header missing 触发误回滚）。
+const CSP_LOOP_NEEDLE = "for csp_attempt in 1 2 3; do";
+const CSP_CURL_NEEDLE =
+  "csp_out=$(curl -sS -D - -o /dev/null --connect-timeout 3 --max-time 15 -w '\\nCSP_HTTP=%{http_code}' http://127.0.0.1/ 2>/dev/null || true)";
+const CSP_RETRY_LOG_NEEDLE = 'log "CSP_RETRY attempt=$csp_attempt code=${csp_code:-none}"';
+const CSP_OK_NEEDLE = 'if [ "$csp_code" = "200" ] && [ -n "$csp_value" ]; then';
+const CSP_FAIL_NEEDLE = '[ "$csp_ok" -eq 1 ] || fail "CSP header missing"';
+const PIPESTATUS_NEEDLE = "deploy_rc=${PIPESTATUS[0]}";
+const CONSOLE_FAIL_NEEDLE = "console_last_fail=";
 // #58：DISK_LOW 备份目录预算兜底（白名单 / 权限 / 不删 .db.gz），硬门禁保持 12GB。
 const DISK_LOW_NEEDLE = 'log "DISK_LOW conservative prune before build"';
 const BACKUP_COMPACT_FN_NEEDLE = "compact_backup_dbs() {";
@@ -567,8 +576,8 @@ function runChecks(raw) {
   );
 
   const alwaysUpload = /if\s*:\s*\$\{\{\s*always\(\)/i.test(text);
-  const failureCapture = /\|\|\s*deploy_rc=\$\?/.test(text);
-  const finalFail = /deploy_rc[^\n]*-ne\s*0[\s\S]{0,200}\bexit\s+1\b/.test(text);
+  const failureCapture = text.includes(PIPESTATUS_NEEDLE) && /set \+e/.test(text);
+  const finalFail = /deploy_rc[^\n]*-ne\s*0[\s\S]{0,400}\bexit\s+1\b/.test(text);
   check(
     "failure-evidence-fail",
     alwaysUpload && failureCapture && finalFail,
@@ -579,6 +588,28 @@ function runChecks(raw) {
         : !finalFail
           ? "回传证据后仍需以非零退出码令 job 失败"
           : "失败路径仍回传证据，且最终 exit 1"
+  );
+  const pipestatusCaptureOk =
+    text.includes(PIPESTATUS_NEEDLE) &&
+    !/\|\|\s*deploy_rc=\$\?/.test(text) &&
+    /set \+e/.test(text) &&
+    /tee\s+"\$evidence_dir\/deploy-console\.log"\s*\n\s*deploy_rc=\$\{PIPESTATUS\[0\]\}/i.test(
+      text
+    );
+  check(
+    "deploy-pipestatus-capture",
+    pipestatusCaptureOk,
+    "部署子 shell 必须 set +e 后用 PIPESTATUS[0] 紧跟 tee 捕获 deploy_rc，并回传证据后在最终 ::error:: 带出末条 FAIL"
+  );
+  const consoleLastFailOk =
+    text.includes(CONSOLE_FAIL_NEEDLE) &&
+    text.includes("console_last_fail=$(") &&
+    /console_last_fail=\$\{console_last_fail:-none\}/.test(text) &&
+    /Z FAIL '/.test(text);
+  check(
+    "deploy-console-last-fail",
+    consoleLastFailOk,
+    "最终 ::error:: 必须从 deploy-console.log 提取末条 FAIL（console_last_fail=），不得只报 deploy_rc"
   );
 
   // #49/#50：CD 绿必须等于生产真更新。静态检查以下运行期硬断言仍在 cd.yml 接线里。
@@ -758,7 +789,7 @@ const GOOD = [
   "            exit 1",
   "          fi",
   '          echo "last_anchor=$LAST target_sha=$SHA"',
-  "          set +e",
+  "          set +o errexit",
   '          decision_out=$(node scripts/check-cd.mjs --window "$LAST" "$SHA" 2>&1)',
   "          decision_rc=$?",
   "          set -e",
@@ -806,7 +837,9 @@ const GOOD = [
   '          EVIDENCE_DIR="artifacts/cd-$SHA"',
   '          mkdir -p "$EVIDENCE_DIR"',
   "          deploy_rc=0",
-  '          ( bash scripts/scheduled-deploy.sh ) 2>&1 | tee "$EVIDENCE_DIR/deploy-console.log" || deploy_rc=$?',
+  "          set +e",
+  '          ( bash scripts/scheduled-deploy.sh ) 2>&1 | tee "$EVIDENCE_DIR/deploy-console.log"',
+  "          deploy_rc=${PIPESTATUS[0]}",
   '          remote_retry scp /var/log/xianbaoju-scheduled-deploy.log "$EVIDENCE_DIR/scheduled-deploy.log"',
   '          remote_retry scp /var/lib/xianbaoju/scheduled-deploy.last "$EVIDENCE_DIR/scheduled-deploy.last"',
   '          remote_retry scp /tmp/xbj-deploy/done/xianbaoju-$SHA.manifest "$EVIDENCE_DIR/xianbaoju-$SHA.manifest"',
@@ -828,6 +861,8 @@ const GOOD = [
   `          ${VERIFY_SUDOERS_NEEDLE} | tee "artifacts/cd-$SHA/verify-deployment-$SHA.log" || exit 1`,
   '          echo "PASS sha=$SHA verify=deploy/verify-deployment.sh"',
   "          collect_rc=0",
+  "          console_last_fail=$(grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z FAIL ' \"$EVIDENCE_DIR/deploy-console.log\" | tail -n 1 || true)",
+  '          [ "$deploy_rc" -eq 0 ] && [ "$collect_rc" -eq 0 ] || echo "::error::部署/验收或证据回传失败 console_last_fail=${console_last_fail:-none}"',
   '          if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then exit 1; fi',
   "      - name: 归档证据",
   "        if: ${{ always() }}",
@@ -953,7 +988,10 @@ const BAD_CASES = [
   ],
   ["evidence-fetch", (s) => s.replace(/tee "artifacts\/cd-/u, "cat >/dev/null #")],
   ["failure-evidence-fail", (s) => s.replace("if: ${{ always() }}", "if: ${{ success() }}")],
-  ["failure-evidence-fail", (s) => s.replace("|| deploy_rc=$?", "&& deploy_rc=$?")],
+  [
+    "failure-evidence-fail",
+    (s) => s.replace("deploy_rc=${PIPESTATUS[0]}", "deploy_rc=${PIPESTATUS[1]}"),
+  ],
   [
     "failure-evidence-fail",
     (s) =>
@@ -962,6 +1000,10 @@ const BAD_CASES = [
         'if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then exit 0; fi'
       ),
   ],
+  ["deploy-pipestatus-capture", (s) => s.replace("deploy_rc=${PIPESTATUS[0]}", "deploy_rc=$?")],
+  ["deploy-pipestatus-capture", (s) => s.replace("          set +e", "          set -e")],
+  ["deploy-console-last-fail", (s) => s.replace("console_last_fail=", "last_error=")],
+  ["deploy-console-last-fail", (s) => s.replace("Z FAIL '", "Z NEVER '")],
   [
     "evidence-anchor",
     (s) => s.replace("/srv/xianbaoju/.deploy-anchor:deploy-anchor", "/srv/xianbaoju/other:anchor"),
@@ -1234,6 +1276,15 @@ const DEPLOY_BAD_CASES = [
       ),
   ],
   ["deploy-home-probe-retry", (s) => s.replace(HOME_FAIL_NEEDLE, '[ "$home" = "200" ] || true')],
+  ["deploy-csp-probe-retry", (s) => s.replace(CSP_LOOP_NEEDLE, "for csp_attempt in 1; do")],
+  [
+    "deploy-csp-probe-retry",
+    (s) =>
+      s.replace(CSP_CURL_NEEDLE, "csp_out=$(curl -sSI -m 5 http://127.0.0.1/ 2>/dev/null || true)"),
+  ],
+  ["deploy-csp-probe-retry", (s) => s.replace(CSP_RETRY_LOG_NEEDLE, ":")],
+  ["deploy-csp-probe-retry", (s) => s.replace(CSP_OK_NEEDLE, 'if [ "$csp_code" = "200" ]; then')],
+  ["deploy-csp-probe-retry", (s) => s.replace(CSP_FAIL_NEEDLE, ":")],
   [
     "deploy-disk-backup-budget",
     (s) =>
@@ -1341,6 +1392,31 @@ function runDeployChecks(raw) {
       homeDoneIdx > homeRetryLogIdx &&
       homeFailIdx > homeDoneIdx,
     'home 探针必须是有界重试（1 2 3 + curl -m 8 + HOME_RETRY 日志），持续失败仍 fail "home=$home" 触发回滚'
+  );
+  const cspLoopIdx = text.indexOf(CSP_LOOP_NEEDLE);
+  const cspCurlIdx = text.indexOf(CSP_CURL_NEEDLE);
+  const cspRetryLogIdx = text.indexOf(CSP_RETRY_LOG_NEEDLE);
+  const cspOkIdx = text.indexOf(CSP_OK_NEEDLE);
+  const cspDoneIdx = cspLoopIdx >= 0 ? text.indexOf("\ndone", cspLoopIdx) : -1;
+  const cspFailIdx = text.indexOf(CSP_FAIL_NEEDLE);
+  const activeCommitIdx = text.indexOf(
+    'printf \'%s|%s\\n\' "$STANDBY_NAME" "$STANDBY_PORT" > "$ACTIVE_FILE"'
+  );
+  const cspProbeOk =
+    cspLoopIdx > homeFailIdx &&
+    cspCurlIdx > cspLoopIdx &&
+    cspCurlIdx < cspDoneIdx &&
+    cspRetryLogIdx > cspCurlIdx &&
+    cspRetryLogIdx < cspDoneIdx &&
+    cspOkIdx > cspCurlIdx &&
+    cspOkIdx < cspRetryLogIdx &&
+    cspFailIdx > cspDoneIdx &&
+    cspFailIdx < activeCommitIdx &&
+    !text.includes("curl -sSI");
+  check(
+    "deploy-csp-probe-retry",
+    cspProbeOk,
+    'CSP 探针必须 GET + 3 次有界重试（--connect-timeout 3 --max-time 15 + CSP_RETRY 日志 + HTTP 200 且非空 enforce CSP），3 次全失败仍 fail "CSP header missing" 触发回滚'
   );
   const diskLowIdx = text.indexOf(DISK_LOW_NEEDLE);
   const compactFnIdx = text.indexOf(BACKUP_COMPACT_FN_NEEDLE);

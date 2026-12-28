@@ -250,6 +250,7 @@ jobs:
           SHA: ${{ steps.target.outputs.sha }}
         run: |
           set -uo pipefail
+          set +e
           evidence_dir="artifacts/cd-$SHA"
           server_dir="$evidence_dir/server"
           mkdir -p "$server_dir"
@@ -331,7 +332,8 @@ jobs:
               sudo -n /usr/bin/env DOMAIN=xianbaoju.com /usr/bin/bash /srv/xianbaoju/deploy/verify-deployment.sh || exit 1
               echo "PASS sha=$SHA verify=/srv/xianbaoju/deploy/verify-deployment.sh"
           REMOTE
-          ) 2>&1 | tee "$evidence_dir/deploy-console.log" || deploy_rc=$?
+          ) 2>&1 | tee "$evidence_dir/deploy-console.log"
+          deploy_rc=${PIPESTATUS[0]}
 
           # 部署/验收失败也回传证据：只取白名单文件，不碰私钥或 .env*。
           collect_rc=0
@@ -374,7 +376,8 @@ jobs:
             echo "cd_manifest_commit=$(sed -n 's/^commit=//p' "$evidence_dir/runner-cd-manifest.txt" | head -n 1)"
           } >> "$evidence_dir/cd-meta.txt"
           if [ "$deploy_rc" -ne 0 ] || [ "$collect_rc" -ne 0 ]; then
-            echo "::error::部署/验收或证据回传失败 deploy_rc=$deploy_rc collect_rc=$collect_rc"
+            console_last_fail=$(grep -E '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z FAIL ' "$evidence_dir/deploy-console.log" | tail -n 1 || true)
+            echo "::error::部署/验收或证据回传失败 deploy_rc=$deploy_rc collect_rc=$collect_rc console_last_fail=${console_last_fail:-none}"
             exit 1
           fi
 
