@@ -83,6 +83,10 @@ export default async function AdminHome({
         <div className="stat">
           <b>{stat.todayUvClean}</b>
           <span>今日真人 UV（已排除爬虫/异常）</span>
+          <span className="dim" style={{ display: "block", fontSize: 11, marginTop: 4 }}>
+            统计降噪仅剔除混合异常访客/单日高频/空
+            UA/同源爬虫池；低密度轮换代理仍可能残留，非安全边界
+          </span>
         </div>
         <div className="stat">
           <b>{stat.online}</b>

@@ -588,3 +588,23 @@ test("OAuth 回调成功后写 login 事件进登录时段分布（不记邮箱/
     globalThis.fetch = savedFetch;
   }
 });
+
+test("后台两处真人 UV 卡片附降噪口径说明（与既有锁定标签共存）", () => {
+  const admin = fs.readFileSync(
+    new URL("../src/app/admin/(protected)/page.tsx", import.meta.url),
+    "utf8"
+  );
+  const analytics = fs.readFileSync(
+    new URL("../src/app/admin/(protected)/analytics/page.tsx", import.meta.url),
+    "utf8"
+  );
+  const note = "低密度轮换代理仍可能残留，非安全边界";
+  for (const [name, source] of [
+    ["后台首页", admin],
+    ["统计分析页", analytics],
+  ] as const) {
+    assert.ok(source.includes("今日真人 UV（已排除爬虫/异常）"), `${name} 既有卡片标题不得改动`);
+    assert.ok(source.includes(note), `${name} 需附真人 UV 降噪口径注记`);
+  }
+  assert.ok(analytics.includes("PV_HUMAN_UV_MODE=observe"), "统计分析页需给出旧口径回退说明");
+});

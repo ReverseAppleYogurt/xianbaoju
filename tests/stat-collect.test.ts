@@ -1330,3 +1330,255 @@ test("proxy 采集路径：checkPvHumanWindow 位于 checkPvBehaviorBurst 之后
     "真人窗口判定必须在 checkPvBehaviorBurst 之后、pageview recordStat 之前"
   );
 });
+
+/* 2026-12-29 生产取证新增 UA / 无头指纹 / 短时突发判据（纯追加，不改既有断言） */
+
+const UA_TOKENS_20261229: Array<[string, string]> = [
+  ["ExaSearchBot/1.0", "Exa"],
+  ["YangmaoRadar/1.0", "YangmaoRadar"],
+  ["Muse hybrid monitor/1.0", "MuseMonitor"],
+  ["YandexImages/1.0", "Yandex"],
+  ["YandexMobileBot/1.0", "Yandex"],
+  ["YandexMetrika/1.0", "Yandex"],
+  ["YandexRenderResourcesBot/1.0", "Yandex"],
+  ["YandexVideo/1.0", "Yandex"],
+  ["YandexAccessibilityBot/1.0", "Yandex"],
+  ["YandexMarket/1.0", "Yandex"],
+  ["YandexSitelinks/1.0", "Yandex"],
+  ["YandexAdNet/1.0", "Yandex"],
+  ["YandexSearchShop/1.0", "Yandex"],
+  ["GoogleOther/1.0", "Google"],
+  ["FeedFetcher-Google/1.0", "Google"],
+  ["GoogleTranslate/1.0", "Google"],
+  ["msnbot/2.0", "Bing"],
+  ["adidxbot/1.0", "Bing"],
+  ["MicrosoftPreview/1.0", "Bing"],
+  ["Bing-Evergreen/1.0", "Bing"],
+  ["Applebot-Extended/1.0", "Apple-Extended"],
+  ["Scrapy/2.11", "Scrapy"],
+  ["PhantomJS/2.1.1", "PhantomJS"],
+  ["JinaReaderBot/1.0", "JinaReaderBot"],
+  ["Firecrawl/1.0", "Firecrawl"],
+  ["Diffbot/3.0", "Diffbot"],
+  ["DataForSeoBot/1.0", "DataForSeoBot"],
+  ["BLEXBot/1.0", "BLEXBot"],
+  ["MojeekBot/1.0", "MojeekBot"],
+  ["SeznamBot/4.0", "SeznamBot"],
+  ["MistralAI-User/1.0", "MistralAI-User"],
+  ["HeadlessChrome/116.0", "HeadlessChrome"],
+];
+
+test("新增 32 个取证爬虫 token：全部命中且品牌短名无空格，Applebot-Extended 不并成 Apple", () => {
+  assert.equal(UA_TOKENS_20261229.length, 32);
+  for (const [ua, brand] of UA_TOKENS_20261229) {
+    assert.equal(collect.isCrawlerUserAgent(ua), true, ua);
+    assert.equal(collect.crawlerBrand(ua), brand, ua);
+    assert.ok(brand.length > 0 && !brand.includes(" "), `${ua} 品牌含空格：${brand}`);
+  }
+  // 既有泛品牌映射不漂移
+  assert.equal(collect.crawlerBrand("Applebot/2.1"), "Apple");
+  assert.equal(collect.crawlerBrand("Googlebot/2.1"), "Google");
+  assert.equal(collect.crawlerBrand("YandexBot/3.0"), "Yandex");
+  assert.equal(collect.crawlerBrand("Bingbot/2.0"), "Bing");
+  assert.equal(collect.crawlerBrand("Google-Extended/1.0"), "Google-Extended");
+  // 禁止泛 /bot|crawler/i：真实 Chrome / iPhone 与假样本不误伤
+  for (const ua of [
+    null,
+    undefined,
+    "",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1",
+    "Mozilla/5.0 (compatible; MyBot curl/7.88.1)",
+    "nodejs-client/1.0",
+    "my-xianbaoju/1.0",
+  ]) {
+    assert.equal(collect.isCrawlerUserAgent(ua), false, String(ua));
+    assert.equal(collect.crawlerBrand(ua), "", String(ua));
+  }
+});
+
+test("isHeadlessBrowserUserAgent：仅匹配缺 (KHTML, like Gecko) 的 Linux 无头结构指纹，不锁版本号", () => {
+  for (const ua of [
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/116.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/116.0 Safari/537.36",
+    " Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/116.0.0.0 Safari/537.36 ",
+  ]) {
+    assert.equal(collect.isHeadlessBrowserUserAgent(ua), true, ua);
+    assert.equal(collect.isCrawlerUserAgent(ua), false, "无头指纹不进 CRAWLER_UA_RE");
+  }
+  for (const ua of [
+    null,
+    undefined,
+    "",
+    // 真实 Linux Chrome/116 含 (KHTML, like Gecko)
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36",
+    // Windows Chrome/116（含/不含 KHTML 均不命中）
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/116.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/116.0.0.0 Safari/537.36 extra",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 HeadlessChrome/116.0.0.0 Safari/537.36",
+    "curl/7.88.1",
+  ]) {
+    assert.equal(collect.isHeadlessBrowserUserAgent(ua), false, String(ua));
+  }
+  assert.equal(
+    collect.isCrawlerUserAgent(
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 HeadlessChrome/116.0.0.0 Safari/537.36"
+    ),
+    true,
+    "HeadlessChrome token 仍由 CRAWLER_UA_RE 识别"
+  );
+});
+
+const PV_HUMAN_BURST_ENV_KEYS = ["PV_HUMAN_BURST_MAX_PATHS", "PV_HUMAN_BURST_WINDOW_MS"] as const;
+
+async function withPvHumanBurstEnv<T>(
+  values: Partial<Record<(typeof PV_HUMAN_BURST_ENV_KEYS)[number], string | undefined>>,
+  fn: () => T
+): Promise<T> {
+  const saved: Record<string, string | undefined> = {};
+  for (const key of PV_HUMAN_BURST_ENV_KEYS) saved[key] = process.env[key];
+  const g = globalThis as unknown as Record<string, unknown>;
+  const savedMap = g.__zhxbPvHuman;
+  try {
+    delete g.__zhxbPvHuman;
+    for (const [key, value] of Object.entries(values)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    return await fn();
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    delete g.__zhxbPvHuman;
+    if (savedMap !== undefined) g.__zhxbPvHuman = savedMap;
+  }
+}
+
+test("pvHumanBurstConfig：默认 5/2000ms，非法值回退且不低于下限 2/250ms", async () => {
+  await withPvHumanBurstEnv(
+    { PV_HUMAN_BURST_MAX_PATHS: undefined, PV_HUMAN_BURST_WINDOW_MS: undefined },
+    () => {
+      assert.deepEqual(collect.pvHumanBurstConfig(), { maxPaths: 5, windowMs: 2000 });
+    }
+  );
+  await withPvHumanBurstEnv(
+    { PV_HUMAN_BURST_MAX_PATHS: "6", PV_HUMAN_BURST_WINDOW_MS: "1000" },
+    () => {
+      assert.deepEqual(collect.pvHumanBurstConfig(), { maxPaths: 6, windowMs: 1000 });
+    }
+  );
+  for (const bad of ["", "abc", "1.5", "0", "1", "-3", "9007199254740992"]) {
+    await withPvHumanBurstEnv(
+      { PV_HUMAN_BURST_MAX_PATHS: bad, PV_HUMAN_BURST_WINDOW_MS: bad },
+      () => {
+        assert.deepEqual(collect.pvHumanBurstConfig(), { maxPaths: 5, windowMs: 2000 });
+      }
+    );
+  }
+  await withPvHumanBurstEnv(
+    { PV_HUMAN_BURST_MAX_PATHS: "2", PV_HUMAN_BURST_WINDOW_MS: "250" },
+    () => {
+      assert.deepEqual(collect.pvHumanBurstConfig(), { maxPaths: 2, windowMs: 250 });
+    }
+  );
+});
+
+test("evaluatePvHumanBurst：注入 nowMs 决定 1999/2000ms 边界，重复 path 不放大", () => {
+  const t0 = 1_700_000_000_000;
+  const entries = [
+    { path: "/p/1", at: t0 },
+    { path: "/p/2", at: t0 },
+    { path: "/p/3", at: t0 },
+    { path: "/p/3", at: t0 + 10 },
+  ];
+  assert.equal(collect.evaluatePvHumanBurst(entries, t0 + 1999, 5, 2000), false);
+  assert.equal(collect.evaluatePvHumanBurst(entries, t0 + 1999, 4, 2000), false);
+  assert.equal(collect.evaluatePvHumanBurst(entries, t0 + 1999, 3, 2000), true);
+  // 2000ms 整全部过期，t0+10 的重复 /p/3 也已过期
+  assert.equal(collect.evaluatePvHumanBurst(entries, t0 + 2000, 3, 2000), false);
+  // 同 path 反复 20 次也不会触发
+  const same = Array.from({ length: 20 }, () => ({ path: "/", at: t0 }));
+  assert.equal(collect.evaluatePvHumanBurst(same, t0, 2, 2000), false);
+  assert.equal(collect.evaluatePvHumanBurst([], t0, 2, 2000), false);
+});
+
+test("checkPvHumanWindow：短时突发加性判据在 enforce 下补刀，off/observe 语义不变", async () => {
+  const t0 = 1_700_000_000_000;
+  await withPvHumanEnv({ PV_HUMAN_MODE: undefined }, () =>
+    withPvHumanBurstEnv(
+      { PV_HUMAN_BURST_MAX_PATHS: undefined, PV_HUMAN_BURST_WINDOW_MS: undefined },
+      () => {
+        // 同毫秒 5 个不同 path：宽窗（40/600s）远未达阈值，短窗判非真人
+        for (let i = 1; i <= 4; i += 1) {
+          assert.equal(
+            collect.checkPvHumanWindow("vk-burst", `/p/${i}`, t0).human,
+            true,
+            String(i)
+          );
+        }
+        assert.equal(collect.checkPvHumanWindow("vk-burst", "/p/5", t0).human, false);
+        const g = globalThis as unknown as Record<string, unknown>;
+        const map = g.__zhxbPvHuman as Map<string, { entries: Array<{ path: string }> }>;
+        assert.equal(map.get("vk-burst")?.entries.length, 5, "判非真人时 next 状态照原更新");
+        // 另一个 visitor_key 仍独立；间隔 > 2000ms 的正常翻阅不误伤
+        for (let i = 1; i <= 5; i += 1) {
+          assert.equal(
+            collect.checkPvHumanWindow("vk-slow", `/p/${i}`, t0 + i * 2500).human,
+            true,
+            `间隔 2500ms 第 ${i} 次`
+          );
+        }
+      }
+    )
+  );
+
+  await withPvHumanEnv({ PV_HUMAN_MODE: "off" }, () =>
+    withPvHumanBurstEnv({}, () => {
+      for (let i = 1; i <= 6; i += 1) {
+        assert.equal(collect.checkPvHumanWindow("vk-off-burst", `/p/${i}`, t0).human, true);
+      }
+      const g = globalThis as unknown as Record<string, unknown>;
+      assert.equal(g.__zhxbPvHuman, undefined, "off 不创建状态");
+    })
+  );
+
+  await withPvHumanEnv({ PV_HUMAN_MODE: "observe" }, () =>
+    withPvHumanBurstEnv({}, () => {
+      for (let i = 1; i <= 6; i += 1) {
+        assert.equal(collect.checkPvHumanWindow("vk-observe-burst", `/p/${i}`, t0).human, true);
+      }
+      const g = globalThis as unknown as Record<string, unknown>;
+      const map = g.__zhxbPvHuman as Map<string, { entries: Array<{ path: string }> }>;
+      assert.equal(map.get("vk-observe-burst")?.entries.length, 6, "observe 仍只更新状态");
+    })
+  );
+});
+
+test("既有真实 Chrome / iPhone 假样本在新判据下仍判真人", async () => {
+  const t0 = 1_700_000_000_000;
+  for (const ua of [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1",
+  ]) {
+    assert.equal(collect.isProbeUserAgent(ua), false, ua);
+    assert.equal(collect.isCrawlerUserAgent(ua), false, ua);
+    assert.equal(collect.isHeadlessBrowserUserAgent(ua), false, ua);
+  }
+  await withPvHumanEnv({ PV_HUMAN_MODE: undefined }, () =>
+    withPvHumanBurstEnv({}, () => {
+      for (let i = 1; i <= 4; i += 1) {
+        assert.equal(
+          collect.checkPvHumanWindow("vk-real-browser", `/p/${i}`, t0 + i * 700).human,
+          true
+        );
+      }
+    })
+  );
+});

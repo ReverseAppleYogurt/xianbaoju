@@ -1671,3 +1671,240 @@ test("statOverview().channels：只统计 pageview/click，带 channelSlug 的 u
     "ui_click 带 channelSlug 不得进入频道榜"
   );
 });
+
+// 今日真人 UV 统计降噪（2026-12-29）：env 恢复统一走 try/finally
+type UvCleanEnvKey =
+  | "PV_HUMAN_UV_MODE"
+  | "PV_HUMAN_MAX_DAILY_PAGES"
+  | "PV_HUMAN_POOL_CRAWLER_MIN"
+  | "PV_HUMAN_POOL_UV_MIN";
+
+async function withUvCleanEnv(
+  env: Partial<Record<UvCleanEnvKey, string | undefined>>,
+  fn: () => Promise<void> | void
+): Promise<void> {
+  const saved: Record<UvCleanEnvKey, string | undefined> = {
+    PV_HUMAN_UV_MODE: process.env.PV_HUMAN_UV_MODE,
+    PV_HUMAN_MAX_DAILY_PAGES: process.env.PV_HUMAN_MAX_DAILY_PAGES,
+    PV_HUMAN_POOL_CRAWLER_MIN: process.env.PV_HUMAN_POOL_CRAWLER_MIN,
+    PV_HUMAN_POOL_UV_MIN: process.env.PV_HUMAN_POOL_UV_MIN,
+  };
+  try {
+    for (const [key, value] of Object.entries(env) as Array<[UvCleanEnvKey, string | undefined]>) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    await fn();
+  } finally {
+    for (const [key, value] of Object.entries(saved) as Array<
+      [UvCleanEnvKey, string | undefined]
+    >) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+function uvCleanInsert(
+  kind: string,
+  visitorKey: string,
+  opts: {
+    ipLabel?: string;
+    device?: string;
+    deviceBrowser?: string;
+    deviceModel?: string;
+    isClean?: number;
+    createdAt?: string;
+  } = {}
+): Promise<void> {
+  return db.run(
+    `INSERT INTO stat_events
+       (kind, target_type, visitor_key, device, device_browser, device_model, ip_label, is_clean, created_at)
+     VALUES (?, 'site', ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      kind,
+      visitorKey,
+      opts.device ?? "",
+      opts.deviceBrowser ?? "",
+      opts.deviceModel ?? "",
+      opts.ipLabel ?? "",
+      opts.isClean ?? 1,
+      opts.createdAt ?? stat.todayStamp(),
+    ]
+  );
+}
+
+test("humanUvCleanConfig：默认 / 合法覆盖 / 非法值与下界回退", async () => {
+  await withUvCleanEnv(
+    {
+      PV_HUMAN_UV_MODE: undefined,
+      PV_HUMAN_MAX_DAILY_PAGES: undefined,
+      PV_HUMAN_POOL_CRAWLER_MIN: undefined,
+      PV_HUMAN_POOL_UV_MIN: undefined,
+    },
+    () => {
+      assert.deepEqual(stat.humanUvCleanConfig(), {
+        mode: "enforce",
+        maxDailyPages: 50,
+        poolCrawlerMin: 20,
+        poolUvMin: 5,
+      });
+    }
+  );
+  await withUvCleanEnv(
+    {
+      PV_HUMAN_UV_MODE: " observe ",
+      PV_HUMAN_MAX_DAILY_PAGES: "49",
+      PV_HUMAN_POOL_CRAWLER_MIN: "21",
+      PV_HUMAN_POOL_UV_MIN: "6",
+    },
+    () => {
+      assert.deepEqual(stat.humanUvCleanConfig(), {
+        mode: "observe",
+        maxDailyPages: 49,
+        poolCrawlerMin: 21,
+        poolUvMin: 6,
+      });
+    }
+  );
+  await withUvCleanEnv(
+    {
+      PV_HUMAN_UV_MODE: "unknown",
+      PV_HUMAN_MAX_DAILY_PAGES: "1",
+      PV_HUMAN_POOL_CRAWLER_MIN: "0",
+      PV_HUMAN_POOL_UV_MIN: "abc",
+    },
+    () => {
+      assert.deepEqual(stat.humanUvCleanConfig(), {
+        mode: "enforce",
+        maxDailyPages: 50,
+        poolCrawlerMin: 20,
+        poolUvMin: 5,
+      });
+    }
+  );
+  await withUvCleanEnv(
+    {
+      PV_HUMAN_UV_MODE: "off",
+      PV_HUMAN_MAX_DAILY_PAGES: "2",
+      PV_HUMAN_POOL_CRAWLER_MIN: "1",
+      PV_HUMAN_POOL_UV_MIN: "1",
+    },
+    () => {
+      assert.deepEqual(stat.humanUvCleanConfig(), {
+        mode: "off",
+        maxDailyPages: 2,
+        poolCrawlerMin: 1,
+        poolUvMin: 1,
+      });
+    }
+  );
+});
+
+test("statOverview().todayUvClean（enforce）：day-level sticky、单日高频、空 UA 特征逐条排除，普通夹具保留", async () => {
+  await withUvCleanEnv(
+    {
+      PV_HUMAN_UV_MODE: "enforce",
+      PV_HUMAN_MAX_DAILY_PAGES: undefined,
+      PV_HUMAN_POOL_CRAWLER_MIN: undefined,
+      PV_HUMAN_POOL_UV_MIN: undefined,
+    },
+    async () => {
+      await freshDb();
+      // 同一 key 混有 is_clean=1/0：day-level sticky 排除（旧口径会误计入）
+      await uvCleanInsert("pageview", "mix", { isClean: 1, device: "desktop" });
+      await uvCleanInsert("pageview", "mix", { isClean: 0, device: "desktop" });
+      // 单日高频：50 排除，49 保留
+      for (let i = 0; i < 50; i++) await uvCleanInsert("pageview", "pv50", { device: "desktop" });
+      for (let i = 0; i < 49; i++) await uvCleanInsert("pageview", "pv49", { device: "desktop" });
+      // 全部事件都是空 UA 特征：排除；混合 UA：保留
+      await uvCleanInsert("pageview", "blank", {
+        device: "other",
+        deviceBrowser: "",
+        deviceModel: "",
+      });
+      await uvCleanInsert("pageview", "blank", {
+        device: "other",
+        deviceBrowser: "",
+        deviceModel: "",
+      });
+      await uvCleanInsert("pageview", "mixed-ua", {
+        device: "other",
+        deviceBrowser: "",
+        deviceModel: "",
+      });
+      await uvCleanInsert("pageview", "mixed-ua", { device: "desktop" });
+      // 既有普通夹具：device='' 与 device='desktop' 均不被空 UA 规则误排
+      await uvCleanInsert("pageview", "empty-device", { device: "" });
+      await uvCleanInsert("pageview", "desktop", { device: "desktop" });
+
+      const enforce = await stat.statOverview();
+      assert.equal(enforce.todayPv, 107, "今日 PV 口径不变");
+      assert.equal(enforce.todayUv, 7, "今日 UV 口径不变");
+      assert.equal(enforce.todayUvClean, 4, "只保留 pv49 / mixed-ua / empty-device / desktop");
+
+      // off / observe 回退旧 SQL 语义：任一 is_clean=1 即计入
+      for (const mode of ["off", "observe"] as const) {
+        await withUvCleanEnv({ PV_HUMAN_UV_MODE: mode }, async () => {
+          const legacy = await stat.statOverview();
+          assert.equal(legacy.todayPv, 107);
+          assert.equal(legacy.todayUv, 7);
+          assert.equal(legacy.todayUvClean, 7, `${mode} 必须保持旧 is_clean 任一命中语义`);
+        });
+      }
+      await freshDb();
+    }
+  );
+});
+
+test("statOverview().todayUvClean（enforce）：高置信同源爬虫池零点击排除，同段有 click 或不足阈值不排除", async () => {
+  await withUvCleanEnv(
+    {
+      PV_HUMAN_UV_MODE: "enforce",
+      PV_HUMAN_MAX_DAILY_PAGES: undefined,
+      PV_HUMAN_POOL_CRAWLER_MIN: undefined,
+      PV_HUMAN_POOL_UV_MIN: undefined,
+    },
+    async () => {
+      await freshDb();
+      const pool = async (label: string, crawlerCount: number, prefix: string, uvCount: number) => {
+        for (let i = 0; i < crawlerCount; i++) {
+          await uvCleanInsert("crawler", "", { ipLabel: label, device: "other", isClean: 0 });
+        }
+        for (let i = 0; i < uvCount; i++) {
+          await uvCleanInsert("pageview", `${prefix}${i}`, {
+            ipLabel: label,
+            device: "desktop",
+          });
+        }
+      };
+      // 满足 crawler>=20、pv_uv>=5、click=0 → 整段 5 个 key 排除
+      await pool("87.81.1.*", 20, "bot", 5);
+      // 同段有 1 次 click → 视为共享 NAT/CGNAT，保留
+      await pool("104.29.1.*", 20, "nat", 5);
+      await uvCleanInsert("click", "nat-clicker", { ipLabel: "104.29.1.*" });
+      // crawler 仅 19 次（低于阈值）→ 保留
+      await pool("87.81.2.*", 19, "low-crawl", 5);
+      // pv UV 仅 4（低于阈值）→ 保留
+      await pool("87.81.3.*", 20, "low-uv", 4);
+      // 普通无 ip_label 访客 → 保留
+      await uvCleanInsert("pageview", "plain", { device: "desktop" });
+
+      const enforce = await stat.statOverview();
+      assert.equal(enforce.todayPv, 20, "今日 PV 口径不变");
+      assert.equal(enforce.todayUv, 20, "今日 UV 口径不变");
+      assert.equal(
+        enforce.todayUvClean,
+        15,
+        "仅排除零点击同源爬虫池的 5 个 key，有 click 或不足阈值的段保留"
+      );
+
+      // 调高 crawler 阈值后，原池也应保留
+      await withUvCleanEnv({ PV_HUMAN_POOL_CRAWLER_MIN: "21" }, async () => {
+        const raised = await stat.statOverview();
+        assert.equal(raised.todayUvClean, 20, "crawler 阈值提高到 21 后不再排除任何池");
+      });
+      await freshDb();
+    }
+  );
+});

@@ -248,6 +248,11 @@ export default async function AdminAnalytics() {
         <div className="stat">
           <b>{overview.todayUvClean}</b>
           <span>今日真人 UV（已排除爬虫/异常）</span>
+          <span className="dim" style={{ display: "block", fontSize: 11, marginTop: 4 }}>
+            统计降噪仅剔除混合异常访客/单日高频/空
+            UA/同源爬虫池；低密度轮换代理仍可能残留，非安全边界；可用 PV_HUMAN_UV_MODE=observe
+            回退旧口径
+          </span>
         </div>
         <div className="stat">
           <b>{overview.online}</b>

@@ -169,10 +169,23 @@ export function isProbeUserAgent(ua: string | null | undefined): boolean {
  * 本清单只做识别与品牌映射、不做拦截，统计降噪不是安全边界。
  */
 const CRAWLER_UA_RE =
-  /(?:Googlebot|Baiduspider|Bingbot|YandexBot|DuckDuckBot|Sogou|360Spider|YisouSpider|Slurp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|Bytespider|bingpreview|Google-InspectionTool|Google-Read-Aloud|chrome-lighthouse|GTmetrix|UptimeRobot|Datadog|NewRelicPinger|StatusCake|Pingdom|GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|PerplexityBot|Perplexity-User|meta-webindexer|CensysInspect|KeenableBot|CCBot|meta-externalagent|Amazonbot|YouBot|cohere-ai|anthropic-ai|Google-Extended|ElevenlabsCrawler|SERankingBacklinksBot|Claude-SearchBot|Claude-User|Claude-Agent|OAI-AdsBot|Meta-ExternalFetcher|Google-CloudVertexBot|AI2Bot|EleutherAI|HuggingFaceBot)/i;
+  /(?:Googlebot|Baiduspider|Bingbot|YandexBot|DuckDuckBot|Sogou|360Spider|YisouSpider|Slurp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|Bytespider|bingpreview|Google-InspectionTool|Google-Read-Aloud|chrome-lighthouse|GTmetrix|UptimeRobot|Datadog|NewRelicPinger|StatusCake|Pingdom|GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|PerplexityBot|Perplexity-User|meta-webindexer|CensysInspect|KeenableBot|CCBot|meta-externalagent|Amazonbot|YouBot|cohere-ai|anthropic-ai|Google-Extended|ElevenlabsCrawler|SERankingBacklinksBot|Claude-SearchBot|Claude-User|Claude-Agent|OAI-AdsBot|Meta-ExternalFetcher|Google-CloudVertexBot|AI2Bot|EleutherAI|HuggingFaceBot|ExaSearchBot|YangmaoRadar|Muse hybrid monitor|YandexImages|YandexMobileBot|YandexMetrika|YandexRenderResourcesBot|YandexVideo|YandexAccessibilityBot|YandexMarket|YandexSitelinks|YandexAdNet|YandexSearchShop|GoogleOther|FeedFetcher-Google|GoogleTranslate|msnbot|adidxbot|MicrosoftPreview|Bing-Evergreen|Applebot-Extended|Scrapy|PhantomJS|JinaReaderBot|Firecrawl|Diffbot|DataForSeoBot|BLEXBot|MojeekBot|SeznamBot|MistralAI-User|HeadlessChrome)/i;
 export function isCrawlerUserAgent(ua: string | null | undefined): boolean {
   if (!ua) return false;
   return CRAWLER_UA_RE.test(ua.trim());
+}
+
+/**
+ * 无头浏览器指纹（2026-12-29 生产 nginx 日志实证）：
+ * 精确缺少 `(KHTML, like Gecko)` 的 Linux Chrome 无头 UA，来自云主机批量抓 pageview；
+ * 真实 Linux Chrome 都带 `(KHTML, like Gecko)`，因此结构指纹可精准区分而不锁具体版本号。
+ * 只做统计识别降噪，不进 CRAWLER_UA_RE（其扁平 token 形态被测试与审计脚本锁定）。
+ */
+const HEADLESS_BROWSER_UA_RE =
+  /^Mozilla\/5\.0 \(X11; Linux x86_64\) AppleWebKit\/537\.36 Chrome\/[0-9.]+ Safari\/537\.36$/;
+export function isHeadlessBrowserUserAgent(ua: string | null | undefined): boolean {
+  if (!ua) return false;
+  return HEADLESS_BROWSER_UA_RE.test(ua.trim());
 }
 
 /**
@@ -193,10 +206,16 @@ const CRAWLER_BRANDS: Array<[RegExp, string]> = [
   [/chatgpt-user/i, "ChatGPT-User"],
   [/claudebot|claude-web|claude-searchbot|claude-user|claude-agent/i, "Anthropic"],
   [/perplexity/i, "Perplexity"],
-  [/google-?inspectiontool|google-?read-?aloud|googlebot|google-?cloudvertexbot/i, "Google"],
+  [
+    /google-?inspectiontool|google-?read-?aloud|googlebot|google-?cloudvertexbot|googleother|feedfetcher-google|googletranslate/i,
+    "Google",
+  ],
   [/baiduspider/i, "Baidu"],
-  [/bingbot|bingpreview/i, "Bing"],
-  [/yandexbot/i, "Yandex"],
+  [/bingbot|bingpreview|msnbot|adidxbot|microsoftpreview|bing-evergreen/i, "Bing"],
+  [
+    /yandexbot|yandeximages|yandexmobilebot|yandexmetrika|yandexrenderresourcesbot|yandexvideo|yandexaccessibilitybot|yandexmarket|yandexsitelinks|yandexadnet|yandexsearchshop/i,
+    "Yandex",
+  ],
   [/duckduckbot/i, "DuckDuckGo"],
   [/sogou/i, "Sogou"],
   [/360spider/i, "360"],
@@ -207,6 +226,8 @@ const CRAWLER_BRANDS: Array<[RegExp, string]> = [
   [/linkedinbot/i, "LinkedIn"],
   [/whatsapp/i, "WhatsApp"],
   [/telegrambot/i, "Telegram"],
+  // Applebot-Extended 必须排在泛化 /applebot/i 之前，否则会被并成 Apple
+  [/applebot-extended/i, "Apple-Extended"],
   [/applebot/i, "Apple"],
   [/ahrefsbot/i, "Ahrefs"],
   [/semrushbot/i, "Semrush"],
@@ -233,6 +254,20 @@ const CRAWLER_BRANDS: Array<[RegExp, string]> = [
   [/google-extended/i, "Google-Extended"],
   [/elevenlabscrawler/i, "ElevenlabsCrawler"],
   [/serankingbacklinksbot/i, "SERanking"],
+  [/exasearchbot/i, "Exa"],
+  [/yangmaoradar/i, "YangmaoRadar"],
+  [/muse hybrid monitor/i, "MuseMonitor"],
+  [/scrapy/i, "Scrapy"],
+  [/phantomjs/i, "PhantomJS"],
+  [/jinareaderbot/i, "JinaReaderBot"],
+  [/firecrawl/i, "Firecrawl"],
+  [/diffbot/i, "Diffbot"],
+  [/dataforseobot/i, "DataForSeoBot"],
+  [/blexbot/i, "BLEXBot"],
+  [/mojeekbot/i, "MojeekBot"],
+  [/seznambot/i, "SeznamBot"],
+  [/mistralai-user/i, "MistralAI-User"],
+  [/headlesschrome/i, "HeadlessChrome"],
 ];
 
 export function crawlerBrand(ua: string | null | undefined): string {
@@ -397,6 +432,33 @@ export function evaluatePvHumanWindow(
   return { human, next };
 }
 
+/**
+ * 加性短时突发判据（2026-12-29）：无头浏览器池 60s/10min 的不同 path 数
+ * 恰好压在 20/40 阈值之下，但同秒 8-25 次并发抓不同 path；用独立短窗补刀，
+ * 不改动 10 分钟宽窗口既有默认阈值与 evaluatePvHumanWindow 签名/逻辑。
+ */
+export type PvHumanBurstConfig = {
+  maxPaths: number;
+  windowMs: number;
+};
+export function pvHumanBurstConfig(): PvHumanBurstConfig {
+  return {
+    maxPaths: safeIntEnv("PV_HUMAN_BURST_MAX_PATHS", 5, 2),
+    windowMs: safeIntEnv("PV_HUMAN_BURST_WINDOW_MS", 2000, 250),
+  };
+}
+
+/** 纯函数：按注入的 nowMs 过滤过期项后，窗口内不同 path 数达 maxPaths 即判突发。 */
+export function evaluatePvHumanBurst(
+  entries: PvHumanWindowState["entries"],
+  nowMs: number,
+  maxPaths: number,
+  windowMs: number
+): boolean {
+  const fresh = entries.filter((entry) => nowMs - entry.at < windowMs);
+  return new Set(fresh.map((entry) => entry.path)).size >= maxPaths;
+}
+
 const PV_HUMAN_GLOBAL_KEY = "__zhxbPvHuman";
 type PvHumanGlobal = {
   __zhxbPvHuman?: Map<string, PvHumanWindowState>;
@@ -404,7 +466,7 @@ type PvHumanGlobal = {
 
 /**
  * 按派生 visitor_key 维护 10 分钟真人窗口，不存原始 IP/UA。
- * off 直接判真人且不分配状态；observe 只更新状态；enforce 命中才判 human=false。
+ * off 直接判真人且不分配状态；observe 只更新状态；enforce 命中宽窗口或短时突发才判 human=false。
  * 容量满时先按窗口清过期桶，再按访问顺序 LRU 淘汰且保留当前 key（与 checkPvBehaviorBurst 同构）。
  */
 export function checkPvHumanWindow(
@@ -425,6 +487,11 @@ export function checkPvHumanWindow(
     windowMs: config.windowMs,
     maxDistinctPaths: config.maxDistinctPaths,
   });
+  const burstConfig = pvHumanBurstConfig();
+  // 宽窗口判真人后，再用加性短时突发判据识别同秒并发抓取；next 状态照原更新
+  const burst =
+    config.mode === "enforce" &&
+    evaluatePvHumanBurst(next.entries, nowMs, burstConfig.maxPaths, burstConfig.windowMs);
   // Map.set 已存在的 key 不改变顺序，显式 delete+set 才算一次访问
   map.delete(visitorKey);
   map.set(visitorKey, next);
@@ -441,7 +508,7 @@ export function checkPvHumanWindow(
       map.delete(key);
     }
   }
-  return { human: config.mode === "enforce" ? human : true };
+  return { human: config.mode === "enforce" ? human && !burst : true };
 }
 
 /**

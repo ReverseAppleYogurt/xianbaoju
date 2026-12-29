@@ -352,6 +352,35 @@ export function recordLoginStat(input: {
   ).catch(() => {});
 }
 
+/**
+ * 今日真人 UV 的统计侧降噪配置（2026-12-29，独立于 PV_HUMAN_MODE 访问层窗口）。
+ * 纯读取并归一化 env，非法值回落默认；非 enforce 保持旧 is_clean 任一命中的 SQL 语义。
+ */
+export type HumanUvCleanMode = "off" | "observe" | "enforce";
+export type HumanUvCleanConfig = {
+  mode: HumanUvCleanMode;
+  maxDailyPages: number;
+  poolCrawlerMin: number;
+  poolUvMin: number;
+};
+
+function safeUvCleanIntEnv(name: string, fallback: number, min: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isSafeInteger(raw) && raw >= min ? raw : fallback;
+}
+
+export function humanUvCleanConfig(): HumanUvCleanConfig {
+  const rawMode = (process.env.PV_HUMAN_UV_MODE ?? "enforce").trim().toLowerCase();
+  const mode: HumanUvCleanMode =
+    rawMode === "off" || rawMode === "observe" || rawMode === "enforce" ? rawMode : "enforce";
+  return {
+    mode,
+    maxDailyPages: safeUvCleanIntEnv("PV_HUMAN_MAX_DAILY_PAGES", 50, 2),
+    poolCrawlerMin: safeUvCleanIntEnv("PV_HUMAN_POOL_CRAWLER_MIN", 20, 1),
+    poolUvMin: safeUvCleanIntEnv("PV_HUMAN_POOL_UV_MIN", 5, 1),
+  };
+}
+
 async function statOverviewInner(): Promise<{
   todayPv: number;
   todayUv: number;
@@ -371,13 +400,61 @@ async function statOverviewInner(): Promise<{
   const dayEndExclusive = `${nextDayDate.toISOString().slice(0, 10)} 00:00:00`;
   const cutoff = todayStamp(new Date(Date.now() - 5 * 60_000));
 
-  const totals = await one<{ pv: number; uv: number; uv_clean: number }>(
-    `SELECT COUNT(*) AS pv, COUNT(DISTINCT visitor_key) AS uv,
-            COUNT(DISTINCT CASE WHEN is_clean = 1 THEN visitor_key END) AS uv_clean
-       FROM stat_events
-      WHERE kind = 'pageview' AND created_at >= ? AND created_at < ?`,
-    [dayStart, dayEndExclusive]
-  );
+  const cfg = humanUvCleanConfig();
+  // enforce 时把「任一 clean 即计入」改为 day-level sticky 排除 + 单日高频 + 空 UA
+  // 特征 + 高置信同源爬虫池零点击排除；todayPv/todayUv/online/sources/channels/posts
+  // 与返回结构完全不变，查询异常仍由 statOverview() 兜底 todayUvClean: 0。
+  const totals =
+    cfg.mode === "enforce"
+      ? await one<{ pv: number; uv: number; uv_clean: number }>(
+          `WITH today AS (
+             SELECT visitor_key, device, device_browser, device_model, ip_label, is_clean
+               FROM stat_events
+              WHERE kind = 'pageview' AND created_at >= ? AND created_at < ?
+           ),
+           vk AS (
+             SELECT visitor_key,
+                    MAX(CASE WHEN is_clean = 0 THEN 1 ELSE 0 END) AS has_dirty,
+                    COUNT(*) AS pv_count,
+                    SUM(CASE WHEN device = 'other' AND device_browser = '' AND device_model = ''
+                             THEN 1 ELSE 0 END) AS blank_count,
+                    COALESCE(MIN(ip_label), '') AS ip_label
+               FROM today
+              GROUP BY visitor_key
+           ),
+           pool AS (
+             SELECT ip_label
+               FROM stat_events
+              WHERE created_at >= ? AND created_at < ? AND ip_label <> ''
+              GROUP BY ip_label
+             HAVING SUM(CASE WHEN kind = 'crawler' THEN 1 ELSE 0 END) >= ?
+                AND COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END) >= ?
+                AND SUM(CASE WHEN kind = 'click' THEN 1 ELSE 0 END) = 0
+           )
+           SELECT (SELECT COUNT(*) FROM today) AS pv,
+                  (SELECT COUNT(DISTINCT visitor_key) FROM today) AS uv,
+                  (SELECT COUNT(*) FROM vk
+                    WHERE has_dirty = 0
+                      AND pv_count < ?
+                      AND blank_count < pv_count
+                      AND (ip_label = '' OR ip_label NOT IN (SELECT ip_label FROM pool))) AS uv_clean`,
+          [
+            dayStart,
+            dayEndExclusive,
+            dayStart,
+            dayEndExclusive,
+            cfg.poolCrawlerMin,
+            cfg.poolUvMin,
+            cfg.maxDailyPages,
+          ]
+        )
+      : await one<{ pv: number; uv: number; uv_clean: number }>(
+          `SELECT COUNT(*) AS pv, COUNT(DISTINCT visitor_key) AS uv,
+                  COUNT(DISTINCT CASE WHEN is_clean = 1 THEN visitor_key END) AS uv_clean
+             FROM stat_events
+            WHERE kind = 'pageview' AND created_at >= ? AND created_at < ?`,
+          [dayStart, dayEndExclusive]
+        );
   const onlineRow = await one<{ uv: number }>(
     `SELECT COUNT(DISTINCT visitor_key) AS uv
        FROM stat_events WHERE kind = 'pageview' AND created_at >= ?`,

@@ -27,6 +27,7 @@ import {
   crawlerBrand,
   isCrawlerUserAgent,
   isExcludedStatIp,
+  isHeadlessBrowserUserAgent,
   isProbeUserAgent,
   isRscOrPrefetchRequest,
   parsePostProxySegment,
@@ -208,6 +209,35 @@ function collectPageview(req: NextRequest, pathname: string): void {
             region: classifyRegion(ip0),
             ipLabel: maskIpLabel(ip0),
             // 爬虫 UA 不是真实访客设备，明细留空
+            deviceModel: "",
+            deviceOs: "",
+            deviceBrowser: "",
+          },
+          ip0
+        ).catch(() => {});
+      }
+      return;
+    }
+    // 无头浏览器 UA 统计降噪（非安全边界）：不返回 403、不改访问放行、不封 IP，
+    // 仅把这类机器流量从 PV/UV 旁路到 crawler/Bot-Headless 事件，避免污染真人统计。
+    // 每 IP 120/min 节流；无论节流是否通过都 return，绝不继续写 pageview。
+    if (isHeadlessBrowserUserAgent(ua)) {
+      const ip0 = clientIpFromHeaders(req.headers);
+      if (rateLimit(`crawl:${ip0}`, 120, 60_000).ok) {
+        void recordStat(
+          {
+            kind: "crawler",
+            targetType: "site",
+            targetId: 0,
+            path: pathname,
+            channelSlug: "",
+            visitorKey: "",
+            sourceType: "crawler",
+            source: "Bot-Headless",
+            device: "desktop",
+            region: classifyRegion(ip0),
+            ipLabel: maskIpLabel(ip0),
+            // 无头 UA 不是真实访客设备，明细留空
             deviceModel: "",
             deviceOs: "",
             deviceBrowser: "",

@@ -114,3 +114,107 @@ test("AI 用户代访 / 搜索 / 良性 UA 计入 crawler，且有稳定无空�
     "正常 Chrome UA 仍非爬虫"
   );
 });
+
+/* 2026-12-29 清单外 AI/SEO 抓取与无头池统计降噪（纯追加，不改既有断言） */
+
+const AI_CRAWLERS_20261229: Array<[string, string]> = [
+  ["Mozilla/5.0 (compatible; ExaSearchBot/1.0)", "Exa"],
+  ["Mozilla/5.0 (compatible; YangmaoRadar/1.0)", "YangmaoRadar"],
+  ["Mozilla/5.0 (compatible; Muse hybrid monitor/1.0)", "MuseMonitor"],
+  ["Mozilla/5.0 (compatible; YandexImages/1.0)", "Yandex"],
+  ["Mozilla/5.0 (compatible; YandexMobileBot/1.0)", "Yandex"],
+  ["Mozilla/5.0 (compatible; YandexMetrika/1.0)", "Yandex"],
+  ["Mozilla/5.0 (compatible; YandexRenderResourcesBot/1.0)", "Yandex"],
+  ["Mozilla/5.0 (compatible; YandexVideo/1.0)", "Yandex"],
+  ["Mozilla/5.0 (compatible; YandexAccessibilityBot/1.0)", "Yandex"],
+  ["Mozilla/5.0 (compatible; YandexMarket/1.0)", "Yandex"],
+  ["Mozilla/5.0 (compatible; YandexSitelinks/1.0)", "Yandex"],
+  ["Mozilla/5.0 (compatible; YandexAdNet/1.0)", "Yandex"],
+  ["Mozilla/5.0 (compatible; YandexSearchShop/1.0)", "Yandex"],
+  ["Mozilla/5.0 (compatible; GoogleOther/1.0)", "Google"],
+  ["FeedFetcher-Google/1.0", "Google"],
+  ["Mozilla/5.0 (compatible; GoogleTranslate/1.0)", "Google"],
+  ["msnbot/2.0", "Bing"],
+  ["Mozilla/5.0 (compatible; adidxbot/1.0)", "Bing"],
+  ["MicrosoftPreview/1.0", "Bing"],
+  ["Mozilla/5.0 (compatible; Bing-Evergreen/1.0)", "Bing"],
+  ["Mozilla/5.0 (compatible; Applebot-Extended/1.0)", "Apple-Extended"],
+  ["Scrapy/2.11 (+https://scrapy.org)", "Scrapy"],
+  ["Mozilla/5.0 (compatible; PhantomJS/2.1.1)", "PhantomJS"],
+  ["JinaReaderBot/1.0", "JinaReaderBot"],
+  ["Mozilla/5.0 (compatible; Firecrawl/1.0)", "Firecrawl"],
+  ["Mozilla/5.0 (compatible; Diffbot/3.0)", "Diffbot"],
+  ["Mozilla/5.0 (compatible; DataForSeoBot/1.0)", "DataForSeoBot"],
+  ["Mozilla/5.0 (compatible; BLEXBot/1.0)", "BLEXBot"],
+  ["Mozilla/5.0 (compatible; MojeekBot/1.0)", "MojeekBot"],
+  ["Mozilla/5.0 (compatible; SeznamBot/4.0)", "SeznamBot"],
+  ["Mozilla/5.0 (compatible; MistralAI-User/1.0)", "MistralAI-User"],
+  [
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 HeadlessChrome/116.0 Safari/537.36",
+    "HeadlessChrome",
+  ],
+];
+
+test("2026-12-29 取证清单外爬虫：isCrawlerUserAgent 命中且品牌短名稳定无空格", () => {
+  assert.equal(AI_CRAWLERS_20261229.length, 32);
+  for (const [ua, brand] of AI_CRAWLERS_20261229) {
+    assert.equal(collect.isCrawlerUserAgent(ua), true, ua);
+    assert.equal(collect.crawlerBrand(ua), brand, ua);
+    assert.ok(brand.length > 0 && !brand.includes(" "), `${ua} 品牌含空格：${brand}`);
+  }
+  // 既有 AI 引用型品牌与真实浏览器/假样本不漂移
+  assert.equal(collect.crawlerBrand(AI_UAS[0]), "OpenAI");
+  assert.equal(collect.crawlerBrand(AI_UAS_202612[3]), "Perplexity");
+  assert.equal(collect.crawlerBrand("Applebot/2.1"), "Apple");
+  for (const ua of [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1",
+    "xianbaoju-smoke/1.0",
+    "nodejs-client/1.0",
+    "Mozilla/5.0 (compatible; MyBot curl/7.88.1)",
+  ]) {
+    assert.equal(collect.isCrawlerUserAgent(ua), false, ua);
+    assert.equal(collect.crawlerBrand(ua), "", ua);
+  }
+});
+
+test("无头浏览器池精确指纹：识别 Chrome/116 无头 UA，不误伤真实 Chrome 与 iPhone", () => {
+  assert.equal(
+    collect.isHeadlessBrowserUserAgent(
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/116.0.0.0 Safari/537.36"
+    ),
+    true
+  );
+  assert.equal(
+    collect.isHeadlessBrowserUserAgent(
+      "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/120.0.0.0 Safari/537.36"
+    ),
+    true
+  );
+  for (const ua of [
+    null,
+    undefined,
+    "",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/116.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/116.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1",
+  ]) {
+    assert.equal(collect.isHeadlessBrowserUserAgent(ua), false, String(ua));
+  }
+  assert.deepEqual(collect.pvHumanBurstConfig(), { maxPaths: 5, windowMs: 2000 });
+  assert.equal(collect.evaluatePvHumanBurst([{ path: "/p/1", at: 1000 }], 2999, 2, 2000), false);
+  assert.equal(
+    collect.evaluatePvHumanBurst(
+      [
+        { path: "/p/1", at: 1000 },
+        { path: "/p/2", at: 1000 },
+      ],
+      2999,
+      2,
+      2000
+    ),
+    true
+  );
+});
