@@ -1566,7 +1566,9 @@ test("v47 回填迁移：v46 存量行回填为 1，重复执行幂等", async (
 test("statClickHeat：超过 20000 行时 total/grid 不截断，与 pages 全量口径一致，损坏 extra 不计入 grid", async () => {
   await freshDb();
   const { stampMinutesAgo } = await import("../src/lib/format.ts");
-  const since = stampMinutesAgo(7 * 24 * 60);
+  // 夹具与被测函数分别取 stampMinutesAgo 时，跨秒/跨分钟边界会让 7 天整点恰好落到窗口外，
+  // 造成 0 !== 20257 的间歇假红（第 147/148/149 章）；留 60 分钟安全余量，断言不变。
+  const since = stampMinutesAgo(7 * 24 * 60 - 60);
   const baseRows = 20250; // 9 × 2250，超过旧实现的 LIMIT 20000
   const perBucket = baseRows / 9;
 

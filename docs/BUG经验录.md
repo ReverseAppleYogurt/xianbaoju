@@ -7656,3 +7656,48 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - **真机群发与长标题风险未验收**：未向真实 QQ 群执行 `--force` 真发；1000 码点标题叠加 OneBot 群消息长度与风控限制仍待下一次 17:00 真发观察，若出现超长拒收应另立口径，不得私自放宽现有校验或删断言取绿。
 - **同类漂移建议单**：`deploy/` 顶层不随 CD 上传已多次复发，建议人类在 CD 中显式提示「检测到 `deploy/**` 变更需手工安装」，而不是静默跳过（与第一百一十二章 112.7 第 6 条一致）。
 
+
+## 一百五十二、后台「今日真人 UV」与今日 UV 恒等的结构性根因与四组高置信统计降噪（2026-12-29）
+
+> 用户贴后台截图（今日 PV 30079 / 今日 UV 9938 / 今日真人 UV 9938 / 近 5 分钟在线 84 / 今日真人转链点击 1538）与近 7 天爬虫画像（259926 次：Bot-Profile 99746、Anthropic 66715、OpenAI 50862、Keenable 12557、SERanking 9443、Baidu 5108、DotBot 4931、Google 4442、Yandex 2937、Bing 2040），指出「真人肯定没有那么多，9 千多肯定很多不是真人」，要求多角色 Agent 加速解决。代码锚点 `105f9da`（11 文件 +935/-13）；章号 151 留给在飞 docs 分支 `docs/exp151-cd59-csp-20261228`，本轮取 152。
+
+### 152.1 开工三步与多角色分工
+
+- 先读全局/项目记忆 + `docs/EXPERIENCE-INDEX.md` → 只读第 25/29/33/46/127/131/137/144 章；再读 `AGENT-CODING-STANDARD.md` v3.1、工作区 `AGENTS.md`、主项目 `AGENTS.md`、`constraints.json`、`docs/HANDOFF.md`、`docs/INDEX.md`，跑 `npm run verify:constraints` 基线 PASS（4 条 `no-new-cjx8-source` 既有 warn）；最后按 `schemas/agent-task.json` 生成契约并过 `scripts/validate-agent-task.mjs --dir`（Reader 5/5、Coder↔Validator 8/8，`failed=0`）再派发。
+- 5 路只读 Reader：生产库实证、nginx 日志实证、代码链路、测试与不变量、爬虫策略与 GEO 边界；4 组文件独占 Coder（stat / ua / proxy / admin）配 4 位独立 Validator，每次修复做「移除/退化→断言变红→逐字节恢复 SHA256→复绿」变异证伪。
+- 证据目录 `C:\Users\Administrator\CodeBuddy\20261012125003\artifacts\uv-truth-20261229\`；契约 `artifacts/agent-tasks/uv-truth-20261229-{readers,fixes}/`。
+
+### 152.2 生产只读证伪：9938=9938 是结构性恒等，约 90% 非真人
+
+- 截图 5 项数值在 CST 2026-12-29 17:38:01 逐秒复现（PV 30079 / UV 9938 / uv_clean 9938 / online 84 / Top10 频道 click 1538）；`statCrawlers(7)` 滚动 7×24h total 259823 与截图 259926 差 0.04%（滚动窗口抖动）。
+- **根因 1（决定性）**：`stat.ts:374-380` 的 `todayUvClean = COUNT(DISTINCT CASE WHEN is_clean=1 THEN visitor_key END)` 是「任一 clean 即计入」；而 `evaluatePvHumanWindow` 的 `human = distinct.size < maxDistinctPaths` 从 0 累计，每个新 `visitor_key` 在 10 分钟窗口内的前 40 个不同 path 必写 `is_clean=1`。因此同一 key 混有 1 与 0 时仍被计入，今日 114 条 `is_clean=0` 全落在 6 个 key 上且这 6 个 key 各有 54–273 条 clean 行，`uv_clean ≡ uv` 恒成立。v47 一次性全表回填 `is_clean=1` 进一步抹平历史标记。
+- **根因 2（真实污染）**：今日 30368 pageview / 10000 UV 分簇证伪——A 国内云主机 `Chrome/116.0.0.0` 无头池 45 IP / 51 UV / 9224 PV（精确 UA `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/116.0.0.0 Safari/537.36`，缺 `(KHTML, like Gecko)`，31038 次 nginx 请求，单 key 最高 1021 PV / 256 path，同秒 8–25 次，中位间隔 0s，60s 最大 18 distinct path <20 旁路阈值、10min 最大 27 <40 真人阈值）；B 英国 `87.81.*` 代理池 1574 UV / 7276 PV，与 Bot-Profile 旁路共用同一批 /24；C 美国 `198.15.137.*` 单段 256 UV / 2446 PV（1595 distinct path、空 UA、device=other）；D `104.29.*/104.224.*` Chrome/159 快扫 61 UV / 1723 PV（中位间隔 1s、mad/med=0.00）；E 轮换代理单次命中 7096 UV / 7498 PV（1421 个 /24，Chrome 157/158/159 均匀轮换，每 key 1–2 次，direct 无 referer，零点击）。A+B+C+D+E = 9038 UV / 28167 PV（今日「真人 UV」的 90.1%、PV 的 92.4%）。
+- **根因 3（UA 清单缺口）**：nginx 日志中 `ExaSearchBot`(3088)、`YangmaoRadar`(1271)、`Muse hybrid monitor`(320)、Yandex 家族（`YandexImages/MobileBot/Metrika` 等仅 `YandexBot` 在清单）、`GoogleOther/FeedFetcher-Google`、`msnbot/adidxbot`、`Applebot-Extended`（且被 `/applebot/i` 误标 Apple）均不在 `CRAWLER_UA_RE`，直接进 PV/UV。
+- `今日真人转链点击` 实为 Top10 `channel_slug` 的 `kind='click'` 求和（无 `is_clean` 过滤、LIMIT 10）；今日 click 1636 行全部 `is_clean=1`，但与 pageview 的 visitor_key 交集为 0，不可当作「真人 UV 的交叉验证」。
+
+### 152.3 四组实现口径（统计降噪 ≠ 安全边界）
+
+1. `src/lib/stat.ts` 新增 `humanUvCleanConfig()`：`PV_HUMAN_UV_MODE=off|observe|enforce`（默认 enforce）、`PV_HUMAN_MAX_DAILY_PAGES=50`、`PV_HUMAN_POOL_CRAWLER_MIN=20`、`PV_HUMAN_POOL_UV_MIN=5`。`statOverviewInner()` 仅在 enforce 下把 totals 换成 `today → vk → pool` CTE：`uv_clean` 同时要求当日该 key 无 `is_clean=0`（day-level sticky）、`pv_count < 50`、`blank_count < pv_count`（`device='other' AND device_browser='' AND device_model=''` 视为空 UA 特征）、`ip_label` 为空或不在「同源爬虫池」（同 /24 当日 crawler≥20 且 pageview UV≥5 且 **click=0**）。`todayPv/todayUv/online/sources/channels/posts` 与返回结构不变，查询异常仍兜底 0；`click=0` 是保护共享 NAT/CGNAT 真人的关键闸门（实测 `220.196.160.*` 上海段 70 crawler 但有 6 click，未被误排）。
+2. `src/lib/stat-collect.ts`：`CRAWLER_UA_RE` 保持扁平 `/(?:...)/i` 形态，精确追加 32 个 token（60→92）与无空格品牌短名，`Applebot-Extended` 置 `/applebot/i` 之前；禁止泛 `/bot|crawler/i`。新增 `isHeadlessBrowserUserAgent(ua)` 精确结构指纹 `/^Mozilla\/5\.0 \(X11; Linux x86_64\) AppleWebKit\/537\.36 Chrome\/[0-9.]+ Safari\/537\.36$/`（含 `(KHTML, like Gecko)` 的真实 Linux/Windows Chrome 返回 false）。新增加性 `pvHumanBurstConfig()`（`PV_HUMAN_BURST_MAX_PATHS=5`、`PV_HUMAN_BURST_WINDOW_MS=2000`）与纯函数 `evaluatePvHumanBurst`，在 `checkPvHumanWindow` 的 enforce 模式下补刀；`pvHumanConfig`/`evaluatePvHumanWindow` 既有语义与默认 40/600s 未动。
+3. `src/proxy.ts`：在 `isCrawlerUserAgent` 之后、`isExcludedStatIp` 之前新增 `isHeadlessBrowserUserAgent(ua)` 分支，写 `crawler/Bot-Headless`、`visitorKey=""`、明细留空、保留 `region`/`ipLabel`、第二参数传完整 `ip`，`rateLimit('crawl:'+ip0,120,60_000)` 节流后无条件 `return`；不返回 403、不改访问放行、不封 IP。既有 `verifyAdminSessionToken → isProbeUserAgent → isCrawlerUserAgent` 顺序与 `source: crawlerBrand(ua)`、`rateLimit('pv-bot:'+ip,120,60_000)` 各一次均锁定不变。
+4. 后台两处「今日真人 UV（已排除爬虫/异常）」卡片下追加口径注记（既有标签与数字绑定不改），说明仅剔除混合异常访客/单日高频/空 UA/同源爬虫池、低密度轮换代理仍可能残留、非安全边界，analytics 页另给 `PV_HUMAN_UV_MODE=observe` 回退说明；`docs/features/admin.md` 同步四 env 与已知取舍。
+
+### 152.4 门禁、变异证伪与前后实测
+
+- 本地：`npm test` **1128/1128**（基线 1114 +14；首跑 1127/1128 唯一红为既有 `statClickHeat` 分钟边界抖动 `0 !== 20257`，复跑绿）、`typecheck 0`、`lint 0 errors/4 既有 warn`、`format:check 0`、`verify:constraints PASS`、`check-test-imports 0`、`check-test-coverage 0`、`check-diff-scope --base HEAD 11/11 PASS`、`seo:audit 34 pass/0 fail/1 warn`（`stats.ua-token-parity` / `edge.nginx-token-parity` 均 PASS）。
+- 4 位 Validator 各做 2–3 次变异证伪（stat：还原旧 `uv_clean` / 去掉 `click=0` / 默认改 off；ua：无头恒 false / 屏蔽 burst / 删 Applebot-Extended 前置；proxy：`false &&` / 改 source / 删 return；admin：删两处注记短语），全部变红后逐字节恢复并核对 SHA256 与基线一致、复绿。
+- 生产只读同命令前后对比（CST 2026-12-29 18:11:54，新/旧 SQL 同窗口）：旧 `pv=31176 uv=10323 uv_clean=10323` → 新 `pv=31176 uv=10323 uv_clean=8366`（−1957、−18.96%）；该对比尚未计入上线后无头 UA 旁路、32 个新爬虫 token 与短时突发带来的新增拦截。
+
+### 152.5 可迁移判据
+
+1. **「真人 UV == UV」先查聚合语义再查流量**：`COUNT(DISTINCT CASE WHEN is_clean=1 ...)` 是「任一 clean 即计入」，而逐事件窗口从 0 累计必然给每个访客前 N 个 path 打 clean；相同 visitor_key 混有 1/0 时该访客永远不会被排除，需 day-level sticky 语义才能打破恒等式。
+2. **阈值卡边不是巧合**：行为窗按 distinct path 计数时，批量抓取可稳定停在 60s<20、10min<40 之下（实测 60s 最大 18、10min 最大 27）；补「短时同秒/2s 内 ≥5 distinct path」的加性判据比单纯下调锁定默认值更稳，且不改既有测试基线。
+3. **无头浏览器指纹要结构性而非泛匹配**：缺 `(KHTML, like Gecko)` 的 `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/<ver> Safari/537.36` 在 31038 次请求中 100% 来自云主机脚本池，而真实 Chrome 含该 token；精确结构指纹可绕过泛 `/bot|crawler/i` 误伤红线。
+4. **同源 /24 爬虫池统计关联必须带 click=0 闸门**：统计降噪 ≠ 安全边界，仅用已落库的 /24 掩码相关性与零点击取证，既剔除 87.81.*/104.29.* 代理池，又保留上海 CGNAT 有点击真人；提供 `PV_HUMAN_UV_MODE=observe|off` 回退，绝不升级为 403/封禁。
+5. **低密度轮换代理是诚实残量**：单 IP 仅 1–2 次请求、无点击、跨 1421 个 /24 的 Chrome 157/158/159 在美国约 5761 UV，在不按国家/IP 封禁与不误伤真实单次访问的前提下，无法仅靠 UA + 单访客行为精确分离；应在后台明示残量而不是伪造「精确真人」数字。
+6. **多角色并发中间态**：4 位 Coder 文件独占并同时执行，proxy 依赖的 `isHeadlessBrowserUserAgent` 在 Coder 执行期间落地；最终以全量门禁与 4 位独立 Validator 的逐字节恢复 SHA256 为准，并行中间态不作为交付证据。
+
+### 152.6 证据与残量
+
+- 证据：`C:\Users\Administrator\CodeBuddy\20261012125003\artifacts\uv-truth-20261229\`（`reader-prod-db*.py/.txt`、`reader-logs*.txt`、`simulate-rules*.py`、`before-after-live.py`、`npm-test-final.txt`、`chapter152.md`、变异日志与 `verdict-uv-v-stat.json` 等）；契约 `artifacts/agent-tasks/uv-truth-20261229-{readers,fixes}/`。
+- 残量/待人类：① 美国等低密度轮换代理单次命中 UV 仍可能残留（后台已明示），若要进一步压低需引入外部 IP 信誉/ASN 或产品级验证，属人类决策且不得触碰「禁止按国家/IP 封禁」红线；② `PV_HUMAN_*` / `PV_HUMAN_BURST_*` 在共享 NAT/CGNAT 下仍可能误伤，可用 `observe/off` 或调大阈值；③ 既有 `statClickHeat` 分钟边界抖动（第 147/148/149 章）未根治；④ 后台注记为源码字符串断言、非 DOM 渲染校验；⑤ 历史 `stat_events.is_clean=1` 未回滚，仅新口径读侧排除。
