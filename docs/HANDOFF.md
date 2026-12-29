@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=105f9da branch=master generated=2026-12-29T10:21:48.015Z -->
-- 采集时间：`2026-12-29T10:21:48.015Z`
-- 采集时 HEAD：`105f9da`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
-- 工作树：4 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md、 M tests/stat.test.ts）
+<!-- head=fd33ec3 branch=master generated=2026-12-29T10:34:52.473Z -->
+- 采集时间：`2026-12-29T10:34:52.473Z`
+- 采集时 HEAD：`fd33ec3`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+- 工作树：1 个改动（M docs/BUG经验录.md）
 - 本地最新验证：`artifacts/verify-20261229-181839.json` mode=`full` ok=`false` commit=`105f9da`；失败步骤：test(1)、build(1)
 - 最近提交：
+  - `fd33ec3` 2026-12-29 18:22:10 +0800 fix(test): 消除 statClickHeat 夹具时钟竞态并记第152章与建议单#59
   - `105f9da` 2026-12-29 18:13:21 +0800 fix(stat): 收紧今日真人 UV 口径，剔除混合异常访客/无头池/同源爬虫池
   - `a037a49` 2026-12-28 23:19:36 +0800 docs(experience): 第150章补记带外同步与容器内 dry-run 验收事实
   - `fab34f3` 2026-12-28 23:19:27 +0800 docs(handoff): 刷新 HEAD 至 cfc6761 与第150章上线证据
   - `cfc6761` 2026-12-28 22:59:14 +0800 fix(digest): 17:00 最划算日报 OneBot 补可结算链接与 1000 码点标题
-  - `b1eb810` 2026-12-28 22:26:19 +0800 fix(cd): #59 CSP GET 探针有界重试与 PIPESTATUS 失败捕获
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。

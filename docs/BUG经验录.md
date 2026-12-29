@@ -7701,3 +7701,9 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 - 证据：`C:\Users\Administrator\CodeBuddy\20261012125003\artifacts\uv-truth-20261229\`（`reader-prod-db*.py/.txt`、`reader-logs*.txt`、`simulate-rules*.py`、`before-after-live.py`、`npm-test-final.txt`、`chapter152.md`、变异日志与 `verdict-uv-v-stat.json` 等）；契约 `artifacts/agent-tasks/uv-truth-20261229-{readers,fixes}/`。
 - 残量/待人类：① 美国等低密度轮换代理单次命中 UV 仍可能残留（后台已明示），若要进一步压低需引入外部 IP 信誉/ASN 或产品级验证，属人类决策且不得触碰「禁止按国家/IP 封禁」红线；② `PV_HUMAN_*` / `PV_HUMAN_BURST_*` 在共享 NAT/CGNAT 下仍可能误伤，可用 `observe/off` 或调大阈值；③ 既有 `statClickHeat` 分钟边界抖动（第 147/148/149 章）未根治；④ 后台注记为源码字符串断言、非 DOM 渲染校验；⑤ 历史 `stat_events.is_clean=1` 未回滚，仅新口径读侧排除。
+
+### 152.7 上线与真机验收（2026-12-29 18:34 CST 现场）
+
+- 首推 `105f9da` 触发 CI `52498673702` verify 失败、CD `52499290183` skipped：本地 `verify --full` 复现 `npm test` 同款 `statClickHeat` 时钟竞态（第 147/148/149 章、建议单 #59）；`105f9da` 的 Docker `52498673718` / E2E `52498673684` / Security `52498673697` 均 success。
+- 修夹具后推 `fd33ec3`，同 SHA CI `52500103471` / Docker `52500103456` / E2E `52500103483` / Security `52500103478` 全 success；CD `52500682782`（`DEPLOY_OK sha=fd33ec3fda59fbc1de0052c4db1b1743c6e702c0 window=214s active=ciying-web-g:3001`），`.deploy-anchor HEAD=fd33ec3 DEPLOYED_AT_UTC=2026-12-29T10:33:50Z SOURCE=cd-fd33ec3...`，`/api/health=200`、`deploy/verify-deployment.sh` RESULT: PASS。
+- 真机实效：active 容器 chunks 含 `Bot-Headless` / `PV_HUMAN_UV_MODE` / `PV_HUMAN_BURST_MAX_PATHS`；切流后 18:33:00–18:34:21 已产生 `crawler` 事件 `Bot-Headless` 60 条、`Bot-Profile` 5、`Anthropic` 2、`YangmaoRadar` 1、`Keenable` 1（新增无头/清单外 UA 旁路已生效）；生产只读同命令对比（含上线前累计数据）`pv=31922 uv=10589 uv_clean=10589 → 8614`（−1975、−18.65%）。
