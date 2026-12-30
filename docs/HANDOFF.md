@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=b9f4cb1 branch=master generated=2026-12-30T12:24:17.390Z -->
-- 采集时间：`2026-12-30T12:24:17.390Z`
-- 采集时 HEAD：`b9f4cb1`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+<!-- head=cfcee97 branch=master generated=2026-12-30T15:39:40.177Z -->
+- 采集时间：`2026-12-30T15:39:40.177Z`
+- 采集时 HEAD：`cfcee97`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
 - 工作树：0 个改动（干净）
-- 本地最新验证：`artifacts/verify-20261230-135735.json` mode=`full` ok=`false` commit=`210ae58`；失败步骤：build(1)
+- 本地最新验证：`artifacts/verify-20261230-232550.json` mode=`full` ok=`false` commit=`2d7b9fd`；失败步骤：build(1)
 - 最近提交：
+  - `cfcee97` 2026-12-30 15:36:16 +0000 fix(push): align /push claims with implementation and harden six channels
+  - `a48ba64` 2026-12-30 12:24:28 +0000 docs(handoff): 刷新 HEAD 至 b9f4cb1 并校正 #60 负测为 23 例
   - `b9f4cb1` 2026-12-30 11:34:34 +0000 feat(ci): #60 dev-only advisory 漂移分类判定器与 Security audit 接线
   - `ea848d4` 2026-12-30 10:52:37 +0000 chore(approval): 批准 #60 dev-only advisory 漂移分类判定器与工作流接线
   - `bc67ffe` 2026-12-30 14:23:38 +0800 docs(handoff): refresh HEAD to d08be54 after SEO keyword rollout
-  - `d08be54` 2026-12-30 14:10:26 +0800 feat(seo): site-wide keywords and indexable activity/comment structured data
-  - `210ae58` 2026-12-30 05:45:56 +0000 docs(handoff): 刷新 HEAD 至 7188ee8 并锚定第154章
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
