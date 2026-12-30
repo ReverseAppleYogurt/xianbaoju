@@ -1432,8 +1432,8 @@ export async function getSimilarTitles(title: string, limit = 40) {
   const match = buildMatchQuery(title);
   if (!match || !isFtsReady()) return getRecentTitles(300);
   try {
-    return await all<{ id: number; title: string; price: number | null }>(
-      `SELECT p.id, p.title, p.price
+    return await all<{ id: number; title: string; price: number | null; source_url: string }>(
+      `SELECT p.id, p.title, p.price, p.source_url
        FROM posts_fts JOIN posts p ON p.id = posts_fts.docid
        WHERE posts_fts MATCH ?
        ORDER BY fts_rank(matchinfo(posts_fts, 'pcnalx'), ?, ?, ?) DESC, p.id DESC
@@ -1451,8 +1451,8 @@ export async function getSimilarTitles(title: string, limit = 40) {
  * 依赖候选自身的价格，只给标题会让「同款更好价」在入库时被误杀。
  */
 export async function getRecentTitles(limit = 300) {
-  return all<{ id: number; title: string; price: number | null }>(
-    `SELECT id, title, price FROM posts ORDER BY id DESC LIMIT ?`,
+  return all<{ id: number; title: string; price: number | null; source_url: string }>(
+    `SELECT id, title, price, source_url FROM posts ORDER BY id DESC LIMIT ?`,
     [limit]
   );
 }

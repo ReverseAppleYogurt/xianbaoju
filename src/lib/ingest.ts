@@ -2,7 +2,12 @@ import crypto from "node:crypto";
 import { flushNow, insert, one, run, transaction, withWriteBatch } from "./db";
 import { fetchSource, type RawItem } from "./fetchers";
 import { extractPrice, hasRisk, rewriteTitle, shortenTitle } from "./ai";
-import { findDuplicate } from "./dedupe";
+import {
+  findCjx8DuplicateMatches,
+  isCjx8SourceUrl,
+  isDeletableNonCjx8Duplicate,
+  type Cjx8DedupePost,
+} from "./dedupe-cjx8";
 import { inferPlatform } from "./post-platforms";
 import { flagForPrice } from "./post-price";
 import { parsePostExpiry } from "./post-expiry";
@@ -21,6 +26,7 @@ import {
   getSourcePostUrls,
   getSources,
   isDeletedFingerprint,
+  deletePost,
   recordSourceRun,
 } from "./queries";
 import { stripTags } from "./html";
@@ -66,6 +72,23 @@ export type IngestBatch = {
 function fingerprint(sourceId: number, item: RawItem): string {
   const raw = `${sourceId}:${item.url || item.title}`;
   return crypto.createHash("sha1").update(raw).digest("hex");
+}
+
+/**
+ * cjx8 优先去重的删除前复核：逐条从库里重读，仅保留可安全物理删除的非 cjx8 帖。
+ * 置顶/广告/非 published/后台手建帖一律豁免，防止去重把运营内容误删。
+ */
+async function removableNonCjx8Ids(ids: readonly number[]): Promise<number[]> {
+  const out: number[] = [];
+  for (const id of ids) {
+    const row = await one<Cjx8DedupePost>(
+      `SELECT id, title, price, source_url, source_name, status, is_pinned, is_ad
+       FROM posts WHERE id = ?`,
+      [id]
+    );
+    if (row && isDeletableNonCjx8Duplicate(row)) out.push(id);
+  }
+  return out;
 }
 
 /** 来源发布时间解析：只有「格式合法（YYYY-MM-DD HH:mm:ss）且不晚于当前时间」才采用，
@@ -247,23 +270,70 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
     // 候选池 = 最近 300 条 ∪ 全文索引召回的相近标题（全库，不限时间窗口）
     // 必须带上候选的 price：否则「同款更好价」在入库路线径上仍会被 0.82 的相似度判重丢掉
     // （dedupe.ts 的价格豁免只有在两边都有价格时才生效）。
-    const candidates = new Map<number, { title: string; price: number | null }>();
+    const candidates = new Map<
+      number,
+      { title: string; price: number | null; source_url: string }
+    >();
     for (const row of recent) {
-      candidates.set(row.id, { title: shortenTitle(row.title), price: row.price });
+      candidates.set(row.id, {
+        title: shortenTitle(row.title),
+        price: row.price,
+        source_url: String(row.source_url ?? ""),
+      });
     }
     for (const row of await getSimilarTitles(dedupeKey)) {
-      candidates.set(row.id, { title: shortenTitle(row.title), price: row.price });
+      candidates.set(row.id, {
+        title: shortenTitle(row.title),
+        price: row.price,
+        source_url: String(row.source_url ?? ""),
+      });
     }
-    const dup = findDuplicate(
-      dedupeKey,
-      Array.from(candidates, ([id, row]) => ({ id, title: row.title, price: row.price })),
-      0.82,
-      { price: item.price ?? null }
+    const matches = findCjx8DuplicateMatches(
+      { title: dedupeKey, price: item.price ?? null },
+      Array.from(candidates, ([id, row]) => ({ id, ...row }))
     );
-    if (dup) {
-      await rerouteIfNeeded(dup.id, item);
-      skipped++;
-      continue;
+    if (matches.length > 0) {
+      const incomingIsCjx8 = isCjx8SourceUrl(item.url || sourceUrl);
+      const cjx8Match = matches.find((m) => isCjx8SourceUrl(m.source_url));
+      if (incomingIsCjx8 && !cjx8Match) {
+        // cjx8 条目命中非 cjx8 旧帖：物理删除旧帖并写 deleted_fingerprints
+        // 止住删-采-删，再让本次 cjx8 条目正常入库；任一删除失败则保守跳过。
+        const removable = await removableNonCjx8Ids(
+          matches.filter((m) => !isCjx8SourceUrl(m.source_url)).map((m) => m.id)
+        );
+        let allDeleted = removable.length > 0;
+        for (const id of removable) {
+          try {
+            await deletePost(id);
+          } catch (err) {
+            console.error("[cjx8-dedupe] 删除非 cjx8 重复帖失败", id, err);
+            allDeleted = false;
+          }
+        }
+        if (allDeleted) {
+          // 继续走下面的 cjx8 入库流程
+        } else {
+          skipped++;
+          continue;
+        }
+      } else {
+        // 非 cjx8 命中已有 cjx8，或 cjx8 命中已有 cjx8：保留 cjx8，跳过本次条目
+        if (incomingIsCjx8 && cjx8Match) {
+          const removable = await removableNonCjx8Ids(
+            matches.filter((m) => !isCjx8SourceUrl(m.source_url)).map((m) => m.id)
+          );
+          for (const id of removable) {
+            try {
+              await deletePost(id);
+            } catch (err) {
+              console.error("[cjx8-dedupe] 清理冗余非 cjx8 重复帖失败", id, err);
+            }
+          }
+        }
+        await rerouteIfNeeded(cjx8Match?.id ?? matches[0].id, item);
+        skipped++;
+        continue;
+      }
     }
 
     const price = item.price ?? extractPrice(item.title);
@@ -436,7 +506,12 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
       sourceUrls: [item.url, sourceUrl],
     });
 
-    recent.unshift({ id, title, price: item.price ?? null });
+    recent.unshift({
+      id,
+      title,
+      price: item.price ?? null,
+      source_url: item.url || sourceUrl,
+    });
     added++;
     ids.push(id);
 

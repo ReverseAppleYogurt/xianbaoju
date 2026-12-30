@@ -28,6 +28,7 @@ npm run db:stats                                      # 帖数/源数/最近采�
 7. 采集侧一次转链预算 5s（`ingest.ts:360`，`budgetMs: 5_000`）；联盟侧总预算 8s 是 `affiliate.ts` 的默认值，两者不要互相覆盖。
 8. **上游评论链接**：`saveUpstreamComments` 写入/补写评论的 `comment_links` 槽位（按 `[链接]` 占位顺序），并对整帖合并跑一次评论转链（预算 3s，未配置平台零请求）；只写 `comment_links`，不写 `post_links`。存量回补用 `scripts/comment-links-backfill.mjs`（默认 dry-run；cjx8 需 `--allow-cjx8-fetch` 显式放开熔断）；`CJX8_DETAIL_FETCH_DISABLED=1` 与实时采集不再回访 cjx8 详情页的熔断口径不变。
 9. **展示层重复识别与入库去重分工**：入库 `findDuplicate(..., 0.82)`（不变量 6）决定能否落库；展示层 `detectDisplayDuplicates`（`src/lib/dedupe-display.ts`）只对同批已展示条目两两比对，默认阈值 **0.90**（更保守，宁可漏标也不误标），沿用价格差 >15% 闸门，仅产出「疑似重复」角标或 `hideDuplicates=1` 时水合后隐藏（置顶帖保留），**不改入库 0.82 阈值、不删改已入库帖子**。详情页「相似线报」`findSimilarPosts` 同样按 0.82 精排，只作推荐不判重。
+10. **cjx8 优先去重（2026-12-30）**：重复内容只保留 cjx8.com 官方接口来源。`src/lib/dedupe-cjx8.ts` 是单一判据（锚定 `isCjx8PostUrl` + 30 字短标题 + `findDuplicate` 0.82 / 价格差 <=15% / 数字集合交叉），来源判据不用 `source_name`（会随作者变化）。入库时 cjx8 命中非 cjx8 旧帖，走 `deletePost()` 物理删旧帖并同事务写 `deleted_fingerprints`（止住删-采-删），再插 cjx8；非 cjx8 命中 cjx8 则跳过；置顶/广告/非 published/后台手建帖豁免。存量清理用 `node --experimental-strip-types scripts/dedupe-cjx8.mjs`（默认 dry-run，`--apply` 在线备份后执行），与入库共用同一判据。
 
 ## 已知坑
 
