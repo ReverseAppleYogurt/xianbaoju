@@ -37,6 +37,8 @@ jobs:
         run: npm audit --omit=dev --audit-level=moderate
 
       - name: 依赖漏洞审计（全量，含 dev）
+        # #60：不降 audit-level、步骤仍完整执行并留日志；是否仅命中 dev-only 漂移交由后续分类步骤统一收口。
+        continue-on-error: true
         run: npm audit --audit-level=moderate
 
       - name: 生成审计证据
@@ -45,6 +47,11 @@ jobs:
           mkdir -p artifacts
           npm audit --json > artifacts/audit-full.json || true
           npm audit --omit=dev --json > artifacts/audit-prod.json || true
+
+      # #60：dev-only 外部 advisory 漂移告警；生产依赖或共用/未知依赖命中仍硬阻断（fail-closed）。
+      - name: 审计漂移分类（dev-only 告警 / 生产与共用依赖阻断）
+        if: always()
+        run: node scripts/check-audit-drift.mjs --audit-full artifacts/audit-full.json --audit-prod artifacts/audit-prod.json --lock package-lock.json --out artifacts/audit-drift.json
 
       - name: 上传审计证据
         if: always()

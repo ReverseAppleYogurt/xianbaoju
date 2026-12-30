@@ -68,6 +68,15 @@ function scaffold(name, opts = {}) {
     path.join(here, "experience-index.mjs"),
     path.join(d, "scripts", "experience-index.mjs")
   );
+  // #60（2026-12-30）：check-audit-drift 判定器与负测进入 trustFiles，夹具同样必须存在。
+  fs.copyFileSync(
+    path.join(here, "check-audit-drift.mjs"),
+    path.join(d, "scripts", "check-audit-drift.mjs")
+  );
+  fs.copyFileSync(
+    path.join(here, "check-audit-drift.negative.mjs"),
+    path.join(d, "scripts", "check-audit-drift.negative.mjs")
+  );
   // 2026-12-07：deploy 脚本进入 trustFiles，夹具必须有，否则 gitShow(base:file) 返回 null 会跳过负测。
   fs.mkdirSync(path.join(d, "deploy"), { recursive: true });
   fs.copyFileSync(
@@ -762,6 +771,46 @@ runCase(
         approvedBy: "human",
         approvedAt: "2026-12-10",
         expiresAt: "2027-06-30",
+      },
+    ],
+  }
+);
+
+// #60（2026-12-30）：check-audit-drift 判定器与负测进入 trustFiles（ci.yml 锚点未改，
+// 因 ci.yml 锚点按设计不走文件级审批豁免，PR 侧暂保持严格审计）。
+runCase(
+  "信任根负向：改 check-audit-drift.mjs 无审批被抓",
+  (d) => {
+    fs.appendFileSync(path.join(d, "scripts", "check-audit-drift.mjs"), "\n// injected\n", "utf8");
+  },
+  1,
+  "scripts/check-audit-drift.mjs",
+  { noApproval: true }
+);
+
+runCase(
+  "信任根正向：security-audit.yml 与 check-audit-drift.mjs 有基线审批时改动放行",
+  (d) => {
+    fs.appendFileSync(
+      path.join(d, ".github", "workflows", "security-audit.yml"),
+      "\n# pre-approved #60 wiring change\n",
+      "utf8"
+    );
+    fs.appendFileSync(
+      path.join(d, "scripts", "check-audit-drift.mjs"),
+      "\n// pre-approved #60 classifier change\n",
+      "utf8"
+    );
+  },
+  0,
+  null,
+  {
+    approval: [
+      {
+        files: [".github/workflows/security-audit.yml", "scripts/check-audit-drift.mjs"],
+        approvedBy: "human",
+        approvedAt: "2026-12-30",
+        expiresAt: "2027-12-31",
       },
     ],
   }

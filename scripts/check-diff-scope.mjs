@@ -280,6 +280,9 @@ function trustRootViolations(base, config, writable, forbidden) {
     // 巡检接线与经验索引生成器（经验索引门禁的判定本体），改动须人工审批。
     ".github/workflows/security-audit.yml",
     "scripts/experience-index.mjs",
+    // #60（2026-12-30 人类批准 ea848d4）：审计漂移分类判定器与负测纳入逐字比对。
+    "scripts/check-audit-drift.mjs",
+    "scripts/check-audit-drift.negative.mjs",
   ];
   for (const file of trustFiles) {
     const before = gitShow(`${base}:${file}`);
