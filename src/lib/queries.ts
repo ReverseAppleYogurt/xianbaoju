@@ -2372,3 +2372,70 @@ export async function rankLowestPrices(limit = 20): Promise<RankedLowPrice[]> {
   );
   return rankLowestPricesPure(rows, clamped);
 }
+
+/** 进行中活动详情（/huodong/:id 与活动元数据共用）：与 getActivitiesWithState 同时间口径 */
+export async function getActivityById(id: number): Promise<Activity | undefined> {
+  if (!Number.isSafeInteger(id) || id <= 0) return undefined;
+  const now = stampMinutesAgo(0);
+  return one<Activity>(
+    `SELECT * FROM activities WHERE id = ? AND is_active = 1 AND start_at <= ? AND end_at >= ? LIMIT 1`,
+    [id, now, now]
+  );
+}
+
+/** sitemap / 活动页专用的进行中活动清单：复用 30s 缓存与渲染时 now 过滤，绝不返回过期活动 */
+export async function getLiveActivitiesForSeo(): Promise<Activity[]> {
+  return (await getActivitiesWithState()).live;
+}
+
+/**
+ * 站内搜索扩展：已发布评论（正文/作者）与进行中活动（标题/正文/口令/平台）。
+ * 关键词上限与 listPosts 的 q 截断口径一致；不依赖 posts_fts，不新增表。
+ */
+export async function searchCommentsAndActivities(
+  q: string,
+  limit = 20
+): Promise<{
+  comments: {
+    id: number;
+    post_id: number;
+    author: string;
+    content: string;
+    created_at: string;
+    post_title: string;
+  }[];
+  activities: Activity[];
+}> {
+  const trimmed = String(q ?? "").trim();
+  if (!trimmed || trimmed.length > 40) return { comments: [], activities: [] };
+  const term = escapeLike(q.trim().slice(0, 40));
+  const like = `%${term}%`;
+  const rowLimit = Math.min(Math.max(1, Math.floor(Number(limit) || 20)), 100);
+  const now = stampMinutesAgo(0);
+  const [comments, activities] = await Promise.all([
+    all<{
+      id: number;
+      post_id: number;
+      author: string;
+      content: string;
+      created_at: string;
+      post_title: string;
+    }>(
+      `SELECT cm.id, cm.post_id, cm.author, cm.content, cm.created_at, p.title AS post_title
+       FROM comments cm JOIN posts p ON p.id = cm.post_id
+       WHERE cm.status = 'published' AND p.status = 'published'
+         AND (cm.content LIKE ? ESCAPE '\\' OR cm.author LIKE ? ESCAPE '\\')
+       ORDER BY cm.created_at DESC, cm.id DESC LIMIT ?`,
+      [like, like, rowLimit]
+    ),
+    all<Activity>(
+      `SELECT * FROM activities
+       WHERE is_active = 1 AND start_at <= ? AND end_at >= ?
+         AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\'
+           OR code LIKE ? ESCAPE '\\' OR platform LIKE ? ESCAPE '\\')
+       ORDER BY id ASC LIMIT ?`,
+      [now, now, like, like, like, like, rowLimit]
+    ),
+  ]);
+  return { comments, activities };
+}

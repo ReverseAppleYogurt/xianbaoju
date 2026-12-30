@@ -17,6 +17,7 @@ import process from "node:process";
 import { fileURLToPath } from "node:url";
 
 import { LIST_POSTS_MAX_PAGE } from "../src/lib/paging.ts";
+import { SITE_CORE_KEYWORDS } from "../src/lib/seo-keywords.ts";
 import {
   AI_ALLOW_GROUPS,
   AI_BENIGN_BOTS,
@@ -30,11 +31,13 @@ import {
   GEO_SEARCH_CRAWLERS,
   SITEMAP_MAX_EXTRA_PAGES,
   SITEMAP_PAGE_SIZE,
+  activityJsonLd,
   aiEdgeBlockRegexSource,
   buildLlmsText,
   buildRobots,
   buildSitemapIndex,
   buildUrlset,
+  commentJsonLd,
   jsonLdSafe,
   mdSafe,
   plainSummary,
@@ -247,6 +250,82 @@ function behaviorChecks() {
     !jsonLdSafe({ t: "</script>" }).includes("</script>"),
     "JSON-LD 按 BUG经验录.md:197 转义 <"
   );
+  check(
+    "keywords.site-core",
+    SITE_CORE_KEYWORDS.length >= 70 &&
+      new Set(SITE_CORE_KEYWORDS).size === SITE_CORE_KEYWORDS.length &&
+      ["线报", "羊毛", "优惠", "好价", "优惠券", "红包", "活动", "评论", "时间"].every((k) =>
+        SITE_CORE_KEYWORDS.includes(k)
+      ),
+    `核心关键词 ${SITE_CORE_KEYWORDS.length} 项且去重，含线报/羊毛/优惠/好价/优惠券/红包/活动/评论/时间`
+  );
+  check(
+    "keywords.site-jsonld",
+    Array.isArray(graph?.[0]?.keywords) &&
+      graph[0].keywords.length >= 70 &&
+      graph[0].description.includes("采集线报内容") &&
+      graph[0].description.includes("红包活动") &&
+      graph[0].description.includes("发布时间") &&
+      graph[0].description.includes("用户评论内容可检索"),
+    "WebSite 输出 keywords 并扩展说明采集线报/红包活动/发布时间/用户评论内容可检索"
+  );
+
+  const commentLd = commentJsonLd(SITE, 42, [
+    {
+      id: 7,
+      author: "小红<script>",
+      content: "好价 </script> 速来",
+      created_at: "2026-12-30 10:00:00",
+    },
+  ]);
+  const eventLd = activityJsonLd(SITE, {
+    id: 9,
+    title: "京东超级红包<script>",
+    content: "每日领红包，口令 ABC",
+    platform: "京东",
+    url: "https://example.com/huodong",
+    code: "红包口令XYZ",
+    start_at: "2026-12-30 00:00:00",
+    end_at: "2026-12-31 23:59:59",
+    official: 1,
+  });
+  check(
+    "jsonld.comment-schema",
+    commentLd.length === 1 &&
+      commentLd[0]["@type"] === "Comment" &&
+      commentLd[0]["@id"] === `${SITE}/p/42#comment-7` &&
+      commentLd[0].url === `${SITE}/p/42#comment-7` &&
+      commentLd[0].dateCreated === "2026-12-30T10:00:00+08:00" &&
+      commentLd[0].isPartOf?.["@id"] === `${SITE}/p/42` &&
+      !String(commentLd[0].text).includes("<") &&
+      !jsonLdSafe(commentLd).includes("</script>") &&
+      commentJsonLd(SITE, 42, []).length === 0,
+    "Comment 锚点/dateCreated/isPartOf 与 XSS 净化（< 由调用方 jsonLdSafe 转义）"
+  );
+  check(
+    "jsonld.activity-schema",
+    eventLd["@type"] === "Event" &&
+      eventLd["@id"] === `${SITE}/huodong/9` &&
+      eventLd.url === `${SITE}/huodong/9` &&
+      eventLd.startDate === "2026-12-30T00:00:00+08:00" &&
+      eventLd.endDate === "2026-12-31T23:59:59+08:00" &&
+      String(eventLd.description).includes("口令") &&
+      String(eventLd.keywords).includes("红包活动") &&
+      eventLd.sameAs === "https://example.com/huodong" &&
+      !(
+        "sameAs" in
+        activityJsonLd(SITE, {
+          id: 9,
+          title: "红包",
+          url: "javascript:alert(1)",
+          start_at: "2026-12-30",
+          end_at: "2026-12-31",
+        })
+      ) &&
+      !jsonLdSafe(eventLd).includes("<script>") &&
+      !/\.(?:jpg|jpeg|png|webp|gif)\b/i.test(jsonLdSafe(eventLd)),
+    "Event 含 startDate/endDate、/huodong/ URL 与安全 sameAs（无伪协议、无裸图床）"
+  );
 
   const llms = buildLlmsText(SITE, {
     posts: 100,
@@ -283,6 +362,13 @@ function behaviorChecks() {
     "llms.no-false-ordering",
     !llms.includes("按发布时间倒序"),
     "不再声称严格按发布时间倒序（实际置顶优先）"
+  );
+  check(
+    "llms.search-dimensions",
+    llms.includes("搜索维度：线报标题与正文、活动内容与口令、发布时间、已发布评论内容") &&
+      llms.includes("检索关键词：") &&
+      llms.includes(`${SITE}/huodong`),
+    "导语补充关键词说明与搜索维度，主要页面含红包活动入口"
   );
   check(
     "llms.control-chars",
@@ -370,6 +456,49 @@ async function wiringChecks() {
     "constraints.rules-untouched",
     ruleCount === 8 && stage === "L1",
     `rules 数组仍为 8 条、stage=${stage}（AI 未放宽）`
+  );
+
+  check(
+    "wiring.detail-comment-jsonld",
+    detailPage.includes("commentJsonLd(") &&
+      detailPage.includes('id="comments"') &&
+      detailPage.includes("id={`comment-${c.id}`}"),
+    "详情页输出 Comment JSON-LD，且评论区含 #comments 与逐条 #comment-{id} 锚点"
+  );
+  const [huodongPage, huodongDetailPage] = await Promise.all([
+    source("src/app/(site)/huodong/page.tsx"),
+    source("src/app/(site)/huodong/[id]/page.tsx"),
+  ]);
+  const activitySource = `${huodongPage}\n${huodongDetailPage}`;
+  check(
+    "wiring.activity-detail-jsonld",
+    activitySource.includes("activityJsonLd(") && activitySource.includes("nonce={nonce}"),
+    "活动页输出 Event JSON-LD，内联 script 带 CSP nonce={nonce}"
+  );
+  const [sitemapSource, queriesSource] = await Promise.all([
+    source("src/app/sitemap.xml/route.ts"),
+    source("src/lib/queries.ts"),
+  ]);
+  check(
+    "wiring.sitemap-activities",
+    sitemapSource.includes("getLiveActivitiesForSeo()") &&
+      sitemapSource.includes("/huodong/${a.id}"),
+    "主 sitemap 收录进行中活动 /huodong/{id} 详情 URL"
+  );
+  check(
+    "wiring.search-comments-published",
+    queriesSource.includes("cm.status = 'published' AND p.status = 'published'") &&
+      queriesSource.includes("cm.content LIKE ? ESCAPE '\\\\'") &&
+      queriesSource.includes("code LIKE ? ESCAPE '\\\\'"),
+    "活动/评论扩展检索只查已发布内容，且 LIKE 转义 % / _ / 反斜杠"
+  );
+  check(
+    "wiring.activity-detail-og-image",
+    huodongDetailPage.includes("images: [") &&
+      huodongDetailPage.includes('url: "/opengraph-image"') &&
+      huodongDetailPage.includes("width: 1200") &&
+      huodongDetailPage.includes("height: 630"),
+    "活动详情页 openGraph 整对象替换时补回 og:image"
   );
 
   /* 2026-12-23 边缘拦截 / 统计清单与单一真值源的 token 对齐（新增 check，不放宽既有 check） */

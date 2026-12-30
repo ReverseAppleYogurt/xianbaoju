@@ -1,10 +1,30 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
+
 export const metadata: Metadata = {
   title: "线报推送",
   description:
-    "线报局推送配置文档：每日精选邮件、Web Push、Bark、ntfy、钉钉、飞书、企业微信的适用平台、准备工作与配置步骤。",
+    "线报局推送配置文档：每日精选邮件、Web Push、Bark、ntfy、钉钉、飞书、企业微信的适用平台、准备工作与配置步骤，支持按线报、优惠、红包关键词与频道推送通知。",
+  keywords: pageKeywords(
+    [
+      "线报推送",
+      "推送配置",
+      "Web Push",
+      "Bark",
+      "ntfy",
+      "钉钉机器人",
+      "飞书机器人",
+      "企业微信",
+      "每日精选邮件",
+      "推送通知",
+      "微信推送",
+      "QQ推送",
+      "QQ群",
+    ],
+    SITE_CORE_KEYWORDS
+  ),
   alternates: { canonical: "/push" },
 };
 

@@ -105,6 +105,7 @@ export function isKnownPageRoute(pathname: string): boolean {
   const head = segments[1];
   const tail = segments[2];
   if (head === "p") return POST_ID_RE.test(tail);
+  if (head === "huodong") return POST_ID_RE.test(tail);
   if (head === "c") return CHANNEL_SLUG_RE.test(tail);
   if (head === "rank") return RANK_WINDOWS.has(tail);
   if (head === "about") return ABOUT_SUBPAGES.has(tail);

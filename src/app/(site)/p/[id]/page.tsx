@@ -31,11 +31,13 @@ import { postImageAlt } from "@/lib/post-facts";
 import {
   SITE_NAME,
   SITE_URL as RAW_SITE_URL,
+  commentJsonLd,
   describePost,
   isoDay,
   jsonLdSafe,
   normalizeSite,
 } from "@/lib/seo-geo";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
 import { toggleFavoriteAction } from "./actions";
 import CommentForm from "./comment-form";
 import { IconComment, IconExternal, IconFolder } from "@/components/icons";
@@ -107,6 +109,18 @@ export async function generateMetadata({
   return {
     title: post.title,
     description,
+    keywords: pageKeywords(
+      SITE_CORE_KEYWORDS.slice(0, 16),
+      post.channel_name,
+      post.platform,
+      post.title,
+      "线报",
+      "羊毛",
+      "优惠",
+      "好价",
+      "评论内容",
+      "发布时间"
+    ).slice(0, 40),
     // Next 16 的 alternates 是整对象替换：补回根布局的 RSS autodiscovery，
     // 否则详情页丢 /rss.xml 发现链接（docs/BUG经验录.md:484 同类坑）
     alternates: {
@@ -243,9 +257,18 @@ export default async function PostPage({
       articleSection: post.channel_name,
       isAccessibleForFree: true,
       ...(jsonLdAbout.length ? { about: jsonLdAbout } : {}),
-      ...(post.channel_name || post.platform
-        ? { keywords: [post.channel_name, post.platform].filter(Boolean).join(",") }
-        : {}),
+      keywords: pageKeywords(
+        SITE_CORE_KEYWORDS.slice(0, 16),
+        post.channel_name,
+        post.platform,
+        post.price ? "好价" : undefined,
+        comments.length ? "评论内容" : undefined,
+        "线报",
+        "羊毛",
+        "优惠",
+        "发布时间"
+      ).join(","),
+      commentCount: comments.length,
       author: { "@type": "Organization", "@id": `${SITE_ORIGIN}/#organization`, name: SITE_NAME },
       publisher: { "@type": "Organization", "@id": `${SITE_ORIGIN}/#organization` },
       isPartOf: { "@type": "WebSite", "@id": `${SITE_ORIGIN}/#website` },
@@ -268,6 +291,7 @@ export default async function PostPage({
         { "@type": "ListItem", position: 3, name: post.title, item: postUrl },
       ],
     },
+    ...commentJsonLd(SITE_ORIGIN, post.id, comments),
   ];
 
   return (
@@ -448,7 +472,7 @@ export default async function PostPage({
         />
       </Suspense>
 
-      <section style={{ paddingTop: 22 }}>
+      <section id="comments" style={{ paddingTop: 22 }}>
         <div className="section-title">评论（{comments.length}）</div>
 
         <CommentForm key={post.id} postId={post.id} />
@@ -468,7 +492,11 @@ export default async function PostPage({
             {comments.map((c) => {
               const upstream = Boolean(c.source && c.source !== "site");
               return (
-                <div className={`comment${upstream ? " comment-upstream" : ""}`} key={c.id}>
+                <div
+                  className={`comment${upstream ? " comment-upstream" : ""}`}
+                  id={`comment-${c.id}`}
+                  key={c.id}
+                >
                   <div className="comment-avatar">{c.author.slice(-1)}</div>
                   <div className="comment-main">
                     <div className="comment-head">

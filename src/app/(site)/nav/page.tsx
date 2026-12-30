@@ -1,11 +1,31 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { getChannels } from "@/lib/queries";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
 import { safeColor } from "@/lib/safe-url";
 
 export const metadata: Metadata = {
   title: "全部频道",
-  description: "线报局的全部采集频道：精选频道、豆瓣小组、微博线报与其他线报。",
+  description:
+    "线报局的全部采集频道：精选频道、豆瓣小组、微博线报与其他线报，按数码、家电、食品生鲜、母婴、美妆等品类浏览线报内容与发布时间。",
+  keywords: pageKeywords(
+    [
+      "全部频道",
+      "频道导航",
+      "品类浏览",
+      "食品生鲜",
+      "母婴育儿",
+      "家用电器",
+      "数码电子",
+      "家居日用",
+      "美妆个护",
+      "采集线报",
+      "线报内容",
+      "发布时间",
+      "频道订阅",
+    ],
+    SITE_CORE_KEYWORDS
+  ),
   alternates: { canonical: "/nav" },
 };
 

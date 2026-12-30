@@ -1,10 +1,26 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
+
 export const metadata: Metadata = {
   title: "使用帮助",
   description:
-    "线报局用户操作指引：开启和关闭浏览器推送、设置推送规则、收藏与足迹、邮件订阅、账号隐私与反馈。",
+    "线报局用户操作指引：开启和关闭浏览器推送、设置推送规则、收藏与足迹、邮件订阅、账号隐私与反馈；含关键词规则、活动时间与评论内容说明。",
+  keywords: pageKeywords(
+    [
+      "使用帮助",
+      "推送设置",
+      "浏览器推送",
+      "关键词规则",
+      "收藏与足迹",
+      "邮件订阅",
+      "RSS订阅",
+      "常见问题",
+      "推送通知",
+    ],
+    SITE_CORE_KEYWORDS
+  ),
   alternates: { canonical: "/help" },
 };
 

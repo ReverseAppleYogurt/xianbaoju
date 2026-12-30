@@ -1,11 +1,15 @@
 import type { Metadata } from "next";
+import Link from "next/link";
 import { Suspense } from "react";
 import { headers } from "next/headers";
 import Feed from "@/components/feed";
 import FilterBar from "@/components/filter-bar";
 import Pagination from "@/components/pagination";
 import TbMaterialPicks from "@/components/tb-material-picks";
-import { getPlatforms, listPosts, PAGE_SIZE } from "@/lib/queries";
+import { dateOnly } from "@/lib/format";
+import { plainSummary } from "@/lib/seo-geo";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
+import { getPlatforms, listPosts, PAGE_SIZE, searchCommentsAndActivities } from "@/lib/queries";
 import { hasPostFilters, parsePostFilters, postFilterQuery } from "@/lib/post-filters";
 import { materialSlotForCategory } from "@/lib/tb-material-keyword";
 import type { ListingSearchParams } from "@/lib/listing-seo";
@@ -27,7 +31,17 @@ export async function generateMetadata({
   const q = (rawQ ?? "").trim();
   return {
     title: q ? `搜索「${q}」` : "搜索",
-    description: q ? `线报局中关于「${q}」的最新线报。` : "搜索全站线报",
+    description: q
+      ? `线报局中关于「${q}」的最新线报。同时检索线报正文、活动内容与用户评论。`
+      : "搜索全站线报。同时检索线报正文、活动内容与用户评论",
+    keywords: pageKeywords(
+      SITE_CORE_KEYWORDS.slice(0, 16),
+      q || undefined,
+      "搜索线报",
+      "优惠搜索",
+      "评论搜索",
+      "活动搜索"
+    ),
     robots: { index: false, follow: true },
   };
 }
@@ -60,11 +74,12 @@ export default async function SearchPage({
   // 搜索页只在合法品类筛选下挂载物料位：只用白名单品类固定词，搜索词 q 绝不传给物料接口。
   const materialSlot = materialSlotForCategory(filters.category);
 
-  const [result, platforms] = await Promise.all([
+  const [result, platforms, extra] = await Promise.all([
     showResults
       ? listPosts({ q, page, filters, includeExpired: filters.showExpired })
       : Promise.resolve({ items: [], total: 0, pages: 1, page: 1 }),
     getPlatforms(),
+    q ? searchCommentsAndActivities(q) : Promise.resolve(searchCommentsAndActivities("")),
   ]);
   const { items, total, pages, page: effectivePage } = result;
 
@@ -115,6 +130,64 @@ export default async function SearchPage({
           base={`/search${postFilterQuery(filters, q)}`}
         />
       )}
+
+      {extra.activities.length > 0 || extra.comments.length > 0 ? (
+        <section className="panel" style={{ padding: "16px 18px", marginTop: 14 }}>
+          <h2 className="section-title" style={{ marginTop: 0, marginBottom: 10 }}>
+            活动与评论搜索结果
+          </h2>
+          {extra.activities.length > 0 ? (
+            <div style={{ marginBottom: 12 }}>
+              <div className="dim" style={{ fontSize: 12, marginBottom: 6 }}>
+                相关活动
+              </div>
+              <ul className="list">
+                {extra.activities.map((a) => (
+                  <li key={`activity-${a.id}`}>
+                    <Link href={`/huodong/${a.id}`}>
+                      <span className="item-title">{a.title}</span>
+                      <div className="item-meta">
+                        <span>{a.platform}</span>
+                        <span>
+                          {dateOnly(a.start_at)} 至 {dateOnly(a.end_at)}
+                        </span>
+                      </div>
+                      {a.content ? (
+                        <div className="dim" style={{ fontSize: 13 }}>
+                          {plainSummary(a.content, 120)}
+                        </div>
+                      ) : null}
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {extra.comments.length > 0 ? (
+            <div>
+              <div className="dim" style={{ fontSize: 12, marginBottom: 6 }}>
+                相关评论
+              </div>
+              <ul className="list">
+                {extra.comments.map((c) => (
+                  <li key={`comment-${c.id}`}>
+                    <Link href={`/p/${c.post_id}#comment-${c.id}`}>
+                      <span className="item-title">{c.post_title}</span>
+                      <div className="item-meta">
+                        <span>{c.author}</span>
+                        <span>{c.created_at}</span>
+                      </div>
+                      <div className="dim" style={{ fontSize: 13 }}>
+                        {plainSummary(c.content, 160)}
+                      </div>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+        </section>
+      ) : null}
     </>
   );
 }

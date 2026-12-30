@@ -7810,3 +7810,45 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 154.5 一句话
 
 > 反复红不是代码回退，而是把每天变化的外部 advisory 库当成提交级硬门禁；本轮作用域 override 把三处 dev `minimatch` 升到 11.0.31 止血，根治要靠 #60 的 dev-only 双判据分类 + 修复提醒（需人类审批接线）。
+
+## 一百五十五、全站关键词单一真值源与活动/评论可检索化：Next 16 整对象替换、LIKE 通配与非带时区 ISO 的隐形回归（2026-12-30）
+
+> 基线 `85ebcc5`，工具链 5 组 Coder + 5 位独立 Validator 全通过。契约目录 `C:\Users\Administrator\CodeBuddy\20261012125003\artifacts\agent-tasks\seo-expand-20261230-fixes\`（12 份 `--dir` failed=0）；证据目录 `C:\Users\Administrator\CodeBuddy\20261012125003\artifacts\seo-expand-20261230\`（`validator-keywords.json`、`validator-geo.json`、`validator-post.json`、`validator-activity.json`、`validator-search.json` 与 `cmd-*.log` / `final*-*.txt`）。
+
+### 155.1 单一真值源与覆盖面
+
+- 新增 `src/lib/seo-keywords.ts`（纯模块、无 Next/DB/`@/` 依赖，可被 `node --experimental-strip-types` 直接 import 断言）：`SITE_CORE_KEYWORDS` 139 项，覆盖线报/羊毛/优惠/好价/优惠券/红包/活动/口令/活动时间/内容/评论内容/发布时间/平台/品类/场景；`KEYWORD_GROUPS` 7 组、`SITE_KEYWORD_TEXT`、去重上限 40 的 `pageKeywords(...parts)`、<=160 字且无裸 URL 的 `describeActivity()`。
+- 根布局 `layout.tsx`、`src/lib/listing-seo.ts`、`manifest.ts`、各静态页与动态 `generateMetadata` 全部从该模块取词，含此前漏掉主题词的 `/about/privacy`、`/about/terms`；既有锁定的 title / description / canonical / robots 一字未改（扩展只加 `keywords`，不重写既有断言口径）。
+- `tests/seo-keywords.test.ts` 新建并由 `tests/migrations-expiry.test.ts` side-effect import 接线，`tests/seo-geo.test.ts` 纯追加 4 例，既有断言零删改。
+
+### 155.2 结构化数据、锚点与可抓取入口的不变量
+
+- `src/lib/seo-geo.ts`：`siteJsonLd()` 的 WebSite 增 `keywords` 与可检索范围说明；新增 `commentJsonLd()`（schema.org `Comment`、`/p/{id}#comment-{id}` 锚点、作者、`dateCreated`、`isPartOf`）、`activityJsonLd()`（schema.org `Event`、`/huodong/{id}`、`startDate`/`endDate`、`keywords`、`sameAs` 仅 http(s)）、`isoStamp()`（库内 `YYYY-MM-DD HH:mm:ss` → `YYYY-MM-DDTHH:mm:ss+08:00`）；`buildLlmsText()` 导语补关键词与搜索维度、`## 主要页面` 补 `/huodong`。
+- 详情页 `p/[id]/page.tsx`：metadata `keywords`、`Article.keywords` 与 `commentCount`、JSON-LD 数组 `[Article, BreadcrumbList, ...Comment]`（`src/app/(site)/p/[id]/page.tsx:294`）、评论区 `id="comments"`（`:475`）与逐条 `id={`comment-${c.id}`}`（`:497`）；无 `offers`/`brand`，保留 `isBasedOn`，内联 script 仍带 CSP `nonce` + `jsonLdSafe`。
+- 活动列表 `huodong/page.tsx` 输出关键词 + 前 10 条 `Event` JSON-LD（带 nonce），ActivityCard 标题改为站内 `<Link href="/huodong/{id}">`；新建 `src/app/(site)/huodong/[id]/page.tsx`（严格正整数、非法 / 未开始 / 已过期 / `is_active=0` 均 `notFound()`、`generateMetadata` 含 keywords/canonical + RSS/openGraph + images 1200×630、`Event` JSON-LD 见 `:104`、SSR 标题/起止时间/正文/口令/去参与）；`sitemap.xml/route.ts` 追加进行中活动 `/huodong/{id}`（`lastmod: isoDay(start_at)`，staticPages 块逐字未改）。
+
+### 155.3 查询扩展与站内搜索
+
+- `queries.ts` 纯追加 `getActivityById`、`getLiveActivitiesForSeo`、`searchCommentsAndActivities`；只查 `cm.status='published' AND p.status='published'` 的评论与进行中活动，6 处 `LIKE ? ESCAPE '\\'` 防 `%`/`_`/`\` 通配符误伤。
+- `/search` 在 Feed/Pagination 之后 SSR 追加「活动与评论搜索结果」区块（站内 `/huodong/{id}` 与 `/p/{id}#comment-{id}` 链接，区块起于 `src/app/(site)/search/page.tsx:137`（活动链接 `:147`、评论锚点 `:174`），React 文本节点无 `dangerouslySetInnerHTML`），页仍 `noindex,follow`。
+
+### 155.4 Validator 抓出并已修复的 5 个风险与自检
+
+1. 活动详情页 `openGraph` 整对象替换根布局声明，丢 `og:image` → 补齐 `images`（1200×630）与 `url`（同类坑见不变量 13 与第 144 章）。
+2. 扩展检索 `LIKE` 缺 `ESCAPE '\'` 致 `%`/`_`/`\` 假阴性与意外通配 → 6 处补齐。
+3. sitemap 活动条目与评论 `published` 过滤无守卫（变异证伪：删掉 6 行后 41/41 仍绿）→ 补 `wiring.sitemap-activities`、`wiring.search-comments-published` 两条 wiring check。
+4. JSON-LD 时间透传非带时区 ISO 8601 → `isoStamp()` 统一 `+08:00`，与既有 `known-gap.detail-datepublished` 同类收敛。
+5. `/about/privacy`、`/about/terms` 缺主题词 → 补 `keywords`。
+- `scripts/seo-geo-audit.mjs` 新增 10 项 check（`keywords.site-core`、`keywords.site-jsonld`、`jsonld.comment-schema`、`jsonld.activity-schema`、`llms.search-dimensions`、`wiring.detail-comment-jsonld`、`wiring.activity-detail-jsonld`、`wiring.sitemap-activities`、`wiring.search-comments-published`、`wiring.activity-detail-og-image`），最终 `self | passed=44 failed=0 warnings=1`（配置 `GIT_BIN`/`GITHUB_SHA` 时；裸跑为 `warnings=2`，多一项 `evidence.gitCommit` 环境告警，另 1 项为本机 `NEXT_PUBLIC_SITE_URL` 未配）；`typecheck`/`eslint`/`unit`/`verify:constraints` 全 exit 0。
+
+### 155.5 可迁移判据
+
+1. **Next.js 16 `alternates` / `openGraph` / `twitter` 是整对象替换**：页面级只要写其中一个子字段，就必须把根布局声明的同级字段（RSS `alternates.types`、OG `images`/`url`/尺寸）一并补齐，否则「加了字段」等于「删了别的字段」；用 stator 级 `wiring.*-og-image` 守卫，不靠人眼审 diff。
+2. **新增 SQL `LIKE` 默认把 `%` 和 `_` 当通配**：用户输入的搜索必须成对写 `LIKE ? ESCAPE '\\'` 并转义 `\`/`%`/`_`，否则搜「100%」会返回全表或漏掉字面命中；检索权限条件（评论与帖子双 `published`）必须有变异证伪驱动的 wiring check。
+3. **结构化数据时间为机器可读契约**：库内 `YYYY-MM-DD HH:mm:ss` 直接塞进 `dateCreated`/`startDate`/`endDate` 不合 ISO 8601；统一走 `isoStamp()` 输出 `+08:00`，`sameAs` 等 URL 字段只放行 http(s)。
+4. **新增可抓取入口必须同步进 sitemap / llms / JSON-LD 三处**：只加详情页而不进 sitemap 等于不可发现；活动与评论分别用 `Event` 与 `Comment` + `/p/{id}#comment-{id}` 锚点表达，且活动只暴露进行中、评论只暴露已发布。
+5. **扩展关键词只做加法**：`pageKeywords` 去重并封顶 40 项，单页描述 `describeActivity` <=160 字且禁裸 URL；既有锁定的 title/description/canonical/robots 断言一字不动，避免「扩词」变成「改排名口径」。
+
+### 155.6 一句话
+
+> 关键词收口到单一真值源、把活动与已发布评论变成可索引的 `Event`/`Comment` 实体，真正的风险不在写不写，而在 Next 16 元数据整对象替换、SQL `LIKE` 通配与非带时区时间这三处「看起来对」的静默回归；用 10 项 wiring audit + 双 Validator 变异证伪把它们钉死。

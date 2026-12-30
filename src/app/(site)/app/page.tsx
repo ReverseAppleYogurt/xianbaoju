@@ -1,10 +1,25 @@
 import type { Metadata } from "next";
 import { headers } from "next/headers";
 import { faqPageJsonLd, jsonLdSafe } from "@/lib/seo-geo";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
 
 export const metadata: Metadata = {
   title: "安装线报局",
-  description: "把线报局安装到手机桌面或电脑：Android、Chrome、Edge 与 iOS Safari 的分步安装指南。",
+  description:
+    "把线报局安装到手机桌面或电脑：Android、Chrome、Edge 与 iOS Safari 的分步安装指南，装好后可实时接收线报、优惠与红包活动推送通知。",
+  keywords: pageKeywords(
+    [
+      "安装线报局",
+      "PWA",
+      "添加到主屏幕",
+      "桌面应用",
+      "Android安装",
+      "iOS Safari",
+      "离线查看",
+      "推送通知",
+    ],
+    SITE_CORE_KEYWORDS
+  ),
   alternates: { canonical: "/app" },
 };
 

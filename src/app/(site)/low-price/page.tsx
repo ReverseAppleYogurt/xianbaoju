@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { rankLowestPrices } from "@/lib/queries";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
 import { safeColor } from "@/lib/safe-url";
 import type { RankedLowPrice } from "@/lib/price-rank";
 
@@ -19,6 +20,14 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     title: "最低价排行",
     description: `最低价排行：${DESC}。`,
+    keywords: pageKeywords(
+      SITE_CORE_KEYWORDS.slice(0, 16),
+      "最低价排行",
+      "好价排行",
+      "历史低价",
+      "券后价",
+      "白菜价"
+    ),
     alternates: { canonical: "/low-price" },
   };
 }

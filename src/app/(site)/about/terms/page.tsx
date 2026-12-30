@@ -1,10 +1,15 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { CONTACT_EMAIL, LEGAL_ENTITY } from "@/lib/site-config";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
 
 export const metadata: Metadata = {
   title: "用户协议",
   description: "线报局用户协议：服务内容、内容来源、用户行为规范与免责声明。",
+  keywords: pageKeywords(
+    ["线报局用户协议", "用户协议", "线报内容来源", "评论规范", "免责声明", "优惠信息说明"],
+    SITE_CORE_KEYWORDS.slice(0, 12)
+  ),
   alternates: { canonical: "/about/terms" },
 };
 

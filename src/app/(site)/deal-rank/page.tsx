@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { rankDeals } from "@/lib/queries";
 import type { RankedDeal } from "@/lib/discount";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
 import { safeColor } from "@/lib/safe-url";
 
 export const dynamic = "force-dynamic";
@@ -19,6 +20,14 @@ export async function generateMetadata(): Promise<Metadata> {
   return {
     title: "最划算排行",
     description: `最划算排行：${DESC}。`,
+    keywords: pageKeywords(
+      SITE_CORE_KEYWORDS.slice(0, 16),
+      "最划算排行",
+      "优惠比例",
+      "折扣排行",
+      "券后价",
+      "省钱线报"
+    ),
     alternates: { canonical: "/deal-rank" },
   };
 }

@@ -4,7 +4,8 @@ export default function manifest(): MetadataRoute.Manifest {
   return {
     name: "线报局",
     short_name: "线报局",
-    description: "全网实时追踪优惠信息与羊毛线报：AI 精选，一条不漏。",
+    description:
+      "全网实时追踪优惠信息、线报、羊毛、好价、优惠券与红包活动：AI 精选，活动口令、活动时间与用户评论可检索，一条不漏。",
     lang: "zh-CN",
     start_url: "/?source=pwa",
     scope: "/",

@@ -14,7 +14,13 @@
  */
 import type { Metadata } from "next";
 import { INDEXABLE_PAGE_LIMIT, LIST_POSTS_MAX_PAGE } from "./paging.ts";
-import { CATEGORY_SEO, normalizeCategory, type CategoryKey } from "./post-categories.ts";
+import {
+  CATEGORY_SEO,
+  POST_CATEGORIES,
+  normalizeCategory,
+  type CategoryKey,
+} from "./post-categories.ts";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "./seo-keywords.ts";
 
 /** 首页/频道页完整 query 形状（兼容 Next 16 的 string | string[]） */
 export type ListingSearchParams = {
@@ -123,9 +129,28 @@ export function buildListingSeo(input: ListingSeoInput): Metadata {
     page <= INDEXABLE_PAGE_LIMIT &&
     (input.kind === "home" || Number(input.postCount ?? 0) > 0);
 
+  const categoryLabel = categoryKey
+    ? POST_CATEGORIES.find((c) => c.key === categoryKey)?.label
+    : undefined;
+
   return {
     title,
     description,
+    keywords: pageKeywords(
+      input.kind === "channel" && input.channelName
+        ? [
+            input.channelName,
+            `${input.channelName}优惠`,
+            `${input.channelName}线报`,
+            `${input.channelName}好价`,
+          ]
+        : undefined,
+      categoryKey ? CATEGORY_SEO[categoryKey as CategoryKey]?.title : undefined,
+      categoryLabel
+        ? [categoryLabel, `${categoryLabel}优惠`, `${categoryLabel}线报`, `${categoryLabel}好价`]
+        : undefined,
+      SITE_CORE_KEYWORDS.slice(0, 30)
+    ),
     robots: { index: indexable, follow: true },
     alternates: {
       canonical,

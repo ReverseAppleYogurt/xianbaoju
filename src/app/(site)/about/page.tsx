@@ -10,10 +10,26 @@ import {
   ICP_QUERY_URL,
   LEGAL_ENTITY,
 } from "@/lib/site-config";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
 
 export const metadata: Metadata = {
   title: "关于本站",
-  description: "线报局是什么、线报来源、免责声明与联系方式。",
+  description:
+    "线报局是什么、线报来源、免责声明与联系方式。汇总优惠信息、好价羊毛、红包活动与用户评论说明，方便搜索与核实。",
+  keywords: pageKeywords(
+    [
+      "关于线报局",
+      "线报来源",
+      "优惠信息来源",
+      "免责声明",
+      "联系方式",
+      "友链交换",
+      "采集线报",
+      "线报内容",
+      "用户评论",
+    ],
+    SITE_CORE_KEYWORDS
+  ),
   alternates: { canonical: "/about" },
 };
 

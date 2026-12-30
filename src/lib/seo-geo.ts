@@ -13,6 +13,7 @@
  */
 
 import { LIST_POSTS_MAX_PAGE } from "./paging.ts";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "./seo-keywords.ts";
 import {
   AI_ALLOW_GROUPS,
   AI_ALL_KNOWN_TOKENS,
@@ -171,6 +172,18 @@ export function isoDay(value: string | Date): string {
   return String(value ?? "").slice(0, 10);
 }
 
+/**
+ * JSON-LD 时间统一为带 +08:00 的 ISO 8601（站点时间基准为 UTC+8，见 docs/features/home.md）。
+ * 库内 YYYY-MM-DD HH:mm:ss 直接补 T 与偏移量，避免搜索引擎把本地时间当 UTC 解析。
+ */
+export function isoStamp(value: string | Date | undefined | null): string {
+  if (value instanceof Date) return value.toISOString();
+  const raw = String(value ?? "").trim();
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(raw)) return `${raw.replace(" ", "T")}+08:00`;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) return `${raw}T00:00:00+08:00`;
+  return raw;
+}
+
 export interface SitemapEntry {
   path: string;
   lastmod?: string;
@@ -268,7 +281,9 @@ export function siteJsonLd(site: string, name: string = SITE_NAME) {
       url: root,
       name,
       inLanguage: "zh-CN",
-      description: "实时聚合电商活动、红包、好价与羊毛线报，提供频道浏览、排行榜与多通道推送。",
+      description:
+        "实时聚合电商活动、红包、好价与羊毛线报，提供频道浏览、排行榜与多通道推送；采集线报内容、红包活动、发布时间、用户评论内容可检索。",
+      keywords: [...SITE_CORE_KEYWORDS],
       publisher: { "@type": "Organization", "@id": `${root}/#organization` },
       potentialAction: {
         "@type": "SearchAction",
@@ -288,6 +303,78 @@ export function siteJsonLd(site: string, name: string = SITE_NAME) {
       // 不输出 logo：Google 的 Organization logo 要求位图并给出尺寸，站点现只有 icon.svg
     },
   ];
+}
+
+/**
+ * 已发布评论的 schema.org Comment 数组：把评论正文、作者与时间接入搜索索引。
+ * 空输入返回 []；`@id` 与 `url` 共用 `/p/{postId}#comment-{id}` 锚点，与页面 DOM id 对齐。
+ * 字段先经 mdSafe / plainSummary 净化，内联前统一由调用方走 jsonLdSafe 转义 `<`。
+ */
+export function commentJsonLd(
+  site: string,
+  postId: number,
+  comments: { id: number; author: string; content: string; created_at: string }[]
+): Record<string, unknown>[] {
+  const root = normalizeSite(site);
+  if (!comments.length) return [];
+  const articleId = `${root}/p/${postId}`;
+  return comments.map((c) => {
+    const anchor = `${articleId}#comment-${c.id}`;
+    return {
+      "@context": "https://schema.org",
+      "@type": "Comment",
+      "@id": anchor,
+      url: anchor,
+      author: mdSafe(c.author) || "匿名用户",
+      text: mdSafe(plainSummary(c.content, 300)),
+      dateCreated: isoStamp(c.created_at),
+      isPartOf: { "@type": "Article", "@id": articleId },
+    };
+  });
+}
+
+/**
+ * 红包活动的 schema.org Event：标题、玩法/口令、起止时间、平台关键词与组织者可检索。
+ * `sameAs` 仅接受 http(s) 外链，拒绝 javascript: 等伪协议与裸非白名单图床 URL。
+ */
+export function activityJsonLd(
+  site: string,
+  a: {
+    id: number;
+    title: string;
+    content?: string;
+    platform?: string;
+    url?: string;
+    code?: string;
+    start_at: string;
+    end_at: string;
+    official?: number;
+  }
+): Record<string, unknown> {
+  const root = normalizeSite(site);
+  const url = `${root}/huodong/${a.id}`;
+  const out: Record<string, unknown> = {
+    "@context": "https://schema.org",
+    "@type": "Event",
+    "@id": url,
+    url,
+    name: mdSafe(a.title),
+    description: mdSafe(plainSummary(a.content || a.code || a.title, 200)),
+    startDate: isoStamp(a.start_at),
+    endDate: isoStamp(a.end_at),
+    inLanguage: "zh-CN",
+    keywords: pageKeywords(
+      SITE_CORE_KEYWORDS.slice(0, 12),
+      a.platform,
+      "红包活动",
+      "活动口令",
+      "活动时间"
+    ).join(","),
+    organizer: { "@type": "Organization", "@id": `${root}/#organization` },
+  };
+  const external = llmsSafeUrl(a.url);
+  if (external) out.sameAs = external;
+  return out;
 }
 
 export interface LlmsChannel {
@@ -389,6 +476,7 @@ export function buildLlmsText(site: string, ctx: LlmsContext): string {
 
 > 实时聚合全网优惠、羊毛、红包与好价线报。每条线报包含频道来源、平台、价格与原文链接，
 > 内容由程序采集 + 标题压缩 + 相似度去重后发布，价格与库存以下单页为准。
+> 检索关键词：${pageKeywords(SITE_CORE_KEYWORDS.slice(0, 24), "线报", "红包活动", "活动口令", "发布时间", "评论内容").join("、")}；搜索维度：线报标题与正文、活动内容与口令、发布时间、已发布评论内容。
 
 站点：${root}
 站点已发布（含推广位）：${ctx.posts} 条
@@ -396,6 +484,7 @@ export function buildLlmsText(site: string, ctx: LlmsContext): string {
 本文件生成时间（UTC）：${stamp}
 
 ## 主要页面
+- [红包活动（活动口令与活动时间）](${root}/huodong)
 - [全部线报（实时增量）](${root}/)
 - [一小时排行](${root}/rank/1h)（另有 /rank/3h、/rank/6h）
 - [全部频道](${root}/nav)

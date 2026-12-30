@@ -23,6 +23,7 @@ import { safeColor } from "@/lib/safe-url";
 import { currentUser } from "@/lib/user-auth";
 import { headers } from "next/headers";
 import { SITE_URL, itemListJsonLd, jsonLdSafe } from "@/lib/seo-geo";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
 import { toggleChannelSubscribeAction } from "../../settings/notify/actions";
 
 export const dynamic = "force-dynamic";
@@ -45,14 +46,24 @@ export async function generateMetadata({
     // 这里至少让搜索引擎不要收录（页面组件仍会 notFound() 渲染 404 UI）。
     return { title: "频道不存在", robots: { index: false, follow: false } };
   }
-  return buildListingSeo({
-    kind: "channel",
-    slug: channel.slug,
-    channelName: channel.name,
-    channelDescription: channel.description,
-    postCount: channel.post_count,
-    searchParams: sp,
-  });
+  return {
+    ...buildListingSeo({
+      kind: "channel",
+      slug: channel.slug,
+      channelName: channel.name,
+      channelDescription: channel.description,
+      postCount: channel.post_count,
+      searchParams: sp,
+    }),
+    keywords: pageKeywords(
+      SITE_CORE_KEYWORDS.slice(0, 16),
+      channel.name,
+      channel.slug,
+      "频道线报",
+      "频道优惠",
+      "频道活动与评论"
+    ),
+  };
 }
 
 export default async function ChannelPage({

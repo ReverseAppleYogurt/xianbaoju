@@ -1,18 +1,32 @@
 import type { Metadata } from "next";
+import { headers } from "next/headers";
 import Link from "next/link";
 import CopyButton from "@/components/copy-button";
 import { dateOnly } from "@/lib/format";
 import { renderContent } from "@/lib/html";
 import { getActivitiesWithState } from "@/lib/queries";
+import { SITE_URL as RAW_SITE_URL, activityJsonLd, jsonLdSafe, normalizeSite } from "@/lib/seo-geo";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
 import { safeColor, safeExternalHref } from "@/lib/safe-url";
 import type { Activity } from "@/lib/types";
 
 type HuodongSearchParams = { cat?: string | string[]; official?: string | string[] };
 
+const SITE_ORIGIN = normalizeSite(RAW_SITE_URL);
+
 const BASE_METADATA: Metadata = {
   title: "红包活动",
   description:
-    "线报局红包活动聚合：京东超级红包、淘宝超级红包、拼多多百亿补贴等活动入口与口令，含玩法路径与加码时间，实时更新，失效可反馈。",
+    "线报局红包活动聚合：京东超级红包、淘宝超级红包、拼多多百亿补贴等活动入口与口令，含玩法路径与加码时间、活动起止时间、口令与活动内容，实时更新，失效可反馈。",
+  keywords: pageKeywords(
+    SITE_CORE_KEYWORDS.slice(0, 24),
+    "红包活动",
+    "活动口令",
+    "活动时间",
+    "京东红包",
+    "淘宝红包",
+    "拼多多活动"
+  ),
   alternates: { canonical: "/huodong" },
 };
 
@@ -94,7 +108,7 @@ function ActivityCard({ activity }: { activity: Activity }) {
         </span>
 
         <h2 style={{ margin: 0, fontSize: 15, fontWeight: 600, letterSpacing: 0.5 }}>
-          {activity.title}
+          <Link href={`/huodong/${activity.id}`}>{activity.title}</Link>
         </h2>
 
         {activity.official === 1 ? <span className="tag tag-blue">官方</span> : null}
@@ -163,6 +177,9 @@ export default async function HuodongPage({
     (Array.isArray(params.official) ? params.official[0] : params.official) === "1";
   // 过期活动即时下线：查询层只返回进行中的活动，页面不再展示「已结束 / 存档」区。
   const { live } = await getActivitiesWithState();
+  // 生产 CSP 用 nonce 放行内联 JSON-LD；与根布局同口径，放 body 流开头避免 head 内联脚本
+  const nonce = (await headers()).get("x-nonce") ?? undefined;
+  const eventJsonLd = live.slice(0, 10).map((a) => activityJsonLd(SITE_ORIGIN, a));
 
   const pick = (rows: Activity[]) =>
     cat === "index" ? rows : rows.filter((activity) => matchCat(activity, cat));
@@ -170,6 +187,13 @@ export default async function HuodongPage({
 
   return (
     <>
+      {eventJsonLd.length > 0 ? (
+        <script
+          type="application/ld+json"
+          nonce={nonce}
+          dangerouslySetInnerHTML={{ __html: jsonLdSafe(eventJsonLd) }}
+        />
+      ) : null}
       <h1 className="sr-only">红包活动</h1>
       <div className="section-title" style={{ marginTop: 0 }}>
         红包活动

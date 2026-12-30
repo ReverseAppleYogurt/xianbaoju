@@ -462,3 +462,39 @@ CI 建议单
 - **CDN**：未接入 CDN，nginx 公网 10r/s 限流与抓取预算仍由单机承担；大流量或集中抓取时仍需按第 6 节 #7 评估缓存与限流。
 - **nginx 漂移不得重跑 `deploy/setup-server.sh`**：线上配置含手工验证 location 与 `root.txt` 规则，模板未同步；任何验证文件落盘前先备份、`nginx -t` PASS 后 reload，绝不重跑初始化脚本覆盖（见 9.2 操作约束）。
 - **站长平台报表自动化未接**：索引覆盖率、抓取错误、真实搜索点击与 AI 引荐仍需人工从各平台后台导出；`/api/img` access log 关闭，抓取 UA 排障依赖 nginx 其余日志（第 6 节 #13）。
+
+## 11. 2026-12-30 全站关键词扩展与活动/评论可检索化
+
+> 基线 `85ebcc5`；落地详情与踩坑判据见 `docs/BUG经验录.md` 第一百五十五章。
+
+### 11.1 单一真值源
+
+`src/lib/seo-keywords.ts` 是全站关键词唯一真值源（纯模块，不依赖 Next/DB/`@/`）：`SITE_CORE_KEYWORDS` 139 项（线报/羊毛/优惠/好价/优惠券/红包/活动/口令/活动时间/内容/评论内容/发布时间/平台/品类/场景）、`KEYWORD_GROUPS` 7 组、`SITE_KEYWORD_TEXT`、`pageKeywords(...parts)`（去重上限 40）、`describeActivity()`（<=160 字、无裸 URL）。根布局 `layout.tsx`、`src/lib/listing-seo.ts`、`manifest.ts`、静态页与动态 `generateMetadata`（含 `/about/privacy`、`/about/terms`）统一取词；既有锁定的 title / description / canonical / robots 一字未改，本轮只追加 `keywords`。
+
+### 11.2 结构化数据与可抓取入口不变量
+
+| 面 | 当前不变量 |
+| --- | --- |
+| 站点级 | `siteJsonLd()` 的 WebSite 增 `keywords` 与可检索范围说明；`buildLlmsText()` 导语补关键词与搜索维度、`## 主要页面` 补 `/huodong` |
+| 评论 | `commentJsonLd()` 输出 schema.org `Comment`（`/p/{id}#comment-{id}` 锚点、作者、`dateCreated`、`isPartOf`）；详情页 JSON-LD 为 `[Article, BreadcrumbList, ...Comment]`，`Article.keywords` / `commentCount`，评论区 `id="comments"` 与逐条 `id="comment-{c.id}"`；无 `offers`/`brand`，保留 `isBasedOn`，内联 script 带 CSP `nonce` + `jsonLdSafe` |
+| 活动 | `activityJsonLd()` 输出 schema.org `Event`（`/huodong/{id}`、`startDate`/`endDate`、`keywords`、`sameAs` 仅 http(s)）；`isoStamp()` 统一把库内 `YYYY-MM-DD HH:mm:ss` 转为 `YYYY-MM-DDTHH:mm:ss+08:00`；列表页前 10 条 `Event`（带 nonce）+ ActivityCard 站内 `<Link href="/huodong/{id}">`；新建 `huodong/[id]/page.tsx`（严格正整数、非法 / 未开始 / 已过期 / `is_active=0` 均 `notFound()`、`generateMetadata` 含 keywords/canonical+RSS/openGraph+images 1200×630、`Event` JSON-LD、SSR 正文/口令/去参与） |
+| sitemap / 搜索 | `sitemap.xml` 追加进行中活动 `/huodong/{id}`（`lastmod: isoDay(start_at)`，staticPages 块逐字未改）；`queries.ts` 纯追加 `getActivityById`、`getLiveActivitiesForSeo`、`searchCommentsAndActivities`，6 处 `LIKE ? ESCAPE '\\'`；`/search` 在 Feed/Pagination 之后 SSR 追加「活动与评论搜索结果」区块，React 文本节点无 `dangerouslySetInnerHTML` |
+
+**Next 16 整对象替换红线**：页面级 `alternates` / `openGraph` / `twitter` 会整对象替换根布局声明，写其中一项必须把同级字段补齐（活动详情页曾丢 `og:image`，已补 `images`/`url`）。
+
+### 11.3 自检命令与证据
+
+```bash
+npm run seo:audit          # scripts/seo-geo-audit.mjs，新增 10 项 check；配置 GIT_BIN/GITHUB_SHA 时 self | passed=44 failed=0 warnings=1（裸跑 warnings=2 含 evidence.gitCommit）
+npm test                   # tests/seo-keywords.test.ts（新建）+ tests/seo-geo.test.ts（纯追加 4 例）等
+npm run typecheck && npm run lint && npm run verify:constraints
+```
+
+新增 10 项 check：`keywords.site-core`、`keywords.site-jsonld`、`jsonld.comment-schema`、`jsonld.activity-schema`、`llms.search-dimensions`、`wiring.detail-comment-jsonld`、`wiring.activity-detail-jsonld`、`wiring.sitemap-activities`、`wiring.search-comments-published`、`wiring.activity-detail-og-image`。5 组 Coder + 5 位独立 Validator 全通过，契约目录 `C:\Users\Administrator\CodeBuddy\20261012125003\artifacts\agent-tasks\seo-expand-20261230-fixes\`（12 份 `--dir` failed=0），证据目录 `C:\Users\Administrator\CodeBuddy\20261012125003\artifacts\seo-expand-20261230\`（`validator-*.json`）。余 1 项 warning 为本机未配 `NEXT_PUBLIC_SITE_URL` 的环境告警，线上须确保该变量存在（见手册 #1）。
+
+### 11.4 已知边界
+
+- **评论限 200 条**：`getComments` 默认 `limit = 200`，详情页与 `Comment` JSON-LD、站内搜索均只覆盖这 200 条，非全量历史评论。
+- **站内搜索页 `noindex,follow`**：`/search` 的「活动与评论搜索结果」只服务站内跳转（`/huodong/{id}` 与 `/p/{id}#comment-{id}`），不进索引，不能当作搜索引擎落地页。
+- **活动仅进行中**：`getLiveActivitiesForSeo` 与 sitemap 活动条目只暴露进行中活动，过期活动 `notFound()` 且不进 sitemap；其可发现性依赖活动列表页与站内链。
+- **FTS 未覆盖活动/评论**：扩展检索走参数化 SQL `LIKE ? ESCAPE '\\'`，不进 `posts_fts` 全文索引；数据量大时性能与相关度排序需另行评估（帖子搜索的 FTS 口径保持不变）。

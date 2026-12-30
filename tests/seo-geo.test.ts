@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { LIST_POSTS_MAX_PAGE } from "../src/lib/paging.ts";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "../src/lib/seo-keywords.ts";
 import {
   AI_ALLOW_GROUPS,
   AI_ALL_KNOWN_TOKENS,
@@ -18,12 +19,14 @@ import {
   SITEMAP_MAX_EXTRA_PAGES,
   SITEMAP_PAGE_SIZE,
   SITE_FALLBACK,
+  activityJsonLd,
   aiEdgeBlockRegexSource,
   buildLlmsFullText,
   buildLlmsText,
   buildRobots,
   buildSitemapIndex,
   buildUrlset,
+  commentJsonLd,
   describePost,
   faqPageJsonLd,
   isoDay,
@@ -693,4 +696,107 @@ test("详情页绝对地址：统一用 SITE_ORIGIN 拼接，避免 SITE_URL 尾
     "postUrl / JSON-LD @id / 面包屑应使用 SITE_ORIGIN"
   );
   assert.match(source, /new URL\(url, SITE_URL\)/, "absoluteImage 的 base 保持不动");
+});
+
+/* 2026-12-30 SEO 检索扩展：关键词图谱、评论/活动 JSON-LD 与 llms 搜索维度（新增断言，旧断言零改动） */
+test("站点 JSON-LD：WebSite 含核心关键词与可检索范围说明", () => {
+  const graph = JSON.parse(jsonLdSafe(siteJsonLd(SITE)));
+  assert.ok(Array.isArray(graph[0].keywords), "WebSite 应输出 keywords");
+  assert.deepEqual(graph[0].keywords, [...SITE_CORE_KEYWORDS]);
+  assert.ok(graph[0].keywords.length >= 70, "核心关键词不少于 70 项");
+  assert.ok(graph[0].description.includes("采集线报内容"));
+  assert.ok(graph[0].description.includes("红包活动"));
+  assert.ok(graph[0].description.includes("发布时间"));
+  assert.ok(graph[0].description.includes("用户评论内容可检索"));
+  assert.equal(graph[0]["@type"], "WebSite");
+  assert.equal(graph[1]["@type"], "Organization");
+  assert.equal("logo" in graph[1], false);
+});
+
+test("llms.txt：导语含关键词说明与搜索维度，主要页面含红包活动入口", () => {
+  const text = buildLlmsText(SITE, ctx);
+  assert.ok(text.includes("检索关键词："));
+  assert.ok(
+    text.includes("搜索维度：线报标题与正文、活动内容与口令、发布时间、已发布评论内容"),
+    "应明确列出可检索维度"
+  );
+  assert.ok(text.includes(`${SITE}/huodong`), "主要页面应包含红包活动入口");
+  assert.ok(text.includes("含推广位"));
+  assert.ok(text.includes("非推广线报"));
+  assert.ok(text.includes("不代表全部已发布内容"));
+  assert.ok(text.includes("按站点排序：置顶优先，其次可转链优先，其次按发布时间"));
+  assert.ok(!text.includes("按发布时间倒序"));
+  assert.ok(text.includes("线报") && text.includes("评论"), "关键词说明应覆盖核心词");
+  assert.ok(pageKeywords(["线报", "线报"], "京东", "发布时间").includes("京东"));
+});
+
+test("commentJsonLd：Comment 锚点、作者、时间与空输入", () => {
+  assert.deepEqual(commentJsonLd(SITE, 42, []), []);
+  const ld = commentJsonLd(SITE + "/", 42, [
+    {
+      id: 7,
+      author: "小红<script>",
+      content: "好价 </script> 速来 https://example.com/a",
+      created_at: "2026-12-30 10:00:00",
+    },
+    {
+      id: 8,
+      author: "<script>evil()</script>",
+      content: "券后 9.9",
+      created_at: "2026-12-30 11:00:00",
+    },
+  ]);
+  assert.equal(ld.length, 2);
+  assert.equal(ld[0]["@context"], "https://schema.org");
+  assert.equal(ld[0]["@type"], "Comment");
+  assert.equal(ld[0]["@id"], `${SITE}/p/42#comment-7`);
+  assert.equal(ld[0].url, `${SITE}/p/42#comment-7`);
+  assert.equal(ld[0].author, "小红");
+  assert.ok(!String(ld[0].text).includes("<"));
+  assert.ok(!String(ld[0].text).includes("https://"));
+  assert.equal(ld[0].dateCreated, "2026-12-30T10:00:00+08:00");
+  assert.deepEqual(ld[0].isPartOf, { "@type": "Article", "@id": `${SITE}/p/42` });
+  assert.equal(ld[1].author, "匿名用户", "空作者回退匿名用户");
+  assert.ok(!jsonLdSafe(ld).includes("</script>"), "调用方 jsonLdSafe 后无闭合标签");
+});
+
+test("activityJsonLd：Event 字段、startDate/endDate 与安全外链", () => {
+  const a = {
+    id: 9,
+    title: "京东超级红包<script>",
+    content: "每日领红包，口令 ABC",
+    platform: "京东",
+    url: "https://example.com/huodong",
+    code: "口令XYZ",
+    start_at: "2026-12-30 00:00:00",
+    end_at: "2026-12-31 23:59:59",
+    official: 1,
+  };
+  const ld = activityJsonLd(SITE + "/", a);
+  assert.equal(ld["@context"], "https://schema.org");
+  assert.equal(ld["@type"], "Event");
+  assert.equal(ld["@id"], `${SITE}/huodong/9`);
+  assert.equal(ld.url, `${SITE}/huodong/9`);
+  assert.equal(ld.name, "京东超级红包");
+  assert.ok(String(ld.description).includes("口令 ABC"));
+  assert.equal(ld.startDate, "2026-12-30T00:00:00+08:00");
+  assert.equal(ld.endDate, "2026-12-31T23:59:59+08:00");
+  assert.equal(ld.inLanguage, "zh-CN");
+  assert.ok(String(ld.keywords).includes("红包活动"));
+  assert.ok(String(ld.keywords).includes("活动时间"));
+  assert.deepEqual(ld.organizer, { "@type": "Organization", "@id": `${SITE}/#organization` });
+  assert.equal(ld.sameAs, "https://example.com/huodong");
+  assert.ok(!jsonLdSafe(ld).includes("<script>"));
+
+  // 口令兜底描述，伪协议不外泄
+  const fallback = activityJsonLd(SITE, {
+    id: 10,
+    title: "双十一红包",
+    code: "红包口令XYZ",
+    url: "javascript:alert(1)",
+    start_at: "2026-12-30",
+    end_at: "2026-12-31",
+  });
+  assert.ok(String(fallback.description).includes("红包口令XYZ"));
+  assert.equal("sameAs" in fallback, false);
 });

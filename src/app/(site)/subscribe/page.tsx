@@ -1,12 +1,26 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
 import SubscribeForm from "./form";
 
 export const metadata: Metadata = {
   title: "订阅每日精选",
   description:
-    "每天一封邮件，只发过去 24 小时里最值得点的线报，一分钟看完。随时一键退订，不发广告。",
+    "每天一封邮件，只发过去 24 小时里最值得点的线报，一分钟看完。随时一键退订，不发广告；涵盖每日线报、今日优惠、好价排行与红包活动。",
+  keywords: pageKeywords(
+    [
+      "订阅每日精选",
+      "邮件订阅",
+      "每日线报",
+      "今日优惠",
+      "好价排行",
+      "RSS订阅",
+      "推送通知",
+      "一键退订",
+    ],
+    SITE_CORE_KEYWORDS
+  ),
   alternates: { canonical: "/subscribe" },
 };
 

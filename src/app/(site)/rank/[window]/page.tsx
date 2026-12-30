@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { rankPosts } from "@/lib/queries";
 import type { RankWindow } from "@/lib/types";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
 import { safeColor } from "@/lib/safe-url";
 
 export const dynamic = "force-dynamic";
@@ -28,6 +29,14 @@ export async function generateMetadata({
   return {
     title: META[window].label,
     description: `${META[window].label}：${META[window].desc}。`,
+    keywords: pageKeywords(
+      SITE_CORE_KEYWORDS.slice(0, 16),
+      META[window].label,
+      "热门线报",
+      "点击排行",
+      "热度排行",
+      "优惠排行"
+    ),
     alternates: { canonical: `/rank/${window}` },
   };
 }

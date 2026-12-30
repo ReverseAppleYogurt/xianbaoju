@@ -4,6 +4,7 @@ import "./globals.css";
 import WorkCurtain from "@/components/work-curtain";
 import { OG_IMAGE_URL } from "@/lib/site-config";
 import { SITE_URL, jsonLdSafe, normalizeSite, siteJsonLd } from "@/lib/seo-geo";
+import { SITE_CORE_KEYWORDS } from "@/lib/seo-keywords";
 // 只接受 https 的自定义分享图；未配置时回落到 /opengraph-image 生成的 1200×630 PNG 位图
 // （社交平台抓取器不渲染 SVG，原图标不能作为分享卡片；NEXT_PUBLIC_OG_IMAGE_URL 仍可覆盖）
 const OG_IMAGE = /^https:\/\//.test(OG_IMAGE_URL)
@@ -13,7 +14,7 @@ const OG_IMAGE_ALT = "线报局 · 实时线报 · 好价羊毛一网打尽";
 
 const SITE_TITLE = "线报局 - 实时监控 · AI 精选 · 好价羊毛一网打尽";
 const SITE_DESCRIPTION =
-  "线报局：全网实时追踪电商活动、红包、好价与羊毛线报，AI 去重精选，支持 Bark / ntfy / 钉钉 / 飞书 推送。";
+  "线报局：全网实时追踪电商活动、优惠信息、优惠券、红包、好价与羊毛线报，涵盖京东、淘宝、拼多多等平台活动入口、活动口令、活动时间、线报内容与用户评论，AI 去重精选、每日更新，支持 Bark / ntfy / 钉钉 / 飞书 推送通知。";
 
 // 站长平台验证改为配置驱动：不配就不输出 meta 标签，避免把占位 token 发到线上。
 // 对应的域名所有权验证与 sitemap 提交由运营侧完成，见 docs/SEO-GEO管理手册.md。
@@ -36,7 +37,7 @@ export const metadata: Metadata = {
     template: "%s - 线报局",
   },
   description: SITE_DESCRIPTION,
-  keywords: ["线报", "羊毛", "好价", "优惠券", "京东", "淘宝", "拼多多", "红包"],
+  keywords: [...SITE_CORE_KEYWORDS],
   applicationName: "线报局",
   authors: [{ name: "线报局" }],
   openGraph: {

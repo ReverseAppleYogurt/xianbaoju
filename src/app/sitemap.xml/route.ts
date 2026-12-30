@@ -1,4 +1,4 @@
-import { getChannels, listPosts } from "@/lib/queries";
+import { getChannels, getLiveActivitiesForSeo, listPosts } from "@/lib/queries";
 import { EMPTY_FILTERS } from "@/lib/post-filters";
 import { SITEMAP_PAGE_SIZE, SITE_URL, buildUrlset, isoDay, type SitemapEntry } from "@/lib/seo-geo";
 
@@ -47,8 +47,16 @@ export async function GET() {
     { path: "/?category=beauty", priority: "0.7", changefreq: "hourly" },
   ];
 
+  const liveActivities = await getLiveActivitiesForSeo();
+
   const entries: SitemapEntry[] = [
     ...staticPages,
+    ...liveActivities.map((a) => ({
+      path: `/huodong/${a.id}`,
+      lastmod: isoDay(a.start_at),
+      changefreq: "daily",
+      priority: "0.7",
+    })),
     ...visibleChannels.map((c) => ({
       path: `/c/${encodeURIComponent(c.slug)}`,
       priority: "0.7",

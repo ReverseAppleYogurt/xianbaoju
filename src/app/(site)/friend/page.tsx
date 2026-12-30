@@ -1,10 +1,15 @@
 import type { Metadata } from "next";
 import { FRIEND_LINKS } from "@/lib/site-config";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
 import { safeExternalHref } from "@/lib/safe-url";
 
 export const metadata: Metadata = {
   title: "友情链接",
-  description: "线报局的友情链接与友链申请说明。",
+  description: "线报局的友情链接与友链申请说明，欢迎线报、羊毛、优惠券与好价类站点互换友链。",
+  keywords: pageKeywords(
+    ["友情链接", "友链申请", "友链交换", "线报站友链", "优惠信息", "羊毛线报"],
+    SITE_CORE_KEYWORDS
+  ),
   alternates: { canonical: "/friend" },
 };
 

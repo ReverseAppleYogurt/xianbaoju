@@ -2,10 +2,15 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { RETENTION } from "@/lib/data-retention";
 import { CONTACT_EMAIL, ICP_NUMBER, ICP_QUERY_URL, LEGAL_ENTITY } from "@/lib/site-config";
+import { SITE_CORE_KEYWORDS, pageKeywords } from "@/lib/seo-keywords";
 
 export const metadata: Metadata = {
   title: "隐私政策",
   description: "线报局的隐私政策：我们收集什么、怎么用、保存多久、如何删除。",
+  keywords: pageKeywords(
+    ["线报局隐私政策", "隐私政策", "个人信息保护", "数据保存期限", "评论删除", "账号注销"],
+    SITE_CORE_KEYWORDS.slice(0, 12)
+  ),
   alternates: { canonical: "/about/privacy" },
 };
 
