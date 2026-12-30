@@ -55,6 +55,9 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           <Link href="/admin/orders" className="nav-link">
             联盟订单
           </Link>
+          <Link href="/admin/geo-gate" className="nav-link">
+            访问闸门
+          </Link>
           <Link href="/" className="nav-link" target="_blank">
             前台 ↗
           </Link>

@@ -44,6 +44,12 @@ import { assertPushChannelConfig, testChannel } from "@/lib/push";
 import { checkLinks } from "@/lib/linkcheck";
 import { isSafeColor, isSafeSlug, safeExternalHref } from "@/lib/safe-url";
 import { findContentProblem, findNameProblem } from "@/lib/content-guard";
+import {
+  GEO_GATE_MAX_IPS,
+  normalizeGeoGateIp,
+  readGeoGateState,
+  writeGeoGateState,
+} from "@/lib/geo-gate";
 
 function refreshAll() {
   revalidatePath("/");
@@ -602,4 +608,57 @@ export async function toggleActivityOfficialAction(id: number, official: boolean
   await toggleActivityOfficial(id, official);
   revalidatePath("/admin/activities");
   revalidatePath("/huodong");
+}
+
+/** 访问闸门总开关：enforce=国家屏蔽生效，bypass=临时放行海外 IP（≤5 秒生效） */
+export async function setGeoGateModeAction(formData: FormData) {
+  await requireAdminAction();
+  const mode = String(formData.get("mode") ?? "");
+  if (mode !== "enforce" && mode !== "bypass") redirect("/admin/geo-gate?error=invalid");
+  try {
+    const cur = await readGeoGateState();
+    await writeGeoGateState({ ...cur, mode, note: `mode:${mode}` });
+  } catch {
+    redirect("/admin/geo-gate?error=write_failed");
+  }
+  revalidatePath("/admin/geo-gate");
+  redirect("/admin/geo-gate?ok=mode");
+}
+
+/** 手动放行单个精确 IP，同步 nginx geo 与 fail2ban ignoreip */
+export async function addGeoGateIpAction(formData: FormData) {
+  await requireAdminAction();
+  const ip = normalizeGeoGateIp(formData.get("ip"));
+  if (!ip) redirect("/admin/geo-gate?error=invalid_ip");
+  const cur = await readGeoGateState();
+  if (cur.allowIps.length >= GEO_GATE_MAX_IPS && !cur.allowIps.includes(ip)) {
+    redirect("/admin/geo-gate?error=limit");
+  }
+  if (!cur.allowIps.includes(ip)) {
+    try {
+      await writeGeoGateState({ ...cur, allowIps: [...cur.allowIps, ip], note: `add:${ip}` });
+    } catch {
+      redirect("/admin/geo-gate?error=write_failed");
+    }
+  }
+  revalidatePath("/admin/geo-gate");
+  redirect("/admin/geo-gate?ok=added");
+}
+
+export async function removeGeoGateIpAction(formData: FormData) {
+  await requireAdminAction();
+  const ip = normalizeGeoGateIp(formData.get("ip"));
+  if (!ip) redirect("/admin/geo-gate?error=invalid_ip");
+  try {
+    const cur = await readGeoGateState();
+    await writeGeoGateState({
+      ...cur,
+      allowIps: cur.allowIps.filter((v) => v !== ip),
+      note: `remove:${ip}`,
+    });
+  } catch {
+    redirect("/admin/geo-gate?error=write_failed");
+  }
+  revalidatePath("/admin/geo-gate");
+  redirect("/admin/geo-gate?ok=removed");
 }

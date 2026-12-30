@@ -141,4 +141,11 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - 展示：订单数 / 订单行与件数 / 预估佣金（`estimateFee`）/ 实际佣金（`actualFee`）汇总；表格按订单号/商品名/`post_<id>` 过滤，最多展示 200 行。
 - 归因口径：`subUnionId` 需京东联盟运营开放白名单才回传，未开通时订单仍归我方 siteId/positionId，但页面归因列显示「（无归因）」（`subUnionId 未回传`），仅能按推广位与下单时间人工核对。
 - 导航入口在 `src/app/admin/(protected)/layout.tsx` 的「联盟订单」。
+
+## 访问闸门手动开关（`/admin/geo-gate`，2026-12-30）
+
+- **单一真值源**：挂载数据卷 `data/geo-gate.json`（容器内 `/app/data/geo-gate.json`，宿主 `/srv/xianbaoju/data/geo-gate.json`），结构 `{ mode: "enforce"|"bypass", allowIps: string[], updatedAt, note }`。应用侧只读写该文件（`src/lib/geo-gate.ts`），不碰宿主机 nginx/fail2ban；三个写操作 `setGeoGateModeAction` / `addGeoGateIpAction` / `removeGeoGateIpAction` 集中在 `src/app/admin/actions.ts` 并全部过 `requireAdminAction`。
+- **失败方向**：文件缺失、损坏或超过 8KB 一律按 `enforce` + 空名单处理（fail-closed），不会因开关文件异常而误放行海外 IP。`allowIps` 只收精确 IPv4/IPv6（`isIP`），上限 50，去重；不收 CIDR / 主机名。
+- **生效链路**：宿主机 root 同步器 `/usr/local/sbin/xianbaoju-geo-gate-sync.sh` 由 systemd timer 每 5 秒触发，读同一文件并生成 `/etc/nginx/conf.d/xianbaoju-geo-switch.conf`（`$xbj_geo_enabled` 与 `$xbj_geo_manual_allow`）及 `/etc/fail2ban/jail.d/99-geo-manual-allow.conf`（各 jail 的 `ignoreip`），仅在内容变化时 `nginx -t && nginx -s reload` 与 `fail2ban-client set <jail> addignoreip/delignoreip`（不 reload fail2ban、不清空既有封禁）。基线 CN/HK/MO/TW、私有/回环、12 个实测 GitHub CD runner 与 ACME 挑战路径写在 `/etc/nginx/conf.d/xianbaoju-geo.conf` 与既有 jail 配置，不随后台名单变化。
+- **语义**：`bypass` 只跳过国家维度屏蔽；AI 训练爬虫 UA 拦截、漏洞路径 404、限流与 fail2ban 行为型封禁仍生效。手动放行 IP 同时进入 nginx geo 与 fail2ban ignoreip，用于 runner 轮换或临时放行单个海外 IP。
 - 生产镜像 runner 只 COPY `scripts/backup.mjs`（构建上下文密钥门禁），但会整目录复制 `src/lib/`；同步 CLI 实现在 `src/lib/jd-orders-sync-cli.ts`（`scripts/jd-order-sync.mjs` 只是本地/`npm run orders:sync` 转发入口），因此 web 容器内可直接执行 `docker exec -i ciying-web node --experimental-strip-types src/lib/jd-orders-sync-cli.ts`；快照写在挂载卷 `/app/data`，后台页直接读取。`scripts/affiliate-report.mjs` 不进镜像，本地/CI 对账用。
