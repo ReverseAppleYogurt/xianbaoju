@@ -198,6 +198,27 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
    * 源站列表把已入库帖标成失效（dead class）时，自动抬到失效阈值以上（60 > 50），
    * 让这类帖立即从列表/热榜消失，无需人工。评分脚本重算时会保留 source_dead（见 post-validity）。
    */
+  /** 删除已复核的非 cjx8 重复帖，并从本批候选池摘除，避免后续条目命中陈旧行 */
+  const deleteNonCjx8Duplicates = async (
+    ids: readonly number[],
+    candidates: Map<number, { title: string; price: number | null; source_url: string }>
+  ): Promise<boolean> => {
+    const removable = await removableNonCjx8Ids(ids);
+    let ok = removable.length > 0;
+    for (const id of removable) {
+      try {
+        await deletePost(id, { reason: "cjx8-dedupe" });
+        candidates.delete(id);
+        const idx = recent.findIndex((r) => r.id === id);
+        if (idx >= 0) recent.splice(idx, 1);
+      } catch (err) {
+        console.error("[cjx8-dedupe] 删除非 cjx8 重复帖失败", id, err);
+        ok = false;
+      }
+    }
+    return ok;
+  };
+
   const markSourceDead = async (postId: number) => {
     await run(
       `UPDATE posts SET
@@ -295,40 +316,18 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
     if (matches.length > 0) {
       const incomingIsCjx8 = isCjx8SourceUrl(item.url || sourceUrl);
       const cjx8Match = matches.find((m) => isCjx8SourceUrl(m.source_url));
+      const nonCjx8Ids = matches.filter((m) => !isCjx8SourceUrl(m.source_url)).map((m) => m.id);
       if (incomingIsCjx8 && !cjx8Match) {
         // cjx8 条目命中非 cjx8 旧帖：物理删除旧帖并写 deleted_fingerprints
         // 止住删-采-删，再让本次 cjx8 条目正常入库；任一删除失败则保守跳过。
-        const removable = await removableNonCjx8Ids(
-          matches.filter((m) => !isCjx8SourceUrl(m.source_url)).map((m) => m.id)
-        );
-        let allDeleted = removable.length > 0;
-        for (const id of removable) {
-          try {
-            await deletePost(id);
-          } catch (err) {
-            console.error("[cjx8-dedupe] 删除非 cjx8 重复帖失败", id, err);
-            allDeleted = false;
-          }
-        }
-        if (allDeleted) {
-          // 继续走下面的 cjx8 入库流程
-        } else {
+        if (!(await deleteNonCjx8Duplicates(nonCjx8Ids, candidates))) {
           skipped++;
           continue;
         }
       } else {
         // 非 cjx8 命中已有 cjx8，或 cjx8 命中已有 cjx8：保留 cjx8，跳过本次条目
         if (incomingIsCjx8 && cjx8Match) {
-          const removable = await removableNonCjx8Ids(
-            matches.filter((m) => !isCjx8SourceUrl(m.source_url)).map((m) => m.id)
-          );
-          for (const id of removable) {
-            try {
-              await deletePost(id);
-            } catch (err) {
-              console.error("[cjx8-dedupe] 清理冗余非 cjx8 重复帖失败", id, err);
-            }
-          }
+          await deleteNonCjx8Duplicates(nonCjx8Ids, candidates);
         }
         await rerouteIfNeeded(cjx8Match?.id ?? matches[0].id, item);
         skipped++;

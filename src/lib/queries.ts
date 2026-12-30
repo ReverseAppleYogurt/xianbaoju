@@ -1189,7 +1189,7 @@ export async function togglePin(id: number, pinned: boolean) {
  */
 export async function deletePost(
   id: number,
-  opts: { releaseFingerprint?: boolean } = {}
+  opts: { releaseFingerprint?: boolean; reason?: string } = {}
 ): Promise<void> {
   const store = await getStore();
   store.compat.raw.transaction(() => {
@@ -1215,8 +1215,8 @@ export async function deletePost(
       } else {
         db.prepare(
           `INSERT OR IGNORE INTO deleted_fingerprints (fingerprint, reason, deleted_at)
-           VALUES (?, 'admin-delete', ?)`
-        ).run(fp, stamp());
+           VALUES (?, ?, ?)`
+        ).run(fp, opts.reason || "admin-delete", stamp());
       }
     }
   })();

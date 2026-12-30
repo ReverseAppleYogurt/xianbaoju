@@ -148,11 +148,12 @@ test("入库：cjx8 命中非 cjx8 旧帖时替换旧帖并写指纹黑名单", 
   assert.equal(kept?.source_url, "https://cjx8.com/post/2307966");
   assert.notEqual(kept?.fingerprint, oldFp);
   assert.equal(
-    await countRows("SELECT COUNT(*) AS c FROM deleted_fingerprints WHERE fingerprint = ?", [
-      oldFp,
-    ]),
+    await countRows(
+      "SELECT COUNT(*) AS c FROM deleted_fingerprints WHERE fingerprint = ? AND reason = 'cjx8-dedupe'",
+      [oldFp]
+    ),
     1,
-    "被替换旧帖的 fingerprint 必须进黑名单，防删-采-删"
+    "被替换旧帖的 fingerprint 必须进黑名单（原因 cjx8-dedupe），防删-采-删"
   );
 
   // 原非 cjx8 源再次返回同一条，不得灌回

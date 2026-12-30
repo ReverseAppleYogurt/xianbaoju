@@ -164,7 +164,9 @@ try {
 fs.chmodSync(backup, 0o600);
 report.backup = backup;
 
-const journal = `${OUT ? path.dirname(OUT) : path.dirname(DB_PATH)}/dedupe-cjx8-journal-${Date.now()}.jsonl`;
+const journalDir = OUT ? path.dirname(OUT) : path.dirname(DB_PATH);
+fs.mkdirSync(journalDir, { recursive: true });
+const journal = `${journalDir}/dedupe-cjx8-journal-${Date.now()}.jsonl`;
 report.journal = journal;
 const jf = fs.openSync(journal, "a", 0o600);
 
