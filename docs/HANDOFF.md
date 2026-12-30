@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=85ebcc5 branch=master generated=2026-12-30T05:44:18.066Z -->
-- 采集时间：`2026-12-30T05:44:18.066Z`
-- 采集时 HEAD：`85ebcc5`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
-- 工作树：31 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md、 M package-lock.json、 M package.json、 M scripts/seo-geo-audit.mjs、 M src/app/(site)/about/page.tsx、 M src/app/(site)/app/page.tsx …）
+<!-- head=7188ee8 branch=master generated=2026-12-30T05:45:55.118Z -->
+- 采集时间：`2026-12-30T05:45:55.118Z`
+- 采集时 HEAD：`7188ee8`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+- 工作树：26 个改动（ M scripts/seo-geo-audit.mjs、 M src/app/(site)/about/page.tsx、 M src/app/(site)/app/page.tsx、 M src/app/(site)/c/[slug]/page.tsx、 M src/app/(site)/deal-rank/page.tsx、 M src/app/(site)/friend/page.tsx、 M src/app/(site)/help/page.tsx、 M src/app/(site)/huodong/page.tsx …）
 - 本地最新验证：`artifacts/verify-20261229-181839.json` mode=`full` ok=`false` commit=`105f9da`；失败步骤：test(1)、build(1)
 - 最近提交：
+  - `7188ee8` 2026-12-30 05:44:26 +0000 fix(deps): 升级 dev minimatch 11.x 修复 Security audit 并记第154章/#60
   - `85ebcc5` 2026-12-30 05:18:04 +0000 docs(experience): 第153章境外闸门与cjx8优先去重（2026-12-30）
   - `d16b312` 2026-12-30 12:45:22 +0800 fix(ingest): 黑名单原因标注 cjx8-dedupe 并摘除本批陈旧候选
   - `b259960` 2026-12-30 12:40:48 +0800 feat(ingest): 去重优先保留 cjx8.com 来源并清理存量重复
   - `3e2ddef` 2026-12-30 10:12:55 +0800 feat(admin): 访问闸门手动开关与放行 IP 名单
-  - `b465c73` 2026-12-29 19:33:12 +0800 docs(handoff): 刷新 HEAD 至 b16d479 并登记第152章在飞记录
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -64,7 +64,7 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 | QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 优先 + OneBot 回退、19:00 OneBot 两条独立链路 | **代码已在 master**（`src/lib/qq-notify.ts` 最新 `b5daa4e7...`）；生产 active 容器 `discount-digest/send-discount-digest.mjs` 曾漂移旧版（sha256 前缀 `149f03d0`、无 OneBot 回退，证据 `artifacts/audit-global-20261211/onebot-fallback-drift-20261211.md`），本轮由 Root 同步为 `B5DC34AB...` 并 dry-run 验证；2026-12-23 03:25:52 QQ 服务端 `[KickedOffLine]` 致登录失效（12-05 19:59 曾发生一次）；同日扫码恢复后 `--force` 真发验收通过 `messageId=1432785583`；compose 加 `ACCOUNT=3068796784` 自动快速登录。19:00 此前已恢复（2026-12-10 00:02）。两者均不列为当前已授权代码阻断 | 历史故障读 `docs/BUG经验录.md` 第九十五章；接手先按 §0 SSH 核对 active 容器内脚本 hash/mtime、`ONEBOT_*`/`QMSG_*` 键名（不打印值）、当日日志与幂等键；19:00 补发必须 `DIGEST_SOURCE=manual`；不再要求用户提供 Qmsg key |
 | 2026-12-30 境外访问闸门与 cjx8 优先去重 | `master` @ `d16b312`（`3e2ddef` 访问闸门开关、`b259960`+`d16b312` cjx8 去重） | 已上线：nginx geoip2 边缘屏蔽非 CN/HK/MO/TW、仅 12 个实测 GitHub runner `/32`、ACME 例外；后台 `/admin/geo-gate`（`data/geo-gate.json` 真值源 + 5s root 同步器落 nginx/fail2ban）；入库 cjx8 优先 + 生产清理 33 条历史重复（备份 718M gz、黑名单 `reason=cjx8-dedupe`、跨采集周期 0 回灌）。`b259960` 已由 CD 部署（`ok=1 window=116s active=ciying-web-g`）；`d16b312` CI/Docker/E2E 绿、CD 排队；`Security audit` 因 dev 依赖外部 advisory 红（零依赖变化） | 证据 `20261012125003/artifacts/{geo-block,geo-switch,dedupe-cjx8}-20261230/`；`.deploy-anchor` 仍 `3e2ddef`（anchor-sync 未完成）；active 容器名从 `/var/lib/xianbaoju/bluegreen.active` 取；经验第 153 章 |
-| 2026-12-30 `Security audit` 外部 advisory 漂移根治（第 154 章） | `master` @ `85ebcc5` 之后（本轮依赖修复提交） | 根因：外部 advisory 库活输入与 commit 解耦 + #55 只移红点未分类 dev-only，同类第 5 次（#25/#42/#43/#54/本轮）。本轮用父包作用域 override 把三处 dev-only `minimatch` 11.x 升到 `^11.0.25`（锁 11.0.31、根 3.1.5 保留），全量与生产 `npm audit` 均 0；独立 Validator 变异证伪 pass=true。经验第 154 章 + 建议单 #60 | `#60` 结构性判定器 `scripts/check-audit-drift.mjs` 与 `security-audit.yml` 接线属 `trustFiles`，**待人类批准 `trustRootApprovals` 后单独落地**，禁止同提交自批；证据 `20261012125003/artifacts/security-audit-20261230/` |
+| 2026-12-30 `Security audit` 外部 advisory 漂移根治（第 154 章） | `master` @ `7188ee8` | 根因：外部 advisory 库活输入与 commit 解耦 + #55 只移红点未分类 dev-only，同类第 5 次（#25/#42/#43/#54/本轮）。本轮用父包作用域 override 把三处 dev-only `minimatch` 11.x 升到 `^11.0.25`（锁 11.0.31、根 3.1.5 保留），全量与生产 `npm audit` 均 0；独立 Validator 变异证伪 pass=true。经验第 154 章 + 建议单 #60 | `#60` 结构性判定器 `scripts/check-audit-drift.mjs` 与 `security-audit.yml` 接线属 `trustFiles`，**待人类批准 `trustRootApprovals` 后单独落地**，禁止同提交自批；证据 `20261012125003/artifacts/security-audit-20261230/` |
 
 **当前阻断：无已授权代码阻断；以下仅待人工决策/动作，不在本轮授权范围**
 
