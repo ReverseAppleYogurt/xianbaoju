@@ -7707,3 +7707,73 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 首推 `105f9da` 触发 CI `52498673702` verify 失败、CD `52499290183` skipped：本地 `verify --full` 复现 `npm test` 同款 `statClickHeat` 时钟竞态（第 147/148/149 章、建议单 #59）；`105f9da` 的 Docker `52498673718` / E2E `52498673684` / Security `52498673697` 均 success。
 - 修夹具后推 `fd33ec3`，同 SHA CI `52500103471` / Docker `52500103456` / E2E `52500103483` / Security `52500103478` 全 success；CD `52500682782`（`DEPLOY_OK sha=fd33ec3fda59fbc1de0052c4db1b1743c6e702c0 window=214s active=ciying-web-g:3001`），`.deploy-anchor HEAD=fd33ec3 DEPLOYED_AT_UTC=2026-12-29T10:33:50Z SOURCE=cd-fd33ec3...`，`/api/health=200`、`deploy/verify-deployment.sh` RESULT: PASS。
 - 真机实效：active 容器 chunks 含 `Bot-Headless` / `PV_HUMAN_UV_MODE` / `PV_HUMAN_BURST_MAX_PATHS`；切流后 18:33:00–18:34:21 已产生 `crawler` 事件 `Bot-Headless` 60 条、`Bot-Profile` 5、`Anthropic` 2、`YangmaoRadar` 1、`Keenable` 1（新增无头/清单外 UA 旁路已生效）；生产只读同命令对比（含上线前累计数据）`pv=31922 uv=10589 uv_clean=10589 → 8614`（−1975、−18.65%）。
+
+## 一百五十三、境外 IP 边缘闸门与后台放行开关 + cjx8 优先去重与存量清理（2026-12-30）
+
+> 三条连续用户指令：「屏蔽除github以外的海外IP访问网站」→「把这个放行手动开关在后台创建一个」→「有重复的只用cjx8.com源的内容」。代码/配置锚点：`3e2ddef`（后台访问闸门开关）、`b259960` + `d16b312`（cjx8 优先去重与存量清理）；国家闸门本体在服务器 nginx + systemd 侧（不入仓库运行时代码）。
+
+### 153.1 境外 IP 边缘闸门：nginx geoip2 + 实测 12 个 GitHub runner /32
+
+- 口径确认（用户选择）：放行 CN+HK+MO+TW、私有/回环、仅 12 个实测 GitHub Actions runner `/32`（不放行 `api.github.com/meta` 的 7475 条 actions CIDR，约 2900 万 IPv4，历史命中滥用 IP，见第一百三十一章）、ACME HTTP-01 路径。
+- 设施：`libnginx-mod-http-geoip2` 已装但缺国家库 → 下载 DB-IP Country Lite（CC0）到 `/etc/nginx/geoip/dbip-country-lite.mmdb`（sha256 `83d74f5ddede7aa8a842e4025318f5428e06db969593a9210b92c80b17c09c1d`）；`/etc/nginx/conf.d/xianbaoju-geo.conf` 定义 `geoip2`（`auto_reload 1h`）、`geo $xbj_github_runner`、`map $xbj_geo_country $xbj_cn_region`（`""`=私有/回环、CN/HK/MO/TW=1）、`map $uri $xbj_geo_uri_exempt`（`~^/\.well-known/acme-challenge/`）与复合 `map ... $xbj_geo_block`；公网 80/443 两个 server 块 `server_name` 后 `if ($xbj_geo_block) { return 403; }`，内部 80 `default_server` 不加闸门保 `/api/health` 探针。
+- 12 个 runner：`3.41.210.119/120`、`4.155.221.114`、`20.55.87.147`、`20.106.182.204`、`40.124.227.129`、`48.217.29.16`、`134.33.71.40`、`172.182.193.133`、`172.182.194.214`、`172.202.207.211`、`172.203.245.129`（另含 127.0.0.1/::1）。
+- 运维：`/usr/local/sbin/xianbaoju-geoip-update.sh` + `/etc/cron.d/xianbaoju-geoip` 每月 1 日 04:00 UTC 更新 mmdb 并 `nginx -t && reload`；改前备份 `/etc/nginx/sites-available/xianbaoju` 到 `/srv/xianbaoju/.deploy-backup/20261230-geo/`。
+- 验证：临时 `127.0.0.1:18081` self-test server + `X-Forwarded-For` 断言 CN/HK/TW=200、US=403、GitHub runner=200、ACME 正常、IPv6 与回环放行；独立 Validator 复核 sha256/权限/fail2ban 不阻断 SSH 与 CD 22 端口。
+
+### 153.2 边缘闸门踩过的语法与编码坑
+
+- `add_header` 不能写在 `if` 内（`"add_header" directive is not allowed here`）→ 只留 `return 403`；`geoip2` 必须块语法 `geoip2 <path> { auto_reload 1h; $var country iso_code; }`。
+- Python ctypes 直调 `libmaxminddb` 段错误 → 用 `python3-maxminddb` / `mmdb-bin` 做画像；Windows PS5.1 无 BOM 中文经 base64 到远端会乱码 → 服务器新增配置/注释一律纯 ASCII。
+- `geo` 块为空时变量返回空串，会让复合 map 键 `"0:0:0:0:1"` 永不命中；后台开关引入的 `$xbj_geo_manual_allow` 也必须显式 `default 0;`（首轮可证伪测试 `enforce-US expect=403 actual=200` 抓出）。
+
+### 153.3 后台放行开关：单一真值源 + 宿主 root 同步器
+
+- 语义（用户选「两者都要」）：总开关 `mode: enforce|bypass` + 手动放行 IP 名单（精确 IPv4/IPv6，上限 50）。
+- 单一真值源 `data/geo-gate.json`（容器 `/app/data/geo-gate.json`，宿主 `/srv/xianbaoju/data/geo-gate.json`）：`{mode, allowIps, updatedAt, note}`；应用侧只读写该文件，不碰宿主机 nginx/fail2ban/sudo；失败方向恒 fail-closed（缺文件/损坏/超限 → enforce + []）。
+- `src/lib/geo-gate.ts`：`normalizeGeoGateIp`（`isIP` 校验）、`parseGeoGateState`、`readGeoGateState`、`writeGeoGateState`（临时文件 + rename 原子落盘），`GEO_GATE_MAX_IPS = 50`（`src/lib/geo-gate.ts:24`）；后台三个 Server Action 在 `src/app/admin/actions.ts`（`setGeoGateModeAction` / `addGeoGateIpAction` / `removeGeoGateIpAction`，均先 `requireAdminAction()`），页面 `src/app/admin/(protected)/geo-gate/page.tsx`、`tests/geo-gate.test.ts` 5 例、`docs/features/admin.md:145`。
+- 宿主机同步器：`/usr/local/sbin/xianbaoju-geo-gate-sync.sh`（仓库 `deploy/xianbaoju-geo-gate-sync.sh`）+ `xianbaoju-geo-gate.timer`（5s）生成 `/etc/nginx/conf.d/xianbaoju-geo-switch.conf` 与 `/etc/fail2ban/jail.d/99-geo-manual-allow.conf`（5 个 jail：sshd、xianbaoju-botseek、xj-429-abuse、xj-ai-feedback、xj-ai-vendor）；仅内容变化时 `nginx -t && reload` 与 `fail2ban-client addignoreip/delignoreip`，不 reload fail2ban、不清既有封禁；`nginx -t` 失败回滚 switch 配置。
+- fail2ban 会把 `/32` 归一化成裸 IP，导致 `delignoreip /32` 残留（第二轮 `FAIL f2b-manual-leftover`）→ 生成用裸 IP，删除时同时尝试 `/32`、`/128` 与裸 IP 三种变体。
+- 交付：9 项服务器可证伪测试 + 4 项线上探针 `fail=0`；契约 `artifacts/agent-tasks/geo-switch-20261230/`；提交 `3e2ddef`，`scheduled-deploy.last` `3e2ddef ok=1 window=119s active=ciying-web`。已知风险：12 runner 基线分散在 nginx/fail2ban/sync 三处、生效约 5–6s、bypass 无二次口令、Web RCE 可直接写 data 文件、读-改-写无锁。
+
+### 153.4 豆瓣停更与 cjx8 覆盖先核实（2026-12-29 数据）
+
+- 豆瓣 2026-12-29 `02:46:12`–`06:35:16` 约 3h49m 0 新增；4 个豆瓣源在 02:31–06:27 各跑 48 次、0 报错、基本全 `skipped` → 上游线报酷豆瓣栏目无新内容，不是本站采集故障（先看运行记录再怀疑代码）。
+- cjx8.com 确有豆瓣买组/拼组内容，但来自官方接口 id=46（`https://cjx8.com/openapi/post`），经 `src/lib/routing.ts` 的 `CATEGORY_CHANNEL`（豆瓣买组→douban-mai、豆瓣拼组/拼组→douban-pin）路由，不是直接抓豆瓣小组；库中 cjx8 帖在豆瓣买组 1152 / 豆瓣拼组 1047；12-29 03:00–06:00 cjx8 全站仅 +1、豆瓣 0，未补当天空档。
+
+### 153.5 cjx8 优先去重：先按入库同口径精测再动手
+
+- 用户：「有重复的只用cjx8.com源的内容」。
+- 粗口径 `normalize(title).slice(0,30)` 精确重复得 304 组 / 非 cjx8 315 条（豆瓣频道 261 条），但混入「同款不同价」「149元 vs 14.9元」与截断/标点误判，直接删会误伤。
+- 与入库同口径精测（30 字短标题 + `findDuplicate` 0.82 + 价格差 ≤15% + 标题数字集合交叉 + 排除置顶/广告/非 published/手建帖）：仅 **33 条**（价格比较 21 对 `max diff 0.000`，全部 score=1；频道分布 10=15、14=4、5=4、3=2、17=2、6=2、1/13/18/23 各 1）。粗测 315 → 精测 33，误报约 10 倍。
+- 来源判据：cjx8 发帖的 `source_name` 随作者变化（`超级线报 · 官方接口` 92689 条 + 其它作者名），唯一可靠字段是锚定 `source_url = https://cjx8.com/post/<id>`（published 96347 条）。
+
+### 153.6 实现与防重灌
+
+- `src/lib/dedupe-cjx8.ts`：`isCjx8SourceUrl`（`src/lib/dedupe-cjx8.ts:31`，锚定正则；不 import `cjx8-comments.ts` 以保持清理脚本零第三方依赖）、`findCjx8DuplicateMatches`（`src/lib/dedupe-cjx8.ts:44`，逐条调 `findDuplicate(key, [cand], 0.82, {price})`）、`isDeletableNonCjx8Duplicate`（`src/lib/dedupe-cjx8.ts:67`，豁免 cjx8 自身/非 published/置顶/广告/`source_name==="线报局"`/无 source_url）、`CJX8_DELETE_REASON="cjx8-dedupe"`。
+- `src/lib/queries.ts`：`getRecentTitles` / `getSimilarTitles` 增加 `source_url` 字段（`similar-posts.ts` 等其它调用方只取 id/title/price 无影响）；`deletePost(id, {reason})` 增加可选 `reason`，默认仍 `admin-delete`。
+- `src/lib/ingest.ts`（`src/lib/ingest.ts:202` 删除辅助，`:312` 匹配分支）：候选池带 `source_url`；cjx8 命中非 cjx8 → `deletePost(id,{reason:"cjx8-dedupe"})` 并把 id 从 `candidates`/`recent` 摘除后继续插入 cjx8；非 cjx8 命中已有 cjx8 或 cjx8 命中已有 cjx8 → 跳过保留 cjx8；任一删除失败保守跳过；价格差 >15% 由 `dedupe.ts` 放行（不误删好价）。
+- `scripts/dedupe-cjx8.mjs`：默认 dry-run，`--apply` 才写；在线备份 `reader.backup()` 到 `${db}.bak-cjx8-dedupe-<ts>` 并 chmod 0600（`process.umask(0o077)`）；分批 50 事务 + `SQLITE_BUSY` 8 次指数退避；逐条 TOCTOU 重读复核；删 8 张子表（link_clicks/favorites/read_marks/push_logs/post_links/post_images/comment_links/comments）+ `posts`（`posts_fts_ad` 触发器同步清 FTS）+ 同事务写 `deleted_fingerprints`；JSONL journal 0600。
+- 测试 `tests/dedupe-cjx8.test.ts` 6 例（来源锚定 / 0.82 与价格与数字 / 豁免 / cjx8 替换+黑名单+防灌回 / 非 cjx8 命中跳过 / >15% 不误删）；`package.json` 只改 `pretest` 追加测试，`scripts.test` 信任根未动。
+
+### 153.7 生产 apply、跨采集周期与部署
+
+- apply 前 `/app/data` free 14G；`--apply`：`published 482849 / cjx8Total 96366 / candidates 33 / deleted 33 / skipped 0 / busyRetries 0 / postsAfter 482816 / ftsAfter 482816 / blacklistAfter 37`；裸备份 2.3G 会把 free 压到 CD `MIN_FREE_GB=12` 之下 → 立即 `gzip -1` 成 718M（0600）再删裸文件，free 13G。
+- 跨数分钟采集周期复测（采集持续新增 `482816→482929`）：33 个已删 id 与 fingerprint 在 posts 均为 0、黑名单 `reason=cjx8-dedupe` 33/33、`posts=fts`、`orphanFts=0`、`missingFts=0`、`/api/health=200`。
+- 验证：新测 6/6、pretest 131/131、主测试 1128/1128、typecheck/lint/format/constraints/guards/diff-scope 全绿；独立 Validator pass=true 提 6 风险，采纳 3 项于 `d16b312` 修复（黑名单 reason、本批陈旧候选摘除、journal 目录创建），其余为已知边界（删/插非同一事务、入库候选池 300+FTS 40 与脚本全表略有差异）。
+- 提交与 CI：`b259960` CI/Docker/E2E success；`d16b312` CI/Docker/E2E success；`Security audit` 因 dev 依赖外部 advisory 红（`3e2ddef..d16b312` 零 `package-lock.json` 变化，同类 suggestions #42/#43/#54）；CD 已部署 `b259960`（`ok=1 window=116s active=ciying-web-g`），`.deploy-anchor` 仍 `3e2ddef`（anchor-sync 未完成），`d16b312` CD 排队；active 容器已见 `dedupe-cjx8.ts` / `dedupe-cjx8.mjs` / ingest `cjx8-dedupe`。
+- 容器名切到 `ciying-web-g` 后，硬编码 `ciying-web` 的验证脚本报 `No such container`，应从 `/var/lib/xianbaoju/bluegreen.active` 取 active 名；证据：`20261012125003/artifacts/dedupe-cjx8-20261230/evidence.md`、契约 `artifacts/agent-tasks/dedupe-cjx8-20261230/`，geo 证据 `artifacts/geo-block-20261230/`、`artifacts/geo-switch-20261230/`。
+
+### 153.8 可迁移判据
+
+1. **「重复」口径必须先对齐入库判据再动手**：粗字符串前缀 315 条 vs 入库同口径 33 条；同款更好价（>15%）与数字集合不相交是业务保护，不能按标题长得像就删。
+2. **来源身份用不会变且可证伪的字段**：锚定 URL（`cjx8.com/post/<数字>`）而非会随作者变化的 `source_name`；保留源优先规则必须同时改入库与历史清理并共用同一纯函数判据，否则一边删一边重建。
+3. **物理删帖固定件套（承接第一百一十七章）**：在线备份、逐条 TOCTOU 重读、8 子表 + FTS、`deleted_fingerprints` 同事务、BUSY 退避、跨采集周期复测；删与插非同一事务是已知窗口，删除失败必须保守跳过而不是继续插入重复。
+4. **容器 `/app` 无完整 node_modules**（如 cheerio）：独立清理脚本的依赖链要纯函数、零第三方；否则本地测过、生产一跑 `ERR_MODULE_NOT_FOUND`。
+5. **磁盘门禁联动**：CD `MIN_FREE_GB=12` 下，2.3G 裸备份会把 free 压到 11.7G；在线备份后立即压缩删裸文件，再触发部署。
+6. **蓝绿切换会换容器名**：运维/验证脚本不要硬编码 `ciying-web`，从 `/var/lib/xianbaoju/bluegreen.active`（`name|port`）取。
+7. **nginx 复合 map 依赖的 `geo` 变量必须显式 `default`**；`if` 块内不能 `add_header`；远端配置统一 ASCII 避开 PS5.1 中文编码链路。
+8. **Windows 侧远程命令与脚本**：一律落 `.ps1`（here-string + base64 + `sudo -n bash -s`）避免多层引号；PS5.1 读 `package.json` 脚本用 `PSObject.Properties['pretest'].Value`，不要给自动变量 `$args` 赋值。
+
+### 153.9 一句话
+
+> 境外屏蔽在 nginx geoip2 边缘做、后台只写 `data/geo-gate.json` 由 5s root 同步器落 nginx+fail2ban；重复先按入库同口径精测再删，cjx8 优先靠锚定 URL + 重删 + 黑名单，备份立即压缩，验证按 active 容器名取。

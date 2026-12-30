@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=b16d479 branch=master generated=2026-12-29T11:32:32.958Z -->
-- 采集时间：`2026-12-29T11:32:32.958Z`
-- 采集时 HEAD：`b16d479`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
-- 工作树：0 个改动（干净）
+<!-- head=d16b312 branch=master generated=2026-12-30T05:17:58.213Z -->
+- 采集时间：`2026-12-30T05:17:58.213Z`
+- 采集时 HEAD：`d16b312`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+- 工作树：2 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md）
 - 本地最新验证：`artifacts/verify-20261229-181839.json` mode=`full` ok=`false` commit=`105f9da`；失败步骤：test(1)、build(1)
 - 最近提交：
+  - `d16b312` 2026-12-30 12:45:22 +0800 fix(ingest): 黑名单原因标注 cjx8-dedupe 并摘除本批陈旧候选
+  - `b259960` 2026-12-30 12:40:48 +0800 feat(ingest): 去重优先保留 cjx8.com 来源并清理存量重复
+  - `3e2ddef` 2026-12-30 10:12:55 +0800 feat(admin): 访问闸门手动开关与放行 IP 名单
+  - `b465c73` 2026-12-29 19:33:12 +0800 docs(handoff): 刷新 HEAD 至 b16d479 并登记第152章在飞记录
   - `b16d479` 2026-12-29 18:35:08 +0800 docs(experience): 第152章补记上线锚点与真机实效
-  - `fd33ec3` 2026-12-29 18:22:10 +0800 fix(test): 消除 statClickHeat 夹具时钟竞态并记第152章与建议单#59
-  - `105f9da` 2026-12-29 18:13:21 +0800 fix(stat): 收紧今日真人 UV 口径，剔除混合异常访客/无头池/同源爬虫池
-  - `a037a49` 2026-12-28 23:19:36 +0800 docs(experience): 第150章补记带外同步与容器内 dry-run 验收事实
-  - `fab34f3` 2026-12-28 23:19:27 +0800 docs(handoff): 刷新 HEAD 至 cfc6761 与第150章上线证据
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -63,6 +63,7 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | 多角色续做待办（第 152 章：今日真人 UV 口径） | `master` @ `fd33ec3` / `b16d479`（2026-12-29，5 路 Reader + 4 组独立 Coder/Validator） | 已上线：`uv_clean ≡ uv` 结构性恒等改为 day-level sticky 排除 + 高置信统计降噪（混合异常 / 单日≥50 页 / 空 UA / 同源爬虫池零点击）；`CRAWLER_UA_RE` 60→92 token、无头 UA 旁路 `Bot-Headless`、`PV_HUMAN_BURST_*` 短时突发补刀、`PV_HUMAN_UV_MODE=observe|off` 可回退；后台卡片加口径注记。本地 `npm test` 1128/1128、`check-diff-scope --base HEAD` 11/11、`format:check`/`typecheck`/`lint`/`verify:constraints`/`check-guards`/`check-test-imports`/`check-test-coverage` 全绿；4 位 Validator 变异证伪均逐字节恢复 SHA256；同 SHA `fd33ec3` CI `52500103471` / Docker `52500103456` / E2E `52500103483` / Security `52500103478` / CD `52500682782` 全 success，生产 `.deploy-anchor=fd33ec3`、`active=ciying-web-g\|3001`、`/api/health` 200；实测 `uv_clean 10589→8614`（−1975、−18.65%）；证据 `20261012125003/artifacts/uv-truth-20261229/` | 低密度轮换代理残留（美国为主）属已知残量，进一步压低需外部 IP 信誉/ASN 或产品级验证（不得触碰禁止按国家/IP 封禁红线；全站验证码对抓页爬虫无效、属负收益，见第 116/127 章）；`PV_HUMAN_*` / `PV_HUMAN_BURST_*` 在共享 NAT 下可能误伤，可用 `observe/off` 回退；历史 `stat_events.is_clean=1` 未回滚；既有 `statClickHeat` 时钟竞态已修夹具并记建议单 #59，机器守卫待人类决定 |
 | CD 密钥降权 / R1 加固 | `master` 内的 `deploy/`、`.github/workflows/cd.yml`、`scripts/check-cd.mjs` | 已上线并纳入 trustFiles | 改动属信任根，先看 `constraints.json` 的 `trustRootApprovals` |
 | QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 优先 + OneBot 回退、19:00 OneBot 两条独立链路 | **代码已在 master**（`src/lib/qq-notify.ts` 最新 `b5daa4e7...`）；生产 active 容器 `discount-digest/send-discount-digest.mjs` 曾漂移旧版（sha256 前缀 `149f03d0`、无 OneBot 回退，证据 `artifacts/audit-global-20261211/onebot-fallback-drift-20261211.md`），本轮由 Root 同步为 `B5DC34AB...` 并 dry-run 验证；2026-12-23 03:25:52 QQ 服务端 `[KickedOffLine]` 致登录失效（12-05 19:59 曾发生一次）；同日扫码恢复后 `--force` 真发验收通过 `messageId=1432785583`；compose 加 `ACCOUNT=3068796784` 自动快速登录。19:00 此前已恢复（2026-12-10 00:02）。两者均不列为当前已授权代码阻断 | 历史故障读 `docs/BUG经验录.md` 第九十五章；接手先按 §0 SSH 核对 active 容器内脚本 hash/mtime、`ONEBOT_*`/`QMSG_*` 键名（不打印值）、当日日志与幂等键；19:00 补发必须 `DIGEST_SOURCE=manual`；不再要求用户提供 Qmsg key |
+| 2026-12-30 境外访问闸门与 cjx8 优先去重 | `master` @ `d16b312`（`3e2ddef` 访问闸门开关、`b259960`+`d16b312` cjx8 去重） | 已上线：nginx geoip2 边缘屏蔽非 CN/HK/MO/TW、仅 12 个实测 GitHub runner `/32`、ACME 例外；后台 `/admin/geo-gate`（`data/geo-gate.json` 真值源 + 5s root 同步器落 nginx/fail2ban）；入库 cjx8 优先 + 生产清理 33 条历史重复（备份 718M gz、黑名单 `reason=cjx8-dedupe`、跨采集周期 0 回灌）。`b259960` 已由 CD 部署（`ok=1 window=116s active=ciying-web-g`）；`d16b312` CI/Docker/E2E 绿、CD 排队；`Security audit` 因 dev 依赖外部 advisory 红（零依赖变化） | 证据 `20261012125003/artifacts/{geo-block,geo-switch,dedupe-cjx8}-20261230/`；`.deploy-anchor` 仍 `3e2ddef`（anchor-sync 未完成）；active 容器名从 `/var/lib/xianbaoju/bluegreen.active` 取；经验第 153 章 |
 
 **当前阻断：无已授权代码阻断；以下仅待人工决策/动作，不在本轮授权范围**
 
