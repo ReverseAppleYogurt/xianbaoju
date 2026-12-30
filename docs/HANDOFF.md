@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=7188ee8 branch=master generated=2026-12-30T05:45:55.118Z -->
-- 采集时间：`2026-12-30T05:45:55.118Z`
-- 采集时 HEAD：`7188ee8`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
-- 工作树：26 个改动（ M scripts/seo-geo-audit.mjs、 M src/app/(site)/about/page.tsx、 M src/app/(site)/app/page.tsx、 M src/app/(site)/c/[slug]/page.tsx、 M src/app/(site)/deal-rank/page.tsx、 M src/app/(site)/friend/page.tsx、 M src/app/(site)/help/page.tsx、 M src/app/(site)/huodong/page.tsx …）
-- 本地最新验证：`artifacts/verify-20261229-181839.json` mode=`full` ok=`false` commit=`105f9da`；失败步骤：test(1)、build(1)
+<!-- head=d08be54 branch=master generated=2026-12-30T06:23:32.373Z -->
+- 采集时间：`2026-12-30T06:23:32.373Z`
+- 采集时 HEAD：`d08be54`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+- 工作树：0 个改动（干净）
+- 本地最新验证：`artifacts/verify-20261230-135735.json` mode=`full` ok=`false` commit=`210ae58`；失败步骤：build(1)
 - 最近提交：
+  - `d08be54` 2026-12-30 14:10:26 +0800 feat(seo): site-wide keywords and indexable activity/comment structured data
+  - `210ae58` 2026-12-30 05:45:56 +0000 docs(handoff): 刷新 HEAD 至 7188ee8 并锚定第154章
   - `7188ee8` 2026-12-30 05:44:26 +0000 fix(deps): 升级 dev minimatch 11.x 修复 Security audit 并记第154章/#60
   - `85ebcc5` 2026-12-30 05:18:04 +0000 docs(experience): 第153章境外闸门与cjx8优先去重（2026-12-30）
   - `d16b312` 2026-12-30 12:45:22 +0800 fix(ingest): 黑名单原因标注 cjx8-dedupe 并摘除本批陈旧候选
-  - `b259960` 2026-12-30 12:40:48 +0800 feat(ingest): 去重优先保留 cjx8.com 来源并清理存量重复
-  - `3e2ddef` 2026-12-30 10:12:55 +0800 feat(admin): 访问闸门手动开关与放行 IP 名单
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
