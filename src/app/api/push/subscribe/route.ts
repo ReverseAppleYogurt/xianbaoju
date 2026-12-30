@@ -109,6 +109,9 @@ export async function DELETE(req: NextRequest) {
   if (!isAllowedPushSubscriptionEndpoint(body.endpoint)) {
     return badRequest("订阅地址不合法");
   }
+  if (!isValidPushSubscriptionKeyMaterial(body.keys.p256dh, body.keys.auth)) {
+    return badRequest("订阅信息不合法");
+  }
 
   const user = await currentUser();
   const owner = await getPushSubscriptionOwner(body.endpoint);

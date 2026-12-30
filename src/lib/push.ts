@@ -20,22 +20,43 @@ export type PushPayload = {
 
 type Config = Record<string, string>;
 
+const PUSH_CHANNEL_TYPES = new Set(["bark", "ntfy", "dingtalk", "feishu", "wecom", "webpush"]);
+
+export function isAllowedPushChannelType(type: string): boolean {
+  return PUSH_CHANNEL_TYPES.has(type);
+}
+
 /** markdown 渠道（钉钉/企微/飞书 lark_md）不能直接拼用户可控文本，否则可注入链接/图片 */
 function mdSafe(text: string): string {
   return String(text ?? "").replace(/([\\`*_{}[\]()#|<>~])/g, "\\$1");
 }
 
 /**
- * 推送通道配置的出站地址校验。
+ * 推送通道配置的出站地址与必填字段校验。
  * 后台新增通道与 /api/push/test 必须共用同一口径，否则「测试接口安全、入库后每次采集真发请求」。
  */
-export async function assertPushChannelConfig(config: Record<string, unknown>): Promise<void> {
+export async function assertPushChannelConfig(
+  config: Record<string, unknown>,
+  type?: string
+): Promise<void> {
   for (const key of ["server", "webhook", "url", "endpoint", "host"]) {
     const value = config[key];
     // DNS 解析复查：字符串层看不出「公网域名 A 记录指向 127.0.0.1/169.254.169.254」，
     // 与采集/短链/图片代理同一口径（2026-11-17 扫描：推送通道是唯一停在字符串层的出站口）
     if (typeof value === "string" && value.trim()) await assertPublicUrlDeep(value.trim());
   }
+  if (!type) return;
+  const requiredFields: Record<string, string> = {
+    bark: "key",
+    ntfy: "topic",
+    dingtalk: "webhook",
+    feishu: "webhook",
+    wecom: "webhook",
+  };
+  const field = requiredFields[type];
+  if (!field) return;
+  const value = config[field];
+  if (typeof value !== "string" || !value.trim()) throw new Error(`缺少 ${field}`);
 }
 
 /** 302/303/307/308：fetch 用 redirect:"manual" 时需要逐跳复查（同 fetchers.ts） */
@@ -179,8 +200,19 @@ function postPayload(post: FeedPost): PushPayload {
   };
 }
 
+/** 测试推送复用同一 payload：配置里的 keywords 整串写进正文，兼容群机器人「自定义关键词」安全设置 */
+export function buildPushTestPayload(channel: PushChannel): PushPayload {
+  const cfg = parseConfig(channel);
+  const keywords = typeof cfg.keywords === "string" && cfg.keywords.trim() ? cfg.keywords : "";
+  return {
+    title: "[测试] 线报局推送连通性",
+    body: `通道：${channel.name}（${channel.type}）${keywords ? ` · 关键词：${keywords}` : ""}`,
+    url: "/",
+  };
+}
+
 function absolute(path: string): string {
-  const base = process.env.NEXT_PUBLIC_SITE_URL || "http://localhost:3000";
+  const base = process.env.NEXT_PUBLIC_SITE_URL || process.env.SITE_URL || "https://xianbaoju.com";
   return path.startsWith("http") ? path : `${base}${path}`;
 }
 
@@ -293,7 +325,11 @@ async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
     (/^https:\/\//.test(site) ? site : "mailto:admin@localhost");
   webpush.setVapidDetails(subject, publicKey, privateKey);
 
-  const subs = await getPushSubscriptions();
+  const subs = (await getPushSubscriptions()).filter(
+    (sub) =>
+      isAllowedPushSubscriptionEndpoint(sub.endpoint) &&
+      isValidPushSubscriptionKeyMaterial(sub.p256dh, sub.auth)
+  );
   if (!subs.length) throw new Error("没有已订阅的浏览器");
 
   // 一次取全量启用规则再按用户分组：逐台设备查库会把一次推送放大成 N 次查询。
@@ -312,6 +348,7 @@ async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
 
   let attempted = 0;
   let ok = 0;
+  let authFailed = 0;
   for (const sub of subs) {
     // 没有任何规则的老订阅者 shouldNotify 返回 true，升级前后行为一致
     if (target && !shouldNotify(rulesByUser.get(sub.user_id) ?? [], target)) continue;
@@ -320,7 +357,7 @@ async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
       await webpush.sendNotification(
         { endpoint: sub.endpoint, keys: { p256dh: sub.p256dh, auth: sub.auth } },
         JSON.stringify({ ...p, url: absolute(p.url) }),
-        { TTL: 3600 }
+        { TTL: 3600, timeout: 10_000 }
       );
       ok++;
     } catch (err) {
@@ -328,7 +365,8 @@ async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
       if (status === 404 || status === 410) {
         await run(`DELETE FROM push_subscriptions WHERE endpoint = ?`, [sub.endpoint]);
       } else {
-        // 只记状态码或错误名：endpoint / p256dh / auth 是推送凭据，绝不进日志
+        // 401/403 可能是 VAPID 密钥错配，不能删订阅；只记状态码或错误名，凭据绝不进日志
+        if (status === 401 || status === 403) authFailed++;
         const name = (err as { name?: string }).name ?? "Error";
         const reason = typeof status === "number" ? `HTTP ${status}` : name;
         console.warn(`webpush 发送失败：${reason}`);
@@ -337,7 +375,12 @@ async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
   }
   // 全部被规则过滤 = 正常静默，不是通道故障，不能记成失败
   if (!attempted) return;
-  if (!ok) throw new Error("全部订阅已失效");
+  if (ok === 0 && attempted > 0) {
+    if (authFailed > 0) {
+      throw new Error("Web Push 鉴权失败（检查 VAPID 密钥或订阅是否过期）");
+    }
+    throw new Error("全部订阅已失效");
+  }
 }
 
 /* ------------------------------- dispatch ------------------------------- */
@@ -362,13 +405,19 @@ export async function sendToChannel(channel: PushChannel, payload: PushPayload, 
   }
 }
 
-function matches(channel: PushChannel, post: FeedPost): boolean {
+export function matchesPushChannel(channel: PushChannel, post: FeedPost): boolean {
   const cfg = parseConfig(channel);
   if (cfg.channelSlug && cfg.channelSlug !== post.channel_slug) return false;
-  if (cfg.minPrice && Number(cfg.minPrice) > (post.price ?? 0)) return false;
+  if (cfg.minPrice !== undefined && cfg.minPrice !== null && cfg.minPrice !== "") {
+    const minPrice = Number(cfg.minPrice);
+    // 非法值（NaN/Infinity）不能静默放过，按不匹配处理
+    if (!Number.isFinite(minPrice)) return false;
+    if (minPrice > (post.price ?? 0)) return false;
+  }
   if (cfg.keywords) {
     const words = cfg.keywords.split(/[,，\s]+/).filter(Boolean);
-    if (words.length && !words.some((w) => post.title.includes(w))) return false;
+    const title = post.title.toLowerCase();
+    if (words.length && !words.some((w) => title.includes(w.toLowerCase()))) return false;
   }
   return true;
 }
@@ -382,7 +431,7 @@ export async function dispatchPost(post: FeedPost) {
   let failed = 0;
 
   for (const channel of channels) {
-    if (!matches(channel, post)) continue;
+    if (!matchesPushChannel(channel, post)) continue;
     try {
       await sendToChannel(channel, payload, post);
       sent++;
@@ -412,11 +461,7 @@ export async function dispatchPost(post: FeedPost) {
 
 export async function testChannel(channel: PushChannel) {
   try {
-    await sendToChannel(channel, {
-      title: "[测试] 线报局推送连通性",
-      body: `通道：${channel.name}（${channel.type}）`,
-      url: "/",
-    });
+    await sendToChannel(channel, buildPushTestPayload(channel));
     await logPush({
       channelId: channel.id,
       postId: 0,

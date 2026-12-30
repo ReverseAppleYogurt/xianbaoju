@@ -38,7 +38,8 @@ export default async function AdminPush({
     searchParams,
   ]);
   const vapidReady = Boolean(
-    process.env.VAPID_PRIVATE_KEY && process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY
+    process.env.VAPID_PRIVATE_KEY &&
+    (process.env.VAPID_PUBLIC_KEY || process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY)
   );
 
   return (
@@ -65,11 +66,9 @@ export default async function AdminPush({
       {!vapidReady && (
         <div className="notice warn">
           Web Push 未就绪：执行 <code className="mono">npx web-push generate-vapid-keys</code>，
-          配置{" "}
-          <code className="mono">
-            VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY / NEXT_PUBLIC_VAPID_PUBLIC_KEY
-          </code>
-          。
+          配置 <code className="mono">VAPID_PRIVATE_KEY</code> 以及{" "}
+          <code className="mono">VAPID_PUBLIC_KEY</code> 或{" "}
+          <code className="mono">NEXT_PUBLIC_VAPID_PUBLIC_KEY</code>（两个公钥变量名任一即可）。
         </div>
       )}
 

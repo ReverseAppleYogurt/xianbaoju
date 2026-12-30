@@ -1,5 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { assertPushChannelConfig, sendToChannel } from "@/lib/push";
+import {
+  assertPushChannelConfig,
+  buildPushTestPayload,
+  isAllowedPushChannelType,
+  sendToChannel,
+} from "@/lib/push";
 import type { PushChannel } from "@/lib/types";
 import { isWorkerAuthorized, unauthorized } from "@/lib/worker-auth";
 
@@ -25,10 +30,15 @@ export async function POST(req: NextRequest) {
   if (!body?.type) {
     return NextResponse.json({ error: "缺少 type" }, { status: 400 });
   }
-
-  const cfg = (body.config ?? {}) as Record<string, unknown>;
+  if (!isAllowedPushChannelType(body.type)) {
+    return NextResponse.json({ error: "不支持的推送通道类型" }, { status: 400 });
+  }
+  if (!body.config || typeof body.config !== "object" || Array.isArray(body.config)) {
+    return NextResponse.json({ error: "config 必须是对象" }, { status: 400 });
+  }
+  const cfg = body.config as Record<string, unknown>;
   try {
-    await assertPushChannelConfig(cfg);
+    await assertPushChannelConfig(cfg, body.type);
   } catch (err) {
     return NextResponse.json({ error: (err as Error).message }, { status: 400 });
   }
@@ -38,18 +48,14 @@ export async function POST(req: NextRequest) {
     user_id: 0,
     name: body.name ?? "临时测试通道",
     type: body.type,
-    config: JSON.stringify(body.config ?? {}),
+    config: JSON.stringify(cfg),
     enabled: 1,
     fail_count: 0,
     created_at: "",
   };
 
   try {
-    await sendToChannel(channel, {
-      title: "[测试] 线报局推送连通性",
-      body: `通道类型：${body.type}`,
-      url: "/",
-    });
+    await sendToChannel(channel, buildPushTestPayload(channel));
     return NextResponse.json({ ok: true });
   } catch (err) {
     return NextResponse.json({ ok: false, error: (err as Error).message }, { status: 502 });

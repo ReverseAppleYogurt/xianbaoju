@@ -33,7 +33,7 @@ export default async function NotifySettings({
   const sp = await searchParams;
   const user = await currentUser();
   // 兼容两套 env 口径：老部署常只配 VAPID_PUBLIC_KEY（服务端），前端也要能读到
-  const publicKey = process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || process.env.VAPID_PUBLIC_KEY || "";
+  const publicKey = process.env.VAPID_PUBLIC_KEY || process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY || "";
   const [rules, channels] = await Promise.all([
     user ? getPushRules(user.id) : Promise.resolve([] as PushRule[]),
     getChannels(),
@@ -62,8 +62,9 @@ export default async function NotifySettings({
         {!publicKey && (
           <div className="notice warn" style={{ marginTop: 12 }}>
             服务端尚未配置 VAPID：执行{" "}
-            <code className="mono">npx web-push generate-vapid-keys</code>， 把公私钥分别写入
-            `NEXT_PUBLIC_VAPID_PUBLIC_KEY` 与 `VAPID_PRIVATE_KEY` 后重启。
+            <code className="mono">npx web-push generate-vapid-keys</code>， 把公钥写入
+            `VAPID_PUBLIC_KEY` 或 `NEXT_PUBLIC_VAPID_PUBLIC_KEY`（任一即可），私钥写入
+            `VAPID_PRIVATE_KEY` 后重启。
           </div>
         )}
       </div>

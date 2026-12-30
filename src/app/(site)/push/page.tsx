@@ -57,7 +57,7 @@ const CHANNELS: Channel[] = [
     notes: [
       "订阅只对当前浏览器 + 当前设备生效，换设备或换浏览器要重新订阅。",
       "清理浏览器数据、无痕模式、部分国产浏览器会丢订阅。",
-      "不想收了：在「推送设置」页点「关闭浏览器推送」，会同时取消本机订阅并删除服务端记录。",
+      "不想收了：在「推送设置」页点「关闭浏览器推送」，会同时取消本机订阅并删除服务端记录；若服务端记录归属其它账号或网络失败，会出现提示，此时需联系站长清理。",
       "iOS 16.4 以下收不到 Web Push。",
     ],
   },
@@ -105,7 +105,7 @@ const CHANNELS: Channel[] = [
     prep: "群机器人的 Webhook 地址，形如 https://oapi.dingtalk.com/robot/send?access_token=...。",
     steps: [
       "电脑端钉钉打开目标群 → 群设置 → 机器人 → 添加机器人 → 自定义（通过 Webhook 接入）。",
-      "安全设置勾选「自定义关键词」，填一个会出现在推送标题或正文里的词；本站暂未实现加签，勾「加签」会发不出去。",
+      "安全设置勾选「自定义关键词」，填一个会出现在推送标题或正文里的词；本站暂未实现加签，勾「加签」会发不出去。若勾选「自定义关键词」，关键词需出现在推送内容中；后台点「测试」时会把通道配置的 keywords 一并放入测试文案以便验证。",
       "复制生成的 Webhook 地址，私下发给站长。",
       "站长在后台新增 dingtalk 通道并点「测试」，群里出现消息即成功。",
     ],
@@ -123,7 +123,7 @@ const CHANNELS: Channel[] = [
     prep: "群机器人的 Webhook 地址，形如 https://open.feishu.cn/open-apis/bot/v2/hook/...。",
     steps: [
       "在飞书群右上角「…」→ 设置 → 群机器人 → 添加机器人 → 自定义机器人。",
-      "安全设置选「自定义关键词」或「IP 白名单」（本站未实现签名校验，别选签名校验）。",
+      "安全设置选「自定义关键词」或「IP 白名单」（本站未实现签名校验，别选签名校验）。若勾选「自定义关键词」，关键词需出现在推送内容中；后台点「测试」时会把通道配置的 keywords 一并放入测试文案以便验证。",
       "复制生成的 Webhook 地址，私下发给站长。",
       "站长在后台新增 feishu 通道并点「测试」，群里出现卡片即成功。",
     ],
@@ -179,18 +179,20 @@ export default function PushPage() {
       <div className="panel" style={{ padding: "16px 18px", marginBottom: 18 }}>
         <h2 style={{ fontSize: 14, marginBottom: 8 }}>最快的方式：订阅每日精选邮件</h2>
         <p style={{ margin: "0 0 10px", color: "var(--color-text-secondary)", fontSize: 13 }}>
-          每天一封，只发过去 24 小时最多人点开的 8 条线报，一分钟看完；不需要安装任何
-          App，也不需要浏览器推送权限。随时一键退订。
+          每天一封，优先发送过去 24 小时点击最多的线报，不足 8
+          条用最新线报补齐，一分钟看完；不需要安装任何
+          App，也不需要浏览器推送权限。邮件支持一键退订，也可通过页内退订链接确认退订。
         </p>
         <Link className="btn btn-primary" href="/subscribe">
-          去订阅（填个邮箱就行）
+          去订阅（填邮箱并点确认邮件）
         </Link>
       </div>
 
       <div className="panel" style={{ padding: "16px 18px", marginBottom: 18 }}>
         <p style={{ margin: 0, color: "var(--color-text-secondary)", fontSize: 13 }}>
-          每个通道都能在后台单独配置过滤条件：频道（channelSlug）、关键词（keywords，逗号分隔）、
-          最低价（minPrice），命中才推。目前没有免打扰时段与同类消息合并，配了多个通道就会各推一条。
+          每个通道都能在后台单独配置过滤条件：频道（channelSlug）、关键词（keywords）、
+          最低价（minPrice），命中才推；关键词按标题匹配、逗号/空格分隔，通道过滤对 Web Push
+          还会与用户级规则叠加（两层都命中才推）。目前没有免打扰时段与同类消息合并，配了多个通道就会各推一条。
         </p>
       </div>
 
@@ -218,13 +220,16 @@ export default function PushPage() {
             安卓手机：优先 <strong>ntfy</strong> 或 Web Push，两个都不用把 KEY 交给别人。
           </li>
           <li style={{ listStyle: "disc", marginBottom: 4 }}>
-            电脑浏览器：直接用 Web Push，点一下「开启浏览器推送」就行。
+            电脑浏览器：直接用 Web Push，点一下「开启浏览器推送」就行；仍需站长在后台启用 Web Push
+            通道并配好 VAPID 密钥，否则收不到通知。
           </li>
           <li style={{ listStyle: "disc", marginBottom: 4 }}>
             团队/多人共享：钉钉、飞书、企业微信群机器人，一个群建一个通道。
           </li>
           <li style={{ listStyle: "disc" }}>
-            只有 Web Push 是你能自己开通的；其余五种属于站长级通道，需要联系站长配置（见下方说明）。
+            只有 Web Push
+            是你能自己开通的；其余五种属于站长级通道，需要联系站长配置（见下方说明）。Web Push
+            仍需站长在后台启用通道并配好 VAPID 密钥，避免只点按钮却收不到通知。
           </li>
         </ul>
       </div>
@@ -331,7 +336,7 @@ export default function PushPage() {
 
       <div className="notice warn">
         当前为自建后台版本：Web Push 需要服务端配好 VAPID
-        密钥，若「推送设置」页提示未配置，请先联系站长；通道级的关键词过滤、免打扰与消息合并仍未提供。
+        密钥，若「推送设置」页提示未配置，请先联系站长；免打扰时段与同类消息合并仍未提供。
       </div>
     </>
   );

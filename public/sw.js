@@ -37,3 +37,57 @@ self.addEventListener("notificationclick", (event) => {
     })
   );
 });
+
+function b64url(buffer) {
+  return btoa(String.fromCharCode(...new Uint8Array(buffer)))
+    .replace(/\+/g, "-")
+    .replace(/\//g, "_")
+    .replace(/=+$/, "");
+}
+
+self.addEventListener("pushsubscriptionchange", (event) => {
+  event.waitUntil(
+    (async () => {
+      try {
+        const key =
+          (event.newSubscription &&
+            event.newSubscription.options &&
+            event.newSubscription.options.applicationServerKey) ||
+          (event.oldSubscription &&
+            event.oldSubscription.options &&
+            event.oldSubscription.options.applicationServerKey);
+        if (!key) {
+          console.warn("[sw] pushsubscriptionchange: 找不到 applicationServerKey，跳过重报");
+          return;
+        }
+        let sub = event.newSubscription;
+        if (!sub) {
+          sub = await self.registration.pushManager.subscribe({
+            userVisibleOnly: true,
+            applicationServerKey: key,
+          });
+        }
+        const p256dh = sub.getKey("p256dh");
+        const auth = sub.getKey("auth");
+        if (!p256dh || !auth) {
+          console.warn("[sw] pushsubscriptionchange: 新订阅缺少 p256dh/auth，跳过重报");
+          return;
+        }
+        const res = await fetch("/api/push/subscribe", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            endpoint: sub.endpoint,
+            keys: { p256dh: b64url(p256dh), auth: b64url(auth) },
+          }),
+        });
+        if (!res.ok) {
+          console.warn("[sw] pushsubscriptionchange: 重报失败", res.status);
+        }
+      } catch (err) {
+        console.warn("[sw] pushsubscriptionchange: 重报异常", err);
+      }
+    })()
+  );
+});
