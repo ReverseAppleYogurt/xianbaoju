@@ -7777,3 +7777,36 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 153.9 一句话
 
 > 境外屏蔽在 nginx geoip2 边缘做、后台只写 `data/geo-gate.json` 由 5s root 同步器落 nginx+fail2ban；重复先按入库同口径精测再删，cjx8 优先靠锚定 URL + 重删 + 黑名单，备份立即压缩，验证按 active 容器名取。
+
+## 一百五十四、外部 advisory 漂移为何反复打断 `Security audit`：活输入与提交解耦、逐条治标与 dev-only 分类缺口（2026-12-30）
+
+> 用户贴出「[ReverseAppleYogurt/xianbaoju] Run failed: Security audit - master (85ebcc5)」，要求「读取经验记忆，多agent加速完成，找根因修复并保持不再出现，为什么反复出现类似问题」。
+
+### 154.1 失败定界与确切根因
+
+- 失败锚点：Security audit run `52685841850` / job `163050629218`（`85ebcc5`，39 秒）；同 SHA CI `52685841750`、Docker `52685841734`、E2E `52685841782` 全 success，生产健康；失败步骤为 `依赖漏洞审计（全量，含 dev）`，`依赖漏洞审计（生产依赖）` 通过。
+- 本地复现（`audit-full.json`）：`vulnerabilities.minimatch` 1 个 moderate、`isDirect=false`、`range=11.0.0 - 11.0.24`、`fixAvailable=true`，`via` 为 GHSA-3924-r96c-gp9w（low，Proto Key Bypasses Cache-Key Weighting，`>=11.0.6 <=11.0.9`）与 GHSA-p9q2-3w37-w9wr（moderate，Superlinear Compile-Time CPU DoS in mergeRows，`>=11.0.0 <11.0.25`）；命中节点正是锁中三处 11.x：`@eslint/config-array/node_modules/minimatch 11.0.9`、`eslint/node_modules/minimatch 11.0.9`、`@typescript-eslint/typescript-estree/node_modules/minimatch 11.0.10`，全部 `dev=true`；根 `node_modules/minimatch 3.1.5` 不在漏洞区间。
+- 生产闭包独立核算：`prod closure size 121`，`minimatch` 不在其中；`npm audit --omit=dev --audit-level=moderate` 恒为 0。即「零代码/零依赖变化、仅外部 advisory 数据库更新」导致的红，与第 129.2 的定性方法一致。
+
+### 154.2 为什么反复出现（复发链路与结构性根因）
+
+- 同类 dev-only 外部 advisory 漂移第 5 次：#25 picomatch（11-18，临时人类豁免后 11-20 注销）、#42 cross-spawn（12-01，override `^7.1.2`）、#43 minimatch（12-01/02，override `^11.0.8`）、#54 cheerio/css-what（12-10，override `^8.1.0`）、本轮 minimatch 再次（12-30，同样的包与同一条 #43 覆盖链）。其间 #119.6 semver 与第 129 章 parse5/domutils 属生产链漂移，同样来自外部公告。
+- **结构性根因有两层**：① `security-audit.yml` 把「当前 GitHub Advisory Database 状态」当成提交级不变量，advisory 与 commit 解耦，任何历史提交都能在未来某天突然变红，属于非 hermetic 门禁；② #55 方案 B 只收窄了 `ci.yml` 的 PR 阻断时机，把全量审计迁到 master push / 每日 cron，并未改变失败定义，也没落地 #42/#43 反复提出的「dev-only 分类 + 修复提醒」，于是红点从 PR 邮件转移到 `Security audit` 邮件，每次新公告仍靠事后单条 override 救火。
+- 与放行口径错位：`constraints.json` 的放行硬门禁是 `ci.yml` + `docker.yml` 同 SHA 双绿与证据包锚点，`security-audit.yml` 红不阻断 CD，但 GitHub 按 workflow 失败发信，形成「生产健康 + 收件箱持续报错」。
+
+### 154.3 本轮修复与防复发
+
+- 立即修复（仅 `package.json` overrides + `package-lock.json`）：给 `@eslint/config-array`、`@typescript-eslint/typescript-estree`、`eslint` 三处父包做作用域覆盖 `"minimatch": "^11.0.25"`，锁刷新至 `11.0.31`；根 `3.1.5` 及其 `@eslint/eslintrc` / `eslint-plugin-{import,jsx-a11y,react}` 消费者保持原状（顶层全局覆盖会把 `^3` 强行拉到 11.x 破坏 dev 工具链）。连带仅 `brace-expansion 5.1.6` 与 `@isaacs/nonrecursive-glob-match 1.1.14` 等 11.0.31 子树。
+- 验收：`npm audit --audit-level=moderate` 与 `--omit=dev --audit-level=moderate` 均 exit 0；`postinstall` domutils v4 compat shim 幂等 (`already patched`)、`cheerio.load` 冒烟通过；`lint` 0 errors / 4 既有 warn、`typecheck` 0、`verify:constraints` PASS。本轮结构与根治方案落 `docs/ci-suggestions.md` #60：新增 `scripts/check-audit-drift.mjs` + 负测，以「`--omit=dev` moderate+ 为 0」且「全 `nodes[]` 在 lock 中 `dev=true`」双判据 fail-closed 区分 `dev-only-drift` 与 `prod-blocking`，前者降级为告警 + JSON 证据 + 修复提醒，生产硬阻断与 `audit-level` 一字不改。
+- 信任根边界：`.github/workflows/security-audit.yml` 在 `check-diff-scope.mjs` 的 `trustFiles` 内，修改须先在 `constraints.json` 的 `trustRootApprovals` 写入人类批准条目并**单独提交推送**，再改工作流与判定器（禁止同提交自批）；故本轮只落地依赖修复与建议单，不擅自接线。
+
+### 154.4 可迁移判据
+
+1. 失败邮件先按 run → job → step 定界，用同 SHA 其它 workflow 与 `--omit=dev` 审计证明「外部漂移而非本轮回归」（承接第 129.7）。
+2. 修 dev-only 传递依赖用**父包作用域 override**，不要顶层全局覆盖；升级后必须核对未触及低主版本副本（本轮 `3.1.5`）与 `postinstall` shim / `cheerio.load` 冒烟，不能只看 audit 清零。
+3. 依赖审计若以外部活 advisory 库为输入，就必须区分 `prod-blocking` 与 `dev-only-drift` 并配修复提醒，否则「把阻断移到巡检」只是红点搬家（#55 残余风险实证）。
+4. 结构性门禁的判定器与接线都在 `trustFiles` / `CI_ANCHORS` 内：先审批条目单独合并，再改判定器；任何分类降级都必须 fail-closed（JSON 错误、网络错误、缺证据、共用包一律判阻断），不降 `audit-level`、不放宽 `rules` 与 `tests/**` 断言。
+
+### 154.5 一句话
+
+> 反复红不是代码回退，而是把每天变化的外部 advisory 库当成提交级硬门禁；本轮作用域 override 把三处 dev `minimatch` 升到 11.0.31 止血，根治要靠 #60 的 dev-only 双判据分类 + 修复提醒（需人类审批接线）。
