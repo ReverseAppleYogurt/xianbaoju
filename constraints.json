@@ -379,6 +379,21 @@
         "expiresAt": "2027-12-31",
         "reason": "#59：① deploy/scheduled-deploy.sh 的 CSP 验收探针由单次 HEAD（curl -sSI -m 5）改为 GET + 3 次有界重试（每次 --connect-timeout 3 --max-time 15）+ CSP_RETRY 诊断日志，仍要求 HTTP 200 且响应头带非空 enforce CSP，3 次全失败仍 fail 走 rollback（修 2026-12-28 CD 52249842788 单次 HEAD 恰好 5.0s 超时被误报 CSP header missing 触发整次回滚、同 SHA 重跑 16s 成功；BUG经验录 20.4 建议未落地）；② .github/workflows/cd.yml 部署子 shell 改用 PIPESTATUS[0] 捕获 deploy_rc，避免 `|| deploy_rc=$?` 让 errexit 失效后继续执行消费校验/验收、以「部署包未被消费」掩盖真实 FAIL，并在最终 ::error:: 带出 console 末条 FAIL；③ scripts/check-cd.mjs 同步补 CSP 探针静态断言与 DEPLOY_BAD_CASES 可证伪负测。只增强探针健壮性与失败可观测性，沿用 3 次有界重试、不改回滚语义、不改 rules 数组、不放宽 tests 既有断言或任何检查严格度。",
         "source": "用户 2026-12-28 上传「[ReverseAppleYogurt/xianbaoju] Run failed: CD - master (9acc181) ... CD: All jobs have failed」截图并指令「尽量多agent，多角色，尽快完成」；审批条目先单独提交并推送，被批准文件改动后提交，禁止同一提交自批。"
+      },
+      {
+        "files": [
+          ".github/workflows/security-audit.yml",
+          ".github/workflows/ci.yml",
+          "scripts/check-audit-drift.mjs",
+          "scripts/check-audit-drift.negative.mjs",
+          "scripts/check-diff-scope.mjs",
+          "scripts/check-diff-scope.negative.mjs"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2026-12-30",
+        "expiresAt": "2027-12-31",
+        "reason": "#60 dev-only 外部 advisory 漂移隔离：新增只读判定 scripts/check-audit-drift.mjs 与可证伪负测；security-audit.yml 与 ci.yml（deps_changed PR）保留 audit-level=moderate 与生产依赖硬阻断，在全量审计 JSON 与 --omit=dev JSON 双判据 fail-closed 下把 dev-only 漂移降级为告警 + JSON 证据 + step summary，生产/共用依赖/解析错误/缺证据仍硬阻断；check-diff-scope.mjs 的 trustFiles 与 CI_ANCHORS 增补配套锚点保护，负测同步覆盖。不删审计步骤、不降 audit-level、不改 rules 数组与 tests/** 既有断言。",
+        "source": "用户 2026-12-30 对 #60 结构性方案批准请求回复「批准」；审批条目先单独提交并推送，判定器/工作流改动后提交，禁止同一提交自批。"
       }
     ],
     "mustExist": [
