@@ -28,6 +28,8 @@ import "./push-channels.test.ts";
 // 免打扰时段与同类消息合并策略同理：挂到本入口保证 npm test 实际执行。
 import "./push-policy.test.ts";
 import "./push-copy.test.ts";
+// /about 与 /about/terms 免责声明文案契约同理：挂到本入口保证 npm test 实际执行。
+import "./disclaimer-copy.test.ts";
 // 三平台官方联盟榜单（京东/淘宝/拼多多）采集、排序、推广链与文案契约同理：scripts.test 为信任根不可改，挂到本入口保证 npm test 实际执行。
 import "./official-rank.test.ts";
 
