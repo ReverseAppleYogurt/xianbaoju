@@ -3,7 +3,9 @@
  * ① .gitignore 里 Playwright 产物路径去重后只出现一次（治理卫生）；
  * ② runHuodongSyncIfDue 的 tryLock 互斥：锁被占时二调返回 throttled，不重跑；
  * ③ 节流标记持久化：apply 跑完一轮后 huodong_sync:last_run 写进 channels_meta，
- *    且间隔内二调直接跳过（重启后靠持久标记节流，进程内缓存只是加速层）。
+ *    且间隔内二调直接跳过（重启后靠持久标记节流，进程内缓存只是加速层）；
+ * ④ worker 路由源码契约：自动通道必须显式 apply=true（dry-run 不写持久标记，
+ *    持久节流在 worker 上会失效）。
  * DB 用独立临时库（与 post-filters-db.test.ts 同款先例），不碰生产库。
  */
 import test, { after, before } from "node:test";
@@ -101,6 +103,18 @@ test("apply 跑完后 huodong_sync:last_run 写入 channels_meta，间隔内二�
   ]);
   assert.equal(rowAgain?.v, row?.v, "跳过轮不得刷新标记时间");
   assert.ok(stamp(last) === row?.v, "标记格式与 stamp() 口径一致");
+});
+
+test("worker 路由契约：自动通道必须 apply=true 真正落库（dry-run 不写持久标记）", () => {
+  const source = fs.readFileSync(
+    path.join(import.meta.dirname, "..", "src", "app", "api", "worker", "run", "route.ts"),
+    "utf8"
+  );
+  assert.match(
+    source,
+    /huodongSync = await runHuodongSyncIfDue\(\{ apply: true \}\);/,
+    "worker 唯一自动通道不得退回 dry-run：runHuodongSyncIfDue 必须显式传 apply: true"
+  );
 });
 
 test("锁在 run 结束后释放：越间隔的二调真正执行而不是再次 throttled", async () => {

@@ -114,10 +114,12 @@ export async function POST(req: NextRequest) {
     /* 官方榜单失败不影响采集结果 */
   }
   // 大促活动同步（年货节/618/双十一等）：按 HUODONG_SYNC_INTERVAL_MIN（默认 360 分钟）节流，
-  // 未启用（HUODONG_SYNC_ENABLED≠1）或未到间隔立即返回 null，不影响采集与上面两轮任务
+  // 未启用（HUODONG_SYNC_ENABLED≠1）或未到间隔立即返回 null，不影响采集与上面两轮任务。
+  // worker 是唯一自动通道，必须 apply=true 真正落库：dry-run 不写 huodong_sync:last_run，
+  // 持久标记节流在重启后将永远不生效（2026-12-31 与 huodong 会话确认的上线缺口）。
   let huodongSync: Awaited<ReturnType<typeof runHuodongSyncIfDue>> = null;
   try {
-    huodongSync = await runHuodongSyncIfDue();
+    huodongSync = await runHuodongSyncIfDue({ apply: true });
   } catch {
     /* 大促活动同步失败不影响采集结果 */
   }
