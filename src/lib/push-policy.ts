@@ -1,6 +1,6 @@
 /** 推送策略：免打扰时段 + 同类消息合并窗口，以及订阅偏好解析 */
 
-import { findDuplicate } from "./dedupe";
+import { duplicateScore, prepareTitle } from "./dedupe";
 import { hhmm, stamp } from "./format";
 
 export type PushPolicy = { quietStart: string; quietEnd: string; mergeWindowSec: number };
@@ -103,18 +103,15 @@ export function assertChannelPolicyConfig(config: Record<string, unknown>): void
   }
 }
 
-/** 复用 dedupe.findDuplicate 的三元组 Jaccard（阈值 0.82）与价格差判据 */
+/** 复用 dedupe.duplicateScore 的三元组 Jaccard（阈值 0.82）、价格差与标题数字判据 */
 export function isSimilarPushTitle(
   a: string,
   b: string,
   priceA?: number | null,
   priceB?: number | null
 ): boolean {
-  return (
-    findDuplicate(a, [{ id: 0, title: b, price: priceB ?? null }], SIMILARITY_THRESHOLD, {
-      price: priceA ?? null,
-    }) !== null
-  );
+  const score = duplicateScore(prepareTitle(a), prepareTitle(b), priceA ?? null, priceB ?? null);
+  return score !== null && score >= SIMILARITY_THRESHOLD;
 }
 
 /** 近期列表里是否有同 id 之外、与 target 相似的标题；windowSec<=0 直接关闭合并 */
@@ -124,11 +121,17 @@ export function findRecentSimilarPush(
   windowSec: number
 ): boolean {
   if (windowSec <= 0) return false;
+  const targetPrep = prepareTitle(target.title);
+  const targetPrice = target.price ?? null;
   for (const item of recent) {
     if (item.id === target.id) continue;
-    if (isSimilarPushTitle(target.title, item.title, target.price ?? null, item.price ?? null)) {
-      return true;
-    }
+    const score = duplicateScore(
+      targetPrep,
+      prepareTitle(item.title),
+      targetPrice,
+      item.price ?? null
+    );
+    if (score !== null && score >= SIMILARITY_THRESHOLD) return true;
   }
   return false;
 }

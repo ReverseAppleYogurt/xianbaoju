@@ -1,11 +1,11 @@
 /**
- * cjx8 优先去重：重复内容只保留 cjx8.com 官方接口来源的帖子。
+ * cjx8 优先去重：重复内容只保留 cjx8 官方接口来源的帖子。
  *
  * 口径与入库去重完全一致（30 字短标题 + 0.82 三元组 Jaccard + 价格差 <=15% +
  * 标题数字集合交叉），不引入新阈值；来源判据只用锚定的 cjx8 帖子页 URL，
  * 不依赖 source_name（cjx8 官方接口按作者回传名称，会随博主变化）。
  */
-import { findDuplicate, type DuplicateCandidate } from "./dedupe.ts";
+import { duplicateScore, normalize, prepareTitle, type PreparedTitle } from "./dedupe.ts";
 
 export const CJX8_DEDUPE_THRESHOLD = 0.82;
 export const CJX8_DELETE_REASON = "cjx8-dedupe";
@@ -32,33 +32,118 @@ export function isCjx8SourceUrl(url: unknown): boolean {
   return CJX8_POST_RE.test(String(url ?? "").trim());
 }
 
-/** 历史库与入库都按 30 字短标题比对，保证两侧口径相同 */
+/** 历史库与入库都按 30 字短标题比对（按码点截断，emoji 不被切半），保证两侧口径相同 */
 export function cjx8DedupeTitle(title: string): string {
-  return String(title ?? "").slice(0, 30);
+  return Array.from(String(title ?? ""))
+    .slice(0, 30)
+    .join("");
 }
 
+export function cjx8DedupeKey(title: string): string {
+  return normalize(cjx8DedupeTitle(title));
+}
+
+export type PreparedCjx8Candidate = {
+  id: number;
+  title: string;
+  price: number | null;
+  source_url: string;
+  prepared: PreparedTitle;
+};
+
+export function prepareCjx8Candidate(post: {
+  id: number;
+  title: string;
+  price?: number | null;
+  source_url?: string | null;
+}): PreparedCjx8Candidate {
+  return {
+    id: post.id,
+    title: String(post.title ?? ""),
+    price: post.price == null ? null : Number(post.price),
+    source_url: String(post.source_url ?? ""),
+    prepared: prepareTitle(cjx8DedupeTitle(post.title)),
+  };
+}
+
+export type Cjx8DuplicateMatch = { id: number; score: number; source_url: string };
+
 /**
- * 返回所有与 target 高置信重复的候选（按相似度降序、id 升序稳定排序）。
- * 逐条调用 findDuplicate，等价于整池调用时的逐项判定，但能拿到全部命中 id。
+ * 返回所有与 target 高置信重复的候选（按相似度降序、id升序稳定排序）。
+ * target 只预处理一次；候选使用已预处理的 prepared，避免重复归一化/三元组计算。
  */
+export function findCjx8DuplicateMatchesPrepared(
+  target: { title: string; price?: number | null },
+  candidates: readonly PreparedCjx8Candidate[]
+): Cjx8DuplicateMatch[] {
+  const targetPrep = prepareTitle(cjx8DedupeTitle(target.title));
+  const targetPrice = target.price ?? null;
+  const matches: Cjx8DuplicateMatch[] = [];
+  for (const c of candidates) {
+    const score = duplicateScore(targetPrep, c.prepared, targetPrice, c.price);
+    if (score !== null && score >= CJX8_DEDUPE_THRESHOLD) {
+      matches.push({ id: c.id, score, source_url: c.source_url });
+    }
+  }
+  return matches.sort((a, b) => b.score - a.score || a.id - b.id);
+}
+
 export function findCjx8DuplicateMatches(
   target: { title: string; price?: number | null },
   candidates: readonly Cjx8DedupePost[]
-): Array<{ id: number; score: number; source_url: string }> {
-  const key = cjx8DedupeTitle(target.title);
-  const matches: Array<{ id: number; score: number; source_url: string }> = [];
-  for (const c of candidates) {
-    const single: DuplicateCandidate = {
-      id: c.id,
-      title: cjx8DedupeTitle(c.title),
-      price: c.price,
-    };
-    const hit = findDuplicate(key, [single], CJX8_DEDUPE_THRESHOLD, {
-      price: target.price ?? null,
-    });
-    if (hit) matches.push({ id: hit.id, score: hit.score, source_url: String(c.source_url ?? "") });
+): Cjx8DuplicateMatch[] {
+  return findCjx8DuplicateMatchesPrepared(target, candidates.map(prepareCjx8Candidate));
+}
+
+export type Cjx8DuplicatePlan = { deleteIds: number[]; keepId?: number };
+
+/** 由命中列表决定删除/保留：cjx8 优先保留，非 cjx8 命中在入站为 cjx8 时删除 */
+export function resolveCjx8DuplicateMatches(
+  incomingIsCjx8: boolean,
+  matches: readonly { id: number; source_url: string }[]
+): Cjx8DuplicatePlan {
+  const cjx8Match = matches.find((m) => isCjx8SourceUrl(m.source_url));
+  const nonCjx8Ids = matches.filter((m) => !isCjx8SourceUrl(m.source_url)).map((m) => m.id);
+  if (incomingIsCjx8 && !cjx8Match) return { deleteIds: nonCjx8Ids };
+  return {
+    deleteIds: incomingIsCjx8 ? nonCjx8Ids : [],
+    keepId: cjx8Match?.id ?? matches[0]?.id,
+  };
+}
+
+export type Cjx8DedupeIndex = Map<string, PreparedCjx8Candidate[]>;
+
+/** 只收 cjx8 来源且归一化短标题非空的帖子，按 cjx8DedupeKey 分桶 */
+export function addCjx8DedupePosts(index: Cjx8DedupeIndex, posts: readonly Cjx8DedupePost[]): void {
+  for (const post of posts) {
+    if (!isCjx8SourceUrl(post.source_url)) continue;
+    const key = cjx8DedupeKey(post.title);
+    if (!key) continue;
+    const prepared = prepareCjx8Candidate(post);
+    const bucket = index.get(key);
+    if (bucket) bucket.push(prepared);
+    else index.set(key, [prepared]);
   }
-  return matches.sort((a, b) => b.score - a.score || a.id - b.id);
+}
+
+export function buildCjx8DedupeIndex(posts: readonly Cjx8DedupePost[]): Cjx8DedupeIndex {
+  const index: Cjx8DedupeIndex = new Map();
+  addCjx8DedupePosts(index, posts);
+  return index;
+}
+
+export function matchCjx8DedupeIndex(
+  target: Cjx8DedupePost,
+  index: Cjx8DedupeIndex
+): Cjx8DuplicateMatch[] {
+  const key = cjx8DedupeKey(target.title);
+  if (!key) return [];
+  const bucket = index.get(key);
+  if (!bucket) return [];
+  return findCjx8DuplicateMatchesPrepared(
+    { title: target.title, price: target.price ?? null },
+    bucket
+  );
 }
 
 /**

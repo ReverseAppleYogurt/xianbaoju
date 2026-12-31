@@ -6,6 +6,7 @@
 - 单源：`runSource`（`:427`，带锁）/ `runSourceUnlocked`（`:448`）；全量：`runActiveSources`（`:524`）
 - 触发：`POST /api/worker/run`（`src/app/api/worker/run/route.ts:14`），鉴权 `isWorkerAuthorized`（`src/lib/worker-auth.ts:34`，只认 `x-worker-token` / `Bearer`，恒定时间比较 `:26-31`），另有 30 次/分钟 IP 限流（`route.ts:20`）
 - 默认源：`src/lib/defaults.ts` 的 `REAL_SOURCES`；cjx8 官方接口在 `:526-537`（`interval: 1` 分钟，`https://cjx8.com/openapi/post`）
+- 自动存量去重：`src/lib/auto-dedupe.ts` 的 `runAutoDedupe`（单轮）/ `runAutoDedupeIfDue`（节流入口）；worker 主通道在 `huodongSync` 之后调用 `runAutoDedupeIfDue()`，手动入口 `POST /api/worker/run` 传 `{"autoDedupe": true}` 或 `{"autoDedupe": {"dryRun": true, "limit": 50}}`。开关 `AUTO_DEDUPE_ENABLED=1`（默认关闭），间隔 `AUTO_DEDUPE_INTERVAL_MIN`（默认 360 分钟，最小 5），节流标记 `channels_meta.auto_dedupe:last_run`，并发锁 `auto-dedupe`
 - 定时：`deploy/setup-server.sh:136-152` 生成 `/etc/cron.d/xianbaoju`（主通道 `*/5`、cjx8 快通道 `* * * * *`、健康检查每分钟、完整性基线每 10 分钟）
 
 ## 命令
@@ -15,6 +16,8 @@ npm run worker:run                                    # 单次跑源（脚本直
 curl -X POST -H "x-worker-token: $WORKER_TOKEN" -H 'content-type: application/json' \
   -d '{}' http://127.0.0.1:3000/api/worker/run        # 生产触发
 npm run db:stats                                      # 帖数/源数/最近采集
+node --experimental-strip-types --test tests/auto-dedupe.test.ts  # 自动存量去重单测（离线临时库）
+node --experimental-strip-types scripts/dedupe-cjx8.mjs           # 存量清理只读 dry-run（--apply 才写库）
 ```
 
 ## 不变量（改动前必读）
@@ -28,7 +31,7 @@ npm run db:stats                                      # 帖数/源数/最近采�
 7. 采集侧一次转链预算 5s（`ingest.ts:360`，`budgetMs: 5_000`）；联盟侧总预算 8s 是 `affiliate.ts` 的默认值，两者不要互相覆盖。
 8. **上游评论链接**：`saveUpstreamComments` 写入/补写评论的 `comment_links` 槽位（按 `[链接]` 占位顺序），并对整帖合并跑一次评论转链（预算 3s，未配置平台零请求）；只写 `comment_links`，不写 `post_links`。存量回补用 `scripts/comment-links-backfill.mjs`（默认 dry-run；cjx8 需 `--allow-cjx8-fetch` 显式放开熔断）；`CJX8_DETAIL_FETCH_DISABLED=1` 与实时采集不再回访 cjx8 详情页的熔断口径不变。
 9. **展示层重复识别与入库去重分工**：入库 `findDuplicate(..., 0.82)`（不变量 6）决定能否落库；展示层 `detectDisplayDuplicates`（`src/lib/dedupe-display.ts`）只对同批已展示条目两两比对，默认阈值 **0.90**（更保守，宁可漏标也不误标），沿用价格差 >15% 闸门，仅产出「疑似重复」角标或 `hideDuplicates=1` 时水合后隐藏（置顶帖保留），**不改入库 0.82 阈值、不删改已入库帖子**。详情页「相似线报」`findSimilarPosts` 同样按 0.82 精排，只作推荐不判重。
-10. **cjx8 优先去重（2026-12-30）**：重复内容只保留 cjx8.com 官方接口来源。`src/lib/dedupe-cjx8.ts` 是单一判据（锚定 `isCjx8PostUrl` + 30 字短标题 + `findDuplicate` 0.82 / 价格差 <=15% / 数字集合交叉），来源判据不用 `source_name`（会随作者变化）。入库时 cjx8 命中非 cjx8 旧帖，走 `deletePost()` 物理删旧帖并同事务写 `deleted_fingerprints`（止住删-采-删），再插 cjx8；非 cjx8 命中 cjx8 则跳过；置顶/广告/非 published/后台手建帖豁免。存量清理用 `node --experimental-strip-types scripts/dedupe-cjx8.mjs`（默认 dry-run，`--apply` 在线备份后执行），与入库共用同一判据。
+10. **cjx8 优先去重（2026-12-30）**：重复内容只保留 cjx8.com 官方接口来源。`src/lib/dedupe-cjx8.ts` 是单一判据（锚定 `isCjx8PostUrl` + 30 字短标题 + `findDuplicate` 0.82 / 价格差 <=15% / 数字集合交叉），来源判据不用 `source_name`（会随作者变化）。入库时 cjx8 命中非 cjx8 旧帖，走 `deletePost()` 物理删旧帖并同事务写 `deleted_fingerprints`（止住删-采-删），再插 cjx8；非 cjx8 命中 cjx8 则跳过；置顶/广告/非 published/后台手建帖豁免。存量清理用 `node --experimental-strip-types scripts/dedupe-cjx8.mjs`（默认 dry-run，`--apply` 在线备份后执行），与入库共用同一判据。**自动轮询去重**（`src/lib/auto-dedupe.ts`）：`AUTO_DEDUPE_ENABLED` 去空白后严格为 `"1"` 才运行（默认关闭、零副作用），按 `AUTO_DEDUPE_INTERVAL_MIN`（默认 360 分钟，最小 5）以 `channels_meta.auto_dedupe:last_run` 单调节流，`tryLock("auto-dedupe")` 抢锁失败返回 `throttled: true` 且不写标记；运行时分两遍按 `id` 游标分页扫描 `published` 帖（每页 2000 条），索引构建与匹配调用 `dedupe-cjx8.ts` 的 `addCjx8DedupePosts` / `matchCjx8DedupeIndex`，删除同样只走 `deletePost(..., { reason: "cjx8-dedupe" })` 且逐条删前复核（TOCTOU）；默认单轮最多删 200 条（显式 `limit` 为正数时夹在 1–500，非法或 ≤0 回退默认 200）；`dryRun` 零写入（不删帖、不写标记）。`scripts/dedupe-cjx8.mjs` 复用同一索引与匹配函数，CLI/报告/备份/日志/BUSY 重试语义不变。
 
 ## 已知坑
 
@@ -37,3 +40,8 @@ npm run db:stats                                      # 帖数/源数/最近采�
 - 失败只写 `channels_meta` 的 `openapi_fail:*`、不写 `source_runs.error` 是已知可观测性缺陷；连续失败 5 次会推进游标跳过该分钟，403 期间数据不会自动回补。
 - cron 脚本用 `/var/lock/*.lock` 互斥，容器内手动并发跑会互相阻塞而不是并行；排障先看锁文件。
 - `scripts/prune.mjs` 等独立脚本不注册自定义 SQL 函数，将来若要写 `posts` 需自行注册，否则 `fts_rank` 相关语句会报 no such function。
+- **自动去重默认关闭**：不配置 `AUTO_DEDUPE_ENABLED=1` 时主通道的 `runAutoDedupeIfDue()` 立即返回 `null`、零写库；手动 `{"autoDedupe": true}` 分支直接调用 `runAutoDedupe`（不检查开关，与 `officialRank` 手动分支同口径），仍受豁免项、dryRun 与删除上限约束。
+- **自动去重有固定全量扫描成本**：每轮对全部 `published` 帖做两遍分页扫描（每页 2000 条），受 `AUTO_DEDUPE_INTERVAL_MIN`（默认 360 分钟）节流，且只在 worker 主通道轮末执行；未到间隔或已被锁占用时不做扫描。
+- **分桶预筛比入库模糊召回更严**：自动去重与脚本都按 `dedupe-cjx8.ts` 的归一化 30 字短标题分桶，只有同桶才进入 0.82 / 价格差 <=15% / 数字集合判定（宁可漏删不误删）；入库路径另有 FTS 召回。三条路径共用 `dedupe-cjx8.ts` 同一纯判据，不得各写阈值。
+- 30 字短标题截断统一由 `dedupe-cjx8.ts` 的 `cjx8DedupeTitle` 提供（按码点截断，与入库一致），自动去重、脚本与其它调用方不得自行 `slice(0, 30)`，否则代理对字符会导致两侧分桶不一致而漏判。
+- 自动去重挂在 worker 主通道（每次主通道采集末尾轮询），不需要改服务器 cron；上线只需部署代码并在 `.env.local` 配置 `AUTO_DEDUPE_ENABLED=1`（可选 `AUTO_DEDUPE_INTERVAL_MIN`）后重启/重建容器（`deploy/` 不在 CD 上传包内）。

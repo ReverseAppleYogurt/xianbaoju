@@ -5,17 +5,11 @@
  * 两条 price 都非空且相对差 >15% 时跳过，避免把同款不同价（往往是更好价）误标。
  * 阈值 0.90 比入库的 0.82 更保守，宁可漏标也不误标。
  */
-import { similarity } from "./dedupe.ts";
+import { prepareTitle, priceMismatch, similarityPrepared } from "./dedupe.ts";
 
 export type DisplayDuplicate = { id: number; title: string; score: number };
 
 const MAX_PEERS = 3;
-
-function priceConflict(a: number | null | undefined, b: number | null | undefined): boolean {
-  if (a == null || b == null) return false;
-  const diff = Math.abs(a - b) / Math.max(a, b);
-  return diff > 0.15;
-}
 
 export function detectDisplayDuplicates<
   T extends { id: number; title: string; price?: number | null },
@@ -26,13 +20,14 @@ export function detectDisplayDuplicates<
     if (list) list.push(peer);
     else hits.set(id, [peer]);
   };
+  const prepared = items.map((item) => prepareTitle(item.title));
 
   for (let i = 0; i < items.length; i++) {
     for (let j = i + 1; j < items.length; j++) {
       const a = items[i];
       const b = items[j];
-      if (a.id === b.id || priceConflict(a.price, b.price)) continue;
-      const score = similarity(a.title, b.title);
+      if (a.id === b.id || priceMismatch(a.price, b.price)) continue;
+      const score = similarityPrepared(prepared[i], prepared[j]);
       if (score < threshold) continue;
       push(a.id, { id: b.id, title: b.title, score });
       push(b.id, { id: a.id, title: a.title, score });

@@ -3,10 +3,14 @@ import { flushNow, insert, one, run, transaction, withWriteBatch } from "./db";
 import { fetchSource, type RawItem } from "./fetchers";
 import { extractPrice, hasRisk, rewriteTitle, shortenTitle } from "./ai";
 import {
-  findCjx8DuplicateMatches,
+  CJX8_DELETE_REASON,
+  findCjx8DuplicateMatchesPrepared,
   isCjx8SourceUrl,
   isDeletableNonCjx8Duplicate,
+  prepareCjx8Candidate,
+  resolveCjx8DuplicateMatches,
   type Cjx8DedupePost,
+  type PreparedCjx8Candidate,
 } from "./dedupe-cjx8";
 import { inferPlatform } from "./post-platforms";
 import { flagForPrice } from "./post-price";
@@ -50,6 +54,9 @@ import { syncCjx8Comments } from "./cjx8-comment-sync";
  * 又不至于让一条标题变成一段正文。
  */
 const TITLE_MAX_CHARS = 120;
+
+/** 批内 FTS 召回候选的 prepared 缓存上限：到顶即清空，避免长批次无界增长 */
+const PREPARED_CACHE_LIMIT = 1000;
 
 export type IngestResult = {
   sourceId: number;
@@ -158,7 +165,13 @@ export async function ingestItems(input: IngestInput): Promise<IngestBatch> {
 
 async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
   const { sourceId, sourceName, sourceUrl, channelId, platform: sourcePlatform } = input;
-  const recent = await getRecentTitles(300);
+  // 候选池 = 最近 300 条（批首一次性 prepared）∪ 全文索引召回的相近标题（按 id 惰性缓存）。
+  // 最近池同时维护 id 集合，供 FTS 行去重、插入即可见与删除即摘除。
+  const recentCandidates: PreparedCjx8Candidate[] = (await getRecentTitles(300)).map(
+    prepareCjx8Candidate
+  );
+  const recentIds = new Set<number>(recentCandidates.map((row) => row.id));
+  const preparedCache = new Map<number, PreparedCjx8Candidate>();
   const seen = new Set<string>();
   const channelCache = new Map<string, number>();
   const ids: number[] = [];
@@ -198,19 +211,22 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
    * 源站列表把已入库帖标成失效（dead class）时，自动抬到失效阈值以上（60 > 50），
    * 让这类帖立即从列表/热榜消失，无需人工。评分脚本重算时会保留 source_dead（见 post-validity）。
    */
+  /** 已删除/被替换的帖子从本批候选池摘除，避免后续条目命中陈旧行 */
+  const removeFromPool = (id: number) => {
+    const idx = recentCandidates.findIndex((row) => row.id === id);
+    if (idx >= 0) recentCandidates.splice(idx, 1);
+    recentIds.delete(id);
+    preparedCache.delete(id);
+  };
+
   /** 删除已复核的非 cjx8 重复帖，并从本批候选池摘除，避免后续条目命中陈旧行 */
-  const deleteNonCjx8Duplicates = async (
-    ids: readonly number[],
-    candidates: Map<number, { title: string; price: number | null; source_url: string }>
-  ): Promise<boolean> => {
+  const deleteNonCjx8Duplicates = async (ids: readonly number[]): Promise<boolean> => {
     const removable = await removableNonCjx8Ids(ids);
     let ok = removable.length > 0;
     for (const id of removable) {
       try {
-        await deletePost(id, { reason: "cjx8-dedupe" });
-        candidates.delete(id);
-        const idx = recent.findIndex((r) => r.id === id);
-        if (idx >= 0) recent.splice(idx, 1);
+        await deletePost(id, { reason: CJX8_DELETE_REASON });
+        removeFromPool(id);
       } catch (err) {
         console.error("[cjx8-dedupe] 删除非 cjx8 重复帖失败", id, err);
         ok = false;
@@ -284,52 +300,45 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
       skipped++;
       continue;
     }
-    // 去重仍按 30 字短标题：历史库里的标题都是这个口径，改成完整标题比对会
-    // 让「同款不同博主改写」的相似度掉到 0.82 以下，等于把去重关掉。
+    // 去重口径：入库标题存完整版（上限 120 字），比对时由 core 统一截到 30 个码点，
+    // 与历史库口径一致——直接拿完整标题比对会让「同款不同博主改写」的相似度掉到
+    // 0.82 以下，等于把去重关掉。shortenTitle 现在只作 FTS 召回查询键，不再逐行预处理候选。
     const dedupeKey = shortenTitle(title);
 
     // 候选池 = 最近 300 条 ∪ 全文索引召回的相近标题（全库，不限时间窗口）
     // 必须带上候选的 price：否则「同款更好价」在入库路线径上仍会被 0.82 的相似度判重丢掉
     // （dedupe.ts 的价格豁免只有在两边都有价格时才生效）。
-    const candidates = new Map<
-      number,
-      { title: string; price: number | null; source_url: string }
-    >();
-    for (const row of recent) {
-      candidates.set(row.id, {
-        title: shortenTitle(row.title),
-        price: row.price,
-        source_url: String(row.source_url ?? ""),
-      });
-    }
+    const extra: PreparedCjx8Candidate[] = [];
     for (const row of await getSimilarTitles(dedupeKey)) {
-      candidates.set(row.id, {
-        title: shortenTitle(row.title),
-        price: row.price,
-        source_url: String(row.source_url ?? ""),
-      });
+      if (recentIds.has(row.id)) continue;
+      let prepared = preparedCache.get(row.id);
+      if (!prepared) {
+        if (preparedCache.size >= PREPARED_CACHE_LIMIT) preparedCache.clear();
+        prepared = prepareCjx8Candidate(row);
+        preparedCache.set(row.id, prepared);
+      }
+      extra.push(prepared);
     }
-    const matches = findCjx8DuplicateMatches(
-      { title: dedupeKey, price: item.price ?? null },
-      Array.from(candidates, ([id, row]) => ({ id, ...row }))
-    );
+    const pool = extra.length ? recentCandidates.concat(extra) : recentCandidates;
+    const matches = findCjx8DuplicateMatchesPrepared({ title, price: item.price ?? null }, pool);
     if (matches.length > 0) {
       const incomingIsCjx8 = isCjx8SourceUrl(item.url || sourceUrl);
-      const cjx8Match = matches.find((m) => isCjx8SourceUrl(m.source_url));
-      const nonCjx8Ids = matches.filter((m) => !isCjx8SourceUrl(m.source_url)).map((m) => m.id);
-      if (incomingIsCjx8 && !cjx8Match) {
-        // cjx8 条目命中非 cjx8 旧帖：物理删除旧帖并写 deleted_fingerprints
-        // 止住删-采-删，再让本次 cjx8 条目正常入库；任一删除失败则保守跳过。
-        if (!(await deleteNonCjx8Duplicates(nonCjx8Ids, candidates))) {
-          skipped++;
-          continue;
+      const plan = resolveCjx8DuplicateMatches(incomingIsCjx8, matches);
+      if (plan.keepId !== undefined) {
+        // 已有 cjx8 帖（或本次为非 cjx8）：保留既有帖并跳过本次条目。
+        // cjx8 命中 cjx8 时顺带清理命中的非 cjx8 重复行（仅副作用，删除结果不影响保留结论）。
+        if (incomingIsCjx8 && plan.deleteIds.length > 0) {
+          await deleteNonCjx8Duplicates(plan.deleteIds);
         }
-      } else {
-        // 非 cjx8 命中已有 cjx8，或 cjx8 命中已有 cjx8：保留 cjx8，跳过本次条目
-        if (incomingIsCjx8 && cjx8Match) {
-          await deleteNonCjx8Duplicates(nonCjx8Ids, candidates);
-        }
-        await rerouteIfNeeded(cjx8Match?.id ?? matches[0].id, item);
+        await rerouteIfNeeded(plan.keepId, item);
+        skipped++;
+        continue;
+      }
+      // cjx8 条目命中非 cjx8 旧帖：物理删除旧帖并写 deleted_fingerprints
+      //（原因 cjx8-dedupe）止住删-采-删，再让本次 cjx8 条目正常入库；任一删除失败则保守跳过。
+      const deletedAll =
+        plan.deleteIds.length > 0 ? await deleteNonCjx8Duplicates(plan.deleteIds) : false;
+      if (!deletedAll) {
         skipped++;
         continue;
       }
@@ -505,12 +514,15 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
       sourceUrls: [item.url, sourceUrl],
     });
 
-    recent.unshift({
-      id,
-      title,
-      price: item.price ?? null,
-      source_url: item.url || sourceUrl,
-    });
+    recentCandidates.unshift(
+      prepareCjx8Candidate({
+        id,
+        title,
+        price: item.price ?? null,
+        source_url: item.url || sourceUrl,
+      })
+    );
+    recentIds.add(id);
     added++;
     ids.push(id);
 

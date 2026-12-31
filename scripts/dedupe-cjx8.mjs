@@ -17,11 +17,11 @@ import path from "node:path";
 import Database from "better-sqlite3";
 
 import {
-  findCjx8DuplicateMatches,
+  buildCjx8DedupeIndex,
   isCjx8SourceUrl,
   isDeletableNonCjx8Duplicate,
+  matchCjx8DedupeIndex,
 } from "../src/lib/dedupe-cjx8.ts";
-import { normalize } from "../src/lib/dedupe.ts";
 
 process.umask(0o077);
 
@@ -44,7 +44,6 @@ const stamp = () => {
   return d.toISOString().replace("T", " ").slice(0, 19);
 };
 
-const keyOf = (title) => normalize(String(title ?? "").slice(0, 30));
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 计算待删清单：非 cjx8 帖与 cjx8 帖高置信重复，cjx8 保留 */
@@ -56,24 +55,17 @@ function collectCandidates() {
        FROM posts WHERE status = 'published'`
     )
     .all();
-  const cjx8ByKey = new Map();
+  // 索引构建时自带来源过滤（只收官方接口来源且标题归一化后非空的帖）
+  const index = buildCjx8DedupeIndex(rows);
   let cjx8Total = 0;
   for (const r of rows) {
-    if (!isCjx8SourceUrl(r.source_url)) continue;
-    cjx8Total++;
-    const k = keyOf(r.title);
-    if (!k) continue;
-    if (!cjx8ByKey.has(k)) cjx8ByKey.set(k, []);
-    cjx8ByKey.get(k).push(r);
+    if (isCjx8SourceUrl(r.source_url)) cjx8Total++;
   }
   const targets = [];
   for (const r of rows) {
     if (isCjx8SourceUrl(r.source_url)) continue;
     if (!isDeletableNonCjx8Duplicate(r)) continue;
-    const k = keyOf(r.title);
-    const pool = cjx8ByKey.get(k);
-    if (!pool || !pool.length) continue;
-    const matches = findCjx8DuplicateMatches({ title: r.title, price: r.price }, pool);
+    const matches = matchCjx8DedupeIndex(r, index);
     if (!matches.length) continue;
     targets.push({
       id: r.id,
@@ -179,16 +171,14 @@ const cjx8Stmt = db.prepare(
   `SELECT id, title, price, source_url FROM posts
    WHERE status = 'published' AND source_url LIKE '%/post/%'`
 );
-// 每次批次重新加载 cjx8 对照集，避免长事务中 cjx8 帖本身变动
-let cjx8Pool = cjx8Stmt.all().filter((r) => isCjx8SourceUrl(r.source_url));
+// 每次批次重新加载 cjx8 对照索引，避免长事务中 cjx8 帖本身变动
+let cjx8Index = buildCjx8DedupeIndex(cjx8Stmt.all());
 
 const deleteTx = db.transaction((batch, journalLines) => {
   for (const target of batch) {
     const row = recheckStmt.get(target.id);
     if (!row || !isDeletableNonCjx8Duplicate(row)) continue;
-    const key = keyOf(row.title);
-    const pool = cjx8Pool.filter((c) => keyOf(c.title) === key);
-    const matches = findCjx8DuplicateMatches({ title: row.title, price: row.price }, pool);
+    const matches = matchCjx8DedupeIndex(row, cjx8Index);
     if (!matches.length) continue;
     if (deleteOne(row.id, row.fingerprint)) {
       journalLines.push(JSON.stringify({ ...target, deleted_at: stamp() }) + "\n");
@@ -210,7 +200,7 @@ for (let i = 0; i < targets.length; i += 50) {
       if (String(err?.code).includes("SQLITE_BUSY") && attempt < 8) {
         attempt++;
         report.busyRetries++;
-        cjx8Pool = cjx8Stmt.all().filter((r) => isCjx8SourceUrl(r.source_url));
+        cjx8Index = buildCjx8DedupeIndex(cjx8Stmt.all());
         await sleep(150 * 2 ** (attempt - 1));
         continue;
       }
@@ -219,7 +209,7 @@ for (let i = 0; i < targets.length; i += 50) {
       throw err;
     }
   }
-  cjx8Pool = cjx8Stmt.all().filter((r) => isCjx8SourceUrl(r.source_url));
+  cjx8Index = buildCjx8DedupeIndex(cjx8Stmt.all());
 }
 fs.closeSync(jf);
 

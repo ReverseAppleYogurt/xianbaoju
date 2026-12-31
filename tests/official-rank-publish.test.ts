@@ -381,9 +381,12 @@ test("worker 路由挂载：officialRank 手动分支与主通道 runOfficialRan
   assert.equal(route.includes("if (body.officialRank) {"), true);
   assert.equal(route.includes("runOfficialRank({"), true);
   assert.equal(route.includes("officialRank = await runOfficialRankIfDue();"), true);
-  // huodong-sync 接线后返回体扩展为含 huodongSync（2026-12-31）；officialRank 仍在返回体内，非放宽
+  // huodong-sync 接线后返回体扩展为含 huodongSync（2026-12-31）；auto-dedupe 接线后进一步扩展为
+  // 含 autoDedupe（2026-12-31）：属于源契约语义扩展，原有 officialRank/autoReview/results 仍逐字在返回体内，非放宽
   assert.equal(
-    route.includes("return NextResponse.json({ results, autoReview, officialRank, huodongSync });"),
+    route.includes(
+      "return NextResponse.json({ results, autoReview, officialRank, huodongSync, autoDedupe });"
+    ),
     true
   );
 });

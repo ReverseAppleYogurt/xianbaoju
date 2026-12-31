@@ -5,6 +5,24 @@ import fs from "node:fs";
 import initSqlJs from "sql.js";
 
 import { findDuplicate, normalize, similarity } from "../src/lib/dedupe.ts";
+import { detectDisplayDuplicates } from "../src/lib/dedupe-display.ts";
+import {
+  duplicateScore,
+  prepareTitle,
+  priceMismatch,
+  similarityPrepared,
+} from "../src/lib/dedupe.ts";
+import {
+  addCjx8DedupePosts,
+  buildCjx8DedupeIndex,
+  cjx8DedupeKey,
+  cjx8DedupeTitle,
+  findCjx8DuplicateMatches,
+  findCjx8DuplicateMatchesPrepared,
+  matchCjx8DedupeIndex,
+  prepareCjx8Candidate,
+  resolveCjx8DuplicateMatches,
+} from "../src/lib/dedupe-cjx8.ts";
 import { detectPlatform, extractPrice, hasRisk, ruleTitle } from "../src/lib/ai.ts";
 import { isAllowedUrl } from "../src/lib/allowlist.ts";
 import { assertPublicUrl } from "../src/lib/ssrf.ts";
@@ -605,4 +623,400 @@ test("推广标签判定：仅 provider 去空白后非空才算推广链", () =
   assert.equal(shouldShowPromotionTag("\t\n"), false);
   assert.equal(shouldShowPromotionTag(undefined), false);
   assert.equal(shouldShowPromotionTag(null), false);
+});
+
+/* ---------------- 去重核心预处理 API（prepareTitle / duplicateScore / 闸门） ---------------- */
+
+test("dedupe.prepareTitle / similarityPrepared：与 similarity 数值完全一致，原始标题数字在去 URL 前提取", () => {
+  const pairs: Array<[string, string]> = [
+    ["京东抽纸24包 29.9元", "京东 抽纸24包 29.9 元"],
+    ["京东抽纸24包", "拼多多芒果5斤"],
+    ["", "任意标题"],
+    ["短", "短"],
+    ["ab", "abc"],
+  ];
+  for (const [a, b] of pairs) {
+    assert.equal(
+      similarityPrepared(prepareTitle(a), prepareTitle(b)),
+      similarity(a, b),
+      `${a} vs ${b}`
+    );
+  }
+  assert.deepEqual([...prepareTitle("短").grams], ["短"]);
+  assert.deepEqual([...prepareTitle("").grams], []);
+  assert.deepEqual([...prepareTitle("").numbers], []);
+
+  const prepared = prepareTitle("京东好价纸巾24包 https://u.jd.com/abc123");
+  assert.ok(prepared.numbers.has("24"), "标题正文数字必须被提取");
+  assert.ok(prepared.numbers.has("123"), "数字集合取自原始标题（URL 去除前），URL 里的数字也在");
+  assert.ok(!prepared.grams.has("http"), "三元组来自归一化后（去 URL）的文本");
+});
+
+test("dedupe.priceMismatch / duplicateScore：0.15 边界（等于放行、超过阻断）与 0 价按真实价格处理", () => {
+  assert.equal(priceMismatch(undefined, 10), false);
+  assert.equal(priceMismatch(null, 10), false);
+  assert.equal(priceMismatch(10, undefined), false);
+  assert.equal(priceMismatch(10, null), false);
+  assert.equal(priceMismatch(undefined, undefined), false);
+  assert.equal(priceMismatch(100, 85), false, "相对差恰好 15% 不阻断");
+  assert.equal(priceMismatch(85, 100), false);
+  assert.equal(priceMismatch(100, 84), true, "相对差 16% 必须阻断");
+  assert.equal(priceMismatch(100, 118), true);
+  assert.equal(priceMismatch(0, 0), false, "0 价不是空价，0 vs 0 不阻断");
+  assert.equal(priceMismatch(0, 1), true, "0 与 1 相对差 100% 必须阻断");
+
+  const t = "京东抽纸24包 券后29.9元";
+  const p = prepareTitle(t);
+  assert.equal(duplicateScore(p, prepareTitle(t), 100, 85), 1);
+  assert.equal(duplicateScore(p, prepareTitle(t), 100, 84), null);
+  assert.equal(duplicateScore(p, prepareTitle(t), 0, 0), 1);
+  assert.equal(duplicateScore(p, prepareTitle(t), 0, 1), null);
+  assert.equal(duplicateScore(p, prepareTitle(t)), 1, "两侧都不传价格走相似度");
+
+  // 与 findDuplicate 同结果（价格边界逐项对照）
+  const recent = [{ id: 1, title: t, price: 85 }];
+  assert.equal(findDuplicate(t, recent, 0.82, { price: 100 })?.id, 1);
+  assert.equal(findDuplicate(t, [{ id: 1, title: t, price: 84 }], 0.82, { price: 100 }), null);
+  assert.equal(
+    findDuplicate(t, [{ id: 1, title: t, price: 0 }], 0.82, { price: 0 })?.id,
+    1,
+    "0 价按真实价格参与比较，不得当空价跳过"
+  );
+  assert.equal(findDuplicate(t, [{ id: 1, title: t, price: 1 }], 0.82, { price: 0 }), null);
+});
+
+test("dedupe.duplicateScore：数字闸门不对称（仅 target 带数字且候选带数字且不相交才否决）", () => {
+  // 36 字无数字长标题：仅差一位数字时相似度仍 >= 0.82，确保否决确实来自数字闸门
+  const BASE = "京东自营好价纸巾限时抢购超值装整箱批发包邮到家品质保证官方旗舰店正品特惠";
+  assert.equal(BASE.length, 36);
+  const plain = prepareTitle(BASE);
+  const numbered = prepareTitle(BASE + "29.9元");
+  const other = prepareTitle(BASE + "19.9元");
+  assert.equal(plain.numbers.size, 0);
+  assert.deepEqual([...numbered.numbers], ["29.9"]);
+  assert.deepEqual([...other.numbers], ["19.9"]);
+  assert.ok(similarityPrepared(numbered, other) >= 0.82, "该对照的相似度本身已过 0.82 门槛");
+
+  // target 无数字、候选有数字 → 放行，只看相似度
+  assert.equal(duplicateScore(plain, numbered), similarityPrepared(plain, numbered));
+  assert.ok(duplicateScore(plain, numbered)! >= 0.82);
+  // target 有数字、候选无数字 → 放行（不对称：候选无数字不否决）
+  assert.equal(duplicateScore(numbered, plain), similarityPrepared(numbered, plain));
+  assert.ok(duplicateScore(numbered, plain)! >= 0.82);
+  // 两侧都有数字且不相交 → 否决（相似度虽高也返回 null）
+  assert.equal(duplicateScore(numbered, other), null);
+  // 两侧数字有交集 → 放行
+  const sameNum = prepareTitle(BASE + "29.9元 限时");
+  assert.deepEqual([...sameNum.numbers], ["29.9"]);
+  assert.equal(duplicateScore(numbered, sameNum), similarityPrepared(numbered, sameNum));
+
+  // 与 findDuplicate 一致：target 无数字时不被候选数字集合否决
+  const hit = findDuplicate(BASE, [{ id: 1, title: BASE + "29.9元" }]);
+  assert.ok(hit && hit.id === 1);
+  assert.equal(hit.score, similarityPrepared(plain, numbered));
+  // target 有数字、候选数字不相交：即使相似度过线也不判重
+  assert.equal(findDuplicate(BASE + "29.9元", [{ id: 1, title: BASE + "19.9元" }]), null);
+  // target 有数字、候选无数字：放行
+  assert.equal(findDuplicate(BASE + "29.9元", [{ id: 1, title: BASE }])?.id, 1);
+});
+
+test("dedupe.findDuplicate：与 duplicateScore 手工循环完全等价，同分保留输入顺序首个", () => {
+  const manual = (
+    title: string,
+    recent: Array<{ id: number; title: string; price?: number | null }>,
+    threshold = 0.82,
+    current?: { price?: number | null }
+  ) => {
+    const target = prepareTitle(title);
+    let best: { id: number; title: string; score: number } | null = null;
+    for (const item of recent) {
+      const score = duplicateScore(
+        target,
+        prepareTitle(item.title),
+        current?.price ?? null,
+        item.price ?? null
+      );
+      if (score !== null && score >= threshold && (!best || score > best.score)) {
+        best = { id: item.id, title: item.title, score };
+      }
+    }
+    return best;
+  };
+  const t = "京东抽纸24包 券后29.9元";
+  const cases: Array<{
+    recent: Array<{ id: number; title: string; price?: number | null }>;
+    current?: { price?: number | null };
+  }> = [
+    { recent: [{ id: 1, title: t }] },
+    { recent: [{ id: 1, title: "京东 抽纸24包 券后29.9 元" }] },
+    { recent: [{ id: 1, title: t, price: 85 }], current: { price: 100 } },
+    { recent: [{ id: 1, title: t, price: 84 }], current: { price: 100 } },
+    { recent: [{ id: 1, title: t, price: 0 }], current: { price: 0 } },
+    { recent: [{ id: 1, title: t, price: 1 }], current: { price: 0 } },
+    { recent: [{ id: 1, title: "拼多多金煌芒5斤 19.9" }] },
+    { recent: [{ id: 1, title: "京东自营好价纸巾24包" }] },
+  ];
+  for (const c of cases) {
+    assert.deepEqual(
+      findDuplicate(t, c.recent, 0.82, c.current),
+      manual(t, c.recent, 0.82, c.current)
+    );
+  }
+
+  // 同分并列：严格 `>` 保留输入顺序里的第一个（不是 id 最小）
+  const tie = [
+    { id: 9, title: t },
+    { id: 2, title: t },
+    { id: 5, title: t },
+  ];
+  assert.deepEqual(findDuplicate(t, tie), { id: 9, title: t, score: 1 });
+  assert.deepEqual(findDuplicate(t, [...tie].reverse()), { id: 5, title: t, score: 1 });
+
+  // 更高分在后也替换；返回原始 item.title（未归一化）
+  const scored = findDuplicate("京东自营好价纸巾24包限", [
+    { id: 1, title: "京东自营好价纸巾24包" },
+    { id: 2, title: "京东自营好价纸巾24包限" },
+  ]);
+  assert.deepEqual(scored, { id: 2, title: "京东自营好价纸巾24包限", score: 1 });
+});
+
+test("dedupe.findDuplicate：返回原始标题文本，不返回归一化后的标题", () => {
+  const raw = "京东 抽纸24包，券后29.9元！";
+  const hit = findDuplicate(raw, [{ id: 3, title: raw }]);
+  assert.deepEqual(hit, { id: 3, title: raw, score: 1 });
+  assert.equal(hit?.title.includes(" "), true);
+});
+
+/* ---------------- cjx8 去重预处理/索引/计划 API ---------------- */
+
+test("cjx8DedupeTitle / cjx8DedupeKey：按码点截断 30 字（不切半 emoji），key 先截断再归一化", () => {
+  const emoji = "😀";
+  const boundary = "a".repeat(29) + emoji + "尾巴";
+  const cut = cjx8DedupeTitle(boundary);
+  assert.equal(cut, "a".repeat(29) + emoji, "第 30 个码点是完整 emoji");
+  assert.equal(Array.from(cut).length, 30);
+  assert.equal(cut.length, 31, "emoji 占 2 个 UTF-16 码元，结果仍是完整字符");
+  assert.equal(/\p{Extended_Pictographic}/u.test(cut), true);
+
+  assert.equal(cjx8DedupeTitle(emoji.repeat(31)), emoji.repeat(30));
+  assert.equal(Array.from(cjx8DedupeTitle(emoji.repeat(31))).length, 30);
+  assert.equal(cjx8DedupeTitle("短标题"), "短标题");
+  assert.equal(cjx8DedupeTitle(""), "");
+
+  assert.equal(cjx8DedupeKey("  京东 抽纸24包，29.9元！ "), "京东抽纸24包299元");
+  // 先截断 30 码点，再做归一化：第 31 个码点之后的内容不参与 key
+  assert.equal(cjx8DedupeKey("京".repeat(30) + "！！多余"), "京".repeat(30));
+  assert.equal(cjx8DedupeKey("！！，。"), "");
+  // 30 字边界内的标点被归一化删掉（证明截断在归一化之前）
+  assert.equal(cjx8DedupeKey("a".repeat(29) + "，" + "b"), "a".repeat(29));
+});
+
+test("findCjx8DuplicateMatchesPrepared：与 findCjx8DuplicateMatches 完全一致，分数降序、id 升序、保留 source_url", () => {
+  const target = { title: "京东抽纸24包 券后29.9元", price: 29.9 };
+  const candidates = [
+    { id: 5, title: "京东抽纸24包 券后29.9元", price: 29.9, source_url: "https://example.com/5" },
+    {
+      id: 1,
+      title: "京东 抽纸24包，券后29.9元！",
+      price: 29.9,
+      source_url: "https://www.cjx8.com/post/1",
+    },
+    { id: 3, title: "京东抽纸24包 券后29.9元", price: 25, source_url: "https://example.com/3" },
+    { id: 4, title: "京东抽纸24包 券后19.9元", price: 29.9, source_url: "https://example.com/4" },
+    { id: 2, title: "拼多多金煌芒5斤 19.9元", price: 29.9, source_url: null },
+    {
+      id: 6,
+      title: "京东抽纸24包 券后29.9元 限",
+      price: 29.9,
+      source_url: "https://www.cjx8.com/post/6",
+    },
+  ];
+  const plain = findCjx8DuplicateMatches(target, candidates);
+  const prepared = findCjx8DuplicateMatchesPrepared(target, candidates.map(prepareCjx8Candidate));
+  assert.deepEqual(prepared, plain);
+  assert.deepEqual(
+    prepared.map((m) => m.id),
+    [1, 5, 6],
+    "同分按 id 升序；id 3 被价格闸门挡住"
+  );
+  assert.equal(prepared[0].score, 1);
+  assert.equal(prepared[1].score, 1);
+  assert.ok(prepared[2].score >= 0.82 && prepared[2].score < 1, "id 6 分数略低排最后");
+  assert.equal(prepared[0].source_url, "https://www.cjx8.com/post/1");
+  assert.equal(prepared[1].source_url, "https://example.com/5");
+  assert.equal(prepared[2].source_url, "https://www.cjx8.com/post/6");
+
+  // 候选为空 / 无命中
+  assert.deepEqual(findCjx8DuplicateMatches({ title: "显卡好价" }, candidates), []);
+  assert.deepEqual(findCjx8DuplicateMatchesPrepared({ title: "显卡好价" }, []), []);
+
+  // prepareCjx8Candidate 字段口径：title 原样、price 归一为 number|null、source_url 兜底空串
+  const preparedOne = prepareCjx8Candidate({
+    id: 7,
+    title: "京东抽纸24包",
+    price: undefined,
+    source_url: null,
+  });
+  assert.equal(preparedOne.title, "京东抽纸24包");
+  assert.equal(preparedOne.price, null);
+  assert.equal(preparedOne.source_url, "");
+  assert.equal(preparedOne.prepared.numbers.size, 1);
+  assert.deepEqual(
+    prepareCjx8Candidate({ id: 8, title: "标题", price: 0, source_url: "https://x.test" }),
+    {
+      id: 8,
+      title: "标题",
+      price: 0,
+      source_url: "https://x.test",
+      prepared: prepareTitle("标题"),
+    }
+  );
+});
+
+test("resolveCjx8DuplicateMatches：cjx8 优先保留、入站 cjx8 删非 cjx8、非 cjx8 入站不删只保留", () => {
+  const cjx8 = "https://www.cjx8.com/post/123";
+  const fake = "https://cjx8.com.evil.com/post/123";
+  const plain = "https://example.com/p/9";
+
+  // 1) 入站是 cjx8：命中里已有 cjx8 → 只删非 cjx8（含仿冒后缀），保留已有 cjx8
+  assert.deepEqual(
+    resolveCjx8DuplicateMatches(true, [
+      { id: 11, source_url: plain },
+      { id: 12, source_url: cjx8 },
+      { id: 13, source_url: fake },
+      { id: 14, source_url: plain },
+    ]),
+    { deleteIds: [11, 13, 14], keepId: 12 }
+  );
+  // 2) 入站是 cjx8 但命中无 cjx8 → 删掉全部非 cjx8，无 keepId（保留入站自身）
+  assert.deepEqual(
+    resolveCjx8DuplicateMatches(true, [
+      { id: 21, source_url: plain },
+      { id: 22, source_url: fake },
+    ]),
+    { deleteIds: [21, 22] }
+  );
+  assert.deepEqual(resolveCjx8DuplicateMatches(true, []), { deleteIds: [] });
+  // 3) 入站不是 cjx8：不删任何帖，优先保留命中里的 cjx8（哪怕不是第一条），否则保留第一条
+  assert.deepEqual(
+    resolveCjx8DuplicateMatches(false, [
+      { id: 31, source_url: plain },
+      { id: 32, source_url: cjx8 },
+      { id: 33, source_url: plain },
+    ]),
+    { deleteIds: [], keepId: 32 }
+  );
+  assert.deepEqual(
+    resolveCjx8DuplicateMatches(false, [
+      { id: 41, source_url: plain },
+      { id: 42, source_url: fake },
+    ]),
+    { deleteIds: [], keepId: 41 }
+  );
+  assert.deepEqual(resolveCjx8DuplicateMatches(false, []), { deleteIds: [], keepId: undefined });
+});
+
+test("buildCjx8DedupeIndex / addCjx8DedupePosts / matchCjx8DedupeIndex：仅收 cjx8 来源且 key 非空，按归一化短标题分桶", () => {
+  const posts = [
+    {
+      id: 1,
+      title: "京东抽纸24包 29.9元",
+      price: 29.9,
+      source_url: "https://www.cjx8.com/post/1",
+    },
+    {
+      id: 2,
+      title: "京东 抽纸24包，29.9元！",
+      price: 29.9,
+      source_url: "https://cjx8.com/post/2",
+    },
+    { id: 3, title: "京东抽纸24包 29.9元", price: 29.9, source_url: "https://example.com/p/3" },
+    {
+      id: 4,
+      title: "！！，。 https://x.test",
+      price: 1,
+      source_url: "https://www.cjx8.com/post/4",
+    },
+    { id: 5, title: "", price: null, source_url: "https://www.cjx8.com/post/5" },
+    { id: 6, title: "显卡好价", price: null, source_url: null },
+  ];
+  const index = buildCjx8DedupeIndex(posts);
+  assert.equal(index.size, 1, "非 cjx8 来源与空 key（纯标点/空串）不得入桶");
+  const bucket = index.get(cjx8DedupeKey("京东抽纸24包 29.9元"))!;
+  assert.deepEqual(
+    bucket.map((c) => c.id),
+    [1, 2]
+  );
+
+  // 追加：已有桶 push，新 key 建桶；同样的过滤规则
+  addCjx8DedupePosts(index, [
+    {
+      id: 7,
+      title: "京东抽纸24包 29.9元",
+      price: 29.9,
+      source_url: "https://www.cjx8.com/post/7",
+    },
+    { id: 8, title: "维达抽纸整箱", price: 39.9, source_url: "https://www.cjx8.com/post/8" },
+    { id: 9, title: "维达抽纸整箱", price: 39.9, source_url: "https://example.com/p/9" },
+  ]);
+  assert.equal(index.size, 2);
+  assert.deepEqual(
+    index.get(cjx8DedupeKey("京东抽纸24包 29.9元"))!.map((c) => c.id),
+    [1, 2, 7]
+  );
+
+  // 命中：key 完全相等的桶内精排（同分按 id 升序，source_url 原样带回）
+  const hits = matchCjx8DedupeIndex(posts[0], index);
+  assert.deepEqual(
+    hits.map((m) => m.id),
+    [1, 2, 7]
+  );
+  assert.equal(hits[0].score, 1);
+  assert.equal(hits[0].source_url, "https://www.cjx8.com/post/1");
+  assert.equal(hits[1].source_url, "https://cjx8.com/post/2");
+  assert.equal(hits[2].source_url, "https://www.cjx8.com/post/7");
+
+  // 价格差 >15%：桶内候选全部被价格闸门否决
+  assert.deepEqual(matchCjx8DedupeIndex({ ...posts[0], price: 10 }, index), []);
+
+  // 仅按归一化 key 命中：相邻但不相等的 key 不匹配；空 key 返回 []
+  assert.deepEqual(
+    matchCjx8DedupeIndex({ ...posts[0], title: "京东抽纸24包 29.9元 券后" }, index),
+    []
+  );
+  assert.deepEqual(matchCjx8DedupeIndex({ id: 99, title: "！！，。" }, index), []);
+  assert.deepEqual(
+    matchCjx8DedupeIndex({ id: 99, title: "维达抽纸整箱", price: 39.9 }, index).map((m) => m.id),
+    [8]
+  );
+});
+
+test("detectDisplayDuplicates：只走价格闸门 + 相似度，不加数字闸门（数字集不相交也应命中）", () => {
+  const base =
+    "京东自营好价纸巾限时抢购超值装整箱批发包邮到家品质保证官方旗舰店正品特惠家庭实惠装家用实惠装居家日用必备好物推荐分享划算";
+  const items = [
+    { id: 10, title: `${base}24包装`, price: 9.9 },
+    { id: 11, title: `${base}26包装`, price: 9.9 },
+  ];
+  const score = similarityPrepared(prepareTitle(items[0].title), prepareTitle(items[1].title));
+  assert.ok(score >= 0.9, `夹具相似度应 >= 0.90，实际 ${score}`);
+  assert.notEqual(prepareTitle(items[0].title).numbers.size, 0, "两条标题均应含数字");
+  assert.equal(priceMismatch(items[0].price, items[1].price), false, "同价必须过价格闸门");
+  const hits = detectDisplayDuplicates(items);
+  assert.equal(hits.get(10)?.score, score, "display 路径不得套用入库的数字闸门");
+  assert.equal(hits.get(11)?.score, score);
+  assert.deepEqual(
+    hits.get(10)?.peers.map((p) => p.id),
+    [11]
+  );
+});
+
+test("similar-posts 源码契约：复用 dedupe 的 priceMismatch + similarityPrepared，不另写数字闸门/阈值", () => {
+  const src = fs.readFileSync(new URL("../src/lib/similar-posts.ts", import.meta.url), "utf8");
+  assert.equal(src.includes("priceMismatch("), true);
+  assert.equal(src.includes("similarityPrepared("), true);
+  assert.equal(src.includes("duplicateScore"), false);
+  assert.equal(src.includes("titleNumbers"), false);
+  assert.equal(src.includes("const MIN_SCORE = 0.82;"), true);
+  assert.equal(src.includes("getSimilarTitles(title, 60)"), true);
 });

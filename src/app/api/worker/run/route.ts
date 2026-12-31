@@ -8,6 +8,7 @@ import { isWorkerAuthorized, unauthorized } from "@/lib/worker-auth";
 import { runAutoReviewOnce } from "@/lib/auto-review-runner";
 import { runOfficialRank, runOfficialRankIfDue } from "@/lib/official-rank-publish";
 import { runHuodongSyncIfDue } from "@/lib/huodong-sync";
+import { runAutoDedupe, runAutoDedupeIfDue } from "@/lib/auto-dedupe";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -46,7 +47,14 @@ export async function POST(req: NextRequest) {
     autoReview?: boolean;
     /** 官方联盟榜单（京东/淘宝/拼多多）：传 true 立即跑一轮；对象可指定 dryRun/platforms */
     officialRank?: boolean | { dryRun?: boolean; platforms?: string[] };
+    /** 自动存量去重：传 true 立即跑一轮（dryRun/limit 可调）；主通道按间隔自动轮询 */
+    autoDedupe?: boolean | { dryRun?: boolean; limit?: number };
   };
+  if (body.autoDedupe) {
+    const opts = typeof body.autoDedupe === "object" ? body.autoDedupe : {};
+    const result = await runAutoDedupe({ dryRun: opts.dryRun === true, limit: opts.limit });
+    return NextResponse.json({ autoDedupe: result });
+  }
   if (body.officialRank) {
     const opts = typeof body.officialRank === "object" ? body.officialRank : {};
     const result = await runOfficialRank({
@@ -113,5 +121,13 @@ export async function POST(req: NextRequest) {
   } catch {
     /* 大促活动同步失败不影响采集结果 */
   }
-  return NextResponse.json({ results, autoReview, officialRank, huodongSync });
+  // 自动存量去重：按 AUTO_DEDUPE_INTERVAL_MIN（默认 360 分钟）节流；
+  // 未启用（AUTO_DEDUPE_ENABLED≠1）或未到间隔立即返回 null，默认零副作用
+  let autoDedupe: Awaited<ReturnType<typeof runAutoDedupeIfDue>> = null;
+  try {
+    autoDedupe = await runAutoDedupeIfDue();
+  } catch {
+    /* 自动去重失败不影响采集结果 */
+  }
+  return NextResponse.json({ results, autoReview, officialRank, huodongSync, autoDedupe });
 }

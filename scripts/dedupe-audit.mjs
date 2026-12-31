@@ -17,7 +17,7 @@ import path from "node:path";
 
 import Database from "better-sqlite3";
 
-import { similarity } from "../src/lib/dedupe.ts";
+import { duplicateScore, prepareTitle } from "../src/lib/dedupe.ts";
 
 const argv = process.argv.slice(2);
 const valueOf = (name, fallback) => {
@@ -45,32 +45,24 @@ const rows = db
      ORDER BY published_at DESC, id DESC
      LIMIT ?`
   )
-  .all(LIMIT);
+  .all(LIMIT)
+  .map((row) => ({ ...row, prepared: prepareTitle(String(row.title)) }));
 db.close();
 
-const NUM_RE = /\d+(?:\.\d+)?/g;
-const nums = (text) => new Set([...String(text).matchAll(NUM_RE)].map((m) => m[0]));
 const priceOf = (row) => (row.price == null ? null : Number(row.price));
-
-/** 与 findDuplicate 同口径：先价格闸门、再数字集不相交跳过，最后 Jaccard */
-const candidate = (a, b) => {
-  const pa = priceOf(a);
-  const pb = priceOf(b);
-  if (pa != null && pb != null) {
-    const diff = Math.abs(pa - pb) / Math.max(pa, pb);
-    if (diff > 0.15) return 0;
-  }
-  const na = nums(a.title);
-  const nb = nums(b.title);
-  if (na.size && nb.size && ![...na].some((n) => nb.has(n))) return 0;
-  return similarity(a.title, b.title);
-};
 
 const pairs = [];
 for (let i = 0; i < rows.length; i++) {
   for (let j = i + 1; j < rows.length; j++) {
-    const score = candidate(rows[i], rows[j]);
-    if (score >= THRESHOLD) {
+    // 与 findDuplicate 同口径：价格闸门 → 数字集不相交跳过 → 三元组 Jaccard，
+    // 全部复用 dedupe.ts 单一实现；标题只在循环外 prepareTitle 一次，消除 O(n²) 重复构造。
+    const score = duplicateScore(
+      rows[i].prepared,
+      rows[j].prepared,
+      priceOf(rows[i]),
+      priceOf(rows[j])
+    );
+    if (score !== null && score >= THRESHOLD) {
       pairs.push({
         score: Number(score.toFixed(3)),
         a: {
