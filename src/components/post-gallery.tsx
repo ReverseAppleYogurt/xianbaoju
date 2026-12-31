@@ -22,8 +22,13 @@ export default function PostGallery({
   const [zoom, setZoom] = useState(1);
   const [xy, setXY] = useState({ x: 0, y: 0 });
   const [failed, setFailed] = useState<Record<number, boolean>>({});
+  // cursor 比较要参与渲染，不能用 ref（react-hooks/refs），用 state 镜像初始缩放
+  const [initialZoom, setInitialZoom] = useState(1);
   const drag = useRef<{ x: number; y: number; startX: number; startY: number } | null>(null);
   const suppressClick = useRef(false);
+  // 灯箱 zoom=1 的 fit 基准与对应初始平移（onLoad 按图片真实尺寸计算）
+  const initialZoomRef = useRef(1);
+  const initialXYRef = useRef({ x: 0, y: 0 });
   const wasOpen = useRef(false);
   const closeBtnRef = useRef<HTMLButtonElement>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
@@ -48,7 +53,30 @@ export default function PostGallery({
     setXY({ x: 0, y: 0 });
   }, [images.length]);
 
-  // 打开时聚焦关闭按钮；切图时保持当前焦点，否则底部按钮连续点击会被抢走焦点
+  // 灯箱打开/切图时图片重挂载触发 onLoad：按真实尺寸算初始布局。
+  // 竖长图在 zoom=1 下被 max-height:92vh fit 得很窄，点开比内嵌还小 —— 因此初始缩放
+  // 直接补齐到内嵌全宽（不小于内嵌），再往上是滚轮/双击继续放大。
+  const applyInitialLayout = useCallback((img: HTMLImageElement) => {
+    const nw = img.naturalWidth;
+    const nh = img.naturalHeight;
+    if (!nw || !nh) return;
+    const availW = window.innerWidth * 0.92;
+    const availH = window.innerHeight * 0.92;
+    // zoom=1 时 CSS(max-width:92vw; max-height:92vh) 的 fit 基准显示宽
+    const fitW = Math.min(availW, (availH * nw) / nh);
+    const initialZoom = Math.min(4, Math.max(1, availW / fitW));
+    const fitH = (fitW * nh) / nw;
+    const displayH = fitH * initialZoom;
+    // 初始平移顶对齐：显示高超出视口时把图往下推，让顶部可见
+    const y = displayH > window.innerHeight ? (displayH - window.innerHeight) / 2 : 0;
+    initialZoomRef.current = initialZoom;
+    initialXYRef.current = { x: 0, y };
+    setInitialZoom(initialZoom);
+    setZoom(initialZoom);
+    setXY({ x: 0, y });
+  }, []);
+
+  // 灯箱打开时聚焦关闭按钮；切图时保持当前焦点，否则底部按钮连续点击会被抢走焦点
   useEffect(() => {
     if (open >= 0) {
       if (!wasOpen.current) {
@@ -182,9 +210,25 @@ export default function PostGallery({
                 draggable={false}
                 // 缩略图已失败的大图直接显示失败态；灯箱里加载失败也回退，不再破图
                 onError={() => setFailed((s) => ({ ...s, [open]: true }))}
+                onLoad={(e) => applyInitialLayout(e.currentTarget)}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  if (suppressClick.current) {
+                    suppressClick.current = false;
+                    return;
+                  }
+                  // 已放大 → 还原到初始 fit；未放大 → 双倍初始缩放继续放大
+                  if (zoom > initialZoomRef.current + 0.01) {
+                    setZoom(initialZoomRef.current);
+                    setXY(initialXYRef.current);
+                  } else {
+                    setZoom(Math.min(4, initialZoomRef.current * 2));
+                  }
+                }}
                 style={{
                   transform: `translate(${xy.x}px, ${xy.y}px) scale(${zoom})`,
                   touchAction: "pinch-zoom",
+                  cursor: zoom > initialZoom + 0.01 ? "zoom-out" : "zoom-in",
                 }}
               />
             )}

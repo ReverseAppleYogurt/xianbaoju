@@ -36,6 +36,8 @@ import "./official-rank.test.ts";
 import "./ui-softnav-contract.test.ts";
 // cjx8 数据保护（机读出口剔除 cjx8 源帖、页面不受影响）同理：挂到本入口保证 npm test 实际执行。
 import "./cjx8-source-guard.test.ts";
+// 灯箱缩放契约（初始 fit-width 不小于内嵌、点击放大/还原、顶对齐、防拖误触）同理：挂到本入口。
+import "./lightbox-zoom.test.ts";
 
 import { MIGRATIONS, runMigrations } from "../src/lib/migrations.ts";
 import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "../src/lib/schema.ts";

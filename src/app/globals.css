@@ -2469,7 +2469,8 @@ summary:focus-visible,
 
 /* 详情页图集 + 灯箱 */
 .post-gallery {
-  display: grid;
+  display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   margin: 16px 0 4px;
 }
@@ -2484,13 +2485,10 @@ summary:focus-visible,
 }
 .post-gallery-item img {
   display: block;
-  width: 100%;
+  width: auto;
   height: auto;
-  max-height: 420px;
+  max-height: 150px;
   object-fit: contain;
-}
-.post-gallery-item.is-lead img {
-  max-height: none;
 }
 .img-failed {
   display: block;
@@ -2521,6 +2519,8 @@ summary:focus-visible,
 .lightbox-stage img {
   max-width: 92vw;
   max-height: 92vh;
+  /* 基础光标；运行时由组件 style 按 zoom 与初始 fit 的比较切 zoom-in/zoom-out */
+  cursor: zoom-in;
   user-select: none;
   will-change: transform;
 }
@@ -2570,7 +2570,7 @@ summary:focus-visible,
 @media (max-width: 640px) {
   .post-gallery-item img,
   .post-gallery-item.is-lead img {
-    max-height: 300px;
+    max-height: 110px;
   }
 }
 

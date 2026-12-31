@@ -34,7 +34,7 @@ npm run e2e                                    # 详情页交互（灯箱、评�
 5. **两组 JSON-LD（Article + BreadcrumbList）与所有内联 `<script>` 必须带 `nonce`**（`page.tsx:149-196`、`:200-204`），非安全序列化会触发 CSP 拒绝并让富媒体结果消失。
 6. **评论上限 200 条**（`getComments` 默认 `limit = 200`，`:260`），取回后 `reverse()` 保证「旧在上」。
 7. 软 404：`status != 'published'` 的帖子返回 `noindex,follow` 元信息而不是 500（`page.tsx:60-64`）。
-8. 灯箱切图必须循环：末张的下一张回第一张，首张的上一张回末张；底部按钮、舞台左右空白点击与左右方向键共用同一组回调，切图后缩放和位移复位，拖动图片后的 click 不得误切图。
+8. 灯箱切图必须循环：末张的下一张回第一张，首张的上一张回末张；底部按钮、舞台左右空白点击与左右方向键共用同一组回调，切图后缩放和位移复位，拖动图片后的 click 不得误切图。灯箱初始缩放按可用宽度适配（竖长图不被 `max-height:92vh` 压到比正文内嵌更窄，`applyInitialLayout`）并顶对齐露出图顶；点击灯箱图片在「放大（initialZoom×2，上限 4）/ 还原」间切换，拖拽误触由 `suppressClick` 抑制。
 9. **尾部 `@` / `@昵称` 由 `stripShopMention`（`src/lib/jd-union-pure.ts`）统一截断**：渲染（`renderInline`）、淘系/拼多多入库解析、`stripTrackingParams` 共用同一份判定，只在商品/短链 host 上截断且要求 `@` 前是 ID/token；`?x=a@b` 这类查询中间的 `@` 必须保留。
 10. **评论正文链接按占位槽位渲染，且与主 CTA 隔离**：`getComments` 会从独立表 `comment_links` 附加 `links`，详情页评论正文用 `renderCommentContent(c.content, c.links)`（先转义、按 `[链接]` 顺序匹配 `slot`、输出前过 `allowedExternalUrl`，非法/非白名单保持纯文本占位）。评论链接**不得**写入 `post_links` 或影响 `posts.monetizable` / 主按钮选择；站内评论仍拒绝「只有链接」并保留已输入原文。
 11. **便捷分享独立于 5 平台分享栏**：`PostShareExtras` 用 `data-post-share="system"` / `data-post-share="qr-toggle"` 两个按钮，不再挂 `data-share`（详情页 `data-share` 仍恰好 5 个）。系统分享走 `buildSystemShareText(title, url)`（仅 http/https 有效，非法协议清空 `text`/`url` 但保留安全 trim 标题），`navigator.share` 不支持或失败（非 AbortError）回退复制「标题 + 链接」并短暂显示「已复制」；扫码分享走 `postQrDataUrl(postId)` 生成 `data:image/svg+xml,` 内联 SVG（二维码内容由 `postShareUrl` 生成，只接受正整数 id → `https://xianbaoju.com/p/<id>`，非法 id 返回空串不渲染破图），`alt="扫码打开本条线报"`，无 `<script>` / 内联 style / 外部请求，符合 CSP `img-src 'self' data:`。二维码图片在点击扫码分享后才渲染，SSR 首帧只输出两个 `data-post-share` 按钮与 `aria-expanded="false"`。
@@ -52,3 +52,4 @@ npm run e2e                                    # 详情页交互（灯箱、评�
 - 搜狗/豆瓣代理图会被解包成内层原图（`post-images.ts:39-70`）；内层是 http 时退回外层 https 代理地址，不是丢弃。
 - 详情页正文里的 `union-click.jd.com`、`jingfen.jd.com`、`item.m.jd.com` 与 `u.jd.com`（含 `/jda?p=` 这类非 7 位 token）在有 postId 时都改写为 `/jump?u=...&p=`。**2026-12-14 起口径**（用户授权「转不了的保持原有链接」、默认直接放行）：库里没有我方推广行时，上游归因链保持原链 302 放行（佣金归上游，用户明确不介意），不再拦回详情页；放行仍须过 `resolveJumpTarget` 白名单闸门（非白名单 403、脏推广链回落原链）。同帖有我方推广行（`provider <> ''`）时仍优先跳我方推广链。`upstream_affiliate_blocked` 日志（原仅 `/go` 产生）不再产生。
 - 灯箱支持滚轮缩放（1–4 倍）、指针拖拽与循环切图（`post-gallery.tsx`），改 `overflow` 锁时要成对释放，否则整页无法滚动；点图片两侧空白切图依赖舞台的 `click`，拖拽超过 4px 时须抑制这次 click。灯箱 `z-index: 2100` 必须高于 sticky 顶栏(100) 与上班模式退出条(2000)，否则右上关闭按钮会被盖住点不到。
+- 正文图集是小缩略图流（`.post-gallery` flex wrap，图高 ≤150px、≤640px 视口 ≤110px），点击缩略图进灯箱看原图（原图 URL 与缩略图相同，缩略图加载即预载高清，灯箱秒开）；调缩略图尺寸时勿动 `.lightbox*` 规则，竖长图灯箱初始缩放不许退回 fit 高度（否则「点开反而变小」回归）。
