@@ -1436,3 +1436,47 @@ test("账号删除：deleteUserAccount 一并清理 user_oauth 绑定，不遗�
     0
   );
 });
+
+test("验证码：E2E_PLAIN_LOGIN_CODES=1 时写 e2e 专用明文镜像表，login_codes 仍是摘要", async () => {
+  await freshDb();
+  const email = `e2e-plain-on-${Date.now()}@example.com`;
+  process.env.E2E_PLAIN_LOGIN_CODES = "1";
+  try {
+    await queries.saveLoginCode(email, "654321", 10, "reset");
+
+    const plain = await db.one<{ code: string; purpose: string }>(
+      "SELECT code, purpose FROM login_codes_e2e_plain WHERE email = ? ORDER BY rowid DESC LIMIT 1",
+      [email]
+    );
+    assert.ok(plain, "开启开关后镜像表应写入明文码行");
+    assert.equal(plain.code, "654321", "镜像表存 6 位明文码，供 e2e spec 直接读取");
+    assert.equal(plain.purpose, "reset", "镜像表应带 purpose 列");
+
+    const row = await db.one<{ code: string }>("SELECT code FROM login_codes WHERE email = ?", [
+      email,
+    ]);
+    assert.ok(row, "主表仍应写入摘要行");
+    assert.notEqual(row.code, "654321", "主表 code 列不能存明文");
+    assert.match(row.code, /^[0-9a-f]{64}$/, "主表 code 列仍是 64 位 hex 的 HMAC-SHA256 摘要");
+  } finally {
+    delete process.env.E2E_PLAIN_LOGIN_CODES;
+  }
+});
+
+test("验证码：未设置 E2E_PLAIN_LOGIN_CODES 时不建镜像表、不写明文行", async () => {
+  await freshDb();
+  delete process.env.E2E_PLAIN_LOGIN_CODES;
+  const email = `e2e-plain-off-${Date.now()}@example.com`;
+  await queries.saveLoginCode(email, "777777");
+
+  const table = await db.one<{ name: string }>(
+    "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'login_codes_e2e_plain'"
+  );
+  assert.equal(table, undefined, "生产/默认环境不应懒建明文镜像表");
+
+  const row = await db.one<{ code: string }>("SELECT code FROM login_codes WHERE email = ?", [
+    email,
+  ]);
+  assert.ok(row);
+  assert.notEqual(row.code, "777777", "主表仍存摘要，明文不落库");
+});

@@ -11,9 +11,10 @@ function readCode(email: string, purpose: "login" | "reset"): string | undefined
   const dbPath = path.join(process.cwd(), "data", "e2e.db");
   const db = new Database(dbPath, { readonly: true });
   try {
+    // 验证码落库为 HMAC 摘要，e2e 专用明文镜像表仅在 E2E_PLAIN_LOGIN_CODES=1 时由服务端写入
     const row = db
       .prepare(
-        "SELECT code FROM login_codes WHERE email = ? AND purpose = ? ORDER BY id DESC LIMIT 1"
+        "SELECT code FROM login_codes_e2e_plain WHERE email = ? AND purpose = ? ORDER BY rowid DESC LIMIT 1"
       )
       .get(email, purpose) as { code?: string } | undefined;
     return row?.code;

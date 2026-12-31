@@ -82,6 +82,9 @@ const env = {
   WORKER_TOKEN: process.env.WORKER_TOKEN,
   // E2E 会反复登录/评论，放大限流窗口，避免本地联调被自己限死
   RATE_LIMIT_MULTIPLIER: process.env.RATE_LIMIT_MULTIPLIER || "50",
+  // 仅 e2e 开明文镜像（login_codes_e2e_plain），供 spec 直接读验证码；
+  // login_codes.code 本身仍是 HMAC 摘要，生产/默认不建该表
+  E2E_PLAIN_LOGIN_CODES: "1",
   NEXT_TELEMETRY_DISABLED: "1",
 };
 

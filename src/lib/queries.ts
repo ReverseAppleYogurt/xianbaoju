@@ -1996,6 +1996,32 @@ function loginCodeDigest(email: string, code: string): string {
     .digest("hex");
 }
 
+/**
+ * e2e 专用明文镜像表（login_codes_e2e_plain）。
+ *
+ * login_codes.code 落库为 HMAC 摘要（见 loginCodeDigest）后，Playwright spec 无法再从
+ * 主表读 6 位明文码。镜像表只在 E2E_PLAIN_LOGIN_CODES=1（scripts/e2e-server.mjs 注入）
+ * 时懒建并写入明文；生产/默认环境不建表、不写明文，备份泄露面与只存摘要时一致。
+ * 每次写码都执行 CREATE TABLE IF NOT EXISTS：该语句对已存在的表是廉价 no-op，且刻意不
+ * 缓存「已建表」标志——tests/queries.test.ts 的 freshDb() 会重建空库，缓存标志会指向
+ * 已不存在的表导致 INSERT 失败。
+ */
+async function writePlainLoginCodeForE2e(email: string, code: string, purpose: LoginCodePurpose) {
+  if (process.env.E2E_PLAIN_LOGIN_CODES !== "1") return;
+  await run(
+    `CREATE TABLE IF NOT EXISTS login_codes_e2e_plain (
+       email TEXT NOT NULL,
+       code TEXT NOT NULL,
+       purpose TEXT NOT NULL,
+       created_at TEXT NOT NULL
+     )`
+  );
+  await insert(
+    `INSERT INTO login_codes_e2e_plain (email, code, purpose, created_at) VALUES (?, ?, ?, ?)`,
+    [email, code, purpose, stampMinutesAgo(0)]
+  );
+}
+
 export async function saveLoginCode(
   email: string,
   code: string,
@@ -2012,6 +2038,8 @@ export async function saveLoginCode(
      VALUES (?, ?, ?, ?, 0, ?)`,
     [email, loginCodeDigest(email, code), purpose, stampMinutesAgo(-ttlMinutes), stampMinutesAgo(0)]
   );
+  // 摘要仍是唯一真值：镜像表只在 e2e 开关下额外写明文，不影响 consumeLoginCode 的校验路径
+  await writePlainLoginCodeForE2e(email, code, purpose);
 }
 
 export async function consumeLoginCode(

@@ -17,7 +17,8 @@ test("推送设置页：规则区与浏览器推送入口可见", async ({ page 
   await expect(page.getByRole("button", { name: "开启浏览器推送" })).toBeVisible();
   // 关闭入口必须和开启入口一起存在，否则用户只能去浏览器设置里盲关
   await expect(page.getByRole("button", { name: "关闭浏览器推送" })).toBeVisible();
-  await expect(page.getByText(/删掉最后一条会恢复全量/)).toBeVisible();
+  // 「规则」后接 `?` 兼容新旧文案（旧：删掉最后一条会恢复全量；新：删掉最后一条规则?会恢复全量）
+  await expect(page.getByText(/删掉最后一条规则?会恢复全量/)).toBeVisible();
   // 删掉「站长通道」告知文案即视为回归：默认配置下不告知会让订阅静默失效
   await expect(page.getByText(/需站长在后台启用 Web Push 通道/)).toBeVisible();
 });
