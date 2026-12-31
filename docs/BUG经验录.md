@@ -8278,3 +8278,31 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 165.9 残量
 
 - ING-01/02 推送通道级与用户级合并「先查后发」跨容器竞态（蓝绿双容器，触发面窄）；ING-05 official-rank-publish 跨进程 marker（文件在飞）；OPS-05 huodong-sync --apply 无 pre-apply 备份；OPS-06 health-cron ntfy 失败吞掉（deploy/ 不随 CD）；WEB-04 增量流不滤 is_ad 与首屏口径一致待产品定；SEC-01 匿名订阅偏好回显属在册「endpoint 即能力凭证」同类。
+
+## 一百六十六、京东联盟三类活动（京享红包/超补爆品/奖励活动）接入 /huodong：poolId=11、goodsReq 键与 403 权限边界（2026-12-31）
+
+### 166.1 背景与结论
+- 需求：用户给出京东联盟后台「我要推广」三类活动截图（奖励活动/超补爆品/京享红包），问能否参与、能否转链产生收益并归类到活动页。结论：京享红包与超补爆品可全自动接入；奖励活动列表 API 需申请权限，先走人工链接通道。全部三类均可产生可结算推广链（union-click），佣金维度照旧不外显（对齐第 164 章官方热榜改版口径）。
+- 实现（提交 0461d11，4 文件 +500/-11）：src/lib/huodong-sync.ts 接入三条来源 + tests/huodong-sync.test.ts 追加用例（19→21）+ docs/features/huodong.md 与 docs/人工待办.md（J1 待人工申请）。契约 artifacts/agent-tasks/jd-three-20261231/（4 份，validate --dir failed=0）。
+- 生产：CD 部署 0461d11（DEPLOY_OK window=105s，五路 CI/Docker/E2E/Security/CD 同 SHA 全绿）；容器内 huodong-sync dry-run 京东 fetched=24/converted=24（含 10 条超补爆品）、--apply upserted 24+1；库内 auto-huodong:* 25 行、jd-chao 10 行全 official=1 is_active=1；公网 /huodong 渲染通过（券后价 ¥999/¥499/¥322…）。
+
+### 166.2 三类活动的真实 API 契约（生产只读探针实测）
+- 京享红包：`jd.union.open.activity.query` poolId=11（官方推广攻略口径，公开枚举表只列 1/2/6）。非大促期网关返回业务 code=1002003「未查询到数据」——必须特判为空列表成功（不进 skipped、不报错），否则非大促期每轮同步都记 skipped 噪音。大促期返回形态与 pool 1/2 完全一致，走同一转链链路（活动链接经 promotion.common.get 转 union-click 已实证）。
+- 超补爆品：`jd.union.open.goods.jingfen.query`，**请求体键是 `goodsReq` 不是 `goodsReqDTO`**——goodsReqDTO 三种变体（含 pageParam、sort）全部业务 code=400 参数错误；`goodsReq={eliteId:12254,pageIndex,pageSize,sortName:"commissionShare",sort:"desc"}` code=200 返回真实数据。字段：item.skuName（顶层）、item.materialUrl（jingfen.jd.com/detail/…）、item.priceInfo.lowestPrice、item.commissionInfo.commissionShare/commission、item.itemId（skuId=null，key 用 itemId||sha1(materialUrl)）。materialUrl 经 promotion.common.get（sceneId=1）转 union-click 实测 code=200。响应无活动起止时间，展示窗口统一取同步时刻起 24h，SKU 掉出补贴池后自然过期。复用 official-rank.ts 的 buildJdJingfenParams/parseJdOfficialRank（该模块 import 链无 db.ts，node 直跑安全）。
+- 奖励活动：`jd.union.open.activity.bonus.query` 生产实测 code=403「无访问权限」【需申请】（order.bonus.query 门槛更高：每日奖励订单>5000 单）。本轮不接；人工从联盟后台复制活动链接进 `JD_ACTIVITY_URLS`（与 TB_ACTIVITY_URLS 同格式），转链后行键 auto-huodong:jd-man:<sha1(url)前16>，7 天 TTL；获批后升级全自动（docs/人工待办.md J1）。
+
+### 166.3 实现要点与不变量
+- 默认池 [1,2]→[1,2,11]：HUODONG_SYNC_JD_POOL_IDS 未配置的生产环境立即生效 poolId=11；env 显式配置（如 1,2,6）会覆盖默认值——改默认值时必须核对生产 env 是否有覆盖。
+- HUODONG_SYNC_JD_CHAOBU_MAX（默认 10、0 关闭、clamp 0..50）既是开关也是条数上限：jingfen 候选按佣金比例降序 slice(0,N) 再逐条转链（Validator 抓出「只当开关没截断」的规格偏离后修正）。
+- 超补爆品行标题带「京东超补爆品｜」前缀（截 60 补…），利益点行只含价格（券后价 lowestCouponPrice 优先，否则补贴价 lowestPrice），**绝不写佣金比例**；platformName 恒「京东」保证 /huodong 分类命中；upsert 不变量不变（只写 auto-huodong:*、official 恒 1、绝不更新 is_active/official/color）。
+
+### 166.4 验证与多角色
+- 本地：typecheck 绿、lint 0 errors、huodong-sync 21/21；全量 npm test 1250/1251——唯一失败是他方并发会话未注册的 tests/eng-perf-web-huodong.test.ts（其 tryLock WIP，随后该会话自行修复并在 47973d2 提交），非本轮范围。
+- 独立 Validator 3 次变异全红并逐字节恢复（1002003 特例、佣金注入、key 前缀），并抓出 3 个盲区（CHAOBU_MAX 未截断/券后价分支无覆盖/jd-man 哈希无硬编码断言）全部修复后 21/21。
+- 并发会话共享文件实践：huodong-sync.ts 同时含他方 tryLock/节流 hunks——按「只提交自己 hunk」用 git plumbing（hash-object → 临时 index read-tree HEAD → update-index → write-tree → commit-tree → CAS update-ref）构建仅含本轮 4 文件的提交，不碰共享 index、不动工作树；他方会话随后在 0461d11 之上提交其 hunks（47973d2，祖先校验通过）。
+- 上线后验收三件套：容器 dry-run 核对 skipped 为空、--apply 落库后 SQL 统计键前缀行数、公网 grep 渲染计数（40 = 10 行 × 标题+内容）。
+
+### 166.5 残量与边界
+- 奖励活动全自动待人工申请 bonus.query 权限（人工待办 J1）；京享红包仅大促期有数据（下一次大促观察 poolId=11 返回与转链）。
+- 超补爆品 24h TTL 依赖每 360 分钟同步滚动；若同步长期失败行会整批过期下线（fail-safe 方向正确）。
+- 佣金维度：三类来源均无结算级佣金明细，收益核对仍走 order.row.query / 效果报表（official-rank 同口径）。
