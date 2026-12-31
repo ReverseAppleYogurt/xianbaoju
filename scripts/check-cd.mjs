@@ -78,9 +78,10 @@ const ROLLBACK_TAG_NEEDLE = "docker tag ciying-xianbao:rollback ciying-xianbao:l
 // #63 (2026-12-31)：cron 锚点守卫与回滚隔离——queue 滞留旧包不得造成降级部署。
 const STALE_DIR_NEEDLE = 'STALE_DIR="$STATE_DIR/stale-packages"';
 const STALE_MV_NEEDLE = 'mv "$PKG" "$STALE_DIR/"';
-const ANCHOR_SHA_PARSE_NEEDLE = "ANCHOR_SHA=$(sed -n 's/^HEAD=//p' \"$APP_DIR/.deploy-anchor\"";
+const ANCHOR_SHA_PARSE_NEEDLE =
+  "ANCHOR_SHA=$(sed -n 's/^HEAD=//p' \"$APP_DIR/.deploy-anchor\" 2>/dev/null | awk '{print $1}' || true)";
 const ANCHOR_AT_PARSE_NEEDLE =
-  "ANCHOR_AT=$(sed -n 's/^DEPLOYED_AT_UTC=//p' \"$APP_DIR/.deploy-anchor\"";
+  "ANCHOR_AT=$(sed -n 's/^HEAD=.* DEPLOYED_AT_UTC=\\([^ ]\\{1,\\}\\).*/\\1/p' \"$APP_DIR/.deploy-anchor\" 2>/dev/null | head -n 1 || true)";
 const ANCHOR_EQ_NEEDLE = '[ "$name_sha" = "$ANCHOR_SHA" ]';
 const ANCHOR_MTIME_NEEDLE = 'stat -c %Y "$PKG"';
 const ANCHOR_LT_NEEDLE = '-lt "$anchor_epoch"';

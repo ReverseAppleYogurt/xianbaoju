@@ -1,6 +1,6 @@
 import path from "node:path";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 
@@ -11,7 +11,8 @@ import { fileURLToPath } from "node:url";
  *   1) 执行 --self-test 并把被捕获的用例数转成 check-guards.mjs 可核验的计数格式；
  *   2) #63 (2026-12-31)：对判定器本体做源码级变异（删 windowVerdict 的
  *      superseded-anchor 分支 / 把 skip 改回 reject / 翻转 runWindowMode 的
- *      反向祖先探测方向），被变异的副本必须让 --self-test 或真实 --window 变红。
+ *      反向祖先探测方向 / 把 ANCHOR_AT 解析断言回退为旧行首形式），
+ *      被变异的副本必须让 --self-test 或真实 --window 或全量检查变红。
  */
 const here = path.dirname(fileURLToPath(import.meta.url));
 const checker = path.join(here, "check-cd.mjs");
@@ -121,6 +122,74 @@ try {
   record("window-live-probe", false, `live 窗口测试环境失败：${err.message}`);
 } finally {
   if (repo) rmSync(repo, { recursive: true, force: true });
+}
+
+// 4) #63 fix2 变异④：把 check-cd.mjs 的 ANCHOR_AT 解析断言回退为旧行首形式
+//    `s/^DEPLOYED_AT_UTC=//p`（真实锚点是单行 `HEAD=... DEPLOYED_AT_UTC=...`，
+//    该形式永远匹配不到）→ 其余断言不变，判定器必须因 deploy-cron-anchor-guard
+//    找不到新解析 needle 而非 0 退出。
+{
+  const tmp = path.join(here, "check-cd.negative.tmp-anchor-at.mjs");
+  try {
+    writeFileSync(
+      tmp,
+      checkerSrc.replace(
+        "sed -n 's/^HEAD=.* DEPLOYED_AT_UTC=\\\\([^ ]\\\\{1,\\\\}\\\\).*/\\\\1/p'",
+        "sed -n 's/^DEPLOYED_AT_UTC=//p'"
+      ),
+      "utf8"
+    );
+    const bad = spawnSync(process.execPath, [tmp], { encoding: "utf8" });
+    record(
+      "mutation-anchor-at-parse-reverted",
+      bad.status !== 0,
+      `变异后退出码=${bad.status}（必须非 0）`
+    );
+  } finally {
+    rmSync(tmp, { force: true });
+  }
+}
+
+// 5) #63 fix3 变异⑤：从 scheduled-deploy.sh 副本去掉 ANCHOR_SHA/ANCHOR_AT
+//    赋值行尾的 || true（锚点文件缺失时 set -euo pipefail 会让解析管道非零
+//    退出并使脚本直接 exit 2，违背守卫注释「锚点缺失按无守卫处理 fail-open」）
+//    → 判定器的两条解析 needle 不再匹配，check-cd.mjs 全量检查必须红。
+{
+  const deploySrc = readFileSync(path.join(here, "..", "deploy", "scheduled-deploy.sh"), "utf8");
+  const mutated = deploySrc
+    .replace(" | awk '{print $1}' || true)", " | awk '{print $1}')")
+    .replace(" | head -n 1 || true)", " | head -n 1)");
+  const stripped =
+    mutated !== deploySrc &&
+    mutated.split("|| true)").length === deploySrc.split("|| true)").length - 2;
+  const tmp = mkdtempSync(path.join(tmpdir(), "xbj-cd-negative-fix3-"));
+  try {
+    mkdirSync(path.join(tmp, "scripts"), { recursive: true });
+    mkdirSync(path.join(tmp, "deploy"), { recursive: true });
+    mkdirSync(path.join(tmp, ".github", "workflows"), { recursive: true });
+    writeFileSync(path.join(tmp, "scripts", "check-cd.mjs"), checkerSrc, "utf8");
+    writeFileSync(
+      path.join(tmp, ".github", "workflows", "cd.yml"),
+      readFileSync(path.join(here, "..", ".github", "workflows", "cd.yml"), "utf8"),
+      "utf8"
+    );
+    writeFileSync(
+      path.join(tmp, "deploy", "cd-sudoers.conf"),
+      readFileSync(path.join(here, "..", "deploy", "cd-sudoers.conf"), "utf8"),
+      "utf8"
+    );
+    writeFileSync(path.join(tmp, "deploy", "scheduled-deploy.sh"), mutated, "utf8");
+    const bad = spawnSync(process.execPath, [path.join(tmp, "scripts", "check-cd.mjs")], {
+      encoding: "utf8",
+    });
+    record(
+      "mutation-anchor-parse-tail-stripped",
+      stripped && bad.status !== 0,
+      `去掉 || true 后退出码=${bad.status}（必须非 0）`
+    );
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
 }
 
 console.log(`结果: ${passed.length}/${total.length} 被正确捕获`);

@@ -87,8 +87,8 @@ MANIFEST="${PKG%.tar.gz}.manifest"
 # 正常部署），不放宽 manifest/HMAC/磁盘/链接等任何其他校验。
 name_sha=$(basename "$PKG" .tar.gz | sed 's/^xianbaoju-//')
 if [ "${1:-}" != "--now" ]; then
-  ANCHOR_SHA=$(sed -n 's/^HEAD=//p' "$APP_DIR/.deploy-anchor" 2>/dev/null | awk '{print $1}')
-  ANCHOR_AT=$(sed -n 's/^DEPLOYED_AT_UTC=//p' "$APP_DIR/.deploy-anchor" 2>/dev/null | awk '{print $1}')
+  ANCHOR_SHA=$(sed -n 's/^HEAD=//p' "$APP_DIR/.deploy-anchor" 2>/dev/null | awk '{print $1}' || true)
+  ANCHOR_AT=$(sed -n 's/^HEAD=.* DEPLOYED_AT_UTC=\([^ ]\{1,\}\).*/\1/p' "$APP_DIR/.deploy-anchor" 2>/dev/null | head -n 1 || true)
   anchor_stale=0
   # 条件 A：包 SHA 与锚点 HEAD 相同 = 已部署过。
   if [ -n "${ANCHOR_SHA:-}" ] && [ "$name_sha" = "$ANCHOR_SHA" ]; then
