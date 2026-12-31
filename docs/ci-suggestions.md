@@ -1039,3 +1039,11 @@
 - 根因层级：流程（行为类修复没有断言锚，只测 happy path）。
 - 建议脚本/测试：tests 追加三个低成本断言并经 migrations-expiry 入口挂载——① backfill-price-flag --apply 后 backupPath 文件 mode 为 0600（可用临时目录库实测）；② affiliate-backfill mock 写失败后 process.exitCode=1；③ unsubscribe / subscribe-confirm 路由在限流桶打满后返回 429（可直接调用 route handler 或源码契约锚定 rateLimit 调用点）。
 - 豁免风险：低；均为行为断言，不改严格度、不放宽既有用例。
+
+## #67 CI 建议单：并发会话写经验文档必须基于最新 origin/master blob 完整提取（同类事故第三次：章标题回退 + 三章被覆盖丢失）
+
+- 复发问题：第 3 次（2026-12-31）。① 第一次：d9063f9 经 Git Data API 推送覆盖并发会话第 166 章（教训记 167.7）；② 第二次：f2d830b 临时目录缺 docs/features/*，experience-index --write 把索引功能地图 16 行清空（8fc45ff 恢复）；③ 第三次：d9c2304 基于陈旧 BUG经验录 blob 提交，回退 a42fc7a 的第 164 章标题修复，并整章覆盖丢失三章：第 166 章（京东联盟三类活动）、第 167 章（第五轮全局工程管理）、第 168 章（采集内容自动化去重）。aff32d1 恢复了 164/167/京东三类活动（重编号 168），但第 168 章采集内容自动化去重仍缺失，由本提交从 8fc45ff 恢复并重编号 169。
+- 已复发次数 / 涉及文件：3 次；所有多会话并发的 BUG经验录 / EXPERIENCE-INDEX / ci-suggestions 写入与推送。
+- 根因层级：流程（改大文档的会话不先 fetch/不从 origin/master 的 blob 提取，本地陈旧副本直接覆盖；推送后无「既有内容未被删除」断言）。
+- 建议约束：① 改 BUG经验录/ci-suggestions 前必须 git fetch 并以 origin/master 的 blob 为底稿合并，不得用本地陈旧副本覆盖；② 推送前断言：本次 diff 对这两份文档只允许新增行 + 明确列出的修改行（出现其他删除行即中止）；③ 推送后核对末章章号不小于远端推送前末章。可落成 scripts/check-experience-append-only.mjs 挂入 verify / CI（新增 block 规则由人类落地）。
+- 豁免风险：刻意删章（如归档重编号）需在提交信息显式声明并走人工确认；护栏只拦截「无声明的内容丢失」。
