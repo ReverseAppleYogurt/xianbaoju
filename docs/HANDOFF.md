@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=6b25ddd branch=wt-antiscrape-20261231 generated=2026-12-31T10:25:58.717Z -->
-- 采集时间：`2026-12-31T10:25:58.717Z`
-- 采集时 HEAD：`6b25ddd`（分支 `wt-antiscrape-20261231`，上游 `未设置`）
-- 工作树：4 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/features/README.md、?? docs/features/anti-scrape.md）
+<!-- head=62a5da1 branch=HEAD generated=2026-12-31T10:38:28.303Z -->
+- 采集时间：`2026-12-31T10:38:28.303Z`
+- 采集时 HEAD：`62a5da1`（分支 `HEAD`，上游 `未设置`）
+- 工作树：3 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md）
 - 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
+  - `62a5da1` 2026-12-31 18:34:40 +0800 fix(guard): self-test 末行补可核验计数格式，过 check-guards 元守卫
+  - `7e55790` 2026-12-31 18:27:25 +0800 docs(anti-scrape): 第171章防采集加固——公开API nginx限流+fail2ban封禁链，验证码判定不加
+  - `12dffdc` 2026-12-31 18:15:23 +0800 feat(guard): 经验文档 append-only 门禁接入 CI（#67 落地）
+  - `852ef1c` 2026-12-31 17:44:01 +0800 chore(constraints): trustRootApprovals 审批条目——#67 经验文档 append-only 门禁（先于判定器改动）
   - `6b25ddd` 2026-12-31 09:28:14 +0000 docs(handoff): 刷新至合并提交
-  - `340d4a4` 2026-12-31 09:24:45 +0000 docs(experience): restore ch169 (auto-dedupe) + suggestion #67 dropped by 9bea5e51 push built on stale remote - 9bea5e51 tree was based on aff32d17 while remote had advanced to fe7f7f4 (ch169 restore + #67);   take fe7f7f4 docs blobs verbatim (BUG经验录 / EXPERIENCE-INDEX / ci-suggestions), zero body edits - test-assertion fix from 9bea5e51 (official-rank-publish return body) already present on master and kept
-  - `9bea5e5` 2026-12-31 09:22:19 +0000 fix(tests): update stale worker-route return-body contract assertion (autoDedupe wired in 98e8b03) - official-rank-publish.test.ts asserted the pre-autoDedupe return body; surfaced now that   docs checks pass again (earlier CI runs failed at buglog-subsections before reaching tests) - semantic-equivalent update per repo precedent for legal return-body extension; officialRank   still asserted present; full suite 165+1265 green locally
-  - `fe7f7f4` 2026-12-31 17:16:13 +0800 docs(experience): 恢复被 d9c2304 覆盖丢失的采集去重章（168→169）+ #67 建议单 + 索引重生
-  - `aff32d1` 2026-12-31 09:12:34 +0000 docs(experience): restore ch164 standard heading + ch167 (round-5) + ch168 (JD campaigns, renumbered) clobbered by d9c2304 stale blob; index/handoff refresh - d9c2304 carried a stale BUG经验录 blob: it reverted a42fc7a heading fix (buglog-subsections CI red again) and silently dropped ch167 (round-5 eng-perf) and the JD-campaigns chapter - restore: 164 heading normalized (no body change); ch167 restored verbatim + 167.7 afterword noting second recurrence; JD campaigns renumbered 166->168 and appended; dedupe ch166 untouched - experience-index --write (159 chapters/65 suggestions) + handoff refresh - docs checks: buglog-subsections/suggestions/line-refs OK (artifact-refs 128 missing are the known pre-existing backlog, skipped in CI clean checkout)
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->

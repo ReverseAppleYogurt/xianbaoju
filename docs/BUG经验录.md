@@ -8498,3 +8498,35 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 171.7 一句话
 
 > 真人验证码打不了爬虫（不执行 JS）、更不能打死 RSS 客户端；公开读接口的等效防线是 nginx 逐端点 zone + fail2ban 封禁链，配置改完必须用「阳性对照 + 突发探针 + 冷却单发」三步证伪，插错 server 块的唯一报应就是探针全 200。
+## 一百七十二、经验文档 append-only 门禁落地：声明闸、章标题全保留与末章号不回退的三道独立判据（2026-12-31）
+
+### 172.1 动机与三次事故链
+- 同类事故已复发 3 次（#67 建议单）：① `d9063f9` 经 Git Data API 推送覆盖并发会话的第 166 章；② `f2d830b` 临时目录缺 docs/features/*，experience-index --write 把索引功能地图 16 行清空（`8fc45ff` 恢复）；③ `d9c2304` 基于陈旧 BUG经验录 blob 提交，整章覆盖丢失三章并回退第 164 章标题修复（`fe7f7f4`/`aff32d1`/`340d4a4` 逐一恢复）。
+- 流程层根因：改大文档的会话不先 fetch、不从 origin/master 的 blob 提取底稿，推送后也没有「既有内容未被删除」的断言。#67 建议的「落成 check 脚本挂入 CI」经用户 2026-12-31 回复「按建议继续」批准落地。
+- 落地顺序延续坑「审批先于判定器」：审批条目提交 `852ef1c`（trustRootApprovals 覆盖新判定器/check-diff-scope/.negative/ci.yml，expiresAt 2027-12-31）先行入库，实现提交 `12dffdc` 随后：scripts/check-experience-append-only.mjs（470 行）+ ci.yml 新 step + check-diff-scope.mjs trustFiles +2 行 + check-diff-scope.negative.mjs +45 行（既有 54 用例零删改），共 4 文件 +527。
+
+### 172.2 判定规则与豁免校准
+- 判定器吃 `--base <sha>`，对 BASE..HEAD 净 diff 逐文件算删除行，共四条规则：
+- 规则 1（声明闸）：docs/BUG经验录.md 与 docs/ci-suggestions.md 的非标题删除行必须由提交信息 trailer `AppendOnly-Allow: <仓库相对路径>=<允许删除行数>` 声明，按文件求和 declared>=actual 才放行；声明了不受保护路径或格式非法直接 FAIL。
+- 规则 2（章标题全保留）：章标题集合全保留，按「去序号前缀后的标题文本」比对，支持 166→168 这类重编号。
+- 规则 3（末章号不回退）：BUG经验录 末章号经 cnToArabic 折算后不得小于基线末章号（上限 0-999，与 check-docs-structure 同口径）。
+- 规则 4（ci-suggestions 编号全保留）：`## #N` 一个都不能丢。
+- 豁免集是校准出来的：BUG经验录 的章标题与 `### N.M` 小节标题豁免（重编号免声明）——`71204a7` 一次合法提交重编号了 6 行小节标题，若无豁免就会假红；ci-suggestions 只豁免 `## #N` 一类。
+- SKIP 语义（fail-open）：`--base` 缺失、净 diff 全 0、diff 解析失败 → exit 0；受保护文件在基线不存在 → 跳过该文件。clean checkout 场景与 check-docs-structure 同样 SKIP，由 fail-closed 门禁兜底（见 172.3）。
+
+### 172.3 CI 接线与 fail-open 面
+- ci.yml 新 step「经验文档 append-only 门禁」，插在经验索引门禁之后；DIFF_BASE_SHA 与既有门禁同源注入，不引入新的 secrets 或安全锚点。
+- check-diff-scope.mjs trustFiles 纳入新判定器（审批条目 `852ef1c` 已覆盖）；check-diff-scope.negative.mjs 追加「无审批纳 trustFile」「有审批纳 trustFile」2 条负测。
+- fail-open 面的兜底分工：SKIP 只发生在「无法判定」时；「不该改的文件被改」由 check-diff-scope 写路径白名单拦，「章号/小节结构坏了」由 check-docs-structure 拦，两者都 fail-closed。
+- 自测：`node scripts/check-experience-append-only.mjs --self-test` 内置 10 条用例（5 GOOD/5 BAD）全绿，无需真实 git 仓库即可冒烟判定器。
+
+### 172.4 变异证伪与历史复现矩阵
+- 独立 Validator 对判定器做 5 次变异证伪，全部变红并逐字节恢复：① 关章标题保留 → self-test 红；② 关声明闸 → `98e8b03` 从 FAIL 转 PASS（证明闸有牙）；③ 关末章号检查 → self-test 红；④ 组合关闭规则 1+3+4 → `d9c2304` 从 FAIL 转 PASS（证明三条规则各自独立命中同一事故，缺一不可）；⑤ ci.yml 去掉 --base 注入 → 触发 SKIP 面 demo（fail-open 不掩盖接线错误，由白名单兜底的边界成立）。
+- 历史复现矩阵（拿真实事故提交当测试集）：`d9063f9`→FAIL（丢第 166 章）；`d9c2304`→FAIL（丢 3 章 + 末章号回退）；`9bea5e5`→FAIL（丢第 169 章 + #67）；`3d19f56`/`a42fc7a`→PASS；`71204a7`→PASS（166→167 重编号，小节标题豁免生效）；`98e8b03`→FAIL（1 行正文改写无声明——属设计行为，见 172.5 判据②）。
+
+### 172.5 可迁移判据与残量
+- ① 守卫要多道独立判据：`d9c2304` 同时命中声明闸、末章号回退、建议单丢失三条规则——单点判据可能被一次覆盖事故绕过，多道独立判据才能让「部分失效」仍报警（Validator 组合变异证实）。
+- ② 「合法改写」今后必须带声明：`98e8b03`/`72c46aa` 这类 1 行正文勘误，今后要在提交信息加 `AppendOnly-Allow: docs/BUG经验录.md=1`，把「我以为合法」变成「我声明了」；章标题与小节标题重编号免声明是校准出的豁免面，不是漏洞。
+- ③ fail-open 只能用于「无法判定」，且必须有相邻 fail-closed 门禁兜底；本判定器与 check-docs-structure 两个 SKIP 语义门禁，共同依赖 check-diff-scope 写路径白名单闭环。
+- ④ 消化中文序号必须与既有门禁同一套折算（cnToArabic 0-999），两套口径漂移就会互相假红/假绿。
+- 残量：cnToArabic 上限 999 章是远期限制；声明机制生效前的历史 body 改写提交不会被追溯；SKIP 面依赖 check-diff-scope 与 check-docs-structure 持续 fail-closed。

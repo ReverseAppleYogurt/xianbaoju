@@ -1047,3 +1047,4 @@
 - 根因层级：流程（改大文档的会话不先 fetch/不从 origin/master 的 blob 提取，本地陈旧副本直接覆盖；推送后无「既有内容未被删除」断言）。
 - 建议约束：① 改 BUG经验录/ci-suggestions 前必须 git fetch 并以 origin/master 的 blob 为底稿合并，不得用本地陈旧副本覆盖；② 推送前断言：本次 diff 对这两份文档只允许新增行 + 明确列出的修改行（出现其他删除行即中止）；③ 推送后核对末章章号不小于远端推送前末章。可落成 scripts/check-experience-append-only.mjs 挂入 verify / CI（新增 block 规则由人类落地）。
 - 豁免风险：刻意删章（如归档重编号）需在提交信息显式声明并走人工确认；护栏只拦截「无声明的内容丢失」。
+- **当前状态**：2026-12-31 用户「按建议继续」批准落地；审批条目 852ef1c 先行入库，实现提交 12dffdc（判定器+ci.yml step+trustFiles/负测；Validator 5 次变异证伪、self-test 10/10、三事故提交复现红）；62a5da1 修正 self-test 计数格式过 check-guards 元守卫；残量：fail-open 面由既有 fail-closed 门禁兜底、cnToArabic 0-999、历史 body 改写提交今后需 AppendOnly-Allow 声明。
