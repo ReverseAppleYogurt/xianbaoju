@@ -9,13 +9,19 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
+import { register } from "node:module";
 import { fileURLToPath } from "node:url";
 
 import { MIGRATIONS, runMigrations } from "../src/lib/migrations.ts";
 import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "../src/lib/schema.ts";
 import { openDatabase, type SqlJsCompat } from "../src/lib/sqlite-driver.ts";
 import type { Database } from "sql.js";
+
+// PERF-D 要真实调用 listPosts（走 getStore/queries.ts 全链路）：src/ 内部 import 不带扩展名，
+// 测试进程补一个 .ts 解析钩子（与 queries.test.ts 同款，register 全局仅影响本测试进程）。
+register("./support/loader.mjs", import.meta.url);
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const INDEX_NAME = "idx_stat_events_kind_time";
@@ -309,4 +315,232 @@ test("PERF-B：v38 guard 命中的半状态老库漏建 idx_login_codes_purpose�
     "索引列序必须为 email, purpose, used, expires_at"
   );
   legacy.close();
+});
+
+/* PERF-C：相似帖召回 idx_posts_source 重建 + 平台下拉 idx_posts_status_platform
+ * （2026-12-31 生产 50 万行慢查询治理；全部为新增断言，不放宽旧断言）。
+ * queries.ts 的 DISTINCT platform 本次未改写 SQL：本机建库验证规划器已自动改选
+ * idx_posts_status_platform，故这里同时守住「索引存在 + EXPLAIN 命中 + 无 TEMP B-TREE」，
+ * 防止未来索引定义漂移让 DISTINCT 静默退回 TEMP B-TREE。 */
+const SOURCE_INDEX_REBUILD_DEF =
+  /DROP INDEX IF EXISTS idx_posts_source;\s*CREATE INDEX IF NOT EXISTS idx_posts_source ON posts\s*\(\s*source_name\s*,\s*status\s*,\s*id DESC\s*\)/i;
+const STATUS_PLATFORM_INDEX = "idx_posts_status_platform";
+const STATUS_PLATFORM_INDEX_DEF =
+  /CREATE INDEX IF NOT EXISTS idx_posts_status_platform ON posts\s*\(\s*status\s*,\s*platform\s*\)/i;
+const PARTIAL_PLATFORM_INDEX_DEF =
+  /CREATE INDEX IF NOT EXISTS idx_posts_platform ON posts\s*\(\s*platform\s*\)\s*WHERE status = 'published' AND platform <> ''/i;
+
+const DISTINCT_PLATFORM_QUERY = `EXPLAIN QUERY PLAN
+  SELECT DISTINCT platform FROM posts
+  WHERE status = 'published' AND platform <> ''
+  ORDER BY platform ASC LIMIT 50`;
+// 与 getSourcePostTitles 同形（WHERE source_name=? AND status='published' ORDER BY id DESC LIMIT ?）
+const SIMILAR_TITLES_QUERY = `EXPLAIN QUERY PLAN
+  SELECT title FROM posts WHERE source_name = '源0' AND status = 'published'
+  ORDER BY id DESC LIMIT 800`;
+
+async function buildReadyDb(): Promise<SqlJsCompat> {
+  const db = buildDb();
+  await runMigrations(db as unknown as Database);
+  db.run("ALTER TABLE post_links ADD COLUMN is_broken INTEGER NOT NULL DEFAULT 0");
+  db.run("ALTER TABLE post_links ADD COLUMN checked_at TEXT NOT NULL DEFAULT ''");
+  db.raw.exec(POST_DEFAULTS_INDEX_SQL);
+  return db;
+}
+
+function seedPosts(db: SqlJsCompat, count: number) {
+  db.run("INSERT INTO channels (slug, name, prefix, color) VALUES ('c1', '频道1', '[1]', '#000')");
+  for (let i = 0; i < count; i++) {
+    db.run(
+      "INSERT INTO posts (channel_id, title, platform, source_name, status, published_at, created_at) VALUES (1, ?, ?, ?, 'published', '2026-12-30 00:00:00', '2026-12-30 00:00:00')",
+      [`帖${i}`, i % 5 === 0 ? "jd" : "tb", `源${i % 50}`]
+    );
+  }
+}
+
+test("PERF-C：新库建出 idx_posts_status_platform 且平台下拉 DISTINCT 走它、无 TEMP B-TREE", async () => {
+  const schemaSrc = fs.readFileSync(path.join(ROOT, "src", "lib", "schema.ts"), "utf8");
+  assert.match(
+    schemaSrc,
+    STATUS_PLATFORM_INDEX_DEF,
+    "POST_DEFAULTS_INDEX_SQL 缺少 idx_posts_status_platform"
+  );
+  // 新索引是给 DISTINCT 兜底的全量索引；原部分索引必须保留（平台筛选等值路径仍靠它免回表）
+  assert.match(
+    schemaSrc,
+    PARTIAL_PLATFORM_INDEX_DEF,
+    "idx_posts_status_platform 不得取代部分索引 idx_posts_platform"
+  );
+
+  const db = await buildReadyDb();
+  seedPosts(db, 2000);
+
+  assert.ok(
+    indexNames(db, "posts").includes(STATUS_PLATFORM_INDEX),
+    "新库缺少 idx_posts_status_platform"
+  );
+  assert.ok(
+    indexNames(db, "posts").includes("idx_posts_platform"),
+    "部分索引 idx_posts_platform 必须保留"
+  );
+  assert.deepEqual(
+    indexColumns(db, STATUS_PLATFORM_INDEX),
+    ["status", "platform"],
+    "索引列序必须为 status, platform"
+  );
+
+  const plan = planText(db, DISTINCT_PLATFORM_QUERY);
+  assert.match(
+    plan,
+    /SEARCH posts USING COVERING INDEX idx_posts_status_platform \(status=\?\)/,
+    `平台下拉 DISTINCT 未走 idx_posts_status_platform：\n${plan}`
+  );
+  assert.doesNotMatch(plan, /USE TEMP B-TREE/, `DISTINCT 不得触发 TEMP B-TREE：\n${plan}`);
+  assert.doesNotMatch(plan, /SCAN posts\b/, `平台下拉 DISTINCT 不得全表/全索引扫描：\n${plan}`);
+  db.close();
+});
+
+test("PERF-C：idx_posts_source 重建为 (source_name, status, id DESC) 且相似帖召回走它", async () => {
+  const schemaSrc = fs.readFileSync(path.join(ROOT, "src", "lib", "schema.ts"), "utf8");
+  // 必须是 DROP+CREATE：同名索引列序变了，仅 IF NOT EXISTS 会保留旧 (source_name, id DESC) 定义永不升级
+  assert.match(
+    schemaSrc,
+    SOURCE_INDEX_REBUILD_DEF,
+    "POST_DEFAULTS_INDEX_SQL 缺少 idx_posts_source 的 DROP+CREATE 重建"
+  );
+
+  const db = await buildReadyDb();
+  seedPosts(db, 2000);
+  // 幂等复跑：DROP+CREATE 重复执行不得报错（生产每次启动都跑本段）
+  db.raw.exec(POST_DEFAULTS_INDEX_SQL);
+
+  assert.ok(indexNames(db, "posts").includes("idx_posts_source"), "重建后缺少 idx_posts_source");
+  assert.deepEqual(
+    indexColumns(db, "idx_posts_source"),
+    ["source_name", "status", "id"],
+    "重建后索引列序必须为 source_name, status, id DESC"
+  );
+
+  const plan = planText(db, SIMILAR_TITLES_QUERY);
+  assert.match(
+    plan,
+    /SEARCH posts USING INDEX idx_posts_source \(source_name=\? AND status=\?\)/,
+    `相似帖召回未走重建后的 idx_posts_source：\n${plan}`
+  );
+  assert.doesNotMatch(plan, /USE TEMP B-TREE/, `相似帖召回不得触发 TEMP B-TREE：\n${plan}`);
+  db.close();
+});
+
+/* PERF-D：listPosts count 半连接改写的守卫（2026-12-31 Validator BLOCK 的教训：
+ * COUNT 改写此前无任何测试守卫，带 slug 时外层 c.slug 无法解析导致频道页 500）。
+ * 语义红线：count 与原 INNER JOIN 口径完全一致（无 slug / 有 slug / 孤儿帖三种情况）。 */
+const PERF_D_SLUG_SUBQUERY_DEF =
+  /AND EXISTS \(SELECT 1 FROM channels c WHERE c\.id = p\.channel_id AND c\.slug = \?\)/;
+const PERF_D_COUNT_TEMPLATE = /SELECT COUNT\(\*\) AS c FROM posts p \$\{whereSql\}\s*\$\{/;
+
+test("PERF-D：COUNT SQL 文本契约——slug 只允许存在于 EXISTS 子查询内，外层不得出现 c.slug", () => {
+  const queriesSrc = fs.readFileSync(path.join(ROOT, "src", "lib", "queries.ts"), "utf8");
+  // slug 过滤锚定在 EXISTS 子查询里
+  assert.match(
+    queriesSrc,
+    PERF_D_SLUG_SUBQUERY_DEF,
+    "count 的 slug 过滤必须写成 EXISTS (SELECT 1 FROM channels c WHERE c.id = p.channel_id AND c.slug = ?)"
+  );
+  // count 模板 FROM posts p 后直接接 ${whereSql}，不得再拼 slugFilter（外层无 channels 别名，
+  // c.slug 会报 no such column，且会出现 2 个占位符只绑 1 个参数）
+  assert.match(
+    queriesSrc,
+    PERF_D_COUNT_TEMPLATE,
+    "count 模板结构漂移，请人工核对 slug 是否仍在 EXISTS 子查询内"
+  );
+  assert.doesNotMatch(
+    queriesSrc,
+    /SELECT COUNT\(\*\) AS c FROM posts p \$\{whereSql\}\$\{slugFilter\}/,
+    "count 查询不得携带 slugFilter（外层 c.slug 无法解析，且 slug 占位符会重复绑定）"
+  );
+  // items 查询仍由 JOIN 承载 slug 过滤（FEED_SELECT 需要 c.* 列）
+  assert.match(
+    queriesSrc,
+    /\$\{FEED_SELECT\} \$\{whereSql\}\$\{slugFilter\}/,
+    "items 查询的 slug 过滤（FEED_SELECT 后拼接 slugFilter）不得被移除"
+  );
+});
+
+test("PERF-D：带 slug 的 listPosts 真实跑通，count 与旧 INNER JOIN 口径一致（含孤儿帖）", async () => {
+  // 与 queries.test.ts 同款隔离：DB_PATH 指向 tmp 独立库，不写真实数据库
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zhxb-perf-d-"));
+  process.env.DB_PATH = path.join(tmpDir, "test.db");
+  const dbm = await import("../src/lib/db.ts");
+  const queries = await import("../src/lib/queries.ts");
+  try {
+    // 造数：频道 c1 三条已发布、频道 c2 两条已发布、channel_id=999 孤儿帖一条（两条口径都会排除）
+    const c1 = await dbm.insert(
+      "INSERT INTO channels (slug, name, prefix, color) VALUES ('c1', '频道1', '[1]', '#000000')"
+    );
+    const c2 = await dbm.insert(
+      "INSERT INTO channels (slug, name, prefix, color) VALUES ('c2', '频道2', '[2]', '#111111')"
+    );
+    const insertPost = (channelId: number, n: number) =>
+      dbm.insert(
+        `INSERT INTO posts (channel_id, title, content, source_name, source_url, platform, status,
+           is_pinned, is_ad, hot, pv, published_at, fingerprint, created_at)
+         VALUES (?, ?, '', 'perf-d', ?, '', 'published', 0, 0, 0, 0, '2026-12-31 00:00:00', ?, '2026-12-31 00:00:00')`,
+        [channelId, `帖${n}`, `https://example.com/pd${n}`, `fp-pd-${n}`]
+      );
+    for (let n = 1; n <= 3; n++) await insertPost(c1, n);
+    for (let n = 4; n <= 5; n++) await insertPost(c2, n);
+    await insertPost(999, 6);
+
+    // ① 带 slug：必须真实跑通（回归 2026-12-31 的 no such column: c.slug / 占位符数量错配）
+    const bySlug = await queries.listPosts({ slug: "c1" });
+    assert.equal(bySlug.total, 3, "slug=c1 的 count 应只含 c1 的三条");
+    const bySlug2 = await queries.listPosts({ slug: "c2" });
+    assert.equal(bySlug2.total, 2, "slug=c2 的 count 应只含 c2 的两条");
+    // ② 无 slug：孤儿帖不计入
+    const all = await queries.listPosts({});
+    assert.equal(all.total, 5, "无 slug 的 count 应排除孤儿帖（3+2，不含 channel_id=999）");
+    // ③ 与旧 INNER JOIN 口径逐项对照
+    const oldJoin = async (sql: string, p: unknown[] = []) =>
+      Number((await dbm.one<{ c: number }>(sql, p))?.c ?? 0);
+    assert.equal(
+      await oldJoin(
+        "SELECT COUNT(*) AS c FROM posts p JOIN channels c ON c.id = p.channel_id WHERE p.status = 'published' AND c.slug = 'c1'"
+      ),
+      bySlug.total,
+      "有 slug：EXISTS 与旧 INNER JOIN 口径不一致"
+    );
+    assert.equal(
+      await oldJoin(
+        "SELECT COUNT(*) AS c FROM posts p JOIN channels c ON c.id = p.channel_id WHERE p.status = 'published'"
+      ),
+      all.total,
+      "无 slug：EXISTS 与旧 INNER JOIN 口径不一致（孤儿帖处理漂移）"
+    );
+    assert.equal(bySlug.items.length, 3, "items 也应只含 c1 的帖子");
+  } finally {
+    await dbm.closeStore();
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+/* PERF-E：suggest 词典变化探测不走全表 COUNT（2026-12-31 漏点扫描 C1）。
+ * /api/suggest 每次请求（词典 10 分钟缓存之外）都会为「新增 ≥50 条则重建」启发式跑一次
+ * 计数；posts 是 INTEGER PRIMARY KEY (rowid)，MAX(id) 是 O(1)，COUNT(*) 在 50 万行上
+ * 是全表扫（~数百 ms）。该值只作变化探测，MAX(id) 前进 ≥50 等价于新增 ≥50 条。 */
+const PERF_E_SUGGEST_SRC = path.join(ROOT, "src", "lib", "suggest.ts");
+const PERF_E_COUNT_FULL_SCAN = /SELECT\s+COUNT\(\*\)\s+AS\s+c\s+FROM\s+posts\b/i;
+const PERF_E_MAX_ID_PROBE = /SELECT\s+COALESCE\(MAX\(id\),\s*0\)\s+AS\s+c\s+FROM\s+posts\b/i;
+
+test("PERF-E：suggest 词典探测不再用全表 COUNT(*)，改用 MAX(id) O(1) 探测", () => {
+  const src = fs.readFileSync(PERF_E_SUGGEST_SRC, "utf8");
+  assert.doesNotMatch(
+    src,
+    PERF_E_COUNT_FULL_SCAN,
+    "suggest.ts 不得再对 posts 跑全表 COUNT(*)（词典变化探测改走 MAX(id)）"
+  );
+  assert.match(
+    src,
+    PERF_E_MAX_ID_PROBE,
+    "suggest.ts 应含 SELECT COALESCE(MAX(id), 0) AS c FROM posts 的 O(1) 探测"
+  );
 });

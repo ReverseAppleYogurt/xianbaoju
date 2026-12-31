@@ -33,7 +33,13 @@ const g = globalThis as unknown as {
 
 /** 词频词典（标题 + 正文语料）：缓存 10 分钟，或新增 50 条以上就重建 */
 async function termDictionary(): Promise<Map<string, number>> {
-  const countRow = await one<{ c: number }>("SELECT COUNT(*) AS c FROM posts");
+  // MAX(id) 而非 COUNT(*)：id 是 INTEGER PRIMARY KEY，MAX 走 rowid O(1)，
+  // COUNT(*) 在 50 万行上是全表/全索引扫描（~数百 ms）且每个 /api/suggest 请求
+  // 都要执行一次。
+  // id 单调递增，MAX(id) 前进 ≥50 等价于新增 ≥50 条；删除（demo-purge 极低频）
+  // 会让 MAX(id) 不降、低估新增量，偏差只影响词典重建时机，不影响正确性。
+
+  const countRow = await one<{ c: number }>("SELECT COALESCE(MAX(id), 0) AS c FROM posts");
   const postCount = Number(countRow?.c ?? 0);
   const cachedDict = g.__zhxbSuggestDict;
   const fresh =

@@ -455,7 +455,15 @@ export const POST_DEFAULTS_INDEX_SQL = `
 -- 依赖 v11 迁移补列 ip_label，必须等 db.ts 跑完 runMigrations 再建（老库在 SCHEMA_SQL 阶段还没这列）
 CREATE INDEX IF NOT EXISTS idx_stat_events_ip_label ON stat_events (ip_label, created_at);
 CREATE INDEX IF NOT EXISTS idx_posts_channel_status ON posts(channel_id, status, is_pinned DESC, published_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS idx_posts_source ON posts(source_name, id DESC);
+-- 相似帖召回（getSourcePostTitles：WHERE source_name=? AND status='published' ORDER BY id DESC）
+-- 与按源统计（getSourcePostUrls）的索引：旧 idx_posts_source(source_name, id DESC) 不含 status，
+-- 规划器宁愿走 idx_posts_status_id 再逐行回表过滤 source_name（生产 50 万行实测 383-400ms）。
+-- 重建为 (source_name, status, id DESC)：两个等值条件直接进 SEARCH，ORDER BY id DESC 与索引序一致免排序。
+-- 这里用 DROP+CREATE 而非 IF NOT EXISTS：同名索引列序变了，IF NOT EXISTS 会保留旧定义永不升级；
+-- DROP 幂等（不存在则 no-op），首次启动重建一次，之后每次启动 DROP+CREATE 也只是重建同一结构。
+-- 本段在 runMigrations + ensureDefaults 之后执行，source_name/status/id 列必然已存在。
+DROP INDEX IF EXISTS idx_posts_source;
+CREATE INDEX IF NOT EXISTS idx_posts_source ON posts(source_name, status, id DESC);
 CREATE INDEX IF NOT EXISTS idx_links_checked ON post_links(checked_at);
 CREATE INDEX IF NOT EXISTS idx_links_broken ON post_links(is_broken, checked_at);
 CREATE INDEX IF NOT EXISTS idx_clicks_time ON link_clicks(created_at);
@@ -494,6 +502,13 @@ CREATE INDEX IF NOT EXISTS idx_posts_price_desc ON posts(status, is_pinned DESC,
 -- platform<>'' 的行才入索引，过滤条件直接进 SEARCH 免回表；platform 列 v11 已有，
 -- 本段在 runMigrations + ensureDefaults 之后执行，列必然已存在，老库幂等补建。
 CREATE INDEX IF NOT EXISTS idx_posts_platform ON posts(platform) WHERE status = 'published' AND platform <> '';
+-- 平台下拉 DISTINCT（getPlatforms：SELECT DISTINCT platform ... WHERE status='published'
+-- AND platform<>'' ORDER BY platform ASC）实测未选上面的部分索引，走了 idx_posts_status_id
+-- + TEMP B-TREE FOR DISTINCT（生产 50 万行 467-472ms）。非部分索引 (status, platform)：
+-- status 等值 + platform 去重/排序都能直接按索引序读，免 TEMP B-TREE；platform 一并留索引内免回表。
+-- 部分索引对规划器的可用性判断更挑剔（含 WHERE 子句需与查询条件匹配），这里刻意建全量索引兜底；
+-- 原部分索引保留不动（平台筛选等值路径仍受益，删掉会让筛选查询回表）。
+CREATE INDEX IF NOT EXISTS idx_posts_status_platform ON posts(status, platform);
 -- push_logs 按通道排查（后台推送日志按通道+状态过滤、created_at 倒序取最近）：
 -- channel_id/status 等值前缀 + created_at 排序，post_id 留在索引内免回表。
 CREATE INDEX IF NOT EXISTS idx_push_logs_channel_time ON push_logs(channel_id, status, created_at DESC, post_id);

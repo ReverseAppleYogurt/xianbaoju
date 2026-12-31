@@ -13,12 +13,6 @@ import { stamp, stampMinutesAgo } from "./format";
 import { isStorableImage } from "./post-images";
 import { isAllowedUrl } from "./allowlist.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
-import {
-  OFFICIAL_RANK_CHANNEL_SLUG,
-  OFFICIAL_RANK_SOURCE_NAME,
-  OFFICIAL_RANK_TOP_N,
-} from "./official-rank.ts";
-import { CJX8_SOURCE_EXCLUDE_SQL } from "./dedupe-cjx8.ts";
 import { rankByDiscount, type DiscountCandidate, type RankedDeal } from "./discount";
 import {
   lowPriceCandidatePredicate,
@@ -149,11 +143,6 @@ export async function listPosts(opts: {
   filters?: PostFilters;
   /** true = 连已过期的一起返回（归档/后台巡检用）；默认隐藏高置信过期帖 */
   includeExpired?: boolean;
-  /**
-   * true = 剔除 cjx8 官方接口源帖（机读出口专用：RSS / facts.json）。
-   * 页面列表不得开启——页面展示不受 cjx8 数据保护影响，只有批量机读出口剔除。
-   */
-  excludeCjx8?: boolean;
 }): Promise<{ items: FeedPost[]; total: number; page: number; pages: number }> {
   // 关键词进缓存键前先截断：否则 `/search?q=很长的串` 每个变体都会生成一个永不命中的键
   const q = (opts.q ?? "").trim().slice(0, 40);
@@ -162,7 +151,7 @@ export async function listPosts(opts: {
   // 相同语义的缓存，也与 listPostsUncached 的 OFFSET 口径保持同一真值。
   const page = Math.min(Math.max(1, Math.floor(opts.page ?? 1)), LIST_POSTS_MAX_PAGE);
   // 筛选维度必须进缓存键，否则「只看京东」和「全部」会命中同一份列表
-  const key = `posts:${opts.slug ?? ""}:${q}:${page}:${opts.pageSize ?? PAGE_SIZE}:${postFilterCacheKey(filters)}:${opts.includeExpired ? "all" : "live"}:${opts.excludeCjx8 ? "nc" : ""}`;
+  const key = `posts:${opts.slug ?? ""}:${q}:${page}:${opts.pageSize ?? PAGE_SIZE}:${postFilterCacheKey(filters)}:${opts.includeExpired ? "all" : "live"}`;
   return cached(key, 5_000, () => listPostsUncached({ ...opts, page, q, filters }));
 }
 
@@ -173,7 +162,6 @@ async function listPostsUncached(opts: {
   q?: string;
   filters?: PostFilters;
   includeExpired?: boolean;
-  excludeCjx8?: boolean;
 }): Promise<{ items: FeedPost[]; total: number; page: number; pages: number }> {
   const pageSize = opts.pageSize ?? PAGE_SIZE;
   const filters = opts.filters ?? EMPTY_FILTERS;
@@ -194,10 +182,9 @@ async function listPostsUncached(opts: {
     params.push(INVALID_HIDE_SCORE);
   }
 
-  if (opts.slug) {
-    where.push("c.slug = ?");
-    params.push(opts.slug);
-  }
+  // slug 是下面 where 里唯一引用 c 别名的条件（其余筛选全是 p.* 列）：count 查询不带
+  // JOIN channels（见下方注释），因此单独拎出，由 items / count 两条 SQL 各自承载同一语义。
+  const slugFilter = opts.slug ? " AND c.slug = ?" : "";
   if (opts.q) {
     const term = opts.q.trim().slice(0, 40);
     const match = buildMatchQuery(term);
@@ -294,12 +281,25 @@ async function listPostsUncached(opts: {
   }
   if (filters.coupon) where.push("p.coupon <> ''");
   if (filters.hideAds) where.push("p.is_ad = 0");
-  // cjx8 数据保护（2026-12-31）：机读出口不批量再出口 cjx8 官方接口源帖
-  if (opts.excludeCjx8) where.push(CJX8_SOURCE_EXCLUDE_SQL);
 
   const whereSql = `WHERE ${where.join(" AND ")}`;
+  // count 查询不用 JOIN channels：FEED_SELECT（items）需要 c.* 列，count 只用 JOIN 做过滤语义
+  // ——「channel_id 必须有对应频道（+ slug 命中）」。生产 50 万行实测该 JOIN 让规划器对每条
+  // published 帖逐行回表探测 channels（COUNT_PUBLISHED 394-533ms/600 行日志 56 次）。
+  // 改写为 EXISTS 半连接，计数与原 INNER JOIN 完全同口径（孤儿帖两条路径都会排除）。
+  // slug 过滤只允许出现在 EXISTS 子查询里（c.slug）：count 查询 FROM 里没有 channels，
+  // 外层引用 c.slug 会直接报 no such column；slug 命中即蕴含频道存在，无需再补存在性探测。
+  // 改写后规划器以 posts 为驱动表走 (status 前缀) 索引（本机 EXPLAIN 命中
+  // idx_posts_status_platform），channels 探测只发生在候选行上，不再与 50 万行 JOIN 逐行回表叠加。
+  // slug 参数放最后：两条 SQL 里 slug 占位符都在其余筛选占位符之后（items 里再往后是 LIMIT/OFFSET）。
+  if (opts.slug) params.push(opts.slug);
   const totalRow = await one<{ c: number }>(
-    `SELECT COUNT(*) AS c FROM posts p JOIN channels c ON c.id = p.channel_id ${whereSql}`,
+    `SELECT COUNT(*) AS c FROM posts p ${whereSql}
+     ${
+       opts.slug
+         ? "AND EXISTS (SELECT 1 FROM channels c WHERE c.id = p.channel_id AND c.slug = ?)"
+         : "AND EXISTS (SELECT 1 FROM channels c WHERE c.id = p.channel_id)"
+     }`,
     params
   );
   const total = Number(totalRow?.c ?? 0);
@@ -307,7 +307,7 @@ async function listPostsUncached(opts: {
   const pages = Math.min(LIST_POSTS_MAX_PAGE, Math.max(1, Math.ceil(total / pageSize)));
 
   const items = await all<FeedPost>(
-    `${FEED_SELECT} ${whereSql}
+    `${FEED_SELECT} ${whereSql}${slugFilter}
      ORDER BY ${postOrderBy(filters.sort)}
      LIMIT ? OFFSET ?`,
     [...params, pageSize, (page - 1) * pageSize]
@@ -316,7 +316,7 @@ async function listPostsUncached(opts: {
   return { items, total, page, pages };
 }
 
-/** 增量：比 since 更新的线报（用于 /api/feed 机读出口） */
+/** 增量：比 since 更新的线报（用于 SSE 降级轮询） */
 export async function listNewer(since: number, slug?: string, limit = PAGE_SIZE) {
   // 与列表同口径：已过期/自动判定失效的帖不再推给前端（补采的老帖常是过期内容）
   const where = [
@@ -324,8 +324,6 @@ export async function listNewer(since: number, slug?: string, limit = PAGE_SIZE)
     "p.id > ?",
     "(p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)",
     "p.invalid_score < ?",
-    // cjx8 数据保护（2026-12-31）：listNewer 唯一调用方是 /api/feed 机读出口，恒剔除 cjx8 源帖
-    CJX8_SOURCE_EXCLUDE_SQL,
   ];
   const params: unknown[] = [since, stamp(), INVALID_HIDE_SCORE];
   if (slug) {
@@ -427,110 +425,16 @@ export async function getRelated(postId: number, channelId: number, limit = 6) {
   );
 }
 
-/**
- * 「相关好物 · 广告」位（TbMaterialPicks）的数据源：官方热榜频道里
- * 京东 / 淘宝 / 拼多多三平台各自当前 TOP1..TOP3 的最新已发布帖（最多 3×3=9 条）。
- *
- * 口径：
- * - 只看 official-rank 频道、source_name=线报局 · 官方热榜、status=published，
- *   并沿用列表的过期/自动失效过滤（expires_at / invalid_score < INVALID_HIDE_SCORE）；
- * - 标题前缀 `...TOP<n>｜` 给出榜单名次（buildOfficialRankTitle 生成），rank 只取 1..TOP_N；
- * - 同一平台同一 rank 跨批次可能有多条（去重窗口内未重复的批次）：按 published_at、id 倒序
- *   先遇到的即最新一条；再去重窗口里被跳过的 rank 由上一批同名次兜底；
- * - 输出顺序固定为 京东 → 淘宝 → 拼多多，平台内 TOP1 → TOP3。
- */
-export type OfficialRankTopPick = {
-  id: number;
-  title: string;
-  platform: string;
-  price: number | null;
-  image: string;
-  rank: number;
-};
-
-export const OFFICIAL_RANK_PICK_PLATFORMS = ["京东", "淘宝", "拼多多"] as const;
-const OFFICIAL_RANK_PICK_CACHE_KEY = "official-rank:top3";
-const OFFICIAL_RANK_PICK_SCAN_LIMIT = 300;
-
-/** 从官方热榜标题前缀 `xxxTOP<n>｜...` 解析名次；解析不到或越界返回 0（调用方丢弃） */
-export function parseOfficialRankTitleRank(title: string): number {
-  const match = /TOP(\d+)[｜|]/.exec(typeof title === "string" ? title : "");
-  if (!match) return 0;
-  const rank = Number(match[1]);
-  if (!Number.isInteger(rank) || rank < 1 || rank > OFFICIAL_RANK_TOP_N) return 0;
-  return rank;
-}
-
-export async function getOfficialRankTopPicks(): Promise<OfficialRankTopPick[]> {
-  return cached(OFFICIAL_RANK_PICK_CACHE_KEY, 30_000, async () => {
-    const now = stamp();
-    const rows = await all<{
-      id: number;
-      title: string;
-      platform: string;
-      price: number | null;
-      image: string | null;
-    }>(
-      `SELECT p.id, p.title, p.platform, p.price, p.image
-         FROM posts p
-         JOIN channels c ON c.id = p.channel_id
-        WHERE c.slug = ? AND p.source_name = ? AND p.status = 'published'
-          AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)
-          AND p.invalid_score < ?
-          AND p.platform IN (?, ?, ?)
-        ORDER BY p.published_at DESC, p.id DESC
-        LIMIT ?`,
-      [
-        OFFICIAL_RANK_CHANNEL_SLUG,
-        OFFICIAL_RANK_SOURCE_NAME,
-        now,
-        INVALID_HIDE_SCORE,
-        ...OFFICIAL_RANK_PICK_PLATFORMS,
-        OFFICIAL_RANK_PICK_SCAN_LIMIT,
-      ]
-    );
-    const picked = new Map<string, Map<number, OfficialRankTopPick>>();
-    for (const row of rows) {
-      const rank = parseOfficialRankTitleRank(row.title);
-      if (!rank) continue;
-      const byRank = picked.get(row.platform) ?? new Map<number, OfficialRankTopPick>();
-      if (byRank.has(rank)) continue;
-      byRank.set(rank, {
-        id: Number(row.id),
-        title: row.title,
-        platform: row.platform,
-        price: row.price === null || row.price === undefined ? null : Number(row.price),
-        image: row.image ?? "",
-        rank,
-      });
-      picked.set(row.platform, byRank);
-    }
-    const out: OfficialRankTopPick[] = [];
-    for (const platform of OFFICIAL_RANK_PICK_PLATFORMS) {
-      const byRank = picked.get(platform);
-      if (!byRank) continue;
-      for (let rank = 1; rank <= OFFICIAL_RANK_TOP_N; rank++) {
-        const item = byRank.get(rank);
-        if (item) out.push(item);
-      }
-    }
-    return out;
-  });
-}
-
 const WINDOW_MINUTES: Record<RankWindow, number> = { "1h": 60, "3h": 180, "6h": 360 };
 
-export async function rankPosts(window: RankWindow = "1h", opts?: { excludeCjx8?: boolean }) {
+export async function rankPosts(window: RankWindow = "1h") {
   const since = stampMinutesAgo(WINDOW_MINUTES[window]);
-  // excludeCjx8 必须进缓存键：/api/rank 机读出口与页面热榜不能共用同一份缓存
-  return cached(
-    `rank:${window}:${since.slice(0, 16)}:${opts?.excludeCjx8 ? "nc" : ""}`,
-    15_000,
-    () => rankPostsUncached(window, since, opts?.excludeCjx8 ?? false)
+  return cached(`rank:${window}:${since.slice(0, 16)}`, 15_000, () =>
+    rankPostsUncached(window, since)
   );
 }
 
-function rankPostsUncached(window: RankWindow, since: string, excludeCjx8 = false) {
+function rankPostsUncached(window: RankWindow, since: string) {
   return all<{
     id: number;
     title: string;
@@ -566,7 +470,6 @@ function rankPostsUncached(window: RankWindow, since: string, excludeCjx8 = fals
      WHERE p.status = 'published'
        AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)
        AND p.invalid_score < ?
-       ${excludeCjx8 ? `AND ${CJX8_SOURCE_EXCLUDE_SQL}` : ""}
      ORDER BY score DESC
      LIMIT 20`,
     [since, stamp(), INVALID_HIDE_SCORE]
