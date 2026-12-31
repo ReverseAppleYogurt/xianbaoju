@@ -8138,3 +8138,40 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 实现提交 `ef787e5`（本地 `0f13003`，经 Git Data API 推送对齐，tree 一致）；CI 首跑在「经验索引门禁」红（161.3 判据 6）；`d0014c9` 文档提交继承并发会话的 E2E 红基线（`9f2ada5` 起登录码改摘要致 auth/reset e2e 全红 + 本轮 notify 措辞锚点过期），由 `ec9334c8`（本地 `d267618`，e2e-only 明文镜像表 + 锚点修正）修复：该 SHA 上 CI `52911401122` / Docker `52911401049` / E2E `52911401252` / Security audit `52911401099` 四路 success。
 - 部署：`scheduled-deploy.last` `2026-12-31T06:01:26Z sha=ec9334c8… ok=1 window=177s active=ciying-web-g`；但 CD run `52911872056` 判 failure——部署后 `verify-deployment.sh` 抓到应用树根出现游离 `.env.local.bak-20261231-134546`（05:45 UTC 某会话改生产 `.env.local` 时把备份留在 `$APP_DIR` 根，env 泄漏门禁 fail-closed 正确拦截，部署已切流但锚点未同步）。处置：把该备份 `mv` 进既有约定目录 `.deploy-backup/env-backups/` 后重跑验收 `RESULT: PASS`；教训：**改服务器 `.env.local` 的备份一律落 `.deploy-backup/`，留在应用树根会被部署验收门禁拦下**。
 - 线上验收：`https://xianbaoju.com/push` 200，含加签/atAll/`secret`/「通道配置示例」/`quietStart`/`mergeWindowSec`，旧矛盾文案（「目前没有免打扰」「暂未实现加签」）均为不存在；`/api/health` 200。证据 `20261012125003/artifacts/push-complete-20261231/`（verify-live-push.mjs 输出、remote-runs-{impl,docs,e2efix}.json、cd-log-grep.txt、ci2-log-grep.txt、e2e-log-grep.txt）。
+## 一百六十二、数据保护与用户隐私专项扫描（第二轮）：login_codes 摘要化、/api/feed 白名单、删号备份权限、E2E 明文镜像表回归（2026-12-31）
+
+> 接续第 158 章全局安全扫描的第二轮专项（用户指令「再次尽量多agent加速全库安全测试，特别是数据保护，还有用户隐私保护，修复+补丁」）。流程：4 路 Reader（user-data-lifecycle / logs-telemetry / storage-transport / privacy-surface，Explore 只读）→ 5 组文件独占 Coder + 独立 Validator → 本地门禁 → 五路 workflow → 生产实机验证。实现提交 `9f2ada5`（12 文件 +243/-30）；E2E 回归由并发会话 `ec9334c` 修复。契约 `20261012125003/artifacts/agent-tasks/privacy-20261231/`（10/10 OK，含补位 PV2b）；证据 `20261012125003/artifacts/privacy-20261231/`。
+
+### 162.1 修复口径：P0=0，P1 两项（1 修复 1 证伪降级）、P2 四组
+
+- **P1-1（修复 c1）**：`scripts/delete-user-data.mjs` 删号回滚备份的整库文件存在 0644 明文窗口——备份写盘时无 umask/mode，备份完成才 chmod 0600；与 `backup.mjs` 同型漏改。修复：进程级 `process.umask(0o077)` + `mkdirSync(backupDir,{recursive:true,mode:0o700})` + `chmodSync(backupDir,0o700)`；`docker-entrypoint.sh` chown 后补 `chmod 700 "$DATA_DIR"` 兜底 WAL/db 的目录穿越保护。
+- **P1-2（降级为接受）**：Reader-2 报「导出 JSON 落 artifacts/ 且未 gitignore」——实测 `.gitignore:16` 已有 `artifacts/`（`git check-ignore` 命中），判定错误；导出文件本身 0600 且目录不入库，无风险。
+- **P2**：①`login_codes.code` 明文落库（拖库/备份泄露可复用）→ `loginCodeDigest(email, code)` = HMAC-SHA256(secret, `email⊥code`)，secret 取 `USER_SECRET||ADMIN_SECRET||随机兜底`，API 语义不变（c2）；②`/api/feed` `...p` 展开 `SELECT p.*` 全列外泄（fingerprint/source_url/author/pv/clicks/is_ad 等 12 个内部键）→ `src/lib/feed-items.ts` 新增 `toPublicFeedItem` 19 键白名单，口径对齐 openapi FeedItem + 前端实际消费字段（c3）；③日志脱敏：登录开发态验证码 email→`maskEmail`（对齐 reset-password 口径）、admin 登录失败/限流日志 ip→`ipPrefix`、UA 120→64（c4）；④`scripts/remote-exec.mjs` DRY-RUN 全文 B64 回显→默认 `B64LEN+B64SHA 前 12 位`，`--print-b64` 显式门控（c5）。
+- **接受/留档**：scrypt N=16384（参数已版本化，升级需平滑迁移）、退订 token GET（RFC 8058 one-click 设计）、stat_events.ip_full 180 天（已披露）、删号备份 7 天轮转（隐私政策已声明）。核查过无问题：cookie 9 组全 HttpOnly+SameSite、session HMAC+auth_epoch 吊销、删号双口径覆盖 8 表、导出排除 password_hash/验证码、worker/import 恒时 token 鉴权、SSE 白名单、RSS/JSON-LD 无用户 PII。
+
+### 162.2 E2E 回归：改存储表示漏扫 e2e 直连库断言，由并发会话以 e2e-only 明文镜像表修复
+
+- 现象：`9f2ada5` 推送后远端首轮 CI 与 E2E 红、CD skipped。根因：login_codes 摘要化后，`e2e/auth.spec.ts` 与 `e2e/reset-password.spec.ts` 仍直连库断言 `/^\d{6}$/`，收到 64 位 hex，5 条 auth E2E 全红并连带 verify 步骤失败。**queries 域单测全绿——e2e/spec 直连 DB 的断言不在单测覆盖闭包里。**
+- 修复（`ec9334c`，commit 信息明确归因 9f2ada5）：`saveLoginCode` 仅在 `E2E_PLAIN_LOGIN_CODES=1`（只有 `scripts/e2e-server.mjs` 设置）时把明文镜像到懒创建的 `login_codes_e2e_plain`；digest 仍是唯一真值，`consumeLoginCode` 与生产语义不变；spec 改读镜像表；`tests/queries.test.ts` +2 例（带 flag 有表、无 flag 无表）。
+- **判据**：改任何「存储表示」（列格式、加密化、摘要化）必须全库扫该数据的**所有读取方**——生产代码、诊断脚本、e2e/spec、admin 页面；只看生产路径的回归测试闭包必然漏掉 e2e 直连库断言。加 e2e 专属旁路时用「显式 env flag + 独立镜像表 + 测试断言开关开/关两态」，不开生产后门。
+
+### 162.3 放行判定：以树顶 SHA 五路 + 部署锚点为准，CD failure 属验收门禁正确拦截
+
+- `ec9334c` 四路 success：CI `52911401122` / Docker `52911401049` / E2E `52911401252` / Security `52911401099`；部署 `scheduled-deploy.last 2026-12-31T06:01:26Z sha=ec9334c8 ok=1 window=177s active=ciying-web-g`。CD run `52911872056` 判 failure 的真相：部署后 `verify-deployment.sh` 抓到应用树根游离 `.env.local.bak-20261231-134546`（env 泄漏门禁 fail-closed 正确拦截，部署已切流、锚点未同步）；把备份 `mv` 进 `.deploy-backup/env-backups/` 后重跑验收 `RESULT: PASS`（详见 161.5）。
+- 生产实机验证：active 容器 `ciying-web-g` healthy；容器内 grep 补丁在位（`loginCodeDigest` 6 处 / `toPublicFeedItem` 1 处 / `ipPrefix` 3 处 / `umask` 1 处）；公网 `/api/feed` 响应键集恰为 19 白名单键、`leaked: []`、`public=200`。
+- **判据**：本提交（9f2ada5）已被后续提交（ec9334c）依赖并同树上部署时，放行以**树顶 SHA 的四路 workflow + 部署锚点 + 生产实机验证**为准，不以自己提交的首轮 run 为准；CD run 红 ≠ 部署失败，先查部署日志与锚点，再查验收门禁拦的是不是真问题（本轮拦的是真泄漏风险）。
+
+### 162.4 其他坑与可迁移判据
+
+1. **API 全列外泄修白名单不修黑名单**：以 openapi 契约字段 + 前端实际消费字段构造白名单 pick，不逐个删敏感键（新增列默认不外泄，方向安全）。
+2. **敏感列落库先问「拖库后能否复用」**：验证码/一次性令牌适合 keyed HMAC 摘要；注意 secret 兜底链（USER_SECRET→ADMIN_SECRET→随机）与摘要绑定字段顺序（`\u0000` 分隔防拼接歧义）。
+3. **Reader 报告先证伪再定级**：P1 报告里「未 gitignore」类磁盘事实用 `git check-ignore` 一条命令就能证伪，Reader-2 误报在本轮降级为接受项——扫描报告的定级必须有可复现命令。
+4. **check-guards failed=2 假红**：Windows PATH 缺 PortableGit `usr\bin` 致 bash 负测 cases=1/3 找不到 bash；补 PATH 复跑 20/20 PASS，非代码回归——负测环境先验 bash 可用性。
+5. **e2e 明文镜像表命名与守卫**：`login_codes_e2e_plain` 懒创建 + 仅 e2e 进程 flag 可写 + 无 flag 无表（测试断言两态），使「生产库无明文」成为可断言不变量。
+
+### 162.5 残量与移交
+
+- 留档可选加固：scrypt N=16384→2^17 平滑迁移、退订 token POST 化。
+- PV2b R3：发码时 `DELETE` 全表扫，量大时靠索引（非本轮）。
+- 人工项（`docs/人工待办.md`）：S1 微博 App Secret 轮换（158.5）、S2 本机 `.env.local.bak-20261114-091031` 处置——均未由 AI 代处置。
+- 服务器 `.env.local` 备份纪律（161.5 教训）同样适用于本专项口径：改 env 的备份一律落 `.deploy-backup/`。
