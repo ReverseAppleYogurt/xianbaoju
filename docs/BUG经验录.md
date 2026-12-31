@@ -8596,10 +8596,12 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 - tests/cjx8-source-guard.test.ts 3 例：SQL 谓词在独立 openDatabase(":memory:") 库上真值验证（10 变体：null/空/其他/后缀仿冒/openapi 保留，cjx8 四形态+query 内嵌剔除，保留行与 JS 判据方向一致）+ queries/rankPosts/路由接线契约（机读出口全开、页面调用全部不带 excludeCjx8）。刻意不 import db.ts：node --test 同进程共享 globalThis 与模块注册表，触碰全局 store 会扰动其他测试文件的库隔离（本轮实测打穿 delete-post-fingerprint）。经 migrations-expiry side-effect import 挂载（scripts.test 信任根未动）。
 - 门禁：tsc 0、eslint 0、prettier 过、check-test-imports 违规 0、check-test-coverage 全可达、check-constraints PASS（no-new-cjx8-source 新增 1 条 warn 属预期——保护常量本身含 cjx8 字样）、check-diff-scope 全过、npm test 1268/1268 连续两轮全绿（基线 1265 + 3）。
+- 独立 Validator 变异证伪 5/5 全红并逐字节恢复（SHA256 前后一致）：谓词改恒真 / 删缓存键 nc 位 / 删 SSE 闸门 / 首页误加 excludeCjx8 / /api/rank 去开关；同时拦出真实漏点 /llms.txt 与 /llms-full.txt（AI 引用清单走 listPosts 未剔除）——补 excludeCjx8 并入测试契约（补丁提交 3dd1ff3）。
+- 生产验证（CD 部署 c289a8f 后，127.0.0.1:3000 探针）：/rss.xml、/api/feed、/api/rank、/facts.json、/llms.txt、/llms-full.txt 六出口全部 code=200 且 cjx8.com/post 命中 0；库中 published_cjx8=99871（约占 20%）；阳性对照 /p/663206 详情 200、首页 69 条内链照常；sitemap 保留不变——sitemap 5000 条 /p/ 内链与 cjx8 帖交集 1222 条（约 24%），sitemap 本就用内链、从不出现源 URL，无泄露面。
 
 ### 174.5 可迁移判据
 
-- ① 「数据提供方要求防二次采集」的防护面要先列全站机读出口清单（RSS/API JSON/SSE/rank/facts/sitemap）再分层取舍：页面展示与 SEO 是产品价值不轻动，批量机读出口是采集者的主通道优先挡。
+- ① 「数据提供方要求防二次采集」的防护面要先列全站机读出口清单（RSS/API JSON/SSE/rank/facts/llms*.txt/sitemap）再分层取舍：页面展示与 SEO 是产品价值不轻动，批量机读出口是采集者的主通道优先挡；清单靠人列会漏（本轮 llms*.txt 就是独立 Validator 静态核对拦出来的），出口枚举要以路由目录树为准逐个过。
 - ② 共享查询函数（rankPosts 页面与 /api/rank 共用）加保护开关时，开关必须进缓存键，且默认值必须是「页面旧行为」——机读出口显式 opt-in，页面 opt-out 容易把保护扩散成 UX 回归。
 - ③ SQL LIKE 防「域内嵌」仿冒不可行（% 跨段），防护语义选 fail-closed（过删）并留档差异；JS 判据保持严格锚定，两侧方向一致性要写成断言（保留行必过 JS 判据）。
 - ④ node --test 对 TS 测试文件是同进程顺序执行（共享 globalThis 与模块注册表）：测试文件里「设 env 后 import db」只对进程内第一个文件生效，模块常量（如 db.ts DB_PATH）会被第一个 import 的文件定格——跨文件隔离必须依赖动态读取（createStore 时解析）或测试完全绕开全局单例（本文件刻意不 import db.ts）。
