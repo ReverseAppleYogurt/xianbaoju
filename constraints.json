@@ -396,10 +396,7 @@
         "source": "用户 2026-12-30 对 #60 结构性方案批准请求回复「批准」；审批条目先单独提交并推送，判定器/工作流改动后提交，禁止同一提交自批。"
       },
       {
-        "files": [
-          "scripts/check-constraints.mjs",
-          "scripts/check-constraints.negative.mjs"
-        ],
+        "files": ["scripts/check-constraints.mjs", "scripts/check-constraints.negative.mjs"],
         "approvedBy": "human",
         "approvedAt": "2026-12-31",
         "expiresAt": "2027-12-31",

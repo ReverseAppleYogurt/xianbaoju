@@ -1005,3 +1005,4 @@
 - **根因**：报错文案是「不得删减」，实现是对 scripts.test 做全等比较——新增 tests/push-channels.test.ts（增强信任根）也被判违规；文案与判据不一致。
 - **建议**：判定器改为「只禁删减、允许新增」（从基线测试集合求差：基线有而当前没有才违规；新增不算），属 scripts/check-constraints.mjs 判定逻辑改动，须人类批准并先合并 trustRootApprovals 审批条目。
 - **豁免风险**：只允许新增不允许删减，不会弱化信任根；改前临时缓解=新增测试走 tests/migrations-expiry.test.ts side-effect import 接线（cfcee97/323c7f6 既有先例，不动 scripts.test）。
+- **当前状态**：2026-12-31 人类「批准」；审批条目 05006ec 先合并进基线，判定器改动随后单独提交（实现：scripts.test 只禁删减、允许新增；负测补「新增放行」用例）。

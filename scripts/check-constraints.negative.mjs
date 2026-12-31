@@ -303,6 +303,17 @@ runTrustRootCase(
     pkg.scripts.test = "node --test tests/b.test.ts";
   }
 );
+runTrustRootCase(
+  "信任根：测试列表新增放行（#62）",
+  () => {},
+  0,
+  undefined,
+  "sha",
+  undefined,
+  (pkg) => {
+    pkg.scripts.test += " tests/newly-added.test.ts";
+  }
+);
 runTrustRootCase("信任根：base==HEAD fail-closed", () => {}, 2, undefined, "head", "base == HEAD");
 
 fs.rmSync(tmp, { recursive: true, force: true });

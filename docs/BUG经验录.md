@@ -7961,3 +7961,9 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 2. **push 被拒（non-fast-forward）一律禁止 `--force`**：改 rebase `origin/master` 后重推；同 fix 先落库的历史就以它为准，自己的重复实现直接丢弃。
 3. **CI 基线类门禁（改动路径白名单门禁/约束信任根基线门禁）退出码 2 且无违规清单 = 基线 SHA 不可达（孤儿基线）**：处置是 rebase 后重推，让下一条正常 push 自愈；不改脚本、不放宽判定器——fail-closed 是设计使然。
 4. **新增测试接线优先走既有测试文件 side-effect import（如 `tests/migrations-expiry.test.ts`），不轻易动 `scripts.test` 信任根**；信任根检查「增删不分」属人类待办，不属于可以现场放宽的误报。
+
+### 157.6 #62 批准与落地：scripts.test 信任根改为「只禁删减、允许新增」
+
+- **现象**：#62（见 157.3）交人类审批后，人类于 2026-12-31「批准」；审批条目 `05006ec` 先合并进基线的 trustRootApprovals，恰好覆盖 `scripts/check-constraints.mjs` 与 `scripts/check-constraints.negative.mjs`，判定器改动随后落地。
+- **落地**：`trustRootViolations()` 里 `package.json scripts.test` 的检查由全等比较改为集合求差——从基线与当前 scripts.test 用正则 `/tests\/[\w.@/-]*\.test\.ts/g` 提取测试文件清单，基线有而当前没有的文件即「删减」，逐个列名报 `TRUST_ROOT_BASELINE`；当前 scripts.test 缺失时按「全部基线文件被删」fail-closed。rules / scan / writeAllow / forbidden / mustExist 的全等比较保持原样。负测新增用例「信任根：测试列表新增放行（#62）」（追加 `tests/newly-added.test.ts` 期望全绿），既有「删减被抓」用例改后仍红（基线文件大量缺失）。
+- **证据**：`20261012125003/artifacts/s62-scripts-test-20261231/coder-verify.txt`（negative 全 PASS、`check-constraints --base HEAD~1`、`check-diff-scope --base HEAD~1`、`check-guards`、`experience-index --check`、prettier --check 全部退出码 0）。

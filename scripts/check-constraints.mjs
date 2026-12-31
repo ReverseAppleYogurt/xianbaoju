@@ -106,8 +106,15 @@ function trustRootViolations(baseCfg, baseTestScript) {
     } catch {
       currentTestScript = null;
     }
-    if (currentTestScript !== baseTestScript)
-      errs.push("package.json scripts.test 与基线不一致（测试列表不得删减）");
+    // 2026-12-31（#62，人类批准 trustRootApprovals）：scripts.test 改为「只禁删减、允许新增」。
+    const baseTests = baseTestScript.match(/tests\/[\w.@/-]*\.test\.ts/g) ?? [];
+    const currentTests =
+      typeof currentTestScript === "string"
+        ? (currentTestScript.match(/tests\/[\w.@/-]*\.test\.ts/g) ?? [])
+        : [];
+    const removed = baseTests.filter((t) => !currentTests.includes(t));
+    if (removed.length > 0)
+      errs.push(`package.json scripts.test 测试列表被删减：${removed.join(", ")}`);
   }
   const baseRules = baseCfg.rules ?? [];
   const curRules = cur.rules ?? [];

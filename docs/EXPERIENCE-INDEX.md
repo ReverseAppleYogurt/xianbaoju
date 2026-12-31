@@ -256,7 +256,7 @@
 | 61 | CI 建议单：非快进推送把 push.before 变成孤儿提交，基线门禁 fail-closed exit 2 打红整条 CI（2026-12-31，AI 提；推送侧治理交 AI 落地，判定器改动交人审批） | 997 |
 | 62 | CI 建议单：check-constraints 把 scripts.test 的新增也判「删减」，合法注册新测试必红（2026-12-31，AI 提；判定器改动交人审批） | 1003 |
 
-## 4. 功能地图（共 15 份）
+## 4. 功能地图（共 16 份）
 
 | 文件 | 标题 |
 | --- | --- |
@@ -272,6 +272,7 @@
 | docs/features/ingest.md | 采集入库（ingest） |
 | docs/features/low-price.md | 最低价榜与 OneBot QQ 群日报 |
 | docs/features/oauth-login.md | 第三方登录（QQ / 微博） |
+| docs/features/official-rank.md | 官方热榜（official-rank） |
 | docs/features/password-reset.md | 找回密码（邮箱验证码重置） |
 | docs/features/post-detail.md | 详情页（`/p/[id]`） |
 | docs/features/push-policy.md | 推送策略（免打扰与同类消息合并，2026-12-30） |
