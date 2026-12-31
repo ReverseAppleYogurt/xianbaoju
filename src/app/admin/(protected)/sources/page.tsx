@@ -218,7 +218,7 @@ export default async function AdminSources({
             ▶ 抓取全部启用源
           </button>
         </form>
-        <a className="btn" href="/api/health" target="_blank">
+        <a className="btn" href="/api/health" target="_blank" rel="noopener noreferrer">
           查看健康状态
         </a>
         <form action={checkLinksAction}>

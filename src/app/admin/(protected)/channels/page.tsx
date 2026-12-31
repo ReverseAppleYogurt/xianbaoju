@@ -48,7 +48,7 @@ export default async function AdminChannels({
                 </span>
               </td>
               <td>
-                <Link href={`/c/${c.slug}`} target="_blank">
+                <Link href={`/c/${c.slug}`} target="_blank" rel="noopener noreferrer">
                   {c.name}
                 </Link>
               </td>

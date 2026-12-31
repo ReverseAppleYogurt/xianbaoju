@@ -479,4 +479,6 @@ console.log(
   `\n汇总：converted=${converted} unresolved=${unresolved} failed=${failed} duplicate=${duplicate}` +
     (APPLY ? ` 写入=${written} 写失败=${writeFailed}` : "（dry-run，未写库）")
 );
+// 部分写失败要让 cron/CI 感知：不能把整轮回填静默标成 exit 0。
+if (APPLY && writeFailed > 0) process.exitCode = 1;
 db.close();

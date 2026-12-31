@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { confirmByToken } from "@/lib/email-subscribers";
+import { rateLimit } from "@/lib/ratelimit";
+import { clientIp } from "@/lib/req";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -11,6 +13,31 @@ export const runtime = "nodejs";
  * 因此这里保持一键确认的顺滑体验。
  */
 export async function GET(req: NextRequest) {
+  // token 不可枚举，但每请求一次 confirmByToken 查库，限流防 DB 查询放大；20 次/分钟
+  // 足够宽松，不会破坏单次正常确认（网关预取的最坏结果只是提前确认）。
+  const ip = await clientIp();
+  const limited = rateLimit(`subscribe-confirm:${ip}`, 20, 60_000);
+  if (!limited.ok) {
+    return new NextResponse(
+      `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<title>请求过于频繁 · 线报局</title></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;max-width:520px;margin:60px auto;padding:0 20px;color:#222">
+<h1>请求过于频繁</h1><p>操作太快啦，请稍等一分钟再打开确认链接。</p>
+<p style="margin-top:24px"><a href="/" style="color:#1a6ee0">返回线报局</a></p>
+</body></html>`,
+      {
+        status: 429,
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "Cache-Control": "no-store",
+          "X-Robots-Tag": "noindex, nofollow",
+        },
+      }
+    );
+  }
+
   const token = (req.nextUrl.searchParams.get("t") ?? "").trim();
   // confirmByToken 对已确认 token 已幂等返回 true；false 就是无效/过期/已退订。
   // 不能再拿 pendingByToken 兜底：那会让「未确认且已过期」显示确认成功，但 confirmed_at 并未写入。

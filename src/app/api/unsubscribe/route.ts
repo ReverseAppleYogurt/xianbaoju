@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 
 import { tokenExists, unsubscribeByToken } from "@/lib/email-subscribers";
+import { rateLimit } from "@/lib/ratelimit";
+import { clientIp } from "@/lib/req";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -38,6 +40,11 @@ function page(title: string, body: string, status: number) {
  * `List-Unsubscribe=One-Click`，本路由不校验 body，收到 POST 就退订）。
  */
 export async function GET(req: NextRequest) {
+  // token 不可枚举，但仍要防把本路由当免费 DB 查询放大器（每请求一次 tokenExists 查库）。
+  const ip = await clientIp();
+  const limited = rateLimit(`unsubscribe:${ip}`, 20, 60_000);
+  if (!limited.ok) return page("请求过于频繁", `<h1>请求过于频繁</h1><p>稍后再试。</p>`, 429);
+
   const token = (req.nextUrl.searchParams.get("t") ?? "").trim();
   const exists = await tokenExists(token).catch(() => false);
   if (!exists) {
@@ -60,6 +67,12 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
+  // 同 GET：token 不可枚举，但每请求一次 unsubscribeByToken 查库，限流防 DB 查询放大；
+  // 20 次/分钟足够正常用户与 RFC 8058 one-click（每邮件只有一次 POST）。
+  const ip = await clientIp();
+  const limited = rateLimit(`unsubscribe-post:${ip}`, 20, 60_000);
+  if (!limited.ok) return page("请求过于频繁", `<h1>请求过于频繁</h1><p>稍后再试。</p>`, 429);
+
   const token = (req.nextUrl.searchParams.get("t") ?? "").trim();
   const ok = await unsubscribeByToken(token).catch(() => false);
   if (!ok) {

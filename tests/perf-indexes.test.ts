@@ -178,3 +178,135 @@ test("PERF-A：新库建出 idx_clicks_rank_window 且 rankPosts 窗口聚合走
   // 因此 GROUP BY 本身仍需 TEMP B-TREE FOR GROUP BY；覆盖索引消除的是全扫与回表。
   db.close();
 });
+
+/* PERF-B：价格排序表达式索引 + v38 半状态库漏索引兜底（全部新增断言，不放宽旧断言） */
+const PRICE_ASC_INDEX = "idx_posts_price_asc";
+const PRICE_DESC_INDEX = "idx_posts_price_desc";
+const PRICE_ASC_INDEX_DEF =
+  /CREATE INDEX IF NOT EXISTS idx_posts_price_asc ON posts\s*\(\s*status\s*,\s*is_pinned DESC\s*,\s*\(CASE WHEN price IS NULL THEN 1 ELSE 0 END\)\s*,\s*price\s*,\s*monetizable DESC\s*,\s*published_at DESC\s*,\s*id DESC\s*\)/i;
+const PRICE_DESC_INDEX_DEF =
+  /CREATE INDEX IF NOT EXISTS idx_posts_price_desc ON posts\s*\(\s*status\s*,\s*is_pinned DESC\s*,\s*\(CASE WHEN price IS NULL THEN 1 ELSE 0 END\)\s*,\s*price DESC\s*,\s*monetizable DESC\s*,\s*published_at DESC\s*,\s*id DESC\s*\)/i;
+const LOGIN_PURPOSE_INDEX = "idx_login_codes_purpose";
+const LOGIN_PURPOSE_INDEX_DEF =
+  /CREATE INDEX IF NOT EXISTS idx_login_codes_purpose ON login_codes\s*\(\s*email\s*,\s*purpose\s*,\s*used\s*,\s*expires_at\s*\)/i;
+
+function buildDb(): SqlJsCompat {
+  const db = openDatabase(":memory:");
+  db.raw.exec(SCHEMA_SQL);
+  return db;
+}
+
+// 与 listPosts 的 priceAsc/priceDesc 同形（WHERE p.status='published' + postOrderBy 全键），
+// ORDER BY 里的表达式必须与索引定义逐字一致（仅表名前缀差异），否则表达式索引无法命中。
+const PRICE_ASC_QUERY = `EXPLAIN QUERY PLAN
+  SELECT p.id, p.title FROM posts p
+  WHERE p.status = 'published'
+  ORDER BY p.is_pinned DESC, CASE WHEN p.price IS NULL THEN 1 ELSE 0 END ASC, p.price ASC, p.monetizable DESC, p.published_at DESC, p.id DESC
+  LIMIT 20 OFFSET 0`;
+const PRICE_DESC_QUERY = PRICE_ASC_QUERY.replace("p.price ASC", "p.price DESC");
+
+test("PERF-B：新库建出两条价格排序表达式索引且 priceAsc/priceDesc 走索引排序、无 TEMP B-TREE", async () => {
+  const schemaSrc = fs.readFileSync(path.join(ROOT, "src", "lib", "schema.ts"), "utf8");
+  assert.match(schemaSrc, PRICE_ASC_INDEX_DEF, "POST_DEFAULTS_INDEX_SQL 缺少 idx_posts_price_asc");
+  assert.match(
+    schemaSrc,
+    PRICE_DESC_INDEX_DEF,
+    "POST_DEFAULTS_INDEX_SQL 缺少 idx_posts_price_desc"
+  );
+
+  // 防止测试与生产查询漂移：queries.ts 的 PRICE_ORDER 必须仍是这两个表达式
+  const queriesSrc = fs.readFileSync(path.join(ROOT, "src", "lib", "queries.ts"), "utf8");
+  assert.match(
+    queriesSrc,
+    /priceAsc:\s*`CASE WHEN p\.price IS NULL THEN 1 ELSE 0 END ASC, p\.price ASC`/,
+    "queries.ts 的 priceAsc 排序键已变更，索引与测试需同步"
+  );
+  assert.match(
+    queriesSrc,
+    /priceDesc:\s*`CASE WHEN p\.price IS NULL THEN 1 ELSE 0 END ASC, p\.price DESC`/,
+    "queries.ts 的 priceDesc 排序键已变更，索引与测试需同步"
+  );
+
+  const db = buildDb();
+  await runMigrations(db as unknown as Database);
+  db.run("ALTER TABLE post_links ADD COLUMN is_broken INTEGER NOT NULL DEFAULT 0");
+  db.run("ALTER TABLE post_links ADD COLUMN checked_at TEXT NOT NULL DEFAULT ''");
+  db.raw.exec(POST_DEFAULTS_INDEX_SQL);
+
+  assert.ok(indexNames(db, "posts").includes(PRICE_ASC_INDEX), "新库缺少 idx_posts_price_asc");
+  assert.ok(indexNames(db, "posts").includes(PRICE_DESC_INDEX), "新库缺少 idx_posts_price_desc");
+
+  const planAsc = planText(db, PRICE_ASC_QUERY);
+  assert.match(
+    planAsc,
+    new RegExp(`USING INDEX ${PRICE_ASC_INDEX}`),
+    `priceAsc 未走表达式索引：\n${planAsc}`
+  );
+  assert.doesNotMatch(planAsc, /SCAN posts\b/, `priceAsc 不得全表/全索引扫描：\n${planAsc}`);
+  assert.doesNotMatch(
+    planAsc,
+    /USE TEMP B-TREE FOR ORDER BY/,
+    `priceAsc 排序不应触发 TEMP B-TREE：\n${planAsc}`
+  );
+
+  const planDesc = planText(db, PRICE_DESC_QUERY);
+  assert.match(
+    planDesc,
+    new RegExp(`USING INDEX ${PRICE_DESC_INDEX}`),
+    `priceDesc 未走表达式索引：\n${planDesc}`
+  );
+  assert.doesNotMatch(planDesc, /SCAN posts\b/, `priceDesc 不得全表/全索引扫描：\n${planDesc}`);
+  assert.doesNotMatch(
+    planDesc,
+    /USE TEMP B-TREE FOR ORDER BY/,
+    `priceDesc 排序不应触发 TEMP B-TREE：\n${planDesc}`
+  );
+  db.close();
+});
+
+test("PERF-B：v38 guard 命中的半状态老库漏建 idx_login_codes_purpose，由 POST_DEFAULTS_INDEX_SQL 兜底", async () => {
+  const schemaSrc = fs.readFileSync(path.join(ROOT, "src", "lib", "schema.ts"), "utf8");
+  assert.match(
+    schemaSrc,
+    LOGIN_PURPOSE_INDEX_DEF,
+    "POST_DEFAULTS_INDEX_SQL 缺少 idx_login_codes_purpose"
+  );
+
+  // 路径一：全新库。SCHEMA_SQL 的 login_codes 没有 purpose 列，v38 guard 不命中，
+  // 由迁移本身建索引（回归保护：本兜底不得取代迁移）。
+  const fresh = buildDb();
+  await runMigrations(fresh as unknown as Database);
+  assert.ok(
+    indexNames(fresh, "login_codes").includes(LOGIN_PURPOSE_INDEX),
+    "全新库迁移后应有 idx_login_codes_purpose"
+  );
+  fresh.close();
+
+  // 路径二：半状态老库。等价于「purpose 列已存在但 v38 记录已应用」：无论 guard 命中
+  // 还是迁移中断在 ALTER 之后、CREATE INDEX 之前，schema_migrations 已记 v38 →
+  // 再跑 runMigrations 永远不会再建该索引。用全新库跑完迁移后摘除索引来模拟该状态。
+  const legacy = buildDb();
+  await runMigrations(legacy as unknown as Database);
+  legacy.run("DROP INDEX idx_login_codes_purpose");
+  const second = await runMigrations(legacy as unknown as Database);
+  assert.deepEqual(second.applied, [], "迁移已全部应用，半状态库无法靠 runMigrations 自愈");
+  assert.equal(
+    indexNames(legacy, "login_codes").includes(LOGIN_PURPOSE_INDEX),
+    false,
+    "半状态库在 runMigrations 后仍不应有该索引（证明迁移路径确实补不上）"
+  );
+
+  legacy.run("ALTER TABLE post_links ADD COLUMN is_broken INTEGER NOT NULL DEFAULT 0");
+  legacy.run("ALTER TABLE post_links ADD COLUMN checked_at TEXT NOT NULL DEFAULT ''");
+  legacy.raw.exec(POST_DEFAULTS_INDEX_SQL);
+  assert.ok(
+    indexNames(legacy, "login_codes").includes(LOGIN_PURPOSE_INDEX),
+    "半状态库经 POST_DEFAULTS_INDEX_SQL 重跑后应有 idx_login_codes_purpose"
+  );
+  assert.deepEqual(
+    indexColumns(legacy, LOGIN_PURPOSE_INDEX),
+    ["email", "purpose", "used", "expires_at"],
+    "索引列序必须为 email, purpose, used, expires_at"
+  );
+  legacy.close();
+});

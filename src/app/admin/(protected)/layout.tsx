@@ -58,7 +58,7 @@ export default async function AdminLayout({ children }: { children: React.ReactN
           <Link href="/admin/geo-gate" className="nav-link">
             访问闸门
           </Link>
-          <Link href="/" className="nav-link" target="_blank">
+          <Link href="/" className="nav-link" target="_blank" rel="noopener noreferrer">
             前台 ↗
           </Link>
           {/* 后台不挂 Masthead，之前 Esc / Ctrl+Shift+H 在这里恒失效；入口补上，

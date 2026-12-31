@@ -465,6 +465,11 @@ CREATE INDEX IF NOT EXISTS idx_clicks_time ON link_clicks(created_at);
 CREATE INDEX IF NOT EXISTS idx_clicks_rank_window ON link_clicks(created_at, post_id, is_clean);
 CREATE INDEX IF NOT EXISTS idx_runs_time ON source_runs(started_at);
 CREATE INDEX IF NOT EXISTS idx_login_codes_created ON login_codes(created_at);
+-- 登录/重置验证码按 (email, purpose) 取最新可用票据；migrations v38 的 guard 探列 purpose
+-- 命中时会整段跳过 sql（含建索引），半状态老库会漏掉该索引，在此兜底补齐。
+-- 与 migrations.ts v38 的索引定义逐字一致；本段在 runMigrations + ensureDefaults 之后执行，
+-- 列必然已存在，老库已建过则 IF NOT EXISTS 成 no-op。
+CREATE INDEX IF NOT EXISTS idx_login_codes_purpose ON login_codes (email, purpose, used, expires_at);
 -- 全新库的 SCHEMA_SQL 已直接建好 expires_at/invalid_score，v21/v23 迁移 guard 返回 true
 -- 会整段跳过 sql 数组（含建索引）；在此补齐，与 migrations.ts 的索引定义逐字一致。
 -- 老库已建过则 IF NOT EXISTS 成 no-op，无写放大（本段在 runMigrations 之后执行，列必然已存在）。
@@ -477,6 +482,14 @@ CREATE INDEX IF NOT EXISTS idx_posts_invalid ON posts(invalid_score) WHERE statu
 CREATE INDEX IF NOT EXISTS idx_posts_status_pin_mon ON posts(status, is_pinned DESC, monetizable DESC, published_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_channel_pin_mon ON posts(channel_id, status, is_pinned DESC, monetizable DESC, published_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_status_id ON posts(status, id DESC);
+-- 价格排序（priceAsc/priceDesc）的 ORDER BY 是
+-- is_pinned DESC, CASE WHEN price IS NULL THEN 1 ELSE 0 END, price, monetizable DESC, published_at DESC, id DESC
+-- （queries.ts postOrderBy/PRICE_ORDER）。表达式索引必须与查询里的 ORDER BY 表达式逐字一致
+-- （表名前缀差异不影响匹配），否则 20k+ 行列表会全表扫 + TEMP B-TREE。两条索引分别对应
+-- price ASC / price DESC 的排序方向；NULL 价恒排最后的 CASE 键也一并进索引免排序。
+-- 本段在 runMigrations + ensureDefaults 之后执行，price/monetizable 列必然已存在。
+CREATE INDEX IF NOT EXISTS idx_posts_price_asc ON posts(status, is_pinned DESC, (CASE WHEN price IS NULL THEN 1 ELSE 0 END), price, monetizable DESC, published_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_posts_price_desc ON posts(status, is_pinned DESC, (CASE WHEN price IS NULL THEN 1 ELSE 0 END), price DESC, monetizable DESC, published_at DESC, id DESC);
 -- 维护 posts.monetizable：读路径不再做 EXISTS 子查询，写入时按帖重算（每次只更新对应 post）。
 -- provider='' 的原链不算可结算；删除最后一条转链行后必须回落 0（不能只增不减）；
 -- 更新 post_id 换帖时新旧两帖都要重算；UPDATE OF provider, post_id 不覆盖高频的 clicks 更新。

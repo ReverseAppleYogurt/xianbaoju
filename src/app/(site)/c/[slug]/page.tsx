@@ -224,7 +224,7 @@ export default async function ChannelPage({
 
       <div className="aside">
         <div className="section-title">本频道热门</div>
-        <Ranking initial={rank} />
+        <Ranking key={`channel|${channel.slug}`} initial={rank} />
       </div>
     </>
   );

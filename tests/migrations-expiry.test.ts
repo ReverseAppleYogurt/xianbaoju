@@ -32,6 +32,8 @@ import "./push-copy.test.ts";
 import "./disclaimer-copy.test.ts";
 // 三平台官方联盟榜单（京东/淘宝/拼多多）采集、排序、推广链与文案契约同理：scripts.test 为信任根不可改，挂到本入口保证 npm test 实际执行。
 import "./official-rank.test.ts";
+// 软导航契约（频道/帖子页语义 key + admin blank 链接 rel）同理：scripts.test 为信任根不可改，挂到本入口保证 npm test 实际执行。
+import "./ui-softnav-contract.test.ts";
 
 import { MIGRATIONS, runMigrations } from "../src/lib/migrations.ts";
 import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "../src/lib/schema.ts";

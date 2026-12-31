@@ -130,7 +130,7 @@ export default async function AdminHome({
         <Link className="btn" href="/admin/comments">
           评论审核
         </Link>
-        <Link className="btn" href="/" target="_blank">
+        <Link className="btn" href="/" target="_blank" rel="noopener noreferrer">
           查看前台
         </Link>
         <form action={purgeDemoAction}>
@@ -310,7 +310,7 @@ export default async function AdminHome({
                 <span className="prefix" style={{ color: safeColor(p.channel_color) }}>
                   {p.channel_prefix}
                 </span>
-                <Link href={`/p/${p.id}`} target="_blank">
+                <Link href={`/p/${p.id}`} target="_blank" rel="noopener noreferrer">
                   {p.title}
                 </Link>
               </td>

@@ -135,7 +135,7 @@ export default async function AdminOrders({
                 <td className="mono">{row.actualFee.toFixed(2)}</td>
                 <td>
                   {row.postId > 0 ? (
-                    <Link href={`/p/${row.postId}`} target="_blank">
+                    <Link href={`/p/${row.postId}`} target="_blank" rel="noopener noreferrer">
                       post_{row.postId} ↗
                     </Link>
                   ) : (

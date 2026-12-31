@@ -90,7 +90,12 @@ export default async function AdminComments({
               </td>
               <td className="mono">{c.id}</td>
               <td>
-                <Link href={`/p/${c.post_id}`} target="_blank" className="dim">
+                <Link
+                  href={`/p/${c.post_id}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="dim"
+                >
                   #{c.post_id} {c.post_title?.slice(0, 12) ?? "—"}…
                 </Link>
               </td>

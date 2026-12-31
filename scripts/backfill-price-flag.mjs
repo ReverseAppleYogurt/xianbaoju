@@ -13,6 +13,10 @@
  * 安全约定（来自 docs/BUG经验录.md）：
  * - 没有 --apply 时绝不写库；--dry-run 是默认且不可被环境变量覆盖；
  * - --apply 前用 better-sqlite3 在线备份（含 WAL）；
+ * - 备份快照先 process.umask(0o077) 再 chmodSync(0o600)，防止同机低权用户读到用户数据（与
+ *   scripts/backup.mjs / auto-prune-activities.mjs 同口径）；
+ * - 主连接开 busy_timeout=5000（与 web 共库写批次撞 SQLITE_BUSY 时等待而非报错）；
+ *   dry-run 用 readonly 打开（dry-run 绝不写库，readonly 即硬约束）；
  * - 分批事务，避免长事务阻塞采集；
  * - 报告落 artifacts/，第二次运行必须 changed=0（幂等）。
  */
@@ -42,7 +46,9 @@ if (!fs.existsSync(dbPath)) {
   process.exit(1);
 }
 
-const db = new Database(dbPath);
+// dry-run 只读打开（readonly 是硬约束）；--apply 才读写。busy_timeout 兜住与 web 共库的写锁竞争。
+const db = new Database(dbPath, { readonly: !APPLY, fileMustExist: true });
+db.pragma("busy_timeout = 5000");
 const startedAt = new Date().toISOString();
 
 /** 列不存在时不能瞎写；提示先跑迁移 */
@@ -69,11 +75,16 @@ const before = db
 
 let backupPath = "";
 if (APPLY) {
+  // 与 scripts/backup.mjs / auto-prune-activities.mjs 同口径：reader.backup() 按进程 umask
+  // （默认 022）会生成 0644 快照，整库复制窗口里同机低权用户可读到数据。先收 umask 到 077，
+  // 完成后再 chmodSync(0o600) 兜底。
+  process.umask(0o077);
   const stamp = new Date().toISOString().replace(/[:.]/g, "-");
   backupPath = `${dbPath}.bak-price-flag-${stamp}`;
   const reader = new Database(dbPath, { readonly: true, fileMustExist: true });
   try {
     await reader.backup(backupPath);
+    fs.chmodSync(backupPath, 0o600);
   } finally {
     reader.close();
   }

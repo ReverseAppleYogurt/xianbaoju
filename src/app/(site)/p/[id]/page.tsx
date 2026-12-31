@@ -418,17 +418,29 @@ export default async function PostPage({
             </a>
           ))}
           {!link ? <span className="dim">本条暂无直达链接，可复制标题到对应 App 搜索</span> : null}
-          <CopyButton text={post.title} label="复制标题" />
+          <CopyButton key={`post|${post.id}`} text={post.title} label="复制标题" />
           {/* 复制站内 /go：只有可结算主 CTA 才排到 primary[0]，走它才能保留我方归因；原链只在「原文」入口提供。 */}
-          {link ? <CopyButton text={`${SITE_URL}/go/${link.id}`} label="复制链接" /> : null}
+          {link ? (
+            <CopyButton
+              key={`post|${post.id}`}
+              text={`${SITE_URL}/go/${link.id}`}
+              label="复制链接"
+            />
+          ) : null}
           <ShareBar
+            key={`post|${post.id}`}
             title={post.title}
             url={postUrl}
             description={jsonLdDescription}
             utmMedium="post"
             className="share-bar-inline"
           />
-          <PostShareExtras postId={post.id} title={post.title} url={postUrl} />
+          <PostShareExtras
+            key={`post|${post.id}`}
+            postId={post.id}
+            title={post.title}
+            url={postUrl}
+          />
           <form action={toggleFavoriteAction}>
             <input type="hidden" name="postId" value={post.id} />
             <button className={`btn${favorited ? " btn-brand" : ""}`} type="submit">
