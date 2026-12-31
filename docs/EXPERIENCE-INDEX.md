@@ -271,8 +271,24 @@
 | 65 | CI 建议单：独立写库脚本必注册 FTS 自定义函数（cjk_tokens 触发器坑第二次复发） | 1027 |
 | 66 | CI 建议单：脚本/API 行为加固缺自动测试锚，回退不会被 CI 抓住（2026-12-31，AI 提） | 1035 |
 
-## 4. 功能地图（共 0 份）
+## 4. 功能地图（共 16 份）
 
 | 文件 | 标题 |
 | --- | --- |
+| docs/features/README.md | Feature Map（功能地图） |
+| docs/features/admin.md | 后台（`/admin`） |
+| docs/features/affiliate.md | 联盟转链（affiliate） |
+| docs/features/backup.md | 备份与恢复（backup） |
+| docs/features/content-guard.md | 用户内容围栏（content-guard） |
+| docs/features/deal-rank.md | 最划算榜与 QQ 群日报 |
+| docs/features/footprints.md | 用户足迹（`/footprints`） |
+| docs/features/home.md | 首页列表（`/`） |
+| docs/features/huodong.md | 活动页（`/huodong`） |
+| docs/features/ingest.md | 采集入库（ingest） |
+| docs/features/low-price.md | 最低价榜与 OneBot QQ 群日报 |
+| docs/features/oauth-login.md | 第三方登录（QQ / 微博） |
+| docs/features/official-rank.md | 官方热榜（official-rank） |
+| docs/features/password-reset.md | 找回密码（邮箱验证码重置） |
+| docs/features/post-detail.md | 详情页（`/p/[id]`） |
+| docs/features/push-policy.md | 推送策略（免打扰、同类消息合并与通道配置，2026-12-31 更新） |
 
