@@ -394,6 +394,17 @@
         "expiresAt": "2027-12-31",
         "reason": "#60 dev-only 外部 advisory 漂移隔离：新增只读判定 scripts/check-audit-drift.mjs 与可证伪负测；security-audit.yml 与 ci.yml（deps_changed PR）保留 audit-level=moderate 与生产依赖硬阻断，在全量审计 JSON 与 --omit=dev JSON 双判据 fail-closed 下把 dev-only 漂移降级为告警 + JSON 证据 + step summary，生产/共用依赖/解析错误/缺证据仍硬阻断；check-diff-scope.mjs 的 trustFiles 与 CI_ANCHORS 增补配套锚点保护，负测同步覆盖。不删审计步骤、不降 audit-level、不改 rules 数组与 tests/** 既有断言。",
         "source": "用户 2026-12-30 对 #60 结构性方案批准请求回复「批准」；审批条目先单独提交并推送，判定器/工作流改动后提交，禁止同一提交自批。"
+      },
+      {
+        "files": [
+          "scripts/check-constraints.mjs",
+          "scripts/check-constraints.negative.mjs"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2026-12-31",
+        "expiresAt": "2027-12-31",
+        "reason": "#62：check-constraints.mjs 对 package.json scripts.test 的信任根检查由「全等比较」改为「只禁删减、允许新增」——从基线与当前 scripts.test 提取 tests/*.test.ts 文件清单，基线有而当前没有才判 TRUST_ROOT_BASELINE，合法注册新测试不再假红（CI run 52780385517 / 52781761273 step#12 连红根因，见 BUG经验录第 157.3 节）；负测补「测试列表新增放行」用例并保留「删减被抓」。node flags 与运行器形态变化不在本审批范围；rules 数组、scan、writeAllow/forbidden/mustExist 与 tests/** 既有断言一字不改。",
+        "source": "用户 2026-12-31 对 ci-suggestions #62 落地请求回复「批准」；审批条目先单独提交并推送，判定器改动后提交，禁止同一提交自批。"
       }
     ],
     "mustExist": [
