@@ -32,17 +32,18 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=3652b40 branch=docs-166 generated=2026-12-31T08:32:36.230Z -->
-- 采集时间：`2026-12-31T08:32:36.230Z`
-- 采集时 HEAD：`3652b40`（分支 `docs-166`，上游 `origin/master`，ahead 1 / behind 1）
-- 工作树：2 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md）
-- 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
+<!-- head=8fc45ff branch=master generated=2026-12-31T09:00:13.818Z -->
+- 采集时间：`2026-12-31T09:00:13.818Z`
+- 采集时 HEAD：`8fc45ff`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+- 工作树：58 个改动（MM .gitignore、 M deploy/scheduled-deploy.sh、MM docs/BUG经验录.md、MM docs/EXPERIENCE-INDEX.md、MM docs/ci-suggestions.md、MM docs/features/README.md、M  docs/features/ingest.md、 M docs/features/official-rank.md …）
+- 本地最新验证：`artifacts/verify-20261231-103951.json` mode=`quick` ok=`false` commit=`05006ec`；失败步骤：format(1)
 - 最近提交：
-  - `3652b40` 2026-12-31 16:28:16 +0800 docs(experience): chapter 166 round-5 global engineering + perf (parallel session, mine-only lineage)
-  - `223a000` 2026-12-31 08:21:58 +0000 docs(experience): chapter 164 official-rank copy overhaul + suggestion #65 - BUG经验录 第164章（164.1-164.6）：文案改版口径、回填脚本、FTS 触发器坑复发（21.2 第二次→#65）、生产回填 matched=45/changed=36 与线上验证、多会话暂存区冲突恢复 - ci-suggestions #65：独立写库脚本必注册 FTS 自定义函数 - experience-index/handoff --write 刷新（165 章/65 条建议，HEAD 锚点对齐）
-  - `47973d2` 2026-12-31 07:56:49 +0000 perf(eng): global engineering/performance round - FTS search candidate cap, click transaction, batched prune, parallel push dispatch, feed visibility gating, indexes, huodong lock+persist - queries.ts: searchByFts adds SEARCH_FTS_CANDIDATE_CAP=2000 (materialized CTE ordered by score, COUNT+items share capped CTE; wide-token queries no longer materialize full hit sets; total = candidate-set hits); trackClick wraps 5 writes in one transaction; pruneOldRecords batches link_clicks deletes (10k/batch); getStats cache TTL 10s->60s - schema.ts POST_DEFAULTS_INDEX_SQL: +idx_posts_platform (partial), +idx_push_logs_channel_time - push.ts dispatchPost: per-channel sends via Promise.allSettled with identical per-channel accounting; push_channel_ms in logs - feed.tsx: visibilitychange gating (hidden stops SSE+polling, visible resumes with refresh) - huodong-sync.ts: runHuodongSyncIfDue tryLock + finally release, throttled result shape, last_run persisted to channels_meta (dry-run never writes, matches official_rank) - hygiene: delete dead poc-better-sqlite3.mjs, dedupe .gitignore Playwright block, features README version line - tests: eng-perf-queries/index-push/web-huodong mounted in scripts.test (additions only) Evidence: artifacts/eng-perf-20261231/ (baseline TTFB: /search wide-hit 6.1s pre-fix); contracts artifacts/agent-tasks/eng-perf-20261231/ 6/6 OK; 3 validators PASS with mutation falsification
-  - `0461d11` 2026-12-31 15:45:14 +0800 feat(huodong): 京东三类活动接入 /huodong（京享红包/超补爆品/奖励活动人工通道）
-  - `fa6b2fa` 2026-12-31 15:33:24 +0800 docs(experience): chapter 165 第四轮全局工程管理/Bug 扫描/性能优化（8 项修复 + 原子提交技法）+ 建议单 #66 + index/handoff refresh
+  - `8fc45ff` 2026-12-31 16:51:27 +0800 docs(index): 恢复功能地图并重生索引（修复 f2d830b 丢失 features 行）
+  - `f2d830b` 2026-12-31 16:48:11 +0800 docs(index): 重新生成经验索引（158 章，缺口去掄 164）
+  - `98e8b03` 2026-12-31 16:46:56 +0800 feat(dedupe): auto dedupe存量清理 + 去重核心单一判据精简
+  - `5484614` 2026-12-31 08:45:04 +0000 docs(experience): regenerate EXPERIENCE-INDEX after ch164 heading fix so experience-index --check passes (adds chapter 164 row, 158 chapters)
+  - `a42fc7a` 2026-12-31 16:39:11 +0800 fix(docs): 第164章标题改为门禁可识别格式「## 一百六十四、」
+- 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->

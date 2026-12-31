@@ -7,14 +7,17 @@
  * - post_links 直接写 provider=jd/tb/pdd + target_url=我方推广链（/go 走白名单放行，
  *   列表按 monetizable DESC 优先）；不经过 ingest 的正文转链（避免再次请求网关）；
  * - expires_at = 发布后 24h 且 expiry_confidence=2：过期自动从列表/详情下架，无需删库；
- * - 指纹 = 平台 + 东八区日期 + 商品稳定键；同一天同一商品只发一条，非过期同 source_url 也跳过；
+ * - 指纹 = 平台 + 东八区日期 + 商品稳定键（officialRankStableKey：pdd 用 goodsId，
+ *   京东/淘宝用归一化标题+价格，规避 itemId/转链链接每批漂移）；同一天同一商品只发一条，
+ *   非过期同 source_url 也跳过；再加 24h 窗口相似标题兜底（防 key 未来再漂移）。
  * - 不发推送（dispatchPost）：榜单每轮变化会刷屏，与现有日报/热点推送解耦。
  *
  * 入口：
  * - runOfficialRank({ dryRun, platforms })：手动/验证用（worker 路由 officialRank 选项）；
  * - runOfficialRankIfDue()：worker 主通道每轮末尾调用，按 OFFICIAL_RANK_INTERVAL_MIN（默认 60）节流。
  */
-import { one, run, transaction } from "./db.ts";
+import { all, one, run, transaction } from "./db.ts";
+import { findDuplicate } from "./dedupe.ts";
 import { parseStamp, stamp } from "./format.ts";
 import { tryLock } from "./lock.ts";
 import { isStorableImage } from "./post-images.ts";
@@ -24,10 +27,12 @@ import {
   buildOfficialRankTitle,
   collectOfficialRank,
   OFFICIAL_RANK_CHANNEL_SLUG,
+  OFFICIAL_RANK_DEDUPE_HOURS,
   OFFICIAL_RANK_SOURCE_NAME,
   OFFICIAL_RANK_TTL_HOURS,
   OFFICIAL_RANK_TOP_N,
   officialPlatformName,
+  officialRankStableKey,
   readOfficialRankConfigs,
   type CollectOptions,
   type OfficialPlatform,
@@ -104,13 +109,13 @@ async function resolveChannelId(): Promise<number> {
 }
 
 async function alreadyPublished(
-  fingerprint: string,
-  sourceUrl: string,
+  plan: PublishPlan,
   channelId: number,
-  nowStamp: string
+  nowMs: number
 ): Promise<boolean> {
+  const nowStamp = stamp(new Date(nowMs));
   const byFp = await one<{ id: number }>(`SELECT id FROM posts WHERE fingerprint = ? LIMIT 1`, [
-    fingerprint,
+    plan.fingerprint,
   ]);
   if (byFp?.id) return true;
   const live = await one<{ id: number }>(
@@ -119,9 +124,20 @@ async function alreadyPublished(
         AND status = 'published'
         AND (expires_at = '' OR expiry_confidence <> 2 OR expires_at > ?)
       LIMIT 1`,
-    [channelId, OFFICIAL_RANK_SOURCE_NAME, sourceUrl, nowStamp]
+    [channelId, OFFICIAL_RANK_SOURCE_NAME, plan.sourceUrl, nowStamp]
   );
-  return Boolean(live?.id);
+  if (live?.id) return true;
+  // 2026-12-31 用户指令：官方热榜自动内容去重——第三道判据，24h 窗口内按相似标题兜底
+  // （京东 itemId / 转链 materialUrl 每批漂移，key 与 source_url 都可能失效，这里兜住同款连发）。
+  const dedupeWindowStamp = stamp(new Date(nowMs - OFFICIAL_RANK_DEDUPE_HOURS * 3_600_000));
+  const recent = await all<{ id: number; title: string; price: number | null }>(
+    `SELECT id, title, price FROM posts
+      WHERE channel_id = ? AND source_name = ? AND platform = ?
+        AND status = 'published'
+        AND published_at > ?`,
+    [channelId, OFFICIAL_RANK_SOURCE_NAME, plan.item.platform, dedupeWindowStamp]
+  );
+  return findDuplicate(plan.title, recent, 0.82, { price: plan.item.price ?? undefined }) !== null;
 }
 
 type PublishPlan = {
@@ -144,7 +160,8 @@ function buildPublishPlan(item: OfficialRankItem, nowMs: number): PublishPlan {
   const image = isStorableImage(item.image) ? item.image : "";
   return {
     item,
-    fingerprint: buildOfficialRankFingerprint(item.platform, item.key, nowMs),
+    // 2026-12-31 用户指令：指纹键改用商品稳定键（同一天同商品只发一条）
+    fingerprint: buildOfficialRankFingerprint(item.platform, officialRankStableKey(item), nowMs),
     title: buildOfficialRankTitle(item),
     content: buildOfficialRankContent(item, { nowMs }),
     image,
@@ -203,7 +220,6 @@ async function publishPlatformItems(
   nowMs: number,
   dryRun: boolean
 ): Promise<OfficialRankPublishRecord[]> {
-  const nowStamp = stamp(new Date(nowMs));
   const records: OfficialRankPublishRecord[] = [];
   for (const item of items.slice(0, OFFICIAL_RANK_TOP_N)) {
     const plan = buildPublishPlan(item, nowMs);
@@ -216,7 +232,7 @@ async function publishPlatformItems(
       fingerprint: plan.fingerprint,
     };
     try {
-      const dup = await alreadyPublished(plan.fingerprint, plan.sourceUrl, channelId, nowStamp);
+      const dup = await alreadyPublished(plan, channelId, nowMs);
       if (dup) {
         records.push({ ...base, status: "duplicate" });
         continue;

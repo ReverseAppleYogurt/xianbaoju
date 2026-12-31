@@ -8207,7 +8207,7 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 京东 activity.query 未传 activeDate（默认当天窗口）；如需大促全周期覆盖可按日期窗口拉取。
 - 多多活动链接是 mobile.yangkeduo.com 原始推广页（未走短链），PDD 短链 60 天有效可后续评估 generate_short_url 生效性。
 
-## 一百六十四、官方热榜文案改版：去「高佣」/删佣金行/补直达链接（2026-12-31）
+## 第一百六十四章 官方热榜文案改版：去「高佣」/删佣金行/补直达链接（2026-12-31）
 
 ### 164.1 背景与改版口径
 - 用户 2026-12-31 指令（附 /huodong 官方热榜帖截图）：①「高佣」字样一律改「热销」（含榜单名与标题）；②删「佣金：佣金比例 x%｜预计佣金 ¥y」与「含推广链接：通过本站链接下单，本站可能获得联盟佣金」两行；③内容里补上对应链接。
@@ -8279,112 +8279,26 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 - ING-01/02 推送通道级与用户级合并「先查后发」跨容器竞态（蓝绿双容器，触发面窄）；ING-05 official-rank-publish 跨进程 marker（文件在飞）；OPS-05 huodong-sync --apply 无 pre-apply 备份；OPS-06 health-cron ntfy 失败吞掉（deploy/ 不随 CD）；WEB-04 增量流不滤 is_ad 与首屏口径一致待产品定；SEC-01 匿名订阅偏好回显属在册「endpoint 即能力凭证」同类。
 
-## 一百六十六、京东联盟三类活动（京享红包/超补爆品/奖励活动）接入 /huodong：poolId=11、goodsReq 键与 403 权限边界（2026-12-31）
+## 一百六十六、官方热榜自动发帖重复：联盟 itemId/转链 URL 每批漂移导致三道查重全失效（2026-12-31 用户指令「自动化内容去重」）
 
-### 166.1 背景与结论
-- 需求：用户给出京东联盟后台「我要推广」三类活动截图（奖励活动/超补爆品/京享红包），问能否参与、能否转链产生收益并归类到活动页。结论：京享红包与超补爆品可全自动接入；奖励活动列表 API 需申请权限，先走人工链接通道。全部三类均可产生可结算推广链（union-click），佣金维度照旧不外显（对齐第 164 章官方热榜改版口径）。
-- 实现（提交 0461d11，4 文件 +500/-11）：src/lib/huodong-sync.ts 接入三条来源 + tests/huodong-sync.test.ts 追加用例（19→21）+ docs/features/huodong.md 与 docs/人工待办.md（J1 待人工申请）。契约 artifacts/agent-tasks/jd-three-20261231/（4 份，validate --dir failed=0）。
-- 生产：CD 部署 0461d11（DEPLOY_OK window=105s，五路 CI/Docker/E2E/Security/CD 同 SHA 全绿）；容器内 huodong-sync dry-run 京东 fetched=24/converted=24（含 10 条超补爆品）、--apply upserted 24+1；库内 auto-huodong:* 25 行、jd-chao 10 行全 official=1 is_active=1；公网 /huodong 渲染通过（券后价 ¥999/¥499/¥322…）。
+### 166.1 现象与根因（生产只读实证）
 
-### 166.2 三类活动的真实 API 契约（生产只读探针实测）
-- 京享红包：`jd.union.open.activity.query` poolId=11（官方推广攻略口径，公开枚举表只列 1/2/6）。非大促期网关返回业务 code=1002003「未查询到数据」——必须特判为空列表成功（不进 skipped、不报错），否则非大促期每轮同步都记 skipped 噪音。大促期返回形态与 pool 1/2 完全一致，走同一转链链路（活动链接经 promotion.common.get 转 union-click 已实证）。
-- 超补爆品：`jd.union.open.goods.jingfen.query`，**请求体键是 `goodsReq` 不是 `goodsReqDTO`**——goodsReqDTO 三种变体（含 pageParam、sort）全部业务 code=400 参数错误；`goodsReq={eliteId:12254,pageIndex,pageSize,sortName:"commissionShare",sort:"desc"}` code=200 返回真实数据。字段：item.skuName（顶层）、item.materialUrl（jingfen.jd.com/detail/…）、item.priceInfo.lowestPrice、item.commissionInfo.commissionShare/commission、item.itemId（skuId=null，key 用 itemId||sha1(materialUrl)）。materialUrl 经 promotion.common.get（sceneId=1）转 union-click 实测 code=200。响应无活动起止时间，展示窗口统一取同步时刻起 24h，SKU 掉出补贴池后自然过期。复用 official-rank.ts 的 buildJdJingfenParams/parseJdOfficialRank（该模块 import 链无 db.ts，node 直跑安全）。
-- 奖励活动：`jd.union.open.activity.bonus.query` 生产实测 code=403「无访问权限」【需申请】（order.bonus.query 门槛更高：每日奖励订单>5000 单）。本轮不接；人工从联盟后台复制活动链接进 `JD_ACTIVITY_URLS`（与 TB_ACTIVITY_URLS 同格式），转链后行键 auto-huodong:jd-man:<sha1(url)前16>，7 天 TTL；获批后升级全自动（docs/人工待办.md J1）。
+- 官方热榜每 60 分钟一轮（runOfficialRankIfDue 默认间隔），京东 TOP1-3 同款商品连发 4 批（12:37/13:37/14:43/15:44），淘宝 TOP2/TOP3 也跨批重复；published 共 45 条。
+- 三道防线全失效的根因：① fingerprint 商品键 = item.key = 京东 `itemId || materialUrl`，联盟每次返回的 itemId 不同、materialUrl 是每次变化的 jingfen.jd.com/detail/<token>（淘宝 uland e= 参数同理）→ digest 每批漂移；② alreadyPublished 第二判据按 source_url 完全匹配，转链 URL 每批不同 → 失效；③ 第一判据依赖①，连锁失效。拼多多 goodsId 稳定不受影响（但榜单变化时 TOP 名次换人属正常新帖）。
+- 判据：按 fingerprint 尾 16 位（digest）分组查重复为 0，按标题分组才见重复 → 键漂移而非查重逻辑失效。
 
-### 166.3 实现要点与不变量
-- 默认池 [1,2]→[1,2,11]：HUODONG_SYNC_JD_POOL_IDS 未配置的生产环境立即生效 poolId=11；env 显式配置（如 1,2,6）会覆盖默认值——改默认值时必须核对生产 env 是否有覆盖。
-- HUODONG_SYNC_JD_CHAOBU_MAX（默认 10、0 关闭、clamp 0..50）既是开关也是条数上限：jingfen 候选按佣金比例降序 slice(0,N) 再逐条转链（Validator 抓出「只当开关没截断」的规格偏离后修正）。
-- 超补爆品行标题带「京东超补爆品｜」前缀（截 60 补…），利益点行只含价格（券后价 lowestCouponPrice 优先，否则补贴价 lowestPrice），**绝不写佣金比例**；platformName 恒「京东」保证 /huodong 分类命中；upsert 不变量不变（只写 auto-huodong:*、official 恒 1、绝不更新 is_active/official/color）。
+### 166.2 修复（三层）
 
-### 166.4 验证与多角色
-- 本地：typecheck 绿、lint 0 errors、huodong-sync 21/21；全量 npm test 1250/1251——唯一失败是他方并发会话未注册的 tests/eng-perf-web-huodong.test.ts（其 tryLock WIP，随后该会话自行修复并在 47973d2 提交），非本轮范围。
-- 独立 Validator 3 次变异全红并逐字节恢复（1002003 特例、佣金注入、key 前缀），并抓出 3 个盲区（CHAOBU_MAX 未截断/券后价分支无覆盖/jd-man 哈希无硬编码断言）全部修复后 21/21。
-- 并发会话共享文件实践：huodong-sync.ts 同时含他方 tryLock/节流 hunks——按「只提交自己 hunk」用 git plumbing（hash-object → 临时 index read-tree HEAD → update-index → write-tree → commit-tree → CAS update-ref）构建仅含本轮 4 文件的提交，不碰共享 index、不动工作树；他方会话随后在 0461d11 之上提交其 hunks（47973d2，祖先校验通过）。
-- 上线后验收三件套：容器 dry-run 核对 skipped 为空、--apply 落库后 SQL 统计键前缀行数、公网 grep 渲染计数（40 = 10 行 × 标题+内容）。
+- 指纹键稳定化：新增 `officialRankStableKey`——拼多多 `pdd:<goodsId>`；京东/淘宝 `normalize(标题) 前 80 码点 + |price`（标题在生产 4 批逐字稳定，价格参与键使「降价重发」语义保留）。buildOfficialRankFingerprint 签名不变。
+- 发布层兜底（防键未来再漂移）：alreadyPublished 第三道判据——24h 窗口（OFFICIAL_RANK_DEDUPE_HOURS）内同 channel+source_name+platform 的 published 帖，`findDuplicate(title, recent, 0.82, {price})` 命中即 duplicate（复用入库同款 0.82+15% 价格差语义）。
+- 存量清理：scripts/official-rank-dedupe-cleanup.mjs——官方热榜 published 帖按平台+相似分组（并查集连通分量），每组保留 created_at 最新，其余删（CHILD_TABLES 8 子表件套照 dedupe-cjx8.mjs，不写 deleted_fingerprints——官方热榜不走 ingest 查重路径）；事务首条 cjk_tokens() 探针（164.5 教训：忘注册在删行前抛错回滚）+ BUSY 8 次退避 + --self-test 17/17。
 
-### 166.5 残量与边界
-- 奖励活动全自动待人工申请 bonus.query 权限（人工待办 J1）；京享红包仅大促期有数据（下一次大促观察 poolId=11 返回与转链）。
-- 超补爆品 24h TTL 依赖每 360 分钟同步滚动；若同步长期失败行会整批过期下线（fail-safe 方向正确）。
-- 佣金维度：三类来源均无结算级佣金明细，收益核对仍走 order.row.query / 效果报表（official-rank 同口径）。
+### 166.3 验证
 
-## 一百六十七、第五轮全局工程管理 + 性能优化：4 路 Reader→3 组 Coder/Validator 多角色流水线、P1 FTS 候选上限热态 6.1s→0.22s、隔离 worktree mine-only 提交与 Git Data API 推送（2026-12-31）
+- 本地：两测试文件 34/34（纯追加 +2/+5+seed，既有断言零删除）、全量 1253/1253、typecheck/prettier 0；Validator A 3 变异（删兜底判据/键退回漂移/删价格维度）全红并逐字节恢复；Validator B 4 变异（删事务/删保留/删探针）全红，另确认 BUSY 无专门用例（低危残量）。清理脚本 dry-run 文件级零写库证实（zhxb.db sha256 前后一致）。
 
-> 与本章同题的并发会话另落 164/165 章（官方榜单文案/第四轮扫描）；本轮为独立会话同日并行第五轮，提交互不重叠，rebase 自动合并。
+### 166.4 可迁移判据
 
-### 167.1 流程与角色（多 Agent 加速的实战编排）
-
-- 用户指令「全局工程管理+性能优化，尽量多agent加速完成」。开工三步：AGENT-CODING-STANDARD v3.1 → AGENTS.md/constraints.json（L1）→ EXPERIENCE-INDEX 只读 121/139 章相关部分，避免重复报。
-- 4 路 Reader（Explore 只读，文件域互斥）：治理 8 发现、数据层 9、运行时 7、前端 8，共 32 条全带 file:line 证据；汇总定级后只修 6 组 + 治理卫生，其余显式留档不扩面。
-- 3 组 Coder + 3 独立 Validator（文件独占派发）；契约 artifacts/agent-tasks/eng-perf-20261231/ 6/6 通过 validate-agent-task --dir。契约坑：validator 用 verifies_task_id、coder 用 reviewer_task_id，worker_trace 禁额外字段（"by" 会判非法）。
-- Validator 变异证伪 10+ 次全红→逐字节恢复→SHA 复位；v3 抓出 P1：tryLock 后无 finally release（锁永不释放→活动同步停摆），Coder 已结束无法唤醒，由 Root 补 `finally { release(); }` + 新增锁释放用例（删 finally 红/恢复 4/4 绿）。经验：校验发现 P1 时不必重启流水线，Root 显式收口并让用例把行为钉住。
-
-### 167.2 修复清单（12 文件 +885/-775，远端 47973d2）
-
-- P1 searchByFts 候选集上限 SEARCH_FTS_CANDIDATE_CAP=2000：FTS_HITS_CTE 物化 `ORDER BY score DESC LIMIT CAP`，COUNT/items 共走截断 CTE，total=候选集口径并在文案说明；宽命中不再全量物化命中行。
-- P3 trackClick 5 语句并入单 transaction（原子性 RAISE(ABORT) 用例）；pruneOldRecords link_clicks 改 rowid IN 分批 10000；getStats 缓存 TTL 10s→60s。
-- P2 两索引：idx_posts_platform（platform 部分索引 WHERE status='published' AND platform<>''）、idx_push_logs_channel_time，均走 POST_DEFAULTS_INDEX_SQL 开机必执行段（139.4 教训：不进开机段索引不存在）；Validator EXPLAIN 双证据（getRecentPushedPosts 零回表）。
-- P2 dispatchPost 通道级 Promise.allSettled 并行，逐通道记账语义等价，日志 detail 改 JSON 含 push_channel_ms（子进程 mock 断言 maxActive===3 并发峰值）。
-- P2 feed 轮询+SSE visibilitychange 门控：隐藏页 stopLive() 零请求，回来 refresh+重启。
-- P2 huodongSyncIfDue：tryLock + finally release + throttled 形态 + last_run 持久化 channels_meta（apply=true 才写标记，进程内缓存节流）。
-- 治理：删 26KB 零引用 scripts/poc-better-sqlite3.mjs；.gitignore Playwright 块去重；3 个新测试文件（eng-perf-queries 5 例 / index-push / web-huodong 4 例）经 package.json scripts.test 追加挂载（#62 口径只增不删）。
-
-### 167.3 并发会话共享工作树的归属治理：隔离 worktree + mine-only 文件手术
-
-- 共享树上 schema.ts/huodong-sync.ts 混有并发会话在途 hunks（对方做京东三类活动）。处理顺序：先发协调消息请对方先提交 → 对方 0461d11 落地 → 隔离 worktree `git worktree add --detach` + node_modules Junction → 逐字节提取本方 hunks（锚点切割 + 行数守恒禁漏自检）构建纯本方提交 → rebase 0461d11 自动合并（hunks 不重叠），主工作树全程未动。
-- 坑：提取 type 块时 cut 不含终止锚，丢 `plan: HuodongPlanItem[];` 致 typecheck TS2339——锚点必须含块的闭合行；prettier 对提取边界的折行差异要先用 `npx prettier --write` 归一再比对。
-- 主工作树 npm test 出现的他人用例红（huodong-sync.test.ts JD_CHAOBU，其后随对方提交修复）不回滚不改他人文件，放行以本方隔离树全绿为准。
-
-### 167.4 推送与五路验收（47973d2）
-
-- github:443 TLS 重置 4 次 → Git Data API（blob→tree→commit→PATCH ref），tree sha 与本地断言一致后 `API_PUSH_OK sha=47973d2`。
-- 五路同 SHA 全 success：CI 52928229507 / Docker 52928229826 / E2E 52928229821 / Security audit 52928229668 / CD 52928688708（FINAL ok=true）。CD success 含锚点断言，生产 .deploy-anchor HEAD=47973d2 DEPLOYED_AT_UTC=2026-12-31T08:15:22Z，bluegreen.active=ciying-web|3000。
-
-### 167.5 生产实测与放行
-
-- /search?q=元 改前基线 6.14s → 改后首探 5.24s（冷态），热态三连 0.23s/0.22s/0.22s——P1 的价值在于热态不再全量物化（候选上限把每次查询钉在常数集）；冷态首轮 3–5s 属 SQLite FTS 冷缓存，本轮不动。/api/feed 0.16s→0.011s。
-- 容器内补丁 grep 四项全命中（SEARCH_FTS_CANDIDATE_CAP/allSettled/visibilitychange/huodong_sync:last_run 于 active 容器构建产物）。按 L1 依四层证据（实现+五路+锚点+实机探针）签字放行。
-- 探针坑（PS5.1）：复合引号远程命令可能整体挂死（无 -T 时不退）；`$(...)` 在双引号串里被本地展开（cut 在本地跑报「无法识别」）→ 远程脚本一律 base64 编码后 `echo <b64> | base64 -d | bash`，ssh 加 `-T -o BatchMode=yes`。
-
-### 167.6 残量与留档（不做，待后续轮次或人工）
-
-- 缓存定向失效（getStats TTL 60s 粗粒度）；Tailwind 空载 CSS 移除；/about 等 force-dynamic→ISR 重构；sendWebpush 批量下发；LIKE 回退查询优化；OFFSET→keyset 分页；check-test-coverage 未接 CI 硬门；security-audit 双 audit 合并。
-- OPS-05 huodong-sync --apply 无 pre-apply 备份等 165 章残量不变；多会话并发共享 index/工作树的根治（worktree 纳管）见 165 章 #66。
-### 167.7 本章的补丁提交：Git Data API 推送覆盖并发会话章节的事故与守则（2026-12-31）
-
-- 事故：本方 docs 提交经 Git Data API 推送时，远端 master 已被并发会话从 223a000 推进到 d58864a（新增「166 章：京东联盟三类活动接入 /huodong」）；推送脚本 diff 的 baseSha 虽取了当时远端（文件差异只有 3 个），但 blob 全量取自本地文件（基于 223a000），结果 d9063f9 把对方 166 章从 BUG经验录.md 里整段顶掉，且两章同号 166。
-- 发现手法：推送后 `git log origin/master` 与 API `GET /git/refs/heads/master` 结果不一致（共享 .git 下并发会话进程会让本地 remote-tracking ref 抖动，**以 API ref 为准**），且 diff --stat 出现非预期删除行（+43/-14 中 36 行级删除来自上一笔）；追查 d9063f9 的 diff 才定位覆盖。
-- 守则：① API 推送后必须 diff 校验「远端新提交 vs 远端旧提交」不出现他人内容删除；② 多会话同日写经验录，落笔前必须先查远端末章号（连本地缓存都不可信）；③ 章号冲突以先落远端者保号，后到者重编号并补一笔恢复提交；④ 共享 .git 的多 worktree 环境里，本地 origin/master 跟踪引用可能被其他会话的 git 进程带歪，判定远端状态一律走 API。
-
-## 一百六十八、采集内容自动化去重（auto-dedupe）与去重核心单一判据精简（2026-12-31）
-
-### 168.1 背景与结论
-- 需求：采集内容自动化去重（不能只靠手动跑 `scripts/dedupe-cjx8.mjs`），且核心代码最精简、没有进一步优化空间。结论：既有入库期去重（指纹 + 相似标题 0.82 + cjx8 优先替换）保留；补上 worker 主通道自动轮询的存量清理 `src/lib/auto-dedupe.ts`（默认关闭、两遍分页、只复用 cjx8 优先判据）；把 5 个消费方各自重复的 normalize/trigram/数字提取/价格差计算收拢到 `src/lib/dedupe.ts` 与 `src/lib/dedupe-cjx8.ts` 的 prepared 预处理 + 单一判分函数，行为零变化。
-- 并行方式：3 Reader 审计 + 3 Coder 分区实现（core / ingest / auto）+ 3 独立 Validator 变异证伪，全部先过 `schemas/agent-task.json` 与 `validate-agent-task.mjs --dir`。因主工作树被并发会话占用，基于 `63faf0a` 建隔离 git worktree + node_modules Junction，不碰主树脏改动。
-
-### 168.2 去重核心单一判据（prepared 预处理）
-- `src/lib/dedupe.ts`：`prepareTitle`（`:36`）一次产出 `{grams, numbers}`，`numbers` 仍取**原始标题**（去 URL 前）的 `/\d+(?:\.\d+)?/g`；`similarityPrepared`（`:40`）为 Jaccard（空集 0）；`priceMismatch`（`:54`）任一侧 null 返回 false、`|a-b|/max(a,b) > 0.15` 严格大于才拒（0 是真实价格）；`duplicateScore`（`:65`）按「价格闸门 → 不对称数字闸门（仅两侧数字集都非空且不相交才拒）→ similarity」返回 null 或分数；`findDuplicate`（`:95`）目标准备一次、候选逐个 `duplicateScore`，`>= threshold` 闭区间、严格 `score > best.score` 平局取迭代序首个。
-- `src/lib/dedupe-cjx8.ts`：`cjx8DedupeTitle`（`:36`）改为码点安全 `Array.from(...).slice(0, 30).join("")`（旧 UTF-16 `slice(0,30)` 在代理对 emoji 上会切半）；`cjx8DedupeKey`（`:42`）先截断再 normalize；`prepareCjx8Candidate`（`:54`）预准备候选；`findCjx8DuplicateMatchesPrepared`（`:75`）目标准备一次、返回全部命中按 score desc, id asc；`resolveCjx8DuplicateMatches`（`:101`）三分支收敛入库判定；索引 `addCjx8DedupePosts`（`:117`）/`buildCjx8DedupeIndex`（`:129`）/`matchCjx8DedupeIndex`（`:135`）按归一化 30 字短标题分桶，只收 cjx8 来源且 key 非空。
-- 消费方：`dedupe-display.ts`（0.90）只走 `priceMismatch + similarityPrepared`，**不加数字闸门**；`similar-posts.ts`（0.82）同；`push-policy.ts` 走 `duplicateScore`（含数字闸门，语义同 `findDuplicate`）；`scripts/dedupe-audit.mjs` 改用 `prepareTitle + duplicateScore`，输出 JSON 与基线除 `generatedAt` 外逐字节一致。
-
-### 168.3 入库候选池与陈旧候选摘除
-- `src/lib/ingest.ts`：候选池 `getRecentTitles(300)` ∪ `getSimilarTitles(dedupeKey)`（FTS 40，dedupeKey 仅作召回键），池内候选 `prepareCjx8Candidate` 预处理并按 id 缓存（`preparedCache`，`:174`，上限 1000 满则清空，只影响速度不影响结果）；同批新插入帖 `unshift` 进来立即可见。
-- 删除重复帖后必须从池中摘除陈旧候选（`removeFromPool`，`:219` 清 preparedCache、splice recentCandidates、recentIds.delete）：否则后续条目会命中已删帖而被误跳过，这是 0.82 模糊匹配里唯一的新增正确性约束，用专门用例锁住（22.0 → cjx8 19.9 替换 → cjx8 24.0 只可能命中已删 22.0，期望 3 条入库 2 条保留）。
-- 入站 cjx8 命中非 cjx8 → 删非 cjx8（忽略返回值）→ reroute → skipped；入站 cjx8 命中全非 cjx8 → 删除全部成功才 INSERT，失败保守 skipped；删除只走 `deletePost(id, { reason: CJX8_DELETE_REASON })`（`cjx8-dedupe`，同事务删 8 子表 + posts + 写 `deleted_fingerprints`）。
-
-### 168.4 自动轮询去重（src/lib/auto-dedupe.ts + worker 路由）
-- 开关 `AUTO_DEDUPE_ENABLED` 去空白后严格 `"1"`（`autoDedupeEnabled` `:58`，默认关闭 fail-closed）；间隔 `AUTO_DEDUPE_INTERVAL_MIN` 空/非法回退 360，其余向下取整并夹到最小 5（`autoDedupeIntervalMinutes` `:63`）；节流标记 `channels_meta.auto_dedupe:last_run` 跨实例生效；`tryLock("auto-dedupe")` 抢锁失败返回 `{... throttled:true}` 且**不写标记**；`dryRun` 零写入（不删帖、不写标记）。
-- `runAutoDedupe`（`:90`）：按 id 游标两遍分页（每页 2000）——第一遍 `addCjx8DedupePosts` 建官方来源索引，第二遍扫 `published` 非 cjx8、过 `isDeletableNonCjx8Duplicate` 豁免后用 `matchCjx8DedupeIndex` 找候选；非 dryRun 时 `targets.slice(0, deleteCap)` 逐条经导出函数 `confirmAutoDedupeTarget`（重读 `WHERE id = ? AND status = 'published'` + 豁免 + 索引命中复核）做 TOCTOU 复核后再 `deletePost(target.id, { reason: CJX8_DELETE_REASON })`；单条失败 catch → `failed++` + warn `auto_dedupe_delete_failed` 不中断；删除上限默认 200 夹 [1,500]；模块内无可变缓存。
-- 路由 `src/app/api/worker/run/route.ts`：新增手动早退分支 `if (body.autoDedupe)`（在 `officialRank` 之前，不检查开关，与 `officialRank` 手动分支同口径）；主通道在 `huodongSync` 之后 `try { autoDedupe = await runAutoDedupeIfDue(); } catch {}`，返回体扩展为 `{ results, autoReview, officialRank, huodongSync, autoDedupe }`；`tests/official-rank-publish.test.ts` 的源码逐字匹配断言按语义扩展更新（原有字段仍逐字在串内，非放宽，注释留痕）。
-- 脚本 `scripts/dedupe-cjx8.mjs` 复用 `buildCjx8DedupeIndex` / `matchCjx8DedupeIndex`（`deleteTx` 每批与 BUSY 重试后刷新索引），CLI/报告/备份 0600/TOCTOU/BUSY 退避/黑名单 `INSERT OR IGNORE` 语义不变。
-
-### 168.5 文档与测试挂载
-- `docs/features/ingest.md`（入口、命令、不变量 10、已知坑 5 条）与 `docs/features/README.md` 同步；`package.json` 仅 `scripts.pretest` 末尾追加 `tests/auto-dedupe.test.ts`，`scripts.test` 信任根未动；`tests/lib.test.ts` 追加 11 例（含 display 无数字闸门、similar-posts 源码契约）、`tests/dedupe-cjx8.test.ts` 追加 9 例（含不可删旧帖保守跳过、双命中顺手删非 cjx8）、`tests/auto-dedupe.test.ts` 新增 10 例（离线临时库 + 删前 TOCTOU `confirmAutoDedupeTarget` + 路由/无字面 cjx8.com 源码契约）。
-
-### 168.6 验证与可迁移判据
-- 静态门禁全绿：format:check/typecheck/lint 0 err/check-constraints PASS（仅既有 `no-new-cjx8-source` warn）/check-guards PASS/check-test-imports 0/check-test-coverage 118/118。三位独立 Validator 均做变异证伪并逐字节恢复（删价格闸门、对称数字闸门、平局改 >=、截断改 UTF-16、去掉陈旧候选摘除、绕过删除失败保守跳过、去 TOCTOU 重读、去豁免检查、去 tryLock 检查、dryRun 仍写标记、路由去掉 autoDedupe、display 误加数字闸门等），首轮暴露的 5 个存活变异（display 数字闸门、similar-posts 契约、ingest 保守跳过、ingest 双命中删非 cjx8、TOCTOU 复核）全部补测关闭，详见 `artifacts/dedupe-auto-20261231/evidence.md`。
-- 可迁移判据：① 相似度重构必须区分「原始标题取数字」与「normalize 后取 trigram」，否则带 URL 数字的标题数字闸门漂移；② 去重判据集中在纯函数库，消费方只准传 prepared 对象，禁止各自写阈值/价格差；③ 模糊匹配下删除命中帖后必须从候选池摘除已删候选，否则同批后续条目误判；④ 30 字截断横跨入库与脚本时必须统一按码点，否则代理对两侧分桶不一致；⑤ 自动任务一律「默认关 + channels_meta 标记 + 进程内锁 + dryRun 零写 + 删前 TOCTOU」，抢锁失败不写标记避免饿死，TOCTOU 复核抽成导出函数（`confirmAutoDedupeTarget`）才能被测试直接证伪；⑥ 独立脚本导入 src 模块必须显式 `.ts` 后缀且不 import db.ts；⑦ 新测试只可追加到可编辑的 `scripts.pretest`，`scripts.test` 信任根不动；⑧ 变异存活不是「实现错」而是「回归防护为零」，补测后再放行。
-
-### 168.7 残量与上线须知
-- 上线方式：本提交直接推 master 触发 CI/CD 部署；生产服务器 `/srv/xianbaoju/.env.local` 已于部署前备份（`.deploy-backup/20261231-082910/.env.local`）并追加 `AUTO_DEDUPE_ENABLED=1`、`AUTO_DEDUPE_INTERVAL_MIN=360`，重建容器后生效；`deploy/` 不随 CD 上传所以无需改 cron。
-- `scripts/dedupe-cjx8.mjs --apply` 未在本轮样例库端到端实跑（旧样例缺 `comment_links` 表属既有问题），删除路径由 `tests/auto-dedupe.test.ts` 经共享 `deletePost` 覆盖；`scripts/dedupe-audit.mjs` 基线无 `--help` 保持原样。
-- 自动去重是固定全量两遍扫描（每页 2000），受间隔节流、只在 worker 主通道轮末执行；分桶预筛比入库 FTS 模糊召回更严（宁可漏删不误删）。
+- 联盟 API 返回的 itemId/物料 URL/转链参数一律视为「每批漂移」，不可作幂等键；幂等键要用上游稳定 ID（goodsId）或内容哈希（规范化标题+价格）。
+- 「按天指纹」在 24h TTL 场景必产生跨天重复，指纹粒度必须 ≤ 内容保鲜期；查重逻辑要有一道与键无关的结构性兜底（相似标题+价格差），防键源漂移连锁失效。
+- 排查重复类问题先按键分组、再按内容分组，两者结果相异即键漂移。

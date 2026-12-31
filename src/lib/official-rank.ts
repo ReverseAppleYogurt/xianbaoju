@@ -19,6 +19,7 @@
 import crypto from "node:crypto";
 
 import { allowedExternalUrl } from "./allowlist.ts";
+import { normalize } from "./dedupe.ts";
 import { stamp } from "./format.ts";
 import {
   buildPromotionParams,
@@ -47,6 +48,8 @@ export const OFFICIAL_RANK_CHANNEL_SLUG = "official-rank";
 export const OFFICIAL_RANK_SOURCE_NAME = "线报局 · 官方热榜";
 export const OFFICIAL_RANK_TOP_N = 3;
 export const OFFICIAL_RANK_TTL_HOURS = 24;
+/** 相似标题兜底窗口：与 TTL 同值但语义独立（24h 内同款只发一条，2026-12-31 用户指令） */
+export const OFFICIAL_RANK_DEDUPE_HOURS = 24;
 export const OFFICIAL_RANK_TITLE_MAX = 120;
 
 const PLATFORM_NAMES: Record<OfficialPlatform, string> = {
@@ -215,7 +218,21 @@ export function officialRankDateKey(ms: number = Date.now()): string {
   return new Date(ms + 8 * 3_600_000).toISOString().slice(0, 10).replace(/-/g, "");
 }
 
-/** 指纹按「平台 + 东八区日期 + 商品稳定键」生成：同一天同一商品只发一条 */
+/**
+ * 商品稳定键：指纹与去重的依据。
+ * - 拼多多 goodsId 联盟返回稳定，直接用；
+ * - 京东 itemId 每批漂移、materialUrl 是每次变化的 jingfen 详情页（淘宝 uland e= 参数同理），
+ *   改用「归一化标题（截 80 码点）+ 价格」保证同一商品跨批次键稳定。
+ */
+export function officialRankStableKey(
+  item: Pick<OfficialRankItem, "platform" | "key" | "title" | "price">
+): string {
+  if (item.platform === "pdd" && item.key) return `pdd:${item.key}`;
+  // 2026-12-31 用户指令：官方热榜自动内容去重（京东 itemId/转链 materialUrl 每批漂移，改用标题+价格）
+  return `${item.platform}:title:${normalize(String(item.title)).slice(0, 80)}|price=${item.price ?? ""}`;
+}
+
+/** 指纹按「平台 + 东八区日期 + 商品稳定键（officialRankStableKey）」生成：同一天同一商品只发一条 */
 export function buildOfficialRankFingerprint(
   platform: OfficialPlatform,
   key: string,

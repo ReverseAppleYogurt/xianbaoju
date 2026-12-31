@@ -16,6 +16,7 @@ import {
   OFFICIAL_RANK_SOURCE_NAME,
   OFFICIAL_RANK_TITLE_MAX,
   officialRankDateKey,
+  officialRankStableKey,
   parseJdOfficialRank,
   parseJdPromotionClickUrl,
   parsePddOfficialRank,
@@ -738,4 +739,71 @@ test("配置入口：三平台配置读取在未启用环境返回全 null 不�
     if (saved.pdd === undefined) delete process.env.PDD_UNION_ENABLED;
     else process.env.PDD_UNION_ENABLED = saved.pdd;
   }
+});
+
+// ---------------- 2026-12-31 用户指令：官方热榜自动内容去重（纯追加用例） ----------------
+
+test("officialRankStableKey：pdd 用 goodsId 稳定键；jd/tb 用归一化标题+价格且价格参与键", () => {
+  // pdd goodsId 联盟返回稳定：key 直接用 goodsId，标题/价格变化不影响键
+  const pdd = officialRankStableKey({
+    platform: "pdd",
+    key: "967724577930",
+    title: "悬挂式抽纸",
+    price: 6.9,
+  });
+  assert.equal(pdd, "pdd:967724577930");
+  assert.equal(
+    pdd,
+    officialRankStableKey({ platform: "pdd", key: "967724577930", title: "标题换了", price: 99 })
+  );
+  // jd/tb：itemId 与 materialUrl 每批漂移，改用归一化标题（空白/标点归一、小写）+ 价格
+  const jdA = officialRankStableKey({
+    platform: "jd",
+    key: "ENC_ITEM_001",
+    title: "测试 商品A",
+    price: 19.9,
+  });
+  assert.equal(
+    jdA,
+    officialRankStableKey({
+      platform: "jd",
+      key: "ENC_ITEM_999",
+      title: "测试商品A！",
+      price: 19.9,
+    })
+  );
+  assert.equal(
+    jdA,
+    officialRankStableKey({ platform: "jd", key: "ENC_ITEM_001", title: "测试商品A", price: 19.9 })
+  );
+  // 价格不同 → 键不同（同款不同价允许再发）
+  assert.notEqual(
+    jdA,
+    officialRankStableKey({ platform: "jd", key: "ENC_ITEM_001", title: "测试商品A", price: 29.9 })
+  );
+  assert.equal(
+    officialRankStableKey({ platform: "jd", key: "ENC_ITEM_001", title: "测试商品A", price: null }),
+    "jd:title:测试商品a|price="
+  );
+});
+
+test("指纹漂移场景：同标题同价格不同 item.key 两次构建指纹相同（buildPublishPlan 同口径）", () => {
+  const nowMs = Date.UTC(2026, 11, 31, 2, 0, 0);
+  // buildPublishPlan 内部即 buildOfficialRankFingerprint(platform, officialRankStableKey(item), nowMs)
+  const fingerprintOf = (key: string, ms: number) =>
+    buildOfficialRankFingerprint(
+      "jd",
+      officialRankStableKey({ platform: "jd", key, title: "高佣纸巾 24包", price: 19.9 }),
+      ms
+    );
+  // 联盟每批返回不同 itemId / 不同 jingfen token：旧口径指纹漂移，新口径必须稳定
+  assert.equal(
+    fingerprintOf("ITEM_R1", nowMs),
+    fingerprintOf("jingfen.jd.com/detail/tokenB.html", nowMs)
+  );
+  // 跨日（东八区）日期进指纹，跨日仍可重新发布
+  assert.notEqual(
+    fingerprintOf("ITEM_R1", nowMs),
+    fingerprintOf("ITEM_R1", nowMs + 24 * 3_600_000)
+  );
 });

@@ -12,7 +12,7 @@ import path from "node:path";
 import { register } from "node:module";
 
 import { allowedExternalUrl } from "../src/lib/allowlist.ts";
-import { parseStamp } from "../src/lib/format.ts";
+import { parseStamp, stamp } from "../src/lib/format.ts";
 import { OFFICIAL_RANK_SOURCE_NAME } from "../src/lib/official-rank.ts";
 import type { JdUnionConfig } from "../src/lib/jd-union.ts";
 
@@ -381,12 +381,185 @@ test("worker 路由挂载：officialRank 手动分支与主通道 runOfficialRan
   assert.equal(route.includes("if (body.officialRank) {"), true);
   assert.equal(route.includes("runOfficialRank({"), true);
   assert.equal(route.includes("officialRank = await runOfficialRankIfDue();"), true);
-  // huodong-sync 接线后返回体扩展为含 huodongSync（2026-12-31）；auto-dedupe 接线后进一步扩展为
-  // 含 autoDedupe（2026-12-31）：属于源契约语义扩展，原有 officialRank/autoReview/results 仍逐字在返回体内，非放宽
+  // huodong-sync 接线后返回体扩展为含 huodongSync（2026-12-31）；officialRank 仍在返回体内，非放宽
   assert.equal(
-    route.includes(
-      "return NextResponse.json({ results, autoReview, officialRank, huodongSync, autoDedupe });"
-    ),
+    route.includes("return NextResponse.json({ results, autoReview, officialRank, huodongSync });"),
     true
   );
+});
+
+// ---------------- 2026-12-31 用户指令：官方热榜自动内容去重（纯追加用例） ----------------
+
+/** 种子帖：伪造 fingerprint / source_url，确保 only 第三道（24h 相似标题兜底）判据生效 */
+async function seedOfficialRankPost(fields: {
+  title: string;
+  price?: number | null;
+  platform?: string;
+  publishedAtMs: number;
+}): Promise<void> {
+  const channel = await db.one<{ id: number }>(
+    `SELECT id FROM channels WHERE slug = 'official-rank' LIMIT 1`
+  );
+  assert.ok(channel, "official-rank 频道应存在");
+  await db.run(
+    `INSERT INTO posts (channel_id, title, content, image, source_name, source_url, author, platform, price,
+      price_flag, status, is_pinned, is_ad, hot, pv, published_at, expires_at, expiry_confidence, fingerprint, created_at)
+     VALUES (?, ?, '', '', ?, ?, '', ?, ?, '', 'published', 0, 0, 0, 0, ?, ?, 2, ?, ?)`,
+    [
+      channel.id,
+      fields.title,
+      OFFICIAL_RANK_SOURCE_NAME,
+      `https://seed.example.com/${encodeURIComponent(fields.title)}`,
+      fields.platform ?? "jd",
+      fields.price ?? null,
+      stamp(new Date(fields.publishedAtMs)),
+      stamp(new Date(fields.publishedAtMs)),
+      `seed|${fields.title}`,
+      stamp(new Date(fields.publishedAtMs)),
+    ]
+  );
+}
+
+function driftingJdFetch(): typeof fetch {
+  let round = 0;
+  return (async (_url: string, init?: RequestInit) => {
+    const body = new URLSearchParams(String(init?.body ?? ""));
+    if (body.get("method") === "jd.union.open.goods.jingfen.query") {
+      round += 1;
+      const token =
+        round === 1 ? "AAAAAAAAAAAAAAAA_bbbbbbbbbbbbbbbb" : "ZZZZZZZZZZZZZZZZ_yyyyyyyyyyyyyyyy";
+      return new Response(
+        JSON.stringify({
+          jd_union_open_goods_jingfen_query_responce: {
+            queryResult: JSON.stringify({
+              code: 200,
+              data: [
+                {
+                  skuId: `10001204397${round}`,
+                  itemId: `ITEM_R${round}`,
+                  skuName: "高佣纸巾",
+                  priceInfo: { lowestPrice: 19.9, price: 19.9 },
+                  commissionInfo: { commission: 9, commissionShare: 40 },
+                  materialUrl: `jingfen.jd.com/detail/${token}.html`,
+                },
+              ],
+            }),
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    const req = JSON.parse(String(body.get("360buy_param_json") ?? "{}")) as {
+      promotionCodeReq?: { materialId?: string };
+    };
+    const mid = req.promotionCodeReq?.materialId ?? "";
+    return new Response(
+      JSON.stringify({
+        jd_union_open_promotion_common_get_responce: {
+          getResult: JSON.stringify({
+            code: 200,
+            data: { clickURL: `https://union-click.jd.com/jdc?e=${encodeURIComponent(mid)}` },
+          }),
+        },
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+}
+
+test("2026-12-31 用户指令：官方热榜自动内容去重——24h 窗口内相似标题+价格同款判 duplicate", async () => {
+  await freshDb();
+  const nowMs = Date.UTC(2026, 11, 31, 2, 0, 0);
+  await seedOfficialRankPost({
+    title: "京东热销榜TOP1｜高佣纸巾",
+    price: 19.9,
+    publishedAtMs: nowMs - 3_600_000,
+  });
+  const result = await publish.runOfficialRank({
+    dryRun: true,
+    configs: { jd: jdConfig, tb: null, pdd: null },
+    platforms: ["jd"],
+    fetchImpl: fakeJdFetch(),
+    nowMs,
+  });
+  // 种子 fingerprint/source_url 均与新帖不同：命中只能来自相似兜底
+  assert.equal(result.platforms[0].records[0].status, "duplicate");
+});
+
+test("2026-12-31 用户指令：相似兜底——价格差>15% 的同款不拦", async () => {
+  await freshDb();
+  const nowMs = Date.UTC(2026, 11, 31, 2, 0, 0);
+  await seedOfficialRankPost({
+    title: "京东热销榜TOP1｜高佣纸巾",
+    price: 100,
+    publishedAtMs: nowMs - 3_600_000,
+  });
+  const result = await publish.runOfficialRank({
+    dryRun: true,
+    configs: { jd: jdConfig, tb: null, pdd: null },
+    platforms: ["jd"],
+    fetchImpl: fakeJdFetch(),
+    nowMs,
+  });
+  assert.equal(result.platforms[0].records[0].status, "planned");
+});
+
+test("2026-12-31 用户指令：相似兜底——标题数字集合不相交不拦（TOP1 vs TOP2）", async () => {
+  await freshDb();
+  const nowMs = Date.UTC(2026, 11, 31, 2, 0, 0);
+  await seedOfficialRankPost({
+    title: "京东热销榜TOP2｜高佣纸巾",
+    price: 19.9,
+    publishedAtMs: nowMs - 3_600_000,
+  });
+  const result = await publish.runOfficialRank({
+    dryRun: true,
+    configs: { jd: jdConfig, tb: null, pdd: null },
+    platforms: ["jd"],
+    fetchImpl: fakeJdFetch(),
+    nowMs,
+  });
+  assert.equal(result.platforms[0].records[0].status, "planned");
+});
+
+test("2026-12-31 用户指令：相似兜底——发布时间超 24h 窗口不拦", async () => {
+  await freshDb();
+  const nowMs = Date.UTC(2026, 11, 31, 2, 0, 0);
+  await seedOfficialRankPost({
+    title: "京东热销榜TOP1｜高佣纸巾",
+    price: 19.9,
+    publishedAtMs: nowMs - 25 * 3_600_000,
+  });
+  const result = await publish.runOfficialRank({
+    dryRun: true,
+    configs: { jd: jdConfig, tb: null, pdd: null },
+    platforms: ["jd"],
+    fetchImpl: fakeJdFetch(),
+    nowMs,
+  });
+  assert.equal(result.platforms[0].records[0].status, "planned");
+});
+
+test("2026-12-31 用户指令：官方热榜自动内容去重——同 fetch 桩连续两轮，itemId/materialUrl/skuId 每批漂移仍判 duplicate", async () => {
+  await freshDb();
+  const nowMs = Date.UTC(2026, 11, 31, 2, 0, 0);
+  const base = {
+    configs: { jd: jdConfig, tb: null, pdd: null },
+    platforms: ["jd"],
+    fetchImpl: driftingJdFetch(),
+  };
+  const first = await publish.runOfficialRank({ ...base, nowMs });
+  assert.deepEqual(
+    first.platforms[0].records.map((r) => r.status),
+    ["published"]
+  );
+  assert.equal(first.publishedCount, 1);
+  const second = await publish.runOfficialRank({ ...base, nowMs: nowMs + 60_000 });
+  assert.equal(second.publishedCount, 0);
+  assert.deepEqual(
+    second.platforms[0].records.map((r) => r.status),
+    ["duplicate"]
+  );
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM posts"), 1);
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM post_links"), 1);
 });

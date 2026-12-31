@@ -45,7 +45,12 @@ echo '{"officialRank":{"dryRun":true}}' | curl -fsS -X POST -H @"$HDR" -H 'conte
    转链失败的候选自动顺延，TOP3 的 `rank` 连续（`tests/official-rank.test.ts` 京东/拼多多采集用例、三平台跨域链接拒绝用例）。
 2. **排序口径 = 佣金比例降序**（同比例按佣金金额、价格降序），负值/非法值过滤；拼多多 `promotion_rate` 是千分比（`90` = `9%`），
    淘宝 `income_rate` 是百分比，京东 `commissionShare` 是百分比（`selectOfficialRank` 用例锁定）。
-3. **只发不重复的帖**：指纹 = `official-rank|<platform>|<东八区 YYYYMMDD>|<商品键 sha1 前16>`；同指纹或同 `source_url` 的非过期帖直接跳过（`duplicate`）。
+3. **只发不重复的帖（三道判据，2026-12-31 用户指令强化）**：指纹 = `official-rank|<platform>|<东八区 YYYYMMDD>|<商品稳定键 sha1 前16>`，
+   商品稳定键 `officialRankStableKey`：拼多多用联盟 `goodsId`（稳定），京东/淘宝用 `normalize(标题) 前 80 码点 + |价格`
+   ——联盟返回的京东 `itemId` 与 jingfen `materialUrl`、淘宝 uland 转链参数每批都变，不能作键（曾致同商品每小时连发，见 BUG经验录 166）；
+   三道判据：同指纹 → 同 `source_url` 非过期帖 → 24h 窗口（`OFFICIAL_RANK_DEDUPE_HOURS`）内同平台同频道相似标题
+   （`findDuplicate` 0.82 + 价格差 ≤15%）即跳过（`duplicate`）。存量清理：`node --experimental-strip-types scripts/official-rank-dedupe-cleanup.mjs`
+   （dry-run 默认，`--apply` 事务包裹 + BUSY 退避 + FTS 触发器自测）。
 4. **正文不含佣金与含推广链接声明，推广链双通道可见**：正文不展示佣金比例/预计佣金，也不含「含推广链接」声明
    （`OFFICIAL_RANK_DISCLOSURE` 常量已于 2026-12-31 移除）；推广链以正文末尾 `直达链接：${promoUrl}` 行可见，
    同时仍写 `post_links.target_url` + `provider` 走 CTA；正文除「直达链接：」行外不放 URL，避免被详情页 `pickShopLink` 重复渲染。
