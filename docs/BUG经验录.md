@@ -8648,3 +8648,24 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - content 内不可转链接（lives.jd.com 等）原样保留，点击佣金归上游；扩京东万能转链白名单未做。
 - 真发路径日志不区分正文/回退模式（沿用基线日志口径）。
 - 未向真实 QQ 群发测试消息；验收以容器 dry-run 为准（112.6 口径）。
+
+### 175.7 二次改版：内容链接全文字标签化（同日人类再授权）
+
+- 用户看真实发送消息后要求：正文里**所有链接不再显示 URL**，一律显示「前往{平台}{动作}」文字标签，只保留末尾 `原文链接 …/p/{postId}` 一行 URL；并给出映射样例（u.jd.com/京东长链→前往京东领券、shop.sc.weibo.com 拍→前往京东下单、凑→前往京东凑单，pdd/淘宝同理）。
+- 实现：`buildLowPriceContentMessage(content, siteUrl, postId)` 去 links 参数；平台按 host（京东系/淘宝/拼多多/shop.sc.weibo.com→京东【用户示例指定】/未知无平台词），动作按最近上文优先级 `凑>拍/下单/买/购>券/领/红包/🧧/薅/签到/卷>打开`（「卷」是「券」的常见错别字，首跑测试抓出后补进关键词）；处理完若除原文链接行外仍残留 http(s):// 则整条返回 "" 走 fallback（fail-closed，防「半标签半裸长链」混合消息）。
+- 硬ening（Validator 拦出）：URL 字符集收紧为纯 ASCII——原先 `[^\s<>"'）)]+` 会把紧贴 URL 后的中文吞进 URL 静默删除（new URL 会 percent 编码非 ASCII 后解析成功、绕过 fail-closed）；收紧后遇非 ASCII 即截断，host 不变标签仍正确，紧贴文字保留。
+- 部署：772e571 五路绿（CI 52981115312/Docker 52981115317/E2E 52981115348/Security 52981115400）；首个 CD run 52981139063 在 CI 完成前即被创建并 skip（workflow_run 触发时序怪象），manual dispatch（cd-dispatch 204）+ 排队 CD 52981559886/52981974602 双 success，锚点 14:35:44Z 推进到 772e571；deploy/ 脚本二轮已先行装宿主（备份 .deploy-backup/20261231-qqdigest-r2/，sha256 fa4dc626…fa1d59 与 Validator 基线一致）。
+- 生产实发验证：容器 dry-run `正文模式=content`、消息除原文链接外 0 URL；`--force --source=manual` 真发成功 messageId=1295460400（postId=663548）。
+
+### 175.8 二次改版可迁移判据
+
+1. 群消息里「链接不可点击但文字友好」的取舍成立时，URL 全标签化反而把转化入口收口到原文链接→详情页直达按钮（我方 /go），佣金链路不变、群消息不再出现长链与联盟中间页白屏问题。
+2. URL 边界正则必须用 ASCII 字符集：`[^\s…]+` 型负集会把 CJK 后缀吞进 URL；percent 编码会让「URL 解析成功」的假象绕过 fail-closed，静默丢字。
+3. fail-closed 收尾自检（除指定行外不得残留 URL）是「替换类变换」的通用护栏：任何漏替换都以整条放弃收场，不产半成品消息。
+4. workflow_run 触发的 CD 偶发在触发源 CI 完成前创建并 skip（run_created_at 早于 CI completed_at）；同 SHA 四路绿时用 workflow_dispatch（inputs.sha）补发即可，不必重推。
+
+### 175.9 二次改版残量
+
+- 动作标签依赖启发式关键词，遇到无动词上文的链接显示「前往{平台}打开」；同一行多 URL 共享同一上文无法分别定动作。
+- 未知平台（无平台词）显示如「前往下单」；微博商城按用户示例归为京东。
+- 真发路径日志仍不区分正文/回退模式（基线口径）。

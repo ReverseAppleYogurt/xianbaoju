@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=c289a8f branch=feat/qq-digest-content-link generated=2026-12-31T13:24:10.805Z -->
-- 采集时间：`2026-12-31T13:24:10.805Z`
-- 采集时 HEAD：`c289a8f`（分支 `feat/qq-digest-content-link`，上游 `未设置`）
-- 工作树：2 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md）
+<!-- head=772e571 branch=feat/qq-digest-content-link generated=2026-12-31T14:37:37.269Z -->
+- 采集时间：`2026-12-31T14:37:37.269Z`
+- 采集时 HEAD：`772e571`（分支 `feat/qq-digest-content-link`，上游 `未设置`）
+- 工作树：1 个改动（M docs/BUG经验录.md）
 - 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
-  - `c289a8f` 2026-12-31 21:14:39 +0800 feat(cjx8-guard): 机读出口剔除 cjx8 官方接口源帖（cjx8 站长数据保护）+ db.ts 动态 DB_PATH 修复 + llms 出口补剔除
-  - `1f978c1` 2026-12-31 21:00:54 +0800 style(qq-digest): prettier 格式化 tests/qq-notify.test.ts（CI step15 format:check 红，无行为变更）
-  - `78c6393` 2026-12-31 20:53:02 +0800 feat(qq-digest): 最低价日报改发帖子正文 + 原文链接附录（2026-12-31 人类授权改版）
-  - `6994c97` 2026-12-31 20:44:09 +0800 feat(huodong): /huodong 官方活动文案去「含推广链接」声明 + 恢复被并发覆盖丢失的 167-172 章（重编号 168-173）与 #67
-  - `fd579b7` 2026-12-31 12:28:34 +0000 feat(adslot): replace Taobao material ad block with three-platform official-rank TOP3 posts
+  - `772e571` 2026-12-31 22:22:43 +0800 feat(qq-digest): 日报内容链接全部文字标签化，仅保留原文链接行（2026-12-31 二次授权改版）
+  - `5716552` 2026-12-31 14:18:46 +0000 style(about): prettier 格式化 page.tsx（CI step6 format 红，无行为变更） 并发会话 ccfb8ce/2bc0a49 推送的 about/page.tsx 未过 prettier，导致其后所有提交的 CI format:check 整树红、CD skip。本提交仅格式化该文件，blob 取自远端 tip，不触碰工作树。
+  - `6b57192` 2026-12-31 14:11:37 +0000 fix(gallery): 灯箱默认 fit 屏最小态打开 + 新增 ＋/－ 缩放按钮 - 用户口径：点开默认最小（fit 屏 zoom=1），放大改为显式动作；删除 round1 的 fit-width 初始放大与顶对齐 - 舞台左下新增 .lightbox-zoom 按钮组：＋/－ 各 ±0.5，1..4 夹紧，回到 1 复位居中；容器 stopPropagation 防误触 - 点击灯箱图片保留放大（2x）/还原切换；suppressClick 防拖误触；滚轮缩放不变 - tests/lightbox-zoom.test.ts 重写 4 条契约用例（按钮+clamp / 点击切换 / 复位居中 / 防误触）；post-detail.md 不变量 8 与已知坑同步 round3 口径
+  - `2bc0a49` 2026-12-31 22:04:57 +0800 test(contact-channels): /about 群二维码源码契约与无群外链断言
+  - `ccfb8ce` 2026-12-31 22:03:22 +0800 feat(about): 联系我们直接上群二维码
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->
