@@ -8349,3 +8349,8 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 - 缓存定向失效（getStats TTL 60s 粗粒度）；Tailwind 空载 CSS 移除；/about 等 force-dynamic→ISR 重构；sendWebpush 批量下发；LIKE 回退查询优化；OFFSET→keyset 分页；check-test-coverage 未接 CI 硬门；security-audit 双 audit 合并。
 - OPS-05 huodong-sync --apply 无 pre-apply 备份等 165 章残量不变；多会话并发共享 index/工作树的根治（worktree 纳管）见 165 章 #66。
+### 167.7 本章的补丁提交：Git Data API 推送覆盖并发会话章节的事故与守则（2026-12-31）
+
+- 事故：本方 docs 提交经 Git Data API 推送时，远端 master 已被并发会话从 223a000 推进到 d58864a（新增「166 章：京东联盟三类活动接入 /huodong」）；推送脚本 diff 的 baseSha 虽取了当时远端（文件差异只有 3 个），但 blob 全量取自本地文件（基于 223a000），结果 d9063f9 把对方 166 章从 BUG经验录.md 里整段顶掉，且两章同号 166。
+- 发现手法：推送后 `git log origin/master` 与 API `GET /git/refs/heads/master` 结果不一致（共享 .git 下并发会话进程会让本地 remote-tracking ref 抖动，**以 API ref 为准**），且 diff --stat 出现非预期删除行（+43/-14 中 36 行级删除来自上一笔）；追查 d9063f9 的 diff 才定位覆盖。
+- 守则：① API 推送后必须 diff 校验「远端新提交 vs 远端旧提交」不出现他人内容删除；② 多会话同日写经验录，落笔前必须先查远端末章号（连本地缓存都不可信）；③ 章号冲突以先落远端者保号，后到者重编号并补一笔恢复提交；④ 共享 .git 的多 worktree 环境里，本地 origin/master 跟踪引用可能被其他会话的 git 进程带歪，判定远端状态一律走 API。
