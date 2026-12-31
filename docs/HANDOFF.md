@@ -32,18 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=8fc45ff branch=master generated=2026-12-31T09:00:13.818Z -->
-- 采集时间：`2026-12-31T09:00:13.818Z`
-- 采集时 HEAD：`8fc45ff`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
-- 工作树：58 个改动（MM .gitignore、 M deploy/scheduled-deploy.sh、MM docs/BUG经验录.md、MM docs/EXPERIENCE-INDEX.md、MM docs/ci-suggestions.md、MM docs/features/README.md、M  docs/features/ingest.md、 M docs/features/official-rank.md …）
-- 本地最新验证：`artifacts/verify-20261231-103951.json` mode=`quick` ok=`false` commit=`05006ec`；失败步骤：format(1)
+<!-- head=4f497e5 branch=HEAD generated=2026-12-31T09:11:42.989Z -->
+- 采集时间：`2026-12-31T09:11:42.989Z`
+- 采集时 HEAD：`4f497e5`（分支 `HEAD`，上游 `未设置`）
+- 工作树：24 个改动（MM docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、M  docs/features/README.md、M  docs/features/ingest.md、M  docs/features/official-rank.md、M  package.json、M  scripts/dedupe-audit.mjs、M  scripts/dedupe-cjx8.mjs …）
+- 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
+  - `4f497e5` 2026-12-31 17:06:02 +0800 fix(huodong): worker auto channel must persist last_run - runHuodongSyncIfDue({ apply: true }) in /api/worker/run
+  - `d9c2304` 2026-12-31 09:00:50 +0000 fix(official-rank): stable dedupe keys + 24h similarity gate + cleanup script Union itemId / materialUrl / taobao uland params drift every fetch, so fingerprint digests changed per batch and all duplicate guards failed: same JD TOP1-3 products republished 4x/hour in production (45 published). - officialRankStableKey: pdd goodsId, else normalize(title)[:80]+|price - alreadyPublished third gate: findDuplicate 0.82 + price diff <=15% over   OFFICIAL_RANK_DEDUPE_HOURS=24 window (same channel/source/platform) - scripts/official-rank-dedupe-cleanup.mjs: dry-run default, --apply   transaction + cjk_tokens probe + BUSY backoff, keep newest per group,   self-test 17/17 incl real FTS trigger env - tests +2/+5 pure additions; full suite 1253/1253; validators pass   (core 3 mutations, cleanup 4 mutations, byte-identical restores) - docs: features/official-rank.md invariant 3, BUG经验录 ch166
   - `8fc45ff` 2026-12-31 16:51:27 +0800 docs(index): 恢复功能地图并重生索引（修复 f2d830b 丢失 features 行）
   - `f2d830b` 2026-12-31 16:48:11 +0800 docs(index): 重新生成经验索引（158 章，缺口去掄 164）
   - `98e8b03` 2026-12-31 16:46:56 +0800 feat(dedupe): auto dedupe存量清理 + 去重核心单一判据精简
-  - `5484614` 2026-12-31 08:45:04 +0000 docs(experience): regenerate EXPERIENCE-INDEX after ch164 heading fix so experience-index --check passes (adds chapter 164 row, 158 chapters)
-  - `a42fc7a` 2026-12-31 16:39:11 +0800 fix(docs): 第164章标题改为门禁可识别格式「## 一百六十四、」
-- 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->
