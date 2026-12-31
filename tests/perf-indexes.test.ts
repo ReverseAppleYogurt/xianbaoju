@@ -467,7 +467,12 @@ test("PERF-D：COUNT SQL 文本契约——slug 只允许存在于 EXISTS 子查
 });
 
 test("PERF-D：带 slug 的 listPosts 真实跑通，count 与旧 INNER JOIN 口径一致（含孤儿帖）", async () => {
-  // 与 queries.test.ts 同款隔离：DB_PATH 指向 tmp 独立库，不写真实数据库
+  // 与 queries.test.ts 同款隔离：DB_PATH 指向 tmp 独立库，不写真实数据库。
+  // 测试体里改 process.env.DB_PATH 必须在 finally 恢复——node --test 的 TS 文件在同进程
+  // 顺序执行且共享模块注册表，env 残留会让同进程后跑的文件（如经 migrations-expiry
+  // 挂入的 delete-post-fingerprint）freshDb 的 rm+reopen 全部落在本文件的 tmp 路径上，
+  // 旧数据「复活」假红（2026-12-31 CI 实测 deletePost 指纹两例连续红）。
+  const prevDbPath = process.env.DB_PATH;
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "zhxb-perf-d-"));
   process.env.DB_PATH = path.join(tmpDir, "test.db");
   const dbm = await import("../src/lib/db.ts");
@@ -519,6 +524,8 @@ test("PERF-D：带 slug 的 listPosts 真实跑通，count 与旧 INNER JOIN 口
     assert.equal(bySlug.items.length, 3, "items 也应只含 c1 的帖子");
   } finally {
     await dbm.closeStore();
+    // 恢复进入本测试前的 DB_PATH：不恢复会让同进程后跑的测试文件拿到已删除的 tmp 路径
+    process.env.DB_PATH = prevDbPath;
     fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });

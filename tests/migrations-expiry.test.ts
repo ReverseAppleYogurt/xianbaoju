@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 
 // PERF-01 的 idx_stat_events_kind_time 用例未列入 package.json scripts.test（信任根不可改），
 // 并入本文件让 npm test 实际执行；独立文件 tests/perf-indexes.test.ts 保留供定向运行。
@@ -299,4 +300,23 @@ test("全新库：SCHEMA_SQL 自带 monetizable，v43 guard 为 true，POST_DEFA
     assert.ok(triggerNames(db).includes(name), `缺少触发器 ${name}`);
   }
   db.close();
+});
+
+test("测试隔离契约：perf-indexes 的 PERF-D 在测试体里改 process.env.DB_PATH 后必须在 finally 恢复", () => {
+  // node --test 的 TS 文件在同进程内顺序执行且共享 process.env：测试体里改 DB_PATH 不恢复，
+  // 同进程后跑的文件（本入口挂入的 delete-post-fingerprint）freshDb 的 rm+reopen 会全部
+  // 落在该文件的已删 tmp 路径上，旧数据「复活」假红（2026-12-31 CI 实测，PERF-D 引入）。
+  // 这里用源码契约锚定恢复动作，回归即红。
+  const source = fs.readFileSync(new URL("./perf-indexes.test.ts", import.meta.url), "utf8");
+  assert.match(source, /const prevDbPath = process\.env\.DB_PATH;/, "PERF-D 必须先保存 prevDbPath");
+  assert.match(
+    source,
+    /process\.env\.DB_PATH = prevDbPath;/,
+    "PERF-D 的 finally 必须恢复 process.env.DB_PATH"
+  );
+  assert.match(
+    source,
+    /process\.env\.DB_PATH = prevDbPath;[\s\S]{0,200}fs\.rmSync\(tmpDir/,
+    "恢复必须先于 tmp 清理"
+  );
 });
