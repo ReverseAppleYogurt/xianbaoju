@@ -23,6 +23,8 @@ APP_DIR="${APP_DIR:-/srv/xianbaoju}"
 QUEUE_DIR="${QUEUE_DIR:-/tmp/xbj-deploy/queue}"
 DONE_DIR="${DONE_DIR:-/tmp/xbj-deploy/done}"
 STATE_DIR="${STATE_DIR:-/var/lib/xianbaoju}"
+# #63 (2026-12-31)：失败回滚/过期包隔离目录（只隔离不删除，供人工审计）。
+STALE_DIR="$STATE_DIR/stale-packages"
 MAINTENANCE="$STATE_DIR/deploy-maintenance"
 LOCK_FILE="$STATE_DIR/scheduled-deploy.lock"
 OLD_IMAGE="$STATE_DIR/scheduled-deploy.previous-image"
@@ -77,6 +79,40 @@ fi
 [ -s "$PKG" ] || { log "FAIL package missing or empty: $PKG"; exit 2; }
 MANIFEST="${PKG%.tar.gz}.manifest"
 [ -s "$MANIFEST" ] || { log "FAIL missing evidence manifest: $MANIFEST"; exit 2; }
+# #63 (2026-12-31)：cron 锚点守卫——queue 滞留旧包若已被 .deploy-anchor 覆盖
+# （包 SHA 与锚点 HEAD 相同，或包上传时间早于锚点部署完成时间 = 已被后代提交
+# 部署覆盖）就移出 queue 隔离到 stale-packages，防止 cron 降级部署
+# （2026-12-30 实锤回放 12-23 旧包）。仅 cron 分支生效，--now 一字不改；
+# 锚点缺失/解析失败按无守卫处理（只有能证明「已部署」才 SKIP，fail-open 到
+# 正常部署），不放宽 manifest/HMAC/磁盘/链接等任何其他校验。
+name_sha=$(basename "$PKG" .tar.gz | sed 's/^xianbaoju-//')
+if [ "${1:-}" != "--now" ]; then
+  ANCHOR_SHA=$(sed -n 's/^HEAD=//p' "$APP_DIR/.deploy-anchor" 2>/dev/null | awk '{print $1}')
+  ANCHOR_AT=$(sed -n 's/^DEPLOYED_AT_UTC=//p' "$APP_DIR/.deploy-anchor" 2>/dev/null | awk '{print $1}')
+  anchor_stale=0
+  # 条件 A：包 SHA 与锚点 HEAD 相同 = 已部署过。
+  if [ -n "${ANCHOR_SHA:-}" ] && [ "$name_sha" = "$ANCHOR_SHA" ]; then
+    anchor_stale=1
+  fi
+  # 条件 B：包上传时间早于锚点部署完成时间 = 已被后代提交部署覆盖。
+  if [ "$anchor_stale" -eq 0 ] && [ -n "${ANCHOR_AT:-}" ]; then
+    anchor_epoch=$(date -u -d "$ANCHOR_AT" +%s 2>/dev/null || true)
+    pkg_epoch=$(stat -c %Y "$PKG" 2>/dev/null || true)
+    if [ -n "${anchor_epoch:-}" ] && [ -n "${pkg_epoch:-}" ] &&
+      [ "$pkg_epoch" -lt "$anchor_epoch" ]; then
+      anchor_stale=1
+    fi
+  fi
+  if [ "$anchor_stale" -eq 1 ]; then
+    mkdir -p "$STALE_DIR"
+    mv "$PKG" "$STALE_DIR/" 2>/dev/null || true
+    if [ -f "$MANIFEST" ]; then
+      mv "$MANIFEST" "$STALE_DIR/" 2>/dev/null || true
+    fi
+    log "SKIP stale package sha=$name_sha anchor=${ANCHOR_SHA:-unknown}"
+    exit 0
+  fi
+fi
 # CD 降权 P0：先验证包内容与 commit 绑定 HMAC，再做任何 root 解包/构建。
 # 入口约束：拒绝 deploy/（root cron/sudoers 信任目录）、compose/Dockerfile（root docker 信任输入）、
 # 绝对路径、.. 与链接条目。
@@ -89,7 +125,6 @@ if tar -tvzf "$PKG" | grep -Eq '^[lh]'; then
   exit 2
 fi
 manifest_value() { sed -n "s/^$1=//p" "$MANIFEST" | tail -n 1; }
-name_sha=$(basename "$PKG" .tar.gz | sed 's/^xianbaoju-//')
 manifest_sha=$(manifest_value commit)
 [ -n "$manifest_sha" ] && [ "$manifest_sha" = "$name_sha" ] ||
   { log "FAIL manifest commit mismatch name=$name_sha manifest=$manifest_sha"; exit 2; }
@@ -271,6 +306,16 @@ rollback() {
       docker tag "$old" ciying-xianbao:latest || true
     fi
   fi
+  # #63 (2026-12-31)：回滚后把失败包与其 manifest 移出 queue 隔离到
+  # stale-packages，防止 cron 下一轮把滞留旧包再次部署造成降级（只隔离不删除）。
+  if [ -f "$PKG" ]; then
+    mkdir -p "$STALE_DIR" 2>/dev/null || true
+    mv "$PKG" "$STALE_DIR/" 2>/dev/null || true
+  fi
+  if [ -f "$MANIFEST" ]; then
+    mv "$MANIFEST" "$STALE_DIR/" 2>/dev/null || true
+  fi
+  log "ROLLBACK quarantine package $(basename "${PKG:-unknown}") into $STALE_DIR"
   rm -f "$MAINTENANCE"
   log "ROLLBACK done"
 }

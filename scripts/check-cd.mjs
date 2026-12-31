@@ -75,6 +75,17 @@ const DISK_HARD_GATE_NEEDLE =
   "FAIL disk free ${free_gb}GB < ${MIN_FREE_GB}GB after conservative prune";
 const FAIL_FN_NEEDLE = 'fail() { log "FAIL $1"; rollback; exit 2; }';
 const ROLLBACK_TAG_NEEDLE = "docker tag ciying-xianbao:rollback ciying-xianbao:latest || true";
+// #63 (2026-12-31)：cron 锚点守卫与回滚隔离——queue 滞留旧包不得造成降级部署。
+const STALE_DIR_NEEDLE = 'STALE_DIR="$STATE_DIR/stale-packages"';
+const STALE_MV_NEEDLE = 'mv "$PKG" "$STALE_DIR/"';
+const ANCHOR_SHA_PARSE_NEEDLE = "ANCHOR_SHA=$(sed -n 's/^HEAD=//p' \"$APP_DIR/.deploy-anchor\"";
+const ANCHOR_AT_PARSE_NEEDLE =
+  "ANCHOR_AT=$(sed -n 's/^DEPLOYED_AT_UTC=//p' \"$APP_DIR/.deploy-anchor\"";
+const ANCHOR_EQ_NEEDLE = '[ "$name_sha" = "$ANCHOR_SHA" ]';
+const ANCHOR_MTIME_NEEDLE = 'stat -c %Y "$PKG"';
+const ANCHOR_LT_NEEDLE = '-lt "$anchor_epoch"';
+const STALE_SKIP_LOG_NEEDLE = "SKIP stale package sha=";
+const ROLLBACK_QUARANTINE_NEEDLE = "ROLLBACK quarantine package";
 const SUDOERS_PATH = join(ROOT, "deploy", "cd-sudoers.conf");
 const HEX40_PATTERN = "[0-9a-f]".repeat(40);
 const SUDOERS_EVIDENCE_NEEDLE = `/tmp/xbj-deploy/evidence-${HEX40_PATTERN}`;
@@ -130,6 +141,7 @@ const DOC_FILE_RE = /^(?:docs\/|[^/]+\.md$)/;
 const WINDOW_REASON_TEXT = {
   invalid_sha: "锚点或目标 SHA 不是 40 位小写十六进制",
   "already-deployed": "上次部署锚点已等于目标 SHA，视为已部署",
+  "superseded-anchor": "目标提交已被部署锚点包含（旧 SHA 重跑），跳过部署",
   anchor_not_ancestor: "上次部署锚点不是目标 SHA 的祖先（疑似回退/分叉）",
   git_error: "git 查询窗口失败（fail-closed）",
   "empty-window": "锚点..目标 SHA 区间无文件改动（空提交/空区间）",
@@ -152,7 +164,14 @@ function classifyWindowFiles(files) {
 }
 
 /** 纯函数：窗口判定唯一真值源；自测与 --window 实跑共用，避免两套口径。 */
-function windowVerdict({ last, sha, isAncestor, commitFiles = null, files = null } = {}) {
+function windowVerdict({
+  last,
+  sha,
+  isAncestor,
+  shaIsAncestorOfLast,
+  commitFiles = null,
+  files = null,
+} = {}) {
   const allFiles = Array.isArray(files) ? files : (commitFiles || []).flat();
   const classified = classifyWindowFiles(allFiles);
   const base = { ...classified, rejectKind: "", reason: "" };
@@ -161,6 +180,10 @@ function windowVerdict({ last, sha, isAncestor, commitFiles = null, files = null
   }
   if (last === sha) {
     return { ...base, decision: "skip", reason: "already-deployed" };
+  }
+  // #63 (2026-12-31)：目标 SHA 已被部署锚点包含 = 旧 SHA 重跑，跳过而非 reject。
+  if (shaIsAncestorOfLast === true && last !== sha) {
+    return { ...base, decision: "skip", reason: "superseded-anchor" };
   }
   if (!isAncestor) {
     return {
@@ -226,6 +249,18 @@ function runWindowMode(lastArg, shaArg, cwd = process.cwd()) {
     log(`decision_reason=${v.reason} ${WINDOW_REASON_TEXT[v.reason]}`);
     log("decision=skip");
     return 0;
+  }
+  // #63 (2026-12-31)：反向探测——目标 SHA 是锚点祖先 = 旧 SHA 重跑已被后代覆盖，
+  // decision=skip（不再是 reject）；探测出错（rc!=0 且 rc!=1）仍 fail-closed。
+  const rev = gitRead(["merge-base", "--is-ancestor", sha, last], cwd);
+  if (rev.status === 0) {
+    log("window_commits=0");
+    log(`decision_reason=superseded-anchor ${WINDOW_REASON_TEXT["superseded-anchor"]}`);
+    log("decision=skip");
+    return 0;
+  }
+  if (rev.status !== 1) {
+    return reject("git_error", [`git_stderr=${rev.stderr.trim() || "reverse merge-base failed"}`]);
   }
   const anc = gitRead(["merge-base", "--is-ancestor", last, sha], cwd);
   if (anc.status === 1) {
@@ -1169,6 +1204,32 @@ const WINDOW_BAD_CASES = [
     expect: { decision: "skip", reason: "already-deployed" },
   },
   {
+    id: "window-sha-ancestor-of-last-skip",
+    input: {
+      last: "2".repeat(40),
+      sha: "1".repeat(40),
+      isAncestor: false,
+      shaIsAncestorOfLast: true,
+      commitFiles: [["src/lib/x.ts"]],
+    },
+    expect: { decision: "skip", reason: "superseded-anchor" },
+  },
+  {
+    id: "window-sha-not-ancestor-of-last-reject",
+    input: {
+      last: "1".repeat(40),
+      sha: "2".repeat(40),
+      isAncestor: false,
+      shaIsAncestorOfLast: false,
+      commitFiles: [["src/lib/x.ts"]],
+    },
+    expect: {
+      decision: "reject",
+      reason: "anchor_not_ancestor",
+      rejectKind: "anchor_not_ancestor",
+    },
+  },
+  {
     id: "window-nested-md-is-runtime",
     input: {
       last: "1".repeat(40),
@@ -1307,6 +1368,22 @@ const DEPLOY_BAD_CASES = [
   [
     "deploy-rollback-semantics-unchanged",
     (s) => s.replace(FAIL_FN_NEEDLE, 'fail() { log "FAIL $1"; exit 2; }'),
+  ],
+  // #63 (2026-12-31)：cron 锚点守卫与回滚隔离的可证伪负例。
+  ["deploy-cron-anchor-guard", (s) => s.replace(ANCHOR_SHA_PARSE_NEEDLE, "ANCHOR_SHA_DISABLED=")],
+  ["deploy-cron-anchor-guard", (s) => s.replace(ANCHOR_MTIME_NEEDLE, 'stat -c %s "$PKG"')],
+  ["deploy-cron-anchor-guard", (s) => s.replace(ANCHOR_LT_NEEDLE, '-gt "$anchor_epoch"')],
+  [
+    "deploy-cron-anchor-guard",
+    (s) => s.replace("SKIP stale package sha=$name_sha", "SKIP stale package removed"),
+  ],
+  [
+    "deploy-rollback-quarantine",
+    (s) => s.replace(ROLLBACK_QUARANTINE_NEEDLE, "ROLLBACK quarantined package"),
+  ],
+  [
+    "deploy-rollback-quarantine",
+    (s) => s.replace('if [ -f "$PKG" ]; then', 'if [ -g "$PKG" ]; then'),
   ],
 ];
 
@@ -1458,6 +1535,56 @@ function runDeployChecks(raw) {
       text.includes(ROLLBACK_TAG_NEEDLE) &&
       text.includes('printf \'%s|%s\\n\' "$ACTIVE_NAME" "$ACTIVE_PORT" > "$ACTIVE_FILE" || true'),
     "失败仍必须走 fail→rollback→exit 2，并恢复 active 指针与 rollback 镜像 tag"
+  );
+  // #63 (2026-12-31)：cron 锚点守卫——锚点解析、SHA 相等 / 包 mtime 两条件、
+  // 移入 stale-packages 并 SKIP 的完整链，且必须位于 manifest/HMAC 校验之前。
+  const staleDirIdx = text.indexOf(STALE_DIR_NEEDLE);
+  const manifestDefIdx = text.indexOf('MANIFEST="${PKG%.tar.gz}.manifest"');
+  const anchorShaIdx = text.indexOf(ANCHOR_SHA_PARSE_NEEDLE);
+  const anchorAtIdx = text.indexOf(ANCHOR_AT_PARSE_NEEDLE);
+  const anchorEqIdx = text.indexOf(ANCHOR_EQ_NEEDLE);
+  const anchorMtimeIdx = text.indexOf(ANCHOR_MTIME_NEEDLE);
+  const anchorLtIdx = text.indexOf(ANCHOR_LT_NEEDLE);
+  const staleMvIdx = text.indexOf(STALE_MV_NEEDLE);
+  const staleSkipIdx = text.indexOf(STALE_SKIP_LOG_NEEDLE);
+  const staleExitIdx = staleSkipIdx >= 0 ? text.indexOf("exit 0", staleSkipIdx) : -1;
+  const forbiddenPathsIdx = text.indexOf("FAIL package contains forbidden paths");
+  check(
+    "deploy-cron-anchor-guard",
+    staleDirIdx >= 0 &&
+      anchorShaIdx > manifestDefIdx &&
+      anchorAtIdx > anchorShaIdx &&
+      anchorEqIdx > anchorAtIdx &&
+      anchorMtimeIdx > anchorEqIdx &&
+      anchorLtIdx > anchorMtimeIdx &&
+      staleMvIdx > anchorLtIdx &&
+      staleSkipIdx > staleMvIdx &&
+      staleExitIdx > staleSkipIdx &&
+      staleSkipIdx < forbiddenPathsIdx,
+    "cron 分支必须在 manifest/HMAC 校验前解析 .deploy-anchor，包 SHA=锚点 HEAD 或包 mtime 早于锚点部署时间即移入 stale-packages 并 SKIP（防降级部署）"
+  );
+  // #63 (2026-12-31)：rollback 必须把失败包与其 manifest 移出 queue 隔离。
+  const rollbackFnIdx = text.indexOf("rollback() {");
+  const rollbackGuardIdx =
+    rollbackFnIdx >= 0 ? text.indexOf('if [ -f "$PKG" ]; then', rollbackFnIdx) : -1;
+  const rollbackMvIdx =
+    rollbackGuardIdx >= 0 ? text.indexOf(STALE_MV_NEEDLE, rollbackGuardIdx) : -1;
+  const rollbackQuarantineIdx =
+    rollbackFnIdx >= 0 ? text.indexOf(ROLLBACK_QUARANTINE_NEEDLE, rollbackFnIdx) : -1;
+  const rollbackDoneIdx = text.indexOf('log "ROLLBACK done"');
+  check(
+    "deploy-rollback-quarantine",
+    rollbackFnIdx >= 0 &&
+      rollbackGuardIdx > rollbackFnIdx &&
+      rollbackMvIdx > rollbackGuardIdx &&
+      rollbackQuarantineIdx > rollbackMvIdx &&
+      rollbackQuarantineIdx < rollbackDoneIdx,
+    "rollback() 必须把失败包与 manifest 移出 queue 隔离到 stale-packages（只隔离不删除），防止 cron 再次消费滞留旧包"
+  );
+  check(
+    "deploy-stale-quarantine-dir",
+    staleDirIdx >= 0 && text.includes('mkdir -p "$STALE_DIR"'),
+    "必须定义 STATE_DIR/stale-packages 隔离目录（只隔离不删除）"
   );
   return rows;
 }
