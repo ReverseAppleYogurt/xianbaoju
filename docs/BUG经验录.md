@@ -8008,3 +8008,33 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - Coder C4 顺带发现仓库根 `.env.local.bak-20261114-091031`：**未被 git 跟踪**（`.gitignore` `.env.*`）、历史提交预检确认无密钥入库，属本机明文遗留（含 ADMIN_PASSWORD/ADMIN_SECRET/WORKER_TOKEN 等键）——处置已登记 `docs/人工待办.md` S2，不由 AI 代删。
 - 微博 App Secret 轮换（83 章事故遗留 + 仓库已 public）登记为待办 S1。
 - **判据**：扫描报告里「文件存在但没进 git」和「进了 git」是两个完全不同级别的事件，处置动作与留痕位置必须分开写。
+
+## 一百五十九、CD 瞬态探针失败回滚后滞留队列包：每日定时部署取「最新包」构成降级部署通道（db52484 实锤未遂、38b7151 险情）（2026-12-31）
+
+> 背景：#62 判定器落地提交 `38b7151` 四路全绿，但 CD run `52892479630` step 8「上传队列→蓝绿部署→验收→回传证据」failure。本轮只做服务器只读诊断 + 队列隔离处置，不改 deploy/ 脚本；守卫改动落 `docs/ci-suggestions.md` #63。证据：`20261012125003/artifacts/cd-38b7151-20261231/`（evidence.md、deploy-log-excerpt.txt、queue-stale-list.txt、probe-final.txt）。
+
+### 159.1 CD 失败真相：构建成功，验收 CSP 探针连续 code=000 回滚，包滞留 queue
+
+- 部署日志显示 38b7151 并非被 flock 跳过：`03:18:12 DEPLOY_START sha=38b7151…`（磁盘 11GB→prune→16GB），构建成功；验收 CSP 探针 `attempt=1/2/3 code=000`（curl 连接失败，非 4xx/5xx）→ `03:21:48 FAIL CSP header missing` → `ROLLBACK begin/done`。
+- 包回滚后未被消费、仍留 queue；CD step 8 的验收是 `test ! -e queue/$pkg && test -f done/$pkg && grep sha=$SHA ok=1 scheduled-deploy.last`（cd.yml:312），不满足 → step 8 报 failure。**这是验收设计正确工作，不是误报**。
+- 5 分钟后后代提交 `6c00687`（=38b7151 + 7cc2634 + 6cf4fc5）同探针 `CSP_OK attempt=1 code=200` 一次通过 → 证明瞬态（构建高峰/瞬时网络），不是 38b7151 代码问题。
+- **判据**：CD 验收探针连续 `code=000` 先分辨瞬态与真实缺陷——回滚机制本身工作正常；随后提交同探针一次通过即证瞬态。处置**不是重跑该 CD run**（重跑=重新上传旧包并部署=降级），而是用 `git merge-base --is-ancestor <失败SHA> <已部署SHA>` 判定改动是否已随后代上线。
+
+### 159.2 二阶风险实锤：cron 取「最新包」+ 回滚不清队列 = 降级部署通道
+
+- `scheduled-deploy.sh` cron（每日北京时间 05:00 = 21:00 UTC）取 `ls -1t "$QUEUE_DIR"/xianbaoju-*.tar.gz | head -1`，没有与 `.deploy-anchor` 的任何比较守卫。
+- **实锤**：`2026-12-30T21:00:01Z DEPLOY_START sha=db52484…`（两行，12-23 的滞留包）——cron 真的消费过滞留旧包尝试降级部署，仅因 `FAIL docker compose build` 未遂；b689f5a（12-10）、819c325/a76d0fd/7fef65a（12-07）当时也滞留 queue，是同一风险的排队候选。
+- 38b7151 包若滞留，下一天 cron 必然消费：生产会降回 38b7151，丢失 `6cf4fc5` 的 4 组安全补丁（CSPRNG fingerprint、ssh StrictHostKeyChecking、compose pin+sha256、verify-deployment 去 eval）。
+- **处置（本轮）**：queue 中 6 个滞留包+manifest 全部 `mv` 到 `/tmp/xbj-deploy/stale-20261231/`（可逆隔离，不删除），queue 清空；`bluegreen.active=ciying-web-g|3001`、`/api/health=200`（active 端口）、CSP 头在位、锚点 `6c00687` 复核不变。
+- **判据**：「回滚不清队列」与「取最新包」组合是一条真实存在的降级部署通道；任何滞留包都是未来的降级候选。CD 失败诊断完必须回头查 queue 残留，不能只看 run 状态。
+- **探针小坑**：blue-green 切换后旧端口（3000）容器被 DRAINED，`curl 127.0.0.1:3000/api/health=000` 是预期，终检要对准 active 端口（`/var/lib/xianbaoju/bluegreen.active`）或走 front door。
+
+### 159.3 待人类：scheduled-deploy.sh 锚点守卫（#63）
+
+- cron 模式（非 `--now`）在消费包前增加守卫：包 sha 等于当前 `.deploy-anchor` 或其祖先时 `SKIP` 并移入 done（或隔离目录），不构建不切流。服务器侧无 .git，祖先判定可用包 manifest 与锚点比较，或退而求其次：包 mtime 早于锚点 `DEPLOYED_AT_UTC` 即 SKIP。
+- 详单见 `docs/ci-suggestions.md` #63；本轮不改 deploy/（信任路径，CD 包也排除 deploy/）。
+
+### 159.4 本轮放行判定与证据
+
+- 38b7151 四路 workflow 全 success（CI 52891965029 / Docker 52891965008 / E2E 52891964983 / Security 52891964976）；CD 失败属瞬态探针，改动已随后代 `6c00687` 部署（`DEPLOY_OK window=96s`、锚点 `HEAD=6c00687… DEPLOYED_AT_UTC=2026-12-31T03:27:02Z`）且生产终检全绿 → 按锚点祖先关系判定放行，不重跑 CD run 52892479630。
+- 证据：`20261012125003/artifacts/cd-38b7151-20261231/`（deploy-log-excerpt.txt、queue-stale-list.txt、probe-final.txt、evidence.md）。

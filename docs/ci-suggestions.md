@@ -1006,3 +1006,10 @@
 - **建议**：判定器改为「只禁删减、允许新增」（从基线测试集合求差：基线有而当前没有才违规；新增不算），属 scripts/check-constraints.mjs 判定逻辑改动，须人类批准并先合并 trustRootApprovals 审批条目。
 - **豁免风险**：只允许新增不允许删减，不会弱化信任根；改前临时缓解=新增测试走 tests/migrations-expiry.test.ts side-effect import 接线（cfcee97/323c7f6 既有先例，不动 scripts.test）。
 - **当前状态**：2026-12-31 人类「批准」；审批条目 05006ec 先合并进基线，判定器改动随后单独提交（实现：scripts.test 只禁删减、允许新增；负测补「新增放行」用例）。
+
+## #63 CI 建议单：scheduled-deploy.sh 无锚点守卫 + 回滚不清队列，滞留旧包会被每日 cron 取「最新包」消费成降级部署（2026-12-31，AI 提；deploy/ 属服务器信任路径，须人类审批后带外落地）
+- **现象**：CD run 52892479630（38b7151）step 8 失败（验收 CSP 探针连续 code=000 → FAIL CSP header missing → 自动回滚，属瞬态），包未被消费滞留 queue。而 `/etc/cron.d/xianbaoju` 每日 05:00（北京时间）跑 `scheduled-deploy.sh`，脚本取 `ls -1t queue | head -1`，与 `.deploy-anchor` 无任何比较。**实锤**：2026-12-30T21:00 UTC cron 实际尝试消费 12-23 滞留包 db52484 做降级部署（日志 `DEPLOY_START sha=db52484…` ×2），仅因 `FAIL docker compose build` 未遂；当时 queue 还有 b689f5a/819c325/a76d0fd/7fef65a 等更旧包排队。证据：`20261012125003/artifacts/cd-38b7151-20261231/` 下的 `deploy-log-excerpt.txt`、`queue-stale-list.txt`。
+- **根因**：① `scheduled-deploy.sh` 回滚路径不清除包（回滚后包留 queue）；② cron 模式没有「包 sha == 当前 anchor 或早于 anchor」守卫；③ `--now` 模式 CD 侧也无「sha 已被后代部署」预检，CD run 对已被后代覆盖的提交重跑会主动造成降级。
+- **建议**：a) cron 模式消费包前加守卫：包 sha 等于 `.deploy-anchor` HEAD 时 SKIP+移入 done；服务器无 .git 无法判祖先，可用包 manifest 的 commit/时间与锚点 `DEPLOYED_AT_UTC` 比较，mtime 早于锚点即 SKIP 并隔离；b) 回滚路径（rollback()）同时把包移出 queue；c) cd.yml 对「anchor 已前进且包含本 SHA」的情况直接 SKIP 部署并标 success（避免重跑=降级）。属 `deploy/scheduled-deploy.sh` 与 `.github/workflows/cd.yml` 改动，按 #58/#62 同流程：审批条目先入 trustRootApprovals，改动带外同步服务器 `/srv/xianbaoju/deploy/`（deploy/ 不随 CD 上传）。
+- **豁免风险**：守卫只挡「已部署提交的旧包」，不挡新包；不会削弱 CD 语义。临时缓解已由 AI 落地：queue 6 个滞留包移入 `/tmp/xbj-deploy/stale-20261231/`（可逆），queue 清空。
+- **当前状态**：2026-12-31 AI 已隔离滞留包并复核生产锚点 6c00687（含 38b7151）健康；守卫改动待人类批准。

@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=6cf4fc5 branch=master generated=2026-12-31T03:14:57.111Z -->
-- 采集时间：`2026-12-31T03:14:57.111Z`
-- 采集时 HEAD：`6cf4fc5`（分支 `master`，上游 `origin/master`，ahead 1 / behind 0）
-- 工作树：2 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md）
+<!-- head=6c00687 branch=master generated=2026-12-31T03:34:02.779Z -->
+- 采集时间：`2026-12-31T03:34:02.779Z`
+- 采集时 HEAD：`6c00687`（分支 `master`，上游 `origin/master`，ahead 0 / behind 1）
+- 工作树：3 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md）
 - 本地最新验证：`artifacts/verify-20261231-103951.json` mode=`quick` ok=`false` commit=`05006ec`；失败步骤：format(1)
 - 最近提交：
+  - `6c00687` 2026-12-31 11:15:17 +0800 docs(experience): chapter 158 global security scan patches + index/handoff refresh
   - `6cf4fc5` 2026-12-31 11:14:12 +0800 fix(security): multi-agent security scan patches (queries CSPRNG fingerprint, ssh host-key checking, compose pin+sha256, verify-deployment de-eval)
   - `38b7151` 2026-12-31 11:11:24 +0800 fix(constraints): #62 scripts.test trust-root gate becomes deletion-only (approved)
   - `7cc2634` 2026-12-31 11:07:28 +0800 feat(official-rank): 三平台官方联盟榜单采集按佣金 TOP3 自动发布官方热榜频道
   - `05006ec` 2026-12-31 10:31:24 +0800 chore(trust-root): approve #62 scripts.test deletion-only gate (ci-suggestions #62)
-  - `3163c31` 2026-12-31 10:20:12 +0800 docs(experience): chapter 157 orphan-base CI exit2 and suggestions #61/#62
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
