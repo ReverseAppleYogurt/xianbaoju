@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 /**
  * 每天北京时间 19:00 把近 24h 最低价榜第一名（且必须已成功转链）推到 QQ 群。
- * 正文优先发帖子 content（可转链 raw_url 替换为站内 /go/{linkId}，末尾带原文链接行 /p/{postId}）；
- * content 为空或超长时回落「标题 + 站内推广链」两段式。
+ * 正文优先发帖子 content（2026-12-31 二次授权改版：正文里所有链接一律文字标签化，
+ * 不显示 URL，只保留末尾 `原文链接 /p/{postId}` 一行 URL）；
+ * content 为空、超长或链接标签化失败时回落「标题 + 站内推广链」两段式。
  *
  * 在 web 容器内跑：宿主 node_modules 不完整，且 .env.local 由 compose env_file 注入容器；
  * 宿主只注入 DB_PATH/SITE_URL，不通过 docker exec -e 传 ONEBOT_TOKEN（避免密钥出现在 ps 参数里）。
@@ -170,19 +171,10 @@ async function main() {
 
     const siteUrl = process.env.SITE_URL ?? "https://xianbaoju.com";
     const title = String(first.title ?? "");
-    // 2026-12-31 人类授权改版：正文优先模式——取该帖全部可结算链接行，把 content 里
-    // 能转链的 raw_url 替换成站内 /go/{linkId}（佣金归我方）；content 为空或超长时
-    // 回落旧两段式（同样带原文链接行）。只新增这条链接行查询，候选 SQL 不动。
-    const links = db
-      .prepare(
-        `SELECT id, raw_url FROM post_links
-          WHERE post_id = ? AND provider <> '' AND is_broken = 0
-          ORDER BY id ASC`
-      )
-      .all(first.id)
-      .map((row) => ({ rawUrl: String(row.raw_url ?? ""), linkId: Number(row.id) }));
+    // 2026-12-31 二次授权改版：正文优先模式——content 里所有链接一律文字标签化（平台+动作），
+    // 不再显示 URL，也不再做 raw_url→/go 替换；链接标签化失败时整条返回 "" 走 fail-closed 回落。
     const content = String(first.content ?? "");
-    const contentMessage = buildLowPriceContentMessage(content, siteUrl, first.id, links);
+    const contentMessage = buildLowPriceContentMessage(content, siteUrl, first.id);
     const contentMode = contentMessage ? "content" : "fallback";
     const message = contentMessage || buildLowPriceMessage(title, siteUrl, linkId, first.id);
     if (!message) {

@@ -263,59 +263,127 @@ test("最低价消息：标题清洗 + 原样推广链（/go/），绝不 URL �
   );
 });
 
-test("最低价正文模式：raw_url 转站内 /go、原文链接行、前缀遮蔽与边界校验", () => {
+test("最低价正文模式：链接文字标签化（平台+动作）、原文链接行与 fail-closed 边界", () => {
   const site = "https://xianbaoju.com";
 
-  // ① 生产实例逐字复刻：u.jd.com 替换为我方转链，lives.jd.com 无法转链原样保留
+  // ① 2026-12-31 二次授权改版：用户实例（帖子 663167）逐字复刻，链接全部标签化
   const prodContent = [
-    "0.01💰盼盼薯片/薯条",
-    "1️⃣京东特价领4.9-4卷",
-    "https://u.jd.com/tSMQvga",
-    "2️⃣领福黛🧧拍",
-    "https://lives.jd.com/?utm_user=plusmember&...",
+    "0.01💰卡布湿巾",
+    "1️⃣跳京东app停留有无门槛🧧",
+    "https://u.jd.com/tvKC5zE",
+    "2️⃣跳京东app冷4.9-4卷‼",
+    "https://prodev.m.jd.com/union/mall/promoteUnionLink?actId=1",
+    "3️⃣拍",
+    "https://shop.sc.weibo.com/h5/goods/index?iid=123",
+    "4️⃣凑",
+    "https://shop.sc.weibo.com/h5/goods/index?iid=456",
   ].join("\n");
+  const prodMsg = buildLowPriceContentMessage(prodContent, site, 663167);
   assert.equal(
-    buildLowPriceContentMessage(prodContent, site, 661691, [
-      { rawUrl: "https://u.jd.com/tSMQvga", linkId: 1006430 },
-    ]),
+    prodMsg,
     [
-      "0.01💰盼盼薯片/薯条",
-      "1️⃣京东特价领4.9-4卷",
-      "https://xianbaoju.com/go/1006430",
-      "2️⃣领福黛🧧拍",
-      "https://lives.jd.com/?utm_user=plusmember&...",
-      "原文链接 https://xianbaoju.com/p/661691",
+      "0.01💰卡布湿巾",
+      "1️⃣跳京东app停留有无门槛🧧",
+      "前往京东领券",
+      "2️⃣跳京东app冷4.9-4卷‼",
+      "前往京东领券",
+      "3️⃣拍",
+      "前往京东下单",
+      "4️⃣凑",
+      "前往京东凑单",
+      "原文链接 https://xianbaoju.com/p/663167",
     ].join("\n")
   );
+  // 除末尾「原文链接」行外，整条消息不含任何 http(s) URL
+  assert.doesNotMatch(prodMsg.split("\n").slice(0, -1).join("\n"), /https?:\/\//i);
 
-  // ② 多链接替换 + 长度降序防前缀遮蔽：短 raw 是长 raw 的前缀，必须先替换长的
+  // ② 淘宝/拼多多 host 映射各一例
   assert.equal(
-    buildLowPriceContentMessage("A https://u.jd.com/t B https://u.jd.com/tSMQvga C", site, 1, [
-      { rawUrl: "https://u.jd.com/t", linkId: 11 },
-      { rawUrl: "https://u.jd.com/tSMQvga", linkId: 22 },
-    ]),
-    "A https://xianbaoju.com/go/11 B https://xianbaoju.com/go/22 C\n原文链接 https://xianbaoju.com/p/1"
+    buildLowPriceContentMessage("领券\nhttps://s.click.taobao.com/abc", site, 1),
+    "领券\n前往淘宝领券\n原文链接 https://xianbaoju.com/p/1"
+  );
+  assert.equal(
+    buildLowPriceContentMessage("下单\nhttps://mobile.yangkeduo.com/goods.html?id=1", site, 2),
+    "下单\n前往拼多多下单\n原文链接 https://xianbaoju.com/p/2"
   );
 
-  // ③ 空/纯空白 content 返回 ""（交给调用方回落）
-  assert.equal(buildLowPriceContentMessage("", site, 1, []), "");
-  assert.equal(buildLowPriceContentMessage("   \n\t ", site, 1, []), "");
-  assert.equal(buildLowPriceContentMessage(undefined as never, site, 1, []), "");
-
-  // ④ 超 1000 码点返回 ""，正好 1000 码点放行
-  assert.equal(buildLowPriceContentMessage("好".repeat(1001), site, 1, []), "");
-  assert.notEqual(
-    buildLowPriceContentMessage("好".repeat(1000), site, 1, []).includes("/p/1"),
-    false
+  // ③ shop.sc.weibo.com（微博商城活动商品）按用户 2026-12-31 指定按京东处理
+  assert.equal(
+    buildLowPriceContentMessage("拍\nhttps://shop.sc.weibo.com/h5/goods/index?iid=1", site, 3),
+    "拍\n前往京东下单\n原文链接 https://xianbaoju.com/p/3"
   );
-  assert.equal(LOW_PRICE_CONTENT_MAX_CHARS, 1000);
 
-  // ⑤ postId 非正安全整数返回 ""
-  for (const pid of [0, -1, 1.5, NaN]) {
-    assert.equal(buildLowPriceContentMessage("好货", site, pid, []), "", String(pid));
+  // ④ 未知 host → 无平台词，仅动作词
+  assert.equal(
+    buildLowPriceContentMessage("拍\nhttps://example.com/x", site, 4),
+    "拍\n前往下单\n原文链接 https://xianbaoju.com/p/4"
+  );
+
+  // ⑤ 动作优先级：凑 > 拍/买/购 > 券/领/红包
+  assert.equal(
+    buildLowPriceContentMessage("凑单拍下领券\nhttps://u.jd.com/a", site, 5).split("\n")[1],
+    "前往京东凑单"
+  );
+  assert.equal(
+    buildLowPriceContentMessage("拍下领券\nhttps://u.jd.com/a", site, 5).split("\n")[1],
+    "前往京东下单"
+  );
+  assert.equal(
+    buildLowPriceContentMessage("领券\nhttps://u.jd.com/a", site, 5).split("\n")[1],
+    "前往京东领券"
+  );
+
+  // ⑥ 无上文（URL 行在正文最前）→ 打开
+  assert.equal(
+    buildLowPriceContentMessage("https://u.jd.com/a", site, 6),
+    "前往京东打开\n原文链接 https://xianbaoju.com/p/6"
+  );
+
+  // ⑦ fail-closed：URL 解析失败原样保留 → 整条返回 ""，绝不发半标签半裸长链的混合消息
+  assert.equal(buildLowPriceContentMessage("领券\nhttps://", site, 7), "");
+  assert.equal(buildLowPriceContentMessage("领券\nhttps://[::bad", site, 7), "");
+
+  // ⑧ 连续空行折叠为 1 行；行内文字（含「卡布星空…湿巾」正文）原样保留
+  assert.equal(
+    buildLowPriceContentMessage(
+      "卡布星空城堡婴儿加厚湿巾\n\n\n拍\nhttps://shop.sc.weibo.com/h5/goods?iid=1",
+      site,
+      8
+    ),
+    "卡布星空城堡婴儿加厚湿巾\n\n拍\n前往京东下单\n原文链接 https://xianbaoju.com/p/8"
+  );
+  // 行内混排：URL 替换为标签，前后文字保留，动作取本行文字部分
+  assert.equal(
+    buildLowPriceContentMessage("看 https://u.jd.com/a 拍下", site, 8).split("\n")[0],
+    "看 前往京东下单 拍下"
+  );
+
+  // ⑪ URL 后紧贴中文：URL 字符集收紧为纯 ASCII，在第一个非 ASCII 字符处截断，
+  // 紧贴中文按正文文字保留（历史正则会把它吞进 URL 静默删除）
+  {
+    const msg = buildLowPriceContentMessage("领券\nhttps://u.jd.com/tSMQvga立即抢", site, 9);
+    assert.ok(msg.includes("前往京东领券"), msg);
+    assert.ok(msg.includes("立即抢"), msg);
   }
 
-  // ⑥ 非法 siteUrl 返回 ""
+  // ⑫ 含非 ASCII path 的 URL：在「路」处截断为 https://example.com/（host 不变，
+  // 解析成功且无平台词 → 「前往打开」），截断后的「路径」按普通文字保留在行内，
+  // 不并入标签也不触发 fail-closed；消息除原文链接行外无 http(s):// 未处理残留。
+  assert.equal(
+    buildLowPriceContentMessage("https://example.com/路径", site, 10),
+    "前往打开路径\n原文链接 https://xianbaoju.com/p/10"
+  );
+
+  // ⑨ 边界：空/纯空白 content、超 1000 码点、postId 与 siteUrl 非法仍返回 ""
+  assert.equal(buildLowPriceContentMessage("", site, 1), "");
+  assert.equal(buildLowPriceContentMessage("   \n\t ", site, 1), "");
+  assert.equal(buildLowPriceContentMessage(undefined as never, site, 1), "");
+  assert.equal(buildLowPriceContentMessage("好".repeat(1001), site, 1), "");
+  assert.notEqual(buildLowPriceContentMessage("好".repeat(1000), site, 1).includes("/p/1"), false);
+  assert.equal(LOW_PRICE_CONTENT_MAX_CHARS, 1000);
+  for (const pid of [0, -1, 1.5, NaN]) {
+    assert.equal(buildLowPriceContentMessage("好货", site, pid), "", String(pid));
+  }
   for (const badSite of [
     "javascript:alert(1)",
     "https://xianbaoju.com/?a=1",
@@ -324,31 +392,12 @@ test("最低价正文模式：raw_url 转站内 /go、原文链接行、前缀�
     "https://xianbaoju.com\n/x",
     "not-a-url",
   ]) {
-    assert.equal(buildLowPriceContentMessage("好货", badSite, 1, []), "", badSite);
+    assert.equal(buildLowPriceContentMessage("好货", badSite, 1), "", badSite);
   }
 
-  // ⑦ 带空白/控制字符的 rawUrl 被跳过，不影响其余替换
+  // ⑩ \r\n / \r 归一为 \n，除 \n 外的控制字符删除；站点尾斜杠归一
   assert.equal(
-    buildLowPriceContentMessage("看 https://x.jd.com/a b 和 https://u.jd.com/t 结束", site, 1, [
-      { rawUrl: "https://x.jd.com/a\u0000b", linkId: 9 },
-      { rawUrl: "https://x.jd.com/a b", linkId: 9 },
-      { rawUrl: "https://u.jd.com/t", linkId: 11 },
-    ]),
-    "看 https://x.jd.com/a b 和 https://xianbaoju.com/go/11 结束\n原文链接 https://xianbaoju.com/p/1"
-  );
-
-  // ⑧ content 里不存在的 rawUrl 不影响其余替换
-  assert.equal(
-    buildLowPriceContentMessage("只讲 https://u.jd.com/t", site, 1, [
-      { rawUrl: "https://missing.example.com/x", linkId: 33 },
-      { rawUrl: "https://u.jd.com/t", linkId: 11 },
-    ]),
-    "只讲 https://xianbaoju.com/go/11\n原文链接 https://xianbaoju.com/p/1"
-  );
-
-  // ⑨ \r\n / \r 归一为 \n，除 \n 外的控制字符删除；站点尾斜杠归一
-  assert.equal(
-    buildLowPriceContentMessage("第一行\r\n第二行\r第三\u0008行", `${site}///`, 2, []),
+    buildLowPriceContentMessage("第一行\r\n第二行\r第三\u0008行", `${site}///`, 2),
     "第一行\n第二行\n第三行\n原文链接 https://xianbaoju.com/p/2"
   );
 });
@@ -473,13 +522,20 @@ test("最低价日报：只发可结算推广链，手动真发不占用 cron �
     );
   `);
   db.prepare("INSERT INTO channels (id) VALUES (1)").run();
+  // 2026-12-31 二次授权改版：内容链接一律文字标签化，仅保留原文链接行（原断言为 raw→/go 替换版）。
+  // 夹具帖子带 content（含 u.jd.com 与 shop.sc.weibo.com 多步正文）→ 走正文模式：链接全部标签化。
   db.prepare(
     `INSERT INTO posts
        (id, channel_id, title, content, price, status, published_at)
      VALUES (319370, 1, '测试好货', ?, 0.01, 'published', ?)`
   ).run(
-    // 夹具 content 含 raw_url=https://item.jd.com/1.html（即夹具链接的 raw）→ 应走正文模式
-    "0.01💰测试好货\n1️⃣京东下单\nhttps://item.jd.com/1.html",
+    [
+      "0.01💰测试好货",
+      "1️⃣京东领券",
+      "https://u.jd.com/testE2E",
+      "2️⃣京东下单",
+      "https://shop.sc.weibo.com/h5/goods/index?iid=e2e",
+    ].join("\n"),
     stampMinutesAgo(5)
   );
   // 日报只送已成功转链的链接：没有 provider 行时必须跳过，所以验收数据要带一条京东推广链。
@@ -550,12 +606,19 @@ test("最低价日报：只发可结算推广链，手动真发不占用 cron �
     assert.equal(manual.code, 0, manual.out);
     assert.match(manual.out, /source=manual/);
     assert.equal(sendCount, 1);
-    // 2026-12-31 人类授权改版：消息末尾追加原文链接行（原断言为两段式）。
-    // 夹具帖子带 content 且 raw_url 可转链 → 走正文模式：raw_url 替换为站内 /go/{linkId}。
+    // 2026-12-31 二次授权改版：内容链接一律文字标签化，仅保留原文链接行（原断言为 raw→/go 替换版）。
     assert.equal(
       messages[0],
-      "0.01💰测试好货\n1️⃣京东下单\nhttps://xianbaoju.com/go/5001\n原文链接 https://xianbaoju.com/p/319370"
+      [
+        "0.01💰测试好货",
+        "1️⃣京东领券",
+        "前往京东领券",
+        "2️⃣京东下单",
+        "前往京东下单",
+        "原文链接 https://xianbaoju.com/p/319370",
+      ].join("\n")
     );
+    assert.doesNotMatch(messages[0].split("\n").slice(0, -1).join("\n"), /https?:\/\//i);
     assert.match(manual.out, /linkId=5001/);
     assert.equal(hasKey(manualKey), true);
     assert.equal(hasKey(cronKey), false);
