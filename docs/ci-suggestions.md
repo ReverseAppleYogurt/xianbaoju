@@ -1013,7 +1013,7 @@
 - **建议**：a) cron 模式消费包前加守卫：包 sha 等于 `.deploy-anchor` HEAD 时 SKIP+移入 done；服务器无 .git 无法判祖先，可用包 manifest 的 commit/时间与锚点 `DEPLOYED_AT_UTC` 比较，mtime 早于锚点即 SKIP 并隔离；b) 回滚路径（rollback()）同时把包移出 queue；c) cd.yml 对「anchor 已前进且包含本 SHA」的情况直接 SKIP 部署并标 success（避免重跑=降级）。属 `deploy/scheduled-deploy.sh` 与 `.github/workflows/cd.yml` 改动，按 #58/#62 同流程：审批条目先入 trustRootApprovals，改动带外同步服务器 `/srv/xianbaoju/deploy/`（deploy/ 不随 CD 上传）。
 - **豁免风险**：守卫只挡「已部署提交的旧包」，不挡新包；不会削弱 CD 语义。临时缓解已由 AI 落地：queue 6 个滞留包移入 `/tmp/xbj-deploy/stale-20261231/`（可逆），queue 清空。
 - **当前状态**：2026-12-31 AI 已隔离滞留包并复核生产锚点 6c00687（含 38b7151）健康；守卫改动待人类批准。
-- **当前状态（更新）**：2026-12-31 人类「全权授权按建议执行，尽量多agent继续」批准落地；审批条目 `ba63a4d` 先合并（覆盖 deploy/scheduled-deploy.sh + scripts/check-cd.mjs/negative；cd.yml 经复核零改动——旧 SHA 重跑的跳过由 `check-cd.mjs --window` 反向祖先探测返回 decision=skip 实现，沿既有 docs-only skip 管线短路），实现提交 `2e08a05`（Validator 4/4 变异证伪 + `--window` 四象限实测），服务器侧带外同步与可证伪实测见 BUG经验录 159.3。残量：mtime 重传旁路（CD 反向探测兜底）、`--now` 无守卫（设计如此）、negative live 测试 git 缺失时假通过风险。
+- **当前状态（更新）**：2026-12-31 人类「全权授权按建议执行，尽量多agent继续」批准落地；审批条目 `ba63a4d` 先合并（覆盖 deploy/scheduled-deploy.sh + scripts/check-cd.mjs/negative；cd.yml 经复核零改动——旧 SHA 重跑的跳过由 `check-cd.mjs --window` 反向祖先探测返回 decision=skip 实现，沿既有 docs-only skip 管线短路），实现 `2e08a05` + fix2/fix3 `6267624`（fix2 修 ANCHOR_AT 行首解析死路——线上实测抓出、fix3 修锚点缺失 fail-open，均 Validator 变异证伪），五路全绿，服务器带外同步后三连线上实测全过（条件 A/B SKIP+隔离、空队列 SKIP），详见 BUG经验录 159.3。残量：mtime 重传旁路（CD 反向探测兜底）、`--now` 无守卫（设计如此）、negative live 测试 git 缺失时假通过风险。
 
 ## #64 CI 建议单：verify-deployment env-leak 探针对 .deploy-backup 豁免 / 备份自动收容（huodong-sync 163.5 复发）
 
@@ -1039,12 +1039,3 @@
 - 根因层级：流程（行为类修复没有断言锚，只测 happy path）。
 - 建议脚本/测试：tests 追加三个低成本断言并经 migrations-expiry 入口挂载——① backfill-price-flag --apply 后 backupPath 文件 mode 为 0600（可用临时目录库实测）；② affiliate-backfill mock 写失败后 process.exitCode=1；③ unsubscribe / subscribe-confirm 路由在限流桶打满后返回 429（可直接调用 route handler 或源码契约锚定 rateLimit 调用点）。
 - 豁免风险：低；均为行为断言，不改严格度、不放宽既有用例。
-
-## #67 CI 建议单：并发会话写经验文档必须基于最新 origin/master blob 完整提取（同类事故第三次：章标题回退 + 三章被覆盖丢失）
-
-- 复发问题：第 3 次（2026-12-31）。① 第一次：d9063f9 经 Git Data API 推送覆盖并发会话第 166 章（教训记 167.7）；② 第二次：f2d830b 临时目录缺 docs/features/*，experience-index --write 把索引功能地图 16 行清空（8fc45ff 恢复）；③ 第三次：d9c2304 基于陈旧 BUG经验录 blob 提交，回退 a42fc7a 的第 164 章标题修复，并整章覆盖丢失三章：第 166 章（京东联盟三类活动）、第 167 章（第五轮全局工程管理）、第 168 章（采集内容自动化去重）。aff32d1 恢复了 164/167/京东三类活动（重编号 168），但第 168 章采集内容自动化去重仍缺失，由本提交从 8fc45ff 恢复并重编号 169。
-- 已复发次数 / 涉及文件：3 次；所有多会话并发的 BUG经验录 / EXPERIENCE-INDEX / ci-suggestions 写入与推送。
-- 根因层级：流程（改大文档的会话不先 fetch/不从 origin/master 的 blob 提取，本地陈旧副本直接覆盖；推送后无「既有内容未被删除」断言）。
-- 建议约束：① 改 BUG经验录/ci-suggestions 前必须 git fetch 并以 origin/master 的 blob 为底稿合并，不得用本地陈旧副本覆盖；② 推送前断言：本次 diff 对这两份文档只允许新增行 + 明确列出的修改行（出现其他删除行即中止）；③ 推送后核对末章章号不小于远端推送前末章。可落成 scripts/check-experience-append-only.mjs 挂入 verify / CI（新增 block 规则由人类落地）。
-- 豁免风险：刻意删章（如归档重编号）需在提交信息显式声明并走人工确认；护栏只拦截「无声明的内容丢失」。
-- **当前状态**：2026-12-31 用户「按建议继续」批准落地；审批条目 852ef1c 先行入库，实现提交 12dffdc（判定器+ci.yml step+trustFiles/负测；Validator 5 次变异证伪、self-test 10/10、三事故提交复现红）；62a5da1 修正 self-test 计数格式过 check-guards 元守卫；残量：fail-open 面由既有 fail-closed 门禁兜底、cnToArabic 0-999、历史 body 改写提交今后需 AppendOnly-Allow 声明。

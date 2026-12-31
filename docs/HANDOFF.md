@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=62a5da1 branch=HEAD generated=2026-12-31T10:38:28.303Z -->
-- 采集时间：`2026-12-31T10:38:28.303Z`
-- 采集时 HEAD：`62a5da1`（分支 `HEAD`，上游 `未设置`）
+<!-- head=6267624 branch=master generated=2026-12-31T11:46:28.625Z -->
+- 采集时间：`2026-12-31T11:46:28.625Z`
+- 采集时 HEAD：`6267624`（分支 `master`，上游 `origin/master`，ahead 42 / behind 0）
 - 工作树：3 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md）
 - 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
+  - `6267624` 2026-12-31 19:32:25 +0800 fix(cd): #63 fix2+fix3 anchor parse same-line DEPLOYED_AT_UTC and fail-open on missing anchor
+  - `b65d9c9` 2026-12-31 18:39:02 +0800 ﻿docs(experience): 第172章 append-only 门禁经验 + #67 状态 + 索引/HANDOFF
   - `62a5da1` 2026-12-31 18:34:40 +0800 fix(guard): self-test 末行补可核验计数格式，过 check-guards 元守卫
   - `7e55790` 2026-12-31 18:27:25 +0800 docs(anti-scrape): 第171章防采集加固——公开API nginx限流+fail2ban封禁链，验证码判定不加
   - `12dffdc` 2026-12-31 18:15:23 +0800 feat(guard): 经验文档 append-only 门禁接入 CI（#67 落地）
-  - `852ef1c` 2026-12-31 17:44:01 +0800 chore(constraints): trustRootApprovals 审批条目——#67 经验文档 append-only 门禁（先于判定器改动）
-  - `6b25ddd` 2026-12-31 09:28:14 +0000 docs(handoff): 刷新至合并提交
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->
