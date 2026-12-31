@@ -346,6 +346,18 @@ test("renderContent：无对应 post_links 行时仍生成 /jump（安全性由 
 
 /* ---------------- 回填脚本 self-test ---------------- */
 
+test("weibo-shop-backfill.mjs convert 装配必须带真实 transport 与 subUnionId（源码口径锁定）", () => {
+  // 2026-12-31 生产回填事故：裸调 convertJdShortLinks(landing) → 默认 NOOP_TRANSPORT
+  // （零网络恒 failed）且无 subUnionId（真实请求网关回 2001215「pid 的第一段与您的
+  // unionId 不能相同」，official-rank.ts 归因位留痕同款）→ 1570 解析成功全转链失败。
+  // 修复口径与 affiliate.ts 京东任务一致：transport=createFetchTransport()、
+  // subUnionId=`post_${postId}`（与 ingest 归因同路）。
+  const src = readSource("scripts/weibo-shop-backfill.mjs");
+  assert.match(src, /createFetchTransport\(\)/, "convert 装配必须注入真实网络 transport");
+  assert.match(src, /subUnionId:\s*`post_\$\{postId\}`/, "convert 装配必须带 post_<id> 归因位");
+  assert.match(src, /deps\.convert\(landing, post\.id\)/, "调用点必须传 postId 供归因位组装");
+});
+
 test("weibo-shop-backfill.mjs --self-test 全绿（stub，不打网络）", () => {
   const res = spawnSync(
     process.execPath,

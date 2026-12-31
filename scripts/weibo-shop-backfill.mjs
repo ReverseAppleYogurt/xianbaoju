@@ -29,6 +29,7 @@ import { createRequire } from "node:module";
 import { extractInboundUrls } from "../src/lib/inbound-links.ts";
 import {
   convertJdShortLinks,
+  createFetchTransport,
   readJdUnionConfig,
   stripTrackingParams,
 } from "../src/lib/jd-union.ts";
@@ -57,7 +58,14 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 function defaultDeps() {
   return {
     resolve: (url) => resolveWeiboShopLink(url),
-    convert: (landing) => convertJdShortLinks(landing),
+    // 2026-12-31 生产回填修正：convertJdShortLinks 默认 NOOP_TRANSPORT（零网络）且无
+    // subUnionId 时网关必回 2001215（official-rank.ts:63 既有留痕）——必须注入真实
+    // transport 与归因位 post_<id>（与 ingest/affiliate 同路）。
+    convert: (landing, postId) =>
+      convertJdShortLinks(landing, {
+        transport: createFetchTransport(),
+        subUnionId: `post_${postId}`,
+      }),
   };
 }
 
@@ -87,7 +95,7 @@ function convertedRawKeys(db, postId) {
 
 /**
  * 对一个已打开的 db 跑完整流程；dry-run 只读零写库。
- * deps.resolve(url) / deps.convert(landing) 可注入（self-test stub）。
+ * deps.resolve(url) / deps.convert(landing, postId) 可注入（self-test stub）。
  */
 async function runOnDb(db, apply, deps, limit) {
   const select =
@@ -125,7 +133,7 @@ async function runOnDb(db, apply, deps, limit) {
       resolved += 1;
       let hit = null;
       try {
-        const results = await deps.convert(landing);
+        const results = await deps.convert(landing, post.id);
         hit = (Array.isArray(results) ? results : []).find(
           (x) => x?.status === "converted" && x?.targetUrl && x?.rawUrl
         );
