@@ -45,6 +45,38 @@ echo '{"officialRank":{"dryRun":true}}' | curl -fsS -X POST -H @"$HDR" -H 'conte
   -d @- http://127.0.0.1/api/worker/run
 ```
 
+## QQ 日报（07:00 三平台 TOP1）
+
+每天北京时间 07:00 向 QQ 群推送官方热榜三个平台各自 rank=1 的帖子各一条。
+
+- 入口：`deploy/official-top-digest/send-official-top-digest.mjs`（容器内 `docker exec -w /app` 执行，
+  由独立 cron `/etc/cron.d/xianbaoju-official-top-digest` 每天 07:00 `CRON_TZ=Asia/Shanghai` 调
+  `deploy/official-top-digest-cron.sh`，日志 `/var/log/xianbaoju-official-top-digest.log`）。
+- 幂等键：`official_top_digest:sent:<source>:<YYYY-MM-DD>`（`officialTopDigestSentKey`，source∈{cron,manual}），
+  与北京时间日界同口径；发送前 `channels_meta` 原子占位（pending 5 分钟租约接管），失败释放、成功 finalize。
+- 选品口径：`official-rank` 频道内 `source_name=线报局 · 官方热榜`、`status='published'` 且未过期的帖子，
+  按标题前缀 `${listName}TOP1｜`（京东热销榜/淘宝热销精选/拼多多热销榜）各取最新一条；
+  `posts.platform` 存中文名，选品不用该列。只发已成功转链的 `post_links`（`/go/{linkId}` 优先，无链回落 `/p/{postId}`）。
+  三平台独立：2/3 个有结果照发，0 个跳过（exit 0）。
+- 通道：Qmsg 3.0 优先（`buildOfficialTopQmsgMessage` 纯标题、禁 URL），失败或无文案回退 OneBot
+  （`buildOfficialTopDigestMessage` 标题+价格+链接行）；凭证由容器 env_file 注入，不进 crontab/ps。
+  退出码约定：未配置=2、发送失败=1、无候选=0。
+- 验证（服务器上 dry-run，不发消息、不写幂等标记）：
+
+```bash
+DRY_RUN=1 bash deploy/official-top-digest-cron.sh        # 宿主侧（跟 bluegreen.active 容器）
+# 或容器内：
+docker exec -w /app -e DB_PATH=/app/data/zhxb.db -e SITE_URL=https://xianbaoju.com \
+  ciying-web node --experimental-strip-types official-top-digest/send-official-top-digest.mjs --dry-run
+```
+
+- 手动真发验收必须带 `DIGEST_SOURCE=manual`（或 `--source=manual`），否则会占用 07:00 cron 的当日幂等名额；
+  需要重发同名额时用 `--force`。`/etc/cron.d/xianbaoju-official-top-digest` 由 `deploy/setup-server.sh` 单一来源维护，
+  手工改过会被下次重跑 `setup-server.sh` 覆盖，要改脚本本体或 `setup-server.sh` 的 cron 块。
+- **部署口径**：CD 归档包排除顶层 `deploy/`，改动 `deploy/official-top-digest-cron.sh` 与 `deploy/setup-server.sh`
+  不随 CD 上线；须先由 CD 构建包含 `deploy/official-top-digest/` 的新镜像，再把宿主侧两个脚本与 `cron.d` 带外同步
+  （备份 + `bash -n` + 安装 `cron.d` 并 `chmod 600` 日志），最后 `DRY_RUN=1` 验收。
+
 ## 不变量（改动前必读）
 
 1. **只取能产出我方推广链的商品**：京东必须拿到 `union-click.jd.com` / `u.jd.com` / `3.cn` 的 clickURL，淘宝必须 `coupon_share_url|click_url`
@@ -64,7 +96,10 @@ echo '{"officialRank":{"dryRun":true}}' | curl -fsS -X POST -H @"$HDR" -H 'conte
 5. **24h 自动过期**：`expires_at = now + 24h` 且 `expiry_confidence = 2`，过期后列表/详情按既有口径自动隐藏，不物理删库。
 6. **不发推送**：榜单采集不调用 `dispatchPost`，避免每轮 TOP3 变化刷屏。
 7. **标题 ≤120 码点且前缀不可截断**：`${listName}TOP${rank}｜` 保留（示例「京东热销榜TOP1｜…」），商品名按码点截断补 `…`（`buildOfficialRankTitle` 用例）。
-8. **不新增定时任务/不改 `scripts.test` 信任根**：复用 `/api/worker/run` 主通道节流调用；`tests/official-rank.test.ts` 经 `tests/migrations-expiry.test.ts` side-effect import 挂入 `npm test`，`tests/official-rank-publish.test.ts`（独立临时库）追加到 `package.json` 的 `pretest` 列表。
+8. **采集调度不新增定时任务（复用 `/api/worker/run` 节流）/不改 `scripts.test` 信任根**；QQ 日报推送 cron 属推送侧，
+   2027-01-01 经用户指令新增（`/etc/cron.d/xianbaoju-official-top-digest`，每天 07:00）；
+   `tests/official-rank.test.ts` 经 `tests/migrations-expiry.test.ts` side-effect import 挂入 `npm test`，
+   `tests/official-rank-publish.test.ts`（独立临时库）追加到 `package.json` 的 `pretest` 列表。
 9. **站内展示位只读官方热榜最新 TOP1..TOP3**：`getOfficialRankTopPicks` 按 `platform` 与标题 `TOP<n>｜` 名次分组，同平台同名次取 `published_at/id` 倒序首条（去重窗口内被跳过的名次由上一批兜底）；不展示佣金比例、不展示缩略图（2026-12-31 用户指令，原图 18 KB–1 MB/张不值得展示位流量）、不写库、不触发采集；组件名 `TbMaterialPicks` 与四页 props 不变，`hideAds=1` 或无可用帖时零输出。
 
 ## 已知坑
