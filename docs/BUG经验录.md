@@ -8669,3 +8669,46 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 动作标签依赖启发式关键词，遇到无动词上文的链接显示「前往{平台}打开」；同一行多 URL 共享同一上文无法分别定动作。
 - 未知平台（无平台词）显示如「前往下单」；微博商城按用户示例归为京东。
 - 真发路径日志仍不区分正文/回退模式（基线口径）。
+
+## 一百七十七、50 万行 posts 慢查询治理与 CI 两轮假红根因：node:test 同进程 DB_PATH 污染 + 脏工作树假绿（2026-12-31 用户指令「现在的网站打开很慢 / 这是bug吗 / 那应用bug修复规则了吗」）
+
+### 177.1 现象与根因（生产只读实证链）
+
+- 用户反馈网站打开慢：公网首页 6s、详情页 6s；服务器本机 6.9s/8s（排除网络）→ 缓存热 0.03s（冷窗首查问题）→ 容器日志 251 次 slow_query（400ms-3.3s）→ 容器内 `db-probe.js` 实测：DISTINCT platform 467ms（TEMP B-TREE）、COUNT JOIN 394ms、相似召回 383ms、排行 2s。确认为性能退化 bug（50 万行 / 2.5GB posts 表，缺索引 + COUNT 全表 JOIN）。
+- 按用户 2026-12-31 bug 修复规则全局枚举 84 条 posts SQL 逐个 EXPLAIN 分型：A26 必修、B4 建议、C7 低频/小表/一次性可接受，C2-C7 留档不欠账。
+
+### 177.2 修复（索引 + 半连接 + O(1) 探测 + 机器护栏）
+
+- `src/lib/schema.ts` POST_DEFAULTS_INDEX_SQL：`idx_posts_source` 重建为 `(source_name, status, id DESC)`（同名索引列序变化必须 DROP+CREATE，仅 IF NOT EXISTS 永不升级）；新增 `idx_posts_status_platform (status, platform)` 供 DISTINCT 覆盖索引免排序。
+- `src/lib/queries.ts` listPostsUncached：COUNT 由 `JOIN channels` 改 EXISTS 半连接；`slug` 只允许出现在 EXISTS 子查询内，同时拎出 `slugFilter` 供 items 查询（FEED_SELECT 需要 `c.*`），参数顺序与两条 SQL 占位符同步。
+- `src/lib/suggest.ts`：词典变化探测 `COUNT(*)` → `COALESCE(MAX(id), 0)`（posts 为 INTEGER PRIMARY KEY，rowid O(1)）。
+- `tests/perf-indexes.test.ts` 增 PERF-C/D/E 断言（索引存在 + EXPLAIN 无 TEMP B-TREE + slug 子查询契约 + 真实跑通 listPosts({slug}) 对照旧 INNER JOIN 口径 + MAX(id) 探测），11/11；Validator 变异全红逐字节恢复。
+- 陈旧 blob 事故：`19c544d` / `ed9d6ea` 首轮用陈旧工作树 queries.ts 覆盖并发会话经 API 推入的 `excludeCjx8`、`rankPosts(window,opts)`、`getOfficialRankTopPicks`、`parseOfficialRankTitleRank`，CI typecheck 红 6 处；按 167.7 守则以远端 `d10b879` blob 为唯一基线重做（diff 仅 20+/6-），`ed9d6ea` 修复。
+
+### 177.3 CI fail 2 根因：node:test 同进程 DB_PATH 污染（二分 + diag 实证）
+
+- `ed9d6ea` 五路中 Docker/E2E/Security success、CD skipped，CI 仅单元测试 1280 中 fail 2（`delete-post-fingerprint` 604/605），typecheck/format/lint/build 全绿。隔离 worktree 复现：ed9d6ea 必现 fail 2，`d10b879` 1275 全绿；单跑 delete-fp 却全过。
+- 二分：`migrations-expiry.test.ts` 注释 `import "./perf-indexes.test.ts"` → fail 0；skip PERF-D「真实跑通」用例 → fail 0；变体 A/C/D（去 listPosts / 去 rmSync / 去 DB_PATH 残留）仍 fail 2。
+- 给 `freshDb` 失败断言加 `PRAGMA database_list` 诊断后钉死：连接实际打开 `zhxb-perf-d-*\test.db`（PERF-D 已删目录）、`ENVPATH` = PERF-D 残留 DB_PATH，delete-fp 自己的 DB_FILE 从未使用。根因：PERF-D 在测试体改 `process.env.DB_PATH` 且 finally 不恢复；node:test 同进程所有文件的 before hook 集中在首个用例前执行，env 残留使后跑的 delete-fp `freshDb` 按「自己的路径」删文件——**删错文件**，5 轮读到的是 603 用例写入 PERF-D 库的指纹行。
+- 修复原则：测试体改 `DB_PATH` 必须保存并在 finally 恢复（与 `proxy-channel-404.test.ts`、`prune-noimage-exempt.test.ts` 同款）。并发会话独立发现同一根因并以同方案落地 `a2eb842`（加 `prevDbPath` 恢复 + `migrations-expiry` 源码契约护栏），双路互证，采纳远端版本；freshDb 失败断言保留连接路径诊断作为可观测性护栏。
+
+### 177.4 CI fail 2 之后：a2eb842 重写误删导致 300s 超时与脏工作树假绿
+
+- `a2eb842` CI 单元测试 exit=-1（300s 超时）。干净 worktree 复现：`qq-notify.test.ts` 真实失败（not ok 14/28/29，`buildLowPriceContentMessage is not a function`）且进程不退出（20 分钟+）。
+- 根因：a2eb842 重写 `src/lib/qq-notify.ts` 时误删 175 章人类授权的最低价日报正文模式（`buildLowPriceContentMessage`、`LOW_PRICE_CONTENT_MAX_CHARS`、`CONTENT_URL_PATTERN`、`PURE_URL_LINE_PATTERN`、`resolveContentPlatform/Action`，以及 `buildLowPriceMessage` 可选 postId 第 4 参），并同步把测试断言回退；但 `deploy/low-price-digest/send-low-price-digest.mjs`（a2eb842 未改）113 行仍 import、179 行仍传第 4 参 → 干净树子进程崩溃 + stub 句柄残留挂起。作者本地「1281/1281 全绿」是在共享脏工作树跑的（工作树仍留旧版 qq-notify.ts）——**远端 blob 与共享工作树不同源，验证必须基于干净树或 `git show <sha>:<path>` 的 blob**。
+- 修复 `9081c8b`：从 ed9d6ea blob 逐字恢复全部缺失符号（+138/-3，恰 2 文件），测试断言恢复含「原文链接」行的授权口径并留痕；qq-notify 38/38 exit 0（10s 正常退出）、全量 1285/1285 exit 0（63s）、变异（删恢复块）复现失败与挂起。
+
+### 177.5 生产验证与放行
+
+- 五路 workflow 同 SHA `9081c8b` 全绿（CI 53009668183 / Docker 53009668290 / E2E 53009668218 / Security 53009668241 / CD 53010131731），生产 `.deploy-anchor HEAD=9081c8b DEPLOYED_AT_UTC=2026-12-31T17:47:58Z`，active=ciying-web-g:3001。
+- 容器 db-probe（改前 → 改后）：DISTINCT platform **467ms → 51-53ms（-89%）**，命中 idx_posts_status_platform 覆盖索引、无 TEMP B-TREE；相似召回 383ms → 2ms 级（走重建 idx_posts_source）；服务器本机首页（SSR 全链路）**6.9s → 0.031/0.049/0.055s**；慢查询日志 251 条/600 行未再现，仅剩既有口径的 rank hot 747-889ms 少量与 C 类 COUNT expires 747ms ×2。
+- 公网首页 curl 采样 5 次：4 次 0.19-0.22s（TTFB 0.17s、gzip 44.6KB）、1 次 1.92s 偶发冷窗；先前 Invoke-WebRequest 6-15s 系客户端/瞬时抖动叠加，非持续链路瓶颈。无 CDN 属既有残量。
+
+### 177.6 可迁移判据
+
+- 同名索引列序变更必须 `DROP INDEX IF EXISTS` + `CREATE INDEX`，仅 `IF NOT EXISTS` 会永久保留旧定义；EXPLAIN 判据要同时断言「命中索引 + 无 TEMP B-TREE」，防止规划器静默退回。
+- count 改写 EXISTS 半连接时，外层筛选列只能来自驱动表；`slug` 等 JOIN 表条件必须放进 EXISTS 子查询，且同步维护 items/count 两条 SQL 的占位符顺序，并用「真实跑通 + 与旧 INNER JOIN 同口径对照」测试锁死。
+- `node --test` 同进程共享 `globalThis`、模块注册表与 `process.env`，根级 before hook 集中在首个用例前执行：任何用例临时改 env/全局单例必须在 finally 恢复，否则跨文件串库；失败断言打印 `PRAGMA database_list` 与实际 env 可一眼区分「删错文件」与「数据未清」。
+- 多会话共享主工作树时，本地全量测试绿不等于远端提交绿；验收必须在干净 worktree 或只取远端 blob 进行，推送前以远端 ref 为基线做 tree 断言。
+- 重写模块时必须按调用方（含 `deploy/` 脚本）逐个核对导出的公共符号；仅同步改自己重写的测试会制造「实现-测试自洽但调用链断裂」的假绿。
+

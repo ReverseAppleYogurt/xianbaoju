@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=772e571 branch=feat/qq-digest-content-link generated=2026-12-31T14:37:37.269Z -->
-- 采集时间：`2026-12-31T14:37:37.269Z`
-- 采集时 HEAD：`772e571`（分支 `feat/qq-digest-content-link`，上游 `未设置`）
-- 工作树：1 个改动（M docs/BUG经验录.md）
+<!-- head=9081c8b branch=HEAD generated=2026-12-31T17:55:21.120Z -->
+- 采集时间：`2026-12-31T17:55:21.120Z`
+- 采集时 HEAD：`9081c8b`（分支 `HEAD`，上游 `未设置`）
+- 工作树：2 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md）
 - 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
-  - `772e571` 2026-12-31 22:22:43 +0800 feat(qq-digest): 日报内容链接全部文字标签化，仅保留原文链接行（2026-12-31 二次授权改版）
-  - `5716552` 2026-12-31 14:18:46 +0000 style(about): prettier 格式化 page.tsx（CI step6 format 红，无行为变更） 并发会话 ccfb8ce/2bc0a49 推送的 about/page.tsx 未过 prettier，导致其后所有提交的 CI format:check 整树红、CD skip。本提交仅格式化该文件，blob 取自远端 tip，不触碰工作树。
-  - `6b57192` 2026-12-31 14:11:37 +0000 fix(gallery): 灯箱默认 fit 屏最小态打开 + 新增 ＋/－ 缩放按钮 - 用户口径：点开默认最小（fit 屏 zoom=1），放大改为显式动作；删除 round1 的 fit-width 初始放大与顶对齐 - 舞台左下新增 .lightbox-zoom 按钮组：＋/－ 各 ±0.5，1..4 夹紧，回到 1 复位居中；容器 stopPropagation 防误触 - 点击灯箱图片保留放大（2x）/还原切换；suppressClick 防拖误触；滚轮缩放不变 - tests/lightbox-zoom.test.ts 重写 4 条契约用例（按钮+clamp / 点击切换 / 复位居中 / 防误触）；post-detail.md 不变量 8 与已知坑同步 round3 口径
-  - `2bc0a49` 2026-12-31 22:04:57 +0800 test(contact-channels): /about 群二维码源码契约与无群外链断言
-  - `ccfb8ce` 2026-12-31 22:03:22 +0800 feat(about): 联系我们直接上群二维码
+  - `9081c8b` 2026-12-31 17:32:19 +0000 fix(qq-notify): 恢复被 a2eb842 重写误删的最低价日报正文模式（人类 2026-12-31 授权口径）a2eb842 重写 qq-notify.ts 时删除 buildLowPriceContentMessage 与全部辅助符号，并把 buildLowPriceMessage 退回 3 参数：- deploy/low-price-digest/send-low-price-digest.mjs 113 行 import 该函数、179 行恒传第 4 参 postId（a2eb842 未改该脚本），干净树子进程直接崩溃 buildLowPriceContentMessage is not a function → CI 单测 fail；qq-notify.test.ts 的 SQLite/HTTP stub 子进程用例（claimSentKey 等）句柄残留致 npm test 300s 超时（CI exit=-1），master CI 红、CD 停摆，性能修复链（19c544d/ed9d6ea queries.ts COUNT EXISTS + 索引）无法部署 - 恢复：buildLowPriceContentMessage + LOW_PRICE_CONTENT_MAX_CHARS + CONTENT_URL/PURE_URL_PATTERN + resolveContentPlatform/Action + buildLowPriceMessage 可选 postId 追加原文链接行（逐字取自 ed9d6ea blob）- 同步修正 a2eb842 测试断言（messages[0] 恢复含『原文链接』行的授权口径）并留痕 - 本地验证：qq-notify 38/38 exit 0（10s 正常退出，挂起根除）、全量 npm test 1285/1285 exit 0（63s）、prettier/typecheck exit 0；变异证伪：删恢复块 not ok 复现（fail 1+挂起），恢复后全绿
+  - `a2eb842` 2027-01-01 00:51:18 +0800 fix(test): PERF-D 恢复 process.env.DB_PATH，修复 delete-post-fingerprint 全量假红 + 隔离契约护栏
+  - `e0c0906` 2027-01-01 00:45:32 +0800 feat(qq-digest): 新增 07:00 三平台热销榜 TOP1 QQ 日报（京东/淘宝/拼多多各 TOP1）
+  - `ed9d6ea` 2026-12-31 16:22:03 +0000 fix(perf): queries.ts 以远端 blob 为基线重做——补回并发会话 excludeCjx8/getOfficialRankTopPicks，保留 COUNT EXISTS 改写 19c544d 的 queries.ts 取自陈旧工作树，缺并发会话经 API 推入远端的 cjx8-guard 查询改动（excludeCjx8 选项与缓存键、rankPosts(window,opts)、getOfficialRankTopPicks、parseOfficialRankTitleRank），CI typecheck 红（CD skip 未部署）。本提交以 d10b879 的 queries.ts blob 为唯一基线（diff --no-index 仅 20+/6-，全部落在 listPostsUncached 的 COUNT EXISTS 改写与 slugFilter 拎出），四要素 grep 验证齐全，typecheck/lint/test 恢复全绿。
+  - `6afce3d` 2027-01-01 00:15:32 +0800 fix(weibo-shop): 回填转链装配补真实 transport 与 post_<id> 归因位
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->
