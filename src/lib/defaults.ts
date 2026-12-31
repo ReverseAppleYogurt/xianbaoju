@@ -111,6 +111,14 @@ const EXTRA_CHANNELS: ChannelSeed[] = [
     grp: "微博线报",
     description: "限时券与闪购活动线报。",
   },
+  {
+    slug: "official-rank",
+    name: "官方热榜",
+    prefix: "榜",
+    color: "#ef6c00",
+    grp: "精选频道",
+    description: "淘宝/京东/拼多多联盟官方榜单按佣金精选，自动更新，含推广链接。",
+  },
 ];
 
 /** 线报酷列表页的公共选择器：分类页与首页同构，额外带作者(data-louzhu)/价格(data-price)/失效标记 */

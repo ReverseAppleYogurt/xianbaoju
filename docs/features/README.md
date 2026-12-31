@@ -27,6 +27,7 @@
 | 第三方登录         | `oauth-login.md`    | QQ/微博 OAuth 入口；state 一次性校验且 cookie path 一致；只绑平台 uid、复用 zh_user 会话 |
 | 备份与恢复         | `backup.md`         | 每日在线备份保留 7 份；备份文件从创建起 0600；backup sidecar 不随蓝绿重建                |
 | 推送策略           | `push-policy.md`    | 站点时区免打扰与跨零点窗口；0.82 相似度 + 价格差 >15% 不合并；通道/用户两层叠加           |
+| 官方热榜           | `official-rank.md`  | 京东/淘宝/拼多多联盟官方榜单按佣金取 TOP3、转我方推广链发「官方热榜」频道，24h 过期、同商品同日不重发 |
 
 不在本目录的内容：跨功能的工程规则（`docs/工程规范.md`）、踩坑记录（`docs/BUG经验录.md`）、交接索引（`docs/INDEX.md`）。机器可执行约束在 `constraints.json`，不要在这里重复抄写规则。
 

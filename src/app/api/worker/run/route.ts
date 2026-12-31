@@ -6,6 +6,7 @@ import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { isWorkerAuthorized, unauthorized } from "@/lib/worker-auth";
 import { runAutoReviewOnce } from "@/lib/auto-review-runner";
+import { runOfficialRank, runOfficialRankIfDue } from "@/lib/official-rank-publish";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -42,7 +43,17 @@ export async function POST(req: NextRequest) {
     backfillComments?: number;
     /** 全自审：显式传 true 才跑一轮（受 AUTO_REVIEW_ENABLED / MODE 闸门约束） */
     autoReview?: boolean;
+    /** 官方联盟榜单（京东/淘宝/拼多多）：传 true 立即跑一轮；对象可指定 dryRun/platforms */
+    officialRank?: boolean | { dryRun?: boolean; platforms?: string[] };
   };
+  if (body.officialRank) {
+    const opts = typeof body.officialRank === "object" ? body.officialRank : {};
+    const result = await runOfficialRank({
+      dryRun: opts.dryRun === true,
+      platforms: Array.isArray(opts.platforms) ? opts.platforms : undefined,
+    });
+    return NextResponse.json({ officialRank: result });
+  }
   if (body.autoReview) {
     // 显式触发一轮全自审；runner 内部仍受 AUTO_REVIEW_ENABLED/MODE 闸门约束（默认关闭不动作）
     const result = await runAutoReviewOnce(true);
@@ -86,5 +97,12 @@ export async function POST(req: NextRequest) {
   } catch {
     /* 自审失败不影响采集结果 */
   }
-  return NextResponse.json({ results, autoReview });
+  // 官方热榜：按 OFFICIAL_RANK_INTERVAL_MIN（默认 60 分钟）节流，未配置凭据的平台自动跳过
+  let officialRank: Awaited<ReturnType<typeof runOfficialRankIfDue>> = null;
+  try {
+    officialRank = await runOfficialRankIfDue();
+  } catch {
+    /* 官方榜单失败不影响采集结果 */
+  }
+  return NextResponse.json({ results, autoReview, officialRank });
 }

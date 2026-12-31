@@ -1,0 +1,71 @@
+# 官方热榜（official-rank）
+
+淘宝 / 京东 / 拼多多 三个联盟官方接口的榜单商品 → 按佣金比例取 TOP3 → 自动发布到站点「官方热榜」频道。
+
+## 入口
+
+- 采集与解析：`src/lib/official-rank.ts`
+  - 京东：`jd.union.open.goods.jingfen.query`（`eliteId=129` 高佣金榜单，`sortName=commissionShare`），
+    逐条 `jd.union.open.promotion.common.get`（`sceneId` 透传 `config.sceneId`，受 `JD_UNION_SCENE_ID` 影响、默认 1；
+    materialUrl 为 `jingfen.jd.com/detail/<加密ID>.html`）产出我方 `union-click.jd.com` 推广链。
+  - 淘宝：`taobao.tbk.dg.material.optional.upgrade`（关键词物料搜索，读取 `publish_info.income_rate` / `income_info.commission_amount` /
+    `coupon_share_url`|`click_url`）；网关 `sort` 实测不生效，本地按佣金比例排序。
+  - 拼多多：`pdd.ddk.goods.recommend.get`（`channel_type=2` 实时热销榜，`pid` + `custom_parameters`），
+    取 `goods_sign` 逐个 `pdd.ddk.goods.promotion.url.generate` 生成 `mobile.yangkeduo.com` 推广链。
+- 入库与节流：`src/lib/official-rank-publish.ts`（`runOfficialRank` / `runOfficialRankIfDue`）
+- 频道种子：`src/lib/defaults.ts` 的 `EXTRA_CHANNELS`（slug `official-rank`，名称「官方热榜」，prefix「榜」）
+- 触发入口：`/api/worker/run`
+  - 主通道每轮末尾自动调用 `runOfficialRankIfDue()`（按 `OFFICIAL_RANK_INTERVAL_MIN` 节流，默认 60 分钟，最小 5）；
+    全部平台都未配置（disabled）或 dryRun/持锁 throttled 时不写 `channels_meta['official_rank:last_run']`，补好配置后下一轮即跑。
+  - 手动/验证：POST body `{ "officialRank": true }` 立即跑一轮；`{ "officialRank": { "dryRun": true, "platforms": ["jd"] } }` 只预览不写库；
+    `platforms` 大小写不敏感，合法子集只跑指定平台，显式传入但全是非法平台名时回退全平台（不静默空跑）。
+- 配置复用既有联盟环境变量：`JD_UNION_*`、`TB_UNION_*`（`TB_UNION_ENABLED=1` + APP_KEY/SECRET/ADZONE_ID）、
+  `PDD_UNION_*`（`PDD_UNION_ENABLED=1` + CLIENT_ID/SECRET/PID）；`OFFICIAL_RANK_TB_KEYWORDS`（逗号分隔，默认 `纸巾,洗衣液,零食,牛奶`）。
+
+## 命令
+
+```bash
+node --experimental-strip-types --test tests/official-rank.test.ts
+node --experimental-strip-types --test tests/official-rank-publish.test.ts
+npm run typecheck && npm run lint && npm run format:check
+node scripts/check-constraints.mjs
+```
+
+生产手动验证（在服务器，token 取自 `.env.local` 的 `WORKER_TOKEN`，放 header 文件避免出现在 ps）：
+
+```bash
+echo '{"officialRank":{"dryRun":true}}' | curl -fsS -X POST -H @"$HDR" -H 'content-type: application/json' \
+  -d @- http://127.0.0.1/api/worker/run
+```
+
+## 不变量（改动前必读）
+
+1. **只取能产出我方推广链的商品**：京东必须拿到 `union-click.jd.com` / `u.jd.com` / `3.cn` 的 clickURL，淘宝必须 `coupon_share_url|click_url`
+   落在 `*.taobao.com` / `*.tb.cn`，拼多多必须是 `*.yangkeduo.com` / `*.pinduoduo.com` 的 https 链（全局白名单内但非本平台域名同样丢弃）；
+   转链失败的候选自动顺延，TOP3 的 `rank` 连续（`tests/official-rank.test.ts` 京东/拼多多采集用例、三平台跨域链接拒绝用例）。
+2. **排序口径 = 佣金比例降序**（同比例按佣金金额、价格降序），负值/非法值过滤；拼多多 `promotion_rate` 是千分比（`90` = `9%`），
+   淘宝 `income_rate` 是百分比，京东 `commissionShare` 是百分比（`selectOfficialRank` 用例锁定）。
+3. **只发不重复的帖**：指纹 = `official-rank|<platform>|<东八区 YYYYMMDD>|<商品键 sha1 前16>`；同指纹或同 `source_url` 的非过期帖直接跳过（`duplicate`）。
+4. **每条帖必须带推广声明且不含裸推广链**：正文固定包含 `OFFICIAL_RANK_DISCLOSURE`，推广链只写 `post_links.target_url` + `provider`；
+   正文不放 URL，避免被详情页 `pickShopLink` 重复渲染。
+5. **24h 自动过期**：`expires_at = now + 24h` 且 `expiry_confidence = 2`，过期后列表/详情按既有口径自动隐藏，不物理删库。
+6. **不发推送**：榜单采集不调用 `dispatchPost`，避免每轮 TOP3 变化刷屏。
+7. **标题 ≤120 码点且前缀不可截断**：`${listName}TOP${rank}｜` 保留，商品名按码点截断补 `…`（`buildOfficialRankTitle` 用例）。
+8. **不新增定时任务/不改 `scripts.test` 信任根**：复用 `/api/worker/run` 主通道节流调用；`tests/official-rank.test.ts` 经 `tests/migrations-expiry.test.ts` side-effect import 挂入 `npm test`，`tests/official-rank-publish.test.ts`（独立临时库）追加到 `package.json` 的 `pretest` 列表。
+
+## 已知坑
+
+- 京东 `materialUrl` 是**无协议**的 `jingfen.jd.com/detail/<加密ID>.html`，必须补 `https://`（`normalizeHttps`）；
+  `jd.union.open.goods.query` 当前账号 403 无权限，`eliteId=22/129/31/40` 可用、`6/7` 返回 401 资源位失效。
+- 京东 `promotion.common.get` 成功判据看 `getResult` 内的业务码（`code=200`），顶层 `code=0` 不代表成功。
+- 淘宝 `material.optional.upgrade` 的 `sort` 参数实测不生效（`total_sales/tk_total_sales/coupon_amount/tk_total_commi` 顺序不变），不要依赖网关排序。
+- 拼多多 `pdd.ddk.goods.promotion.url.generate` 必须带已备案的 `p_id` + `custom_parameters`（`{"uid":"xianbaoju"}`），`goods_id_list` 已下线要用 `goods_sign`；
+  `page_size` 取值 10–100，传 3 会报 50001/3000000。
+- 拼多多 `channel_type=3` 需商品 id，不可用；实时热销榜用 `channel_type=2`。
+- 采集预算：每平台最多转链候选 `MAX_CANDIDATES_TO_LINK=4` 条、单次请求超时取 `max(config.timeoutMs, 4000)`、
+  淘宝多关键词间隔 `TB_KEYWORD_DELAY_MS=600`，避免叠加在主通道 `maxDuration=300` 尾部超时；淘宝多关键词结果按 `promoUrl` 与商品 `key` 双重去重。
+- 响应缺业务码（`code=null`）按错误处理，不当作空榜成功。
+- 淘宝图片 `img.alicdn.com`、京东 `img14.360buyimg.com`、拼多多 `img.pddpic.com` 均已在图床白名单；拼多多推荐位偶发 `t00img.yangkeduo.com`，
+  详情页原生 img 可显示但 `canOptimize` 为 false。
+- 生产验证：`runOfficialRankIfDue` 写入 `channels_meta['official_rank:last_run']`（站点时间字符串），失败尝试也记账，避免每 5 分钟重打网关；
+  全平台 disabled 不写该键。

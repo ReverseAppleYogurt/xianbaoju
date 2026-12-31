@@ -1,0 +1,388 @@
+/**
+ * 官方热榜入库/节流（official-rank-publish.ts）与 worker 路由挂载的回归测试。
+ *
+ * 与 queries.test.ts 同样的隔离方式：DB_PATH 指向 os.tmpdir() 下的独立库，
+ * 每个用例前删库重开（ensureDefaults 种入 official-rank 频道），不写真实数据库、不联网。
+ */
+import test, { after, before } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { register } from "node:module";
+
+import { allowedExternalUrl } from "../src/lib/allowlist.ts";
+import { parseStamp } from "../src/lib/format.ts";
+import { OFFICIAL_RANK_SOURCE_NAME } from "../src/lib/official-rank.ts";
+import type { JdUnionConfig } from "../src/lib/jd-union.ts";
+
+type DbModule = typeof import("../src/lib/db.ts");
+type PublishModule = typeof import("../src/lib/official-rank-publish.ts");
+type LockModule = typeof import("../src/lib/lock.ts");
+
+// src/ 内部 import 不带扩展名，测试进程补一个 .ts 解析钩子（见 tests/support/loader.mjs）
+register("./support/loader.mjs", import.meta.url);
+
+const TMP_DIR = path.join(os.tmpdir(), `zhxb-official-rank-${process.pid}-${Date.now()}`);
+const DB_FILE = path.join(TMP_DIR, "test.db");
+
+let db: DbModule;
+let publish: PublishModule;
+let lock: LockModule;
+
+const jdConfig: JdUnionConfig = {
+  appKey: "test-jd-key",
+  appSecret: "test-jd-secret",
+  pid: "site-1",
+  siteId: "1001",
+  positionId: "2002",
+  apiUrl: "https://api.jd.test/router",
+  sceneId: "1",
+  timeoutMs: 3_000,
+  maxRetries: 0,
+  qps: 10,
+  cacheTtlMs: 600_000,
+};
+
+const NO_CONFIGS = { jd: null, tb: null, pdd: null };
+
+before(async () => {
+  // 必须在 import db.ts 之前设置：DB_PATH 是模块级常量，只读一次
+  process.env.DB_PATH = DB_FILE;
+  // CI 可能全局导出 SEED_DEMO=1（冒烟用），测试库必须保持干净
+  delete process.env.SEED_DEMO;
+  delete process.env.OFFICIAL_RANK_INTERVAL_MIN;
+  fs.mkdirSync(TMP_DIR, { recursive: true });
+  db = await import("../src/lib/db.ts");
+  publish = await import("../src/lib/official-rank-publish.ts");
+  lock = await import("../src/lib/lock.ts");
+});
+
+after(async () => {
+  // better-sqlite3 持有文件句柄，必须显式关闭后才能在 Windows 上删目录
+  if (db) await db.closeStore();
+  fs.rmSync(TMP_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+});
+
+/** 每个用例一个全新的空库（含默认频道种子） */
+async function freshDb(): Promise<void> {
+  await db.closeStore();
+  fs.rmSync(DB_FILE, { force: true, maxRetries: 10, retryDelay: 50 });
+  fs.rmSync(`${DB_FILE}-wal`, { force: true, maxRetries: 10, retryDelay: 50 });
+  fs.rmSync(`${DB_FILE}-shm`, { force: true, maxRetries: 10, retryDelay: 50 });
+  const g = globalThis as unknown as { __zhxbLocks?: Map<string, number> };
+  g.__zhxbLocks?.clear();
+  const row = await db.one<{ id: number }>(`SELECT id FROM channels WHERE slug = 'official-rank'`);
+  assert.ok(Number(row?.id ?? 0) > 0, "空库初始化后应当种入 official-rank 频道");
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM posts"), 0, "新库不应带演示数据");
+}
+
+async function countRows(sql: string, params: unknown[] = []): Promise<number> {
+  const row = await db.one<{ c: number }>(sql, params);
+  return Number(row?.c ?? 0);
+}
+
+function jdItem(over: Record<string, unknown> = {}) {
+  return {
+    skuId: "100012043978",
+    itemId: "ITEM_HIGH",
+    skuName: "高佣纸巾",
+    priceInfo: { lowestPrice: 19.9, lowestCouponPrice: 15.9, price: 19.9 },
+    commissionInfo: { commission: 9, commissionShare: 40 },
+    materialUrl: "jingfen.jd.com/detail/AAAAAAAAAAAAAAAA_bbbbbbbbbbbbbbbb.html",
+    imageInfo: { imageList: [{ url: "https://img14.360buyimg.com/pop/a.jpg" }] },
+    shopInfo: { shopName: "测试旗舰店" },
+    ...over,
+  };
+}
+
+function fakeJdFetch() {
+  const fetchImpl = (async (_url: string, init?: RequestInit) => {
+    const body = new URLSearchParams(String(init?.body ?? ""));
+    if (body.get("method") === "jd.union.open.goods.jingfen.query") {
+      return new Response(
+        JSON.stringify({
+          jd_union_open_goods_jingfen_query_responce: {
+            queryResult: JSON.stringify({
+              code: 200,
+              data: [
+                jdItem(),
+                jdItem({
+                  skuId: "100012043979",
+                  itemId: "ITEM_LOW",
+                  skuName: "低佣垃圾袋",
+                  commissionInfo: { commission: 0.1, commissionShare: 1 },
+                  materialUrl: "jingfen.jd.com/detail/CCCCCCCCCCCCCCCC_dddddddddddddddd.html",
+                }),
+              ],
+            }),
+          },
+        }),
+        { status: 200 }
+      );
+    }
+    const req = JSON.parse(String(body.get("360buy_param_json") ?? "{}")) as {
+      promotionCodeReq?: { materialId?: string };
+    };
+    const mid = req.promotionCodeReq?.materialId ?? "";
+    return new Response(
+      JSON.stringify({
+        jd_union_open_promotion_common_get_responce: {
+          getResult: JSON.stringify({
+            code: 200,
+            data: { clickURL: `https://union-click.jd.com/jdc?e=${encodeURIComponent(mid)}` },
+          }),
+        },
+      }),
+      { status: 200 }
+    );
+  }) as typeof fetch;
+  return fetchImpl;
+}
+
+test("dryRun 只生成 planned 记录，不写 posts/post_links/channels_meta", async () => {
+  await freshDb();
+  const nowMs = Date.UTC(2026, 11, 31, 2, 0, 0);
+  const result = await publish.runOfficialRank({
+    dryRun: true,
+    configs: { jd: jdConfig, tb: null, pdd: null },
+    platforms: ["jd"],
+    fetchImpl: fakeJdFetch(),
+    nowMs,
+  });
+  assert.equal(result.dryRun, true);
+  assert.equal(result.publishedCount, 0);
+  const jd = result.platforms[0];
+  assert.equal(jd.status, "ok");
+  assert.equal(jd.records.length, 2);
+  assert.deepEqual(
+    jd.records.map((r) => r.status),
+    ["planned", "planned"]
+  );
+  assert.equal(
+    jd.records.some((r) => r.postId !== undefined),
+    false
+  );
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM posts"), 0);
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM post_links"), 0);
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM channels_meta WHERE k = ?", [
+      publish.OFFICIAL_RANK_LAST_RUN_KEY,
+    ]),
+    0
+  );
+});
+
+test("真实发布：写入 posts 与 post_links，24h 过期、指纹/来源/频道/推广链正确", async () => {
+  await freshDb();
+  const nowMs = Date.UTC(2026, 11, 31, 2, 0, 0);
+  const result = await publish.runOfficialRank({
+    configs: { jd: jdConfig, tb: null, pdd: null },
+    platforms: ["jd"],
+    fetchImpl: fakeJdFetch(),
+    nowMs,
+  });
+  assert.equal(result.publishedCount, 2);
+  assert.equal(result.dryRun, false);
+  const channel = await db.one<{ id: number }>(
+    `SELECT id FROM channels WHERE slug = 'official-rank' LIMIT 1`
+  );
+  assert.ok(channel && channel.id > 0);
+  assert.equal(result.channelId, channel.id);
+
+  const posts = await db.all<{
+    id: number;
+    channel_id: number;
+    title: string;
+    source_name: string;
+    source_url: string;
+    status: string;
+    is_ad: number;
+    published_at: string;
+    expires_at: string;
+    expiry_confidence: number;
+    fingerprint: string;
+    monetizable: number;
+  }>("SELECT * FROM posts ORDER BY id ASC");
+  assert.equal(posts.length, 2);
+  const first = posts[0];
+  assert.equal(first.channel_id, channel.id);
+  assert.equal(first.source_name, OFFICIAL_RANK_SOURCE_NAME);
+  assert.equal(first.status, "published");
+  assert.equal(first.is_ad, 0);
+  assert.equal(first.expiry_confidence, 2);
+  assert.equal(first.source_url, "https://item.jd.com/100012043978.html");
+  assert.equal(first.title.startsWith("京东高佣榜TOP1｜"), true);
+  assert.match(first.fingerprint, /^official-rank\|jd\|20261231\|[0-9a-f]{16}$/);
+  assert.equal(
+    parseStamp(first.expires_at).getTime() - parseStamp(first.published_at).getTime(),
+    24 * 3_600_000
+  );
+  assert.equal(first.monetizable, 1);
+
+  const links = await db.all<{
+    post_id: number;
+    raw_url: string;
+    target_url: string;
+    label: string;
+    clicks: number;
+    provider: string;
+  }>(
+    "SELECT post_id, raw_url, target_url, label, clicks, provider FROM post_links ORDER BY id ASC"
+  );
+  assert.equal(links.length, 2);
+  for (const link of links) {
+    assert.equal(link.provider, "jd");
+    assert.equal(link.label, "京东直达链接");
+    assert.equal(link.clicks, 0);
+    assert.equal(link.target_url.startsWith("https://union-click.jd.com/jdc?e="), true);
+    assert.ok(allowedExternalUrl(link.target_url), "推广链必须过 /go 外部白名单");
+    const post = posts.find((p) => p.id === link.post_id);
+    assert.ok(post, "post_links 必须挂在刚插入的帖上");
+    assert.equal(link.raw_url, post.source_url);
+  }
+  const jd = result.platforms[0];
+  assert.deepEqual(
+    jd.records.map((r) => r.status),
+    ["published", "published"]
+  );
+  assert.equal(
+    jd.records.every((r) => (r.postId ?? 0) > 0 && (r.linkId ?? 0) > 0),
+    true
+  );
+});
+
+test("同日重跑判 duplicate；跨日过期后可重新发布", async () => {
+  await freshDb();
+  const nowMs = Date.UTC(2026, 11, 31, 2, 0, 0);
+  const base = {
+    configs: { jd: jdConfig, tb: null, pdd: null },
+    platforms: ["jd"],
+    fetchImpl: fakeJdFetch(),
+  };
+  const first = await publish.runOfficialRank({ ...base, nowMs });
+  assert.equal(first.publishedCount, 2);
+  const again = await publish.runOfficialRank({ ...base, nowMs: nowMs + 60_000 });
+  assert.equal(again.publishedCount, 0);
+  assert.deepEqual(
+    again.platforms[0].records.map((r) => r.status),
+    ["duplicate", "duplicate"]
+  );
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM posts"), 2);
+  const next = await publish.runOfficialRank({ ...base, nowMs: nowMs + 24 * 3_600_000 + 60_000 });
+  assert.equal(next.publishedCount, 2);
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM posts"), 4);
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM post_links"), 4);
+});
+
+test("runOfficialRankIfDue：dryRun 不写节流键；成功跑后写 last_run 且间隔内返回 null", async () => {
+  await freshDb();
+  const base = {
+    configs: { jd: jdConfig, tb: null, pdd: null },
+    platforms: ["jd"],
+    fetchImpl: fakeJdFetch(),
+  };
+  const dry = await publish.runOfficialRankIfDue({ ...base, dryRun: true });
+  assert.ok(dry);
+  assert.equal(dry.dryRun, true);
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM channels_meta WHERE k = ?", [
+      publish.OFFICIAL_RANK_LAST_RUN_KEY,
+    ]),
+    0
+  );
+  const first = await publish.runOfficialRankIfDue(base);
+  assert.ok(first);
+  assert.equal(first.publishedCount, 2);
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM channels_meta WHERE k = ?", [
+      publish.OFFICIAL_RANK_LAST_RUN_KEY,
+    ]),
+    1
+  );
+  const second = await publish.runOfficialRankIfDue(base);
+  assert.equal(second, null);
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM posts"), 2);
+});
+
+test("全平台未配置：返回 disabled 且不写 last_run，补好配置后无需等满间隔", async () => {
+  await freshDb();
+  const first = await publish.runOfficialRankIfDue({ configs: NO_CONFIGS });
+  assert.ok(first);
+  assert.deepEqual(
+    first.platforms.map((p) => p.platform),
+    ["jd", "tb", "pdd"]
+  );
+  assert.equal(
+    first.platforms.every((p) => p.status === "disabled"),
+    true
+  );
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM channels_meta WHERE k = ?", [
+      publish.OFFICIAL_RANK_LAST_RUN_KEY,
+    ]),
+    0
+  );
+  const second = await publish.runOfficialRankIfDue({
+    configs: { jd: jdConfig, tb: null, pdd: null },
+    platforms: ["jd"],
+    fetchImpl: fakeJdFetch(),
+  });
+  assert.ok(second);
+  assert.equal(second.publishedCount, 2);
+});
+
+test("platforms 过滤：非法值全丢弃时回退全平台，合法子集只跑指定平台", async () => {
+  await freshDb();
+  const fallback = await publish.runOfficialRank({
+    platforms: ["not-a-platform"],
+    configs: NO_CONFIGS,
+  });
+  assert.deepEqual(
+    fallback.platforms.map((p) => p.platform),
+    ["jd", "tb", "pdd"]
+  );
+  const subset = await publish.runOfficialRank({
+    dryRun: true,
+    platforms: ["JD"],
+    configs: { jd: jdConfig, tb: null, pdd: null },
+    fetchImpl: fakeJdFetch(),
+  });
+  assert.deepEqual(
+    subset.platforms.map((p) => p.platform),
+    ["jd"]
+  );
+});
+
+test("持锁时返回 throttled 且不写库", async () => {
+  await freshDb();
+  const release = lock.tryLock("official-rank");
+  assert.ok(release);
+  try {
+    const res = await publish.runOfficialRank({
+      dryRun: true,
+      configs: { jd: jdConfig, tb: null, pdd: null },
+      platforms: ["jd"],
+      fetchImpl: fakeJdFetch(),
+    });
+    assert.equal(res.throttled, true);
+    assert.deepEqual(res.platforms, []);
+    assert.equal(res.publishedCount, 0);
+  } finally {
+    release?.();
+  }
+});
+
+test("worker 路由挂载：officialRank 手动分支与主通道 runOfficialRankIfDue 调用点", () => {
+  const route = fs.readFileSync(
+    new URL("../src/app/api/worker/run/route.ts", import.meta.url),
+    "utf8"
+  );
+  assert.equal(route.includes("if (body.officialRank) {"), true);
+  assert.equal(route.includes("runOfficialRank({"), true);
+  assert.equal(route.includes("officialRank = await runOfficialRankIfDue();"), true);
+  assert.equal(
+    route.includes("return NextResponse.json({ results, autoReview, officialRank });"),
+    true
+  );
+});
