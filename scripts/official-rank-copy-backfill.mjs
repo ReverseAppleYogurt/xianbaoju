@@ -27,6 +27,8 @@
  */
 import path from "node:path";
 import Database from "better-sqlite3";
+import { FTS_SCHEMA_SQL, registerFtsFunctions } from "../src/lib/fts.ts";
+import { SqlJsCompat } from "../src/lib/sqlite-driver.ts";
 
 process.umask(0o077);
 
@@ -438,6 +440,38 @@ function selfTest() {
         .description === NEW_DESCRIPTION
   );
 
+  // C. 真实 FTS 触发器（2026-12-31 生产 --apply 实测复现 BUG经验录 21.2 的坑）：
+  //    posts_fts_au 调用 cjk_tokens()，未注册时 apply 必须抛错并回滚；注册后成功且索引同步。
+  db.prepare("ALTER TABLE posts ADD COLUMN platform TEXT NOT NULL DEFAULT ''").run();
+  db.prepare(
+    "INSERT INTO posts (channel_id, title, content, source_name, fingerprint) VALUES (1, ?, ?, ?, ?)"
+  ).run("京东高佣榜 FTS样本", "FTS样本正文", SOURCE_NAME, "official-rank|6");
+  const post6Before = db.prepare("SELECT title FROM posts WHERE id=6").get().title;
+  db.exec(FTS_SCHEMA_SQL);
+  let ftsThrew = false;
+  try {
+    runOnDb(db, true);
+  } catch (err) {
+    ftsThrew = String(err.message).includes("no such function: cjk_tokens");
+  }
+  check("FTS 触发器：未注册 cjk_tokens 时 apply 抛 no such function", ftsThrew);
+  check(
+    "FTS 触发器：抛错后事务回滚（post6 未写）",
+    db.prepare("SELECT title FROM posts WHERE id=6").get().title === post6Before
+  );
+  registerFtsFunctions(new SqlJsCompat(db));
+  const ftsApplied = runOnDb(db, true);
+  check(
+    "FTS 触发器：注册后 apply 成功（post6 变更）",
+    ftsApplied.changed === 1 &&
+      db.prepare("SELECT title FROM posts WHERE id=6").get().title === "京东热销榜 FTS样本"
+  );
+  const ftsRow = db.prepare("SELECT title FROM posts_fts WHERE docid=6").get();
+  check(
+    "FTS 触发器：posts_fts 索引同步为 cjk 单字 token",
+    !!ftsRow && ftsRow.title !== "京东热销榜 FTS样本" && ftsRow.title.includes(" 热 ")
+  );
+
   console.log(failures.length === 0 ? "SELF-TEST OK" : `SELF-TEST FAILED: ${failures.join("; ")}`);
   db.close();
   return failures.length === 0 ? 0 : 1;
@@ -472,6 +506,11 @@ function main() {
     process.exit(1);
   }
   db.pragma("busy_timeout = 10000");
+  if (apply) {
+    // 真实库的 posts_fts_au 触发器调用 cjk_tokens()（BUG经验录 21.2）：
+    // 不注册会在 --apply 时抛 SqliteError: no such function: cjk_tokens 并回滚整个批次。
+    registerFtsFunctions(new SqlJsCompat(db));
+  }
   try {
     runOnDb(db, apply);
   } finally {
