@@ -41,10 +41,12 @@ export function rssPubDate(publishedAt: string, fallback: Date = new Date()): st
  */
 export async function GET() {
   // 广告帖不进 RSS：走 listPosts 的 hideAds SQL 过滤，total 与输出条数同一口径
+  // cjx8 数据保护（2026-12-31）：RSS 是批量机读出口，不把 cjx8 官方接口源帖再出口
   const { items } = await listPosts({
     page: 1,
     pageSize: 100,
     filters: { ...EMPTY_FILTERS, hideAds: true },
+    excludeCjx8: true,
   });
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>

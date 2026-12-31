@@ -53,16 +53,36 @@ after(async () => {
 });
 
 async function freshDb(): Promise<void> {
-  await db.closeStore();
-  fs.rmSync(DB_FILE, { force: true, maxRetries: 10, retryDelay: 50 });
-  fs.rmSync(`${DB_FILE}-wal`, { force: true, maxRetries: 10, retryDelay: 50 });
-  fs.rmSync(`${DB_FILE}-shm`, { force: true, maxRetries: 10, retryDelay: 50 });
-  invalidateReadCache();
-  seq = 0;
-  const row = await db.one<{ id: number }>("SELECT id FROM channels ORDER BY id ASC LIMIT 1");
-  channelId = Number(row?.id ?? 0);
-  assert.ok(channelId > 0, "空库初始化后应当有默认频道");
-  assert.equal(await countRows("SELECT COUNT(*) AS c FROM posts"), 0);
+  // 竞态保险（2026-12-31）：closeStore 清 timer 与 rmSync 之间存在窗口——窗口内任何
+  // 异步尾写（persist 300ms debounce / 尾部 db.run）会以旧内存库重建文件，reopen
+  // 就会载入上一用例的 deleted_fingerprints（表现为「total 指纹 = 3」假红）。
+  // 因此关库→删库→重开→验证空表，不干净就整轮重试；只加验证，不删任何既有断言。
+  for (let attempt = 0; attempt < 5; attempt++) {
+    await db.closeStore();
+    for (const suffix of ["", "-wal", "-shm"]) {
+      fs.rmSync(`${DB_FILE}${suffix}`, { force: true, maxRetries: 10, retryDelay: 50 });
+    }
+    invalidateReadCache();
+    seq = 0;
+    const row = await db.one<{ id: number }>("SELECT id FROM channels ORDER BY id ASC LIMIT 1");
+    channelId = Number(row?.id ?? 0);
+    assert.ok(channelId > 0, "空库初始化后应当有默认频道");
+    const posts = await countRows("SELECT COUNT(*) AS c FROM posts");
+    const fingerprints = await countRows("SELECT COUNT(*) AS c FROM deleted_fingerprints");
+    if (posts === 0 && fingerprints === 0) return;
+  }
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM posts"),
+    0,
+    "freshDb 重试 5 轮后库仍不空：closeStore/rmSync 竞态持续存在"
+  );
+  assert.equal(
+    await countRows("SELECT COUNT(*) AS c FROM deleted_fingerprints"),
+    0,
+    `freshDb 重试 5 轮后黑名单仍不空：${JSON.stringify(
+      await db.all("SELECT fingerprint, reason FROM deleted_fingerprints")
+    )}（DB_FILE=${DB_FILE} pid=${process.pid}）`
+  );
 }
 
 async function countRows(sql: string, params: unknown[] = []): Promise<number> {

@@ -38,6 +38,15 @@ bash /tmp/xbj-deploy/antiscrape-burst.sh         # 并发 40 → 期望超 burst
 4. robots 主动放行 `/api/feed /api/rank /api/suggest`（合规爬虫通道）不变；限流只是速率约束不是路径封禁，合规爬虫 1r/s 足够。
 5. 服务器 nginx 与仓库 `deploy/nginx.conf` 模板漂移是既定事实（geo conf、limits 亦有服务器侧增量）；重跑 `deploy/setup-server.sh` 会覆盖本配置，动手前必须先备份合并。
 
+## cjx8 数据保护（应用层机读出口，2026-12-31）
+
+cjx8.com 站长要求防止其官方接口提供的数据被二次采集。口径（用户确认「挡机读出口」）：**页面照常展示，批量机读出口剔除 cjx8 源帖**。
+
+- 判据：`src/lib/dedupe-cjx8.ts` 的 `CJX8_SOURCE_EXCLUDE_SQL`（SQL 层，LIKE 锚定 `://cjx8.com/post/`，fail-closed 允许过删）与 `isCjx8SourceUrl`（JS 层，严格锚定 `/post/<数字>`）。
+- 剔除面：`/rss.xml`、频道 `/c/[slug]/rss.xml`、`/api/feed`（listNewer 恒剔除）、`/api/feed/stream`（ingest publish 前闸门）、`/api/rank`（rankPosts 开关）、`facts.json`、`/llms.txt` 与 `/llms-full.txt`（AI 引用清单，Validator 补验拦出的漏点）。
+- 保留面：页面列表/热榜/详情/sitemap（SEO）不剔除；`listPosts`/`rankPosts` 的 `excludeCjx8` 开关默认 false，只有机读出口显式开启，且开关进缓存键（`nc` 位）防缓存串读。
+- 测试：`tests/cjx8-source-guard.test.ts` 4 例（SQL 谓词真值 + 接线契约 + 真实查询 total 同口径），经 migrations-expiry side-effect import 挂载。
+
 ## 已知坑
 
 - PowerShell 行内 `$(seq ...)` 会被外层 PS 解析导致远端 for 循环消失——复杂探针一律落 `.sh` 文件 scp 上去执行（先 `sed -i 's/\r$//'` 清 CRLF）。

@@ -168,8 +168,8 @@ test("route.ts 只负责路由：用频道 RSS helper，且不导出非路由符
   );
   assert.match(
     source,
-    /listPosts\(\s*channelRssFeedOptions\(\s*slug\s*\)\s*\)/,
-    "频道 RSS 必须把该 helper 传给 listPosts，避免漏掉 hideAds 让 is_ad=1 混进 RSS"
+    /listPosts\(\s*\{\s*\.\.\.channelRssFeedOptions\(\s*slug\s*\)\s*,\s*excludeCjx8:\s*true\s*,?\s*\}\s*\)/,
+    "频道 RSS 必须把该 helper 传给 listPosts，避免漏掉 hideAds 让 is_ad=1 混进 RSS；excludeCjx8 为 cjx8 数据保护（BUG经验录 173.2），helper 提供的 hideAds 等口径必须保留"
   );
   assert.doesNotMatch(
     source,

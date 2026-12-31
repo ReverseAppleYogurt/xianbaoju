@@ -11,11 +11,13 @@ export async function GET() {
   const [channels, stats, { items }] = await Promise.all([
     getChannels(),
     getStats(),
-    // 广告位不进 AI 引用清单：在 SQL 层过滤，避免广告占掉 200 条配额
+    // 广告位不进 AI 引用清单：在 SQL 层过滤，避免广告占掉 200 条配额。
+    // llms*.txt 是批量机读出口，按 cjx8 数据保护口径剔除 cjx8 源帖
     listPosts({
       page: 1,
       pageSize: LLMS_FULL_LATEST,
       filters: { ...EMPTY_FILTERS, hideAds: true },
+      excludeCjx8: true,
     }),
   ]);
 

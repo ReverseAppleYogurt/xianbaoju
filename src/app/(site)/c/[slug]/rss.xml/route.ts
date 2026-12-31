@@ -19,7 +19,8 @@ export async function GET(_req: Request, ctx: { params: Promise<{ slug: string }
   const channel = await getChannelBySlug(slug);
   if (!channel) return new Response("channel not found", { status: 404 });
 
-  const { items } = await listPosts(channelRssFeedOptions(slug));
+  // cjx8 数据保护：频道 RSS 也是批量机读出口，不把 cjx8 官方接口源帖再出口
+  const { items } = await listPosts({ ...channelRssFeedOptions(slug), excludeCjx8: true });
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0">

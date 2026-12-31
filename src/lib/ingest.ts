@@ -558,21 +558,25 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
 
     const post = await getPost(id);
     if (post) {
-      publish({
-        id: post.id,
-        channel_slug: post.channel_slug,
-        channel_name: post.channel_name,
-        channel_prefix: post.channel_prefix,
-        channel_color: post.channel_color,
-        title: post.title,
-        content: post.content,
-        platform: post.platform,
-        price: post.price,
-        hot: post.hot,
-        published_at: post.published_at,
-        comment_count: post.comment_count,
-        monetizable: post.monetizable,
-      });
+      // cjx8 数据保护（2026-12-31）：SSE 是机读实时出口，cjx8 官方接口源帖不进事件流；
+      // 入库/页面/推送照常，只是不再向 /api/feed/stream 批量广播。
+      if (!isCjx8SourceUrl(item.url) && !isCjx8SourceUrl(sourceUrl)) {
+        publish({
+          id: post.id,
+          channel_slug: post.channel_slug,
+          channel_name: post.channel_name,
+          channel_prefix: post.channel_prefix,
+          channel_color: post.channel_color,
+          title: post.title,
+          content: post.content,
+          platform: post.platform,
+          price: post.price,
+          hot: post.hot,
+          published_at: post.published_at,
+          comment_count: post.comment_count,
+          monetizable: post.monetizable,
+        });
+      }
       if (input.push !== false && !suppressPush) {
         try {
           const res = await dispatchPost(post);

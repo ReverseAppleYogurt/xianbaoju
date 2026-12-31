@@ -19,6 +19,7 @@ export async function GET(req: NextRequest) {
 
   const raw = req.nextUrl.searchParams.get("window") ?? "1h";
   const window: RankWindow = raw === "3h" || raw === "6h" ? raw : "1h";
-  const items = await rankPosts(window);
+  // cjx8 数据保护：/api/rank 是机读出口；页面热榜（rankPosts 默认）不受影响
+  const items = await rankPosts(window, { excludeCjx8: true });
   return NextResponse.json({ window, items }, { headers: { "Cache-Control": "no-store" } });
 }

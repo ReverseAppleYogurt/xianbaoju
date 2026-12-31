@@ -8572,3 +8572,36 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 文案：用户指令去掉 /huodong 官方活动内容里的「含推广链接：通过本站链接下单，本站可能获得联盟佣金；」（延续 164 章佣金不外显口径，推广链保留、照常计佣）。实现：buildHuodongContent（三平台共用）删该行；tests/huodong-sync.test.ts 全量 plan 断言不含「含推广链接」「联盟佣金」（Validator 变异红绿双向证实）。存量无需回填脚本：upsert 的 ON CONFLICT 本就更新 content，部署后手动触发一轮 huodong-sync --apply 即刷新全部 auto-huodong:* 行。
 - 事故（#67 同类第 4 次）：并发会话 0c13ee2/87505e7 基于不含 167-172 章的陈旧 blob 提交，六章与 #67 建议单整块丢失（229 行）。门禁在 0c13ee2 当笔红过（拦下其自身 4+1 行替换），但其「纯追加」修复基于已被截断的 blob，历史性丢失未被发现；且门禁按每次推送增量 diff 比对，前一笔已落库的丢失不再触发——**增量比对抓不到历史性丢失，push 后必须 diff 校验「远端新 vs 远端旧」无他人内容删除**（168.7 守则第①条第二次实证）。恢复提交从 b65d9c9 blob 原文提取六章纯追加（vs 基线 0 删除），167-172 章重编号为 168-173（fd579b7 并发会话已占用新 167 章，按「后落者重编号」守则让号），重编号只动章/节标题与活引用，历史性叙述（如「168→169」）保持原样。
 - Validator 流程教训：未提交工作树上禁用 git checkout -- <file> 做变异恢复（会回滚到 index 基线版、把未提交改动一并抹掉），必须用编辑重放恢复并核对 SHA256。
+
+
+## 一百七十四、cjx8 数据保护：机读出口剔除 cjx8 官方接口源帖（2026-12-31 cjx8 站长请求）
+
+### 174.1 需求与口径
+
+- cjx8.com 站长要求防止其官方接口提供的数据被二次采集。用户三选一确认「挡机读出口（推荐）」：页面照常展示，批量机读出口剔除 cjx8 源帖；sitemap 保留（cjx8 源约占 published 20%，剔除伤 SEO），cjx8 内容全站隐藏被否。
+- 判据复用既有锚定（source_url ^https?://(www.)?cjx8.com/post/\\d+，不依赖 source_name）：SQL 层 CJX8_SOURCE_EXCLUDE_SQL + JS 层 isCjx8SourceUrl。
+
+### 174.2 实现
+
+- dedupe-cjx8.ts 新增 CJX8_SOURCE_EXCLUDE_SQL：LIKE 全串匹配锚定 ://cjx8.com/post/，http%:// 同覆盖 http/https 与 ASCII 大小写；% 可跨段匹配——URL 内嵌 cjx8 链接的行也被剔除（过删而非漏剔，防护场景 fail-closed 可接受，注释留档；后缀仿冒 cjx8.com.evil.com 不匹配）。
+- listPosts 增 excludeCjx8 开关（缓存键追加 nc 位防串读）；listNewer 唯一调用方是 /api/feed 机读出口，恒剔除；rankPosts 增开关且 /api/rank 传 true——页面热榜共用同一函数，不得全局剔除；/rss.xml、频道 /c/[slug]/rss.xml、facts.json、/llms.txt、/llms-full.txt 全部开启（llms*.txt 是 Validator 补验拦出的漏点：AI 引用清单同属批量机读出口）；ingest 的 SSE publish 前加 isCjx8SourceUrl 闸门（SSE 是机读实时出口；入库/页面/推送照常）。
+
+### 174.3 顺带修掉两个既有缺陷（测试基建）
+
+- **db.ts DB_PATH 模块常量串库（P2）**：node --test 的 TS 测试文件在同一进程内顺序执行且共享模块注册表，db.ts 的 DB_PATH 模块常量被进程里第一个 import db 的测试文件定格——后续文件 before() 里设置的 DB_PATH 被忽略，freshDb 的 rmSync 删错文件、reopen 打开前一个文件的库，跨文件数据串库（实测：delete-post-fingerprint 读到 cjx8-source-guard 文件的库）。修法：新增 resolveDbPath() 每次 createStore 时动态读 process.env.DB_PATH（生产 env 恒定行为不变），Store 增 file 字段供 flush/statSync 用自己 store 的路径。
+- **delete-post-fingerprint freshDb 防幽灵写回**：closeStore 与 rmSync 之间的竞态窗口可能让 debounce checkpoint 用旧内存库重建文件、reopen 载入旧数据（表现为 deleted_fingerprints 计数假红）。freshDb 改为「关库→删库→重开→验证空→整轮重试（≤5）」，只加验证不删断言。
+- **post-filters.test.ts 频道 RSS 字面契约**：listPosts(channelRssFeedOptions(slug)) 改为展开形态后按语义等价更新正则（\s+ 兼容 + 注明 excludeCjx8 语义），helper 提供的 hideAds 口径保留断言不变。
+
+### 174.4 验证
+
+- tests/cjx8-source-guard.test.ts 3 例：SQL 谓词在独立 openDatabase(":memory:") 库上真值验证（10 变体：null/空/其他/后缀仿冒/openapi 保留，cjx8 四形态+query 内嵌剔除，保留行与 JS 判据方向一致）+ queries/rankPosts/路由接线契约（机读出口全开、页面调用全部不带 excludeCjx8）。刻意不 import db.ts：node --test 同进程共享 globalThis 与模块注册表，触碰全局 store 会扰动其他测试文件的库隔离（本轮实测打穿 delete-post-fingerprint）。经 migrations-expiry side-effect import 挂载（scripts.test 信任根未动）。
+- 门禁：tsc 0、eslint 0、prettier 过、check-test-imports 违规 0、check-test-coverage 全可达、check-constraints PASS（no-new-cjx8-source 新增 1 条 warn 属预期——保护常量本身含 cjx8 字样）、check-diff-scope 全过、npm test 1268/1268 连续两轮全绿（基线 1265 + 3）。
+
+### 174.5 可迁移判据
+
+- ① 「数据提供方要求防二次采集」的防护面要先列全站机读出口清单（RSS/API JSON/SSE/rank/facts/sitemap）再分层取舍：页面展示与 SEO 是产品价值不轻动，批量机读出口是采集者的主通道优先挡。
+- ② 共享查询函数（rankPosts 页面与 /api/rank 共用）加保护开关时，开关必须进缓存键，且默认值必须是「页面旧行为」——机读出口显式 opt-in，页面 opt-out 容易把保护扩散成 UX 回归。
+- ③ SQL LIKE 防「域内嵌」仿冒不可行（% 跨段），防护语义选 fail-closed（过删）并留档差异；JS 判据保持严格锚定，两侧方向一致性要写成断言（保留行必过 JS 判据）。
+- ④ node --test 对 TS 测试文件是同进程顺序执行（共享 globalThis 与模块注册表）：测试文件里「设 env 后 import db」只对进程内第一个文件生效，模块常量（如 db.ts DB_PATH）会被第一个 import 的文件定格——跨文件隔离必须依赖动态读取（createStore 时解析）或测试完全绕开全局单例（本文件刻意不 import db.ts）。
+- ⑤ 测试基建的 rm+reopen 隔离模式存在「debounce checkpoint 幽灵写回」竞态：freshDb 类辅助函数要「关库→删库→重开→验证空→重试」，用验证替假设，只加断言不删断言。
+- ⑥ 恢复章节用「以最新 master blob 为底 + 丢失块的连续尾部追加」而不是 checkout 旧文件——后者会把旧版其他内容一起带回；两路并发各自恢复并重编号时，后推方应以已推送方的编号为准顺延（本次 174）。

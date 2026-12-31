@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=fd579b7 branch=HEAD generated=2026-12-31T12:41:19.590Z -->
-- 采集时间：`2026-12-31T12:41:19.590Z`
-- 采集时 HEAD：`fd579b7`（分支 `HEAD`，上游 `未设置`）
-- 工作树：5 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md、 M src/lib/huodong-sync.ts、 M tests/huodong-sync.test.ts）
+<!-- head=a26ade3 branch=HEAD generated=2026-12-31T12:55:09.307Z -->
+- 采集时间：`2026-12-31T12:55:09.307Z`
+- 采集时 HEAD：`a26ade3`（分支 `HEAD`，上游 `未设置`）
+- 工作树：9 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、M  docs/features/anti-scrape.md、M  src/lib/db.ts、M  tests/cjx8-source-guard.test.ts、M  tests/delete-post-fingerprint.test.ts、M  tests/post-filters.test.ts、?? resolve-docs.mjs …）
 - 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
+  - `a26ade3` 2026-12-31 20:54:26 +0800 feat(cjx8-guard): 机读出口剔除 cjx8 官方接口源帖（cjx8 站长数据保护）
+  - `6994c97` 2026-12-31 20:44:09 +0800 feat(huodong): /huodong 官方活动文案去「含推广链接」声明 + 恢复被并发覆盖丢失的 167-172 章（重编号 168-173）与 #67
   - `fd579b7` 2026-12-31 12:28:34 +0000 feat(adslot): replace Taobao material ad block with three-platform official-rank TOP3 posts
   - `460846a` 2026-12-31 20:02:13 +0800 docs(experience): 经验索引按提交树刷新（160-166 章行号锚点同步，fix for 87505e7 CI step13）
   - `87505e7` 2026-12-31 19:51:42 +0800 docs(experience): ch159.5 pure-append addendum - #63 fix rounds and append-only first-strike lesson
-  - `0c13ee2` 2026-12-31 19:46:44 +0800 docs(experience): #63 fix rounds - live-caught ANCHOR_AT parse bug, fail-open anchor-missing, server tests
-  - `6267624` 2026-12-31 19:32:25 +0800 fix(cd): #63 fix2+fix3 anchor parse same-line DEPLOYED_AT_UTC and fail-open on missing anchor
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->

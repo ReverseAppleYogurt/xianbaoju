@@ -30,6 +30,7 @@ type Store = {
   db: Database; // 兼容层伪装成 sql.js 的 Database，供 defaults/fts/seed/migrations 使用
   compat: SqlJsCompat;
   timer: ReturnType<typeof setTimeout> | null;
+  file: string; // 本 store 打开的库文件（动态解析），flush/checkpoint 与排障都以它为准
 };
 
 const globalStore = globalThis as unknown as { __zhxb?: Promise<Store> };
@@ -86,6 +87,20 @@ export const DB_PATH = process.env.DB_PATH
   : path.join(process.cwd(), "data", "zhxb.db");
 export const DATA_DIR = path.dirname(DB_PATH);
 
+/**
+ * 每次建库时动态解析 DB 路径（node --test 的 TS 文件在同一进程内顺序执行，
+ * 模块常量 DB_PATH 只会被第一个 import db 的测试文件定格——同进程后续文件
+ * 设置的 DB_PATH 会被忽略，导致多文件共用第一个文件的库文件、测试间数据
+ * 串库（2026-12-31 cjx8 数据保护轮实测：delete-post-fingerprint 读到前序
+ * 文件的指纹行）。测试在 before() 里设置 DB_PATH 后才首次触发建库，
+ * 动态解析让每个文件拿到自己的路径；生产 env 恒定，行为不变。
+ */
+function resolveDbPath(): string {
+  return process.env.DB_PATH
+    ? path.resolve(process.env.DB_PATH)
+    : path.join(process.cwd(), "data", "zhxb.db");
+}
+
 /** 慢查询阈值（ms），可用 SLOW_QUERY_MS 环境变量覆盖；只记 SQL 模板，不落绑定参数（可能含隐私） */
 const SLOW_MS_ENV = Number(process.env.SLOW_QUERY_MS || 50);
 const SLOW_MS = Number.isFinite(SLOW_MS_ENV) && SLOW_MS_ENV > 0 ? SLOW_MS_ENV : 50;
@@ -105,10 +120,11 @@ function logSlowQuery(ms: number, sql: string, rows?: number) {
 }
 
 async function createStore(): Promise<Store> {
-  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const dbFile = resolveDbPath();
+  fs.mkdirSync(path.dirname(dbFile), { recursive: true });
 
   // 文件不存在时 better-sqlite3 会创建一个空库，与 sql.js 的 `new Database()` 等价
-  const compat = openDatabase(DB_PATH);
+  const compat = openDatabase(dbFile);
   const db = compat as unknown as Database;
 
   db.run(SCHEMA_SQL);
@@ -130,7 +146,7 @@ async function createStore(): Promise<Store> {
   // 依赖补列的索引只能放在这里：SCHEMA_SQL 执行时老库还没有 is_broken / checked_at
   db.run(POST_DEFAULTS_INDEX_SQL);
 
-  const store: Store = { db, compat, timer: null };
+  const store: Store = { db, compat, timer: null, file: dbFile };
 
   // 演示数据默认**不**写入：只有显式 SEED_DEMO=1（本地联调 / e2e / smoke）才种。
   // 否则新部署第一个请求就会把 seed-* 假内容写进库，且清理标记早已置位、永远清不掉（历史 P0）。
@@ -159,8 +175,9 @@ function flush(store: Store) {
   store.compat.checkpoint();
   let bytes = 0;
   try {
-    // 主库文件大小（checkpoint 后即为真实占用）
-    bytes = fs.statSync(DB_PATH).size;
+    // 主库文件大小（checkpoint 后即为真实占用）；以 store 自己的 file 为准，
+    // 避免 node --test 同进程多文件时读到模块常量 DB_PATH（别人的库）
+    bytes = fs.statSync(store.file).size;
   } catch {
     bytes = 0;
   }

@@ -32,6 +32,18 @@ export function isCjx8SourceUrl(url: unknown): boolean {
   return CJX8_POST_RE.test(String(url ?? "").trim());
 }
 
+/**
+ * SQL 层的 cjx8 源排除谓词：机读出口（RSS / /api/feed / rank / facts.json 等）
+ * 不把 cjx8 官方接口提供的数据批量再出口（2026-12-31 cjx8 站长保护请求）。
+ * 与 isCjx8SourceUrl 同口径锚定 /post/：LIKE 是全串匹配，`http%://` 同时覆盖
+ * http/https 与 ASCII 大小写变体。注意 `%` 可跨段匹配——URL 任意位置内嵌
+ * `://cjx8.com/post/` 的行也会被剔除（过删而非漏剔，防护场景 fail-closed 可接受；
+ * JS 判据 isCjx8SourceUrl 保持严格锚定）。cjx8.com.evil.com 后缀仿冒不匹配。
+ * 引用列必须带 p. 别名。
+ */
+export const CJX8_SOURCE_EXCLUDE_SQL =
+  "(p.source_url IS NULL OR p.source_url = '' OR (p.source_url NOT LIKE 'http%://cjx8.com/post/%' AND p.source_url NOT LIKE 'http%://www.cjx8.com/post/%'))";
+
 /** 历史库与入库都按 30 字短标题比对（按码点截断，emoji 不被切半），保证两侧口径相同 */
 export function cjx8DedupeTitle(title: string): string {
   return Array.from(String(title ?? ""))

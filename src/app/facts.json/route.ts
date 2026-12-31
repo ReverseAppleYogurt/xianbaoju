@@ -15,6 +15,8 @@ export async function GET() {
     page: 1,
     pageSize: FACTS_LIMIT,
     filters: { ...EMPTY_FILTERS, hideAds: true },
+    // cjx8 数据保护：facts.json 是批量机读出口，不把 cjx8 官方接口源帖再出口
+    excludeCjx8: true,
   });
   const readable = items.filter((post) => Number(post.is_ad) !== 1);
   const payload = {

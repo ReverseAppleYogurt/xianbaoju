@@ -18,6 +18,7 @@ import {
   OFFICIAL_RANK_SOURCE_NAME,
   OFFICIAL_RANK_TOP_N,
 } from "./official-rank.ts";
+import { CJX8_SOURCE_EXCLUDE_SQL } from "./dedupe-cjx8.ts";
 import { rankByDiscount, type DiscountCandidate, type RankedDeal } from "./discount";
 import {
   lowPriceCandidatePredicate,
@@ -148,6 +149,11 @@ export async function listPosts(opts: {
   filters?: PostFilters;
   /** true = 连已过期的一起返回（归档/后台巡检用）；默认隐藏高置信过期帖 */
   includeExpired?: boolean;
+  /**
+   * true = 剔除 cjx8 官方接口源帖（机读出口专用：RSS / facts.json）。
+   * 页面列表不得开启——页面展示不受 cjx8 数据保护影响，只有批量机读出口剔除。
+   */
+  excludeCjx8?: boolean;
 }): Promise<{ items: FeedPost[]; total: number; page: number; pages: number }> {
   // 关键词进缓存键前先截断：否则 `/search?q=很长的串` 每个变体都会生成一个永不命中的键
   const q = (opts.q ?? "").trim().slice(0, 40);
@@ -156,7 +162,7 @@ export async function listPosts(opts: {
   // 相同语义的缓存，也与 listPostsUncached 的 OFFSET 口径保持同一真值。
   const page = Math.min(Math.max(1, Math.floor(opts.page ?? 1)), LIST_POSTS_MAX_PAGE);
   // 筛选维度必须进缓存键，否则「只看京东」和「全部」会命中同一份列表
-  const key = `posts:${opts.slug ?? ""}:${q}:${page}:${opts.pageSize ?? PAGE_SIZE}:${postFilterCacheKey(filters)}:${opts.includeExpired ? "all" : "live"}`;
+  const key = `posts:${opts.slug ?? ""}:${q}:${page}:${opts.pageSize ?? PAGE_SIZE}:${postFilterCacheKey(filters)}:${opts.includeExpired ? "all" : "live"}:${opts.excludeCjx8 ? "nc" : ""}`;
   return cached(key, 5_000, () => listPostsUncached({ ...opts, page, q, filters }));
 }
 
@@ -167,6 +173,7 @@ async function listPostsUncached(opts: {
   q?: string;
   filters?: PostFilters;
   includeExpired?: boolean;
+  excludeCjx8?: boolean;
 }): Promise<{ items: FeedPost[]; total: number; page: number; pages: number }> {
   const pageSize = opts.pageSize ?? PAGE_SIZE;
   const filters = opts.filters ?? EMPTY_FILTERS;
@@ -287,6 +294,8 @@ async function listPostsUncached(opts: {
   }
   if (filters.coupon) where.push("p.coupon <> ''");
   if (filters.hideAds) where.push("p.is_ad = 0");
+  // cjx8 数据保护（2026-12-31）：机读出口不批量再出口 cjx8 官方接口源帖
+  if (opts.excludeCjx8) where.push(CJX8_SOURCE_EXCLUDE_SQL);
 
   const whereSql = `WHERE ${where.join(" AND ")}`;
   const totalRow = await one<{ c: number }>(
@@ -307,7 +316,7 @@ async function listPostsUncached(opts: {
   return { items, total, page, pages };
 }
 
-/** 增量：比 since 更新的线报（用于 SSE 降级轮询） */
+/** 增量：比 since 更新的线报（用于 /api/feed 机读出口） */
 export async function listNewer(since: number, slug?: string, limit = PAGE_SIZE) {
   // 与列表同口径：已过期/自动判定失效的帖不再推给前端（补采的老帖常是过期内容）
   const where = [
@@ -315,6 +324,8 @@ export async function listNewer(since: number, slug?: string, limit = PAGE_SIZE)
     "p.id > ?",
     "(p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)",
     "p.invalid_score < ?",
+    // cjx8 数据保护（2026-12-31）：listNewer 唯一调用方是 /api/feed 机读出口，恒剔除 cjx8 源帖
+    CJX8_SOURCE_EXCLUDE_SQL,
   ];
   const params: unknown[] = [since, stamp(), INVALID_HIDE_SCORE];
   if (slug) {
@@ -509,14 +520,17 @@ export async function getOfficialRankTopPicks(): Promise<OfficialRankTopPick[]> 
 
 const WINDOW_MINUTES: Record<RankWindow, number> = { "1h": 60, "3h": 180, "6h": 360 };
 
-export async function rankPosts(window: RankWindow = "1h") {
+export async function rankPosts(window: RankWindow = "1h", opts?: { excludeCjx8?: boolean }) {
   const since = stampMinutesAgo(WINDOW_MINUTES[window]);
-  return cached(`rank:${window}:${since.slice(0, 16)}`, 15_000, () =>
-    rankPostsUncached(window, since)
+  // excludeCjx8 必须进缓存键：/api/rank 机读出口与页面热榜不能共用同一份缓存
+  return cached(
+    `rank:${window}:${since.slice(0, 16)}:${opts?.excludeCjx8 ? "nc" : ""}`,
+    15_000,
+    () => rankPostsUncached(window, since, opts?.excludeCjx8 ?? false)
   );
 }
 
-function rankPostsUncached(window: RankWindow, since: string) {
+function rankPostsUncached(window: RankWindow, since: string, excludeCjx8 = false) {
   return all<{
     id: number;
     title: string;
@@ -552,6 +566,7 @@ function rankPostsUncached(window: RankWindow, since: string) {
      WHERE p.status = 'published'
        AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)
        AND p.invalid_score < ?
+       ${excludeCjx8 ? `AND ${CJX8_SOURCE_EXCLUDE_SQL}` : ""}
      ORDER BY score DESC
      LIMIT 20`,
     [since, stamp(), INVALID_HIDE_SCORE]
