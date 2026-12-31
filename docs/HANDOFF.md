@@ -32,17 +32,18 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=0a1f692 branch=HEAD generated=2026-12-31T05:01:22.656Z -->
-- 采集时间：`2026-12-31T05:01:22.656Z`
-- 采集时 HEAD：`0a1f692`（分支 `HEAD`，上游 `未设置`）
-- 工作树：1 个改动（M docs/EXPERIENCE-INDEX.md）
-- 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
+<!-- head=ec9334c branch=master generated=2026-12-31T06:05:55.820Z -->
+- 采集时间：`2026-12-31T06:05:55.820Z`
+- 采集时 HEAD：`ec9334c`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+- 工作树：2 个改动（M docs/BUG经验录.md、 M tsconfig.json）
+- 本地最新验证：`artifacts/verify-20261231-103951.json` mode=`quick` ok=`false` commit=`05006ec`；失败步骤：format(1)
 - 最近提交：
-  - `0a1f692` 2026-12-31 12:48:42 +0800 docs(experience): #63 landed - anchor guard, rollback quarantine, superseded CD skip
-  - `2e08a05` 2026-12-31 12:29:53 +0800 fix(cd): #63 anchor guard for stale queue packages and superseded CD re-run skip
-  - `ba63a4d` 2026-12-31 11:59:55 +0800 chore(trust-root): approve #63 anchor guard for scheduled-deploy.sh/cd.yml (ci-suggestions #63)
-  - `38c30d1` 2026-12-31 03:55:09 +0000 docs(experience): chapter 160 official-rank official ranking pipeline, JD subUnionId 2001215 and mutation lessons
-  - `f72955b` 2026-12-31 03:34:28 +0000 docs(experience): chapter 159 CD rollback stale queue package downgrade risk + suggestion #63
+  - `ec9334c` 2026-12-31 05:50:30 +0000 fix(e2e): e2e-only plain login-code mirror table + notify copy anchor - privacy 9f2ada5 stores login_codes.code as HMAC digest; e2e helpers read plaintext -> all auth/reset e2e red since 9f2ada5 - saveLoginCode additionally mirrors plaintext into lazily-created login_codes_e2e_plain ONLY when E2E_PLAIN_LOGIN_CODES=1 (set by scripts/e2e-server.mjs); digest stays the sole truth, consumeLoginCode untouched - e2e/auth.spec.ts + e2e/reset-password.spec.ts read the mirror table - e2e/notify.spec.ts anchor /删掉最后一条规则?会恢复全量/ matches new copy (intent unchanged) - tests/queries.test.ts +2 cases (mirror present with flag, absent without)
+  - `d0014c9` 2026-12-31 05:26:42 +0000 docs(experience): chapter 161 /push completion, official feishu sign formula D1 + index refresh
+  - `fc297b6` 2026-12-31 05:22:16 +0000 feat(huodong): 大促活动自动同步——京东营销日历/多多进宝活动链/淘宝人工会场转链入库
+  - `ef787e5` 2026-12-31 05:18:41 +0000 feat(push): dingtalk/feishu sign+atAll, preference readback API, /push copy alignment, official feishu sign formula - signFeishuBody: HMAC key = `${ts}\n${secret}`, empty message (official feishu protocol; fixes D1) - assertPushChannelConfig: secret (dingtalk/feishu only) + atAll; vendor fatal codes; typed PushChannelError - /api/push/preferences readback route; push-preferences controlled echo; push-opt-in re-report on mount - /push + /help + /admin/push copy aligned with code (sign/atAll/quiet/merge/config examples) - tests: push-channels +10, push-policy +2, push-copy 10 new (mounted via migrations-expiry side-effect import)
+  - `9f2ada5` 2026-12-31 13:13:21 +0800 fix(privacy): data protection and PII patches from multi-agent privacy scan
+- 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->

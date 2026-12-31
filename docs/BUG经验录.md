@@ -8135,4 +8135,6 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 ### 161.5 部署与线上验收（部署后补记）
 
-- 见 `docs/HANDOFF.md` §1 与 `20261012125003/artifacts/push-complete-20261231/remote-runs-impl.json`。
+- 实现提交 `ef787e5`（本地 `0f13003`，经 Git Data API 推送对齐，tree 一致）；CI 首跑在「经验索引门禁」红（161.3 判据 6）；`d0014c9` 文档提交继承并发会话的 E2E 红基线（`9f2ada5` 起登录码改摘要致 auth/reset e2e 全红 + 本轮 notify 措辞锚点过期），由 `ec9334c8`（本地 `d267618`，e2e-only 明文镜像表 + 锚点修正）修复：该 SHA 上 CI `52911401122` / Docker `52911401049` / E2E `52911401252` / Security audit `52911401099` 四路 success。
+- 部署：`scheduled-deploy.last` `2026-12-31T06:01:26Z sha=ec9334c8… ok=1 window=177s active=ciying-web-g`；但 CD run `52911872056` 判 failure——部署后 `verify-deployment.sh` 抓到应用树根出现游离 `.env.local.bak-20261231-134546`（05:45 UTC 某会话改生产 `.env.local` 时把备份留在 `$APP_DIR` 根，env 泄漏门禁 fail-closed 正确拦截，部署已切流但锚点未同步）。处置：把该备份 `mv` 进既有约定目录 `.deploy-backup/env-backups/` 后重跑验收 `RESULT: PASS`；教训：**改服务器 `.env.local` 的备份一律落 `.deploy-backup/`，留在应用树根会被部署验收门禁拦下**。
+- 线上验收：`https://xianbaoju.com/push` 200，含加签/atAll/`secret`/「通道配置示例」/`quietStart`/`mergeWindowSec`，旧矛盾文案（「目前没有免打扰」「暂未实现加签」）均为不存在；`/api/health` 200。证据 `20261012125003/artifacts/push-complete-20261231/`（verify-live-push.mjs 输出、remote-runs-{impl,docs,e2efix}.json、cd-log-grep.txt、ci2-log-grep.txt、e2e-log-grep.txt）。
