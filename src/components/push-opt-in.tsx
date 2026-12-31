@@ -2,6 +2,13 @@
 
 import { useEffect, useState } from "react";
 
+type Status = "idle" | "ok" | "warn" | "off" | "denied" | "unsupported" | "error";
+
+// 同一页面会话内，同一 endpoint 只向服务端重报一次（幂等去重）：
+// 已成功同步的不再重复 POST；失败也只提示一次，避免每次挂载都重复报错。
+let reportedEndpoint = "";
+let reportedOk = false;
+
 function urlBase64ToUint8Array(base64: string): Uint8Array {
   const padding = "=".repeat((4 - (base64.length % 4)) % 4);
   const normalized = (base64 + padding).replace(/-/g, "+").replace(/_/g, "/");
@@ -11,10 +18,24 @@ function urlBase64ToUint8Array(base64: string): Uint8Array {
   return out;
 }
 
+/** 等新注册的 SW 激活后再 subscribe；不用 serviceWorker 的 ready（未注册时它会一直 pending） */
+function waitForActivation(
+  registration: ServiceWorkerRegistration
+): Promise<ServiceWorkerRegistration> {
+  const worker = registration.installing ?? registration.waiting;
+  if (registration.active || !worker) return Promise.resolve(registration);
+  if (worker.state === "activated" || worker.state === "redundant") {
+    return Promise.resolve(registration);
+  }
+  return new Promise((resolve) => {
+    worker.addEventListener("statechange", () => {
+      if (worker.state === "activated" || worker.state === "redundant") resolve(registration);
+    });
+  });
+}
+
 export default function PushOptIn({ publicKey }: { publicKey: string }) {
-  const [status, setStatus] = useState<"idle" | "ok" | "off" | "denied" | "unsupported" | "error">(
-    "idle"
-  );
+  const [status, setStatus] = useState<Status>("idle");
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
 
@@ -32,24 +53,53 @@ export default function PushOptIn({ publicKey }: { publicKey: string }) {
       return;
     }
 
+    let cancelled = false;
     // 已有订阅可能是在未登录时创建的（user_id=0）。登录后进到本页静默重报一次，
     // 让服务端把绑定更新成当前账号；否则分发查不到该用户的规则，会按「无规则」全量推送。
-    // 用 getRegistration 而不是 ready：没注册过 SW 时 ready 会永远 pending。
+    // 用 getRegistration 而不是 serviceWorker 的 ready 等待：没注册过 SW 时后者会永远 pending。
     void (async () => {
       try {
-        if (Notification.permission !== "granted") return;
         const reg = await navigator.serviceWorker.getRegistration();
-        const sub = await reg?.pushManager.getSubscription();
-        if (!sub) return;
-        await fetch("/api/push/subscribe", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(sub.toJSON()),
-        });
+        const sub = reg ? await reg.pushManager.getSubscription() : null;
+        if (!sub || cancelled) return;
+        setStatus("ok");
+        setMessage("已开启浏览器推送，新线报会推送到这台设备");
+        if (reportedEndpoint === sub.endpoint) {
+          if (reportedOk) return;
+          setStatus("warn");
+          setMessage("已开启浏览器推送，但同步到服务端失败，请稍后重新开启浏览器推送");
+          return;
+        }
+        let res: Response | null = null;
+        try {
+          res = await fetch("/api/push/subscribe", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(sub.toJSON()),
+          });
+        } catch {
+          res = null;
+        }
+        if (cancelled) return;
+        reportedEndpoint = sub.endpoint;
+        reportedOk = Boolean(res && res.ok);
+        if (reportedOk) {
+          setStatus("ok");
+          setMessage("已开启浏览器推送，新线报会推送到这台设备");
+        } else {
+          setStatus("warn");
+          setMessage("已开启浏览器推送，但同步到服务端失败，请稍后重新开启浏览器推送");
+        }
       } catch {
-        // 重绑失败不影响页面可用性，用户仍可手动点「开启浏览器推送」
+        if (!cancelled) {
+          setStatus("error");
+          setMessage("读取本机订阅失败，请刷新页面后重试");
+        }
       }
     })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   const enable = async () => {
@@ -69,19 +119,30 @@ export default function PushOptIn({ publicKey }: { publicKey: string }) {
         return;
       }
       const reg = await navigator.serviceWorker.register("/sw.js");
-      await navigator.serviceWorker.ready;
-      const sub = await reg.pushManager.subscribe({
+      const active = await waitForActivation(reg);
+      const sub = await active.pushManager.subscribe({
         userVisibleOnly: true,
         applicationServerKey: urlBase64ToUint8Array(publicKey) as unknown as BufferSource,
       });
-      const res = await fetch("/api/push/subscribe", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(sub.toJSON()),
-      });
-      if (!res.ok) throw new Error("订阅保存失败");
+      let res: Response | null = null;
+      try {
+        res = await fetch("/api/push/subscribe", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(sub.toJSON()),
+        });
+      } catch {
+        res = null;
+      }
+      reportedEndpoint = sub.endpoint;
+      reportedOk = Boolean(res && res.ok);
+      if (!reportedOk) {
+        setStatus("warn");
+        setMessage("订阅已保存在本机，但同步到服务端失败，请稍后重试");
+        return;
+      }
       setStatus("ok");
-      setMessage("已开启，新线报会推送到这台设备");
+      setMessage("已开启浏览器推送，新线报会推送到这台设备");
     } catch (err) {
       setStatus("error");
       setMessage((err as Error).message || "订阅失败");
@@ -105,23 +166,25 @@ export default function PushOptIn({ publicKey }: { publicKey: string }) {
       // 那条记录会在下次推送收到 404/410 时由 sendWebpush 自动清理。
       const payload = JSON.stringify(sub.toJSON());
       await sub.unsubscribe();
-      let serverOk = false;
+      let res: Response | null = null;
       try {
-        const res = await fetch("/api/push/subscribe", {
+        res = await fetch("/api/push/subscribe", {
           method: "DELETE",
           headers: { "Content-Type": "application/json" },
           body: payload,
         });
-        serverOk = res.ok;
       } catch {
-        // 本机已退订，忽略服务端清理的网络异常
+        res = null;
       }
-      setStatus("off");
-      setMessage(
-        serverOk
-          ? "已关闭浏览器推送，这台设备不会再收到新线报通知"
-          : "已在本机关闭；服务端记录未清除，下次发送失效时会自动清理"
-      );
+      if (res && res.ok) {
+        reportedEndpoint = "";
+        reportedOk = false;
+        setStatus("off");
+        setMessage("已关闭浏览器推送，这台设备不会再收到新线报通知");
+      } else {
+        setStatus("off");
+        setMessage("已在本机关闭；服务端记录未清除（关闭请求失败），下次发送失效时会自动清理");
+      }
     } catch (err) {
       setStatus("error");
       setMessage((err as Error).message || "关闭失败");
@@ -130,11 +193,13 @@ export default function PushOptIn({ publicKey }: { publicKey: string }) {
     }
   };
 
+  const subscribed = status === "ok" || status === "warn";
+
   return (
     <div>
       <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
         <button className="btn btn-primary" type="button" onClick={enable} disabled={busy}>
-          {busy ? "正在订阅…" : "开启浏览器推送"}
+          {busy ? "正在订阅…" : subscribed ? "已开启浏览器推送" : "开启浏览器推送"}
         </button>
         <button className="btn btn-ghost" type="button" onClick={disable} disabled={busy}>
           关闭浏览器推送

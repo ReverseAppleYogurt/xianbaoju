@@ -179,7 +179,7 @@ export async function savePushPreferencesAction(formData: FormData) {
 
   const owner = await getPushSubscriptionOwner(endpoint);
   if (owner && owner.user_id > 0 && owner.user_id !== (user?.id ?? 0)) {
-    redirect("/settings/notify?error=pref");
+    redirect("/settings/notify?error=pref-owner");
   }
 
   const quietStart = text(formData, "quietStart").trim();
@@ -196,14 +196,15 @@ export async function savePushPreferencesAction(formData: FormData) {
     redirect("/settings/notify?error=pref");
   }
 
-  await updatePushSubscriptionPreferences({
+  // 不再忽略返回值：订阅记录不存在/不归属本人时 update 影响 0 行，必须报错而不是假装成功
+  const updated = await updatePushSubscriptionPreferences({
     endpoint,
     userId: user?.id ?? 0,
     quietStart,
     quietEnd,
     mergeWindowSec,
   });
-  invalidatePushRulesCache();
+  if (!updated) redirect("/settings/notify?error=pref-missing");
   revalidatePath("/settings/notify");
   redirect("/settings/notify?ok=pref");
 }

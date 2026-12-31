@@ -541,3 +541,57 @@ test("/push 页面移除「未提供」口径并保留 6 卡片顺序与既有�
   const ids = [...page.matchAll(/^\s*id: "([a-z]+)",$/gm)].map((m) => m[1]);
   assert.deepEqual(ids, ["webpush", "bark", "ntfy", "dingtalk", "feishu", "wecom"]);
 });
+
+test("assertChannelPolicyConfig 严格化：单边免打扰/起止相同必须抛，合法窗口与合并窗口通过", () => {
+  assert.throws(
+    () => policy.assertChannelPolicyConfig({ quietStart: "23:00" }),
+    /免打扰开始和结束必须同时填写/
+  );
+  assert.throws(
+    () => policy.assertChannelPolicyConfig({ quietEnd: "07:00" }),
+    /免打扰开始和结束必须同时填写/
+  );
+  assert.throws(
+    () => policy.assertChannelPolicyConfig({ quietStart: "23:00", quietEnd: "" }),
+    /免打扰开始和结束必须同时填写/
+  );
+  assert.throws(
+    () => policy.assertChannelPolicyConfig({ quietStart: "23:00", quietEnd: "23:00" }),
+    /免打扰时段不合法/
+  );
+  assert.throws(
+    () => policy.assertChannelPolicyConfig({ quietStart: "23:00", quietEnd: " 23:00 " }),
+    /免打扰时段不合法/
+  );
+
+  assert.doesNotThrow(() =>
+    policy.assertChannelPolicyConfig({ quietStart: "23:00", quietEnd: "07:00" })
+  );
+  assert.doesNotThrow(() => policy.assertChannelPolicyConfig({ mergeWindowSec: 0 }));
+  assert.doesNotThrow(() => policy.assertChannelPolicyConfig({ mergeWindowSec: "0" }));
+  assert.doesNotThrow(() => policy.assertChannelPolicyConfig({ mergeWindowSec: 3600 }));
+  assert.doesNotThrow(() => policy.assertChannelPolicyConfig({ mergeWindowSec: "600" }));
+  assert.doesNotThrow(() => policy.assertChannelPolicyConfig({ mergeWindowSec: "" }));
+  // 空白视为未填写：与另一端非空组合时按单边处理
+  assert.throws(
+    () => policy.assertChannelPolicyConfig({ quietStart: "  ", quietEnd: "07:00" }),
+    /免打扰开始和结束必须同时填写/
+  );
+});
+
+test("savePushPreferencesAction 源码契约：区分 pref-owner / pref-missing，检查更新结果且不再失效规则缓存", () => {
+  const actions = read("src/app/(site)/settings/notify/actions.ts");
+  const saveAction = functionSource(actions, "export async function savePushPreferencesAction");
+  assert.match(saveAction, /if \(!updated\)/, "必须检查 updatePushSubscriptionPreferences 返回值");
+  assert.match(saveAction, /pref-missing/);
+  assert.match(saveAction, /pref-owner/);
+  assert.match(saveAction, /updatePushSubscriptionPreferences\(/);
+  assert.match(saveAction, /parseQuietWindow\(/);
+  assert.match(saveAction, /normalizeMergeWindow\(/);
+  assert.match(saveAction, /push-pref:\$\{user\?\.id \?\? endpoint\}/);
+  assert.equal(
+    saveAction.includes("invalidatePushRulesCache"),
+    false,
+    "保存订阅偏好与本 action 无关的规则缓存无关，必须移除该调用"
+  );
+});

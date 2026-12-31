@@ -18,7 +18,9 @@ const ERRORS: Record<string, string> = {
   limit: "最多 20 条规则，请先删除不用的",
   rate: "操作太频繁，请稍后再试",
   id: "参数错误，请刷新页面后重试",
-  pref: "免打扰时段或合并窗口不合法",
+  pref: "免打扰时段或合并窗口不合法（开始与结束需同时填写且不能相同，合并窗口 0–3600 秒）",
+  "pref-missing": "当前浏览器订阅未登记或已失效，请先重新开启浏览器推送后再设置",
+  "pref-owner": "该订阅已绑定其他账号，请用原账号登录后再修改",
 };
 
 function ruleLabel(rule: PushRule, channelNames: Map<string, string>): string {
@@ -85,7 +87,7 @@ export default async function NotifySettings({
       <div className="panel" style={{ padding: 18, marginBottom: 16 }}>
         <h2 style={{ fontSize: 14, marginBottom: 8 }}>推送规则</h2>
         <p style={{ margin: "0 0 12px", fontSize: 13, color: "var(--color-text-secondary)" }}>
-          不建规则就收全站线报；建了规则只收命中的，多条规则是「或」的关系。想暂停请点规则右侧的「暂停」（不要删除——删掉最后一条会恢复全量）；要彻底停止请点上方「关闭浏览器推送」。规则只作用于你自己的浏览器订阅；站长通道的过滤条件会叠加在你的规则之上（两层都命中才推送），不影响站长的外部通道。
+          不建规则就收全站线报；建了规则只收命中的。多条规则是「或」的关系：暂停单条规则只是暂停这一条的命中；要完全静默需暂停全部规则，或点上方「关闭浏览器推送」（仅删除规则不会静默——删掉最后一条规则会恢复全量接收）。规则只作用于你自己的浏览器订阅；站长通道的过滤条件会叠加在你的规则之上（两层都命中才推送），不影响站长的外部通道。
         </p>
 
         {!user ? (
@@ -216,7 +218,7 @@ export default async function NotifySettings({
       <div className="panel" style={{ padding: 18, marginBottom: 16 }}>
         <h2 style={{ fontSize: 14, marginBottom: 8 }}>免打扰与同类消息合并</h2>
         <p style={{ margin: "0 0 12px", fontSize: 13, color: "var(--color-text-secondary)" }}>
-          按站点时区生效；免打扰跨零点可用；合并窗口内同通道/本设备同类线报只推第一条；点后台「测试」不受限制。
+          按站点时区生效；免打扰跨零点可用；合并窗口内同通道/本设备同类线报只推第一条；被免打扰或合并窗口静默跳过的线报不会产生成功推送记录；后台点「测试」不受免打扰/合并限制（测试必达）。
         </p>
         <PushPreferences />
       </div>
@@ -224,7 +226,9 @@ export default async function NotifySettings({
       <div className="panel" style={{ padding: 18 }}>
         <h2 style={{ fontSize: 14, marginBottom: 8 }}>其他通道</h2>
         <p style={{ margin: "0 0 10px", fontSize: 13, color: "var(--color-text-secondary)" }}>
-          Bark / ntfy / 钉钉 / 飞书 / 企业微信 在后台统一配置，支持按频道、关键词、最低价格过滤。
+          Bark / ntfy / 钉钉 / 飞书 / 企业微信
+          在后台统一配置，支持按频道、关键词、最低价格过滤；钉钉/飞书支持 secret 加签与 atAll
+          @所有人，企业微信仅支持 webhook key（不支持加签与 @所有人）。
         </p>
         <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
           <Link className="btn" href="/push">

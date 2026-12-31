@@ -78,13 +78,25 @@ export function parseChannelPolicy(config: Record<string, unknown>): PushPolicy 
   };
 }
 
-/** 写入前校验：非空值必须合法，空串与缺省一律通过 */
+/**
+ * 写入前校验：免打扰必须成对填写且可解析、起止不同；合并窗口交给 normalizeMergeWindow。
+ * 空串/空白与缺省一律视为未填写（与 parseChannelPolicy / 设置页 action 的 trim 口径一致）。
+ */
 export function assertChannelPolicyConfig(config: Record<string, unknown>): void {
-  for (const key of ["quietStart", "quietEnd"] as const) {
-    const raw = config[key];
-    if (raw === undefined || raw === null) continue;
-    if (typeof raw === "string" && !raw.trim()) continue;
-    if (parseTimeOfDay(raw) === null) throw new Error("免打扰时段不合法");
+  const isFilled = (raw: unknown): boolean => {
+    if (raw === undefined || raw === null) return false;
+    if (typeof raw === "string" && !raw.trim()) return false;
+    return true;
+  };
+  const filledStart = isFilled(config.quietStart);
+  const filledEnd = isFilled(config.quietEnd);
+  if (filledStart !== filledEnd) throw new Error("免打扰开始和结束必须同时填写");
+  if (filledStart && filledEnd) {
+    const startMin = parseTimeOfDay(config.quietStart);
+    const endMin = parseTimeOfDay(config.quietEnd);
+    if (startMin === null || endMin === null || startMin === endMin) {
+      throw new Error("免打扰时段不合法");
+    }
   }
   if (config.mergeWindowSec !== undefined && config.mergeWindowSec !== null) {
     normalizeMergeWindow(config.mergeWindowSec);

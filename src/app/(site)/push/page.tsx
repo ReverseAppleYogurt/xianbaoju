@@ -57,7 +57,7 @@ const CHANNELS: Channel[] = [
     notes: [
       "订阅只对当前浏览器 + 当前设备生效，换设备或换浏览器要重新订阅。",
       "清理浏览器数据、无痕模式、部分国产浏览器会丢订阅。",
-      "不想收了：在「推送设置」页点「关闭浏览器推送」，会同时取消本机订阅并删除服务端记录；若服务端记录归属其它账号或网络失败，会出现提示，此时需联系站长清理。",
+      "不想收了：在「推送设置」页点「关闭浏览器推送」，会同时取消本机订阅并删除服务端记录；失效订阅会在发送失败时由系统自动清理，也可在浏览器里关闭推送自行退订。",
       "iOS 16.4 以下收不到 Web Push。",
     ],
   },
@@ -75,7 +75,7 @@ const CHANNELS: Channel[] = [
     ],
     notes: [
       "KEY 等于推送权限，别发到公开群或截图里；泄露后可在 App 内重置。",
-      "官方服务器是 https://api.day.app，站长也可以在后台改成自建地址。",
+      "官方服务器是 https://api.day.app。Bark/ntfy 如需自建地址，请删除后用自建地址重新添加通道；自建地址需可公网访问（内网/回环地址会被拒绝）。",
       "收不到先检查系统「设置 → Bark → 通知」是否允许，以及专注模式是否拦截。",
     ],
   },
@@ -94,7 +94,7 @@ const CHANNELS: Channel[] = [
     notes: [
       "公共 ntfy.sh 上的 topic 不是私密的：知道名字的人都能往里发消息，别用手机号、真实姓名。",
       "iOS 版 ntfy 需要在 App 内允许通知。",
-      "官方服务器是 https://ntfy.sh，站长也可以在后台改成自建地址。",
+      "官方服务器是 https://ntfy.sh。如需自建地址，请删除后用自建地址重新添加通道；自建地址需可公网访问（内网/回环地址会被拒绝）。",
     ],
   },
   {
@@ -102,15 +102,15 @@ const CHANNELS: Channel[] = [
     name: "钉钉群机器人",
     badge: "备选 · 团队群",
     platforms: "钉钉群，手机端与桌面端都能收。",
-    prep: "群机器人的 Webhook 地址，形如 https://oapi.dingtalk.com/robot/send?access_token=...。",
+    prep: "群机器人的 Webhook 地址，形如 https://oapi.dingtalk.com/robot/send?access_token=...；可选加签密钥 secret 与 @所有人开关 atAll。",
     steps: [
       "电脑端钉钉打开目标群 → 群设置 → 机器人 → 添加机器人 → 自定义（通过 Webhook 接入）。",
-      "安全设置勾选「自定义关键词」，填一个会出现在推送标题或正文里的词；本站暂未实现加签，勾「加签」会发不出去。若勾选「自定义关键词」，关键词需出现在推送内容中；后台点「测试」时会把通道配置的 keywords 一并放入测试文案以便验证。",
+      "安全设置可选「自定义关键词」或「加签」：本站已支持加签，把钉钉生成的加签密钥填进通道配置的 secret 即可（发送时自动追加 timestamp 与 sign）；勾选「自定义关键词」时，关键词需出现在推送内容中，后台点「测试」时会把通道配置的 keywords 一并放入测试文案以便验证。",
       "复制生成的 Webhook 地址，私下发给站长。",
       "站长在后台新增 dingtalk 通道并点「测试」，群里出现消息即成功。",
     ],
     notes: [
-      "只支持 Webhook 方式；@所有人 与加签校验都还没做。",
+      "只支持 Webhook 方式；支持 secret 加签（钉钉 URL 自动追加 timestamp+sign）与 atAll（配置 atAll: true 时 @所有人）。",
       "机器人被移出群或重置 token 后地址会失效，需要重新复制。",
       "推送格式为 markdown：标题、正文和「查看线报」链接。",
     ],
@@ -120,16 +120,17 @@ const CHANNELS: Channel[] = [
     name: "飞书群机器人",
     badge: "备选 · 团队群",
     platforms: "飞书群，手机端与桌面端都能收。",
-    prep: "群机器人的 Webhook 地址，形如 https://open.feishu.cn/open-apis/bot/v2/hook/...。",
+    prep: "群机器人的 Webhook 地址，形如 https://open.feishu.cn/open-apis/bot/v2/hook/...；可选加签密钥 secret 与 @所有人开关 atAll。",
     steps: [
       "在飞书群右上角「…」→ 设置 → 群机器人 → 添加机器人 → 自定义机器人。",
-      "安全设置选「自定义关键词」或「IP 白名单」（本站未实现签名校验，别选签名校验）。若勾选「自定义关键词」，关键词需出现在推送内容中；后台点「测试」时会把通道配置的 keywords 一并放入测试文案以便验证。",
+      "安全设置可选「自定义关键词」「IP 白名单」或「签名校验」：本站已支持签名校验，把飞书生成的加签密钥填进通道配置的 secret 即可（请求体顶层自动带秒级 timestamp 与 sign）；勾选「自定义关键词」时，关键词需出现在推送内容中，后台点「测试」时会把通道配置的 keywords 一并放入测试文案以便验证。",
       "复制生成的 Webhook 地址，私下发给站长。",
       "站长在后台新增 feishu 通道并点「测试」，群里出现卡片即成功。",
     ],
     notes: [
       "推送为卡片消息：标题 + 正文 + 「查看线报」按钮。",
       "选「自定义关键词」时，关键词必须出现在推送标题或正文里，否则会被机器人拒收。",
+      "支持 secret 加签（请求体顶层带 timestamp 与 sign）与 atAll（配置 atAll: true 时在消息里 @所有人）。",
     ],
   },
   {
@@ -137,16 +138,36 @@ const CHANNELS: Channel[] = [
     name: "企业微信群机器人",
     badge: "备选 · 团队群",
     platforms: "企业微信群，手机端与桌面端都能收。",
-    prep: "群机器人的 Webhook 地址，形如 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...。",
+    prep: "群机器人的 Webhook 地址，形如 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=...；企业微信仅支持 webhook key，不支持加签与 @所有人。",
     steps: [
       "在企业微信群里点右上角「…」→ 群机器人 → 添加 → 新创建一个机器人。",
       "给机器人起个名字，创建后复制 Webhook 地址，私下发给站长。",
       "站长在后台新增 wecom 通道并点「测试」，群里出现消息即成功。",
     ],
     notes: [
+      "企业微信仅支持 webhook key：不支持 secret 加签，也不支持 atAll @所有人。",
       "Webhook 里的 key 就是发送凭证，泄露后任何人都能往群里发消息；重置机器人即可作废旧地址。",
       "推送为 markdown 消息，含标题、正文与「查看线报」链接。",
     ],
+  },
+];
+
+const CONFIG_EXAMPLES: Array<{ label: string; json: string }> = [
+  {
+    label: "过滤 + 免打扰/合并（任意通道）",
+    json: '{"channelSlug":"yaya","keywords":"纸巾,抽纸","minPrice":10,"quietStart":"23:00","quietEnd":"07:00","mergeWindowSec":600}',
+  },
+  {
+    label: "钉钉：加签 + @所有人",
+    json: '{"webhook":"https://oapi.dingtalk.com/robot/send?access_token=...","secret":"SEC...","atAll":true,"keywords":"线报"}',
+  },
+  {
+    label: "飞书：加签 + @所有人",
+    json: '{"webhook":"https://open.feishu.cn/open-apis/bot/v2/hook/...","secret":"...","atAll":true,"keywords":"线报"}',
+  },
+  {
+    label: "企业微信：仅 webhook key",
+    json: '{"webhook":"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."}',
   },
 ];
 
@@ -194,9 +215,48 @@ export default function PushPage() {
           最低价（minPrice），命中才推；关键词按标题匹配、逗号/空格分隔，通道过滤对 Web Push
           还会与用户级规则叠加（两层都命中才推）。支持免打扰时段（
           <code className="mono">quietStart</code>/<code className="mono">quietEnd</code>
-          ，站点时区）与同类消息合并（<code className="mono">mergeWindowSec</code>
-          ，同通道窗口内相似标题只推第一条；用户可在推送设置页单独配置浏览器偏好）；多通道仍各自独立发送。
+          ，站点时区，必须成对填写）与同类消息合并（<code className="mono">mergeWindowSec</code>
+          ，0–3600
+          秒；合并窗口内同通道/本设备同类线报只推第一条；用户可在推送设置页单独配置浏览器偏好）；
+          被免打扰或合并窗口静默跳过的线报不产生成功推送记录；后台点「测试」不受免打扰/合并限制（测试必达）；多通道仍各自独立发送。
         </p>
+      </div>
+
+      <div className="panel" style={{ padding: "16px 18px", marginBottom: 18 }}>
+        <h2 style={{ fontSize: 14, marginBottom: 8 }}>通道配置示例（后台 config JSON）</h2>
+        <p style={{ margin: "0 0 10px", color: "var(--color-text-secondary)", fontSize: 13 }}>
+          字段类型固定：<code className="mono">channelSlug</code> 是字符串、
+          <code className="mono">keywords</code> 是字符串（逗号分隔）、
+          <code className="mono">minPrice</code> 是非负数字、<code className="mono">secret</code>
+          是字符串（仅钉钉/飞书，加签密钥；请勿带首尾空格，空白值经 trim 判空后不启用加签）、
+          <code className="mono">atAll</code>
+          是布尔值（仅钉钉/飞书，true 表示 @所有人）；
+          <code className="mono">quietStart</code>/<code className="mono">quietEnd</code>
+          必须成对填写 &quot;HH:MM&quot;、<code className="mono">mergeWindowSec</code> 为 0–3600
+          的整数（秒）。企业微信仅支持 webhook key，不支持加签与 @所有人。
+        </p>
+        <div style={{ display: "grid", gap: 8 }}>
+          {CONFIG_EXAMPLES.map((example) => (
+            <div key={example.label}>
+              <div style={{ fontSize: 12, color: "var(--color-text-tertiary)", marginBottom: 2 }}>
+                {example.label}
+              </div>
+              <pre
+                className="mono"
+                style={{
+                  margin: 0,
+                  padding: "8px 10px",
+                  fontSize: 12,
+                  overflowX: "auto",
+                  borderRadius: 6,
+                  background: "var(--color-bg-subtle, rgba(128,128,128,.08))",
+                }}
+              >
+                {example.json}
+              </pre>
+            </div>
+          ))}
+        </div>
       </div>
 
       <div className="panel" style={{ padding: "16px 18px", marginBottom: 18 }}>
@@ -341,8 +401,10 @@ export default function PushPage() {
         当前为自建后台版本：Web Push 需要服务端配好 VAPID
         密钥，若「推送设置」页提示未配置，请先联系站长；支持免打扰时段（
         <code className="mono">quietStart</code>/<code className="mono">quietEnd</code>
-        ，站点时区）与同类消息合并（<code className="mono">mergeWindowSec</code>
-        ，同通道窗口内相似标题只推第一条；用户可在推送设置页单独配置浏览器偏好）；多通道仍各自独立发送。
+        ，站点时区，必须成对填写）与同类消息合并（<code className="mono">mergeWindowSec</code>
+        ，0–3600
+        秒；合并窗口内同通道/本设备同类线报只推第一条；用户可在推送设置页单独配置浏览器偏好）；
+        被免打扰或合并窗口静默跳过的线报不产生成功推送记录；后台点「测试」不受免打扰/合并限制（测试必达）；多通道仍各自独立发送。
       </div>
     </>
   );

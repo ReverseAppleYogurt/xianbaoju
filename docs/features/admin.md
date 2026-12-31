@@ -99,7 +99,7 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 
 ## 邮件订阅与每日精选（2026-11-23，v0.9.35）
 
-- **为什么是邮件**：Web Push 与 PWA 安装都被浏览器强制要求 HTTPS；2026-11-23 立项时本站仍是纯 HTTP，技术上不可用；HTTPS 已于 2026-12-04 上线（ICP 已通过，闽ICP备2026049182号-1，证书含 www、443 实测 200），能力前置已满足，但浏览器订阅授权与 VAPID 真实值仍待用户侧完成；邮件继续保留为主动触达渠道。
+- **为什么是邮件**：Web Push 与 PWA 安装都被浏览器强制要求 HTTPS；2026-11-23 立项时本站仍是纯 HTTP，技术上不可用；HTTPS 已于 2026-12-04 上线（ICP 已通过，闽ICP备2026049182号-1，证书含 www、443 实测 200），能力前置已满足，生产已配置 VAPID 并持续 webpush ok（2026-12-31 只读核对）；邮件继续保留为主动触达渠道。
 - **双 opt-in**：`email_subscribers`（email/token/confirmed_at/unsubscribed_at，**不存 IP/UA**）。提交后只发确认信，**点确认链接才进发送列表**；防止「替他人订阅」把投诉率推高、拖垮发信域。未确认记录 30 天后由 daily 脚本清理（隐私政策已披露）。
 - **联系邮箱作 Reply-To**：`NEXT_PUBLIC_CONTACT_EMAIL` 配成合法且非占位邮箱时，登录验证码、订阅确认信与每日精选都以它作 `replyTo`，验证码/确认信正文附一行核实提示；未配置或命中占位规则时不加该字段，发送与未配置 SMTP 时的降级行为均保持原样，SMTP 凭据不进邮件内容与日志。
 - **退订必须 POST**：`/api/unsubscribe` 的 GET 只渲染确认页，POST 才落库。原因：Outlook Safe Links / Proofpoint / Mimecast 会在投递时预取正文链接，GET 即退订会让用户毫不知情被退订（评审抓过的阻断项）。邮件同时带 `List-Unsubscribe` + `List-Unsubscribe-Post: List-Unsubscribe=One-Click`（RFC 8058，Gmail/Yahoo 2024 起对批量发信的硬要求）。
@@ -107,7 +107,20 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - **单一实现**：模板/选品在 `deploy/digest/digest-core.mjs`（纯 `.mjs`，不 import 任何 `.ts`）。cron 由 `deploy/digest-cron.sh` 在 active 容器内执行 `digest/send-digest.mjs`（Dockerfile runner 用 `COPY --from=builder /app/deploy/digest/ ./digest/`），单测 import 同一份 `digest-core.mjs`。宿主 `/srv/xianbaoju/node_modules` 不完整，禁止在宿主直接跑——历史故障：旧脚本 import `src/lib` 的 `.ts` 依赖链触发 `Cannot find package 'ip2region'`（见 BUG经验录 33.3/33.4）。
 - **发送上限**：`DIGEST_MAX_PER_RUN` 默认 300。与登录验证码共用同一个 SMTP 账号时，免费邮箱有每日收件上限，封号会**连带打死邮箱登录**——放量前必须换独立发信服务（专用子域/第三方 ESP），这是当前最大的运维风险。
 - **调度**：`/etc/cron.d/xianbaoju-digest` 每日 08:00 CST 跑 `deploy/digest-cron.sh`；一天一行 `digest_runs`，重复运行同日自动跳过；单封失败不重试（避免被当垃圾源）。
-- **推送通道 config（2026-12-30）**：`/admin/push` 通道 `config` 除 `channelSlug` / `keywords` / `minPrice` 外，支持 `quietStart`、`quietEnd`（免打扰起止时刻，站点时区 `HH:MM`，`quietStart > quietEnd` 表示跨零点窗口）与 `mergeWindowSec`（同类消息合并窗口秒数）三个策略键；三者默认值均为 `0`（关闭，即不设免打扰、不合并）。通道级与 `/settings/notify` 用户级偏好叠加生效，详见 `docs/features/push-policy.md`。
+- **推送通道 config（2026-12-31 更新）**：`/admin/push` 通道 `config` 为 JSON，除投递条件 `channelSlug` / `keywords` / `minPrice` 外，支持加签与 @所有人 `secret` / `atAll`，以及三个策略键 `quietStart`、`quietEnd`（免打扰起止时刻，站点时区 `HH:MM`，`quietStart > quietEnd` 表示跨零点窗口；默认空串=免打扰关闭，**不是 0**；必须同时填写且不能相同）与 `mergeWindowSec`（同类消息合并窗口秒数，0–3600 整数；默认 `0` = 合并关闭）。通道级与 `/settings/notify` 用户级偏好叠加生效，详见 `docs/features/push-policy.md` 与下方小节。
+
+### 推送通道后台与偏好回显（2026-12-31）
+
+- **`/admin/push` 配置键**：`config` JSON 内所有键在写入前由 `assertPushChannelConfig` 逐项校验类型，后台新增（`addPushChannelAction`）与 `/api/push/test` 共用同一口径：
+  - `channelSlug`（字符串）、`keywords`（字符串，逗号/空白分隔，与 `channelSlug` / `minPrice` 之间「与」、词内「或」，非字符串拒绝）、`minPrice`（非负有限数字，数值字符串按数字解析；有 `minPrice` 时无价格帖不命中，`minPrice:0` 也要求有价格）。
+  - `secret`（字符串，仅钉钉/飞书，使用前自动 trim 首尾空白；非字符串拒绝，空白视为未配置，其它通道类型填非空 `secret` 报「secret 仅支持钉钉/飞书加签」）：钉钉 URL 追加 `timestamp`（毫秒）+ `sign`，`sign` 为 ``HMAC-SHA256(secret, `${timestampMs}\n${secret}`)`` 的 base64，再进入 query；飞书在请求体顶层传 `timestamp`（秒级）与 `sign`，`sign` 为 ``HMAC-SHA256(secret, `${timestampSec}\n${secret}`)`` 的 base64，不 urlencode。企业微信不支持加签。
+  - `atAll`（布尔值，兼容 `"true"` / `"false"` / `"1"` / `"0"` 字符串写法）：钉钉用 `at.isAtAll`；飞书追加一条 lark_md 元素 `<at user_id="all">所有人</at>`；企业微信不支持 @所有人（仅 webhook key）。
+  - `quietStart` / `quietEnd`（字符串 `HH:MM`，默认空串，空串=免打扰关闭；单边填写报「免打扰开始和结束必须同时填写」，格式非法或起止相同报「免打扰时段不合法」）、`mergeWindowSec`（0–3600 整数，默认 `0`，非法报「合并窗口不合法」）。
+- **测试不受免打扰/合并影响**：后台「测试」与 `/api/push/test` 走 `testChannel`（无 post），绕过用户规则、免打扰与合并窗口，保持「点测试必达」；Web Push 无订阅时报「没有已订阅的浏览器」。
+- **厂商业务错误与自动停用**：HTTP 200 但业务码非 0 视为失败并写 error 日志（钉钉/企微取 `errcode`，飞书取 `code` 或 `StatusCode`）；致命业务码（钉钉 310000/300001/40001/40014/42001、飞书 19021/19024/99991663/99991664、企微 93000/40001/40014/42001）与 HTTP 401/403/404 自动停用通道，其余只累加 `fail_count`；分类明细见 `docs/features/push-policy.md`。
+- **`/settings/notify` 偏好回显**：`src/components/push-preferences.tsx` 用 `navigator.serviceWorker.getRegistration()`（无订阅时不用 `serviceWorker.ready`，避免未注册 SW 时永久等待）取当前订阅 `endpoint`，调只读 `GET /api/push/preferences?endpoint=...`（`Cache-Control: no-store`，限流 local 300/60s、非 local 60/60s，endpoint 白名单校验非法 400，已绑定他人返回 403，未登记返回 `{ ok: true, exists: false, prefs }`，已登记返回 `{ ok: true, exists: true, prefs: { quietStart, quietEnd, mergeWindowSec } }`）回显当前浏览器订阅的免打扰/合并窗口。
+- **保存 action 错误码**（`savePushPreferencesAction` 跳回 `/settings/notify?error=<code>`）：`pref`（输入不合法）、`pref-missing`（订阅未登记/已失效，update 返回 false）、`pref-owner`（绑定他人）、`rate`（20 次/小时独立桶 `push-pref:`）；成功后 `ok=pref`。
+- **后台相关残量（2026-12-31）**：生产仅建了 Web Push 通道（enabled），其余 5 个站长通道（Bark/ntfy/钉钉/飞书/企微）未建；后台新增通道校验失败仍静默 return（无错误提示）；后台暂无订阅者手动清理入口（失效订阅在发送失败时自动清理）；`/api/push/test` 对 `webpush` type 会向全部订阅者发测试且无限流；每日精选邮件已确认订阅 0（`digest_runs` 记为 `no-subscribers`）。
 
 ## 内容审核策略（2026-12-05 起）
 

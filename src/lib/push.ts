@@ -1,3 +1,4 @@
+import { createHmac } from "node:crypto";
 import webpush from "web-push";
 import { run } from "./db";
 import { stampMinutesAgo } from "./format";
@@ -36,9 +37,132 @@ export function isAllowedPushChannelType(type: string): boolean {
   return PUSH_CHANNEL_TYPES.has(type);
 }
 
-/** markdown 渠道（钉钉/企微/飞书 lark_md）不能直接拼用户可控文本，否则可注入链接/图片 */
+/** Web Push 一次分发的结构化结果：全部静默跳过/部分成功不抛错，由 dispatchPost 按此记账 */
+export type WebpushResult = {
+  total: number;
+  attempted: number;
+  skipped: number;
+  delivered: number;
+  failed: number;
+};
+
+/**
+ * 推送通道的「可分类错误」：fatal=true 时 bumpPushFail 会自动停用通道（如 401/403/404、厂商致命码），
+ * fatal=false 的临时故障只累增 fail_count。非本类错误由 isFatalPushError 的兼容回落兜底。
+ */
+export class PushChannelError extends Error {
+  fatal: boolean;
+  status?: number;
+  constructor(message: string, opts: { fatal: boolean; status?: number }) {
+    super(message);
+    this.name = "PushChannelError";
+    this.fatal = opts.fatal;
+    if (opts.status !== undefined) this.status = opts.status;
+  }
+}
+
+/** 401/403/404 与厂商致命码视为致命；其余（429、5xx、超时、网络错误）非致命，避免误停用通道 */
+export function isFatalPushError(err: unknown): boolean {
+  if (err instanceof PushChannelError) return err.fatal;
+  const message = (err as Error | null | undefined)?.message ?? "";
+  return /HTTP (401|403|404)\b|\b(401|403|404)\b/.test(String(message));
+}
+
+/** 各厂商群机器人「返回 200 但业务失败」的致命码：签名/令牌/机器人不可用，重试无意义 */
+const FATAL_VENDOR_CODES: Record<string, Set<number>> = {
+  dingtalk: new Set([310000, 300001, 40001, 40014, 42001]),
+  feishu: new Set([19021, 19024, 99991663, 99991664]),
+  wecom: new Set([93000, 40001, 40014, 42001]),
+};
+
+/**
+ * 解析群机器人响应体里的业务错误码：
+ * 钉钉/企微读 errcode，飞书读 code（缺失时回落 StatusCode）；code===0 或非 JSON/无字段返回 null。
+ */
+export function findVendorError(
+  type: string,
+  bodyText: string
+): { code: number; message: string; fatal: boolean } | null {
+  const fatalCodes = FATAL_VENDOR_CODES[type];
+  if (!fatalCodes) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(bodyText);
+  } catch {
+    return null;
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+  const body = parsed as Record<string, unknown>;
+  let code: number | undefined;
+  if (type === "feishu") {
+    if (typeof body.code === "number") code = body.code;
+    else if (typeof body.StatusCode === "number") code = body.StatusCode;
+  } else if (typeof body.errcode === "number") {
+    code = body.errcode;
+  }
+  if (code === undefined || code === 0) return null;
+  const message =
+    [body.errmsg, body.msg, body.StatusMessage, body.message].find(
+      (value): value is string => typeof value === "string"
+    ) ?? "";
+  return { code, message, fatal: fatalCodes.has(code) };
+}
+
+/**
+ * 钉钉群机器人加签：timestamp 为毫秒，sign = base64(HMAC-SHA256(secret, `${timestamp}\n${secret}`))。
+ * 写入 URL 的 query（URLSearchParams 自动做 percent-encode）；secret 空白/缺省原样返回 webhook。
+ */
+export function signDingtalkUrl(webhook: string, secret: string, nowMs = Date.now()): string {
+  if (!(secret ?? "").trim()) return webhook;
+  let url: URL;
+  try {
+    url = new URL(webhook);
+  } catch {
+    throw new PushChannelError("钉钉 webhook 地址不合法", { fatal: true });
+  }
+  const timestamp = String(nowMs);
+  const sign = createHmac("sha256", secret).update(`${timestamp}\n${secret}`).digest("base64");
+  url.searchParams.set("timestamp", timestamp);
+  url.searchParams.set("sign", sign);
+  return url.toString();
+}
+
+/**
+ * 飞书自定义机器人加签：timestamp 为秒，以 `${timestampSec}\n${secret}` 为 HMAC 密钥、
+ * 对空字符串求 HMAC-SHA256，再 base64 编码作为 sign（飞书官方协议，与钉钉公式相反），
+ * 两者放在请求体顶层；secret 空白返回 null（不加签）。
+ */
+export function signFeishuBody(
+  secret: string,
+  nowMs = Date.now()
+): { timestamp: string; sign: string } | null {
+  if (!(secret ?? "").trim()) return null;
+  const timestamp = String(Math.floor(nowMs / 1000));
+  const sign = createHmac("sha256", `${timestamp}\n${secret}`).update("").digest("base64");
+  return { timestamp, sign };
+}
+
+/** webpush 结构化结果 delivered===0 表示本次全部静默跳过（或无可发订阅），dispatchPost 不记 sent */
+export function isSilentSkipResult(result: unknown): boolean {
+  return !!result && typeof result === "object" && (result as WebpushResult).delivered === 0;
+}
+
+/** Config 类型是 Record<string, string>，atAll 可能是布尔或字符串，统一按 unknown 安全判断 */
+function isAtAllConfig(cfg: Config): boolean {
+  const value: unknown = (cfg as Record<string, unknown>).atAll;
+  return value === true || value === "true" || value === "1";
+}
+
+/**
+ * markdown 渠道（钉钉/企微/飞书 lark_md）不能直接拼用户可控文本，否则可注入链接/图片。
+ * 下划线 `_` 刻意不转义：`100_元` 一旦被转义会破坏群机器人「自定义关键词」校验。
+ */
+export function mdSafePushText(text: string): string {
+  return String(text ?? "").replace(/([\\`*{}[\]()#|<>~])/g, "\\$1");
+}
+
 function mdSafe(text: string): string {
-  return String(text ?? "").replace(/([\\`*_{}[\]()#|<>~])/g, "\\$1");
+  return mdSafePushText(text);
 }
 
 /**
@@ -54,6 +178,41 @@ export async function assertPushChannelConfig(
     // DNS 解析复查：字符串层看不出「公网域名 A 记录指向 127.0.0.1/169.254.169.254」，
     // 与采集/短链/图片代理同一口径（2026-11-17 扫描：推送通道是唯一停在字符串层的出站口）
     if (typeof value === "string" && value.trim()) await assertPublicUrlDeep(value.trim());
+  }
+  // 通道配置键的类型校验：与 type 无关一律生效，避免脏类型到分发时才炸（或在 matches 里抛错）
+  if (config.keywords !== undefined && config.keywords !== "") {
+    if (typeof config.keywords !== "string") throw new Error("keywords 必须是字符串");
+  }
+  if (
+    config.channelSlug !== undefined &&
+    config.channelSlug !== null &&
+    config.channelSlug !== "" &&
+    typeof config.channelSlug !== "string"
+  ) {
+    throw new Error("channelSlug 必须是字符串");
+  }
+  if (config.minPrice !== undefined && config.minPrice !== null && config.minPrice !== "") {
+    const minPrice = Number(config.minPrice);
+    if (!Number.isFinite(minPrice) || minPrice < 0) throw new Error("minPrice 必须是非负数字");
+  }
+  if (config.secret !== undefined && config.secret !== null && config.secret !== "") {
+    if (typeof config.secret !== "string") throw new Error("secret 必须是字符串");
+    // 空白 secret 视为未配置；非空只允许钉钉/飞书（企微不支持加签）
+    if (config.secret.trim() && type !== "dingtalk" && type !== "feishu") {
+      throw new Error("secret 仅支持钉钉/飞书加签");
+    }
+  }
+  if (config.atAll !== undefined && config.atAll !== null) {
+    const atAll: unknown = config.atAll;
+    if (
+      typeof atAll !== "boolean" &&
+      atAll !== "true" &&
+      atAll !== "false" &&
+      atAll !== "1" &&
+      atAll !== "0"
+    ) {
+      throw new Error("atAll 必须是布尔值");
+    }
   }
   if (type) {
     const requiredFields: Record<string, string> = {
@@ -251,6 +410,23 @@ function absolute(path: string): string {
 
 /* ------------------------------- senders ------------------------------- */
 
+/** guardedFetch 的超时包装：把 TimeoutError/AbortError 归一成非致命的中文错误，其余原样抛出 */
+async function guardedChannelFetch(
+  url: string,
+  init: RequestInit,
+  label: string
+): Promise<Response> {
+  try {
+    return await guardedFetch(url, init);
+  } catch (err) {
+    const name = (err as { name?: string } | null)?.name;
+    if (name === "TimeoutError" || name === "AbortError") {
+      throw new PushChannelError(`${label} 请求超时（10s）`, { fatal: false });
+    }
+    throw err;
+  }
+}
+
 async function sendBark(cfg: Config, p: PushPayload) {
   const key = cfg.key?.trim();
   if (!key) throw new Error("缺少 Bark KEY");
@@ -258,8 +434,15 @@ async function sendBark(cfg: Config, p: PushPayload) {
   const url = `${server}/${encodeURIComponent(key)}/${encodeURIComponent(p.title)}/${encodeURIComponent(
     p.body
   )}?url=${encodeURIComponent(absolute(p.url))}&group=zihaixb`;
-  const res = await guardedFetch(url, { method: "GET", signal: AbortSignal.timeout(10_000) });
-  if (!res.ok) throw new Error(`Bark HTTP ${res.status}`);
+  const res = await guardedChannelFetch(
+    url,
+    { method: "GET", signal: AbortSignal.timeout(10_000) },
+    "Bark"
+  );
+  if (!res.ok) {
+    const fatal = res.status === 401 || res.status === 403 || res.status === 404;
+    throw new PushChannelError(`Bark HTTP ${res.status}`, { fatal, status: res.status });
+  }
 }
 
 /**
@@ -276,75 +459,126 @@ async function sendNtfy(cfg: Config, p: PushPayload) {
   const topic = cfg.topic?.trim();
   if (!topic) throw new Error("缺少 ntfy topic");
   const server = (cfg.server || "https://ntfy.sh").replace(/\/$/, "");
-  const res = await guardedFetch(`${server}/${encodeURIComponent(topic)}`, {
-    method: "POST",
-    headers: {
-      Title: encodeNtfyTitle(p.title),
-      Tags: "moneybag",
-      Click: absolute(p.url),
+  const res = await guardedChannelFetch(
+    `${server}/${encodeURIComponent(topic)}`,
+    {
+      method: "POST",
+      headers: {
+        Title: encodeNtfyTitle(p.title),
+        Tags: "moneybag",
+        Click: absolute(p.url),
+      },
+      body: p.body,
+      signal: AbortSignal.timeout(10_000),
     },
-    body: p.body,
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) throw new Error(`ntfy HTTP ${res.status}`);
+    "ntfy"
+  );
+  if (!res.ok) {
+    const fatal = res.status === 401 || res.status === 403 || res.status === 404;
+    throw new PushChannelError(`ntfy HTTP ${res.status}`, { fatal, status: res.status });
+  }
 }
 
-async function postJson(url: string, body: unknown) {
-  const res = await guardedFetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal: AbortSignal.timeout(10_000),
-  });
-  if (!res.ok) throw new Error(`Webhook HTTP ${res.status}`);
+async function postJson(
+  url: string,
+  body: unknown,
+  opts: { label: string; type?: "dingtalk" | "feishu" | "wecom" }
+) {
+  const res = await guardedChannelFetch(
+    url,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(10_000),
+    },
+    opts.label
+  );
+  if (!res.ok) {
+    const fatal = res.status === 401 || res.status === 403 || res.status === 404;
+    throw new PushChannelError(`${opts.label} HTTP ${res.status}`, { fatal, status: res.status });
+  }
+  if (opts.type) {
+    // 群机器人「HTTP 200 但业务失败」必须继续看响应体里的业务码，否则会把失败当成功记账
+    const text = await res.text();
+    const vendorError = findVendorError(opts.type, text);
+    if (vendorError) {
+      throw new PushChannelError(
+        `${opts.label}返回错误 ${vendorError.code}：${vendorError.message || "未知错误"}`,
+        { fatal: vendorError.fatal }
+      );
+    }
+  }
 }
 
 async function sendDingtalk(cfg: Config, p: PushPayload) {
   if (!cfg.webhook) throw new Error("缺少钉钉 webhook");
-  await postJson(cfg.webhook, {
+  const webhook = signDingtalkUrl(cfg.webhook, cfg.secret?.trim() ?? "");
+  const body: Record<string, unknown> = {
     msgtype: "markdown",
     markdown: {
       title: p.title,
       text: `### ${mdSafe(p.title)}\n\n${mdSafe(p.body)}\n\n[查看线报](${absolute(p.url)})`,
     },
-  });
+  };
+  if (isAtAllConfig(cfg)) body.at = { isAtAll: true };
+  await postJson(webhook, body, { label: "钉钉", type: "dingtalk" });
 }
 
 async function sendFeishu(cfg: Config, p: PushPayload) {
   if (!cfg.webhook) throw new Error("缺少飞书 webhook");
-  await postJson(cfg.webhook, {
+  const sign = signFeishuBody(cfg.secret?.trim() ?? "");
+  const elements: Array<Record<string, unknown>> = [];
+  if (isAtAllConfig(cfg)) {
+    elements.push({
+      tag: "div",
+      text: { tag: "lark_md", content: '<at user_id="all">所有人</at>' },
+    });
+  }
+  elements.push(
+    { tag: "div", text: { tag: "lark_md", content: mdSafe(p.body) } },
+    {
+      tag: "action",
+      actions: [
+        {
+          tag: "button",
+          text: { tag: "plain_text", content: "查看线报" },
+          url: absolute(p.url),
+          type: "primary",
+        },
+      ],
+    }
+  );
+  const body: Record<string, unknown> = {
     msg_type: "interactive",
     card: {
       header: { title: { tag: "plain_text", content: p.title } },
-      elements: [
-        { tag: "div", text: { tag: "lark_md", content: mdSafe(p.body) } },
-        {
-          tag: "action",
-          actions: [
-            {
-              tag: "button",
-              text: { tag: "plain_text", content: "查看线报" },
-              url: absolute(p.url),
-              type: "primary",
-            },
-          ],
-        },
-      ],
+      elements,
     },
-  });
+  };
+  if (sign) {
+    body.timestamp = sign.timestamp;
+    body.sign = sign.sign;
+  }
+  await postJson(cfg.webhook, body, { label: "飞书", type: "feishu" });
 }
 
 async function sendWecom(cfg: Config, p: PushPayload) {
   if (!cfg.webhook) throw new Error("缺少企微 webhook");
-  await postJson(cfg.webhook, {
-    msgtype: "markdown",
-    markdown: {
-      content: `**${mdSafe(p.title)}**\n${mdSafe(p.body)}\n[查看线报](${absolute(p.url)})`,
+  // 企业微信仅支持 webhook key：不支持加签，也不支持 atAll @所有人
+  await postJson(
+    cfg.webhook,
+    {
+      msgtype: "markdown",
+      markdown: {
+        content: `**${mdSafe(p.title)}**\n${mdSafe(p.body)}\n[查看线报](${absolute(p.url)})`,
+      },
     },
-  });
+    { label: "企业微信", type: "wecom" }
+  );
 }
 
-async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
+async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost): Promise<WebpushResult> {
   // 兼容两种部署口径：README/设置页只要求 NEXT_PUBLIC_VAPID_PUBLIC_KEY，
   // 服务端发送却只读 VAPID_PUBLIC_KEY 会让「后台显示就绪、实际推送全失败」。
   const publicKey = process.env.VAPID_PUBLIC_KEY || process.env.NEXT_PUBLIC_VAPID_PUBLIC_KEY;
@@ -363,10 +597,15 @@ async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
       isAllowedPushSubscriptionEndpoint(sub.endpoint) &&
       isValidPushSubscriptionKeyMaterial(sub.p256dh, sub.auth)
   );
-  if (!subs.length) throw new Error("没有已订阅的浏览器");
+  // 无订阅：正式分发视为静默跳过（结构化返回 0 投递，不记成功也不记失败）；
+  // 测试通道（无 post）必须抛错，保住「点测试必达/报错」的预期。
+  if (!subs.length) {
+    if (post) return { total: 0, attempted: 0, skipped: 0, delivered: 0, failed: 0 };
+    throw new Error("没有已订阅的浏览器");
+  }
 
   // 一次取全量启用规则再按用户分组：逐台设备查库会把一次推送放大成 N 次查询。
-  // 没有 post（测试通道）时不过滤，保持「点测试必须收到」的预期。
+  // 没有 post（测试通道）时不过滤，保持「点测试必达」的预期。
   const rulesByUser = new Map<number, PushRule[]>();
   if (post) {
     for (const rule of await getAllPushRulesCached()) {
@@ -379,15 +618,27 @@ async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
     ? { title: post.title, channel_slug: post.channel_slug, price: post.price ?? null }
     : null;
 
+  const total = subs.length;
   let attempted = 0;
   let ok = 0;
   let authFailed = 0;
+  // 失败原因计数（只记状态码/错误名，绝不记 endpoint 或密钥）；归并进最终错误摘要
+  const reasons = new Map<string, number>();
+  const addReason = (reason: string) => {
+    reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+  };
   for (const sub of subs) {
     // 没有任何规则的老订阅者 shouldNotify 返回 true，升级前后行为一致
     if (target && !shouldNotify(rulesByUser.get(sub.user_id) ?? [], target)) continue;
     // 测试推送（post 为空）跳过用户级免打扰与合并，保住「点测试必达」
-    const mergeWindowSec = post ? normalizeMergeWindow(sub.merge_window_sec) : 0;
+    let mergeWindowSec = 0;
     if (post) {
+      // 脏合并窗口回落 0，只影响本订阅的合并判断，不阻断其他订阅
+      try {
+        mergeWindowSec = normalizeMergeWindow(sub.merge_window_sec);
+      } catch {
+        mergeWindowSec = 0;
+      }
       if (isQuietHours(siteMinutesNow(), sub.quiet_start, sub.quiet_end)) continue;
       if (mergeWindowSec > 0) {
         // 发送前剔除过期项，避免进程级缓存无限增长
@@ -423,30 +674,52 @@ async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
       }
     } catch (err) {
       const status = (err as { statusCode?: number }).statusCode;
+      const name = (err as { name?: string }).name ?? "Error";
+      addReason(typeof status === "number" ? `HTTP ${status}` : name);
       if (status === 404 || status === 410) {
-        await run(`DELETE FROM push_subscriptions WHERE endpoint = ?`, [sub.endpoint]);
+        // 订阅确实失效才删除：按 endpoint+p256dh+auth 三元组精确匹配，避免删掉同 endpoint 的新订阅
+        try {
+          await run(
+            `DELETE FROM push_subscriptions WHERE endpoint = ? AND p256dh = ? AND auth = ?`,
+            [sub.endpoint, sub.p256dh, sub.auth]
+          );
+        } catch (delErr) {
+          console.warn(
+            `webpush 清理失效订阅失败：${(delErr as { name?: string }).name ?? "Error"}`
+          );
+        }
       } else {
         // 401/403 可能是 VAPID 密钥错配，不能删订阅；只记状态码或错误名，凭据绝不进日志
         if (status === 401 || status === 403) authFailed++;
-        const name = (err as { name?: string }).name ?? "Error";
-        const reason = typeof status === "number" ? `HTTP ${status}` : name;
-        console.warn(`webpush 发送失败：${reason}`);
+        console.warn(`webpush 发送失败：${typeof status === "number" ? `HTTP ${status}` : name}`);
       }
     }
   }
-  // 全部被规则过滤 = 正常静默，不是通道故障，不能记成失败
-  if (!attempted) return;
-  if (ok === 0 && attempted > 0) {
-    if (authFailed > 0) {
-      throw new Error("Web Push 鉴权失败（检查 VAPID 密钥或订阅是否过期）");
-    }
-    throw new Error("全部订阅已失效");
+  const failed = attempted - ok;
+  const skipped = total - attempted;
+  const summary =
+    Array.from(reasons.entries())
+      .map(([reason, count]) => `${reason}×${count}`)
+      .join("、") || "全部订阅已失效";
+  // 无订阅 / 全部静默跳过 / 部分成功都返回结构化结果，不抛错：交给 dispatchPost 按结果记账
+  if (ok > 0 || attempted === 0) {
+    return { total, attempted, skipped, delivered: ok, failed };
   }
+  if (authFailed > 0) {
+    throw new PushChannelError(`Web Push 鉴权失败（检查 VAPID 密钥）：${summary}`, {
+      fatal: true,
+    });
+  }
+  throw new PushChannelError(`Web Push 发送失败（${summary}）`, { fatal: false });
 }
 
 /* ------------------------------- dispatch ------------------------------- */
 
-export async function sendToChannel(channel: PushChannel, payload: PushPayload, post?: FeedPost) {
+export async function sendToChannel(
+  channel: PushChannel,
+  payload: PushPayload,
+  post?: FeedPost
+): Promise<void | WebpushResult> {
   const cfg = parseConfig(channel);
   switch (channel.type) {
     case "bark":
@@ -466,16 +739,25 @@ export async function sendToChannel(channel: PushChannel, payload: PushPayload, 
   }
 }
 
+/**
+ * 通道级投递条件：绝不抛错（脏配置一律按不命中处理），口径与 push-rules 对齐：
+ * 关键词命中标题、频道精确匹配、最低价要求「有价格且不低于门槛」（无价格帖不命中，minPrice:0 同）。
+ */
 export function matchesPushChannel(channel: PushChannel, post: FeedPost): boolean {
-  const cfg = parseConfig(channel);
-  if (cfg.channelSlug && cfg.channelSlug !== post.channel_slug) return false;
+  const cfg = parseConfig(channel) as Record<string, unknown>;
+  if (cfg.channelSlug !== undefined && cfg.channelSlug !== null && cfg.channelSlug !== "") {
+    if (typeof cfg.channelSlug !== "string") return false;
+    if (cfg.channelSlug !== post.channel_slug) return false;
+  }
   if (cfg.minPrice !== undefined && cfg.minPrice !== null && cfg.minPrice !== "") {
     const minPrice = Number(cfg.minPrice);
-    // 非法值（NaN/Infinity）不能静默放过，按不匹配处理
-    if (!Number.isFinite(minPrice)) return false;
-    if (minPrice > (post.price ?? 0)) return false;
+    // 非法值（NaN/Infinity/负数）不能静默放过，按不匹配处理
+    if (!Number.isFinite(minPrice) || minPrice < 0) return false;
+    if (post.price === null || post.price === undefined) return false;
+    if (post.price < minPrice) return false;
   }
-  if (cfg.keywords) {
+  if (cfg.keywords !== undefined && cfg.keywords !== null && cfg.keywords !== "") {
+    if (typeof cfg.keywords !== "string") return false;
     const words = cfg.keywords.split(/[,，\s]+/).filter(Boolean);
     const title = post.title.toLowerCase();
     if (words.length && !words.some((w) => title.includes(w.toLowerCase()))) return false;
@@ -493,7 +775,31 @@ export async function dispatchPost(post: FeedPost) {
 
   for (const channel of channels) {
     if (!matchesPushChannel(channel, post)) continue;
-    const policy = parseChannelPolicy(parseConfig(channel));
+    // 策略配置脏到解析抛错时只让本通道记一次失败，不阻断其余通道
+    let policy: ReturnType<typeof parseChannelPolicy>;
+    try {
+      policy = parseChannelPolicy(parseConfig(channel));
+    } catch (policyErr) {
+      failed++;
+      const message = (policyErr as Error).message;
+      try {
+        await logPush({
+          channelId: channel.id,
+          postId: post.id,
+          type: channel.type,
+          status: "error",
+          detail: message,
+        });
+      } catch (logErr) {
+        console.warn(`push log 写入失败：${(logErr as Error).message}`);
+      }
+      try {
+        await bumpPushFail(channel.id, true);
+      } catch (bumpErr) {
+        console.warn(`push 失败计数写入失败：${(bumpErr as Error).message}`);
+      }
+      continue;
+    }
     if (isQuietHours(siteMinutesNow(), policy.quietStart, policy.quietEnd)) continue;
     if (policy.mergeWindowSec > 0) {
       const recent = await getRecentPushedPosts(
@@ -511,26 +817,40 @@ export async function dispatchPost(post: FeedPost) {
       }
     }
     try {
-      await sendToChannel(channel, payload, post);
+      const result = await sendToChannel(channel, payload, post);
+      if (isSilentSkipResult(result)) continue; // 全部静默跳过：不记 sent、不写 ok 日志
       sent++;
-      await logPush({
-        channelId: channel.id,
-        postId: post.id,
-        type: channel.type,
-        status: "ok",
-        detail: payload.title,
-      });
+      try {
+        await logPush({
+          channelId: channel.id,
+          postId: post.id,
+          type: channel.type,
+          status: "ok",
+          detail: payload.title,
+        });
+      } catch (logErr) {
+        // 日志写入失败不得把已送达的通道反向计成失败
+        console.warn(`push log 写入失败：${(logErr as Error).message}`);
+      }
     } catch (err) {
       failed++;
       const message = (err as Error).message;
-      await logPush({
-        channelId: channel.id,
-        postId: post.id,
-        type: channel.type,
-        status: "error",
-        detail: message,
-      });
-      await bumpPushFail(channel.id, /HTTP 4\d\d|401|403|404/.test(message));
+      try {
+        await logPush({
+          channelId: channel.id,
+          postId: post.id,
+          type: channel.type,
+          status: "error",
+          detail: message,
+        });
+      } catch (logErr) {
+        console.warn(`push log 写入失败：${(logErr as Error).message}`);
+      }
+      try {
+        await bumpPushFail(channel.id, isFatalPushError(err));
+      } catch (bumpErr) {
+        console.warn(`push 失败计数写入失败：${(bumpErr as Error).message}`);
+      }
     }
   }
 
