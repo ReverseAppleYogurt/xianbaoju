@@ -8038,3 +8038,58 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 - 38b7151 四路 workflow 全 success（CI 52891965029 / Docker 52891965008 / E2E 52891964983 / Security 52891964976）；CD 失败属瞬态探针，改动已随后代 `6c00687` 部署（`DEPLOY_OK window=96s`、锚点 `HEAD=6c00687… DEPLOYED_AT_UTC=2026-12-31T03:27:02Z`）且生产终检全绿 → 按锚点祖先关系判定放行，不重跑 CD run 52892479630。
 - 证据：`20261012125003/artifacts/cd-38b7151-20261231/`（deploy-log-excerpt.txt、queue-stale-list.txt、probe-final.txt、evidence.md）。
+
+## 一百六十、三平台官方联盟榜单采集与自动发布（官方热榜 official-rank）：京东 subUnionId 2001215、多 Agent 变异证伪与并发会话交叉发布（2026-12-31）
+
+> 背景：用户指令「现在淘宝、京东、拼多多能否直接从官方获取并形成最新 24 小时 top1 佣金的线报内容并推送到网站前端」→ 给出京粉 App 榜单截图「这种榜可以自动化拿到排名前三发布到网站吗」→「三个平台都帮我看一下，如果可以就直接实现，尽量多 agent 加速」。多角色流程：先在**生产容器内用真实凭据做只读探针**，再实现（Coder）→ 独立 Validator 变异证伪（两轮 + 生产发现修复后第三轮复核），落盘 `20261012125003/artifacts/official-rank-20261231/evidence.md` 与 `20261012125003/artifacts/agent-tasks/official-rank-20261231/`（coder-01/validator-01 契约，validate-agent-task failed=0）。实现提交 `7cc2634`（10 文件 +2528/-2），生产发现修复 `83dbca5`（JD subUnionId），部署锚点 `83dbca5`。
+
+### 160.1 结论：官方榜单接口可用，但「官方榜」≠「按佣金 top1」的现成 API
+
+- 三平台都没有「给我佣金最高的 N 个商品含我方推广链」的单一接口，能做的是 **官方榜单/选品接口取候选 → 本地按佣金比例排序取 TOP3 → 逐个调官方转链接口产出我方推广链 → 入库并挂 `post_links`**。实现落在 `src/lib/official-rank.ts`（采集/解析/排序/文案纯函数）与 `src/lib/official-rank-publish.ts`（入库/节流），频道种子 `src/lib/defaults.ts` 的 `EXTRA_CHANNELS`（slug `official-rank`「官方热榜」prefix「榜」），触发入口 `/api/worker/run`（手动 `body.officialRank` 或主通道末尾 `runOfficialRankIfDue()` 按 `OFFICIAL_RANK_INTERVAL_MIN` 默认 60 分钟节流），功能地图 `docs/features/official-rank.md`。
+- 设计不变量：只取能产出我方推广链的商品（转链失败顺延、TOP3 `rank` 连续）；排序口径=佣金比例降序（同比例按佣金金额、价格）；指纹 `official-rank|<platform>|<东八区 YYYYMMDD>|<商品键 sha1 前16>`，同指纹或同 `source_url` 非过期帖判重；24h 自动过期（`expiry_confidence=2`）；正文含推广声明且不放裸链（推广链只写 `post_links`）；**不发 `dispatchPost`**（避免每轮 TOP3 变动刷屏，是产品取舍）；标题前缀 `${listName}TOP${rank}｜` 不可截断、商品名按码点截到 120。
+- **判据**：需求是「官方榜单自动化」时，先写清「哪些字段来自官方、哪一步是本地排序」，不要把它包装成「官方认佣金排名」；找不到单一 API 不代表做不到，拆成「榜单候选 + 转链」两步即可。
+
+### 160.2 三平台实测事实（生产容器内真实凭据探针，2026-12-31）
+
+- **京东**：`jd.union.open.goods.jingfen.query`（`eliteId=129` 高佣金榜，`sortName=commissionShare`）`code=200` 返回数据，首条 `materialUrl` 是**无协议** `jingfen.jd.com/detail/<加密ID>.html`（必须 `normalizeHttps`）；`eliteId=22/129/31/40` 可用，`6/7` 报 `401` 资源位失效，`jd.union.open.goods.query` 当前账号 `403` 无权限。**踩坑（故有 83 章加密 ID 经验可直接复用）**：`jd.union.open.promotion.common.get` 对 `jingfen detail` 链 sceneId=1 即可转出 `union-click.jd.com`，无需 sceneId=2。
+- **京东成功判据两层**：网关顶层 `code=0` 不代表成功，业务码在 `getResult` 内（`code=200`）；响应缺 `code`（`null`）必须判错，不能当空榜成功（与第 150 章 19:00 日报「顶层 code=0 不代表成功」同源）。
+- **淘宝**：`taobao.tbk.dg.material.optional.upgrade`（`adzone_id` + `q` + `page_size=20`）返回 `publish_info.income_rate`（百分比）/ `income_info.commission_amount` / `coupon_share_url` / `click_url`；**网关 `sort` 参数实测不生效**（`total_sales/tk_total_sales/coupon_amount/tk_total_commi` 顺序不变），只能本地排序。多关键词默认 `纸巾,洗衣液,零食,牛奶`，关键词间隔 `TB_KEYWORD_DELAY_MS=600`，结果按 `promoUrl` 与商品 `key` 双重去重。
+- **拼多多**：`pdd.ddk.goods.recommend.get`（`channel_type=2` 实时热销榜，`pid` + `custom_parameters`）返回 `goods_sign` / `promotion_rate`（**千分比**，`90`=9%）/ `min_group_price`；`pdd.ddk.goods.promotion.url.generate` 必须带已备案 `p_id` + `custom_parameters`，**`goods_id_list` 已下线要用 `goods_sign`**，`page_size` 取值 10–100（传 3 报 50001/3000000），`channel_type=3` 需商品 id 不可用。
+- **预算**：每平台最多转链候选 `MAX_CANDIDATES_TO_LINK=4`、单次超时 `max(config.timeoutMs, 4000)`，避免叠加在主通道 `maxDuration=300` 尾部超时。
+- **判据**：官方接口字段名/单位/排序是否生效/成功码层级都必须**用真实凭据实测**，文档记忆与网关行为经常不一致；错误日志脱敏要用白名单正则把 `app_secret|app_key|secret|sign|pid|client_id|client_secret|access_token|session` 全部打码。
+
+### 160.3 生产发现：dry-run「jd status=ok 但 candidates=0」→ 容器只读诊断抓到 2001215，必须传 JD subUnionId
+
+- **现象**：`83dbca5` 尚未提交、首次在生产容器内 `POST /api/worker/run {"officialRank":{"dryRun":true}}` 时 jd `status=ok` 但 `candidates=0`，tb/pdd 正常 3 条。外层 ok 会让人以为「京东没货」。
+- **诊断**：改在容器内只读直连网关复现（`20261012125003/artifacts/official-rank-20261231/diag-jd-out2.txt`）：`jd.union.open.promotion.common.get` 只传 `pid` 返回 `code=2001215 msg=pid的第一段与您的unionId不能相同`（我方 `pid` 第一段就是 unionId）；改传 `subUnionId=official_rank`（与 `pid` 互斥，`buildPromotionParams` 既有逻辑）后返回 `code=200`、`clickHost=union-click.jd.com`。
+- **修复 `83dbca5`**：`src/lib/official-rank.ts` 新增导出 `JD_OFFICIAL_SUB_UNION_ID = "official_rank"`，京东转链只传 `subUnionId`；测试端到端断言 `promoReqs.every(r => r.subUnionId === JD_OFFICIAL_SUB_UNION_ID) && !("pid" in r)`；文档「已知坑」补齐。修复后生产 dry-run jd/tb 各 3 条 planned，真实发布 `publishedCount=6`（jd #1–#3 post 657996–657998，tb #1–#3 post 657999–658001），`/go` 302 实测三平台推广域。
+- **可迁移判据**：① 聚合结果报 `status=ok` 只说明**请求跑了**，候选数为 0 时必须进容器直连网关读**实际业务码**，不能凭代码或外层 ok 推断；② 京东联盟 `pid` 与 `subUnionId` 互斥：传 `pid` 会撞「pid 第一段与 unionId 相同」2001215，改用 `subUnionId` 归因位；③ 生产只读诊断姿势（本轮踩过）：token 用 `sudo -n awk` 从 `.env.local` 提取写入 `chmod 600` 临时 header 文件、`trap` 删除、**不打印**；`docker cp` 的文件在 `docker exec` 里可能看不到，改 `sudo -n docker exec -i "$C" sh -c 'cat > /app/data/x.mjs' < /tmp/x.mjs` 再 `node --experimental-strip-types /app/data/x.mjs`（生产镜像源码在 `/app/src`）；active 容器名/端口从 `/var/lib/xianbaoju/bluegreen.active` 取；PowerShell 里复杂远程脚本一律 base64 过 `ssh "... | base64 -d | bash"` 避免 `$`/管道被本地展开；`curl.exe` 用单引号 + `NUL`（PS 5.1 的 `$null` 会被当空串拼进 URL 报错）；临时 `/app/data/diag-*.mjs` 用完即删。
+
+### 160.4 多 Agent 与变异证伪：跨平台域名反向用例才能杀死白名单变异
+
+- 第一轮独立 Validator 做 17 个变异：12 个变红，5 个存活全部归因为**测试精度/覆盖缺口**（B1–B5）：三平台推广链白名单用例只喂了「明显非法的外站域名」，把主机校验放宽到全局白名单（如京东接受 `s.click.taobao.com`）时测试仍绿——补「全局白名单内非本平台域名」反向用例（京东拒 `s.click.taobao.com`、淘宝丢弃 `item.jd.com`、拼多多拒 `uland.taobao.com`）后才全部变红。
+- 另补：publish 模块与 worker 路由挂载点缺测试 → 新增 `tests/official-rank-publish.test.ts`（8 例，独立临时库：`register("./support/loader.mjs", import.meta.url)`、import `db.ts` 之前设 `process.env.DB_PATH`、`delete process.env.SEED_DEMO`、`closeStore()` 后删目录，仿 `tests/queries.test.ts`），覆盖 dryRun 不写库、真实发布 posts/post_links/24h/指纹、同日 duplicate 跨日重发、`runOfficialRankIfDue` 节流、全 disabled 不写 `last_run`、非法 platforms 回退、持锁 throttled、路由源码挂载断言；固定断言漏掉「缺 code 畸形响应」「淘宝多关键词去重」也一并补上。
+- 第二轮复核 6 个变异（R01–R06：三平台主机校验放宽、删路由 `runOfficialRankIfDue` 调用、`dryRun` 恒 false、`alreadyPublished` 恒 false）全红并逐字节恢复 SHA256；第三轮对 `83dbca5` 删 `subUnionId` 选项（退回只传 pid）使京东端到端用例 18 pass / 1 fail，恢复后源码 SHA256 一致。
+- **可迁移判据**：① 「白名单/主机校验」类断言必须喂**同在全局白名单但属另一平台的 URL**，只喂明显外站域名杀不死变异；② 新增纯函数模块之外，**入库与路由挂载**也必须被测试（否则删掉 worker 里的调用没有任何用例会红）；③ Validator 的全部存活变异必须逐条转成修复项或明确接受理由，并在下一轮复验（本轮 B1–B13 全部修复）。
+
+### 160.5 门禁与信任根：新增 docs/features/*.md 必须同提交刷新经验索引；scripts.test 仍不改
+
+- 新增 `docs/features/official-rank.md` + `docs/features/README.md` 索引行后，`7cc2634` 的 CI 步骤 13「经验索引门禁」红：`experience-index.mjs --check` 报「功能地图（共 15 份） vs 生成结果 共 16 份」。并行会话 `38b7151` 已在 master 上刷新了 `docs/EXPERIENCE-INDEX.md`；本会话在 worktree 生成的 `9ef49fd` 在 rebase 时被 `dropping ... patch contents already upstream` 丢弃，无冲突。
+- **判据**：任何新增/删改 `docs/features/*.md`、`docs/BUG经验录.md` 章、`docs/ci-suggestions.md` 建议的提交，**同一提交里先跑 `node scripts/experience-index.mjs --write`** 再提交 `docs/EXPERIENCE-INDEX.md`，否则 CI 步骤 13 必红；`--write` 在提交前做，不要等 CI 报红再补。
+- 测试挂载沿用既有先例：`tests/official-rank.test.ts` 经 `tests/migrations-expiry.test.ts` side-effect import；`tests/official-rank-publish.test.ts`（需独立 DB，不能与主套共享 store）追加到 `package.json` 的 `pretest` 列表（`pretest` 非 `scripts.test` 信任根；即使 #62 后 `scripts.test` 允许新增，也不主动动它）。
+- 本地门禁：专项 163/163、`npm test` 1186/1186（pretest 139/139，`npm-test2.log`）、typecheck、lint 0 error/4 既有 warn、prettier、check-test-imports、check-constraints、check-diff-scope 均 exit 0；`check-docs-structure` 仅历史 `artifact-refs` 7 处存量假红。**文档里引用证据路径用带 8 位日期的目录名（如 `20261012125003/artifacts/official-rank-20261231/`）**，`check-docs-structure` 的 artifact 正则会校验 `xianbaoju/artifacts/` 下真实存在，带日期戳才跳过，避免给存量假红再添新笔。
+
+### 160.6 并发会话交叉发布：rebase 丢弃同内容 patch、CD 重跑被窗口拒绝
+
+- 本轮实现期间另一并发会话连续往 master 推了 `38b7151`、`6cf4fc5`、`6c00687`、`f72955b`（第 157–159 章）。主仓库 `merge --ff-only` 报 diverging 失败；改在 worktree `fetch origin` → `rebase origin/master` → `push origin HEAD:refs/heads/master`（禁 force，GitHub 连接 reset 时按 playbook 重试）。rebase 自动丢弃了与上游同内容的 `9ef49fd`。
+- 首次 CD 对 `38b7151` 因验收 `CSP_RETRY attempt=1..3 code=000` → `FAIL CSP header missing` → 自动回滚（瞬态，见第 159 章）；对窗口内重跑该 run 的尝试被判定 `decision_reason=anchor_not_ancestor` 拒绝——这是**窗口防御正常工作**，不是 bug，处置是等后代提交正常 CD（`83dbca5` 的 CD `52895150841` success），不要重跑旧提交的 CD。
+- 生产终态：`.deploy-anchor HEAD=83dbca5a5ab343616678aebeaa7a4e88096a2f66 DEPLOYED_AT_UTC=2026-12-31T03:43:16Z`；`bluegreen.active=ciying-web|3000`；只读查库 `official-rank` 频道 12 帖全 `published`、`expiry_confidence=2`、`expires_at-published_at=24h`、`post_links.provider=jd/tb/pdd`、`monetizable=1`；`/p/657996`、`/c/official-rank` 200；`/go/1000195`→`union-click.jd.com`、`/go/1000198`→`uland.taobao.com`、`/go/1000011`→`mobile.yangkeduo.com`。五路 success：CI `52894739779`、Docker `52894739563`、E2E `52894739624`、Security `52894739483`、CD `52895150841`（`remote-runs-83dbca5.json`）。
+- **判据**：并发会话下提交只 `git add -- <明确路径>`；push 前先 `fetch`，落后就 `rebase origin/master` 而不是 merge/force；同内容 patch 已被上游合并时让它被丢弃；CD 失败先 `merge-base --is-ancestor <失败SHA> <已部署SHA>` 判断是否已上线，重跑被 `anchor_not_ancestor` 拒绝就停手。
+
+### 160.7 残量与待人类/待观察
+
+- **JD 归因位口径**：官方热榜统一 `subUnionId=official_rank`（固定常量，不分日期）；`jd-orders` 只识别 `post_<正整数>`，订单汇总里显示（无归因）。若需按帖/按天核对佣金，要扩展订单归因解析或在 `subUnionId` 里带日期（受联盟长度限制待验证）。
+- **淘宝 `source_url` 为券链**：响应 `map_data` 未带 item id 时按设计回落 `uland.taobao.com` 推广/券链而非商品直链（`/go` 跳转正常）。
+- **动态库存**：每次采集榜单商品/券链变化会产生新指纹并各自发布（仅同商品同日同指纹或未过期同 `source_url` 才判重），每平台每小时最多 3 平台 × 3 条、24h 自动过期，属于设计取舍。
+- **未验证**：订单回传 `official_rank` 与佣金结算取决于真实成交；未向 QQ/推送通道广播（不变量）。
+- **待观察（第一次出现，未复发，不落建议单）**：`npm test` 全量并发首次跑出 1 例指纹跨日断言失败（单独跑 19/19、重跑全量 1186/1186 全绿，`npm-test.log` vs `npm-test2.log`）；怀疑与并行测试文件对 `Date` 的 mock（如 `tests/prune-noimage-exempt.test.ts` 的 `t.mock.timers.enable({ apis: ["Date"] })`）或东八区跨日边界夹具脆弱有关。**若第二次出现须落 CI 建议单**，修法是把测试夹具时间改为显式传入且远离跨日边界（不得改 `scripts.test` 信任根、不得放宽既有断言）。
