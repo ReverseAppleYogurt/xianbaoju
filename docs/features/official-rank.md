@@ -25,6 +25,9 @@
   `queries.getOfficialRankTopPicks()` 读本频道（`slug='official-rank'` + `source_name=线报局 · 官方热榜`）里京东 / 淘宝 / 拼多多各自 TOP1..TOP3 的最新已发布帖
   （标题 `TOP<n>｜` 解析名次，过期/失效/非发布/错源/错频道过滤，30s 读缓存），最多 3×3=9 条，固定平台顺序 + 名次升序，链接站内 `/p/<id>`；`hideAds` 或无可用帖返回 null。
   组件名与 props（`keyword/category/limit/rotationKey/hideAds`）沿用不变以兼容四页挂载契约（`tests/seo-geo.test.ts`）。
+  **缩略图不显示**（2026-12-31 用户指令）：实测上游原图 18 KB–1 MB/张（京东 PNG 最大 1 MB，9 张约 2.3 MB），
+  `/api/img` 代理不缩放、服务端零缓存、浏览器仅 10 分钟强缓存，纯展示位不值得这份流量与回源开销，只渲染文字行；
+  回归护栏见 `tests/official-rank-publish.test.ts` 组件契约（`<img>` / `imgProxyUrl` 出现即红）。
 
 ## 命令
 
@@ -62,7 +65,7 @@ echo '{"officialRank":{"dryRun":true}}' | curl -fsS -X POST -H @"$HDR" -H 'conte
 6. **不发推送**：榜单采集不调用 `dispatchPost`，避免每轮 TOP3 变化刷屏。
 7. **标题 ≤120 码点且前缀不可截断**：`${listName}TOP${rank}｜` 保留（示例「京东热销榜TOP1｜…」），商品名按码点截断补 `…`（`buildOfficialRankTitle` 用例）。
 8. **不新增定时任务/不改 `scripts.test` 信任根**：复用 `/api/worker/run` 主通道节流调用；`tests/official-rank.test.ts` 经 `tests/migrations-expiry.test.ts` side-effect import 挂入 `npm test`，`tests/official-rank-publish.test.ts`（独立临时库）追加到 `package.json` 的 `pretest` 列表。
-9. **站内展示位只读官方热榜最新 TOP1..TOP3**：`getOfficialRankTopPicks` 按 `platform` 与标题 `TOP<n>｜` 名次分组，同平台同名次取 `published_at/id` 倒序首条（去重窗口内被跳过的名次由上一批兜底）；不展示佣金比例、不写库、不触发采集；组件名 `TbMaterialPicks` 与四页 props 不变，`hideAds=1` 或无可用帖时零输出。
+9. **站内展示位只读官方热榜最新 TOP1..TOP3**：`getOfficialRankTopPicks` 按 `platform` 与标题 `TOP<n>｜` 名次分组，同平台同名次取 `published_at/id` 倒序首条（去重窗口内被跳过的名次由上一批兜底）；不展示佣金比例、不展示缩略图（2026-12-31 用户指令，原图 18 KB–1 MB/张不值得展示位流量）、不写库、不触发采集；组件名 `TbMaterialPicks` 与四页 props 不变，`hideAds=1` 或无可用帖时零输出。
 
 ## 已知坑
 

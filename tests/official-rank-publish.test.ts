@@ -787,3 +787,20 @@ test("TbMaterialPicks 组件契约：渲染官方热榜 TOP3 站内帖链接，�
   assert.equal(source.includes("相关好物 · 广告"), false, "旧广告位标题必须移除");
   assert.equal(source.includes("/link/"), false, "不得再产出物料 /link/ 广告跳转");
 });
+
+test("TbMaterialPicks 组件契约：缩略图不显示（2026-12-31 用户指令，纯文字行）", () => {
+  const source = fs.readFileSync(
+    new URL("../src/components/tb-material-picks.tsx", import.meta.url),
+    "utf8"
+  );
+  assert.equal(
+    source.includes("<img"),
+    false,
+    "热销位不得渲染 <img>：上游原图 18 KB–1 MB/张，/api/img 不缩放且服务端零缓存，展示位不值得这份流量"
+  );
+  assert.equal(
+    source.includes("imgProxyUrl"),
+    false,
+    "热销位不得经 imgProxyUrl 生成代理图 URL（回归即重新引入未缩放原图流量）"
+  );
+});

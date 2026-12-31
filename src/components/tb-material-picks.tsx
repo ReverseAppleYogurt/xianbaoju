@@ -1,7 +1,5 @@
 import Link from "next/link";
 
-import { canOptimize } from "@/lib/image-hosts";
-import { imgProxyUrl } from "@/lib/img-proxy";
 import { getOfficialRankTopPicks } from "@/lib/queries";
 
 /**
@@ -16,6 +14,10 @@ import { getOfficialRankTopPicks } from "@/lib/queries";
  * 仅为兼容保留，不再参与取数（广告文案与淘宝物料请求已移除）。
  *
  * hideAds 为真或无可用帖子时返回 null（零输出）。
+ *
+ * 2026-12-31 用户指令：缩略图不显示。实测上游原图 18 KB–1 MB/张（京东 PNG 最大 1 MB，
+ * 9 张合计约 2.3 MB），而 /api/img 代理不缩放、服务端零缓存、浏览器仅 10 分钟强缓存，
+ * 纯展示位不值得吃这份流量与回源开销，故只保留文字行。
  */
 type TbMaterialPicksProps = {
   keyword: string;
@@ -40,30 +42,9 @@ export default async function TbMaterialPicks({ hideAds = false }: TbMaterialPic
       </div>
       <ul className="rank-list">
         {picks.map((pick) => {
-          // CSP 是 img-src 'self'，不能直连站外图床；仅白名单图床经同源 /api/img 代理输出缩略图。
-          const thumb = pick.image && canOptimize(pick.image) ? imgProxyUrl(pick.image) : "";
           return (
             <li key={pick.id}>
               <Link href={`/p/${pick.id}`}>
-                {thumb ? (
-                  // eslint-disable-next-line @next/next/no-img-element
-                  <img
-                    src={thumb}
-                    alt=""
-                    width={48}
-                    height={48}
-                    loading="lazy"
-                    decoding="async"
-                    referrerPolicy="no-referrer"
-                    style={{
-                      width: 48,
-                      height: 48,
-                      objectFit: "cover",
-                      borderRadius: 6,
-                      flex: "0 0 48px",
-                    }}
-                  />
-                ) : null}
                 <span className="rank-title">{pick.title}</span>
                 <span className="rank-hot">
                   {pick.price !== null ? `¥${pick.price}` : "查看详情"}
