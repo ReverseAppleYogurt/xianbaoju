@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 
-import { contactChannels } from "@/lib/contact-channels";
+import { contactChannels, groupQrImageSrc, isSameOriginGroupQr } from "@/lib/contact-channels";
+import { imgProxyUrl } from "@/lib/img-proxy";
 import {
   CONTACT_EMAIL,
   GROUP_NUMBER,
+  GROUP_QR_IMAGE,
   GROUP_QR_URL,
   ICP_NUMBER,
   ICP_QUERY_URL,
@@ -41,6 +43,10 @@ export default function AboutPage() {
   });
   const emailChannel = channels.find((channel) => channel.kind === "email");
   const extraChannels = channels.filter((channel) => channel.kind !== "email");
+  // 入群二维码与首页/加群页同口径：同源直出，外链走 /api/img 签名代理
+  const groupNumberChannel = channels.find((channel) => channel.kind === "group");
+  const qrSource = groupQrImageSrc(GROUP_QR_IMAGE);
+  const qrSrc = !qrSource ? null : isSameOriginGroupQr(qrSource) ? qrSource : imgProxyUrl(qrSource);
 
   return (
     <>
@@ -152,6 +158,14 @@ export default function AboutPage() {
               </span>
             ))}
           </p>
+        ) : null}
+        {qrSrc ? (
+          <div className="share-qr">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={qrSrc} alt="线报局 QQ 群加群二维码" width={160} height={160} loading="lazy" />
+            <span>手机 QQ 扫一扫进群{groupNumberChannel ? `（群号 ${groupNumberChannel.value}）` : ""}</span>
+            <Link href="/about/group">查看加群须知 →</Link>
+          </div>
         ) : null}
 
         <h2 id="tech" style={{ fontSize: 15, margin: "22px 0 8px" }}>
