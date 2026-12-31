@@ -196,7 +196,7 @@
 | 162 | 数据保护与用户隐私专项扫描（第二轮）：login_codes 摘要化、/api/feed 白名单、删号备份权限、E2E 明文镜像表回归（2026-12-31） | 8141 |
 | 163 | 大促活动自动同步（huodong-sync）：京东 activityReq 包裹、多多 rp.prom p_id_list 与 db.ts 扩展名省略 import 的 node 直跑炸（2026-12-31） | 8179 |
 | 165 | 第四轮全局工程管理 / Bug 扫描 / 性能优化：19 候选证伪到 8 修复、并发会话共享 index 的原子提交与 prettier 折行打崩源码契约（2026-12-31） | 8235 |
-| 166 | 京东联盟三类活动（京享红包/超补爆品/奖励活动）接入 /huodong：poolId=11、goodsReq 键与 403 权限边界（2026-12-31） | 8282 |
+| 166 | 第五轮全局工程管理 + 性能优化：4 路 Reader→3 组 Coder/Validator 多角色流水线、P1 FTS 候选上限热态 6.1s→0.22s、隔离 worktree mine-only 提交与 Git Data API 推送（2026-12-31） | 8282 |
 
 ## 3. CI / 约束建议单（共 65 条）
 

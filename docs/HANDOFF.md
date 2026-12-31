@@ -32,18 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=0461d11 branch=master generated=2026-12-31T08:13:18.936Z -->
-- 采集时间：`2026-12-31T08:13:18.936Z`
-- 采集时 HEAD：`0461d11`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
-- 工作树：35 个改动（M .gitignore、 M deploy/scheduled-deploy.sh、MM docs/BUG经验录.md、MM docs/EXPERIENCE-INDEX.md、MM docs/ci-suggestions.md、 M docs/features/README.md、 M package.json、MM scripts/affiliate-backfill.mjs …）
-- 本地最新验证：`artifacts/verify-20261231-103951.json` mode=`quick` ok=`false` commit=`05006ec`；失败步骤：format(1)
+<!-- head=223a000 branch=docs-166 generated=2026-12-31T08:25:48.258Z -->
+- 采集时间：`2026-12-31T08:25:48.258Z`
+- 采集时 HEAD：`223a000`（分支 `docs-166`，上游 `origin/master`，ahead 0 / behind 1）
+- 工作树：2 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md）
+- 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
+  - `223a000` 2026-12-31 08:21:58 +0000 docs(experience): chapter 164 official-rank copy overhaul + suggestion #65 - BUG经验录 第164章（164.1-164.6）：文案改版口径、回填脚本、FTS 触发器坑复发（21.2 第二次→#65）、生产回填 matched=45/changed=36 与线上验证、多会话暂存区冲突恢复 - ci-suggestions #65：独立写库脚本必注册 FTS 自定义函数 - experience-index/handoff --write 刷新（165 章/65 条建议，HEAD 锚点对齐）
+  - `47973d2` 2026-12-31 07:56:49 +0000 perf(eng): global engineering/performance round - FTS search candidate cap, click transaction, batched prune, parallel push dispatch, feed visibility gating, indexes, huodong lock+persist - queries.ts: searchByFts adds SEARCH_FTS_CANDIDATE_CAP=2000 (materialized CTE ordered by score, COUNT+items share capped CTE; wide-token queries no longer materialize full hit sets; total = candidate-set hits); trackClick wraps 5 writes in one transaction; pruneOldRecords batches link_clicks deletes (10k/batch); getStats cache TTL 10s->60s - schema.ts POST_DEFAULTS_INDEX_SQL: +idx_posts_platform (partial), +idx_push_logs_channel_time - push.ts dispatchPost: per-channel sends via Promise.allSettled with identical per-channel accounting; push_channel_ms in logs - feed.tsx: visibilitychange gating (hidden stops SSE+polling, visible resumes with refresh) - huodong-sync.ts: runHuodongSyncIfDue tryLock + finally release, throttled result shape, last_run persisted to channels_meta (dry-run never writes, matches official_rank) - hygiene: delete dead poc-better-sqlite3.mjs, dedupe .gitignore Playwright block, features README version line - tests: eng-perf-queries/index-push/web-huodong mounted in scripts.test (additions only) Evidence: artifacts/eng-perf-20261231/ (baseline TTFB: /search wide-hit 6.1s pre-fix); contracts artifacts/agent-tasks/eng-perf-20261231/ 6/6 OK; 3 validators PASS with mutation falsification
   - `0461d11` 2026-12-31 15:45:14 +0800 feat(huodong): 京东三类活动接入 /huodong（京享红包/超补爆品/奖励活动人工通道）
   - `fa6b2fa` 2026-12-31 15:33:24 +0800 docs(experience): chapter 165 第四轮全局工程管理/Bug 扫描/性能优化（8 项修复 + 原子提交技法）+ 建议单 #66 + index/handoff refresh
   - `63faf0a` 2026-12-31 15:28:01 +0800 fix(global-audit): 2026-12-31 全局扫描修复（5 路 Reader + 3 组 Coder/Validator）
-  - `d89fb61` 2026-12-31 07:26:47 +0000 fix(official-rank): register FTS functions before backfill --apply posts_fts_au trigger calls cjk_tokens(); unregistered connection made the production --apply fail (BUG经验录 21.2 recurrence inside this feature). Register registerFtsFunctions(new SqlJsCompat(db)) when apply; self-test gains 4 cases proving unregistered apply throws+rolls back and registered apply syncs posts_fts (29/29).
-  - `359c254` 2026-12-31 06:53:48 +0000 fix(official-rank): copy overhaul per user directive 2026-12-31 - rename lists: 高佣->热销 (京东热销榜/淘宝热销精选/拼多多热销榜) - drop commission line and affiliate disclosure line from content - append direct link line (直达链接：) to each item - backfill script for existing posts (dry-run default, --apply, self-test 25/25) - tests: prefix assertions flipped, commission/disclosure negative asserts
-- 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->

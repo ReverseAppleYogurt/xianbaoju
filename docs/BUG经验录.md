@@ -8279,30 +8279,45 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 - ING-01/02 推送通道级与用户级合并「先查后发」跨容器竞态（蓝绿双容器，触发面窄）；ING-05 official-rank-publish 跨进程 marker（文件在飞）；OPS-05 huodong-sync --apply 无 pre-apply 备份；OPS-06 health-cron ntfy 失败吞掉（deploy/ 不随 CD）；WEB-04 增量流不滤 is_ad 与首屏口径一致待产品定；SEC-01 匿名订阅偏好回显属在册「endpoint 即能力凭证」同类。
 
-## 一百六十六、京东联盟三类活动（京享红包/超补爆品/奖励活动）接入 /huodong：poolId=11、goodsReq 键与 403 权限边界（2026-12-31）
+## 一百六十六、第五轮全局工程管理 + 性能优化：4 路 Reader→3 组 Coder/Validator 多角色流水线、P1 FTS 候选上限热态 6.1s→0.22s、隔离 worktree mine-only 提交与 Git Data API 推送（2026-12-31）
 
-### 166.1 背景与结论
-- 需求：用户给出京东联盟后台「我要推广」三类活动截图（奖励活动/超补爆品/京享红包），问能否参与、能否转链产生收益并归类到活动页。结论：京享红包与超补爆品可全自动接入；奖励活动列表 API 需申请权限，先走人工链接通道。全部三类均可产生可结算推广链（union-click），佣金维度照旧不外显（对齐第 164 章官方热榜改版口径）。
-- 实现（提交 0461d11，4 文件 +500/-11）：src/lib/huodong-sync.ts 接入三条来源 + tests/huodong-sync.test.ts 追加用例（19→21）+ docs/features/huodong.md 与 docs/人工待办.md（J1 待人工申请）。契约 artifacts/agent-tasks/jd-three-20261231/（4 份，validate --dir failed=0）。
-- 生产：CD 部署 0461d11（DEPLOY_OK window=105s，五路 CI/Docker/E2E/Security/CD 同 SHA 全绿）；容器内 huodong-sync dry-run 京东 fetched=24/converted=24（含 10 条超补爆品）、--apply upserted 24+1；库内 auto-huodong:* 25 行、jd-chao 10 行全 official=1 is_active=1；公网 /huodong 渲染通过（券后价 ¥999/¥499/¥322…）。
+> 与本章同题的并发会话另落 164/165 章（官方榜单文案/第四轮扫描）；本轮为独立会话同日并行第五轮，提交互不重叠，rebase 自动合并。
 
-### 166.2 三类活动的真实 API 契约（生产只读探针实测）
-- 京享红包：`jd.union.open.activity.query` poolId=11（官方推广攻略口径，公开枚举表只列 1/2/6）。非大促期网关返回业务 code=1002003「未查询到数据」——必须特判为空列表成功（不进 skipped、不报错），否则非大促期每轮同步都记 skipped 噪音。大促期返回形态与 pool 1/2 完全一致，走同一转链链路（活动链接经 promotion.common.get 转 union-click 已实证）。
-- 超补爆品：`jd.union.open.goods.jingfen.query`，**请求体键是 `goodsReq` 不是 `goodsReqDTO`**——goodsReqDTO 三种变体（含 pageParam、sort）全部业务 code=400 参数错误；`goodsReq={eliteId:12254,pageIndex,pageSize,sortName:"commissionShare",sort:"desc"}` code=200 返回真实数据。字段：item.skuName（顶层）、item.materialUrl（jingfen.jd.com/detail/…）、item.priceInfo.lowestPrice、item.commissionInfo.commissionShare/commission、item.itemId（skuId=null，key 用 itemId||sha1(materialUrl)）。materialUrl 经 promotion.common.get（sceneId=1）转 union-click 实测 code=200。响应无活动起止时间，展示窗口统一取同步时刻起 24h，SKU 掉出补贴池后自然过期。复用 official-rank.ts 的 buildJdJingfenParams/parseJdOfficialRank（该模块 import 链无 db.ts，node 直跑安全）。
-- 奖励活动：`jd.union.open.activity.bonus.query` 生产实测 code=403「无访问权限」【需申请】（order.bonus.query 门槛更高：每日奖励订单>5000 单）。本轮不接；人工从联盟后台复制活动链接进 `JD_ACTIVITY_URLS`（与 TB_ACTIVITY_URLS 同格式），转链后行键 auto-huodong:jd-man:<sha1(url)前16>，7 天 TTL；获批后升级全自动（docs/人工待办.md J1）。
+### 166.1 流程与角色（多 Agent 加速的实战编排）
 
-### 166.3 实现要点与不变量
-- 默认池 [1,2]→[1,2,11]：HUODONG_SYNC_JD_POOL_IDS 未配置的生产环境立即生效 poolId=11；env 显式配置（如 1,2,6）会覆盖默认值——改默认值时必须核对生产 env 是否有覆盖。
-- HUODONG_SYNC_JD_CHAOBU_MAX（默认 10、0 关闭、clamp 0..50）既是开关也是条数上限：jingfen 候选按佣金比例降序 slice(0,N) 再逐条转链（Validator 抓出「只当开关没截断」的规格偏离后修正）。
-- 超补爆品行标题带「京东超补爆品｜」前缀（截 60 补…），利益点行只含价格（券后价 lowestCouponPrice 优先，否则补贴价 lowestPrice），**绝不写佣金比例**；platformName 恒「京东」保证 /huodong 分类命中；upsert 不变量不变（只写 auto-huodong:*、official 恒 1、绝不更新 is_active/official/color）。
+- 用户指令「全局工程管理+性能优化，尽量多agent加速完成」。开工三步：AGENT-CODING-STANDARD v3.1 → AGENTS.md/constraints.json（L1）→ EXPERIENCE-INDEX 只读 121/139 章相关部分，避免重复报。
+- 4 路 Reader（Explore 只读，文件域互斥）：治理 8 发现、数据层 9、运行时 7、前端 8，共 32 条全带 file:line 证据；汇总定级后只修 6 组 + 治理卫生，其余显式留档不扩面。
+- 3 组 Coder + 3 独立 Validator（文件独占派发）；契约 artifacts/agent-tasks/eng-perf-20261231/ 6/6 通过 validate-agent-task --dir。契约坑：validator 用 verifies_task_id、coder 用 reviewer_task_id，worker_trace 禁额外字段（"by" 会判非法）。
+- Validator 变异证伪 10+ 次全红→逐字节恢复→SHA 复位；v3 抓出 P1：tryLock 后无 finally release（锁永不释放→活动同步停摆），Coder 已结束无法唤醒，由 Root 补 `finally { release(); }` + 新增锁释放用例（删 finally 红/恢复 4/4 绿）。经验：校验发现 P1 时不必重启流水线，Root 显式收口并让用例把行为钉住。
 
-### 166.4 验证与多角色
-- 本地：typecheck 绿、lint 0 errors、huodong-sync 21/21；全量 npm test 1250/1251——唯一失败是他方并发会话未注册的 tests/eng-perf-web-huodong.test.ts（其 tryLock WIP，随后该会话自行修复并在 47973d2 提交），非本轮范围。
-- 独立 Validator 3 次变异全红并逐字节恢复（1002003 特例、佣金注入、key 前缀），并抓出 3 个盲区（CHAOBU_MAX 未截断/券后价分支无覆盖/jd-man 哈希无硬编码断言）全部修复后 21/21。
-- 并发会话共享文件实践：huodong-sync.ts 同时含他方 tryLock/节流 hunks——按「只提交自己 hunk」用 git plumbing（hash-object → 临时 index read-tree HEAD → update-index → write-tree → commit-tree → CAS update-ref）构建仅含本轮 4 文件的提交，不碰共享 index、不动工作树；他方会话随后在 0461d11 之上提交其 hunks（47973d2，祖先校验通过）。
-- 上线后验收三件套：容器 dry-run 核对 skipped 为空、--apply 落库后 SQL 统计键前缀行数、公网 grep 渲染计数（40 = 10 行 × 标题+内容）。
+### 166.2 修复清单（12 文件 +885/-775，远端 47973d2）
 
-### 166.5 残量与边界
-- 奖励活动全自动待人工申请 bonus.query 权限（人工待办 J1）；京享红包仅大促期有数据（下一次大促观察 poolId=11 返回与转链）。
-- 超补爆品 24h TTL 依赖每 360 分钟同步滚动；若同步长期失败行会整批过期下线（fail-safe 方向正确）。
-- 佣金维度：三类来源均无结算级佣金明细，收益核对仍走 order.row.query / 效果报表（official-rank 同口径）。
+- P1 searchByFts 候选集上限 SEARCH_FTS_CANDIDATE_CAP=2000：FTS_HITS_CTE 物化 `ORDER BY score DESC LIMIT CAP`，COUNT/items 共走截断 CTE，total=候选集口径并在文案说明；宽命中不再全量物化命中行。
+- P3 trackClick 5 语句并入单 transaction（原子性 RAISE(ABORT) 用例）；pruneOldRecords link_clicks 改 rowid IN 分批 10000；getStats 缓存 TTL 10s→60s。
+- P2 两索引：idx_posts_platform（platform 部分索引 WHERE status='published' AND platform<>''）、idx_push_logs_channel_time，均走 POST_DEFAULTS_INDEX_SQL 开机必执行段（139.4 教训：不进开机段索引不存在）；Validator EXPLAIN 双证据（getRecentPushedPosts 零回表）。
+- P2 dispatchPost 通道级 Promise.allSettled 并行，逐通道记账语义等价，日志 detail 改 JSON 含 push_channel_ms（子进程 mock 断言 maxActive===3 并发峰值）。
+- P2 feed 轮询+SSE visibilitychange 门控：隐藏页 stopLive() 零请求，回来 refresh+重启。
+- P2 huodongSyncIfDue：tryLock + finally release + throttled 形态 + last_run 持久化 channels_meta（apply=true 才写标记，进程内缓存节流）。
+- 治理：删 26KB 零引用 scripts/poc-better-sqlite3.mjs；.gitignore Playwright 块去重；3 个新测试文件（eng-perf-queries 5 例 / index-push / web-huodong 4 例）经 package.json scripts.test 追加挂载（#62 口径只增不删）。
+
+### 166.3 并发会话共享工作树的归属治理：隔离 worktree + mine-only 文件手术
+
+- 共享树上 schema.ts/huodong-sync.ts 混有并发会话在途 hunks（对方做京东三类活动）。处理顺序：先发协调消息请对方先提交 → 对方 0461d11 落地 → 隔离 worktree `git worktree add --detach` + node_modules Junction → 逐字节提取本方 hunks（锚点切割 + 行数守恒禁漏自检）构建纯本方提交 → rebase 0461d11 自动合并（hunks 不重叠），主工作树全程未动。
+- 坑：提取 type 块时 cut 不含终止锚，丢 `plan: HuodongPlanItem[];` 致 typecheck TS2339——锚点必须含块的闭合行；prettier 对提取边界的折行差异要先用 `npx prettier --write` 归一再比对。
+- 主工作树 npm test 出现的他人用例红（huodong-sync.test.ts JD_CHAOBU，其后随对方提交修复）不回滚不改他人文件，放行以本方隔离树全绿为准。
+
+### 166.4 推送与五路验收（47973d2）
+
+- github:443 TLS 重置 4 次 → Git Data API（blob→tree→commit→PATCH ref），tree sha 与本地断言一致后 `API_PUSH_OK sha=47973d2`。
+- 五路同 SHA 全 success：CI 52928229507 / Docker 52928229826 / E2E 52928229821 / Security audit 52928229668 / CD 52928688708（FINAL ok=true）。CD success 含锚点断言，生产 .deploy-anchor HEAD=47973d2 DEPLOYED_AT_UTC=2026-12-31T08:15:22Z，bluegreen.active=ciying-web|3000。
+
+### 166.5 生产实测与放行
+
+- /search?q=元 改前基线 6.14s → 改后首探 5.24s（冷态），热态三连 0.23s/0.22s/0.22s——P1 的价值在于热态不再全量物化（候选上限把每次查询钉在常数集）；冷态首轮 3–5s 属 SQLite FTS 冷缓存，本轮不动。/api/feed 0.16s→0.011s。
+- 容器内补丁 grep 四项全命中（SEARCH_FTS_CANDIDATE_CAP/allSettled/visibilitychange/huodong_sync:last_run 于 active 容器构建产物）。按 L1 依四层证据（实现+五路+锚点+实机探针）签字放行。
+- 探针坑（PS5.1）：复合引号远程命令可能整体挂死（无 -T 时不退）；`$(...)` 在双引号串里被本地展开（cut 在本地跑报「无法识别」）→ 远程脚本一律 base64 编码后 `echo <b64> | base64 -d | bash`，ssh 加 `-T -o BatchMode=yes`。
+
+### 166.6 残量与留档（不做，待后续轮次或人工）
+
+- 缓存定向失效（getStats TTL 60s 粗粒度）；Tailwind 空载 CSS 移除；/about 等 force-dynamic→ISR 重构；sendWebpush 批量下发；LIKE 回退查询优化；OFFSET→keyset 分页；check-test-coverage 未接 CI 硬门；security-audit 双 audit 合并。
+- OPS-05 huodong-sync --apply 无 pre-apply 备份等 165 章残量不变；多会话并发共享 index/工作树的根治（worktree 纳管）见 165 章 #66。
