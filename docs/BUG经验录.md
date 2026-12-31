@@ -8605,3 +8605,43 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - ④ node --test 对 TS 测试文件是同进程顺序执行（共享 globalThis 与模块注册表）：测试文件里「设 env 后 import db」只对进程内第一个文件生效，模块常量（如 db.ts DB_PATH）会被第一个 import 的文件定格——跨文件隔离必须依赖动态读取（createStore 时解析）或测试完全绕开全局单例（本文件刻意不 import db.ts）。
 - ⑤ 测试基建的 rm+reopen 隔离模式存在「debounce checkpoint 幽灵写回」竞态：freshDb 类辅助函数要「关库→删库→重开→验证空→重试」，用验证替假设，只加断言不删断言。
 - ⑥ 恢复章节用「以最新 master blob 为底 + 丢失块的连续尾部追加」而不是 checkout 旧文件——后者会把旧版其他内容一起带回；两路并发各自恢复并重编号时，后推方应以已推送方的编号为准顺延（本次 174）。
+## 一百七十五、QQ 最低价日报改发帖子正文双链：/go 直跳联盟的「没跳网站内容」错觉与 deploy/ 先行安装（2026-12-31 用户指令）
+
+### 175.1 报障与定界
+
+- 用户报：日报「盼盼薯片/薯条 京东特价领 领福黛拍 0.01元 https://xianbaoju.com/go/1006430」在 QQ 里点开「没有跳转网站内容」。
+- 定界先证伪「本站故障」：`/go/1006430` 服务端 302 正常，nginx 当日 9 次命中全 302，其中 20:21:11 是 QQ 内核 UA（QQEX/9.9.37 QQWebContentView）真实点击；联盟二段跳 union-click/jdc → jda → `pro.m.jd.com/mall/active/…`「京东特价」会场页 200/316KB 无「活动已结束」；`post_links 1006430`（provider=jd、is_broken=0、raw_url=`https://u.jd.com/tSMQvga` 与 content 内 1️⃣ 链接逐字一致）全部健康。
+- 根因是**设计口径**：112 章定的「能发 /go 就不发 /p/」，日报直跳联盟链。用户点开看到京东会场而非线报局内容，产生「链接坏了/没跳内容」错觉。当日用户拍板改版：**直接发帖子正文（分步领取格式）+ 末尾原文链接**。
+
+### 175.2 改版口径（人类 2026-12-31 授权）
+
+- 消息 = 帖子 content，其中**可转 raw_url 字面替换为 `${site}/go/{linkId}`**（佣金归我方，112 章不变量不松动）；不可转链接（如 lives.jd.com 会场，带上游 sharer 参数）原样保留；末尾追加一行 `原文链接 ${site}/p/{postId}`。
+- content 为空或超 1000 码点时**整条回落**旧两段式（标题 + /go + 原文链接行），不做截断——截断会把链接截坏。
+- 生产实例（661691）：content 的 `u.jd.com/tSMQvga` 被换成 `xianbaoju.com/go/1006430`，`lives.jd.com` 保留，末尾 `原文链接 …/p/661691`，与用户样例逐字一致。
+
+### 175.3 实现落点
+
+- `src/lib/qq-notify.ts`：新增 `buildLowPriceContentMessage(content, siteUrl, postId, links)` 纯函数（siteUrl 校验与 buildLowPriceMessage 逐字同口径；rawUrl 长度降序防前缀遮蔽；非法 siteUrl/postId/rawUrl/linkId 跳过；`\r\n` 归一、删控制字符保 emoji、按码点计长）；`buildLowPriceMessage` 加可选 postId 追加原文链接行。
+- `deploy/low-price-digest/send-low-price-digest.mjs`：选品后补一次该帖 `provider<>'' AND is_broken=0` 链接行查询；`message = 正文模式 || fallback`；dry-run 日志加 `正文模式=content|fallback`；幂等占位/候选 SQL 零改动。
+- `tests/qq-notify.test.ts` 34/34：9 类新单测 + fallback e2e；唯一既有断言更新是夹具补 content 后的全等串（语义等价、留痕「2026-12-31 人类授权改版」）。
+- 契约：`artifacts/agent-tasks/qq-digest-link-20261231/` 2 份 failed=0；Validator 4 变异（替换短路/删原文链接行/删超长守卫/fallback 不传 postId）全红、SHA256 逐字节恢复回绿。
+
+### 175.4 验证与部署
+
+- 本地：verify:constraints PASS；format:check/lint/typecheck exit 0。
+- CI 一次红（78c6393 step15 format:check，tests 未过 prettier）→ `npx.cmd prettier --write` 修复提交 1f978c1，无行为变更；1f978c1 五路全绿（CI 52969328784 / Docker 52969328822 / E2E 52969328806 / Security 52969328810 / CD 52969940143），生产锚点 HEAD=1f978c1 DEPLOYED_AT_UTC=2026-12-31T13:14:39Z，active=ciying-web-g:3001，health=200。
+- **deploy/ 先行安装**（112.5 坑第三次在场）：CD 不打包 `deploy/`、镜像构建从宿主复制，因此 scp → 备份 `.deploy-backup/20261231-qqdigest/low-price-digest/` → `install -D -m 644` **赶在 CD rebuild 之前**装好宿主脚本（sha256 f3d89ebd…FF87 与 Validator 基线一致）；CD 部署后容器内 `grep 正文模式=` 命中、dry-run `正文模式=content`、待发消息含 `/go/1007853` + `原文链接 …/p/662537`。
+
+### 175.5 可迁移判据
+
+1. 外发链接「点开没有内容」类报障，先查 nginx 日志确认点击是否到达、302 是否放行，再追联盟跳转链，最后才怀疑代码；本站 302 放行即出站，后续是腾讯/京东侧行为。
+2. 「佣金优先直跳联盟」与「群友要看内容」不冲突：正文双链 = 内容正文（可转链接换我方 /go）+ 原文链接附录；**能替换的必须替换**，否则佣金归上游 sharer。
+3. 截断式长度控制对含链接文本是假安全：超长整条回落比截断安全。
+4. 字面替换 raw_url 时按长度降序再替换，防前缀串互相遮蔽（`u.jd.com/t` vs `u.jd.com/tSMQvga`）。
+5. deploy/ 改动在 CD 触发前装宿主，可与 CD rebuild 同轮生效；CD 之后补装则容器里还是旧脚本，必须再手动 rebuild。
+
+### 175.6 残量
+
+- content 内不可转链接（lives.jd.com 等）原样保留，点击佣金归上游；扩京东万能转链白名单未做。
+- 真发路径日志不区分正文/回退模式（沿用基线日志口径）。
+- 未向真实 QQ 群发测试消息；验收以容器 dry-run 为准（112.6 口径）。
