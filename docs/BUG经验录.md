@@ -8047,6 +8047,15 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 38b7151 四路 workflow 全 success（CI 52891965029 / Docker 52891965008 / E2E 52891964983 / Security 52891964976）；CD 失败属瞬态探针，改动已随后代 `6c00687` 部署（`DEPLOY_OK window=96s`、锚点 `HEAD=6c00687… DEPLOYED_AT_UTC=2026-12-31T03:27:02Z`）且生产终检全绿 → 按锚点祖先关系判定放行，不重跑 CD run 52892479630。
 - 证据：`20261012125003/artifacts/cd-38b7151-20261231/`（deploy-log-excerpt.txt、queue-stale-list.txt、probe-final.txt、evidence.md）。
 
+### 159.5 #63 fix 轮次补记：线上实测抓条件 B 死路、fail-open 归位与 append-only 门禁首次实战（2026-12-31 纯追加）
+
+- **实现与修复链**：`2e08a05`（cron 锚点守卫 + rollback 清 queue + CD `--window` 反向祖先探测 skip，五路 success CI 52905467959/Docker 52905468010/E2E 52905467943/Security 52905467893/CD 52905940313）→ fix2+fix3 `6267624`（五路 success CI 52957039470/Docker 52957039501/E2E 52957039419/Security 52957039493/CD 52957456670，CD 部署锚点 6267624）。
+- **线上实测抓出 fix2 真 bug**：真实 `.deploy-anchor` 是单行 `HEAD=… TAG=none DEPLOYED_AT_UTC=… SOURCE=…`，`DEPLOYED_AT_UTC=` 不在行首，首装的 `sed 's/^DEPLOYED_AT_UTC=//p'` 永远解析空 → mtime 条件（条件 B）永不触发；旧祖先包夹具（323c7f6b、旧 mtime）一路穿过守卫撞 `FAIL manifest commit mismatch`。离线夹具的锚点格式与真实文件不同，Coder/Validator 双双漏过——**离线语义模拟必须用与生产逐字同格式的输入**。修复：ANCHOR_AT 改同行解析 `sed -n 's/^HEAD=.* DEPLOYED_AT_UTC=\([^ ]\{1,\}\).*/\1/p'`。
+- **fix3**：Validator 复核再测出锚点文件整体缺失时 `set -euo pipefail` 下解析赋值直接 exit 2（fail-closed，与守卫注释 fail-open 不符）→ 两条解析加 `|| true` 归位；阴性对照（去 `|| true`）复现 exit 2。
+- **修复版线上三连实测全过**（脚本 sha256 feead6cd…07F 与 Validator 基线逐字一致）：条件 A（夹具 sha==锚点 HEAD、mtime 新鲜）→ `SKIP stale package` + 隔离 `/var/lib/xianbaoju/stale-packages`；条件 B（323c7f6b 旧 mtime，修复前死路）→ SKIP+隔离；空队列 → `SKIP no package in queue`；生产锚点/active/health 不变。证据 `20261012125003/artifacts/g63-anchor-guard-20261231/`（server-live.txt、validator-report-fix2/fix3.md、coder-verify-fix2.txt、契约 2 份 validate failed=0）。
+- **append-only 门禁（#67）首次实战**：0c13ee2 的文档提交对 BUG经验录/ci-suggestions 用「替换」改了自己 1 小时前写的段落（删 4+1 行未带 `AppendOnly-Allow:` 声明）→ CI step#14 红（run 52958956664）。守则：**经验文档改动一律纯追加**；确需替换时提交信息必须声明 `AppendOnly-Allow: <path>=<n>`（declared>=actual）；本小节即纯追加补救，末章号不回退。
+- **同类事故再犯防护**：本会话曾把落后 origin 4 个提交的本地 HEAD 直接 commit（吞 66 个文件、回退并发会话改动）——未推送即发现，`reset --mixed` 撤销后改用第 164/165 章的「临时 index 原子提交」（临时 index read-tree origin/master + update-index --add 自己文件 + write-tree + commit-tree -p origin/master）重做，diff-tree 核对恰好 3 文件后才 update-ref + push。**并发会话共享工作树下，commit 前必须先 `git log origin/master..HEAD` 确认自己没有落后**。
+
 ## 一百六十、三平台官方联盟榜单采集与自动发布（官方热榜 official-rank）：京东 subUnionId 2001215、多 Agent 变异证伪与并发会话交叉发布（2026-12-31）
 
 > 背景：用户指令「现在淘宝、京东、拼多多能否直接从官方获取并形成最新 24 小时 top1 佣金的线报内容并推送到网站前端」→ 给出京粉 App 榜单截图「这种榜可以自动化拿到排名前三发布到网站吗」→「三个平台都帮我看一下，如果可以就直接实现，尽量多 agent 加速」。多角色流程：先在**生产容器内用真实凭据做只读探针**，再实现（Coder）→ 独立 Validator 变异证伪（两轮 + 生产发现修复后第三轮复核），落盘 `20261012125003/artifacts/official-rank-20261231/evidence.md` 与 `20261012125003/artifacts/agent-tasks/official-rank-20261231/`（coder-01/validator-01 契约，validate-agent-task failed=0）。实现提交 `7cc2634`（10 文件 +2528/-2），生产发现修复 `83dbca5`（JD subUnionId），部署锚点 `83dbca5`。
