@@ -931,6 +931,17 @@ test("runHuodongSyncOnce：poolId=11 1002003 视为空成功；超补爆品/人�
       (item) => item.key.startsWith("auto-huodong:jd-chao:") && item.key !== chaoA?.key
     );
     assert.ok(chaoB?.content.includes("补贴价 ¥49"), "无 lowestCouponPrice 时回落补贴价分支");
+    // 全量 plan 断言（覆盖 JD/PDD/TB 共用的 buildHuodongContent）：正文不含推广声明与佣金字样
+    for (const item of result.plan) {
+      assert.ok(
+        !item.content.includes("含推广链接"),
+        `content 不得出现含推广链接声明（key=${item.key}）`
+      );
+      assert.ok(
+        !item.content.includes("联盟佣金"),
+        `content 不得出现联盟佣金表述（key=${item.key}）`
+      );
+    }
     assert.equal(result.jd.fetched, 3, "fetched = 超补爆品 2 + 人工链接 1");
     assert.equal(result.jd.converted, 3, "converted = 超补爆品 2 + 人工链接 1");
     // 人工活动链接：auto-huodong:jd-man:<sha1(url) 前 16 位>，标题入库

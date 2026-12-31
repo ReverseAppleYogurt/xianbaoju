@@ -32,13 +32,13 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=5d7aeed branch=feat/adslot-top3-20261231 generated=2026-12-31T12:28:07.897Z -->
-- 采集时间：`2026-12-31T12:28:07.897Z`
-- 采集时 HEAD：`5d7aeed`（分支 `feat/adslot-top3-20261231`，上游 `未设置`）
-- 工作树：6 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/features/affiliate.md、 M docs/features/home.md、 M docs/features/official-rank.md、 M docs/features/post-detail.md）
+<!-- head=fd579b7 branch=HEAD generated=2026-12-31T12:41:19.590Z -->
+- 采集时间：`2026-12-31T12:41:19.590Z`
+- 采集时 HEAD：`fd579b7`（分支 `HEAD`，上游 `未设置`）
+- 工作树：5 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md、 M src/lib/huodong-sync.ts、 M tests/huodong-sync.test.ts）
 - 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
-  - `5d7aeed` 2026-12-31 20:24:22 +0800 feat(adslot): replace Taobao material ad block with three-platform official-rank TOP3 posts
+  - `fd579b7` 2026-12-31 12:28:34 +0000 feat(adslot): replace Taobao material ad block with three-platform official-rank TOP3 posts
   - `460846a` 2026-12-31 20:02:13 +0800 docs(experience): 经验索引按提交树刷新（160-166 章行号锚点同步，fix for 87505e7 CI step13）
   - `87505e7` 2026-12-31 19:51:42 +0800 docs(experience): ch159.5 pure-append addendum - #63 fix rounds and append-only first-strike lesson
   - `0c13ee2` 2026-12-31 19:46:44 +0800 docs(experience): #63 fix rounds - live-caught ANCHOR_AT parse bug, fail-open anchor-missing, server tests

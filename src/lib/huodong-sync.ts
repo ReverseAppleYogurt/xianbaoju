@@ -395,7 +395,6 @@ function buildHuodongContent(
     if (clean) lines.push(clean);
   }
   lines.push(`活动数据来自${platformName}官方接口，更新于 ${stamp(new Date(nowMs))}`);
-  lines.push("含推广链接：通过本站链接下单，本站可能获得联盟佣金；活动与价格以平台页面为准。");
   return lines.join("\n");
 }
 
