@@ -446,7 +446,13 @@ test("最低价日报：只发可结算推广链，手动真发不占用 cron �
     assert.match(manual.out, /source=manual/);
     assert.equal(sendCount, 1);
     // 群消息必须落到可结算的 /go/{linkId}，而不是 /p/{postId} 详情页。
-    assert.equal(messages[0], "线报局今日最低价：测试好货\nhttps://xianbaoju.com/go/5001");
+    // 2026-12-31 人类授权改版口径（BUG经验录：buildLowPriceMessage 可选 postId 追加原文链接行；
+    // buildLowPriceContentMessage 正文模式）不可回退：deploy/low-price-digest/send-low-price-digest.mjs
+    // 179 行恒传第 4 参 postId，两段式回落消息也必须带「原文链接」行（a2eb842 重写时误删，此断言恢复）。
+    assert.equal(
+      messages[0],
+      "线报局今日最低价：测试好货\nhttps://xianbaoju.com/go/5001\n原文链接 https://xianbaoju.com/p/319370"
+    );
     assert.match(manual.out, /linkId=5001/);
     assert.equal(hasKey(manualKey), true);
     assert.equal(hasKey(cronKey), false);

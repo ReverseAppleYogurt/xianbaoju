@@ -200,7 +200,12 @@ export function resolveOnebotConfig(
  * QQ 日报正文：链接必须是「已成功转链」的 post_links.id，生成站内 /go/{id}。
  * /go 会 302 到我方联盟推广链（带点击归因）；发 /p/{id} 只落详情页，群里点开不保证产生佣金。
  */
-export function buildLowPriceMessage(title: string, siteUrl: string, linkId: number): string {
+export function buildLowPriceMessage(
+  title: string,
+  siteUrl: string,
+  linkId: number,
+  postId?: number
+): string {
   const cleaned = String(title ?? "")
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
     .replace(/\s+/g, " ")
@@ -218,7 +223,136 @@ export function buildLowPriceMessage(title: string, siteUrl: string, linkId: num
   const goId = Number(linkId);
   if (!site || !Number.isSafeInteger(goId) || goId <= 0) return "";
 
-  return `线报局今日最低价：${safeTitle}\n${site}/go/${goId}`;
+  const base = `线报局今日最低价：${safeTitle}\n${site}/go/${goId}`;
+  // 2026-12-31 人类授权改版：传入正安全整数 postId 时在末尾追加原文链接行；不传时保持旧两段式。
+  const detailId = Number(postId);
+  if (!Number.isSafeInteger(detailId) || detailId <= 0) return base;
+  return `${base}\n原文链接 ${site}/p/${detailId}`;
+}
+
+/** 正文模式码点上限：超出交给调用方回落旧两段式，不做截断（截断会把链接截坏）。 */
+export const LOW_PRICE_CONTENT_MAX_CHARS = 1000;
+
+/**
+ * 行内 URL 边界：收紧为纯 ASCII URL 字符（RFC 3986 unreserved + reserved + %），
+ * 即字母数字与 `-._~:/?#[]@!$&'()*+,;=%`。遇到第一个非 ASCII 字符（中文/emoji/
+ * 全角 `）` 等）即截断：线报正文 URL 实际全为 ASCII，截断不改变 host（平台标签
+ * 仍正确），紧贴的中文正文得以保留；若真有含非 ASCII 的 URL 导致 host 变化或
+ * 解析失败，走下方 fail-closed 返回 ""，可见且安全。
+ * （历史上 `[^\s<>"'）)]+` 会把紧贴 URL 后的中文吞进 URL，静默删除正文文字。）
+ */
+const CONTENT_URL_PATTERN = /https?:\/\/[a-z0-9\-._~:/?#[\]@!$&'()*+,;%=]+/gi;
+
+/** 纯 URL 行：trim 后整行只是一个 URL（前后仅空白）。 */
+const PURE_URL_LINE_PATTERN = /^\s*https?:\/\/[a-z0-9\-._~:/?#[\]@!$&'()*+,;%=]+\s*$/i;
+
+/**
+ * 平台映射：按 URL host（大小写不敏感）归一到「京东/淘宝/拼多多」文案平台词。
+ * shop.sc.weibo.com 按用户 2026-12-31 示例明确指定：微博商城内的该活动商品按京东处理。
+ */
+function resolveContentPlatform(url: URL): string {
+  const host = url.hostname.toLowerCase();
+  const isSelfOrSub = (base: string) => host === base || host.endsWith(`.${base}`);
+  if (host === "shop.sc.weibo.com") return "京东";
+  if (isSelfOrSub("jd.com") || host === "3.cn" || isSelfOrSub("jd.hk")) return "京东";
+  if (isSelfOrSub("taobao.com") || isSelfOrSub("tmall.com") || isSelfOrSub("tb.cn")) return "淘宝";
+  if (isSelfOrSub("pinduoduo.com") || isSelfOrSub("yangkeduo.com")) return "拼多多";
+  return "";
+}
+
+/**
+ * 动作映射：按上下文（最近的上一个非空非纯 URL 行 + URL 所在行的文字部分）判定，
+ * 大小写不敏感、按优先级 凑 > 拍/下单/购买/买/购 > 券/卷/领/红包/🧧/薅/签到，都不命中则「打开」。
+ * 「卷」是线报里「券」的常见错别字（如用户 2026-12-31 实例「冷4.9-4卷‼」），按「券」处理。
+ */
+function resolveContentAction(context: string): string {
+  const text = context.toLowerCase();
+  if (text.includes("凑")) return "凑单";
+  if (["拍", "下单", "购买", "买", "购"].some((keyword) => text.includes(keyword))) return "下单";
+  if (["券", "卷", "领", "红包", "🧧", "薅", "签到"].some((keyword) => text.includes(keyword)))
+    return "领券";
+  return "打开";
+}
+
+/**
+ * 最低价日报正文模式（2026-12-31 二次授权改版）：直接发帖子正文（线报原文，分步领取格式），
+ * 但正文里所有 http(s) 链接一律替换成文字标签 `前往${平台}${动作}`（无平台词时
+ * `前往${动作}`），不再显示任何 URL；末尾保留唯一的 URL 行 `原文链接 ${site}/p/{postId}`
+ * （转化入口收口到原文链接 → 详情页直达按钮）。
+ * fail-closed 取舍：处理完成后若除「原文链接」行外仍残留 http(s)://（例如 URL 解析失败
+ * 被原样保留者），整条返回 "" 交调用方回落 buildLowPriceMessage 两段式，
+ * 绝不发「半标签半裸长链」的混合消息。
+ * content 为空或超 LOW_PRICE_CONTENT_MAX_CHARS 码点同样返回 ""。
+ */
+export function buildLowPriceContentMessage(
+  content: string,
+  siteUrl: string,
+  postId: number
+): string {
+  // 站点校验与 buildLowPriceMessage 完全同口径：只做原样拼接，不做 URL 编码。
+  const rawSite = String(siteUrl ?? "").trim();
+  if (!/^https?:\/\/[^\s/?#]+/i.test(rawSite) || /[\s\u0000-\u001f\u007f-\u009f?#]/.test(rawSite)) {
+    return "";
+  }
+  const site = rawSite.replace(/\/+$/, "");
+  if (!site) return "";
+
+  const detailId = Number(postId);
+  if (!Number.isSafeInteger(detailId) || detailId <= 0) return "";
+
+  const text = String(content ?? "")
+    .replace(/\r\n?/g, "\n")
+    // 删除除换行外的控制字符，其余内容（含 emoji、全角符号）原样保留。
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
+  if (!text.trim()) return "";
+  if (Array.from(text).length > LOW_PRICE_CONTENT_MAX_CHARS) return "";
+
+  const lines = text.split("\n");
+  const outLines: string[] = [];
+  // 最近的上一个非空且非纯 URL 行的文字部分（混排行去掉 URL 后的文字）。
+  let lastContextLine = "";
+  let sawUnreplacedUrl = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    const isPureUrl = PURE_URL_LINE_PATTERN.test(line);
+    const withoutUrls = line.replace(CONTENT_URL_PATTERN, "");
+    const ownText = withoutUrls.trim();
+
+    if (withoutUrls !== line) {
+      // 该行含 URL：逐个替换为「前往{平台}{动作}」标签；解析失败的原样保留，交 fail-closed 兜底。
+      const replacedLine = line.replace(CONTENT_URL_PATTERN, (raw) => {
+        let url: URL;
+        try {
+          url = new URL(raw);
+        } catch {
+          sawUnreplacedUrl = true;
+          return raw;
+        }
+        const platform = resolveContentPlatform(url);
+        return `前往${platform}${resolveContentAction(`${lastContextLine} ${ownText}`)}`;
+      });
+      // 替换后整行 trim 为空则删除该行（标签非空，防御性保留分支）。
+      const replacedTrimmed = replacedLine.trim();
+      if (replacedTrimmed) outLines.push(replacedTrimmed);
+    } else {
+      // 无 URL 的原始行原样保留（逐行 trim 不影响 emoji/正文），空行交给后续折叠。
+      outLines.push(trimmed);
+    }
+    if (trimmed && !isPureUrl) lastContextLine = ownText;
+  }
+
+  // 连续 ≥2 空行折叠为 1 行。
+  const collapsed: string[] = [];
+  for (const line of outLines) {
+    if (!line && collapsed.length > 0 && !collapsed[collapsed.length - 1]) continue;
+    collapsed.push(line);
+  }
+  const body = collapsed.join("\n");
+
+  // fail-closed 自检：除末尾「原文链接」行外不允许残留任何 http(s) URL，否则整条回落。
+  if (sawUnreplacedUrl || /https?:\/\//i.test(body)) return "";
+  return `${body}\n原文链接 ${site}/p/${detailId}`;
 }
 
 export type LowPriceDigestSource = "cron" | "manual";
