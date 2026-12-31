@@ -14,6 +14,8 @@ import {
   sendQmsgGroup,
   resolveOnebotConfig,
   buildLowPriceMessage,
+  buildLowPriceContentMessage,
+  LOW_PRICE_CONTENT_MAX_CHARS,
   buildDiscountMessage,
   buildDiscountDigestMessage,
   sendOnebotGroup,
@@ -247,6 +249,118 @@ test("最低价消息：标题清洗 + 原样推广链（/go/），绝不 URL �
   assert.ok(
     !buildLowPriceMessage("好".repeat(300), "https://xianbaoju.com", 1).includes("好".repeat(201))
   );
+
+  // 2026-12-31 人类授权改版：传入正安全整数 postId 时末尾追加原文链接行；不传时保持旧两段式。
+  assert.equal(
+    buildLowPriceMessage("好货", "https://xianbaoju.com", 297458, 661691),
+    "线报局今日最低价：好货\nhttps://xianbaoju.com/go/297458\n原文链接 https://xianbaoju.com/p/661691"
+  );
+  assert.equal(
+    buildLowPriceMessage("好货", "https://xianbaoju.com/", 1, 661691).endsWith(
+      "/go/1\n原文链接 https://xianbaoju.com/p/661691"
+    ),
+    true
+  );
+});
+
+test("最低价正文模式：raw_url 转站内 /go、原文链接行、前缀遮蔽与边界校验", () => {
+  const site = "https://xianbaoju.com";
+
+  // ① 生产实例逐字复刻：u.jd.com 替换为我方转链，lives.jd.com 无法转链原样保留
+  const prodContent = [
+    "0.01💰盼盼薯片/薯条",
+    "1️⃣京东特价领4.9-4卷",
+    "https://u.jd.com/tSMQvga",
+    "2️⃣领福黛🧧拍",
+    "https://lives.jd.com/?utm_user=plusmember&...",
+  ].join("\n");
+  assert.equal(
+    buildLowPriceContentMessage(prodContent, site, 661691, [
+      { rawUrl: "https://u.jd.com/tSMQvga", linkId: 1006430 },
+    ]),
+    [
+      "0.01💰盼盼薯片/薯条",
+      "1️⃣京东特价领4.9-4卷",
+      "https://xianbaoju.com/go/1006430",
+      "2️⃣领福黛🧧拍",
+      "https://lives.jd.com/?utm_user=plusmember&...",
+      "原文链接 https://xianbaoju.com/p/661691",
+    ].join("\n")
+  );
+
+  // ② 多链接替换 + 长度降序防前缀遮蔽：短 raw 是长 raw 的前缀，必须先替换长的
+  assert.equal(
+    buildLowPriceContentMessage(
+      "A https://u.jd.com/t B https://u.jd.com/tSMQvga C",
+      site,
+      1,
+      [
+        { rawUrl: "https://u.jd.com/t", linkId: 11 },
+        { rawUrl: "https://u.jd.com/tSMQvga", linkId: 22 },
+      ]
+    ),
+    "A https://xianbaoju.com/go/11 B https://xianbaoju.com/go/22 C\n原文链接 https://xianbaoju.com/p/1"
+  );
+
+  // ③ 空/纯空白 content 返回 ""（交给调用方回落）
+  assert.equal(buildLowPriceContentMessage("", site, 1, []), "");
+  assert.equal(buildLowPriceContentMessage("   \n\t ", site, 1, []), "");
+  assert.equal(buildLowPriceContentMessage(undefined as never, site, 1, []), "");
+
+  // ④ 超 1000 码点返回 ""，正好 1000 码点放行
+  assert.equal(buildLowPriceContentMessage("好".repeat(1001), site, 1, []), "");
+  assert.notEqual(
+    buildLowPriceContentMessage("好".repeat(1000), site, 1, []).includes("/p/1"),
+    false
+  );
+  assert.equal(LOW_PRICE_CONTENT_MAX_CHARS, 1000);
+
+  // ⑤ postId 非正安全整数返回 ""
+  for (const pid of [0, -1, 1.5, NaN]) {
+    assert.equal(buildLowPriceContentMessage("好货", site, pid, []), "", String(pid));
+  }
+
+  // ⑥ 非法 siteUrl 返回 ""
+  for (const badSite of [
+    "javascript:alert(1)",
+    "https://xianbaoju.com/?a=1",
+    "https://xianbaoju.com/#x",
+    "https://xianbaoju.com/a b",
+    "https://xianbaoju.com\n/x",
+    "not-a-url",
+  ]) {
+    assert.equal(buildLowPriceContentMessage("好货", badSite, 1, []), "", badSite);
+  }
+
+  // ⑦ 带空白/控制字符的 rawUrl 被跳过，不影响其余替换
+  assert.equal(
+    buildLowPriceContentMessage(
+      "看 https://x.jd.com/a b 和 https://u.jd.com/t 结束",
+      site,
+      1,
+      [
+        { rawUrl: "https://x.jd.com/a\u0000b", linkId: 9 },
+        { rawUrl: "https://x.jd.com/a b", linkId: 9 },
+        { rawUrl: "https://u.jd.com/t", linkId: 11 },
+      ]
+    ),
+    "看 https://x.jd.com/a b 和 https://xianbaoju.com/go/11 结束\n原文链接 https://xianbaoju.com/p/1"
+  );
+
+  // ⑧ content 里不存在的 rawUrl 不影响其余替换
+  assert.equal(
+    buildLowPriceContentMessage("只讲 https://u.jd.com/t", site, 1, [
+      { rawUrl: "https://missing.example.com/x", linkId: 33 },
+      { rawUrl: "https://u.jd.com/t", linkId: 11 },
+    ]),
+    "只讲 https://xianbaoju.com/go/11\n原文链接 https://xianbaoju.com/p/1"
+  );
+
+  // ⑨ \r\n / \r 归一为 \n，除 \n 外的控制字符删除；站点尾斜杠归一
+  assert.equal(
+    buildLowPriceContentMessage("第一行\r\n第二行\r第三\u0008行", `${site}///`, 2, []),
+    "第一行\n第二行\n第三行\n原文链接 https://xianbaoju.com/p/2"
+  );
 });
 
 test("最划算消息：标题清洗、空标题与按码点截断", () => {
@@ -371,9 +485,13 @@ test("最低价日报：只发可结算推广链，手动真发不占用 cron �
   db.prepare("INSERT INTO channels (id) VALUES (1)").run();
   db.prepare(
     `INSERT INTO posts
-       (id, channel_id, title, price, status, published_at)
-     VALUES (319370, 1, '测试好货', 0.01, 'published', ?)`
-  ).run(stampMinutesAgo(5));
+       (id, channel_id, title, content, price, status, published_at)
+     VALUES (319370, 1, '测试好货', ?, 0.01, 'published', ?)`
+  ).run(
+    // 夹具 content 含 raw_url=https://item.jd.com/1.html（即夹具链接的 raw）→ 应走正文模式
+    "0.01💰测试好货\n1️⃣京东下单\nhttps://item.jd.com/1.html",
+    stampMinutesAgo(5)
+  );
   // 日报只送已成功转链的链接：没有 provider 行时必须跳过，所以验收数据要带一条京东推广链。
   db.prepare(
     `INSERT INTO post_links (id, post_id, raw_url, target_url, label, provider)
@@ -442,8 +560,12 @@ test("最低价日报：只发可结算推广链，手动真发不占用 cron �
     assert.equal(manual.code, 0, manual.out);
     assert.match(manual.out, /source=manual/);
     assert.equal(sendCount, 1);
-    // 群消息必须落到可结算的 /go/{linkId}，而不是 /p/{postId} 详情页。
-    assert.equal(messages[0], "线报局今日最低价：测试好货\nhttps://xianbaoju.com/go/5001");
+    // 2026-12-31 人类授权改版：消息末尾追加原文链接行（原断言为两段式）。
+    // 夹具帖子带 content 且 raw_url 可转链 → 走正文模式：raw_url 替换为站内 /go/{linkId}。
+    assert.equal(
+      messages[0],
+      "0.01💰测试好货\n1️⃣京东下单\nhttps://xianbaoju.com/go/5001\n原文链接 https://xianbaoju.com/p/319370"
+    );
     assert.match(manual.out, /linkId=5001/);
     assert.equal(hasKey(manualKey), true);
     assert.equal(hasKey(cronKey), false);
@@ -460,6 +582,113 @@ test("最低价日报：只发可结算推广链，手动真发不占用 cron �
     assert.match(repeated.out, /今日已发送/);
     assert.equal(sendCount, 2);
     assert.ok(!`${manual.out}${cron.out}${repeated.out}`.includes("TOP_SECRET"));
+  } finally {
+    db.close();
+    await new Promise<void>((resolve, reject) =>
+      server.close((err) => (err ? reject(err) : resolve()))
+    );
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("最低价日报：content 为空时回落旧两段式，末尾仍带原文链接行", async () => {
+  // 2026-12-31 人类授权改版：fallback 路径 = 标题两段式 + 原文链接行。
+  const tmp = mkdtempSync(join(tmpdir(), "xbj-low-price-fb-"));
+  const dbPath = join(tmp, "zhxb.db");
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE channels (id INTEGER PRIMARY KEY);
+    CREATE TABLE posts (
+      id INTEGER PRIMARY KEY,
+      channel_id INTEGER NOT NULL,
+      title TEXT NOT NULL,
+      content TEXT NOT NULL DEFAULT '',
+      coupon TEXT NOT NULL DEFAULT '',
+      price REAL NOT NULL,
+      price_flag TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL,
+      published_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL DEFAULT '',
+      expiry_confidence INTEGER NOT NULL DEFAULT 0,
+      invalid_score INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE channels_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL);
+    CREATE TABLE post_links (
+      id INTEGER PRIMARY KEY,
+      post_id INTEGER NOT NULL,
+      raw_url TEXT NOT NULL DEFAULT '',
+      target_url TEXT NOT NULL DEFAULT '',
+      label TEXT NOT NULL DEFAULT '',
+      clicks INTEGER NOT NULL DEFAULT 0,
+      is_broken INTEGER NOT NULL DEFAULT 0,
+      provider TEXT NOT NULL DEFAULT ''
+    );
+  `);
+  db.prepare("INSERT INTO channels (id) VALUES (1)").run();
+  db.prepare(
+    `INSERT INTO posts
+       (id, channel_id, title, price, status, published_at)
+     VALUES (319370, 1, '测试好货', 0.01, 'published', ?)`
+  ).run(stampMinutesAgo(5));
+  db.prepare(
+    `INSERT INTO post_links (id, post_id, raw_url, target_url, label, provider)
+     VALUES (5001, 319370, 'https://item.jd.com/1.html', 'https://u.jd.com/abc', '京东', 'jd')`
+  ).run();
+
+  const messages: string[] = [];
+  const server = createServer((req, res) => {
+    let body = "";
+    req.setEncoding("utf8");
+    req.on("data", (chunk: string) => (body += chunk));
+    req.on("end", () => {
+      try {
+        messages.push(String(JSON.parse(body).message ?? ""));
+      } catch {
+        messages.push("");
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ status: "ok", retcode: 0, data: { message_id: 6001 } }));
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
+  const address = server.address();
+  if (!address || typeof address === "string") throw new Error("本地 OneBot stub 未拿到端口");
+  const root = fileURLToPath(new URL("..", import.meta.url));
+
+  try {
+    const out = await new Promise<{ code: number | null; out: string }>((resolve, reject) => {
+      const child = spawn(
+        process.execPath,
+        ["--experimental-strip-types", "deploy/low-price-digest/send-low-price-digest.mjs"],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            NODE_OPTIONS: "",
+            DB_PATH: dbPath,
+            SITE_URL: "https://xianbaoju.com",
+            ONEBOT_API_BASE: `http://127.0.0.1:${address.port}`,
+            ONEBOT_GROUP_ID: "1070858812",
+            ONEBOT_TOKEN: "TOP_SECRET",
+            DIGEST_SOURCE: "manual",
+          },
+          stdio: ["ignore", "pipe", "pipe"],
+        }
+      );
+      let text = "";
+      child.stdout?.setEncoding("utf8");
+      child.stderr?.setEncoding("utf8");
+      child.stdout?.on("data", (chunk: string) => (text += chunk));
+      child.stderr?.on("data", (chunk: string) => (text += chunk));
+      child.on("error", reject);
+      child.on("close", (code) => resolve({ code, out: text }));
+    });
+    assert.equal(out.code, 0, out.out);
+    assert.equal(messages.length, 1);
+    assert.equal(
+      messages[0],
+      "线报局今日最低价：测试好货\nhttps://xianbaoju.com/go/5001\n原文链接 https://xianbaoju.com/p/319370"
+    );
   } finally {
     db.close();
     await new Promise<void>((resolve, reject) =>

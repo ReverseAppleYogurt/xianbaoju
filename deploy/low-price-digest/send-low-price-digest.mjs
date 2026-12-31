@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * 每天北京时间 19:00 把近 24h 最低价榜第一名（且必须已成功转链）的
- * 「标题 + 可结算推广链（站内 /go/{linkId}）」推到 QQ 群。
+ * 每天北京时间 19:00 把近 24h 最低价榜第一名（且必须已成功转链）推到 QQ 群。
+ * 正文优先发帖子 content（可转链 raw_url 替换为站内 /go/{linkId}，末尾带原文链接行 /p/{postId}）；
+ * content 为空或超长时回落「标题 + 站内推广链」两段式。
  *
  * 在 web 容器内跑：宿主 node_modules 不完整，且 .env.local 由 compose env_file 注入容器；
  * 宿主只注入 DB_PATH/SITE_URL，不通过 docker exec -e 传 ONEBOT_TOKEN（避免密钥出现在 ps 参数里）。
@@ -105,8 +106,13 @@ async function main() {
       import(pathToFileURL(path.join(root, "src/lib/post-validity.ts")).href),
     ]);
     const { rankLowestPrices, lowPriceCandidatePredicate, pickDigestTarget } = priceRank;
-    const { resolveOnebotConfig, buildLowPriceMessage, sendOnebotGroup, lowPriceDigestSentKey } =
-      qmsg;
+    const {
+      resolveOnebotConfig,
+      buildLowPriceMessage,
+      buildLowPriceContentMessage,
+      sendOnebotGroup,
+      lowPriceDigestSentKey,
+    } = qmsg;
     const { stampMinutesAgo } = formatMod;
     const { INVALID_HIDE_SCORE } = validity;
 
@@ -164,7 +170,21 @@ async function main() {
 
     const siteUrl = process.env.SITE_URL ?? "https://xianbaoju.com";
     const title = String(first.title ?? "");
-    const message = buildLowPriceMessage(title, siteUrl, linkId);
+    // 2026-12-31 人类授权改版：正文优先模式——取该帖全部可结算链接行，把 content 里
+    // 能转链的 raw_url 替换成站内 /go/{linkId}（佣金归我方）；content 为空或超长时
+    // 回落旧两段式（同样带原文链接行）。只新增这条链接行查询，候选 SQL 不动。
+    const links = db
+      .prepare(
+        `SELECT id, raw_url FROM post_links
+          WHERE post_id = ? AND provider <> '' AND is_broken = 0
+          ORDER BY id ASC`
+      )
+      .all(first.id)
+      .map((row) => ({ rawUrl: String(row.raw_url ?? ""), linkId: Number(row.id) }));
+    const content = String(first.content ?? "");
+    const contentMessage = buildLowPriceContentMessage(content, siteUrl, first.id, links);
+    const contentMode = contentMessage ? "content" : "fallback";
+    const message = contentMessage || buildLowPriceMessage(title, siteUrl, linkId, first.id);
     if (!message) {
       log(`第一名 #${first.id} 标题清洗后为空或 SITE_URL 不合法，跳过`);
       return 0;
@@ -172,7 +192,7 @@ async function main() {
 
     if (dryRun) {
       log(
-        `mode=DRY-RUN 候选=${rows.length} 第一名=#${first.id} 推广链=${linkId} 到手价=${first.finalPrice}`
+        `mode=DRY-RUN 候选=${rows.length} 第一名=#${first.id} 推广链=${linkId} 到手价=${first.finalPrice} 正文模式=${contentMode}`
       );
       log(`将发送：${message.replace(/\n/g, "\\n")}`);
       log("未发送，未写幂等标记（去掉 --dry-run 即真实发送；--force 可覆盖当日标记）");

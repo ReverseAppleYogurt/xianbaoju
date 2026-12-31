@@ -200,7 +200,12 @@ export function resolveOnebotConfig(
  * QQ 日报正文：链接必须是「已成功转链」的 post_links.id，生成站内 /go/{id}。
  * /go 会 302 到我方联盟推广链（带点击归因）；发 /p/{id} 只落详情页，群里点开不保证产生佣金。
  */
-export function buildLowPriceMessage(title: string, siteUrl: string, linkId: number): string {
+export function buildLowPriceMessage(
+  title: string,
+  siteUrl: string,
+  linkId: number,
+  postId?: number
+): string {
   const cleaned = String(title ?? "")
     .replace(/[\u0000-\u001f\u007f-\u009f]/g, " ")
     .replace(/\s+/g, " ")
@@ -218,7 +223,71 @@ export function buildLowPriceMessage(title: string, siteUrl: string, linkId: num
   const goId = Number(linkId);
   if (!site || !Number.isSafeInteger(goId) || goId <= 0) return "";
 
-  return `线报局今日最低价：${safeTitle}\n${site}/go/${goId}`;
+  const base = `线报局今日最低价：${safeTitle}\n${site}/go/${goId}`;
+  // 2026-12-31 人类授权改版：传入正安全整数 postId 时在末尾追加原文链接行；不传时保持旧两段式。
+  const detailId = Number(postId);
+  if (!Number.isSafeInteger(detailId) || detailId <= 0) return base;
+  return `${base}\n原文链接 ${site}/p/${detailId}`;
+}
+
+/** 正文模式的转链候选：post_links 里 provider 非空且未失效的行。 */
+export type LowPriceContentLink = { rawUrl: string; linkId: number };
+
+/** 正文模式码点上限：超出交给调用方回落旧两段式，不做截断（截断会把链接截坏）。 */
+export const LOW_PRICE_CONTENT_MAX_CHARS = 1000;
+
+/**
+ * 最低价日报正文模式（2026-12-31 人类授权改版）：直接发帖子正文（线报原文，分步领取格式），
+ * content 里能转链的 raw_url 必须替换成站内转链 `${site}/go/{linkId}`（佣金归我方），
+ * 无法转链的链接原样保留，末尾追加一行 `原文链接 ${site}/p/{postId}`。
+ * content 为空或超 LOW_PRICE_CONTENT_MAX_CHARS 码点返回 ""，由调用方回落 buildLowPriceMessage。
+ */
+export function buildLowPriceContentMessage(
+  content: string,
+  siteUrl: string,
+  postId: number,
+  links: LowPriceContentLink[]
+): string {
+  // 站点校验与 buildLowPriceMessage 完全同口径：只做原样拼接，不做 URL 编码。
+  const rawSite = String(siteUrl ?? "").trim();
+  if (!/^https?:\/\/[^\s/?#]+/i.test(rawSite) || /[\s\u0000-\u001f\u007f-\u009f?#]/.test(rawSite)) {
+    return "";
+  }
+  const site = rawSite.replace(/\/+$/, "");
+  if (!site) return "";
+
+  const detailId = Number(postId);
+  if (!Number.isSafeInteger(detailId) || detailId <= 0) return "";
+
+  const text = String(content ?? "")
+    .replace(/\r\n?/g, "\n")
+    // 删除除换行外的控制字符，其余内容（含 emoji、全角符号）原样保留。
+    .replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g, "");
+  if (!text.trim()) return "";
+  if (Array.from(text).length > LOW_PRICE_CONTENT_MAX_CHARS) return "";
+
+  // rawUrl 按长度降序替换：短 raw 是长 raw 的前缀时，先替换长的可防前缀遮蔽。
+  const safeLinks = (Array.isArray(links) ? links : [])
+    .map((link) => ({
+      rawUrl: String(link?.rawUrl ?? ""),
+      linkId: Number(link?.linkId),
+    }))
+    .filter(
+      (link) =>
+        /^https?:\/\//i.test(link.rawUrl) &&
+        !/[\s\u0000-\u001f\u007f]/.test(link.rawUrl) &&
+        Number.isSafeInteger(link.linkId) &&
+        link.linkId > 0
+    )
+    .sort((a, b) => b.rawUrl.length - a.rawUrl.length);
+
+  let rewritten = text;
+  for (const link of safeLinks) {
+    // 字面全局替换（大小写敏感）：content 里没有的 rawUrl 不影响其余替换。
+    rewritten = rewritten.split(link.rawUrl).join(`${site}/go/${link.linkId}`);
+  }
+
+  return `${rewritten}\n原文链接 ${site}/p/${detailId}`;
 }
 
 export type LowPriceDigestSource = "cron" | "manual";
