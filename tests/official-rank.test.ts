@@ -12,6 +12,7 @@ import {
   collectOfficialRank,
   collectPddOfficialRank,
   collectTbOfficialRank,
+  JD_OFFICIAL_SUB_UNION_ID,
   OFFICIAL_RANK_DISCLOSURE,
   OFFICIAL_RANK_SOURCE_NAME,
   OFFICIAL_RANK_TITLE_MAX,
@@ -204,6 +205,7 @@ test("京东请求参数：jingfen 方法必填字段与签名稳定", () => {
 
 function fakeJdFetch() {
   const calls: string[] = [];
+  const promoReqs: Array<{ materialId?: string; subUnionId?: string; pid?: string }> = [];
   const grant = new Map<string, boolean>([
     ["https://jingfen.jd.com/detail/AbCdEf0123456789_xyz9876543210.html", true],
   ]);
@@ -239,8 +241,9 @@ function fakeJdFetch() {
       );
     }
     const req = JSON.parse(String(body.get("360buy_param_json") ?? "{}")) as {
-      promotionCodeReq?: { materialId?: string };
+      promotionCodeReq?: { materialId?: string; subUnionId?: string; pid?: string };
     };
+    if (req.promotionCodeReq) promoReqs.push(req.promotionCodeReq);
     const mid = req.promotionCodeReq?.materialId ?? "";
     const click = grant.get(mid) ? "https://union-click.jd.com/jdc?e=ok" : "";
     return new Response(
@@ -256,16 +259,26 @@ function fakeJdFetch() {
       { status: 200 }
     );
   }) as typeof fetch;
-  return { fetchImpl, calls, grant };
+  return { fetchImpl, calls, grant, promoReqs };
 }
 
 test("京东采集端到端：转链失败自动顺延候选，rank 连续且推广链为我方 union-click", async () => {
-  const { fetchImpl, calls } = fakeJdFetch();
+  const { fetchImpl, calls, promoReqs } = fakeJdFetch();
   const items = await collectJdOfficialRank(jdConfig, {
     fetchImpl,
     nowMs: Date.UTC(2026, 11, 31, 2, 0, 0),
   });
   assert.equal(calls[0], "jd.union.open.goods.jingfen.query");
+  // 生产实测：只传 pid 会被京东拒（2001215），必须走固定归因位 subUnionId
+  assert.equal(promoReqs.length >= 1, true);
+  assert.equal(
+    promoReqs.every((r) => r.subUnionId === JD_OFFICIAL_SUB_UNION_ID),
+    true
+  );
+  assert.equal(
+    promoReqs.every((r) => !("pid" in r)),
+    true
+  );
   assert.equal(items.length, 2, "高佣 30% 转链失败，只剩 40% 与 1% 两条能出链");
   assert.deepEqual(
     items.map((i) => i.rank),

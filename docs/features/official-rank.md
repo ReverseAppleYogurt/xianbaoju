@@ -58,6 +58,9 @@ echo '{"officialRank":{"dryRun":true}}' | curl -fsS -X POST -H @"$HDR" -H 'conte
 - 京东 `materialUrl` 是**无协议**的 `jingfen.jd.com/detail/<加密ID>.html`，必须补 `https://`（`normalizeHttps`）；
   `jd.union.open.goods.query` 当前账号 403 无权限，`eliteId=22/129/31/40` 可用、`6/7` 返回 401 资源位失效。
 - 京东 `promotion.common.get` 成功判据看 `getResult` 内的业务码（`code=200`），顶层 `code=0` 不代表成功。
+- 京东转链只传 `pid` 实测业务码 `2001215`「pid的第一段与您的unionId不能相同」，必须传 `subUnionId`
+  （`buildPromotionParams` 中 pid 与 subUnionId 互斥）；官方热榜固定用 `JD_OFFICIAL_SUB_UNION_ID = "official_rank"`，
+  与 ingest 的 `post_<id>` 归因位同路。
 - 淘宝 `material.optional.upgrade` 的 `sort` 参数实测不生效（`total_sales/tk_total_sales/coupon_amount/tk_total_commi` 顺序不变），不要依赖网关排序。
 - 拼多多 `pdd.ddk.goods.promotion.url.generate` 必须带已备案的 `p_id` + `custom_parameters`（`{"uid":"xianbaoju"}`），`goods_id_list` 已下线要用 `goods_sign`；
   `page_size` 取值 10–100，传 3 会报 50001/3000000。

@@ -3,7 +3,8 @@
  *
  * 数据来源（2026-12-31 生产网关实测可用，见 artifacts/official-rank-20261231/probe*-out.json）：
  * - 京东：jd.union.open.goods.jingfen.query（eliteId=129 高佣金榜单，按 commissionShare 降序），
- *   逐条用 jd.union.open.promotion.common.get（sceneId 取 config.sceneId，默认 1）把 materialUrl（jingfen 详情页）转成
+ *   逐条用 jd.union.open.promotion.common.get（sceneId 取 config.sceneId，默认 1；subUnionId=official_rank
+ *   归因位，只传 pid 会 2001215）把 materialUrl（jingfen 详情页）转成
  *   我方 union-click.jd.com 推广链。
  * - 淘宝：taobao.tbk.dg.material.optional.upgrade（关键词物料搜索，返回 publish_info.income_rate /
  *   income_info.commission_amount / coupon_share_url / click_url；网关 sort 实测不生效，本地按佣金比例排序）。
@@ -57,6 +58,11 @@ const PLATFORM_NAMES: Record<OfficialPlatform, string> = {
 };
 
 const JD_OFFICIAL_ELITE = 129;
+/**
+ * 京东转链归因位：promotion.common.get 只传 pid 实测业务码 2001215
+ * 「pid的第一段与您的unionId不能相同」，必须走 subUnionId（与 ingest 的 post_<id> 同路）。
+ */
+export const JD_OFFICIAL_SUB_UNION_ID = "official_rank";
 export const JD_OFFICIAL_LIST_NAME = "京东高佣榜";
 export const TB_OFFICIAL_LIST_NAME = "淘宝高佣精选";
 export const PDD_OFFICIAL_LIST_NAME = "拼多多热销高佣榜";
@@ -431,7 +437,10 @@ export async function collectJdOfficialRank(
     try {
       const promoPayload = await postFormJson(
         config.apiUrl,
-        buildPromotionParams(config, candidate.materialUrl, { timestamp }),
+        buildPromotionParams(config, candidate.materialUrl, {
+          timestamp,
+          subUnionId: JD_OFFICIAL_SUB_UNION_ID,
+        }),
         opts.fetchImpl,
         opts.fetchTimeoutMs ?? Math.max(config.timeoutMs || 0, DEFAULT_FETCH_TIMEOUT_MS)
       );
