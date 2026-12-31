@@ -29,7 +29,7 @@ npm run e2e                                    # 详情页交互（灯箱、评�
    - 「推广」标签只在 `shouldShowPromotionTag(link.provider)` 为真（`provider` trim 非空）时渲染；`provider` 为空的商品域直达主按钮不标「推广」，按钮结构与 `rel` 不变。
    - 没有 `primary` 时不再渲染醒目的出站按钮：只保留 `dim` 原文入口 + 「本条暂无直达链接」提示；「复制链接」也只在有 `primary` 时出现。
    - 详情页点击数展示 `post.clicks_monetized`（只算 `provider <> ''` 行的 `clicks_clean`），`title` 里同时给出含原文点击的 `clicks_clean`，避免把「离开本站」的点击算成转链。
-   - 详情页 `</article>` 之后、评论区之前挂载固定白名单词的淘宝物料位（`defaultMaterialSlot()`，`limit=4`，`rotationKey=post:<id>`，`?hideAds=1` 隐藏；未配置 `TB_MATERIAL_*` 零请求零输出）。
+   - 详情页 `</article>` 之后、评论区之前挂载「三平台热销 · TOP3」内容位（组件仍名 `TbMaterialPicks`，`defaultMaterialSlot()`，`limit=4`，`rotationKey=post:<id>`，`?hideAds=1` 隐藏；2026-12-31 起改读官方热榜三平台 TOP1..TOP3 站内帖，不再请求淘宝物料，无可用帖时零输出）。
 4. **正文安全模型是「纯文本入参 + 全量转义 + 白名单 URL」**（`html.ts:52-62`、`:119-135`），不是 DOMPurify。不要改成直接塞 HTML。
 5. **两组 JSON-LD（Article + BreadcrumbList）与所有内联 `<script>` 必须带 `nonce`**（`page.tsx:149-196`、`:200-204`），非安全序列化会触发 CSP 拒绝并让富媒体结果消失。
 6. **评论上限 200 条**（`getComments` 默认 `limit = 200`，`:260`），取回后 `reverse()` 保证「旧在上」。

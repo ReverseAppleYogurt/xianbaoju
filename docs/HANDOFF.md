@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=6267624 branch=master generated=2026-12-31T11:46:28.625Z -->
-- 采集时间：`2026-12-31T11:46:28.625Z`
-- 采集时 HEAD：`6267624`（分支 `master`，上游 `origin/master`，ahead 42 / behind 0）
-- 工作树：3 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md）
+<!-- head=5d7aeed branch=feat/adslot-top3-20261231 generated=2026-12-31T12:28:07.897Z -->
+- 采集时间：`2026-12-31T12:28:07.897Z`
+- 采集时 HEAD：`5d7aeed`（分支 `feat/adslot-top3-20261231`，上游 `未设置`）
+- 工作树：6 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/features/affiliate.md、 M docs/features/home.md、 M docs/features/official-rank.md、 M docs/features/post-detail.md）
 - 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
+  - `5d7aeed` 2026-12-31 20:24:22 +0800 feat(adslot): replace Taobao material ad block with three-platform official-rank TOP3 posts
+  - `460846a` 2026-12-31 20:02:13 +0800 docs(experience): 经验索引按提交树刷新（160-166 章行号锚点同步，fix for 87505e7 CI step13）
+  - `87505e7` 2026-12-31 19:51:42 +0800 docs(experience): ch159.5 pure-append addendum - #63 fix rounds and append-only first-strike lesson
+  - `0c13ee2` 2026-12-31 19:46:44 +0800 docs(experience): #63 fix rounds - live-caught ANCHOR_AT parse bug, fail-open anchor-missing, server tests
   - `6267624` 2026-12-31 19:32:25 +0800 fix(cd): #63 fix2+fix3 anchor parse same-line DEPLOYED_AT_UTC and fail-open on missing anchor
-  - `b65d9c9` 2026-12-31 18:39:02 +0800 ﻿docs(experience): 第172章 append-only 门禁经验 + #67 状态 + 索引/HANDOFF
-  - `62a5da1` 2026-12-31 18:34:40 +0800 fix(guard): self-test 末行补可核验计数格式，过 check-guards 元守卫
-  - `7e55790` 2026-12-31 18:27:25 +0800 docs(anti-scrape): 第171章防采集加固——公开API nginx限流+fail2ban封禁链，验证码判定不加
-  - `12dffdc` 2026-12-31 18:15:23 +0800 feat(guard): 经验文档 append-only 门禁接入 CI（#67 落地）
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->

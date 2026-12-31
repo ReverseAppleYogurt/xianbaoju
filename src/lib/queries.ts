@@ -13,6 +13,11 @@ import { stamp, stampMinutesAgo } from "./format";
 import { isStorableImage } from "./post-images";
 import { isAllowedUrl } from "./allowlist.ts";
 import { isJdShortLink } from "./jd-union-pure.ts";
+import {
+  OFFICIAL_RANK_CHANNEL_SLUG,
+  OFFICIAL_RANK_SOURCE_NAME,
+  OFFICIAL_RANK_TOP_N,
+} from "./official-rank.ts";
 import { rankByDiscount, type DiscountCandidate, type RankedDeal } from "./discount";
 import {
   lowPriceCandidatePredicate,
@@ -409,6 +414,97 @@ export async function getRelated(postId: number, channelId: number, limit = 6) {
      ORDER BY p.published_at DESC LIMIT ?`,
     [channelId, postId, stamp(), INVALID_HIDE_SCORE, limit]
   );
+}
+
+/**
+ * 「相关好物 · 广告」位（TbMaterialPicks）的数据源：官方热榜频道里
+ * 京东 / 淘宝 / 拼多多三平台各自当前 TOP1..TOP3 的最新已发布帖（最多 3×3=9 条）。
+ *
+ * 口径：
+ * - 只看 official-rank 频道、source_name=线报局 · 官方热榜、status=published，
+ *   并沿用列表的过期/自动失效过滤（expires_at / invalid_score < INVALID_HIDE_SCORE）；
+ * - 标题前缀 `...TOP<n>｜` 给出榜单名次（buildOfficialRankTitle 生成），rank 只取 1..TOP_N；
+ * - 同一平台同一 rank 跨批次可能有多条（去重窗口内未重复的批次）：按 published_at、id 倒序
+ *   先遇到的即最新一条；再去重窗口里被跳过的 rank 由上一批同名次兜底；
+ * - 输出顺序固定为 京东 → 淘宝 → 拼多多，平台内 TOP1 → TOP3。
+ */
+export type OfficialRankTopPick = {
+  id: number;
+  title: string;
+  platform: string;
+  price: number | null;
+  image: string;
+  rank: number;
+};
+
+export const OFFICIAL_RANK_PICK_PLATFORMS = ["京东", "淘宝", "拼多多"] as const;
+const OFFICIAL_RANK_PICK_CACHE_KEY = "official-rank:top3";
+const OFFICIAL_RANK_PICK_SCAN_LIMIT = 300;
+
+/** 从官方热榜标题前缀 `xxxTOP<n>｜...` 解析名次；解析不到或越界返回 0（调用方丢弃） */
+export function parseOfficialRankTitleRank(title: string): number {
+  const match = /TOP(\d+)[｜|]/.exec(typeof title === "string" ? title : "");
+  if (!match) return 0;
+  const rank = Number(match[1]);
+  if (!Number.isInteger(rank) || rank < 1 || rank > OFFICIAL_RANK_TOP_N) return 0;
+  return rank;
+}
+
+export async function getOfficialRankTopPicks(): Promise<OfficialRankTopPick[]> {
+  return cached(OFFICIAL_RANK_PICK_CACHE_KEY, 30_000, async () => {
+    const now = stamp();
+    const rows = await all<{
+      id: number;
+      title: string;
+      platform: string;
+      price: number | null;
+      image: string | null;
+    }>(
+      `SELECT p.id, p.title, p.platform, p.price, p.image
+         FROM posts p
+         JOIN channels c ON c.id = p.channel_id
+        WHERE c.slug = ? AND p.source_name = ? AND p.status = 'published'
+          AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?)
+          AND p.invalid_score < ?
+          AND p.platform IN (?, ?, ?)
+        ORDER BY p.published_at DESC, p.id DESC
+        LIMIT ?`,
+      [
+        OFFICIAL_RANK_CHANNEL_SLUG,
+        OFFICIAL_RANK_SOURCE_NAME,
+        now,
+        INVALID_HIDE_SCORE,
+        ...OFFICIAL_RANK_PICK_PLATFORMS,
+        OFFICIAL_RANK_PICK_SCAN_LIMIT,
+      ]
+    );
+    const picked = new Map<string, Map<number, OfficialRankTopPick>>();
+    for (const row of rows) {
+      const rank = parseOfficialRankTitleRank(row.title);
+      if (!rank) continue;
+      const byRank = picked.get(row.platform) ?? new Map<number, OfficialRankTopPick>();
+      if (byRank.has(rank)) continue;
+      byRank.set(rank, {
+        id: Number(row.id),
+        title: row.title,
+        platform: row.platform,
+        price: row.price === null || row.price === undefined ? null : Number(row.price),
+        image: row.image ?? "",
+        rank,
+      });
+      picked.set(row.platform, byRank);
+    }
+    const out: OfficialRankTopPick[] = [];
+    for (const platform of OFFICIAL_RANK_PICK_PLATFORMS) {
+      const byRank = picked.get(platform);
+      if (!byRank) continue;
+      for (let rank = 1; rank <= OFFICIAL_RANK_TOP_N; rank++) {
+        const item = byRank.get(rank);
+        if (item) out.push(item);
+      }
+    }
+    return out;
+  });
 }
 
 const WINDOW_MINUTES: Record<RankWindow, number> = { "1h": 60, "3h": 180, "6h": 360 };

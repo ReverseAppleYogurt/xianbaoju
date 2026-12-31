@@ -90,6 +90,8 @@ npm run orders:sync                         # 京东订单按更新时间增量�
 
 ## 独立物料广告与不透明跳转（2026-12-07）
 
+> **2026-12-31 用户指令改版**：页面上的「相关好物 · 广告」淘宝物料位已整体换成「三平台热销 · TOP3」内容位——`src/components/tb-material-picks.tsx`（组件名与四页挂载 props 沿用）改为读取官方热榜频道里京东 / 淘宝 / 拼多多各平台 TOP1..TOP3 的最新已发布帖（`queries.getOfficialRankTopPicks`，最多 9 条，按平台固定顺序 + 名次升序，链接站内 `/p/<id>`），不再调用 `searchTbMaterials`、不再输出「广告 · 淘宝联盟提供」文案；`hideAds` 为真或无可用帖时返回 null。以下 `tb-material.ts` / `tb-material-keyword.ts` / `/link/<token>` 链路保留（存量 token 仍可 302、单测仍在），但页面组件已不再使用。
+
 - 入口：`src/lib/tb-material.ts` 的 `searchTbMaterials()` 取淘宝联盟物料；`src/components/tb-material-picks.tsx` 渲染「相关好物 · 广告」；`src/lib/tb-material-keyword.ts` 提供静态固定类目白名单映射；挂载面为频道页 `/c/[slug]`、首页 `/`、搜索页 `/search`（仅 `category` 命中白名单时）与详情页 `/p/[id]`，均在 Feed/正文前（频道/首页/搜索 `limit=8`、详情 `limit=4`，按 `rotationKey` 在缓存结果内确定性轮换）。
 - 首页/频道/搜索挂载位置在 `FilterBar` 与 `Feed` 之间（首屏可见），详情页在 `</article>` 之后、评论区之前；`hideAds` 为真时组件返回 null（零请求零输出）。
 - 缩略图：仅当 `pick.pictUrl` 过 `canOptimize`（`image-hosts.ts` 白名单，alicdn 在内）时经 `imgProxyUrl` 生成同源 `/api/img?u=&s=`（CSP 是 `img-src 'self' data:`，禁止直连外链图床）；原生 `<img>` + `loading="lazy"`，失败只显示文字不阻断广告位。
@@ -104,7 +106,7 @@ npm run orders:sync                         # 京东订单按更新时间增量�
 2. 生产必须设置 `LINK_TOKEN_SECRET`；缺失时只用 `globalThis` 上的进程随机值兜底并告警，重启后旧 token 全部失效。禁止改成 `NEXT_PUBLIC_*` 或硬编码密钥。
 3. `/link/<token>` 先验 HMAC、有效期、 payload 形状与归因类目白名单，再让目标 URL 过 `allowedExternalUrl(target, [])` 静态白名单；不得读取动态源白名单来放宽此路由。任何失败 fail-closed，不回显目标，响应带 `X-Robots-Tag: noindex, nofollow`。
 4. 上游查询词只来自 `tb-material-keyword.ts` 的固定白名单映射（食品/母婴/家电/数码/家居/美妆 6 词）：`filters.category` 优先；无 category 时由静态 `CHANNEL_CATEGORIES`（频道 slug → 固定品类键）或 `DEFAULT_MATERIAL_CATEGORY="home"` 兜底；搜索页只在 `filters.category` 命中白名单时挂载。**任何用户搜索词 `q`、原始 slug 或未知字符串都不得进入物料 API 或 token 归因类目。** 组件缺失/非法 `category` 时 fail-closed 返回 null（不发起请求、不生成无归因 legacy token）；所有挂载点必须同时传 `materialSlotFor*` 返回的白名单 `category`。
-5. 物料卡是独立广告，不是正文同款；卡片固定标注「广告 · 淘宝联盟提供 · 与本文内容无对应关系」，`hideAds` 为真时整块不渲染。禁止把正文数字商品 ID 硬映射成物料 `item_id`。
+5. 物料卡是独立广告，不是正文同款；卡片固定标注「广告 · 淘宝联盟提供 · 与本文内容无对应关系」（**2026-12-31 起随广告位改版下线**：`TbMaterialPicks` 现渲染官方热榜三平台 TOP3 站内帖，不再渲染该文案），`hideAds` 为真时整块不渲染。禁止把正文数字商品 ID 硬映射成物料 `item_id`。
 6. 推广 URL 的协议相对形式 `//host/path` 统一补 https，优先券后链接，非法 host 直接过滤；签名/解析/网络错误一律降级为空数组，不阻断页面；失败分支 `console.warn` 只输出 `[tb-material] fetch failed: <固定错误类别>`，绝不打印 keyword/appKey/appSecret/sign（成功但空结果仍按 TTL 缓存）。
 7. 缓存走 `cached()`，配置指纹只落 sha256 前缀；不引入模块级可变缓存，不 import `db.ts`，依赖可注入供离线测试。
 8. 站内点击归因口径：点击经 `/link/<token>` 时写 `stat_events`，`kind=ui_click`、`target_type=link`、`channel_slug=类目`、`extra={feature:'tb-material',category}`（`category` 为频道类目）；它只用于统计广告位点击，与正文 `trackClick` 隔离。签名 payload 不含 `postId`，不要从 URL 反推成交；真实佣金一律以淘宝联盟报表为准。

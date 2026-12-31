@@ -21,6 +21,10 @@
     `platforms` 大小写不敏感，合法子集只跑指定平台，显式传入但全是非法平台名时回退全平台（不静默空跑）。
 - 配置复用既有联盟环境变量：`JD_UNION_*`、`TB_UNION_*`（`TB_UNION_ENABLED=1` + APP_KEY/SECRET/ADZONE_ID）、
   `PDD_UNION_*`（`PDD_UNION_ENABLED=1` + CLIENT_ID/SECRET/PID）；`OFFICIAL_RANK_TB_KEYWORDS`（逗号分隔，默认 `纸巾,洗衣液,零食,牛奶`）。
+- 站内展示位（2026-12-31 用户指令）：原「相关好物 · 广告」淘宝物料位（`src/components/tb-material-picks.tsx`，首页 / 频道页 / 搜索页 / 详情页四处挂载）已换成「三平台热销 · TOP3」——
+  `queries.getOfficialRankTopPicks()` 读本频道（`slug='official-rank'` + `source_name=线报局 · 官方热榜`）里京东 / 淘宝 / 拼多多各自 TOP1..TOP3 的最新已发布帖
+  （标题 `TOP<n>｜` 解析名次，过期/失效/非发布/错源/错频道过滤，30s 读缓存），最多 3×3=9 条，固定平台顺序 + 名次升序，链接站内 `/p/<id>`；`hideAds` 或无可用帖返回 null。
+  组件名与 props（`keyword/category/limit/rotationKey/hideAds`）沿用不变以兼容四页挂载契约（`tests/seo-geo.test.ts`）。
 
 ## 命令
 
@@ -58,6 +62,7 @@ echo '{"officialRank":{"dryRun":true}}' | curl -fsS -X POST -H @"$HDR" -H 'conte
 6. **不发推送**：榜单采集不调用 `dispatchPost`，避免每轮 TOP3 变化刷屏。
 7. **标题 ≤120 码点且前缀不可截断**：`${listName}TOP${rank}｜` 保留（示例「京东热销榜TOP1｜…」），商品名按码点截断补 `…`（`buildOfficialRankTitle` 用例）。
 8. **不新增定时任务/不改 `scripts.test` 信任根**：复用 `/api/worker/run` 主通道节流调用；`tests/official-rank.test.ts` 经 `tests/migrations-expiry.test.ts` side-effect import 挂入 `npm test`，`tests/official-rank-publish.test.ts`（独立临时库）追加到 `package.json` 的 `pretest` 列表。
+9. **站内展示位只读官方热榜最新 TOP1..TOP3**：`getOfficialRankTopPicks` 按 `platform` 与标题 `TOP<n>｜` 名次分组，同平台同名次取 `published_at/id` 倒序首条（去重窗口内被跳过的名次由上一批兜底）；不展示佣金比例、不写库、不触发采集；组件名 `TbMaterialPicks` 与四页 props 不变，`hideAds=1` 或无可用帖时零输出。
 
 ## 已知坑
 

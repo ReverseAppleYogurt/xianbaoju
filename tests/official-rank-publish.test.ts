@@ -19,6 +19,8 @@ import type { JdUnionConfig } from "../src/lib/jd-union.ts";
 type DbModule = typeof import("../src/lib/db.ts");
 type PublishModule = typeof import("../src/lib/official-rank-publish.ts");
 type LockModule = typeof import("../src/lib/lock.ts");
+type CacheModule = typeof import("../src/lib/cache.ts");
+type QueriesModule = typeof import("../src/lib/queries.ts");
 
 // src/ 内部 import 不带扩展名，测试进程补一个 .ts 解析钩子（见 tests/support/loader.mjs）
 register("./support/loader.mjs", import.meta.url);
@@ -29,6 +31,8 @@ const DB_FILE = path.join(TMP_DIR, "test.db");
 let db: DbModule;
 let publish: PublishModule;
 let lock: LockModule;
+let cache: CacheModule;
+let queries: QueriesModule;
 
 const jdConfig: JdUnionConfig = {
   appKey: "test-jd-key",
@@ -56,6 +60,8 @@ before(async () => {
   db = await import("../src/lib/db.ts");
   publish = await import("../src/lib/official-rank-publish.ts");
   lock = await import("../src/lib/lock.ts");
+  cache = await import("../src/lib/cache.ts");
+  queries = await import("../src/lib/queries.ts");
 });
 
 after(async () => {
@@ -565,4 +571,219 @@ test("2026-12-31 用户指令：官方热榜自动内容去重——同 fetch �
   );
   assert.equal(await countRows("SELECT COUNT(*) AS c FROM posts"), 1);
   assert.equal(await countRows("SELECT COUNT(*) AS c FROM post_links"), 1);
+});
+
+// ---------------- 2026-12-31 用户指令：广告位换成三平台热销 TOP3 内容（纯追加用例） ----------------
+
+type SeedRankPick = {
+  title: string;
+  platform: string;
+  publishedAtMs?: number;
+  expiresAtMs?: number;
+  status?: string;
+  invalidScore?: number;
+  sourceName?: string;
+  channelSlug?: string;
+  image?: string;
+  price?: number | null;
+};
+
+async function seedRankPick(fields: SeedRankPick): Promise<number> {
+  const channel = await db.one<{ id: number }>(`SELECT id FROM channels WHERE slug = ? LIMIT 1`, [
+    fields.channelSlug ?? "official-rank",
+  ]);
+  assert.ok(channel, `频道 ${fields.channelSlug ?? "official-rank"} 应存在`);
+  const pubMs = fields.publishedAtMs ?? Date.now() - 60_000;
+  const expMs = fields.expiresAtMs ?? pubMs + 24 * 3_600_000;
+  await db.run(
+    `INSERT INTO posts (channel_id, title, content, image, source_name, source_url, author, platform, price,
+      price_flag, status, is_pinned, is_ad, hot, pv, published_at, expires_at, expiry_confidence, fingerprint, created_at, invalid_score)
+     VALUES (?, ?, '', ?, ?, ?, '', ?, ?, '', ?, 0, 0, 0, 0, ?, ?, 2, ?, ?, ?)`,
+    [
+      channel.id,
+      fields.title,
+      fields.image ?? "",
+      fields.sourceName ?? OFFICIAL_RANK_SOURCE_NAME,
+      `https://seed.example.com/${encodeURIComponent(fields.title)}`,
+      fields.platform,
+      fields.price ?? null,
+      fields.status ?? "published",
+      stamp(new Date(pubMs)),
+      stamp(new Date(expMs)),
+      `pick|${fields.title}|${fields.publishedAtMs ?? 0}`,
+      stamp(new Date(pubMs)),
+      fields.invalidScore ?? 0,
+    ]
+  );
+  const row = await db.one<{ id: number }>(`SELECT id FROM posts WHERE fingerprint = ? LIMIT 1`, [
+    `pick|${fields.title}|${fields.publishedAtMs ?? 0}`,
+  ]);
+  return Number(row?.id ?? 0);
+}
+
+test("parseOfficialRankTitleRank：解析 TOP 名次，越界/缺失返回 0", () => {
+  assert.equal(queries.parseOfficialRankTitleRank("京东热销榜TOP1｜高佣纸巾"), 1);
+  assert.equal(queries.parseOfficialRankTitleRank("淘宝热销精选TOP3｜洗衣液"), 3);
+  assert.equal(queries.parseOfficialRankTitleRank("拼多多热销榜TOP2|薯片"), 2);
+  assert.equal(queries.parseOfficialRankTitleRank("京东热销榜TOP4｜越界"), 0);
+  assert.equal(queries.parseOfficialRankTitleRank("京东热销榜TOP0｜越界"), 0);
+  assert.equal(queries.parseOfficialRankTitleRank("普通帖没有名次"), 0);
+  assert.equal(queries.parseOfficialRankTitleRank(""), 0);
+});
+
+test("getOfficialRankTopPicks：三平台各取最新 TOP1..TOP3，固定平台顺序，过滤过期/失效/非发布/错源/错频道", async () => {
+  await freshDb();
+  const now = Date.now();
+  const live = now + 12 * 3_600_000;
+  const old = now - 3 * 3_600_000;
+  const recent = now - 3_600_000;
+
+  // 京东：老批次 TOP1/TOP2/TOP3 + 新批次 TOP1/TOP3（同 rank 取最新，TOP2 回退老批次）
+  const jdTop1New = await seedRankPick({
+    title: "京东热销榜TOP1｜京东最新一号",
+    platform: "京东",
+    publishedAtMs: recent,
+    expiresAtMs: live,
+    price: 19.9,
+  });
+  await seedRankPick({
+    title: "京东热销榜TOP1｜京东老一号",
+    platform: "京东",
+    publishedAtMs: old,
+    expiresAtMs: live,
+  });
+  const jdTop2Old = await seedRankPick({
+    title: "京东热销榜TOP2｜京东老二号",
+    platform: "京东",
+    publishedAtMs: old,
+    expiresAtMs: live,
+  });
+  const jdTop3New = await seedRankPick({
+    title: "京东热销榜TOP3｜京东最新三号",
+    platform: "京东",
+    publishedAtMs: recent,
+    expiresAtMs: live,
+  });
+  // 干扰项：过期 TOP1、失效 TOP2、非发布 TOP3、错 source_name、错频道
+  await seedRankPick({
+    title: "京东热销榜TOP1｜已过期",
+    platform: "京东",
+    publishedAtMs: recent + 1_000,
+    expiresAtMs: now - 60_000,
+  });
+  await seedRankPick({
+    title: "京东热销榜TOP2｜已失效",
+    platform: "京东",
+    publishedAtMs: recent + 2_000,
+    expiresAtMs: live,
+    invalidScore: 80,
+  });
+  await seedRankPick({
+    title: "京东热销榜TOP3｜待审核",
+    platform: "京东",
+    publishedAtMs: recent + 3_000,
+    expiresAtMs: live,
+    status: "pending",
+  });
+  await seedRankPick({
+    title: "京东热销榜TOP1｜错来源名",
+    platform: "京东",
+    publishedAtMs: recent + 4_000,
+    expiresAtMs: live,
+    sourceName: "别的来源",
+  });
+
+  // 淘宝：仅 TOP2 有效，TOP1 过期、TOP3 失效；名次缺口按实际保留
+  const tbTop2 = await seedRankPick({
+    title: "淘宝热销精选TOP2｜淘宝二号",
+    platform: "淘宝",
+    publishedAtMs: recent,
+    expiresAtMs: live,
+    price: 9.9,
+  });
+  await seedRankPick({
+    title: "淘宝热销精选TOP1｜淘宝已过期",
+    platform: "淘宝",
+    publishedAtMs: recent,
+    expiresAtMs: now - 60_000,
+  });
+  await seedRankPick({
+    title: "淘宝热销精选TOP3｜淘宝已失效",
+    platform: "淘宝",
+    publishedAtMs: recent,
+    expiresAtMs: live,
+    invalidScore: 60,
+  });
+
+  // 拼多多：同批 TOP1..TOP3
+  const pddTop1 = await seedRankPick({
+    title: "拼多多热销榜TOP1｜多多一号",
+    platform: "拼多多",
+    publishedAtMs: recent,
+    expiresAtMs: live,
+  });
+  const pddTop2 = await seedRankPick({
+    title: "拼多多热销榜TOP2｜多多二号",
+    platform: "拼多多",
+    publishedAtMs: recent,
+    expiresAtMs: live,
+  });
+  const pddTop3 = await seedRankPick({
+    title: "拼多多热销榜TOP3｜多多三号",
+    platform: "拼多多",
+    publishedAtMs: recent,
+    expiresAtMs: live,
+  });
+
+  cache.invalidateCache("official-rank:top3");
+  const picks = await queries.getOfficialRankTopPicks();
+  assert.deepEqual(
+    picks.map((p) => [p.platform, p.rank, p.id]),
+    [
+      ["京东", 1, jdTop1New],
+      ["京东", 2, jdTop2Old],
+      ["京东", 3, jdTop3New],
+      ["淘宝", 2, tbTop2],
+      ["拼多多", 1, pddTop1],
+      ["拼多多", 2, pddTop2],
+      ["拼多多", 3, pddTop3],
+    ]
+  );
+  assert.equal(picks[0].title, "京东热销榜TOP1｜京东最新一号");
+  assert.equal(picks[0].price, 19.9);
+  assert.equal(picks[0].image, "");
+});
+
+test("getOfficialRankTopPicks：错频道帖不入选，空库返回空数组", async () => {
+  await freshDb();
+  cache.invalidateCache("official-rank:top3");
+  assert.deepEqual(await queries.getOfficialRankTopPicks(), []);
+
+  const other = await db.one<{ slug: string }>(
+    `SELECT slug FROM channels WHERE slug <> 'official-rank' LIMIT 1`
+  );
+  assert.ok(other, "默认种子应存在其他频道");
+  await seedRankPick({
+    title: "京东热销榜TOP1｜错频道",
+    platform: "京东",
+    channelSlug: other.slug,
+  });
+  cache.invalidateCache("official-rank:top3");
+  assert.deepEqual(await queries.getOfficialRankTopPicks(), []);
+});
+
+test("TbMaterialPicks 组件契约：渲染官方热榜 TOP3 站内帖链接，不再请求淘宝物料或输出广告文案", () => {
+  const source = fs.readFileSync(
+    new URL("../src/components/tb-material-picks.tsx", import.meta.url),
+    "utf8"
+  );
+  assert.equal(source.includes("getOfficialRankTopPicks"), true);
+  assert.equal(source.includes("href={`/p/${pick.id}`}"), true);
+  assert.equal(source.includes("if (hideAds) return null;"), true);
+  assert.equal(source.includes("三平台热销 · TOP3"), true);
+  assert.equal(source.includes("searchTbMaterials"), false, "不得再请求淘宝物料接口");
+  assert.equal(source.includes("rotateTbMaterialPicks"), false, "不得再使用淘宝物料轮换");
+  assert.equal(source.includes("淘宝联盟提供"), false, "不得再输出淘宝联盟广告文案");
+  assert.equal(source.includes("相关好物 · 广告"), false, "旧广告位标题必须移除");
+  assert.equal(source.includes("/link/"), false, "不得再产出物料 /link/ 广告跳转");
 });

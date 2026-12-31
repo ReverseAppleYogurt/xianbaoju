@@ -8314,3 +8314,29 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 联盟 API 返回的 itemId/物料 URL/转链参数一律视为「每批漂移」，不可作幂等键；幂等键要用上游稳定 ID（goodsId）或内容哈希（规范化标题+价格）。
 - 「按天指纹」在 24h TTL 场景必产生跨天重复，指纹粒度必须 ≤ 内容保鲜期；查重逻辑要有一道与键无关的结构性兜底（相似标题+价格差），防键源漂移连锁失效。
 - 排查重复类问题先按键分组、再按内容分组，两者结果相异即键漂移。
+
+## 一百六十七、广告位换成三平台热销 TOP3 内容：组件名与 prop 契约不可变时只换数据源与渲染（2026-12-31 用户指令）
+
+### 167.1 需求与落点
+
+- 用户附「相关好物 · 广告」截图指令：网站里所有这些广告都换成三平台高佣前 3 的内容。该块 = `TbMaterialPicks`（原淘宝联盟物料位，四处挂载：首页底部 / 频道页首屏 / 搜索页 / 详情页 `</article>` 后）。
+- 内容源选「官方热榜」频道已自动发布的三平台榜单帖：生产当时 43 条已发布帖，京东 / 淘宝 / 拼多多的最新 TOP1..TOP3 共 9 条（如 16:47 京东批、17:50 淘宝批、18:55/20:02 多多批；去重窗口内被跳过的批次让最新批缺名次时由上一批同名次兜底）。
+- 组件名 `TbMaterialPicks`、props（`keyword/category/limit/rotationKey/hideAds`）与四页 `<Suspense>` 挂载全部不动：`tests/seo-geo.test.ts` 的「四页物料位 props 不变」「首页物料位位置」断言是既有契约，不能为了改名删改既有断言；只换组件内部数据源与渲染。
+
+### 167.2 实现
+
+- `src/lib/queries.ts`：新增 `getOfficialRankTopPicks()`（`cached("official-rank:top3", 30_000, ...)`）与 `parseOfficialRankTitleRank()`、`OFFICIAL_RANK_PICK_PLATFORMS`。口径：`channels.slug='official-rank' AND source_name=线报局 · 官方热榜 AND status='published'`，沿用列表过期/失效过滤（`expires_at` / `invalid_score < INVALID_HIDE_SCORE`），`platform IN (京东,淘宝,拼多多)`，标题 `TOP<n>｜` 解析 rank 只取 `1..OFFICIAL_RANK_TOP_N`；`published_at DESC, id DESC` 扫描 300 条，按 (platform, rank) 首见即最新；输出固定 京东→淘宝→拼多多、平台内 rank 升序。
+- `src/components/tb-material-picks.tsx`：改为 `getOfficialRankTopPicks()` + `<Link href={`/p/${pick.id}`}>`，标题「三平台热销 · TOP3」（沿用 ch164 用户口径不用「高佣」字样），行尾 `{platform}热销榜 · TOP{rank}`；缩略图仍走 `canOptimize` + `imgProxyUrl` 白名单曲线；移除 `searchTbMaterials` / `rotateTbMaterialPicks` / `/link/<token>` 调用与「广告 · 淘宝联盟提供」文案；`hideAds` 或无数据返回 null。
+- 保留 `tb-material.ts` / `tb-material-keyword.ts` / `/link/<token>` 与 `material-click`：存量 token 仍可 302、既有测试继续跑，不删旧链路；文档 affiliate.md / home.md / post-detail.md / official-rank.md 同步标注 2026-12-31 改版。
+
+### 167.3 验证
+
+- 新增纯追加用例（`tests/official-rank-publish.test.ts`）：名次解析边界（TOP4/TOP0/无前缀）；三平台各取最新 TOP1..TOP3、平台顺序与 ids、同 rank 取最新（老批 TOP2 兜底）、过期/失效(80)/pending/错 source_name/错频道全部排除、空库与错频道返回 []；组件源码契约（含 `getOfficialRankTopPicks`、`/p/${pick.id}`、`hideAds` return null，不含 `searchTbMaterials` / `rotateTbMaterialPicks` / `淘宝联盟提供` / `相关好物 · 广告` / `/link/`）。
+- 本地目标测试 `official-rank-publish` 17/17、`seo-geo` + `tb-material` 67/67、全量 `npm test` 1265/1265、typecheck/eslint 0；Validator 变异（去过期失效过滤 / 去同 rank 首见 / 改平台顺序或 rank 范围）须全红并逐字节恢复。
+
+### 167.4 可迁移判据
+
+- 「换成 XX 内容」类需求先找站内是否已有同源结构化内容（本例官方热榜 = 三平台联盟榜按佣金取 TOP3 自动发布），直接读库复用，不要在页面渲染时再打联盟网关（慢、限流、与发布口径漂移）。
+- 旧组件被源码契约测试锁住名字/props/位置时：保留外壳，只替换数据源与渲染；删改既有断言属违规。标题回避用户曾要求下线的词（ch164「高佣→热销」），文案与站内既有口径一致。
+- 同榜名次跨小时批次会重复出现（去重窗口内部分 rank 被跳过），按 (平台, rank) 取最新一条并用上一批兜底，比取「最近 N 条」稳定（不会因批次缺名次而少条或乱序）；名次从标题前缀解析，别依赖 id 顺序（同批插入顺序与倒序扫描相反）。
+- 测试里读缓存查询必须显式 `invalidateCache("key")`，否则 `freshDb()` 重建库后仍命中上一用例的 TTL 缓存。

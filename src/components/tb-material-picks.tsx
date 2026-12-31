@@ -1,86 +1,50 @@
-import { signAttributedLinkToken } from "@/lib/link-token";
-import { normalizeCategory } from "@/lib/post-categories";
+import Link from "next/link";
+
 import { canOptimize } from "@/lib/image-hosts";
 import { imgProxyUrl } from "@/lib/img-proxy";
-import { rotateTbMaterialPicks, searchTbMaterials } from "@/lib/tb-material";
+import { getOfficialRankTopPicks } from "@/lib/queries";
 
 /**
- * 「相关好物 · 广告」独立广告位（Server Component，零客户端 JS）。
+ * 「三平台热销 · TOP3」内容位（Server Component，零客户端 JS）。
  *
- * 物料 item_id 是加密串，无法与正文数字 ID 对应，因此这里是关键词维度的独立推荐位，
- * 文案明确标注广告与来源，不声称是正文同款。
+ * 2026-12-31 用户指令：原淘宝联盟物料广告位整体换成
+ * 三平台（京东 / 淘宝 / 拼多多）高佣榜前 3 的内容 —— 即「官方热榜」频道里
+ * 各平台热销榜最新 TOP1..TOP3 已发布帖（最多 3×3=9 条），点击进入站内详情页 /p/<id>。
  *
- * 未配置 / hideAds / 取数为空 / token 生成失败都返回 null（零输出）。
- * 页面挂载由调用方完成；本组件不碰任何现有页面文件。
+ * 组件名与 props 沿用 TbMaterialPicks：四个挂载页（首页 / 频道页 / 搜索页 / 详情页）
+ * 与 tests/seo-geo.test.ts 的挂载契约不可变更；keyword / category / limit / rotationKey
+ * 仅为兼容保留，不再参与取数（广告文案与淘宝物料请求已移除）。
+ *
+ * hideAds 为真或无可用帖子时返回 null（零输出）。
  */
 type TbMaterialPicksProps = {
   keyword: string;
   hideAds?: boolean;
   limit?: number;
-  /** 已由 normalizeCategory 白名单化的品类；用于站内点击归因。 */
+  /** 已由 normalizeCategory 白名单化的品类；兼容保留，不再用于广告归因。 */
   category?: string;
-  /**
-   * 确定性轮换种子（如 channel:slug:page / home:page / post:id）：
-   * 同种子展示同一批商品，不同页面/翻页轮换起点；不传时保持原顺序取前 limit 条。
-   */
+  /** 兼容保留：原淘宝物料位轮换种子，现内容按平台与榜单名次固定输出。 */
   rotationKey?: string;
 };
 
-const DEFAULT_LIMIT = 4;
-const MAX_PICKS = 8;
-
-export default async function TbMaterialPicks({
-  keyword,
-  hideAds = false,
-  limit = DEFAULT_LIMIT,
-  category,
-  rotationKey = "",
-}: TbMaterialPicksProps) {
+export default async function TbMaterialPicks({ hideAds = false }: TbMaterialPicksProps) {
   if (hideAds) return null;
-  const q = typeof keyword === "string" ? keyword.trim() : "";
-  if (!q) return null;
 
-  // 只接受白名单品类；缺失/非法时 fail-closed：不请求、不产出无归因 legacy token。
-  const attributionCategory = normalizeCategory(category);
-  if (!attributionCategory) return null;
-
-  const picks = await searchTbMaterials(q);
+  const picks = await getOfficialRankTopPicks();
   if (!picks.length) return null;
 
-  const requested = Number.isFinite(limit) ? Math.floor(limit) : DEFAULT_LIMIT;
-  const count = Math.max(0, Math.min(requested, MAX_PICKS));
-  if (!count) return null;
-
-  const rows = rotateTbMaterialPicks(picks, count, rotationKey ?? "").flatMap((pick, index) => {
-    let token: string;
-    try {
-      token = signAttributedLinkToken(pick.promoUrl, { category: attributionCategory });
-    } catch {
-      return [];
-    }
-    if (!token) return [];
-    return [
-      {
-        key: `${pick.promoUrl}-${index}`,
-        href: `/link/${encodeURIComponent(token)}`,
-        pick,
-      },
-    ];
-  });
-  if (!rows.length) return null;
-
   return (
-    <section className="panel" aria-label="相关好物 · 广告">
+    <section className="panel" aria-label="三平台热销 · TOP3">
       <div className="panel-head">
-        <span className="panel-title">相关好物 · 广告</span>
+        <span className="panel-title">三平台热销 · TOP3</span>
       </div>
       <ul className="rank-list">
-        {rows.map(({ key, href, pick }) => {
-          // CSP 是 img-src 'self'，不能直连 alicdn；仅白名单图床经同源 /api/img 代理输出缩略图。
-          const thumb = pick.pictUrl && canOptimize(pick.pictUrl) ? imgProxyUrl(pick.pictUrl) : "";
+        {picks.map((pick) => {
+          // CSP 是 img-src 'self'，不能直连站外图床；仅白名单图床经同源 /api/img 代理输出缩略图。
+          const thumb = pick.image && canOptimize(pick.image) ? imgProxyUrl(pick.image) : "";
           return (
-            <li key={key}>
-              <a href={href} rel="nofollow noopener sponsored" target="_blank">
+            <li key={pick.id}>
+              <Link href={`/p/${pick.id}`}>
                 {thumb ? (
                   // eslint-disable-next-line @next/next/no-img-element
                   <img
@@ -101,9 +65,13 @@ export default async function TbMaterialPicks({
                   />
                 ) : null}
                 <span className="rank-title">{pick.title}</span>
-                <span className="rank-hot">{pick.price ? `¥${pick.price}` : "查看详情"}</span>
-                <small>广告 · 淘宝联盟提供 · 与本文内容无对应关系</small>
-              </a>
+                <span className="rank-hot">
+                  {pick.price !== null ? `¥${pick.price}` : "查看详情"}
+                </span>
+                <small>
+                  {pick.platform}热销榜 · TOP{pick.rank}
+                </small>
+              </Link>
             </li>
           );
         })}
