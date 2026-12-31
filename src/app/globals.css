@@ -2569,9 +2569,11 @@ summary:focus-visible,
 }
 .lightbox-zoom {
   position: absolute;
-  left: 18px;
-  bottom: 48px;
+  right: 18px;
+  top: 50%;
+  transform: translateY(-50%);
   display: flex;
+  flex-direction: column;
   gap: 8px;
 }
 .lightbox-zoom-btn {
