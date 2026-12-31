@@ -3,7 +3,7 @@
  *
  * 落库形态：
  * - 频道 official-rank（defaults.ts 种子「官方热榜」），source_name 固定 OFFICIAL_RANK_SOURCE_NAME；
- * - 每条商品一条帖（status=published），标题带「京东高佣榜TOP1｜…」前缀（≤120 码点）；
+ * - 每条商品一条帖（status=published），标题带「京东热销榜TOP1｜…」前缀（≤120 码点）；
  * - post_links 直接写 provider=jd/tb/pdd + target_url=我方推广链（/go 走白名单放行，
  *   列表按 monetizable DESC 优先）；不经过 ingest 的正文转链（避免再次请求网关）；
  * - expires_at = 发布后 24h 且 expiry_confidence=2：过期自动从列表/详情下架，无需删库；

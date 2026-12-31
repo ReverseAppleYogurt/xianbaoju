@@ -13,7 +13,6 @@ import {
   collectPddOfficialRank,
   collectTbOfficialRank,
   JD_OFFICIAL_SUB_UNION_ID,
-  OFFICIAL_RANK_DISCLOSURE,
   OFFICIAL_RANK_SOURCE_NAME,
   OFFICIAL_RANK_TITLE_MAX,
   officialRankDateKey,
@@ -631,7 +630,7 @@ const sampleItem: OfficialRankItem = {
   platform: "jd",
   provider: "jd",
   rank: 1,
-  listName: "京东高佣榜",
+  listName: "京东热销榜",
   key: "ENC_KEY_123",
   title: "超长标题".repeat(40),
   price: 19.9,
@@ -645,20 +644,22 @@ const sampleItem: OfficialRankItem = {
   salesTip: "",
 };
 
-test("标题与正文：前缀保留、≤120 码点截断、正文带佣金与推广声明且不含推广链", () => {
+test("标题与正文：前缀保留、≤120 码点截断、正文不带佣金与推广声明且含直达链接行", () => {
   const title = buildOfficialRankTitle(sampleItem);
   assert.equal(Array.from(title).length <= OFFICIAL_RANK_TITLE_MAX, true);
-  assert.equal(title.startsWith("京东高佣榜TOP1｜"), true);
+  assert.equal(title.startsWith("京东热销榜TOP1｜"), true);
   assert.equal(title.endsWith("…"), true);
   const short = buildOfficialRankTitle({ ...sampleItem, title: "短标题\u0007\n" });
-  assert.equal(short, "京东高佣榜TOP1｜短标题");
+  assert.equal(short, "京东热销榜TOP1｜短标题");
   const content = buildOfficialRankContent(sampleItem, { nowMs: Date.UTC(2026, 11, 31, 2, 0, 0) });
-  assert.match(content, /佣金比例 12\.5%/);
-  assert.match(content, /预计佣金 ¥2\.40/);
+  // 2026-12-31 用户指令：正文不再展示佣金信息
+  assert.equal(content.includes("佣金比例"), false);
+  assert.equal(content.includes("预计佣金"), false);
   assert.match(content, /价格 ¥19\.90/);
   assert.match(content, /券后价 ¥15\.90/);
-  assert.equal(content.includes(OFFICIAL_RANK_DISCLOSURE), true);
-  assert.equal(content.includes("union-click.jd.com"), false);
+  assert.equal(content.includes("含推广链接"), false);
+  // 2026-12-31 用户指令把推广链从 CTA-only 改为正文可见：正文必须包含 fixture 的 promoUrl
+  assert.equal(content.includes("直达链接：https://union-click.jd.com/jdc?e=secret"), true);
 });
 
 test("指纹：平台+东八区日期+商品键稳定，跨日/跨商品不同", () => {

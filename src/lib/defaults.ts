@@ -117,7 +117,7 @@ const EXTRA_CHANNELS: ChannelSeed[] = [
     prefix: "榜",
     color: "#ef6c00",
     grp: "精选频道",
-    description: "淘宝/京东/拼多多联盟官方榜单按佣金精选，自动更新，含推广链接。",
+    description: "淘宝/京东/拼多多联盟官方热销榜精选，自动更新。",
   },
 ];
 

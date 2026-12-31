@@ -212,7 +212,7 @@ test("真实发布：写入 posts 与 post_links，24h 过期、指纹/来源/�
   assert.equal(first.is_ad, 0);
   assert.equal(first.expiry_confidence, 2);
   assert.equal(first.source_url, "https://item.jd.com/100012043978.html");
-  assert.equal(first.title.startsWith("京东高佣榜TOP1｜"), true);
+  assert.equal(first.title.startsWith("京东热销榜TOP1｜"), true);
   assert.match(first.fingerprint, /^official-rank\|jd\|20261231\|[0-9a-f]{16}$/);
   assert.equal(
     parseStamp(first.expires_at).getTime() - parseStamp(first.published_at).getTime(),

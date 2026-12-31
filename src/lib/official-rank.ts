@@ -48,8 +48,6 @@ export const OFFICIAL_RANK_SOURCE_NAME = "线报局 · 官方热榜";
 export const OFFICIAL_RANK_TOP_N = 3;
 export const OFFICIAL_RANK_TTL_HOURS = 24;
 export const OFFICIAL_RANK_TITLE_MAX = 120;
-export const OFFICIAL_RANK_DISCLOSURE =
-  "含推广链接：通过本站链接下单，本站可能获得联盟佣金；价格与优惠以商品页为准。";
 
 const PLATFORM_NAMES: Record<OfficialPlatform, string> = {
   jd: "京东",
@@ -63,9 +61,9 @@ const JD_OFFICIAL_ELITE = 129;
  * 「pid的第一段与您的unionId不能相同」，必须走 subUnionId（与 ingest 的 post_<id> 同路）。
  */
 export const JD_OFFICIAL_SUB_UNION_ID = "official_rank";
-export const JD_OFFICIAL_LIST_NAME = "京东高佣榜";
-export const TB_OFFICIAL_LIST_NAME = "淘宝高佣精选";
-export const PDD_OFFICIAL_LIST_NAME = "拼多多热销高佣榜";
+export const JD_OFFICIAL_LIST_NAME = "京东热销榜";
+export const TB_OFFICIAL_LIST_NAME = "淘宝热销精选";
+export const PDD_OFFICIAL_LIST_NAME = "拼多多热销榜";
 export const TB_OFFICIAL_DEFAULT_KEYWORDS = ["纸巾", "洗衣液", "零食", "牛奶"] as const;
 
 const MAX_CANDIDATES_TO_LINK = 4;
@@ -251,10 +249,9 @@ export function buildOfficialRankContent(
     | "title"
     | "price"
     | "couponPrice"
-    | "commissionRate"
-    | "commissionAmount"
     | "shopName"
     | "salesTip"
+    | "promoUrl"
   >,
   opts: { nowMs?: number | undefined } = {}
 ): string {
@@ -269,14 +266,6 @@ export function buildOfficialRankContent(
     priceParts.push(`券后价 ${formatMoney(item.couponPrice)}`);
   }
   if (priceParts.length) lines.push(`价格：${priceParts.join("｜")}`);
-  const commissionParts: string[] = [];
-  if (item.commissionRate !== null && item.commissionRate >= 0) {
-    commissionParts.push(`佣金比例 ${Number(item.commissionRate.toFixed(2))}%`);
-  }
-  if (item.commissionAmount !== null && item.commissionAmount >= 0) {
-    commissionParts.push(`预计佣金 ${formatMoney(item.commissionAmount)}`);
-  }
-  if (commissionParts.length) lines.push(`佣金：${commissionParts.join("｜")}`);
   const extra: string[] = [];
   if (item.shopName) extra.push(`店铺：${cleanInlineText(item.shopName)}`);
   if (item.salesTip) extra.push(`销量：${cleanInlineText(item.salesTip)}`);
@@ -284,7 +273,8 @@ export function buildOfficialRankContent(
   lines.push(
     `榜单数据来自${platformName}联盟官方接口，更新于 ${stamp(new Date(opts.nowMs ?? Date.now()))}`
   );
-  lines.push(OFFICIAL_RANK_DISCLOSURE);
+  // 2026-12-31 用户指令：推广链从 CTA-only 改为正文可见，末尾补「直达链接：」行
+  lines.push(`直达链接：${item.promoUrl}`);
   return lines.join("\n");
 }
 

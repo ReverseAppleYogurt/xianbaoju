@@ -46,11 +46,12 @@ echo '{"officialRank":{"dryRun":true}}' | curl -fsS -X POST -H @"$HDR" -H 'conte
 2. **排序口径 = 佣金比例降序**（同比例按佣金金额、价格降序），负值/非法值过滤；拼多多 `promotion_rate` 是千分比（`90` = `9%`），
    淘宝 `income_rate` 是百分比，京东 `commissionShare` 是百分比（`selectOfficialRank` 用例锁定）。
 3. **只发不重复的帖**：指纹 = `official-rank|<platform>|<东八区 YYYYMMDD>|<商品键 sha1 前16>`；同指纹或同 `source_url` 的非过期帖直接跳过（`duplicate`）。
-4. **每条帖必须带推广声明且不含裸推广链**：正文固定包含 `OFFICIAL_RANK_DISCLOSURE`，推广链只写 `post_links.target_url` + `provider`；
-   正文不放 URL，避免被详情页 `pickShopLink` 重复渲染。
+4. **正文不含佣金与含推广链接声明，推广链双通道可见**：正文不展示佣金比例/预计佣金，也不含「含推广链接」声明
+   （`OFFICIAL_RANK_DISCLOSURE` 常量已于 2026-12-31 移除）；推广链以正文末尾 `直达链接：${promoUrl}` 行可见，
+   同时仍写 `post_links.target_url` + `provider` 走 CTA；正文除「直达链接：」行外不放 URL，避免被详情页 `pickShopLink` 重复渲染。
 5. **24h 自动过期**：`expires_at = now + 24h` 且 `expiry_confidence = 2`，过期后列表/详情按既有口径自动隐藏，不物理删库。
 6. **不发推送**：榜单采集不调用 `dispatchPost`，避免每轮 TOP3 变化刷屏。
-7. **标题 ≤120 码点且前缀不可截断**：`${listName}TOP${rank}｜` 保留，商品名按码点截断补 `…`（`buildOfficialRankTitle` 用例）。
+7. **标题 ≤120 码点且前缀不可截断**：`${listName}TOP${rank}｜` 保留（示例「京东热销榜TOP1｜…」），商品名按码点截断补 `…`（`buildOfficialRankTitle` 用例）。
 8. **不新增定时任务/不改 `scripts.test` 信任根**：复用 `/api/worker/run` 主通道节流调用；`tests/official-rank.test.ts` 经 `tests/migrations-expiry.test.ts` side-effect import 挂入 `npm test`，`tests/official-rank-publish.test.ts`（独立临时库）追加到 `package.json` 的 `pretest` 列表。
 
 ## 已知坑
