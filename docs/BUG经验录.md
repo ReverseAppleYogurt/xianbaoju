@@ -7920,3 +7920,44 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 用户级合并缓存仅进程内有效（`globalThis`，多实例/重启不共享，500 条 FIFO 淘汰），不是持久化真值；偏好真值以 DB 列为准。
 - `savePushPreferencesAction` 顺带调用 `invalidatePushRulesCache()`（无害但语义无关）；匿名订阅（`user_id=0`）的偏好可由持有该 endpoint 的人修改（endpoint 即能力凭证，已按 endpoint/用户 20 次/小时限流）。
 - 第二轮上线：实现提交 `323c7f6b` 五路 success（CI `52880358068`、Docker `52880358074`、E2E `52880358002`、Security audit `52880358044`、CD `52880737714`）；生产 `.deploy-anchor=323c7f6b`、`DEPLOYED_AT_UTC=2026-12-31T01:47:44Z`、`scheduled-deploy.last ok=1 window=103s active=ciying-web`、`bluegreen.active=ciying-web|3000`、`/api/health=200`，见 `artifacts/push-policy-20261230/remote-runs-impl.json`。生产首次启动即执行 v48 迁移并将 `push_subscriptions` 补三列。
+
+## 一百五十七、并发双会话平行历史与非快进推送：基线门禁孤儿基线 fail-closed exit 2、scripts.test 增删不分假红与推送侧治理（2026-12-30/31）
+
+> 事故复核：2026-12-30 15:25–15:39 UTC 两个并发会话基于同一基线 `a48ba64` 各自实现了同一 fix（push channels），非快进推送产生孤儿提交，进而触发两条 CI 基线门禁接连变红。本轮不改任何判定器/规则/CI 接线，全部证据落盘 `20261012125003/artifacts/orphan-base-20261231/`（ci-runs-cfcee97.txt、failed-steps.txt、check-run-annotations.txt、diff-scope-base-scan.txt、check-constraints-2d7b9fd-repro.txt、origin-master-reflog.txt、package-json-diff-a48ba64-2d7b9fd.txt）。
+
+### 157.1 现象：同基线双会话平行历史，cfcee97 非快进覆盖远端
+
+- **现象**：会话 A 生成链 `a48ba64→2d7b9fd（15:25 UTC）→0fe7ef9（15:32 UTC）`；会话 B 生成 `a48ba64→cfcee97（15:36 UTC）`。cfcee97 与 0fe7ef9 的树完全相同（tree `22c7bc45574b5dec2ae5a30f6ad221c6deb1c596`）——同一 fix 被并发实现了两遍。cfcee97 后推上远端属**非快进覆盖**，`0fe7ef9/2d7b9fd` 成为孤儿提交（`git branch -a --contains` 不含它们）。
+- **根因**：两个会话开工前都没有先 `fetch` 对齐 `origin/master`，各自基于同一本地基线平行开工；推送时又没有检测到「远端已含另一条同 fix 历史」，直接用新历史覆盖。这是第 100 章「并发多会话的重复实现」的复发。
+- **教训**：重复实现浪费是表层代价，真正的杀伤是孤儿提交让下游一切「以 push 前 SHA 为基线」的门禁失去参照物（见 157.2）。
+- **落地**：多会话开工前必须先 fetch 并以 `origin/master` 为基线（见 157.5 规则 a）。
+- **证据**：`20261012125003/artifacts/orphan-base-20261231/origin-master-reflog.txt`。
+
+### 157.2 根因一：改动路径白名单门禁 exit 2 = 孤儿基线不可达（fail-closed 属设计使然）
+
+- **现象**：CI run `52782362277`（HEAD=`cfcee97`）在 step#10「改动路径白名单门禁」失败，注解只有一句 `Process completed with exit code 2.`，没有任何违规清单。
+- **根因**：push 事件的 `github.event.before=0fe7ef9` 是孤儿提交，在干净 runner（`actions/checkout fetch-depth: 0`）上不可达，`scripts/check-diff-scope.mjs` 的 `git rev-parse --verify 0fe7ef9^{commit}` 失败 → `fail()` exit 2。**fail-closed 是设计使然，不是误报，不得放宽判定器**。
+- **教训**：基线类门禁「退出码 2 且无违规清单」是一个独立故障类别——问题不在代码改动本身，而在基线 SHA 已从 Git 图中消失；判据见 157.5 规则 c。
+- **落地**：不改脚本；rebase 后重推，让下一条正常 push 的 `github.event.before` 指向可达提交，门禁自愈。
+- **证据**：`20261012125003/artifacts/orphan-base-20261231/ci-runs-cfcee97.txt`、`failed-steps.txt`、`check-run-annotations.txt`、`diff-scope-base-scan.txt`。
+
+### 157.3 根因二：约束信任根基线门禁「增删不分」——报错说「不得删减」，实现是全等比较
+
+- **现象**：`2d7b9fd`/`0fe7ef9` 两次 push 的 CI（run `52780385517`、`52781761273`）在 step#12「约束信任根基线门禁」变红。`2d7b9fd` 只是**合法新增** `tests/push-channels.test.ts` 并把 `scripts.test` 的测试列表追加了一项，却被判违规。
+- **根因**：`scripts/check-constraints.mjs` 的信任根检查对 `package.json scripts.test` 的任何变化都判违规——报错文案写「测试列表不得删减」，实现却是不等式全等比较，把「新增」也拦了。本地复现：在 `2d7b9fd` 树跑 `node scripts/check-constraints.mjs --base a48ba64` → `[block] TRUST_ROOT_BASELINE package.json scripts.test 与基线不一致（测试列表不得删减）` exit 1。
+- **教训**：判定器的报错文案与实现语义必须一致；文案承诺「只禁删减」，实现做「全等比较」，合法新增被假红。假红会逼出危险的工作路径（改信任根、绕道接线），所以要在接线层面规避而不是放宽信任根。
+- **落地**：会话 B 的 `cfcee97` 因此改用 `tests/migrations-expiry.test.ts` side-effect import 接线新测试、不动 `scripts.test`（`package.json` 零改动）；该接线是合规先例（`323c7f6` 沿用，见第 156 章）。判定器本身的「增删不分」修复交人类：`docs/ci-suggestions.md` #62。
+- **证据**：`20261012125003/artifacts/orphan-base-20261231/check-constraints-2d7b9fd-repro.txt`、`package-json-diff-a48ba64-2d7b9fd.txt`。
+
+### 157.4 处置与自愈：不改信任根，交人类治理
+
+- **处置**：master 自 `2a9875e` 起四路 workflow 恢复全绿（CI/Docker/E2E/Security audit；CD 随后由 `323c7f6b` 正常上线，见第 156 章 156.7）。
+- **边界**：本轮**不改任何判定器/规则/CI 接线**——全属信任根，须人类审批。已在 `docs/ci-suggestions.md` 追加 #61（孤儿基线 exit 2：基线不可达时的提示与自愈指引）与 #62（`scripts.test` 应只禁删减、允许新增）交人类落地。
+- **证据**：run id 均为原文记录，见 `20261012125003/artifacts/orphan-base-20261231/ci-runs-cfcee97.txt`、`failed-steps.txt`。
+
+### 157.5 可迁移判据
+
+1. **多会话开工前必须先 fetch 并对齐 `origin/master`**：不认本地基线，认远端 HEAD；否则重复实现（第 100 章复发）+ 平行历史（孤儿提交）必然成对出现。
+2. **push 被拒（non-fast-forward）一律禁止 `--force`**：改 rebase `origin/master` 后重推；同 fix 先落库的历史就以它为准，自己的重复实现直接丢弃。
+3. **CI 基线类门禁（改动路径白名单门禁/约束信任根基线门禁）退出码 2 且无违规清单 = 基线 SHA 不可达（孤儿基线）**：处置是 rebase 后重推，让下一条正常 push 自愈；不改脚本、不放宽判定器——fail-closed 是设计使然。
+4. **新增测试接线优先走既有测试文件 side-effect import（如 `tests/migrations-expiry.test.ts`），不轻易动 `scripts.test` 信任根**；信任根检查「增删不分」属人类待办，不属于可以现场放宽的误报。
