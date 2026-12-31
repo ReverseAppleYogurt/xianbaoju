@@ -1,3 +1,4 @@
+import { randomBytes } from "node:crypto";
 import {
   all,
   getStore,
@@ -1135,7 +1136,7 @@ export async function createPost(input: {
       input.status ?? "draft",
       input.isPinned ? 1 : 0,
       now,
-      `manual-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      `manual-${Date.now()}-${randomBytes(4).toString("hex")}`,
       now,
     ]
   );

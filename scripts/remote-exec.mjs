@@ -7,8 +7,14 @@
  * 只有显式 --execute 才真跑 ssh（仍需本机有密钥、目标可达）。
  *
  * 用法：
- *   node scripts/remote-exec.mjs --file <cmd.sh> [--host ubuntu@IP] [--key <pem>] [--dry-run]
+ *   node scripts/remote-exec.mjs --file <cmd.sh> [--host ubuntu@IP] [--key <pem>] [--known-hosts <file>] [--dry-run]
  *   node scripts/remote-exec.mjs --file <cmd.sh> --execute     # 真执行
+ *
+ * 主机密钥策略：默认 -o StrictHostKeyChecking=accept-new（TOFU：首次连接自动接受，
+ * 之后主机密钥变化即拒绝连接，阻断后续 SSH 中间人 MitM）。禁止用 no：那会对每次
+ * 连接无条件接受任意主机密钥，等价于把会话暴露给任意中间人。
+ * 可选 --known-hosts <file>：提供时必须真实存在（否则 exit 1），并改用
+ * -o StrictHostKeyChecking=yes -o UserKnownHostsFile=<file>，完全禁 TOFU。
  *
  * 输入文件要求：内容必须纯 ASCII（含非 ASCII 字符直接拒绝，提示改用 \uXXXX 转义或独立 UTF-8 数据文件）。
  * 退出码：0 = 校验通过（dry-run）或执行成功；1 = 校验失败/执行失败。
@@ -23,6 +29,8 @@ const hostIdx = argv.indexOf("--host");
 const keyIdx = argv.indexOf("--key");
 const execute = argv.includes("--execute");
 const file = fileIdx >= 0 ? argv[fileIdx + 1] : null;
+const knownHostsIdx = argv.indexOf("--known-hosts");
+const knownHosts = knownHostsIdx >= 0 ? argv[knownHostsIdx + 1] : null;
 const host = hostIdx >= 0 ? argv[hostIdx + 1] : "ubuntu@43.143.21.3";
 const key = keyIdx >= 0 ? argv[keyIdx + 1] : "C:\\Users\\Administrator\\.ssh\\1.pem";
 
@@ -34,6 +42,16 @@ if (!fs.existsSync(file)) {
   console.error(`[remote-exec] 找不到 ${file}`);
   process.exit(1);
 }
+if (knownHosts !== null && !fs.existsSync(knownHosts)) {
+  console.error(`[remote-exec] --known-hosts 文件不存在：${knownHosts}`);
+  process.exit(1);
+}
+// 主机密钥检查选项：默认 accept-new（TOFU 但拒绝密钥变化，阻断 MitM）；
+// 给了 --known-hosts 则完全禁 TOFU（yes + 指定 known_hosts 文件）。
+const hostKeyOpts = knownHosts
+  ? ["-o", "StrictHostKeyChecking=yes", "-o", `UserKnownHostsFile=${knownHosts}`]
+  : ["-o", "StrictHostKeyChecking=accept-new"];
+const hostKeyOptsStr = hostKeyOpts.join(" ");
 const raw = fs.readFileSync(file);
 const text = raw.toString("utf8");
 
@@ -71,7 +89,7 @@ if (bad.length) {
 const crlf = (text.match(/\r\n/g) ?? []).length;
 const normalized = text.replace(/\r\n/g, "\n");
 const b64 = Buffer.from(normalized, "utf8").toString("base64");
-const sshCmd = `ssh -i "${key}" -o StrictHostKeyChecking=no -o ConnectTimeout=20 "${host}" "echo ${b64} | base64 -d | bash -s"`;
+const sshCmd = `ssh -i "${key}" ${hostKeyOptsStr} -o ConnectTimeout=20 "${host}" "echo ${b64} | base64 -d | bash -s"`;
 
 console.log(
   `[remote-exec] file=${path.resolve(file)} bytes=${raw.length} ascii=ok crlf=${crlf} b64len=${b64.length}B`
@@ -86,16 +104,7 @@ if (!execute) {
 
 const r = spawnSync(
   "ssh",
-  [
-    "-i",
-    key,
-    "-o",
-    "StrictHostKeyChecking=no",
-    "-o",
-    "ConnectTimeout=20",
-    host,
-    `echo ${b64} | base64 -d | bash -s`,
-  ],
+  ["-i", key, ...hostKeyOpts, "-o", "ConnectTimeout=20", host, `echo ${b64} | base64 -d | bash -s`],
   { stdio: "inherit" }
 );
 console.log(`[remote-exec] execute exit=${r.status}`);

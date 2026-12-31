@@ -45,16 +45,36 @@ if ! docker compose version >/dev/null 2>&1; then
   DEBIAN_FRONTEND=noninteractive apt-get install -y -qq docker-compose-plugin >/dev/null 2>&1 || true
 fi
 if ! docker compose version >/dev/null 2>&1; then
+  # 供应链加固（2026-12-31 扫描 P2）：pin 版本并校验 SHA256，不用 releases/latest，
+  # 避免上游被投毒时静默下载恶意二进制。哈希值取自官方 release 的 .sha256 文件。
+  COMPOSE_VERSION="v2.40.3"
   case "$(uname -m)" in
-    x86_64) COMPOSE_BIN="docker-compose-linux-x86_64" ;;
-    aarch64|arm64) COMPOSE_BIN="docker-compose-linux-aarch64" ;;
+    x86_64)
+      COMPOSE_BIN="docker-compose-linux-x86_64"
+      COMPOSE_SHA256="dba9d98e1ba5bfe11d88c99b9bd32fc4a0624a30fafe68eea34d61a3e42fd372"
+      ;;
+    aarch64|arm64)
+      COMPOSE_BIN="docker-compose-linux-aarch64"
+      COMPOSE_SHA256="d26373b19e89160546d15407516cc59f453030d9bc5b43ba7faf16f7b4980137"
+      ;;
     *) COMPOSE_BIN="" ;;
   esac
   if [ -n "$COMPOSE_BIN" ]; then
     mkdir -p /usr/local/lib/docker/cli-plugins
-    curl -fsSL --max-time 60 \
-      "https://github.com/docker/compose/releases/latest/download/$COMPOSE_BIN" \
-      -o /usr/local/lib/docker/cli-plugins/docker-compose >/dev/null 2>&1 || true
+    COMPOSE_TMP="$(mktemp /tmp/docker-compose.XXXXXX)"
+    if curl -fsSL --max-time 60 \
+      "https://github.com/docker/compose/releases/$COMPOSE_VERSION/download/$COMPOSE_BIN" \
+      -o "$COMPOSE_TMP"; then
+      # 校验通过才落盘；失败立即中止，不得吞掉校验结果
+      echo "$COMPOSE_SHA256  $COMPOSE_TMP" | sha256sum -c - || {
+        rm -f "$COMPOSE_TMP"
+        echo "docker-compose $COMPOSE_VERSION SHA256 校验失败，拒绝安装"; exit 1
+      }
+      mv "$COMPOSE_TMP" /usr/local/lib/docker/cli-plugins/docker-compose
+    else
+      rm -f "$COMPOSE_TMP"
+      echo "警告：docker-compose $COMPOSE_VERSION 下载失败（网络不通），跳过（稍后校验 docker compose 是否可用）"
+    fi
     chmod +x /usr/local/lib/docker/cli-plugins/docker-compose 2>/dev/null || true
   fi
 fi

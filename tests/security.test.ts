@@ -390,6 +390,20 @@ test("邮件链接站点根：只信白名单 Host，保留请求协议，伪造
   assert.doesNotMatch(subscribe, /return\s+`\$\{proto\}:\/\/\$\{host\}`/);
 });
 
+test("部署脚本供应链加固：docker-compose pin 版本并校验 SHA256，禁止 releases/latest", () => {
+  const setup = fs.readFileSync(path.join(process.cwd(), "deploy/setup-server.sh"), "utf8");
+  assert.match(setup, /COMPOSE_VERSION="v2\.40\.3"/, "必须 pin 官方 release 版本");
+  assert.match(setup, /sha256sum -c/, "下载后必须校验 SHA256");
+  assert.doesNotMatch(
+    setup,
+    /releases\/latest\/download/,
+    "不得使用无审计基线的 releases/latest 下载"
+  );
+  const x86 = "dba9d98e1ba5bfe11d88c99b9bd32fc4a0624a30fafe68eea34d61a3e42fd372";
+  const arm = "d26373b19e89160546d15407516cc59f453030d9bc5b43ba7faf16f7b4980137";
+  assert.ok(setup.includes(x86) && setup.includes(arm), "两个架构的预期 SHA256 都必须硬编码");
+});
+
 test("反馈去重键只按 IP 前缀派生：换 UA 不会得到新 key，跨网段才变化", async () => {
   const { makeFeedbackReporterKey } = await import("../src/lib/stat.ts");
   const base = makeFeedbackReporterKey({ ip: "43.143.21.3" });

@@ -7,12 +7,20 @@ set -u
 DOMAIN="${DOMAIN:-}"
 APP_DIR="${APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 fail=0
+CHECK_DIAG=""
 check() {
-  # 可选第 3 参数为 FAIL 诊断后缀（仅在失败时输出，不参与 eval）
-  if eval "$2" >/dev/null 2>&1; then echo "PASS  $1"; else echo "FAIL  $1${3:+ $3}"; fail=1; fi
+  # 用法: check <label> <cmd...>。命令以 "$@" 直接执行，不做字符串拼接求值，
+  # 避免环境变量拼进检查串形成命令注入。可选诊断后缀经 CHECK_DIAG 传入（仅失败时输出）。
+  local label="$1"
+  shift
+  if "$@" >/dev/null 2>&1; then echo "PASS  $label"; else echo "FAIL  $label${CHECK_DIAG:+ $CHECK_DIAG}"; fail=1; fi
+  CHECK_DIAG=""
 }
 todo() {
-  if eval "$2" >/dev/null 2>&1; then echo "PASS  $1"; else echo "TODO  $1 (see #16)"; fi
+  # 用法: todo <label> <cmd...>，命令以 "$@" 直接执行。
+  local label="$1"
+  shift
+  if "$@" >/dev/null 2>&1; then echo "PASS  $label"; else echo "TODO  $label (see #16)"; fi
 }
 
 # 2026-11-16 扫描 M3：生产目录没有 .git（tar + 增量上传），git ls-files 失败输出空，
@@ -48,17 +56,19 @@ env_leak_basenames() {
 env_leak_diag() {
   printf 'hits=%s' "$(env_leaks | env_leak_basenames)"
 }
+# .env 门禁的命令封装：env_leaks 是本脚本内的 shell 函数，包一层供 check 以 "$@" 方式调用。
+no_env_leaks() {
+  [ -z "$(env_leaks)" ]
+}
 
 if [ "${1:-}" = "--self-test" ]; then
   script_path="${BASH_SOURCE[0]}"
-  # 直接从脚本源码取真实门禁行；自检不再另造 diag_line，删除第 3 参数会让本自检必然失败。
-  gate_line=$(grep -E '^check "no unexpected \.env files in app tree"' "$script_path" | head -n 1)
-  gate_diag_arg=$(
-    if [ -n "$gate_line" ]; then
-      check() { printf '%s' "${3:-}"; }
-      eval "$(printf '%s\n' "$gate_line" | sed 's/\$/\\$/g')"
-    fi
-  )
+  # 直接从脚本源码取真实门禁行；自检不再对该行做字符串求值，改为两段验证：
+  # (1) 源码断言：门禁行必须把诊断接在 env_leak_diag 上（删掉接线会让本自检必然失败）；
+  # (2) 用真实 check 函数（APP_DIR 指向自检临时目录）复现同一门禁，取真实 FAIL 输出。
+  gate_line=$(grep -E '^CHECK_DIAG=.*check "no unexpected \.env files in app tree"' "$script_path" | head -n 1)
+  gate_diag_arg=""
+  case "$gate_line" in *env_leak_diag*) gate_diag_arg=env_leak_diag ;; esac
   tmp=$(mktemp -d)
   mkdir -p "$tmp/deploy"
   : > "$tmp/.env.local"             # 必需，必须放过
@@ -67,9 +77,9 @@ if [ "${1:-}" = "--self-test" ]; then
   printf 'SELFTEST_DO_NOT_LEAK=1\n' > "$tmp/.env.leak" # 真实泄漏，必须被抓到且内容不得外泄
   APP_DIR="$tmp"
   hits=$(env_leaks)
-  # 在自检临时目录中直接执行真实门禁行，取真实 FAIL 输出（含第 3 参数诊断后缀）
-  gate_out=$(eval "$gate_line" 2>&1)
-  gate_fail_status=$(eval "$gate_line" >/dev/null 2>&1; printf '%s' "$fail")
+  # 在自检临时目录中用真实 check 复现门禁，取真实 FAIL 输出（含诊断后缀）
+  gate_out=$(CHECK_DIAG="$(env_leak_diag)" check "no unexpected .env files in app tree" no_env_leaks)
+  gate_fail_status=$(fail=0; CHECK_DIAG="$(env_leak_diag)" check "no unexpected .env files in app tree" no_env_leaks >/dev/null 2>&1; printf '%s' "$fail")
   rm -rf "$tmp"
   if printf '%s\n' "$hits" | grep -q '/\.env\.leak$' &&
      ! printf '%s\n' "$hits" | grep -Eq '/\.env\.local$|/deploy/\.env\.production$|/\.env\.example$' &&
@@ -85,18 +95,18 @@ if [ "${1:-}" = "--self-test" ]; then
   exit 1
 fi
 
-check "docker available" 'command -v docker'
-check "web service running" "cd '$APP_DIR' && docker compose ps --status running | grep -q web"
-check "backup sidecar uid 999" "cd '$APP_DIR' && docker compose exec -T backup id -u | grep -qx 999"
-check "data dir 700/999" "[ \"\$(stat -c '%a %u' '$APP_DIR/data')\" = '700 999' ]"
-check "backups dir 700/999" "[ \"\$(stat -c '%a %u' '$APP_DIR/backups')\" = '700 999' ]"
-check "backup files not world/group readable" "! find '$APP_DIR/backups' -name 'zhxb-*.db*' -perm /077 -print -quit | grep -q ."
-check "nginx config valid" 'nginx -t'
-check "cron installed" '[ -f /etc/cron.d/xianbaoju ]'
-check "worker cron log 0600" '[ "$(stat -c %a /var/log/xianbaoju-worker.log 2>/dev/null)" = 600 ]'
-check "health cron log 0600" '[ "$(stat -c %a /var/log/xianbaoju-health.log 2>/dev/null)" = 600 ]'
+check "docker available" bash -c 'command -v docker'
+check "web service running" bash -c "cd '$APP_DIR' && docker compose ps --status running | grep -q web"
+check "backup sidecar uid 999" bash -c "cd '$APP_DIR' && docker compose exec -T backup id -u | grep -qx 999"
+check "data dir 700/999" bash -c "[ \"\$(stat -c '%a %u' '$APP_DIR/data')\" = '700 999' ]"
+check "backups dir 700/999" bash -c "[ \"\$(stat -c '%a %u' '$APP_DIR/backups')\" = '700 999' ]"
+check "backup files not world/group readable" bash -c "! find '$APP_DIR/backups' -name 'zhxb-*.db*' -perm /077 -print -quit | grep -q ."
+check "nginx config valid" bash -c 'nginx -t'
+check "cron installed" bash -c '[ -f /etc/cron.d/xianbaoju ]'
+check "worker cron log 0600" bash -c '[ "$(stat -c %a /var/log/xianbaoju-worker.log 2>/dev/null)" = 600 ]'
+check "health cron log 0600" bash -c '[ "$(stat -c %a /var/log/xianbaoju-health.log 2>/dev/null)" = 600 ]'
 # .env 门禁函数 env_leaks 与其负向自检已在文件开头定义（见上方 #29 说明）
-check "no unexpected .env files in app tree" '[ -z "$(env_leaks)" ]' "$(env_leak_diag)"
+CHECK_DIAG="$(env_leak_diag)" check "no unexpected .env files in app tree" no_env_leaks
 
 # 2026-11-11 线上故障回归：首页能开，但点任意站内链接整页崩到 error boundary。
 # 两个直接可观测指标，任何一条不满足都说明「站点看起来活着、实际不可用」：
@@ -104,7 +114,15 @@ check "no unexpected .env files in app tree" '[ -z "$(env_leaks)" ]' "$(env_leak
 #   2. 页面路由的 RSC prefetch 不能被限流（App Router 首屏并发几十个 ?_rsc=）
 # 默认打本机 nginx（127.0.0.1:80），避免域名被备案拦截时误判；可用 PROBE_BASE 覆盖。
 PROBE_BASE="${PROBE_BASE:-http://127.0.0.1}"
-check "csp has no require-trusted-types-for" "! curl -sSI --max-time 8 '$PROBE_BASE/' | grep -qi 'require-trusted-types-for'"
+# 2026-12-31 安全扫描 P2：DOMAIN/PROBE_BASE 来自环境变量且会被拼进检查命令，
+# 先做白名单校验排除 shell 元字符；默认值（127.0.0.1）必须仍然通过。
+if [ -n "$DOMAIN" ] && ! printf '%s' "$DOMAIN" | grep -qE '^[A-Za-z0-9.-]+$'; then
+  echo 'FAIL  invalid DOMAIN, must match ^[A-Za-z0-9.-]+$'; exit 1
+fi
+if ! printf '%s' "$PROBE_BASE" | grep -qE '^https?://[]A-Za-z0-9.:[-]+$'; then
+  echo 'FAIL  invalid PROBE_BASE, must match ^https?://[A-Za-z0-9.:\[\]-]+$'; exit 1
+fi
+check "csp has no require-trusted-types-for" bash -c "! curl -sSI --max-time 8 '$PROBE_BASE/' | grep -qi 'require-trusted-types-for'"
 
 rsc_429=0
 for i in $(seq 1 40); do
@@ -119,17 +137,17 @@ else
 fi
 
 if [ -n "$DOMAIN" ]; then
-  check "http redirects to https" "curl -sSI --max-time 8 'http://$DOMAIN' | grep -qi '^location: https://'"
-  check "https sends HSTS" "curl -sSI --max-time 8 'https://$DOMAIN' | grep -qi 'strict-transport-security'"
-  check "https serves site" "curl -sS --max-time 8 -o /dev/null -w '%{http_code}' 'https://$DOMAIN' | grep -q '^200$'"
-  todo "nginx error pages carry nosniff/XFO" "grep -rq 'add_header X-Content-Type-Options' /etc/nginx/sites-enabled/"
-  todo "SSE keeps X-Accel-Buffering: no" "curl -sS -D - -o /dev/null --max-time 8 'https://$DOMAIN/api/feed/stream' | grep -qi 'x-accel-buffering: no'"
+  check "http redirects to https" bash -c "curl -sSI --max-time 8 'http://$DOMAIN' | grep -qi '^location: https://'"
+  check "https sends HSTS" bash -c "curl -sSI --max-time 8 'https://$DOMAIN' | grep -qi 'strict-transport-security'"
+  check "https serves site" bash -c "curl -sS --max-time 8 -o /dev/null -w '%{http_code}' 'https://$DOMAIN' | grep -q '^200$'"
+  todo "nginx error pages carry nosniff/XFO" bash -c "grep -rq 'add_header X-Content-Type-Options' /etc/nginx/sites-enabled/"
+  todo "SSE keeps X-Accel-Buffering: no" bash -c "curl -sS -D - -o /dev/null --max-time 8 'https://$DOMAIN/api/feed/stream' | grep -qi 'x-accel-buffering: no'"
 fi
 
 # 2026-11-13 用户授权后落地：deploy/egress-guard.sh 的 check 会同时验证
 # metadata /32、RFC1918 三段与「内网 apt 镜像源仍可解析」，避免为封禁把构建源一起掐掉。
 bash "$APP_DIR/deploy/egress-guard.sh" check || fail=1
-todo "deploy/.env.production secrets rotated" "cd '$APP_DIR' && ! grep -qE '^(ADMIN_PASSWORD|ADMIN_SECRET|WORKER_TOKEN)=please-change-me' deploy/.env.production 2>/dev/null"
+todo "deploy/.env.production secrets rotated" bash -c "cd '$APP_DIR' && ! grep -qE '^(ADMIN_PASSWORD|ADMIN_SECRET|WORKER_TOKEN)=please-change-me' deploy/.env.production 2>/dev/null"
 
 echo "---"
 if [ "$fail" -ne 0 ]; then echo "RESULT: FAIL (fix FAIL lines, then re-run)"; exit 1; fi
