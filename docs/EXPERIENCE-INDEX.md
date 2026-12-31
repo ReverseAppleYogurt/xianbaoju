@@ -279,5 +279,5 @@
 | docs/features/official-rank.md | 官方热榜（official-rank） |
 | docs/features/password-reset.md | 找回密码（邮箱验证码重置） |
 | docs/features/post-detail.md | 详情页（`/p/[id]`） |
-| docs/features/push-policy.md | 推送策略（免打扰、同类消息合并与通道配置，2026-12-31 更新） |
+| docs/features/push-policy.md | 推送策略（免打扰与同类消息合并，2026-12-30） |
 

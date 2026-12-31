@@ -32,18 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=2e08a05 branch=master generated=2026-12-31T04:48:34.618Z -->
-- 采集时间：`2026-12-31T04:48:34.618Z`
-- 采集时 HEAD：`2e08a05`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
-- 工作树：38 个改动（M docker-entrypoint.sh、 M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md、 M docs/features/admin.md、 M docs/features/push-policy.md、 M docs/人工待办.md、 M package.json …）
-- 本地最新验证：`artifacts/verify-20261231-103951.json` mode=`quick` ok=`false` commit=`05006ec`；失败步骤：format(1)
+<!-- head=0a1f692 branch=HEAD generated=2026-12-31T05:01:22.656Z -->
+- 采集时间：`2026-12-31T05:01:22.656Z`
+- 采集时 HEAD：`0a1f692`（分支 `HEAD`，上游 `未设置`）
+- 工作树：1 个改动（M docs/EXPERIENCE-INDEX.md）
+- 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
+  - `0a1f692` 2026-12-31 12:48:42 +0800 docs(experience): #63 landed - anchor guard, rollback quarantine, superseded CD skip
   - `2e08a05` 2026-12-31 12:29:53 +0800 fix(cd): #63 anchor guard for stale queue packages and superseded CD re-run skip
   - `ba63a4d` 2026-12-31 11:59:55 +0800 chore(trust-root): approve #63 anchor guard for scheduled-deploy.sh/cd.yml (ci-suggestions #63)
   - `38c30d1` 2026-12-31 03:55:09 +0000 docs(experience): chapter 160 official-rank official ranking pipeline, JD subUnionId 2001215 and mutation lessons
   - `f72955b` 2026-12-31 03:34:28 +0000 docs(experience): chapter 159 CD rollback stale queue package downgrade risk + suggestion #63
-  - `83dbca5` 2026-12-31 11:32:00 +0800 fix(official-rank): pass JD subUnionId official_rank for promotion link conversion
-- 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->
