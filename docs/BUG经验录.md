@@ -8098,3 +8098,41 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - **动态库存**：每次采集榜单商品/券链变化会产生新指纹并各自发布（仅同商品同日同指纹或未过期同 `source_url` 才判重），每平台每小时最多 3 平台 × 3 条、24h 自动过期，属于设计取舍。
 - **未验证**：订单回传 `official_rank` 与佣金结算取决于真实成交；未向 QQ/推送通道广播（不变量）。
 - **待观察（第一次出现，未复发，不落建议单）**：`npm test` 全量并发首次跑出 1 例指纹跨日断言失败（单独跑 19/19、重跑全量 1186/1186 全绿，`npm-test.log` vs `npm-test2.log`）；怀疑与并行测试文件对 `Date` 的 mock（如 `tests/prune-noimage-exempt.test.ts` 的 `t.mock.timers.enable({ apis: ["Date"] })`）或东八区跨日边界夹具脆弱有关。**若第二次出现须落 CI 建议单**，修法是把测试夹具时间改为显式传入且远离跨日边界（不得改 `scripts.test` 信任根、不得放宽既有断言）。
+
+## 一百六十一、/push 完成度收口：钉钉/飞书加签与 @所有人、偏好回显 API、飞书加签官方公式 D1（2026-12-31）
+
+> 接续第 156 章的 v48：上一会话以 3 路 Reader + 3 组 Coder/Validator 推进「/push 完成度」，v1-core 判 BLOCKED（唯一阻塞 D1）、v2-ui 判 pass、v3-docs 未留报告即中断，改动全部留在工作树未提交。本轮 Root 补 c4/v4 契约（`validate-agent-task --dir` 11/11 OK）修复 D1 并收口提交。契约与证据：`20261012125003/artifacts/agent-tasks/push-complete-20261231/`、`20261012125003/artifacts/push-complete-20261231/`（v1-core.md / v2-ui-validation.md / c4-fix.md / v4-fix.md）。
+
+### 161.1 实现口径（提交 ef787e5，本地 0f13003，17 文件 +1538/-189）
+
+- `src/lib/push.ts`：`PushChannelError`（fatal/status）+ `isFatalPushError`（401/403/404 致命）+ `findVendorError`（钉钉/企微 `errcode`、飞书 `code`/`StatusCode`，致命码自动停用通道）；`signDingtalkUrl`（毫秒 timestamp 进 URL query）与 `signFeishuBody`（秒级 timestamp 进请求体顶层）；`assertPushChannelConfig` 增 `secret`（仅钉钉/飞书，trim 后空白=不加签）与 `atAll`（true/"true"/"1"）校验；`mdSafePushText` 不再转义 `_`（保护自定义关键词）。
+- `sendWebpush`：全静默跳过返回 `delivered=0` 结构体，`dispatchPost` 以 `isSilentSkipResult` 在 `sent++` 之前判跳过；404/410 按 `endpoint+p256dh+auth` 精确删除失效订阅。
+- 偏好回显：新只读 `GET /api/push/preferences`（endpoint 白名单 400 / 归属他人 403 / 未登记 `exists:false` / 限流 local 300、非 local 60 每 60s、`Cache-Control: no-store`）；`push-preferences.tsx` 用 `getRegistration()`（不用 `.ready`）受控回显；`push-opt-in.tsx` 挂载探测已有订阅并去重重报。
+- 文案对齐：`/push`（含通道配置示例 JSON、加签/atAll 说明）、`/help`、`/admin/push`（`placeholderFor` 回落与白名单同口径）、`docs/features/push-policy.md`、`docs/features/admin.md`、`docs/人工待办.md`。
+- 测试：`tests/push-channels.test.ts` +10、`tests/push-policy.test.ts` +2、新 `tests/push-copy.test.ts` 10 例（经 `tests/migrations-expiry.test.ts` side-effect import 挂载，`package.json` 零改动）。
+
+### 161.2 D1：飞书加签 HMAC 公式与官方协议相反，测试 oracle 用同一错误公式锁死了错误实现
+
+- 现象（v1-core 变异 H 抓出）：`signFeishuBody` 原实现用钉钉公式 `HMAC-SHA256(key=secret, msg=`${ts}\n${secret}`)`；飞书官方是把 `` `${timestamp}\n${secret}` `` 当作 HMAC **密钥**、对**空字符串**求 HMAC-SHA256 再 base64。两者输出必然不同，飞书服务端返回 code 19021，而 19021 在 `FATAL_VENDOR_CODES.feishu` 是致命码 → 第一次真实发送即把通道 `enabled=0` 自动停用。
+- 关键：**新增测试的 oracle 复用了同一错误公式**，单向变异（改 timestamp 单位）变红、反向变异（改成官方公式）也变红——oracle 锁死的是与官方相反的实现，测试全绿≠协议正确。修复：`push.ts` 实现与注释、`tests/push-channels.test.ts:333` oracle、`docs/features/push-policy.md:37` 三处同步改为官方公式，并追加一组不同 timestamp/secret 的独立 `createHmac` oracle（不调用被测函数）。
+- v4 复验：公式改回钉钉公式与 `.update("")`→`.update(secret)` 两次变异均令 `tests/push-channels.test.ts` exit 1（唯一失败 `signFeishuBody`），恢复后 SHA256 逐字节一致、21/21 复绿。
+
+### 161.3 可迁移判据
+
+1. **对接外部签名协议时，oracle 必须来自协议文档独立推导**（最好带官方固定向量），不能从被测实现「反向抄」——否则测试锁死错误实现且无法发现。
+2. **加签公式不同的两个厂商不得共用同一 helper**：钉钉（毫秒、key=secret）与飞书（秒、key=`ts\nsecret`）形态镜像，复制粘贴即反向。
+3. **致命业务码集合决定「首次失败即停用」**：新通道接入先核对厂商错误码语义，再把码放进 `FATAL_VENDOR_CODES`，否则一次配置错误就静默停用通道。
+4. **v3-docs 中断要显式补位**：角色契约只有 `validate-agent-task --dir` 通过不算完成，validator 报告文件缺失即视为未校验（本轮 v4 一并补做文档对照，不一致清单为空）。
+5. **并发会话共享工作树时，提交只取显式路径**：本轮 27+ 脏文件中仅 17 个属推送范围；`tests/api-contract.test.ts`（隐私会话）与 `package.json`/`queries.ts`（huodong/登录会话）逐条核对后排除。
+6. **改功能地图标题必须同步 `experience-index --write`**：索引嵌入 features 文档标题行，`ef787e5` 的 CI 即因 `push-policy.md` 标题变更未刷新索引而在「经验索引门禁」红（本地 `--check` 首个差异行定位，属合法过期，非判据放宽）。
+7. **工作树全量 `npm test` 的红先归因再修**：`official-rank-publish.test.ts:376` 红是 huodong 会话未提交的 `api/worker/run/route.ts` 改动所致（该测试断言 worker 路由接线），与推送范围无关，不为本轮提交修复他人在飞代码。
+
+### 161.4 残量与待人类
+
+- 生产除 webpush 外 5 个站长级通道仍未建（`/admin/push` 按新 config 键录入即可）；每日精选邮件已确认订阅仍 0；后台新增通道校验失败静默 return 无提示；`/api/push/test` 对 webpush 无限流（仅 worker token 可调）。
+- v1 R1 [中]：`findVendorError` 只认 number 型业务码，字符串码（如 `{errcode:"310000"}`）会被当成功；官方实际返回数字，暂不改（记残量）。R2–R6 见 `artifacts/push-complete-20261231/v1-core.md` §6；UI risks 1–10 见 `v2-ui-validation.md` §4。
+- 飞书加签对真实网关的验收（93000/19021 语义）需在站长建飞书通道点「测试」时确认；timestamp 为秒级，若报 sign error 先查服务器时钟偏差。
+
+### 161.5 部署与线上验收（部署后补记）
+
+- 见 `docs/HANDOFF.md` §1 与 `20261012125003/artifacts/push-complete-20261231/remote-runs-impl.json`。
