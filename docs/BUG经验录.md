@@ -7860,3 +7860,63 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 ### 155.6 一句话
 
 > 关键词收口到单一真值源、把活动与已发布评论变成可索引的 `Event`/`Comment` 实体，真正的风险不在写不写，而在 Next 16 元数据整对象替换、SQL `LIKE` 通配与非带时区时间这三处「看起来对」的静默回归；用 10 项 wiring audit + 双 Validator 变异证伪把它们钉死。
+
+## 一百五十六、/push 六通道宣称与实现对齐 + 推送免打扰与同类消息合并（v48）：自相矛盾文案、通道能力差异与不可证伪的 SW 契约（2026-12-30/31）
+
+> 两轮实现提交：`2a9875e4`（`/push` 核查与六通道加固，10 文件 + 12 测试）与 `323c7f6b`（免打扰/合并策略，20 文件 +1053/-38，15 测试，迁移 v48）；两轮都经多组文件独占 Coder + 独立 Validator 变异证伪。契约目录 `C:\Users\Administrator\CodeBuddy\20261012125003\artifacts\agent-tasks\push-20261230\` 与 `push-policy-20261230\`；证据目录 `artifacts\push-20261230\`、`artifacts\push-policy-20261230\`。
+
+### 156.1 结论：6 个通道与邮件日报早已实现，缺的是「宣称与实现对齐」和真实投递闭环
+
+- 4 路只读 Reader + 生产只读探针核对：`https://xianbaoju.com/push` 宣称的 Web Push、Bark、ntfy、钉钉、飞书、企业微信 6 个通道在 `src/lib/push.ts` 均有 sender 与 `dispatchPost`，`src/lib/ingest.ts` 入库后确实调用分发；每日精选邮件由 `deploy/digest/send-digest.mjs` + cron 实装。**不要看到页面写「未实现」就信**，先按页面每条宣称逐条对照代码与生产库。
+- 真正缺口是可证伪的：① 页面末尾「通道级的关键词过滤、免打扰与消息合并仍未提供」与同页及代码相反（关键词过滤已实现）；② VAPID 公钥与就绪判据三处顺序不一（`VAPID_PUBLIC_KEY` vs `NEXT_PUBLIC_VAPID_PUBLIC_KEY`）；③ 钉钉/飞书群机器人勾「自定义关键词」时后台点「测试」必失败（测试文案不含配置 keywords）；④ `matchesPushChannel` 的 `minPrice:0` 被当未配置、非法值静默放过、关键词匹配大小写敏感；⑤ `sendWebpush` 发送端不复核 endpoint 白名单/密钥材料、无超时、401/403 不区分；⑥ `public/sw.js` 缺 `pushsubscriptionchange` 重报。
+- 生产事实（改动前）：`push_channels` 只有 1 条 `webpush` 且 `enabled=0`、`push_subscriptions=1`、`email_subscribers` 已确认 0；`VAPID_*` 与 `SMTP_*` 键名在 `.env.local` 与 active 容器均存在。代码修完不等于用户能收到：通道启用与订阅确认属站长/用户动作。用户随后在后台启用后，`push_logs` 连续出现 `ok/webpush`，`fail_count` 未再增长。
+
+### 156.2 第一轮加固口径（`2a9875e4`）
+
+- `src/lib/push.ts`：导出 `isAllowedPushChannelType`（6 类型白名单）、`buildPushTestPayload`（标题 `[测试] 线报局推送连通性`，正文含通道名/类型，配置有 `keywords` 时追加 ` · 关键词：…` 以过机器人自定义关键词）、`matchesPushChannel`（`minPrice` 判存在且为有限数，关键词大小写不敏感、`/[,，\s]+/` 拆分）；`assertPushChannelConfig(config, type)` 按类型校验必填字段并保留 `assertPublicUrlDeep`；`absolute()` 默认 `https://xianbaoju.com`；`sendWebpush` 发送前复核 endpoint/密钥白名单、`TTL:3600, timeout:10_000`、401/403 计 `authFailed` 并抛「鉴权失败」而非误报「全部订阅已失效」。
+- `/api/push/test` 校验 type 白名单与 config 为普通对象；`admin/actions.ts` 只把 `type` 传给 `assertPushChannelConfig`，不动 `ALLOWED_PUSH_TYPES` 字面量（`tests/admin-labels.test.ts` 锁定）。
+- 三处 VAPID 取值统一为 `VAPID_PUBLIC_KEY || NEXT_PUBLIC_VAPID_PUBLIC_KEY`；订阅 DELETE 与 POST 同口径校验密钥材料；`public/sw.js` 新增 `pushsubscriptionchange` 自动重订阅并 POST `/api/push/subscribe`，失败只 warn 不崩。
+- `/push` 文案按代码事实修正：双 opt-in（填邮箱并点确认邮件）、每日精选优先过去 24h 点击最多且不足 8 条用最新补齐、Web Push 需站长在后台启用通道并配 VAPID、钉钉/飞书测试会带 keywords、退订边界；保留 6 卡片 id 顺序与既有锁定文案。
+- 新增 `tests/push-channels.test.ts` 12 例，经 `tests/migrations-expiry.test.ts` side-effect import 挂入 `npm test`。
+
+### 156.3 信任根与 CI 基线的两连击（第一轮踩坑，第二轮直接规避）
+
+1. **`scripts.test` 是信任根，只能「不改」，不能「追加」**：首推把新测试追加到 `scripts.test`，`check-constraints.mjs --base` 要求 `package.json` 信任根全等直接判红。正确姿势是按既有约定在 `tests/migrations-expiry.test.ts` 里 side-effect import，`package.json` 零改动。
+2. **CI 的 `DIFF_BASE_SHA` 取上一笔提交**：就算下一笔把坏 `package.json` 改回去，只要坏提交还在历史里，CI 仍以它为 base 判红。把两笔刚推的提交 squash 成单笔对齐远端后，CI 的 base 变成被强推掉的孤儿提交，`check-diff-scope` 又因 base 不存在判红。最终补一笔正常提交（刷新 HANDOFF）让 base 回到 Git 图中存在的提交才恢复；**避免强推 master；需要清理历史时先想清楚 workflow 如何算 base**。
+3. 第一轮最终证据：`format:check` / `typecheck` / `lint`（0 errors / 4 既有 warn）/ `npm test` 1152/1152 / `constraints` / `test-imports` / `test-coverage` / `diff-scope 11/11` 全绿；`2a9875e4` 的 CI、Docker、E2E、Security audit、CD 五路 success（CD `52783674112`，`DEPLOY_OK window=179s active=ciying-web-g:3001`），`.deploy-anchor=2a9875e4`，线上 `/push` 已见新文案且不含旧错误声明。
+
+### 156.4 免打扰时段与同类消息合并（`323c7f6b`，迁移 v48）
+
+- **单一策略模块** `src/lib/push-policy.ts`：`parseTimeOfDay`（严格 `HH:MM`）、`parseQuietWindow`（两端都合法且不同才有效）、`isQuietHours`（跨零点按「在起点之后 或 在终点之前」）、`normalizeMergeWindow`（0..3600 秒，空→0，非法抛「合并窗口不合法」）、`parseChannelPolicy`/`assertChannelPolicyConfig`、`isSimilarPushTitle`/`findRecentSimilarPush`（复用 `src/lib/dedupe.ts` 的 `findDuplicate`，阈值 0.82，价格差 >15% 视为同款不同价不合并，排除同 id）、`siteMinutesNow`（走 `src/lib/format.ts` 的 `stamp()`/`hhmm()` 站点时区，不用 `new Date()` 或 SQLite `date('now','localtime')`）。
+- **两层生效**：通道级在 `dispatchPost` 的 `matchesPushChannel` 之后：命中免打扰 `continue`；`mergeWindowSec>0` 时查 `getRecentPushedPosts(channel.id, since)` 近窗已发 `status='ok'` 帖子，相似则 `continue`。用户级在 `sendWebpush` 逐订阅判断：`sub.quiet_start/quiet_end` 命中跳过；合并用挂 `globalThis.__zhxbPushMergeCache` 的进程内缓存（上限 500、TTL 1h，发送前 `prunePushMergeCache()`）。静默跳过都发生在 `attempted++` 之前、`try` 之前，**不计失败、不 `bumpPushFail`**。
+- **测试推送绕过两层**：`testChannel` 不经过 `dispatchPost`；`sendWebpush` 在 `post` 为空时跳过用户级免打扰与合并，保住「点后台测试必达」（代价：免打扰时段点测试仍会收到，属产品取舍）。
+- **迁移 v48**：`push_subscriptions` 加 `quiet_start TEXT NOT NULL DEFAULT ''`、`quiet_end TEXT NOT NULL DEFAULT ''`、`merge_window_sec INTEGER NOT NULL DEFAULT 0`；三条 `ALTER TABLE` 逐列 `sqlGuards`，**不改 `schema.ts` 的 `CREATE TABLE`**（否则新库会 duplicate column）。
+- **查询与 UI**：`getPushSubscriptions` 带出三列；新增 `updatePushSubscriptionPreferences`（`WHERE endpoint=? AND (user_id=0 OR user_id=?)` 防改他人订阅）与 `getRecentPushedPosts`（只取 `status='ok'`、`post_id>0`、`created_at >= since` 的 JOIN）。`/settings/notify` 新增「免打扰与同类消息合并」面板与 client 组件 `push-preferences.tsx`（仅 `useEffect` 内读浏览器订阅，SSR 不读 window/navigator），action `savePushPreferencesAction` 用独立限流桶 `push-pref:`；`/admin/push` 说明 `quietStart/quietEnd/mergeWindowSec`；`/push` 与 `/help` 去掉「未实现」口径。
+- **SW 三条加固**：`install` 用 `event.waitUntil(self.skipWaiting())`；`showNotification` 链 `.catch` 并包进 `event.waitUntil`；`notificationclick` 用 `safePushUrl` 只放行同源 http(s)（否则回落 `/`）并接住 `navigate` 异常。保留 `tests/push-channels.test.ts` 的 `pushsubscriptionchange`/`pushManager.subscribe(`/`/api/push/subscribe`/`b64url` 字面锚点。
+- 新增 `tests/push-policy.test.ts` 15 例（含 v47 老库跑 v48 幂等、更新归属、查询过滤与源码 wiring）；`tests/perf-indexes.test.ts` 的 v43 老库期望同步为 `[44,45,46,47,48]`；`package.json` 仍零改动。功能地图新建 `docs/features/push-policy.md` 并在 `docs/features/README.md` 登记。
+
+### 156.5 独立 Validator 与变异证伪
+
+- 第一轮：4 位独立 Validator，10 次变异（移除 keywords 追加、退回 `if (cfg.minPrice)`、移除 endpoint 过滤/超时、颠倒 VAPID 顺序、删除 SW 监听、还原旧文案等）全部变红并逐字节恢复 SHA256。
+- 第二轮：2 位独立 Validator。核心/UI Validator 4 次变异全部变红并恢复（删除 `isQuietHours` 跨零点分支、移除 `dispatchPost` 通道级免打扰闸门、移除 `sendWebpush` 用户级免打扰、去掉偏好更新的 `user_id=0 OR user_id=?` 归属条件）；审查确认跳过不计失败、`testChannel` 绕过、v48 逐列 guard、缓存封顶、匿名重订阅不降级、偏好组件不在 SSR 读 window。
+- **SW/测试 Validator 拦出 2 条不可证伪断言（BLOCKED）**：① `assert.match(sw, /safePushUrl\(/)` 被同测试上一条 `/function safePushUrl\(/` 覆盖，删掉 `notificationclick` 里的调用仍绿；② `assert.match(sw, /\.catch\(/)` 全文件任意位置命中，删掉 `showNotification` 的 `.catch` 链后仍被 `client.navigate(...).catch(` 命中。已收紧为具体调用点 `/const url = safePushUrl\(event\.notification\.data && event\.notification\.data\.url\);/`、完整链 `/\.showNotification\(title, options\)\s*\.catch\(\(err\) => console\.warn\("showNotification failed", err\)\)/` 及 `/event\.waitUntil\(\s*self\.registration\s*\.showNotification\(/`；用 `artifacts/push-policy-20261230/mutation-sw-check.mjs` 复验两次变异均 exit 1，`public/sw.js` 恢复后 SHA256 仍为 `666E76B6…A44315`，基线 15/15 绿。
+- 第二轮本地门禁：`format:check`/`typecheck`/`lint`（0 errors / 4 既有 warn）/`node --check public/sw.js`/`check-constraints --base 2a9875e4` PASS/`check-diff-scope --base 2a9875e4` 20/20/`check-test-imports` 0/`check-test-coverage` 111/111/`npm test` 1167/1167（含推送 40/40）。
+
+### 156.6 可迁移判据
+
+1. **页面宣称先逐条对代码，再动手**：一页是「没实现」还是「已实现但文案自相矛盾/有投递缺口」，处理方式完全不同；读到「未提供」先 grep 实现。
+2. **能发 URL/长文案的通道不能被另一通道的清洗逻辑污染**（第 150 章同型）：Qmsg 的 200 码点/禁 URL 规则不能泄漏到 OneBot；测试文案也要按通道能力与配置（keywords）生成。
+3. **配置校验跟随 type，测试必须能证伪**：`minPrice:0`、空字符串必填项、`NaN`、大小写——都要有边界用例；「向后兼容的无 type 调用」与「按 type 必填」要同时成立。
+4. **免打扰/合并的静默跳过必须在失败计数之前**：先 `continue` 再 `attempted++`/`try`，否则通道会被误判失效而自动禁用；后台「测试」要绕过策略，并在功能地图写明取舍。
+5. **新列迁移沿用逐列 `ALTER`+`sqlGuards`，不动 `CREATE TABLE`**；有硬编码迁移版本列表的既有测试（`perf-indexes.test.ts`）要同步期望而不是放宽。
+6. **源码 CSS/JS 契约断言的正则要锚定调用点与完整链**：`/safePushUrl\(/` 会被函数定义匹配、`/\.catch\(/` 会被文件里其它 `.catch(` 匹配——**写完断言必须做「删掉调用」变异证伪**，Validator 不可只读测试名。
+7. **测试信任根 `scripts.test` 不可改，用 side-effect import 挂载**；强推 master 会让 CI 的 `DIFF_BASE_SHA` 指向孤儿提交，除非 workflow 另有基线来源，否则不要强推。
+8. **VAPID 公钥与就绪判据只能有一个取值顺序**（发送端、设置页、后台页三处同序），否则「填好了但页面说未配置」或反之。
+9. **SW 的 `pushsubscriptionchange` 重报与 `notificationclick` 同源校验是低风险但真实的缺口**：前者决定浏览器轮换订阅后用户是否静默失联；后者防止异常 payload 把用户跳去外站。
+
+### 156.7 残量与待人类
+
+- 生产除 `webpush` 外的 5 个站长级通道（Bark/ntfy/钉钉/飞书/企微）仍未建；每日精选邮件已确认订阅仍为 0；用户级偏好只能对已存在的浏览器订阅设置。
+- 用户级合并缓存仅进程内有效（`globalThis`，多实例/重启不共享，500 条 FIFO 淘汰），不是持久化真值；偏好真值以 DB 列为准。
+- `savePushPreferencesAction` 顺带调用 `invalidatePushRulesCache()`（无害但语义无关）；匿名订阅（`user_id=0`）的偏好可由持有该 endpoint 的人修改（endpoint 即能力凭证，已按 endpoint/用户 20 次/小时限流）。
+- 第二轮上线：实现提交 `323c7f6b` 五路 success（CI `52880358068`、Docker `52880358074`、E2E `52880358002`、Security audit `52880358044`、CD `52880737714`）；生产 `.deploy-anchor=323c7f6b`、`DEPLOYED_AT_UTC=2026-12-31T01:47:44Z`、`scheduled-deploy.last ok=1 window=103s active=ciying-web`、`bluegreen.active=ciying-web|3000`、`/api/health=200`，见 `artifacts/push-policy-20261230/remote-runs-impl.json`。生产首次启动即执行 v48 迁移并将 `push_subscriptions` 补三列。
