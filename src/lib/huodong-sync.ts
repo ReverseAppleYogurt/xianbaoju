@@ -2,11 +2,11 @@
  * 大促活动自动同步（年货节 / 618 / 双十一 / 双十二 / 元旦等会场）→ activities 表（/huodong）。
  *
  * 三条彼此隔离的来源（单平台失败只记 skipped reason，不拖垮其他平台与调用方）：
- * - 京东：jd.union.open.activity.query（body: {pagination:{page:1,pageSize:20}, poolId}，
+ * - 京东：jd.union.open.activity.query（360buy_param_json 为 {activityReq:{pageIndex:1,pageSize:20,poolId}}，
  *   poolId 由 HUODONG_SYNC_JD_POOL_IDS 配置，默认 1=营销日历热门会场 2=热门榜单），
  *   逐活动用 jd.union.open.promotion.common.get（subUnionId=huodong_sync 归因位，只传 pid
  *   会 2001215，与 official-rank 同路）把 urlPC/urlM 转成我方推广链；拿不到推广链整条跳过。
- * - 拼多多：pdd.ddk.rp.prom.url.generate（channel_type=-1 活动列表，pid 来自 PDD_UNION_PID），
+ * - 拼多多：pdd.ddk.rp.prom.url.generate（p_id_list=[pid] JSON 数组 + channel_type=-1 活动列表，
  *   返回一条会场推广链（url/short_url/mobile_url），接口报错或字段缺失整平台记 skipped。
  * - 淘宝：TB_ACTIVITY_URLS 人工配置（"标题|URL"，换行或分号分隔），把 url 拼进合成正文
  *   调 convertTbLinks 复用两阶段万能转链，只取成功转出 s.click/uland 的条目。
@@ -38,7 +38,12 @@ import {
   type Signer,
   type Transport,
 } from "./jd-union.ts";
-import { buildPddParams, readPddUnionConfig, type PddUnionConfig } from "./pdd-union.ts";
+import {
+  buildPddCustomParameters,
+  buildPddParams,
+  readPddUnionConfig,
+  type PddUnionConfig,
+} from "./pdd-union.ts";
 import { convertTbLinks, readTbUnionConfig, type TbDeps, type TbUnionConfig } from "./tb-union.ts";
 
 export type HuodongPlatform = "jd" | "pdd" | "tb";
@@ -125,6 +130,12 @@ const PLATFORM_COLORS: Record<HuodongPlatform, string> = {
 };
 
 const JD_HUODONG_SUB_UNION_ID = "huodong_sync";
+/** jd.union.open.activity.query 响应 tag 枚举（官方文档）：1大促活动 2佣金提升 3常规活动 */
+const JD_ACTIVITY_TAG_NAMES: Record<string, string> = {
+  "1": "大促活动",
+  "2": "佣金提升",
+  "3": "常规活动",
+};
 const PDD_RP_PROM_METHOD = "pdd.ddk.rp.prom.url.generate";
 const PDD_ACTIVITY_CHANNEL_TYPE = -1;
 const TB_PROMO_TTL_MS = 7 * 24 * 3_600_000;
@@ -342,6 +353,13 @@ function buildPlanItem(
 
 /* ---------------- 京东 ---------------- */
 
+/**
+ * 京东活动查询（union.jd.com/openplatform/api/12667）请求体：
+ * 业务参数必须包在 `activityReq` 里（不是顶层也不是 pagination 对象），
+ * 分页字段是 `pageIndex`（不是 page）；poolId：1=营销日历热门会场 2=营销日历热门榜单 6=PC站长端官方活动；
+ * activeDate（yyyyMMdd）可选，不传不限日期。响应 data[] 主字段：id/title/tag(1大促/2佣金提升/3常规)/
+ * advantage(利益点)/content/urlPC/urlM/startTime/endTime(毫秒)/actStatus/platformType。
+ */
 export function buildJdActivityQueryParams(
   config: Pick<JdUnionConfig, "appKey" | "appSecret">,
   poolId: number,
@@ -358,8 +376,7 @@ export function buildJdActivityQueryParams(
     v: "1.0",
     sign_method: "md5",
     "360buy_param_json": JSON.stringify({
-      pagination: { page: 1, pageSize: 20 },
-      poolId,
+      activityReq: { pageIndex: 1, pageSize: 20, poolId },
     }),
   };
   const signer = opts.signer ?? signParams;
@@ -406,7 +423,8 @@ export function parseJdActivityQuery(payload: unknown): JdActivityParseResult {
   for (const entry of data) {
     const item = asRecord(entry);
     if (!item) continue;
-    const id = str(item.activityId ?? item.id ?? item.activity_id);
+    // 官方主字段是 id（activityId 为旧别名兜底）
+    const id = str(item.id ?? item.activityId ?? item.activity_id);
     const title = cleanInlineText(str(item.title ?? item.activityName ?? item.name));
     const urlRaw = str(item.urlPC ?? item.url_pc ?? item.urlM ?? item.url_m ?? item.url);
     let url = "";
@@ -423,15 +441,21 @@ export function parseJdActivityQuery(payload: unknown): JdActivityParseResult {
       url = "";
     }
     if (!id || !title || !url) continue;
-    const tag = Array.isArray(item.tagList)
-      ? item.tagList
-          .map((entry2) => str(asRecord(entry2)?.name ?? entry2))
-          .filter(Boolean)
-          .join(" ")
-      : str(item.tag ?? item.tagName ?? item.tag_name);
+    // tag 官方是枚举字符串：1大促 / 2佣金提升 / 3常规；转成可读文案（未知值原样透出）
+    const tagRaw = str(item.tag ?? item.tagName ?? item.tag_name);
+    const tag =
+      JD_ACTIVITY_TAG_NAMES[tagRaw] ??
+      (Array.isArray(item.tagList)
+        ? item.tagList
+            .map((entry2) => str(asRecord(entry2)?.name ?? entry2))
+            .filter(Boolean)
+            .join(" ")
+        : tagRaw);
+    // 利益点官方主字段是 advantage（旧别名兜底）
     const benefit = cleanInlineText(
       str(
-        item.activityPromo ??
+        item.advantage ??
+          item.activityPromo ??
           item.activity_promo ??
           item.subsidyInfo ??
           item.promoInfo ??
@@ -445,8 +469,9 @@ export function parseJdActivityQuery(payload: unknown): JdActivityParseResult {
       tag,
       benefit,
       url,
-      startAt: parseActivityTime(item.startDate ?? item.startTime ?? item.start_time) ?? null,
-      endAt: parseActivityTime(item.endDate ?? item.endTime ?? item.end_time) ?? null,
+      // 官方 startTime/endTime 为毫秒时间戳（startDate 等为旧别名兜底）
+      startAt: parseActivityTime(item.startTime ?? item.startDate ?? item.start_time) ?? null,
+      endAt: parseActivityTime(item.endTime ?? item.endDate ?? item.end_time) ?? null,
     });
   }
   return { code, message, items };
@@ -579,6 +604,35 @@ function findPddPromoUrl(value: unknown, depth = 0): string | null {
   return null;
 }
 
+/**
+ * pdd.ddk.rp.prom.url.generate 响应取链（open.pinduoduo.com 官方结构）：
+ * 主路径 `rp_promotion_url_generate_response.url_list[]`，每项含
+ * url / short_url / mobile_url / mobile_short_url；channel_type=-1（活动列表）场景
+ * 资源位在 `resource_list[]`（desc/url）。均未命中时回落到宽松深搜兜底。
+ */
+function pickPddPromoUrl(payload: unknown): string | null {
+  const root = asRecord(payload);
+  const wrapperKey = Object.keys(root ?? {}).find((key) => key !== "error_response");
+  const body =
+    asRecord(root?.rp_promotion_url_generate_response) ??
+    (wrapperKey ? asRecord(root?.[wrapperKey]) : null);
+  const urlList = Array.isArray(body?.url_list) ? body.url_list : [];
+  for (const entry of urlList) {
+    const record = asRecord(entry);
+    if (!record) continue;
+    for (const key of ["url", "short_url", "mobile_url", "mobile_short_url"]) {
+      const candidate = str(record[key]);
+      if (/^https?:\/\//i.test(candidate)) return candidate;
+    }
+  }
+  const resourceList = Array.isArray(body?.resource_list) ? body.resource_list : [];
+  for (const entry of resourceList) {
+    const candidate = str(asRecord(entry)?.url);
+    if (/^https?:\/\//i.test(candidate)) return candidate;
+  }
+  return findPddPromoUrl(payload);
+}
+
 async function collectPddHuodong(
   nowMs: number,
   deps: HuodongSyncDeps["pdd"]
@@ -589,10 +643,18 @@ async function collectPddHuodong(
   }
   const transport = deps?.transport ?? createFetchTransport();
   const channelType = PDD_ACTIVITY_CHANNEL_TYPE;
+  // 官方参数契约（open.pinduoduo.com）：p_id_list 为 JSON 数组（长度最大 1，生产 21002 报错根因），
+  // 不接受单值 p_id；channel_type=-1（活动列表）合法且必填；generate_short_url 生成短链；
+  // custom_parameters 带 uid 备案归因（≤64 字节，复用 pdd-union 既有构造）。
   const params = buildPddParams(
     config,
     PDD_RP_PROM_METHOD,
-    { pid: config.pid, channel_type: String(channelType) },
+    {
+      p_id_list: JSON.stringify([config.pid]),
+      channel_type: String(channelType),
+      generate_short_url: "true",
+      custom_parameters: buildPddCustomParameters(),
+    },
     {
       timestamp: String(Math.floor(nowMs / 1000)),
       ...(deps?.signer ? { signer: deps.signer } : {}),
@@ -625,7 +687,7 @@ async function collectPddHuodong(
       skipped: [`pdd_gateway:${code || "null"}:${subMsg.slice(0, 120)}`],
     };
   }
-  const promoRaw = findPddPromoUrl(payload);
+  const promoRaw = pickPddPromoUrl(payload);
   if (!promoRaw) {
     return { items: [], fetched: 0, converted: 0, skipped: ["pdd_url_missing"] };
   }

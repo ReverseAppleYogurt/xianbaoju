@@ -160,29 +160,41 @@ const tbConfig = {
 
 type Transport = (req: { url: string; body: string }) => Promise<{ status: number; text: string }>;
 
-/** 按 360buy_param_json 里的 method 分发：活动查询 / 转链 */
-function jdStubTransport(): Transport {
+/** 按 360buy_param_json 里的 method 分发：活动查询 / 转链；记录收到的请求体供契约断言 */
+function jdStubTransport(seen?: { biz: unknown[]; method: string[] }): Transport {
   return async (req) => {
     const params = new URLSearchParams(req.body);
     const method = params.get("method") ?? "";
+    let biz: unknown = {};
+    try {
+      biz = JSON.parse(params.get("360buy_param_json") ?? "{}") as unknown;
+    } catch {
+      biz = {};
+    }
+    if (seen) seen.method.push(method);
+    if (seen) seen.biz.push(biz);
     if (method === "jd.union.open.activity.query") {
+      // 官方响应形态：responce → queryResult(字符串) → data[]（id/title/tag/advantage/urlPC）
       return {
         status: 200,
         text: JSON.stringify({
           jd_union_open_activity_query_responce: {
             queryResult: JSON.stringify({
               code: 200,
+              totalCount: 2,
               data: [
                 {
-                  activityId: "1001",
+                  id: 1001,
                   title: "年货节主会场",
-                  tagList: [{ name: "限时" }],
-                  activityPromo: "每满300减40",
+                  tag: "1",
+                  advantage: "每满300减40",
                   urlPC: "https://pro.jd.com/mall/active/abc12345/",
                 },
                 {
-                  activityId: "1002",
+                  id: 1002,
                   title: "无推广链脏数据",
+                  tag: "2",
+                  advantage: "秒杀直降",
                   urlPC: "https://pro.jd.com/mall/active/dirty9999/",
                 },
               ],
@@ -192,10 +204,8 @@ function jdStubTransport(): Transport {
       };
     }
     if (method === "jd.union.open.promotion.common.get") {
-      const biz = JSON.parse(params.get("360buy_param_json") ?? "{}") as {
-        promotionCodeReq?: { materialId?: string };
-      };
-      const materialId = biz.promotionCodeReq?.materialId ?? "";
+      const promotionBiz = biz as { promotionCodeReq?: { materialId?: string } };
+      const materialId = promotionBiz.promotionCodeReq?.materialId ?? "";
       // materialId 含 dirty 的活动网关不给推广链：验证「拿不到推广链整条跳过」
       const data = materialId.includes("dirty")
         ? []
@@ -412,11 +422,15 @@ test("runHuodongSyncOnce：JD/PDD/TB stub 转链成功，三平台计划齐备",
             pdd: {
               config: pddConfig,
               transport: pddStubTransport({
-                pdd_ddk_rp_prom_url_generate_response: {
-                  rp_prom_info: {
-                    url: "https://mobile.yangkeduo.com/proxy/api/c/activity.html?pid=test",
-                    short_url: "https://p.pinduoduo.com/abc",
-                  },
+                // 官方响应形态：rp_promotion_url_generate_response.url_list[]
+                rp_promotion_url_generate_response: {
+                  url_list: [
+                    {
+                      url: "https://mobile.yangkeduo.com/proxy/api/c/activity.html?pid=test",
+                      short_url: "https://p.pinduoduo.com/abc",
+                      mobile_url: "https://mobile.yangkeduo.com/proxy/api/c/mobile.html?pid=test",
+                    },
+                  ],
                 },
               }),
             },
@@ -524,7 +538,9 @@ test("失败隔离：JD transport 抛错不影响 PDD/TB，也不拖垮调用方
               config: pddConfig,
               transport: pddStubTransport({
                 pdd_ddk_rp_prom_url_generate_response: {
-                  rp_prom_info: { mobile_url: "https://mobile.yangkeduo.com/mall_page.html?pid=p" },
+                  rp_promotion_url_generate_response: {
+                    url_list: [{ mobile_url: "https://mobile.yangkeduo.com/mall_page.html?pid=p" }],
+                  },
                 },
               }),
             },
@@ -644,4 +660,100 @@ test("huodongTbKey：sha1 前 16 位，同 URL 稳定、不同 URL 不同", () =
   assert.equal(a, hs.huodongTbKey("https://s.click.taobao.com/t?x=1"));
   assert.match(a, /^auto-huodong:tb:[0-9a-f]{16}$/);
   assert.notEqual(a, hs.huodongTbKey("https://s.click.taobao.com/t?x=2"));
+});
+
+test("parseJdActivityQuery：官方字段（id/tag枚举/advantage/毫秒起止）取值", () => {
+  const payload = {
+    jd_union_open_activity_query_responce: {
+      queryResult: JSON.stringify({
+        code: 200,
+        totalCount: 1,
+        data: [
+          {
+            id: 7,
+            title: "618主会场",
+            tag: "1",
+            advantage: "跨店满减",
+            startTime: NOW_MS,
+            endTime: NOW_MS + 3 * 3_600_000,
+            urlPC: "https://pro.jd.com/mall/active/xyz789/",
+          },
+        ],
+      }),
+    },
+  };
+  const parsed = hs.parseJdActivityQuery(payload);
+  assert.equal(parsed.code, 200);
+  assert.equal(parsed.items.length, 1);
+  const item = parsed.items[0];
+  assert.equal(item?.id, "7", "官方主字段是 id");
+  assert.equal(item?.tag, "大促活动", "tag 枚举 1/2/3 转可读文案");
+  assert.equal(item?.benefit, "跨店满减", "利益点主字段是 advantage");
+  assert.equal(item?.startAt, "2026-12-31 12:00:00", "毫秒时间戳按东八区 stamp 落库");
+  assert.equal(item?.endAt, "2026-12-31 15:00:00");
+  assert.equal(item?.url, "https://pro.jd.com/mall/active/xyz789/");
+});
+
+test("请求体契约对齐官方文档：JD activityReq.pageIndex/poolId，PDD p_id_list 数组", async () => {
+  const db = await openMigratedDb();
+  const restore = useMemoryStore(db);
+  try {
+    const jdSeen: { biz: unknown[]; method: string[] } = { biz: [], method: [] };
+    const pddBodies: URLSearchParams[] = [];
+    const result = await withEnv({ HUODONG_SYNC_JD_POOL_IDS: "1,2" }, () =>
+      hs.runHuodongSyncOnce({
+        deps: {
+          nowMs: NOW_MS,
+          jd: { config: jdConfig, transport: jdStubTransport(jdSeen) as never },
+          pdd: {
+            config: pddConfig,
+            transport: (async (req: { body: string }) => {
+              pddBodies.push(new URLSearchParams(req.body));
+              return {
+                status: 200,
+                text: JSON.stringify({
+                  rp_promotion_url_generate_response: {
+                    url_list: [{ url: "https://mobile.yangkeduo.com/proxy/api/c/x.html?pid=p" }],
+                  },
+                }),
+              };
+            }) as never,
+          },
+        },
+      })
+    );
+    // JD：逐 poolId 一条 activity.query；业务参数包在 activityReq，分页是 pageIndex（不是 page/pagination）
+    const activityQueries = jdSeen.biz.filter(
+      (biz, index) => jdSeen.method[index] === "jd.union.open.activity.query"
+    );
+    assert.equal(activityQueries.length, 2, "poolIds=1,2 → 两条活动查询");
+    for (const [index, biz] of activityQueries.entries()) {
+      const body = biz as { activityReq?: Record<string, unknown> };
+      assert.ok(body.activityReq, "360buy_param_json 必须包 activityReq");
+      assert.equal(body.activityReq?.pageIndex, 1);
+      assert.equal(body.activityReq?.pageSize, 20);
+      assert.equal(body.activityReq?.poolId, index + 1);
+      assert.ok(!("pagination" in body), "不得出现旧 pagination 包裹（生产 code_400 根因）");
+      assert.ok(!("page" in (body.activityReq ?? {})), "分页字段是 pageIndex 不是 page");
+    }
+    // PDD：p_id_list 为 JSON 数组（长度 1），不得发单值 p_id；channel_type=-1 合法；generate_short_url
+    assert.equal(pddBodies.length, 1);
+    const pddParams = pddBodies[0];
+    assert.equal(pddParams.get("type"), "pdd.ddk.rp.prom.url.generate");
+    assert.equal(pddParams.get("p_id_list"), JSON.stringify(["test-pdd-pid"]));
+    assert.ok(!pddParams.has("p_id"), "单值 p_id 必须移除（生产 21002「p_id_list 不能为空」根因）");
+    assert.equal(pddParams.get("channel_type"), "-1");
+    assert.equal(pddParams.get("generate_short_url"), "true");
+    const custom = JSON.parse(pddParams.get("custom_parameters") ?? "{}") as { uid?: string };
+    assert.ok(custom.uid, "custom_parameters 必须带 uid 备案归因");
+    // 从官方 url_list[].url 主路径取到推广链
+    assert.equal(result.pdd.converted, 1);
+    assert.equal(
+      result.plan.find((item) => item.platform === "pdd")?.url,
+      "https://mobile.yangkeduo.com/proxy/api/c/x.html?pid=p"
+    );
+    assert.equal(activityCount(db), 0);
+  } finally {
+    restore();
+  }
 });
