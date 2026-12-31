@@ -402,6 +402,19 @@
         "expiresAt": "2027-12-31",
         "reason": "#62：check-constraints.mjs 对 package.json scripts.test 的信任根检查由「全等比较」改为「只禁删减、允许新增」——从基线与当前 scripts.test 提取 tests/*.test.ts 文件清单，基线有而当前没有才判 TRUST_ROOT_BASELINE，合法注册新测试不再假红（CI run 52780385517 / 52781761273 step#12 连红根因，见 BUG经验录第 157.3 节）；负测补「测试列表新增放行」用例并保留「删减被抓」。node flags 与运行器形态变化不在本审批范围；rules 数组、scan、writeAllow/forbidden/mustExist 与 tests/** 既有断言一字不改。",
         "source": "用户 2026-12-31 对 ci-suggestions #62 落地请求回复「批准」；审批条目先单独提交并推送，判定器改动后提交，禁止同一提交自批。"
+      },
+      {
+        "files": [
+          "deploy/scheduled-deploy.sh",
+          ".github/workflows/cd.yml",
+          "scripts/check-cd.mjs",
+          "scripts/check-cd.negative.mjs"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2026-12-31",
+        "expiresAt": "2027-12-31",
+        "reason": "#63（BUG经验录第 159 章）：scheduled-deploy.sh 无锚点守卫 + 回滚不清队列，滞留旧包被每日 cron 取「最新包」消费成降级部署（2026-12-30 21:00 UTC 实锤消费 12-23 的 db52484 未遂）。三项改动：① cron 模式消费包前加锚点守卫——包 sha 等于 .deploy-anchor HEAD、或包 mtime 早于锚点 DEPLOYED_AT_UTC 时 SKIP 并把包移出 queue（隔离目录，不删除、不构建、不切流）；② rollback() 把包移出 queue；③ cd.yml 在部署前查 .deploy-anchor，若锚点 sha 已是本次提交的后代（git merge-base --is-ancestor）则跳过部署并按 success 结束，防重跑旧 CD run 造成降级。只收紧（挡已部署的旧包），不放宽任何校验：包格式/HMAC/磁盘/蓝绿切换/验收探针与 --now 路径校验一字不改；check-cd.mjs/negative 仅同步新增守卫断言与变异，既有断言不删。",
+        "source": "用户 2026-12-31 对 #63 落地请求回复「全权授权按建议执行，尽量多agent继续」；审批条目先单独提交并推送，被批准文件改动后提交，禁止同一提交自批。deploy/ 不随 CD 上传，服务器侧另行带外同步并做可证伪验收。"
       }
     ],
     "mustExist": [
