@@ -192,7 +192,10 @@ export default function PushPage() {
         <p style={{ margin: 0, color: "var(--color-text-secondary)", fontSize: 13 }}>
           每个通道都能在后台单独配置过滤条件：频道（channelSlug）、关键词（keywords）、
           最低价（minPrice），命中才推；关键词按标题匹配、逗号/空格分隔，通道过滤对 Web Push
-          还会与用户级规则叠加（两层都命中才推）。目前没有免打扰时段与同类消息合并，配了多个通道就会各推一条。
+          还会与用户级规则叠加（两层都命中才推）。支持免打扰时段（
+          <code className="mono">quietStart</code>/<code className="mono">quietEnd</code>
+          ，站点时区）与同类消息合并（<code className="mono">mergeWindowSec</code>
+          ，同通道窗口内相似标题只推第一条；用户可在推送设置页单独配置浏览器偏好）；多通道仍各自独立发送。
         </p>
       </div>
 
@@ -336,7 +339,10 @@ export default function PushPage() {
 
       <div className="notice warn">
         当前为自建后台版本：Web Push 需要服务端配好 VAPID
-        密钥，若「推送设置」页提示未配置，请先联系站长；免打扰时段与同类消息合并仍未提供。
+        密钥，若「推送设置」页提示未配置，请先联系站长；支持免打扰时段（
+        <code className="mono">quietStart</code>/<code className="mono">quietEnd</code>
+        ，站点时区）与同类消息合并（<code className="mono">mergeWindowSec</code>
+        ，同通道窗口内相似标题只推第一条；用户可在推送设置页单独配置浏览器偏好）；多通道仍各自独立发送。
       </div>
     </>
   );

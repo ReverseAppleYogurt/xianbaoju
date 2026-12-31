@@ -55,7 +55,9 @@ export default function PushOptIn({ publicKey }: { publicKey: string }) {
   const enable = async () => {
     if (!publicKey) {
       setStatus("error");
-      setMessage("服务端未配置 VAPID 公钥，请设置 NEXT_PUBLIC_VAPID_PUBLIC_KEY");
+      setMessage(
+        "服务端未配置 VAPID 公钥，请设置 VAPID_PUBLIC_KEY 或 NEXT_PUBLIC_VAPID_PUBLIC_KEY（任一即可）"
+      );
       return;
     }
     setBusy(true);

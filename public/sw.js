@@ -1,5 +1,5 @@
 /* 线报局 Service Worker：只负责 Web Push 展示与点击跳转 */
-self.addEventListener("install", () => self.skipWaiting());
+self.addEventListener("install", (event) => event.waitUntil(self.skipWaiting()));
 self.addEventListener("activate", (event) => event.waitUntil(self.clients.claim()));
 
 self.addEventListener("push", (event) => {
@@ -19,18 +19,41 @@ self.addEventListener("push", (event) => {
     data: { url: payload.url || "/" },
   };
 
-  event.waitUntil(self.registration.showNotification(title, options));
+  event.waitUntil(
+    self.registration
+      .showNotification(title, options)
+      .catch((err) => console.warn("showNotification failed", err))
+  );
 });
+
+function safePushUrl(raw) {
+  if (typeof raw !== "string" || !raw) return "/";
+  try {
+    const parsed = new URL(raw, self.location.origin);
+    if (
+      (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+      parsed.origin === self.location.origin &&
+      parsed.href.startsWith(self.location.origin + "/")
+    ) {
+      return parsed.href;
+    }
+  } catch {
+    // 非法 URL 回落首页
+  }
+  return "/";
+}
 
 self.addEventListener("notificationclick", (event) => {
   event.notification.close();
-  const url = (event.notification.data && event.notification.data.url) || "/";
+  const url = safePushUrl(event.notification.data && event.notification.data.url);
   event.waitUntil(
     self.clients.matchAll({ type: "window", includeUncontrolled: true }).then((clients) => {
       for (const client of clients) {
         if ("focus" in client && client.url.includes(self.location.origin)) {
-          client.navigate(url);
-          return client.focus();
+          const nav = Promise.resolve(client.navigate(url)).catch((err) =>
+            console.warn("client.navigate failed", err)
+          );
+          return Promise.all([nav, client.focus()]);
         }
       }
       return self.clients.openWindow(url);

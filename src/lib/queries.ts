@@ -1625,8 +1625,49 @@ export async function getPushLogs(limit = 30) {
 }
 
 export async function getPushSubscriptions() {
-  return all<{ id: number; user_id: number; endpoint: string; p256dh: string; auth: string }>(
-    `SELECT id, user_id, endpoint, p256dh, auth FROM push_subscriptions`
+  return all<{
+    id: number;
+    user_id: number;
+    endpoint: string;
+    p256dh: string;
+    auth: string;
+    quiet_start: string;
+    quiet_end: string;
+    merge_window_sec: number;
+  }>(
+    `SELECT id, user_id, endpoint, p256dh, auth, quiet_start, quiet_end, merge_window_sec
+     FROM push_subscriptions`
+  );
+}
+
+/** 用户级免打扰与合并窗口偏好：只允许更新匿名或本人订阅，不能越权改他人设备 */
+export async function updatePushSubscriptionPreferences(input: {
+  endpoint: string;
+  userId: number;
+  quietStart: string;
+  quietEnd: string;
+  mergeWindowSec: number;
+}): Promise<boolean> {
+  const changes = await runWithChanges(
+    `UPDATE push_subscriptions SET quiet_start=?, quiet_end=?, merge_window_sec=?
+     WHERE endpoint=? AND (user_id=0 OR user_id=?)`,
+    [input.quietStart, input.quietEnd, input.mergeWindowSec, input.endpoint, input.userId]
+  );
+  return changes > 0;
+}
+
+/** 通道近期成功推送的帖子标题/价格，供通道级同类合并判断 */
+export async function getRecentPushedPosts(
+  channelId: number,
+  since: string,
+  limit = 40
+): Promise<Array<{ id: number; title: string; price: number | null; created_at: string }>> {
+  return all<{ id: number; title: string; price: number | null; created_at: string }>(
+    `SELECT l.post_id AS id, p.title, p.price, l.created_at
+     FROM push_logs l JOIN posts p ON p.id = l.post_id
+     WHERE l.channel_id = ? AND l.status = 'ok' AND l.post_id > 0 AND l.created_at >= ?
+     ORDER BY l.id DESC LIMIT ?`,
+    [channelId, since, limit]
   );
 }
 

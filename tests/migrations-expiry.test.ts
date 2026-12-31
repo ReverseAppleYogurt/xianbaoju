@@ -25,6 +25,8 @@ import "./cd-probe-backup-budget.test.ts";
 import "./seo-keywords.test.ts";
 // 六通道推送分发 / Web Push 订阅与 /push 文案契约同理：scripts.test 为信任根不可改，挂到本入口保证 npm test 实际执行。
 import "./push-channels.test.ts";
+// 免打扰时段与同类消息合并策略同理：挂到本入口保证 npm test 实际执行。
+import "./push-policy.test.ts";
 
 import { MIGRATIONS, runMigrations } from "../src/lib/migrations.ts";
 import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "../src/lib/schema.ts";

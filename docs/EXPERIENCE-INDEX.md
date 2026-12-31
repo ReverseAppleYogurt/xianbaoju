@@ -252,7 +252,7 @@
 | 59 | CI 建议单：`statClickHeat` 测试夹具时钟竞态致 `npm test` 间歇假红（2026-12-29，AI 提；夹具已修，建议加机器守卫） | 983 |
 | 60 | CI 建议单：dev-only 外部 advisory 漂移第 5 次打断 `Security audit`（2026-12-30，AI 提；需人类审批方可接线） | 990 |
 
-## 4. 功能地图（共 14 份）
+## 4. 功能地图（共 15 份）
 
 | 文件 | 标题 |
 | --- | --- |
@@ -270,4 +270,5 @@
 | docs/features/oauth-login.md | 第三方登录（QQ / 微博） |
 | docs/features/password-reset.md | 找回密码（邮箱验证码重置） |
 | docs/features/post-detail.md | 详情页（`/p/[id]`） |
+| docs/features/push-policy.md | 推送策略（免打扰与同类消息合并，2026-12-30） |
 

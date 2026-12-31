@@ -8,12 +8,15 @@ import {
   findPushRule,
   getChannelBySlug,
   getPushRules,
+  getPushSubscriptionOwner,
   togglePushRule,
+  updatePushSubscriptionPreferences,
 } from "@/lib/queries";
 import { isPushRuleKind, normalizeKeyword } from "@/lib/push-rules";
 import { findContentProblem } from "@/lib/content-guard";
+import { normalizeMergeWindow, parseQuietWindow } from "@/lib/push-policy";
 import { parsePostFilters, postFilterQuery } from "@/lib/post-filters";
-import { invalidatePushRulesCache } from "@/lib/push";
+import { invalidatePushRulesCache, isAllowedPushSubscriptionEndpoint } from "@/lib/push";
 import { isSafeSlug } from "@/lib/safe-url";
 import { currentUser } from "@/lib/user-auth";
 import { rateLimit } from "@/lib/ratelimit";
@@ -163,4 +166,44 @@ export async function toggleChannelSubscribeAction(formData: FormData) {
     revalidatePath(`/c/${channel.slug}`);
     redirect(`/c/${channel.slug}?sub=1${suffix}`);
   }
+}
+
+/** 本设备浏览器订阅的免打扰时段与同类消息合并窗口（独立于用户级规则桶限流） */
+export async function savePushPreferencesAction(formData: FormData) {
+  const user = await currentUser();
+  const endpoint = text(formData, "endpoint").trim();
+  if (!isAllowedPushSubscriptionEndpoint(endpoint)) redirect("/settings/notify?error=pref");
+  if (!rateLimit(`push-pref:${user?.id ?? endpoint}`, 20, 60 * 60_000).ok) {
+    redirect("/settings/notify?error=rate");
+  }
+
+  const owner = await getPushSubscriptionOwner(endpoint);
+  if (owner && owner.user_id > 0 && owner.user_id !== (user?.id ?? 0)) {
+    redirect("/settings/notify?error=pref");
+  }
+
+  const quietStart = text(formData, "quietStart").trim();
+  const quietEnd = text(formData, "quietEnd").trim();
+  if (Boolean(quietStart) !== Boolean(quietEnd)) redirect("/settings/notify?error=pref");
+  if (quietStart && quietEnd && !parseQuietWindow(quietStart, quietEnd)) {
+    redirect("/settings/notify?error=pref");
+  }
+
+  let mergeWindowSec: number;
+  try {
+    mergeWindowSec = normalizeMergeWindow(text(formData, "mergeWindowSec"));
+  } catch {
+    redirect("/settings/notify?error=pref");
+  }
+
+  await updatePushSubscriptionPreferences({
+    endpoint,
+    userId: user?.id ?? 0,
+    quietStart,
+    quietEnd,
+    mergeWindowSec,
+  });
+  invalidatePushRulesCache();
+  revalidatePath("/settings/notify");
+  redirect("/settings/notify?ok=pref");
 }

@@ -24,7 +24,7 @@ const PLACEHOLDER: Record<string, string> = {
   dingtalk: '{"webhook":"https://oapi.dingtalk.com/robot/send?access_token=..."}',
   feishu: '{"webhook":"https://open.feishu.cn/open-apis/bot/v2/hook/..."}',
   wecom: '{"webhook":"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=..."}',
-  webpush: "{}",
+  webpush: '{"quietStart":"23:00","quietEnd":"07:00","mergeWindowSec":600}',
 };
 
 export default async function AdminPush({
@@ -55,8 +55,13 @@ export default async function AdminPush({
 
       <div className="notice">
         过滤规则写在 config 里：<code className="mono">channelSlug</code>、
-        <code className="mono">keywords</code>（逗号分隔）、<code className="mono">minPrice</code>。
-        例如{" "}
+        <code className="mono">keywords</code>（逗号分隔）、<code className="mono">minPrice</code>；
+        免打扰与合并：<code className="mono">quietStart</code> /{" "}
+        <code className="mono">quietEnd</code>
+        （如 <code className="mono">{"23:00"}</code> / <code className="mono">{"07:00"}</code>
+        ，按站点时区，跨零点可用）、
+        <code className="mono">mergeWindowSec</code>（如 <code className="mono">600</code>
+        ，单位秒，窗口内同通道相似标题只推第一条）。 例如{" "}
         <code className="mono">
           {'{"channelSlug":"yaya","keywords":"纸巾,抽纸","minPrice":10}'}
         </code>

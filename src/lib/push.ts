@@ -1,12 +1,22 @@
 import webpush from "web-push";
 import { run } from "./db";
+import { stampMinutesAgo } from "./format";
 import {
   bumpPushFail,
   getAllPushRules,
   getEnabledPushChannels,
   getPushSubscriptions,
+  getRecentPushedPosts,
   logPush,
 } from "./queries";
+import {
+  assertChannelPolicyConfig,
+  findRecentSimilarPush,
+  isQuietHours,
+  normalizeMergeWindow,
+  parseChannelPolicy,
+  siteMinutesNow,
+} from "./push-policy";
 import { shouldNotify, type PushRule, type PushTarget } from "./push-rules";
 import { assertPublicUrlDeep } from "./ssrf";
 import type { FeedPost, PushChannel } from "./types";
@@ -45,18 +55,22 @@ export async function assertPushChannelConfig(
     // 与采集/短链/图片代理同一口径（2026-11-17 扫描：推送通道是唯一停在字符串层的出站口）
     if (typeof value === "string" && value.trim()) await assertPublicUrlDeep(value.trim());
   }
-  if (!type) return;
-  const requiredFields: Record<string, string> = {
-    bark: "key",
-    ntfy: "topic",
-    dingtalk: "webhook",
-    feishu: "webhook",
-    wecom: "webhook",
-  };
-  const field = requiredFields[type];
-  if (!field) return;
-  const value = config[field];
-  if (typeof value !== "string" || !value.trim()) throw new Error(`缺少 ${field}`);
+  if (type) {
+    const requiredFields: Record<string, string> = {
+      bark: "key",
+      ntfy: "topic",
+      dingtalk: "webhook",
+      feishu: "webhook",
+      wecom: "webhook",
+    };
+    const field = requiredFields[type];
+    if (field) {
+      const value = config[field];
+      if (typeof value !== "string" || !value.trim()) throw new Error(`缺少 ${field}`);
+    }
+  }
+  // 免打扰时段与合并窗口无论 type 均校验新键格式；空/缺省通过
+  assertChannelPolicyConfig(config);
 }
 
 /** 302/303/307/308：fetch 用 redirect:"manual" 时需要逐跳复查（同 fetchers.ts） */
@@ -171,6 +185,25 @@ async function getAllPushRulesCached(): Promise<PushRule[]> {
   rulesCache.at = now;
   rulesCache.rules = rules;
   return rules;
+}
+
+/** 用户级合并窗口的本进程已发标题缓存（挂 globalThis 防热更新重置，设上限防泄漏） */
+type PushMergeRecord = { at: number; title: string; price: number | null };
+const PUSH_MERGE_CACHE_MAX = 500;
+const PUSH_MERGE_CACHE_TTL_MS = 3600_000; // 与 normalizeMergeWindow 上限一致
+const mergeCache = ((
+  globalThis as { __zhxbPushMergeCache?: Map<string, PushMergeRecord> }
+).__zhxbPushMergeCache ??= new Map());
+
+function prunePushMergeCache(now = Date.now()): void {
+  for (const [endpoint, rec] of mergeCache) {
+    if (now - rec.at > PUSH_MERGE_CACHE_TTL_MS) mergeCache.delete(endpoint);
+  }
+  while (mergeCache.size >= PUSH_MERGE_CACHE_MAX) {
+    const oldest = mergeCache.keys().next().value;
+    if (oldest === undefined) break;
+    mergeCache.delete(oldest);
+  }
 }
 
 function parseConfig(channel: PushChannel): Config {
@@ -352,6 +385,27 @@ async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
   for (const sub of subs) {
     // 没有任何规则的老订阅者 shouldNotify 返回 true，升级前后行为一致
     if (target && !shouldNotify(rulesByUser.get(sub.user_id) ?? [], target)) continue;
+    // 测试推送（post 为空）跳过用户级免打扰与合并，保住「点测试必达」
+    const mergeWindowSec = post ? normalizeMergeWindow(sub.merge_window_sec) : 0;
+    if (post) {
+      if (isQuietHours(siteMinutesNow(), sub.quiet_start, sub.quiet_end)) continue;
+      if (mergeWindowSec > 0) {
+        // 发送前剔除过期项，避免进程级缓存无限增长
+        prunePushMergeCache();
+        const rec = mergeCache.get(sub.endpoint);
+        if (
+          rec &&
+          Date.now() - rec.at <= mergeWindowSec * 1000 &&
+          findRecentSimilarPush(
+            { id: post?.id ?? 0, title: post.title, price: post.price ?? null },
+            [{ id: 0, title: rec.title, price: rec.price }],
+            mergeWindowSec
+          )
+        ) {
+          continue;
+        }
+      }
+    }
     attempted++;
     try {
       await webpush.sendNotification(
@@ -360,6 +414,13 @@ async function sendWebpush(_cfg: Config, p: PushPayload, post?: FeedPost) {
         { TTL: 3600, timeout: 10_000 }
       );
       ok++;
+      if (post && mergeWindowSec > 0) {
+        mergeCache.set(sub.endpoint, {
+          at: Date.now(),
+          title: post.title,
+          price: post.price ?? null,
+        });
+      }
     } catch (err) {
       const status = (err as { statusCode?: number }).statusCode;
       if (status === 404 || status === 410) {
@@ -432,6 +493,23 @@ export async function dispatchPost(post: FeedPost) {
 
   for (const channel of channels) {
     if (!matchesPushChannel(channel, post)) continue;
+    const policy = parseChannelPolicy(parseConfig(channel));
+    if (isQuietHours(siteMinutesNow(), policy.quietStart, policy.quietEnd)) continue;
+    if (policy.mergeWindowSec > 0) {
+      const recent = await getRecentPushedPosts(
+        channel.id,
+        stampMinutesAgo(Math.ceil(policy.mergeWindowSec / 60))
+      );
+      if (
+        findRecentSimilarPush(
+          { id: post.id, title: post.title, price: post.price ?? null },
+          recent,
+          policy.mergeWindowSec
+        )
+      ) {
+        continue;
+      }
+    }
     try {
       await sendToChannel(channel, payload, post);
       sent++;

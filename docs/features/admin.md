@@ -107,6 +107,7 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - **单一实现**：模板/选品在 `deploy/digest/digest-core.mjs`（纯 `.mjs`，不 import 任何 `.ts`）。cron 由 `deploy/digest-cron.sh` 在 active 容器内执行 `digest/send-digest.mjs`（Dockerfile runner 用 `COPY --from=builder /app/deploy/digest/ ./digest/`），单测 import 同一份 `digest-core.mjs`。宿主 `/srv/xianbaoju/node_modules` 不完整，禁止在宿主直接跑——历史故障：旧脚本 import `src/lib` 的 `.ts` 依赖链触发 `Cannot find package 'ip2region'`（见 BUG经验录 33.3/33.4）。
 - **发送上限**：`DIGEST_MAX_PER_RUN` 默认 300。与登录验证码共用同一个 SMTP 账号时，免费邮箱有每日收件上限，封号会**连带打死邮箱登录**——放量前必须换独立发信服务（专用子域/第三方 ESP），这是当前最大的运维风险。
 - **调度**：`/etc/cron.d/xianbaoju-digest` 每日 08:00 CST 跑 `deploy/digest-cron.sh`；一天一行 `digest_runs`，重复运行同日自动跳过；单封失败不重试（避免被当垃圾源）。
+- **推送通道 config（2026-12-30）**：`/admin/push` 通道 `config` 除 `channelSlug` / `keywords` / `minPrice` 外，支持 `quietStart`、`quietEnd`（免打扰起止时刻，站点时区 `HH:MM`，`quietStart > quietEnd` 表示跨零点窗口）与 `mergeWindowSec`（同类消息合并窗口秒数）三个策略键；三者默认值均为 `0`（关闭，即不设免打扰、不合并）。通道级与 `/settings/notify` 用户级偏好叠加生效，详见 `docs/features/push-policy.md`。
 
 ## 内容审核策略（2026-12-05 起）
 

@@ -794,6 +794,20 @@ export const MIGRATIONS: Migration[] = [
     name: "stat_events_is_clean_backfill",
     sql: [`UPDATE stat_events SET is_clean = 1 WHERE is_clean = 0`],
   },
+  {
+    version: 48,
+    name: "push_subscription_preferences",
+    sql: [
+      `ALTER TABLE push_subscriptions ADD COLUMN quiet_start TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE push_subscriptions ADD COLUMN quiet_end TEXT NOT NULL DEFAULT ''`,
+      `ALTER TABLE push_subscriptions ADD COLUMN merge_window_sec INTEGER NOT NULL DEFAULT 0`,
+    ],
+    sqlGuards: [
+      (db) => hasColumn(db, "push_subscriptions", "quiet_start"),
+      (db) => hasColumn(db, "push_subscriptions", "quiet_end"),
+      (db) => hasColumn(db, "push_subscriptions", "merge_window_sec"),
+    ],
+  },
 ];
 
 /** 单列探测：sql.js 兼容层下 guard 用 db.run("SELECT ...") 触发「列不存在」异常 */

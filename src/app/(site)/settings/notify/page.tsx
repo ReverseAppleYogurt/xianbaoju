@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import PushOptIn from "@/components/push-opt-in";
+import PushPreferences from "@/components/push-preferences";
 import { getChannels, getPushRules } from "@/lib/queries";
 import type { PushRule } from "@/lib/push-rules";
 import { currentUser } from "@/lib/user-auth";
@@ -17,6 +18,7 @@ const ERRORS: Record<string, string> = {
   limit: "最多 20 条规则，请先删除不用的",
   rate: "操作太频繁，请稍后再试",
   id: "参数错误，请刷新页面后重试",
+  pref: "免打扰时段或合并窗口不合法",
 };
 
 function ruleLabel(rule: PushRule, channelNames: Map<string, string>): string {
@@ -50,6 +52,17 @@ export default async function NotifySettings({
           站内 SSE 即时刷新 + 浏览器推送到设备
         </span>
       </div>
+
+      {error && (
+        <div className="notice warn" style={{ marginBottom: 12 }}>
+          {error}
+        </div>
+      )}
+      {sp.ok === "pref" && !error && (
+        <div className="notice" style={{ marginBottom: 12 }}>
+          推送偏好已保存
+        </div>
+      )}
 
       <div className="panel" style={{ padding: 18, marginBottom: 16 }}>
         <h2 style={{ fontSize: 14, marginBottom: 8 }}>浏览器推送（Web Push）</h2>
@@ -88,12 +101,7 @@ export default async function NotifySettings({
           </div>
         ) : (
           <>
-            {error && (
-              <div className="notice warn" style={{ marginBottom: 12 }}>
-                {error}
-              </div>
-            )}
-            {sp.ok && !error && (
+            {sp.ok && sp.ok !== "pref" && !error && (
               <div className="notice" style={{ marginBottom: 12 }}>
                 已保存。
               </div>
@@ -203,6 +211,14 @@ export default async function NotifySettings({
             </div>
           </>
         )}
+      </div>
+
+      <div className="panel" style={{ padding: 18, marginBottom: 16 }}>
+        <h2 style={{ fontSize: 14, marginBottom: 8 }}>免打扰与同类消息合并</h2>
+        <p style={{ margin: "0 0 12px", fontSize: 13, color: "var(--color-text-secondary)" }}>
+          按站点时区生效；免打扰跨零点可用；合并窗口内同通道/本设备同类线报只推第一条；点后台「测试」不受限制。
+        </p>
+        <PushPreferences />
       </div>
 
       <div className="panel" style={{ padding: 18 }}>
