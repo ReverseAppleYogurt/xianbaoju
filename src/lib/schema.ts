@@ -490,6 +490,13 @@ CREATE INDEX IF NOT EXISTS idx_posts_status_id ON posts(status, id DESC);
 -- 本段在 runMigrations + ensureDefaults 之后执行，price/monetizable 列必然已存在。
 CREATE INDEX IF NOT EXISTS idx_posts_price_asc ON posts(status, is_pinned DESC, (CASE WHEN price IS NULL THEN 1 ELSE 0 END), price, monetizable DESC, published_at DESC, id DESC);
 CREATE INDEX IF NOT EXISTS idx_posts_price_desc ON posts(status, is_pinned DESC, (CASE WHEN price IS NULL THEN 1 ELSE 0 END), price DESC, monetizable DESC, published_at DESC, id DESC);
+-- 平台筛选（queries.ts 平台过滤口径只查已发布且 platform 非空的帖）走部分索引：
+-- platform<>'' 的行才入索引，过滤条件直接进 SEARCH 免回表；platform 列 v11 已有，
+-- 本段在 runMigrations + ensureDefaults 之后执行，列必然已存在，老库幂等补建。
+CREATE INDEX IF NOT EXISTS idx_posts_platform ON posts(platform) WHERE status = 'published' AND platform <> '';
+-- push_logs 按通道排查（后台推送日志按通道+状态过滤、created_at 倒序取最近）：
+-- channel_id/status 等值前缀 + created_at 排序，post_id 留在索引内免回表。
+CREATE INDEX IF NOT EXISTS idx_push_logs_channel_time ON push_logs(channel_id, status, created_at DESC, post_id);
 -- 维护 posts.monetizable：读路径不再做 EXISTS 子查询，写入时按帖重算（每次只更新对应 post）。
 -- provider='' 的原链不算可结算；删除最后一条转链行后必须回落 0（不能只增不减）；
 -- 更新 post_id 换帖时新旧两帖都要重算；UPDATE OF provider, post_id 不覆盖高频的 clicks 更新。

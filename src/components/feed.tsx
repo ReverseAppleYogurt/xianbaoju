@@ -299,30 +299,54 @@ export default function Feed({
       void refresh();
       poll = setInterval(() => void refresh(), POLL_MS);
     };
-
-    try {
-      es = new EventSource(
-        `/api/feed/stream${channel ? `?channel=${encodeURIComponent(channel)}` : ""}`
-      );
-      startPolling();
-      es.addEventListener("post", (event) => {
-        try {
-          applyIncoming([JSON.parse((event as MessageEvent).data) as FeedPost]);
-        } catch {
-          /* ignore */
-        }
-      });
-      es.onerror = () => {
-        es?.close();
+    const startSse = () => {
+      if (es || disposed) return;
+      try {
+        es = new EventSource(
+          `/api/feed/stream${channel ? `?channel=${encodeURIComponent(channel)}` : ""}`
+        );
+        es.addEventListener("post", (event) => {
+          try {
+            applyIncoming([JSON.parse((event as MessageEvent).data) as FeedPost]);
+          } catch {
+            /* ignore */
+          }
+        });
+        es.onerror = () => {
+          es?.close();
+          es = null;
+          startPolling();
+        };
+      } catch {
         es = null;
-        startPolling();
-      };
-    } catch {
+      }
+    };
+    /** 页签不可见时停掉轮询与 SSE（复用唯一的断开路径，回来时按需重建） */
+    const stopLive = () => {
+      es?.close();
+      es = null;
+      if (poll) {
+        clearInterval(poll);
+        poll = null;
+      }
+    };
+    const onVisibility = () => {
+      if (document.hidden) {
+        stopLive();
+        return;
+      }
+      // 回到可见：立即补一次增量，再恢复 SSE 主通道 + 轮询兜底
+      startSse();
       startPolling();
-    }
+    };
+
+    startSse();
+    startPolling();
+    document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
       disposed = true;
+      document.removeEventListener("visibilitychange", onVisibility);
       es?.close();
       if (poll) clearInterval(poll);
     };

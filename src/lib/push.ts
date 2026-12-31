@@ -773,6 +773,10 @@ export async function dispatchPost(post: FeedPost) {
   let sent = 0;
   let failed = 0;
 
+  // 单通道发送任务的记账载体：sendToChannel 抛错时记入 error（不中断其余通道）
+  type ChannelSendOutcome = { ms: number; result?: WebpushResult | void; error?: unknown };
+  const tasks: { channel: PushChannel; promise: Promise<ChannelSendOutcome> }[] = [];
+
   for (const channel of channels) {
     if (!matchesPushChannel(channel, post)) continue;
     // 策略配置脏到解析抛错时只让本通道记一次失败，不阻断其余通道
@@ -816,24 +820,31 @@ export async function dispatchPost(post: FeedPost) {
         continue;
       }
     }
+    // 立即启动发送（不 await）：全部通道并行出网；本通道的判定顺序与串行版一致，
+    // 单通道抛错由 sendChannel 收敛成记账结果，不会阻断其余通道。
+    tasks.push({ channel, promise: sendChannel(channel) });
+  }
+
+  /** 单通道发送的记账载体：ms 为 sendToChannel 真实耗时，随 ok/error 日志写入 push_channel_ms */
+  async function sendChannel(channel: PushChannel): Promise<ChannelSendOutcome> {
+    const startedAt = Date.now();
     try {
       const result = await sendToChannel(channel, payload, post);
-      if (isSilentSkipResult(result)) continue; // 全部静默跳过：不记 sent、不写 ok 日志
-      sent++;
-      try {
-        await logPush({
-          channelId: channel.id,
-          postId: post.id,
-          type: channel.type,
-          status: "ok",
-          detail: payload.title,
-        });
-      } catch (logErr) {
-        // 日志写入失败不得把已送达的通道反向计成失败
-        console.warn(`push log 写入失败：${(logErr as Error).message}`);
-      }
-    } catch (err) {
+      return { ms: Date.now() - startedAt, result };
+    } catch (error) {
+      // 失败也要带回耗时：错误日志同样记 push_channel_ms，且不把异常抛回阻断其余通道
+      return { ms: Date.now() - startedAt, error };
+    }
+  }
+
+  const outcomes = await Promise.allSettled(tasks.map((task) => task.promise));
+  for (let i = 0; i < tasks.length; i++) {
+    const { channel } = tasks[i];
+    const outcome = outcomes[i];
+    if (outcome.status === "rejected") {
+      // sendChannel 已兜底吞错，这里只为未来回归留保险：按失败通道记账，不中断其余通道
       failed++;
+      const err = outcome.reason;
       const message = (err as Error).message;
       try {
         await logPush({
@@ -851,6 +862,44 @@ export async function dispatchPost(post: FeedPost) {
       } catch (bumpErr) {
         console.warn(`push 失败计数写入失败：${(bumpErr as Error).message}`);
       }
+      continue;
+    }
+    const { ms, result, error } = outcome.value;
+    if (error) {
+      failed++;
+      const err = error;
+      const message = (err as Error).message;
+      try {
+        await logPush({
+          channelId: channel.id,
+          postId: post.id,
+          type: channel.type,
+          status: "error",
+          detail: JSON.stringify({ message, push_channel_ms: ms }),
+        });
+      } catch (logErr) {
+        console.warn(`push log 写入失败：${(logErr as Error).message}`);
+      }
+      try {
+        await bumpPushFail(channel.id, isFatalPushError(err));
+      } catch (bumpErr) {
+        console.warn(`push 失败计数写入失败：${(bumpErr as Error).message}`);
+      }
+      continue;
+    }
+    if (isSilentSkipResult(result)) continue; // 全部静默跳过：不记 sent、不写 ok 日志
+    sent++;
+    try {
+      await logPush({
+        channelId: channel.id,
+        postId: post.id,
+        type: channel.type,
+        status: "ok",
+        detail: JSON.stringify({ title: payload.title, push_channel_ms: ms }),
+      });
+    } catch (logErr) {
+      // 日志写入失败不得把已送达的通道反向计成失败
+      console.warn(`push log 写入失败：${(logErr as Error).message}`);
     }
   }
 

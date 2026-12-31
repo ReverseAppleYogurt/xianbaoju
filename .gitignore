@@ -27,11 +27,6 @@ blob-report/
 .next.bak/
 poc-out.txt
 
-# Playwright
-test-results/
-playwright-report/
-blob-report/
-
 # 运行时数据库与本地凭据（防止误提交）
 *.db
 *.db-shm

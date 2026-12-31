@@ -1,15 +1,5 @@
 import { createHmac, randomBytes } from "node:crypto";
-import {
-  all,
-  getStore,
-  insert,
-  one,
-  persist,
-  run,
-  runNoCache,
-  runReturningOne,
-  runWithChanges,
-} from "./db";
+import { all, getStore, insert, one, persist, run, runReturningOne, runWithChanges } from "./db";
 import { convertAndStoreAffiliateLinks, INGEST_AFFILIATE_BUDGET_MS } from "./affiliate-store.ts";
 import { getCommentLinksByCommentIds } from "./comment-link-store";
 import { cached, invalidateReadCache } from "./cache";
@@ -553,9 +543,9 @@ export async function toggleActivityOfficial(id: number, official: boolean) {
 
 export async function getStats() {
   // 6 个 COUNT/SUM 中有 3 处无 WHERE 全表扫（comments / link_clicks / post_links），
-  // health / metrics / admin / llms 每次请求都会触发；套 10s 进程内缓存，
+  // health / metrics / admin / llms 每次请求都会触发；套 60s 进程内缓存，
   // 写路径的 invalidateReadCache() 会立即全清，跨零点在 TTL 到期后按站点时区重算 todayStart。
-  return cached("stats", 10_000, async () => {
+  return cached("stats", 60_000, async () => {
     // 今日边界必须在 JS 侧按「站点时区」算好再作为参数传给 SQLite：
     // date('now','localtime') 吃的是进程/emscripten 的时区，而写入侧用的是
     // format.ts 的站点时区（TZ_OFFSET / SITE_TZ，默认 Asia/Shanghai）。
@@ -682,20 +672,30 @@ export async function trackClick(
   // 点击是全站最高频的写操作。这里不清读缓存：否则任何人点一次转链，
   // 列表/频道/排行缓存就全部失效并各自回源，高峰时等于没有缓存。
   // 旧列继续写、不回滚历史值；clean 列只记真人点击，供前台与热榜主展示。
-  await runNoCache(
-    `INSERT INTO link_clicks (post_id, link_id, created_at, is_clean) VALUES (?, ?, ?, ?)`,
-    [postId, linkId, now, human ? 1 : 0]
-  );
-  await runNoCache(`UPDATE post_links SET clicks = clicks + 1 WHERE id = ?`, [linkId]);
-  if (human) {
-    await runNoCache(`UPDATE post_links SET clicks_clean = clicks_clean + 1 WHERE id = ?`, [
-      linkId,
-    ]);
-  }
-  await runNoCache(`UPDATE posts SET pv = pv + 1 WHERE id = ?`, [postId]);
-  if (human) {
-    await runNoCache(`UPDATE posts SET pv_clean = pv_clean + 1 WHERE id = ?`, [postId]);
-  }
+  // 5 条写语句包进一次事务单次 commit：明细与 4 个计数器同生共死，
+  // 中途失败要么全写入要么全回滚，不会出现「明细加了、pv 没加」的口径漂移。
+  const store = await getStore();
+  store.compat.raw.transaction(() => {
+    const conn = store.compat.raw;
+    conn
+      .prepare(
+        `INSERT INTO link_clicks (post_id, link_id, created_at, is_clean) VALUES (?, ?, ?, ?)`
+      )
+      .run(postId, linkId, now, human ? 1 : 0);
+    conn.prepare(`UPDATE post_links SET clicks = clicks + 1 WHERE id = ?`).run(linkId);
+    if (human) {
+      conn
+        .prepare(`UPDATE post_links SET clicks_clean = clicks_clean + 1 WHERE id = ?`)
+        .run(linkId);
+    }
+    conn.prepare(`UPDATE posts SET pv = pv + 1 WHERE id = ?`).run(postId);
+    if (human) {
+      conn.prepare(`UPDATE posts SET pv_clean = pv_clean + 1 WHERE id = ?`).run(postId);
+    }
+  })();
+  // 语义与原 runNoCache 外围一致：写后只落盘（延后 checkpoint），不清读缓存；
+  // 事务抛错时不走到这里，库保持事务前状态。
+  persist(store);
 
   // 追加统计事件：真人写 click（明细自动只含真人）；非真人写 crawler 旁路，
   // 供后台爬虫画像统计屏蔽量，不进 click 与 stat_daily。失败不影响跳转与计数。
@@ -1332,7 +1332,18 @@ export async function recordSourceRun(input: {
  */
 export async function pruneOldRecords(days = 30): Promise<void> {
   const cutoff = `${stampMinutesAgo(days * 24 * 60).slice(0, 10)} 00:00:00`;
-  await run(`DELETE FROM link_clicks WHERE created_at < ?`, [cutoff]);
+  // link_clicks 是最大的明细表（生产数百万行）：单条 DELETE 会在一个大事务里
+  // 一次删完，锁与 WAL 放大都不可控。改成 rowid 分批（每批 1 万行），循环到
+  // 影响行数为 0，总删除等价于 `created_at < cutoff` 全删，其余表的 prune 不变。
+  for (;;) {
+    const changes = await runWithChanges(
+      `DELETE FROM link_clicks
+       WHERE created_at < ?
+         AND rowid IN (SELECT rowid FROM link_clicks WHERE created_at < ? LIMIT 10000)`,
+      [cutoff, cutoff]
+    );
+    if (changes === 0) break;
+  }
   await run(`DELETE FROM source_runs WHERE started_at < ?`, [cutoff]);
   await run(`DELETE FROM push_logs WHERE created_at < ?`, [cutoff]);
   // 验证码是明文，失效/过期后必须尽快删掉；旧实现从不清理 login_codes。
@@ -1375,25 +1386,30 @@ export async function getSourceHosts(): Promise<string[]> {
  *  - 加 `AS MATERIALIZED` 后 FTS 只扫一遍：COUNT 16ms、搜索整体 51ms。
  *  - 对照：9534 行全部算一遍 BM25 只要 63ms —— 打分本身不慢。
  *
- * 为什么不裁候选集：命中 9534 / 全库 9919，裁到 3000 只能把 51ms 压到 ~25ms，
- * 但代价是「第 3000 名之后的命中」永远进不了结果，且 total 与 items 口径不一致
- * （页面显示 9534 条却翻不了几页）。当前体量不值得，保持全量精确排序。
- *
- * 成本按**命中数**线性增长，与 posts 总行数无关（下一句的「行数放大」已修掉）。
- * 生产实例实测斜率：items ≈ 4.4µs/命中、COUNT ≈ 1.0µs/命中 —— 这 4 倍差正是
- * 「COUNT 不算分」省下来的 matchinfo + JS 回调。库涨到 10 万条、宽命中查询约
- * 9.5 万命中时按斜率外推 ≈450ms，届时要加候选集上限，且 total 必须同步改成
- * 「候选集命中数」，否则会出现「显示 N 条但翻两页就空」。
+ * 候选集上限（2026-12 生产 posts ≈ 48.3 万行）：宽命中查询（高频词命中数万行）原先把
+ * 全部命中物化进 CTE，items 排序与 COUNT 都在全集上做，耗时随命中数线性增长
+ * （实测斜率 items ≈ 4.4µs/命中、COUNT ≈ 1.0µs/命中）。现在 CTE 内部按相关性
+ * score DESC 截断到 SEARCH_FTS_CANDIDATE_CAP 条候选：
+ *  - COUNT 与 items 复用同一个截断后的 CTE，total 即「候选集内命中数」，与 items
+ *    口径一致，不会出现「显示 N 条但翻两页就空」；
+ *  - 候选被截断时页面语义为「相关性前 2000 条」，第 2000 名之后的命中进不了结果；
+ *  - 命中数 ≤ CAP 时与旧的全量精确排序完全等价。
+ * 代价：COUNT 分支也要算一遍 matchinfo + fts_rank（原「COUNT 不算分」的省法取消），
+ * 但排序后物化只剩 CAP 行，后续 JOIN/分页成本恒定，整体仍是净收益。
  */
-const FTS_HITS_CTE = (scored: boolean) => `
+const SEARCH_FTS_CANDIDATE_CAP = 2000;
+
+const FTS_HITS_CTE = `
   WITH hits AS MATERIALIZED (
-    SELECT docid${scored ? ", fts_rank(matchinfo(posts_fts, 'pcnalx'), ?, ?, ?) AS score" : ""}
+    SELECT docid, fts_rank(matchinfo(posts_fts, 'pcnalx'), ?, ?, ?) AS score
     FROM posts_fts
     WHERE posts_fts MATCH ?
+    ORDER BY score DESC
+    LIMIT ${SEARCH_FTS_CANDIDATE_CAP}
   )
 `;
 
-async function searchByFts(
+export async function searchByFts(
   match: string,
   page: number,
   pageSize: number,
@@ -1406,14 +1422,14 @@ async function searchByFts(
     ? " AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?) AND p.invalid_score < ?"
     : "";
   const expiryArg = liveCutoff ? [liveCutoff, INVALID_HIDE_SCORE] : [];
-  // 计数只要 docid：省掉「命中行数」次 matchinfo + fts_rank 回调（9534 次）
+  // 计数走同一个截断后的候选 CTE：total 即「候选集内命中数」，与 items 口径一致
   const totalRow = await one<{ c: number }>(
-    `${FTS_HITS_CTE(false)}
+    `${FTS_HITS_CTE}
      SELECT COUNT(*) AS c FROM hits JOIN posts p ON p.id = hits.docid WHERE p.status = 'published'${expirySql}`,
-    [match, ...expiryArg]
+    [...FTS_WEIGHTS, match, ...expiryArg]
   );
   const items = await all<FeedPost>(
-    `${FTS_HITS_CTE(true)}
+    `${FTS_HITS_CTE}
      ${FEED_SELECT}
      JOIN hits ON hits.docid = p.id
      WHERE p.status = 'published'${expirySql}
@@ -1421,7 +1437,8 @@ async function searchByFts(
      LIMIT ? OFFSET ?`,
     [...FTS_WEIGHTS, match, ...expiryArg, pageSize, (page - 1) * pageSize]
   );
-  // total 仍是「全库命中总数」（与旧实现口径一致，不是候选集大小）
+  // total 是「候选集（相关性前 CAP 条）内的命中数」：未截断时等于全库命中总数，
+  // 截断时 = CAP（候选全部可展示），分页在候选集内进行。
   return { items, total: Number(totalRow?.c ?? 0) };
 }
 

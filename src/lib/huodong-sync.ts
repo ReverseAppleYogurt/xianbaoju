@@ -34,7 +34,8 @@
 import crypto from "node:crypto";
 
 import { allowedExternalUrl } from "./allowlist.ts";
-import { stamp } from "./format.ts";
+import { parseStamp, stamp } from "./format.ts";
+import { tryLock } from "./lock.ts";
 import {
   buildPromotionParams,
   createFetchTransport,
@@ -79,6 +80,8 @@ export type HuodongPlatformResult = {
 export type HuodongSyncResult = {
   ranAt: string;
   applied: boolean;
+  /** tryLock 未抢到（重叠触发）时为 true：本轮没跑，仅占位返回 */
+  throttled?: boolean | undefined;
   plan: HuodongPlanItem[];
   jd: HuodongPlatformResult;
   pdd: HuodongPlatformResult;
@@ -1080,6 +1083,51 @@ const globalSyncState = globalThis as unknown as {
   __zhxbHuodongSyncState?: HuodongSyncState;
 };
 
+/** 节流标记持久化键：与 official_rank:last_run 同款口径（channels_meta 单行 UPSERT） */
+export const HUODONG_SYNC_LAST_RUN_KEY = "huodong_sync:last_run";
+
+/**
+ * 与 runOfficialRankIfDue 同口径的节流判定：
+ * 1. 进程内缓存命中 → 直接判定（加速层，省一次 DB 读）；
+ * 2. 缓存没有（重启/新进程）→ 读 channels_meta 持久标记，读不到才允许跑。
+ * HUODONG_SYNC_INTERVAL_MIN 判定口径不变（含失败尝试，防止每轮重打网关）。
+ */
+async function throttleMarkerSaysSkip(
+  nowMs: number,
+  intervalMs: number,
+  deps?: HuodongSyncDeps
+): Promise<boolean> {
+  const cached = globalSyncState.__zhxbHuodongSyncState?.lastRunMs ?? 0;
+  if (cached) return nowMs - cached < intervalMs;
+  try {
+    const db = await resolveHuodongSyncDb(deps);
+    const row = (await db.one(`SELECT v FROM channels_meta WHERE k = ? LIMIT 1`, [
+      HUODONG_SYNC_LAST_RUN_KEY,
+    ])) as { v?: unknown } | undefined;
+    const raw = typeof row?.v === "string" ? row.v : "";
+    if (!raw) return false;
+    const last = parseStamp(raw);
+    const lastMs = last instanceof Date ? last.getTime() : Number.NaN;
+    return Number.isFinite(lastMs) && nowMs - lastMs < intervalMs;
+  } catch {
+    // 读不到标记（无库/表未建）视为可跑，与 official-rank「缺行即跑」一致
+    return false;
+  }
+}
+
+/** 占位结果：tryLock 未抢到时返回，不重跑、不写标记 */
+function throttledResult(nowMs: number): HuodongSyncResult {
+  return {
+    ranAt: stamp(new Date(nowMs)),
+    applied: false,
+    throttled: true,
+    plan: [],
+    jd: emptyResult(),
+    pdd: emptyResult(),
+    tb: emptyResult(),
+  };
+}
+
 /** worker 主通道每轮末尾调用：未启用或距上次尝试不足间隔立即返回 null（含失败尝试，避免每轮重打网关） */
 export async function runHuodongSyncIfDue(
   opts: { apply?: boolean; deps?: HuodongSyncDeps } = {}
@@ -1087,15 +1135,34 @@ export async function runHuodongSyncIfDue(
   if (!huodongSyncEnabled()) return null;
   const now = opts.deps?.nowMs ?? Date.now();
   const intervalMs = huodongSyncIntervalMinutes() * 60_000;
-  const last = globalSyncState.__zhxbHuodongSyncState?.lastRunMs ?? 0;
-  if (last && now - last < intervalMs) return null;
+  if (await throttleMarkerSaysSkip(now, intervalMs, opts.deps)) return null;
+  // 与 runOfficialRank 同款 tryLock：worker 轮与手动触发重叠时后者直接返回 throttled
+  const release = tryLock("huodong-sync");
+  if (!release) return throttledResult(now);
+  // 失败尝试同样计入节流：与 runOfficialRankIfDue 同口径，防止网关故障时每 5 分钟重试
   // 失败尝试同样计入节流：与 runOfficialRankIfDue 同口径，防止网关故障时每 5 分钟重试
   globalSyncState.__zhxbHuodongSyncState = { lastRunMs: now };
   try {
-    return await runHuodongSyncOnce(opts);
+    const result = await runHuodongSyncOnce(opts);
+    // dry-run（apply !== true）不写持久标记，与 official_rank:last_run 的 dryRun 口径一致
+    if (opts.apply === true) {
+      try {
+        const db = await resolveHuodongSyncDb(opts.deps);
+        await db.one(
+          `INSERT INTO channels_meta (k, v) VALUES (?, ?)
+           ON CONFLICT(k) DO UPDATE SET v = excluded.v`,
+          [HUODONG_SYNC_LAST_RUN_KEY, stamp(new Date(now))]
+        );
+      } catch {
+        // 标记写失败只影响重启后的节流判定，不影响本轮结果
+      }
+    }
+    return result;
   } catch (err) {
     console.warn(JSON.stringify({ event: "huodong_sync_failed", reason: safeReason(err) }));
     return null;
+  } finally {
+    release();
   }
 }
 /** 供测试/运维复位节流状态（生产路径不调用） */
