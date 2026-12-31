@@ -192,6 +192,19 @@ test("群二维码图片经同源代理展示，站点配置键与页面渲染�
   assert.ok(qr.length > 10000, "二维码图片不能是空文件/占位图");
 });
 
+test("关于页联系我们直接渲染入群二维码，与首页/加群页同口径且无群外链", () => {
+  const about = readSource("src/app/(site)/about/page.tsx");
+  assert.match(about, /groupQrImageSrc\(GROUP_QR_IMAGE\)/);
+  assert.match(about, /imgProxyUrl\(qrSource\)/);
+  assert.match(about, /isSameOriginGroupQr\(qrSource\)/);
+  assert.match(about, /className="share-qr"/);
+  assert.match(about, /src=\{qrSrc\}/);
+  assert.match(about, /线报局 QQ 群加群二维码/);
+  assert.match(about, /查看加群须知/);
+  // 群外链已摘除，关于页不得再出现 qun.qq.com 跳转
+  assert.doesNotMatch(about, /qun\.qq\.com/);
+});
+
 test("推广佣金说明与最近更新已从公开页移除，footer 不再挂 CPS 链接", () => {
   const about = readSource("src/app/(site)/about/page.tsx");
   const footer = readSource("src/components/footer.tsx");
