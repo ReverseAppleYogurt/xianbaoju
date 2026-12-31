@@ -87,6 +87,8 @@ const ENV_KEYS = [
   "HUODONG_SYNC_ENABLED",
   "HUODONG_SYNC_INTERVAL_MIN",
   "HUODONG_SYNC_JD_POOL_IDS",
+  "HUODONG_SYNC_JD_CHAOBU_MAX",
+  "JD_ACTIVITY_URLS",
   "TB_ACTIVITY_URLS",
   "JD_UNION_ENABLED",
   "PDD_UNION_ENABLED",
@@ -160,8 +162,12 @@ const tbConfig = {
 
 type Transport = (req: { url: string; body: string }) => Promise<{ status: number; text: string }>;
 
-/** 按 360buy_param_json 里的 method 分发：活动查询 / 转链；记录收到的请求体供契约断言 */
-function jdStubTransport(seen?: { biz: unknown[]; method: string[] }): Transport {
+/** 按 360buy_param_json 里的 method/poolId 分流：活动查询 / 超补爆品 jingfen / 转链；记录收到的请求体供契约断言。
+ * opts.chaobuJingfen 提供时，jingfen.query 返回该 fixture（超补爆品用例注入）；缺省回业务错误（默认池用例不产超补爆品行）。 */
+function jdStubTransport(
+  seen?: { biz: unknown[]; method: string[] },
+  opts?: { chaobuJingfen?: unknown }
+): Transport {
   return async (req) => {
     const params = new URLSearchParams(req.body);
     const method = params.get("method") ?? "";
@@ -174,6 +180,18 @@ function jdStubTransport(seen?: { biz: unknown[]; method: string[] }): Transport
     if (seen) seen.method.push(method);
     if (seen) seen.biz.push(biz);
     if (method === "jd.union.open.activity.query") {
+      const poolId = (biz as { activityReq?: { poolId?: number } }).activityReq?.poolId;
+      if (poolId === 11) {
+        // 京享红包非大促期常态：业务 code=1002003「未查询到数据」→ 视为空列表成功
+        return {
+          status: 200,
+          text: JSON.stringify({
+            jd_union_open_activity_query_responce: {
+              queryResult: JSON.stringify({ code: 1002003, message: "未查询到数据" }),
+            },
+          }),
+        };
+      }
       // 官方响应形态：responce → queryResult(字符串) → data[]（id/title/tag/advantage/urlPC）
       return {
         status: 200,
@@ -199,6 +217,20 @@ function jdStubTransport(seen?: { biz: unknown[]; method: string[] }): Transport
                 },
               ],
             }),
+          },
+        }),
+      };
+    }
+    if (method === "jd.union.open.goods.jingfen.query") {
+      if (opts?.chaobuJingfen !== undefined) {
+        return { status: 200, text: JSON.stringify(opts.chaobuJingfen) };
+      }
+      // 缺省：业务错误（默认池用例不产出超补爆品行，只多一条 chaobu skipped）
+      return {
+        status: 200,
+        text: JSON.stringify({
+          jd_union_open_goods_jingfen_query_responce: {
+            queryResult: JSON.stringify({ code: 403, message: "无访问权限" }),
           },
         }),
       };
@@ -288,9 +320,9 @@ test("huodongSyncIntervalMinutes：默认 360，非法回退默认，最小 15",
   }
 });
 
-test("huodongJdPoolIds：默认 1,2；非法回退默认；去重", () => {
+test("huodongJdPoolIds：默认 1,2,11（11=京享红包）；非法回退默认；去重", () => {
   withEnv({ HUODONG_SYNC_JD_POOL_IDS: undefined }, () => {
-    assert.deepEqual(hs.huodongJdPoolIds(), [1, 2]);
+    assert.deepEqual(hs.huodongJdPoolIds(), [1, 2, 11]);
   });
   withEnv({ HUODONG_SYNC_JD_POOL_IDS: "3" }, () => {
     assert.deepEqual(hs.huodongJdPoolIds(), [3]);
@@ -299,7 +331,7 @@ test("huodongJdPoolIds：默认 1,2；非法回退默认；去重", () => {
     assert.deepEqual(hs.huodongJdPoolIds(), [5, 7]);
   });
   withEnv({ HUODONG_SYNC_JD_POOL_IDS: "abc,," }, () => {
-    assert.deepEqual(hs.huodongJdPoolIds(), [1, 2]);
+    assert.deepEqual(hs.huodongJdPoolIds(), [1, 2, 11]);
   });
 });
 
@@ -753,6 +785,265 @@ test("请求体契约对齐官方文档：JD activityReq.pageIndex/poolId，PDD 
       "https://mobile.yangkeduo.com/proxy/api/c/x.html?pid=p"
     );
     assert.equal(activityCount(db), 0);
+  } finally {
+    restore();
+  }
+});
+
+test('huodongJdChaobuMax：默认 10；非法回退默认；clamp 0..50；"0" 关闭', () => {
+  const cases: [string | undefined, number][] = [
+    [undefined, 10],
+    ["", 10],
+    ["abc", 10],
+    ["8.9x", 10],
+    ["10", 10],
+    ["3.7", 3],
+    ["0", 0],
+    ["-5", 0],
+    ["60", 50],
+    ["50", 50],
+  ];
+  for (const [raw, want] of cases) {
+    withEnv({ HUODONG_SYNC_JD_CHAOBU_MAX: raw }, () => {
+      assert.equal(hs.huodongJdChaobuMax(), want, `输入 ${String(raw)} 应得 ${want}`);
+    });
+  }
+});
+
+test("parseJdActivityUrls：与 TB 同构（换行/分号分隔、中文兜底标题、非法 URL 过滤）", () => {
+  const parsed = hs.parseJdActivityUrls(
+    [
+      "奖励活动|https://union.jd.com/a?x=1",
+      "京享红包|https://union.jd.com/b?x=2",
+      "|||",
+      "broken https://[bad",
+    ].join("\n")
+  );
+  assert.equal(parsed.length, 2);
+  assert.deepEqual(
+    parsed.map((entry) => entry.title),
+    ["奖励活动", "京享红包"]
+  );
+  // 分号同样是合法条目分隔符；缺标题用「京东·官方活动」+序号兜底
+  const semicolon = hs.parseJdActivityUrls(
+    "双12|https://union.jd.com/z;https://union.jd.com/t?y=3"
+  );
+  assert.deepEqual(
+    semicolon.map((entry) => entry.title),
+    ["双12", "京东·官方活动2"]
+  );
+  const noTitle = hs.parseJdActivityUrls("https://union.jd.com/a\nhttps://union.jd.com/b");
+  assert.deepEqual(
+    noTitle.map((entry) => entry.title),
+    ["京东·官方活动1", "京东·官方活动2"]
+  );
+  // 空 / 全非法 → 空列表；http 也接受
+  assert.deepEqual(hs.parseJdActivityUrls(""), []);
+  assert.deepEqual(hs.parseJdActivityUrls("not-a-url"), []);
+  assert.equal(hs.parseJdActivityUrls("x|http://union.jd.com/a").length, 1);
+});
+
+test("runHuodongSyncOnce：poolId=11 1002003 视为空成功；超补爆品/人工链接产出行并落库", async () => {
+  const db = await openMigratedDb();
+  const restore = useMemoryStore(db);
+  try {
+    const base = jdStubTransport();
+    const chaobuFixture = {
+      jd_union_open_goods_jingfen_query_responce: {
+        queryResult: JSON.stringify({
+          code: 200,
+          data: [
+            {
+              skuName: "超补爆品甲",
+              materialUrl: "https://jingfen.jd.com/detail/chaobu111",
+              priceInfo: { lowestPrice: 99.9, lowestCouponPrice: 89 },
+              commissionInfo: { commissionShare: 20.5, commission: 5.3 },
+              itemId: "10086",
+              skuId: null,
+            },
+            {
+              // itemId 缺失（skuId 亦 null）→ key 回退 sha1(materialUrl)
+              skuName: "超补爆品乙缺itemId",
+              materialUrl: "https://jingfen.jd.com/detail/chaobu222",
+              priceInfo: { lowestPrice: 49 },
+              commissionInfo: { commissionShare: 10.1, commission: 2.2 },
+            },
+          ],
+        }),
+      },
+    };
+    const transport: Transport = async (req) => {
+      const params = new URLSearchParams(req.body);
+      if ((params.get("method") ?? "") === "jd.union.open.goods.jingfen.query") {
+        return { status: 200, text: JSON.stringify(chaobuFixture) };
+      }
+      return base(req);
+    };
+    const manUrl = "https://union.jd.com/activity/man111";
+    const result = await withEnv(
+      {
+        HUODONG_SYNC_JD_POOL_IDS: "11",
+        HUODONG_SYNC_JD_CHAOBU_MAX: "10",
+        JD_ACTIVITY_URLS: `奖励活动|${manUrl}`,
+        TB_ACTIVITY_URLS: undefined,
+      },
+      () =>
+        hs.runHuodongSyncOnce({
+          apply: true,
+          deps: { nowMs: NOW_MS, jd: { config: jdConfig, transport: transport as never } },
+        })
+    );
+    // 京享红包 poolId=11 非大促期 code=1002003：不报错、不进 skipped
+    assert.ok(!result.jd.skipped.some((reason) => reason.includes("pool_11")));
+    assert.ok(!result.jd.skipped.some((reason) => reason.startsWith("chaobu_no_promo")));
+    // 超补爆品：两条候选（skuName/materialUrl 齐）→ fetched 2；两条都转链成功
+    const chaoItems = result.plan.filter((item) => item.key.startsWith("auto-huodong:jd-chao:"));
+    assert.equal(chaoItems.length, 2);
+    assert.deepEqual(
+      chaoItems.map((item) => item.key).sort(),
+      [
+        "auto-huodong:jd-chao:10086",
+        `auto-huodong:jd-chao:${crypto
+          .createHash("sha1")
+          .update("https://jingfen.jd.com/detail/chaobu222", "utf8")
+          .digest("hex")
+          .slice(0, 16)}`,
+      ].sort()
+    );
+    for (const item of chaoItems) {
+      assert.ok(item.title.startsWith("京东超补爆品｜"), `title 前缀不符：${item.title}`);
+      assert.ok(!item.title.includes("佣金"), "title 不得出现佣金字样");
+      assert.ok(
+        !item.content.includes("佣金比例"),
+        "content 不得出现佣金比例（价格可见、佣金不外显）"
+      );
+      assert.ok(!item.content.includes("20.5") && !item.content.includes("5.3"));
+      assert.ok(
+        item.content.includes("券后价 ¥") || item.content.includes("补贴价 ¥"),
+        "必须有价格行（券后价或补贴价）"
+      );
+    }
+    // 券后价分支：甲有 lowestCouponPrice → 优先「券后价 ¥」；乙无 → 回落「补贴价 ¥」
+    const chaoA = result.plan.find((item) => item.key === "auto-huodong:jd-chao:10086");
+    assert.ok(chaoA?.content.includes("券后价 ¥89"), "lowestCouponPrice 存在时必须走券后价分支");
+    assert.ok(!chaoA?.content.includes("佣金比例"));
+    const chaoB = result.plan.find(
+      (item) => item.key.startsWith("auto-huodong:jd-chao:") && item.key !== chaoA?.key
+    );
+    assert.ok(chaoB?.content.includes("补贴价 ¥49"), "无 lowestCouponPrice 时回落补贴价分支");
+    assert.equal(result.jd.fetched, 3, "fetched = 超补爆品 2 + 人工链接 1");
+    assert.equal(result.jd.converted, 3, "converted = 超补爆品 2 + 人工链接 1");
+    // 人工活动链接：auto-huodong:jd-man:<sha1(url) 前 16 位>，标题入库
+    const manItems = result.plan.filter((item) => item.key.startsWith("auto-huodong:jd-man:"));
+    assert.equal(manItems.length, 1);
+    assert.equal(manItems[0]?.key, hs.huodongJdManKey(manUrl));
+    assert.equal(manItems[0]?.title, "奖励活动");
+    assert.match(manItems[0]?.url ?? "", /^https:\/\/(union-click\.jd\.com|u\.jd\.com|3\.cn)\//);
+    // apply:true 落库：platformName 仍是「京东」（/huodong 分类命中不变）
+    assert.equal(activityCount(db), 3);
+    const chaoRow = activityRow(db, "auto-huodong:jd-chao:10086");
+    assert.equal(chaoRow?.platform, "京东");
+    assert.equal(chaoRow?.official, 1);
+    assert.equal(chaoRow?.is_active, 1);
+    const manRow = activityRow(db, hs.huodongJdManKey(manUrl));
+    assert.equal(manRow?.platform, "京东");
+  } finally {
+    restore();
+  }
+});
+
+test("huodongJdManKey：sha1 前 16 位，硬编码期望值锚定（防实现漂移）", () => {
+  // sha1("https://union.jd.com/activity/man111") hex 前 16 位 = fc6cada45afb7e47（预计算，非运行时求值）
+  assert.equal(
+    hs.huodongJdManKey("https://union.jd.com/activity/man111"),
+    "auto-huodong:jd-man:fc6cada45afb7e47"
+  );
+});
+
+test("runHuodongSyncOnce：HUODONG_SYNC_JD_CHAOBU_MAX 截断 jingfen 候选为前 N 条", async () => {
+  const db = await openMigratedDb();
+  const restore = useMemoryStore(db);
+  try {
+    const base = jdStubTransport();
+    const transport: Transport = async (req) => {
+      const params = new URLSearchParams(req.body);
+      if ((params.get("method") ?? "") === "jd.union.open.goods.jingfen.query") {
+        // 两条合法候选；max=1 只允许采集第一条（佣金比例降序取前 N）
+        return {
+          status: 200,
+          text: JSON.stringify({
+            jd_union_open_goods_jingfen_query_responce: {
+              queryResult: JSON.stringify({
+                code: 200,
+                data: [
+                  {
+                    skuName: "超补爆品甲",
+                    materialUrl: "https://jingfen.jd.com/detail/chaobu111",
+                    priceInfo: { lowestPrice: 99.9 },
+                    commissionInfo: { commissionShare: 20.5 },
+                    itemId: "10086",
+                  },
+                  {
+                    skuName: "超补爆品乙",
+                    materialUrl: "https://jingfen.jd.com/detail/chaobu222",
+                    priceInfo: { lowestPrice: 49 },
+                    commissionInfo: { commissionShare: 10.1 },
+                    itemId: "10087",
+                  },
+                ],
+              }),
+            },
+          }),
+        };
+      }
+      return base(req);
+    };
+    const result = await withEnv(
+      {
+        // poolId=11 非大促期回 1002003（空列表），保证 fetched/converted 只统计超补爆品
+        HUODONG_SYNC_JD_POOL_IDS: "11",
+        HUODONG_SYNC_JD_CHAOBU_MAX: "1",
+        TB_ACTIVITY_URLS: undefined,
+        JD_ACTIVITY_URLS: undefined,
+      },
+      () =>
+        hs.runHuodongSyncOnce({
+          deps: { nowMs: NOW_MS, jd: { config: jdConfig, transport: transport as never } },
+        })
+    );
+    const chaoItems = result.plan.filter((item) => item.key.startsWith("auto-huodong:jd-chao:"));
+    assert.equal(chaoItems.length, 1, "max=1 时必须只采集 1 条（pageSize=20 不得全量透传）");
+    assert.equal(chaoItems[0]?.key, "auto-huodong:jd-chao:10086");
+    assert.equal(result.jd.fetched, 1, "fetched 随截断后的候选计数");
+    assert.equal(result.jd.converted, 1);
+  } finally {
+    restore();
+  }
+});
+
+test("runHuodongSyncOnce：HUODONG_SYNC_JD_CHAOBU_MAX=0 关闭超补爆品采集", async () => {
+  const db = await openMigratedDb();
+  const restore = useMemoryStore(db);
+  try {
+    const result = await withEnv(
+      {
+        HUODONG_SYNC_JD_CHAOBU_MAX: "0",
+        TB_ACTIVITY_URLS: undefined,
+        JD_ACTIVITY_URLS: undefined,
+      },
+      () =>
+        hs.runHuodongSyncOnce({
+          deps: {
+            nowMs: NOW_MS,
+            jd: {
+              config: jdConfig,
+              transport: jdStubTransport() as never,
+            },
+          },
+        })
+    );
+    assert.ok(!result.plan.some((item) => item.key.startsWith("auto-huodong:jd-chao:")));
+    assert.ok(!result.jd.skipped.some((reason) => reason.startsWith("chaobu")));
   } finally {
     restore();
   }

@@ -11,6 +11,14 @@
  * - 淘宝：TB_ACTIVITY_URLS 人工配置（"标题|URL"，换行或分号分隔），把 url 拼进合成正文
  *   调 convertTbLinks 复用两阶段万能转链，只取成功转出 s.click/uland 的条目。
  *
+ * 京东三类补充来源（2026-12-31 生产实测）：
+ * - 京享红包：poolId=11（默认池扩为 1,2,11）；非大促期网关返回业务 code=1002003「未查询到数据」，
+ *   视为空列表成功（不进 skipped、不报错）；大促期返回形态与 pool 1/2 同，走同一转链链路。
+ * - 超补爆品：jd.union.open.goods.jingfen.query（请求体键是 goodsReq），eliteId=12254，
+ *   复用 official-rank.ts 的 buildJdJingfenParams/parseJdOfficialRank，逐条 promotion.common.get 转链。
+ * - 奖励活动人工链接：JD_ACTIVITY_URLS（同 TB_ACTIVITY_URLS 格式）；jd.union.open.activity.bonus.query
+ *   生产实测 code=403（无访问权限，需申请）本轮不接。
+ *
  * 落库 upsert：key 冲突时只更新 title/url/content/start_at/end_at，**绝不更新 is_active
  * 与 official**（后台手动下架不被同步复活）；official 恒为 1；platform 写「京东/拼多多/淘宝」
  * 保证 /huodong 的 PLATFORM_KEYWORDS 分类命中。时间格式与现库一致（format.ts 的 stamp）。
@@ -38,6 +46,7 @@ import {
   type Signer,
   type Transport,
 } from "./jd-union.ts";
+import { buildJdJingfenParams, parseJdOfficialRank } from "./official-rank.ts";
 import {
   buildPddCustomParameters,
   buildPddParams,
@@ -142,7 +151,12 @@ const TB_PROMO_TTL_MS = 7 * 24 * 3_600_000;
 const JD_PDD_PROMO_TTL_MS = 24 * 3_600_000;
 const DEFAULT_INTERVAL_MIN = 360;
 const MIN_INTERVAL_MIN = 15;
-const JD_POOL_IDS_DEFAULT = [1, 2];
+/** poolId：1=营销日历热门会场 2=热门榜单 11=京享红包（非大促期返回 1002003，视为空列表） */
+const JD_POOL_IDS_DEFAULT = [1, 2, 11];
+/** 超补爆品（京喜补贴爆品榜）jingfen eliteId */
+const JD_CHAOBU_ELITE_ID = 12254;
+const JD_CHAOBU_MAX_DEFAULT = 10;
+const JD_CHAOBU_MAX_LIMIT = 50;
 
 const emptyResult = (): HuodongPlatformResult => ({
   fetched: 0,
@@ -154,6 +168,11 @@ const emptyResult = (): HuodongPlatformResult => ({
 /** key 规则：auto-huodong:tb:<sha1(url) 前 16 位>（对原始配置 URL 计算，转链目标可变而 key 稳定） */
 export function huodongTbKey(url: string): string {
   return `auto-huodong:tb:${crypto.createHash("sha1").update(url, "utf8").digest("hex").slice(0, 16)}`;
+}
+
+/** key 规则：auto-huodong:jd-man:<sha1(url) 前 16 位>（JD_ACTIVITY_URLS 人工链接，口径同 huodongTbKey） */
+export function huodongJdManKey(url: string): string {
+  return `auto-huodong:jd-man:${crypto.createHash("sha1").update(url, "utf8").digest("hex").slice(0, 16)}`;
 }
 
 /* ---------------- env（全部服务端读取，禁止 NEXT_PUBLIC_） ---------------- */
@@ -173,9 +192,11 @@ export function huodongSyncIntervalMinutes(): number {
   return Math.max(MIN_INTERVAL_MIN, Math.floor(parsed));
 }
 
-/** 默认 "1,2"：1=营销日历热门会场 2=热门榜单；非法 token 忽略，全非法回退默认 */
+/**
+ * 默认 "1,2,11"：1=营销日历热门会场 2=热门榜单 11=京享红包；非法 token 忽略，全非法回退默认
+ */
 export function huodongJdPoolIds(): number[] {
-  const raw = (process.env.HUODONG_SYNC_JD_POOL_IDS ?? "").trim() || "1,2";
+  const raw = (process.env.HUODONG_SYNC_JD_POOL_IDS ?? "").trim() || "1,2,11";
   const ids = raw
     .split(/[,\s，、]+/)
     .map((token) => Number(token.trim()))
@@ -213,6 +234,51 @@ export function parseTbActivityUrls(raw: string): { title: string; url: string }
     title: entry.title || `淘宝·官方活动${index + 1}`,
     url: entry.url,
   }));
+}
+
+/**
+ * JD_ACTIVITY_URLS：人工从京东联盟后台「奖励活动推广」等页面复制的活动链接。
+ * 与 parseTbActivityUrls 完全同构：条目用换行或分号分隔，每条 "标题|URL"（URL 必须是 http(s)）；
+ * 缺标题用「京东·官方活动」+序号兜底；非法 URL 条目直接丢弃。
+ */
+export function parseJdActivityUrls(raw: string): { title: string; url: string }[] {
+  const entries = String(raw ?? "")
+    .split(/[\n\r;；]+/)
+    .map((entry) => entry.trim())
+    .filter(Boolean);
+  const valid: { title: string; url: string }[] = [];
+  for (const entry of entries) {
+    const sep = entry.indexOf("|");
+    const title = sep >= 0 ? entry.slice(0, sep).trim() : "";
+    const url = (sep >= 0 ? entry.slice(sep + 1) : entry).trim();
+    let ok = false;
+    try {
+      const parsed = new URL(url);
+      ok =
+        (parsed.protocol === "http:" || parsed.protocol === "https:") && Boolean(parsed.hostname);
+    } catch {
+      ok = false;
+    }
+    if (!ok) continue;
+    valid.push({ title, url });
+  }
+  return valid.map((entry, index) => ({
+    title: entry.title || `京东·官方活动${index + 1}`,
+    url: entry.url,
+  }));
+}
+
+/**
+ * HUODONG_SYNC_JD_CHAOBU_MAX：超补爆品（jingfen eliteId=12254）单轮采集开关兼条数上限。
+ * 默认 10；非法（非数字）回退默认；clamp 到 0..50（0=关闭超补爆品采集）；
+ * >0 时同时作为单轮最多采集条数上限：jingfen 候选按佣金比例降序，只取前 N 条逐条转链。
+ */
+export function huodongJdChaobuMax(): number {
+  const raw = (process.env.HUODONG_SYNC_JD_CHAOBU_MAX ?? "").trim();
+  if (!raw) return JD_CHAOBU_MAX_DEFAULT;
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed)) return JD_CHAOBU_MAX_DEFAULT;
+  return Math.min(JD_CHAOBU_MAX_LIMIT, Math.max(0, Math.floor(parsed)));
 }
 
 /* ---------------- 通用小工具 ---------------- */
@@ -527,6 +593,9 @@ async function collectJdHuodong(
       continue;
     }
     if (parsed.code !== 200) {
+      // poolId=11 京享红包非大促期常态：业务 code=1002003「未查询到数据」视为空列表成功，
+      // 不进 skipped、不报错，直接进入下一个 pool
+      if (parsed.code === 1002003) continue;
       skipped.push(
         `pool_${poolId}:code_${parsed.code ?? "null"}:${parsed.message || "未知错误"}`.slice(0, 160)
       );
@@ -572,6 +641,125 @@ async function collectJdHuodong(
           ),
           activity.startAt ?? stamp(new Date(nowMs)),
           activity.endAt ?? stamp(new Date(nowMs + JD_PDD_PROMO_TTL_MS))
+        )
+      );
+    }
+  }
+
+  /* --- 超补爆品（jd.union.open.goods.jingfen.query，eliteId=12254，请求体键 goodsReq） ---
+   * 复用 official-rank 的 buildJdJingfenParams/parseJdOfficialRank；服务端已按佣金比例降序。
+   * 2026-12-31 官方热榜改版口径：价格可见、佣金比例不外显（title/content 不得出现佣金字样）。 */
+  if (huodongJdChaobuMax() > 0) {
+    let rank: ReturnType<typeof parseJdOfficialRank> | null = null;
+    try {
+      const payload = await jdFormRequest(
+        config,
+        transport,
+        buildJdJingfenParams(config, {
+          eliteId: JD_CHAOBU_ELITE_ID,
+          pageSize: 20,
+          timestamp,
+          signer,
+        })
+      );
+      rank = parseJdOfficialRank(payload);
+    } catch (err) {
+      skipped.push(`chaobu:${safeReason(err)}`.slice(0, 160));
+    }
+    if (rank && rank.code !== 200) {
+      skipped.push(
+        `chaobu:code_${rank.code ?? "null"}:${rank.message || "未知错误"}`.slice(0, 160)
+      );
+    } else if (rank) {
+      // max 既是开关也是上限：候选已按佣金比例降序，只取前 N 条逐条转链
+      for (const item of rank.items.slice(0, huodongJdChaobuMax())) {
+        // parseJdOfficialRank 已丢掉 skuName/materialUrl 缺失的行；到达这里即有效候选
+        fetched++;
+        let clickUrl: string | null = null;
+        try {
+          const promoPayload = await jdFormRequest(
+            config,
+            transport,
+            buildPromotionParams(config, item.materialUrl, {
+              timestamp,
+              signer,
+              subUnionId: JD_HUODONG_SUB_UNION_ID,
+            })
+          );
+          clickUrl = validateJdPromoUrl(parseClickUrl(JSON.stringify(promoPayload)) ?? "");
+        } catch {
+          clickUrl = null;
+        }
+        if (!clickUrl) {
+          skipped.push(`chaobu_no_promo:${item.key}`.slice(0, 160));
+          continue;
+        }
+        converted++;
+        // itemId（parseJdOfficialRank 的 key，缺失时回退 materialUrl）→ 缺失条目用 sha1(materialUrl) 前 16 位
+        const itemId = item.key !== item.materialUrl ? item.key : "";
+        const key = `auto-huodong:jd-chao:${
+          itemId ||
+          crypto.createHash("sha1").update(item.materialUrl, "utf8").digest("hex").slice(0, 16)
+        }`;
+        const rawTitle = cleanInlineText(`京东超补爆品｜${item.title}`);
+        const title = rawTitle.length > 60 ? `${rawTitle.slice(0, 59)}…` : rawTitle;
+        // 利益点行：优先券后价，否则补贴价；两者皆缺省略该行（佣金不外显）
+        const benefit =
+          item.couponPrice !== null
+            ? `券后价 ¥${item.couponPrice}`
+            : item.price !== null
+              ? `补贴价 ¥${item.price}`
+              : "";
+        items.push(
+          buildPlanItem(
+            "jd",
+            key,
+            title,
+            clickUrl,
+            buildHuodongContent(PLATFORM_NAMES.jd, title, [benefit], nowMs),
+            stamp(new Date(nowMs)),
+            stamp(new Date(nowMs + JD_PDD_PROMO_TTL_MS))
+          )
+        );
+      }
+    }
+  }
+
+  /* --- 奖励活动人工链接（JD_ACTIVITY_URLS，与 TB_ACTIVITY_URLS 同格式） ---
+   * bonus.query 生产实测 code=403（需申请权限）不接，改走人工链接通道。 */
+  const jdManEntries = parseJdActivityUrls(process.env.JD_ACTIVITY_URLS ?? "");
+  if (jdManEntries.length) {
+    fetched += jdManEntries.length;
+    for (const entry of jdManEntries) {
+      let clickUrl: string | null = null;
+      try {
+        const promoPayload = await jdFormRequest(
+          config,
+          transport,
+          buildPromotionParams(config, entry.url, {
+            timestamp,
+            signer,
+            subUnionId: JD_HUODONG_SUB_UNION_ID,
+          })
+        );
+        clickUrl = validateJdPromoUrl(parseClickUrl(JSON.stringify(promoPayload)) ?? "");
+      } catch {
+        clickUrl = null;
+      }
+      if (!clickUrl) {
+        skipped.push(`jd_man_no_promo:${entry.title}`.slice(0, 160));
+        continue;
+      }
+      converted++;
+      items.push(
+        buildPlanItem(
+          "jd",
+          huodongJdManKey(entry.url),
+          entry.title,
+          clickUrl,
+          buildHuodongContent(PLATFORM_NAMES.jd, entry.title, [], nowMs),
+          stamp(new Date(nowMs)),
+          stamp(new Date(nowMs + TB_PROMO_TTL_MS))
         )
       );
     }
@@ -910,7 +1098,6 @@ export async function runHuodongSyncIfDue(
     return null;
   }
 }
-
 /** 供测试/运维复位节流状态（生产路径不调用） */
 export function resetHuodongSyncThrottleForTest(): void {
   delete globalSyncState.__zhxbHuodongSyncState;
