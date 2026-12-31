@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=6c00687 branch=master generated=2026-12-31T03:34:02.779Z -->
-- 采集时间：`2026-12-31T03:34:02.779Z`
-- 采集时 HEAD：`6c00687`（分支 `master`，上游 `origin/master`，ahead 0 / behind 1）
-- 工作树：3 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md）
+<!-- head=2e08a05 branch=master generated=2026-12-31T04:48:34.618Z -->
+- 采集时间：`2026-12-31T04:48:34.618Z`
+- 采集时 HEAD：`2e08a05`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+- 工作树：38 个改动（M docker-entrypoint.sh、 M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md、 M docs/features/admin.md、 M docs/features/push-policy.md、 M docs/人工待办.md、 M package.json …）
 - 本地最新验证：`artifacts/verify-20261231-103951.json` mode=`quick` ok=`false` commit=`05006ec`；失败步骤：format(1)
 - 最近提交：
-  - `6c00687` 2026-12-31 11:15:17 +0800 docs(experience): chapter 158 global security scan patches + index/handoff refresh
-  - `6cf4fc5` 2026-12-31 11:14:12 +0800 fix(security): multi-agent security scan patches (queries CSPRNG fingerprint, ssh host-key checking, compose pin+sha256, verify-deployment de-eval)
-  - `38b7151` 2026-12-31 11:11:24 +0800 fix(constraints): #62 scripts.test trust-root gate becomes deletion-only (approved)
-  - `7cc2634` 2026-12-31 11:07:28 +0800 feat(official-rank): 三平台官方联盟榜单采集按佣金 TOP3 自动发布官方热榜频道
-  - `05006ec` 2026-12-31 10:31:24 +0800 chore(trust-root): approve #62 scripts.test deletion-only gate (ci-suggestions #62)
+  - `2e08a05` 2026-12-31 12:29:53 +0800 fix(cd): #63 anchor guard for stale queue packages and superseded CD re-run skip
+  - `ba63a4d` 2026-12-31 11:59:55 +0800 chore(trust-root): approve #63 anchor guard for scheduled-deploy.sh/cd.yml (ci-suggestions #63)
+  - `38c30d1` 2026-12-31 03:55:09 +0000 docs(experience): chapter 160 official-rank official ranking pipeline, JD subUnionId 2001215 and mutation lessons
+  - `f72955b` 2026-12-31 03:34:28 +0000 docs(experience): chapter 159 CD rollback stale queue package downgrade risk + suggestion #63
+  - `83dbca5` 2026-12-31 11:32:00 +0800 fix(official-rank): pass JD subUnionId official_rank for promotion link conversion
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。

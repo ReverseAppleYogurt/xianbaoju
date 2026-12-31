@@ -191,7 +191,7 @@
 | 157 | 并发双会话平行历史与非快进推送：基线门禁孤儿基线 fail-closed exit 2、scripts.test 增删不分假红与推送侧治理（2026-12-30/31） | 7924 |
 | 158 | 全局安全扫描与补丁（银企黑客攻击同类漏洞排查）：供应链/应用面/脚本面/密钥面四路 Reader + 四组 Coder/Validator，P0 零、P2 补丁四组（2026-12-31） | 7971 |
 | 159 | CD 瞬态探针失败回滚后滞留队列包：每日定时部署取「最新包」构成降级部署通道（db52484 实锤未遂、38b7151 险情）（2026-12-31） | 8012 |
-| 160 | 三平台官方联盟榜单采集与自动发布（官方热榜 official-rank）：京东 subUnionId 2001215、多 Agent 变异证伪与并发会话交叉发布（2026-12-31） | 8042 |
+| 160 | 三平台官方联盟榜单采集与自动发布（官方热榜 official-rank）：京东 subUnionId 2001215、多 Agent 变异证伪与并发会话交叉发布（2026-12-31） | 8047 |
 
 ## 3. CI / 约束建议单（共 62 条）
 
@@ -279,5 +279,5 @@
 | docs/features/official-rank.md | 官方热榜（official-rank） |
 | docs/features/password-reset.md | 找回密码（邮箱验证码重置） |
 | docs/features/post-detail.md | 详情页（`/p/[id]`） |
-| docs/features/push-policy.md | 推送策略（免打扰与同类消息合并，2026-12-30） |
+| docs/features/push-policy.md | 推送策略（免打扰、同类消息合并与通道配置，2026-12-31 更新） |
 

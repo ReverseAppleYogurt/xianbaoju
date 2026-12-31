@@ -8029,10 +8029,15 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - **判据**：「回滚不清队列」与「取最新包」组合是一条真实存在的降级部署通道；任何滞留包都是未来的降级候选。CD 失败诊断完必须回头查 queue 残留，不能只看 run 状态。
 - **探针小坑**：blue-green 切换后旧端口（3000）容器被 DRAINED，`curl 127.0.0.1:3000/api/health=000` 是预期，终检要对准 active 端口（`/var/lib/xianbaoju/bluegreen.active`）或走 front door。
 
-### 159.3 待人类：scheduled-deploy.sh 锚点守卫（#63）
+### 159.3 #63 已落地：scheduled-deploy.sh 锚点守卫 + rollback 清 queue + CD 旧 SHA 重跑 skip
 
-- cron 模式（非 `--now`）在消费包前增加守卫：包 sha 等于当前 `.deploy-anchor` 或其祖先时 `SKIP` 并移入 done（或隔离目录），不构建不切流。服务器侧无 .git，祖先判定可用包 manifest 与锚点比较，或退而求其次：包 mtime 早于锚点 `DEPLOYED_AT_UTC` 即 SKIP。
-- 详单见 `docs/ci-suggestions.md` #63；本轮不改 deploy/（信任路径，CD 包也排除 deploy/）。
+- **落地（2026-12-31，人类「全权授权按建议执行，尽量多agent继续」批准，审批条目 `ba63a4d` 先行合并 trustRootApprovals，覆盖 `deploy/scheduled-deploy.sh`/`scripts/check-cd.mjs`/`check-cd.negative.mjs`；cd.yml 经复核零改动）**：
+  ① cron 模式（非 `--now`）消费包前加锚点守卫（scheduled-deploy.sh:80-115）：解析 `.deploy-anchor` 的 `HEAD=`/`DEPLOYED_AT_UTC=`，包 sha 等于锚点 HEAD、或包 mtime 早于锚点部署完成时间 → `SKIP` 并把包+manifest 移入 `$STATE_DIR/stale-packages`（只隔离不删除）；锚点缺失/解析失败 fail-open 到正常部署（只有能证明「已部署」才拦）；`--now` 路径与 sudoers 逐字校验一字未改。
+  ② `rollback()` 把包移出 queue 到同一隔离目录（`[ -f ]` 守卫、mv 失败不中断回滚）。
+  ③ CD 旧 SHA 重跑 skip：`check-cd.mjs --window` 判定增加反向祖先探测——`git merge-base --is-ancestor <sha> <last>` 命中（目标已被锚点包含）→ `decision=skip`（reason=superseded-anchor）而非原 `reject(anchor_not_ancestor)`；沿 cd.yml 既有 `decision=skip` 管线短路全部部署步骤，重跑旧 CD run 不再红也不再有任何部署动作；探测失败（rc≠0 且 rc≠1）仍 reject git_error（fail-closed）。
+- **验证**：Coder/Validator 双 Agent 分离（契约 `20261012125003/artifacts/agent-tasks/g63-anchor-guard-20261231/`，validate-agent-task --dir failed=0）；Validator 4/4 变异（删 cron 守卫、删 rollback 隔离、删反向探测、-lt→-gt）全部变红并逐字节恢复 SHA256；既有 67 checks/112 self-test 零删除（+3 断言 +8 反例）；`--window` 四象限实测（skip already-deployed / skip superseded-anchor / deploy / reject anchor_not_ancestor）。实现提交 `2e08a05`。
+- **服务器带外同步**：deploy/ 不随 CD 上传，新 scheduled-deploy.sh 备份后安装到 `/srv/xianbaoju/deploy/`，并用构造的旧祖先包做可证伪实测（守卫 SKIP + 隔离目录落位）。
+- **残量**：① cron 条件 B 依赖包 mtime，锚点祖先的包若在锚点部署后重传（mtime 更新）A/B 均不命中——服务器无 git 无法离线验祖先，兜底靠 CD 侧 `--window` 反向探测与 HMAC 私钥；后续可在 manifest 加锚点祖先证明。② `--now` 分支无守卫（人工信任路径，设计如此）。③ negative live 测试在 git 缺失时可能以 ENOENT→reject 假通过（本机踩过已用 PATH 修正；CI runner 有 git 不受影响），可加 git --version 预检。
 
 ### 159.4 本轮放行判定与证据
 
