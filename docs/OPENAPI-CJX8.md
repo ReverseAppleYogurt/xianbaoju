@@ -11,7 +11,7 @@
 |---|---|
 | 端点 | `https://cjx8.com/openapi/post` |
 | 方法 | `GET`（带 query） |
-| 鉴权 | `token=<CJX8_OPENAPI_TOKEN>`，只从服务端 `.env.local` 读取；缺省时**零请求** |
+| 鉴权 | `token=<CJX8_OPENAPI_TOKEN>`，只从服务端 `.env.local` 读取；预览（`source.id=0` / dryRun）缺省时**零请求返回 `[]`**，真实源缺失时**直接报错**「未配置 CJX8_OPENAPI_TOKEN，官方接口未采集」（不再静默成功） |
 | 请求头 | `User-Agent: Mozilla/5.0 … Chrome/126`、`Accept: application/json`、`redirect: manual` |
 
 ## 2. 参数
@@ -57,8 +57,9 @@ openapi 返回**不含评论**，本站在 `ingest.ts` 曾于每条新帖入库�
 | 同一分钟连续失败 5 次 | 跳过该分钟并推进游标，打印 `openapi_minute_skipped` |
 | 400 | 视为永久跳过该分钟（minute 超出 7 天窗口或格式非法） |
 | 整轮 400 且零数据 | 抛错，不静默推进游标 |
-| 401 | 抛「检查 `CJX8_OPENAPI_TOKEN`」 |
-| 成功 / 跳过后 | **删除** `openapi_fail:<sourceId>:<minute>` 键（不再写 `0`，避免 `channels_meta` 膨胀） |
+| 401 / 403 | **鉴权失败**：不写 `openapi_fail:*`、不跳过分钟、**不推进游标**，立即中止本轮并抛「官方接口鉴权失败（HTTP 401/403）：检查 CJX8_OPENAPI_TOKEN」，写入 `source_runs.error`；恢复 token 后自动从原游标续采 |
+| 429 | **限流退避**：读 `Retry-After`（秒；缺失/非法默认 60s，上限 300s），写 `channels_meta.openapi_cooldown_until:<sourceId>` = 当前时间 + 冷却秒数（`stamp()` 即站点时区 `YYYY-MM-DD HH:mm:ss`，读取用 `parseStamp` 比较，跨进程生效）；**不写 `openapi_fail:*`、不推进游标**；打印 `openapi_rate_limited`；保留本轮此前已成功飞到的条目并返回，冷却期内再调用直接返回 `[]`（零请求，可打印 `openapi_cooldown`），到期后从原游标续采。dryRun 不写冷却键 |
+| 成功 / 跳过后 | **删除** `openapi_fail:<sourceId>:<minute>` 键（不再写 `0`，避免 `channels_meta` 膨胀）；冷却键到期后读取时顺手删除 |
 
 ## 6. 返回结构（实测）
 
@@ -87,8 +88,9 @@ openapi 返回**不含评论**，本站在 `ingest.ts` 曾于每条新帖入库�
 - [ ] 频率上限（是否允许每分钟 1 次；是否按 token 或 IP 限）
 - [ ] 是否要求特定 `User-Agent` / `Referer` / 来源标识
 - [ ] 返回结构（数组 vs `data` 包装）与错误码（400/401/429 的 body）
-- [ ] 429 时的退避要求（当前无全局退避，仅分钟级重试）
+- [x] 429 时的退避要求（2026-12-31 已实现：按 `Retry-After` 冷却，默认 60s、上限 300s，冷却期内零请求；键 `channels_meta.openapi_cooldown_until:<sourceId>`）
 
 ## 8. 变更记录
 
 - 2026-11-14：修复「回退全局游标 → 每轮补 20 个 11-09 历史分钟 → 持续 403」；增加 `MAX_LOOKBACK_MIN` 跳变保护；成功/跳过后删除失败键。证据：`_task3_localdb.txt`、`_task3_probe2_*.txt`。
+- 2026-12-31：加固失败分类：`CJX8_OPENAPI_TOKEN` 缺失时真实源抛错（预览/dryRun 仍零请求返回 `[]`）；401/403 不写失败计数、不推进游标并抛错；429 按 `Retry-After`（默认 60s、上限 300s）写 `openapi_cooldown_until:<sourceId>` 冷却键，冷却期内零请求，保留本轮已抓条目。测试：`tests/openapi-hardening.test.ts`。

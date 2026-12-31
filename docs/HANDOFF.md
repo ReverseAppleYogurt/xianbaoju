@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=4f497e5 branch=HEAD generated=2026-12-31T09:11:42.989Z -->
-- 采集时间：`2026-12-31T09:11:42.989Z`
-- 采集时 HEAD：`4f497e5`（分支 `HEAD`，上游 `未设置`）
-- 工作树：24 个改动（MM docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、M  docs/features/README.md、M  docs/features/ingest.md、M  docs/features/official-rank.md、M  package.json、M  scripts/dedupe-audit.mjs、M  scripts/dedupe-cjx8.mjs …）
+<!-- head=8381a11 branch=feat/crawl-improve-20261231 generated=2026-12-31T09:28:14.716Z -->
+- 采集时间：`2026-12-31T09:28:14.716Z`
+- 采集时 HEAD：`8381a11`（分支 `feat/crawl-improve-20261231`，上游 `未设置`）
+- 工作树：0 个改动（干净）
 - 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
-  - `4f497e5` 2026-12-31 17:06:02 +0800 fix(huodong): worker auto channel must persist last_run - runHuodongSyncIfDue({ apply: true }) in /api/worker/run
-  - `d9c2304` 2026-12-31 09:00:50 +0000 fix(official-rank): stable dedupe keys + 24h similarity gate + cleanup script Union itemId / materialUrl / taobao uland params drift every fetch, so fingerprint digests changed per batch and all duplicate guards failed: same JD TOP1-3 products republished 4x/hour in production (45 published). - officialRankStableKey: pdd goodsId, else normalize(title)[:80]+|price - alreadyPublished third gate: findDuplicate 0.82 + price diff <=15% over   OFFICIAL_RANK_DEDUPE_HOURS=24 window (same channel/source/platform) - scripts/official-rank-dedupe-cleanup.mjs: dry-run default, --apply   transaction + cjk_tokens probe + BUSY backoff, keep newest per group,   self-test 17/17 incl real FTS trigger env - tests +2/+5 pure additions; full suite 1253/1253; validators pass   (core 3 mutations, cleanup 4 mutations, byte-identical restores) - docs: features/official-rank.md invariant 3, BUG经验录 ch166
-  - `8fc45ff` 2026-12-31 16:51:27 +0800 docs(index): 恢复功能地图并重生索引（修复 f2d830b 丢失 features 行）
-  - `f2d830b` 2026-12-31 16:48:11 +0800 docs(index): 重新生成经验索引（158 章，缺口去掄 164）
-  - `98e8b03` 2026-12-31 16:46:56 +0800 feat(dedupe): auto dedupe存量清理 + 去重核心单一判据精简
+  - `8381a11` 2026-12-31 17:28:13 +0800 merge: 合并 master（章节恢复 fe7f7f4/aff32d1 + 返回体契约修正 9bea5e5 + 建议 #67）；经验章序对齐为 166-170（169=采集去重，170=采集加固）
+  - `ef3de5b` 2026-12-31 17:25:17 +0800 fix(test): worker 返回体字面契约按语义等价更新（98e8b03 追加 autoDedupe 键，master 现网同断言会红）+ 留痕第170章
+  - `340d4a4` 2026-12-31 09:24:45 +0000 docs(experience): restore ch169 (auto-dedupe) + suggestion #67 dropped by 9bea5e51 push built on stale remote - 9bea5e51 tree was based on aff32d17 while remote had advanced to fe7f7f4 (ch169 restore + #67);   take fe7f7f4 docs blobs verbatim (BUG经验录 / EXPERIENCE-INDEX / ci-suggestions), zero body edits - test-assertion fix from 9bea5e51 (official-rank-publish return body) already present on master and kept
+  - `9bea5e5` 2026-12-31 09:22:19 +0000 fix(tests): update stale worker-route return-body contract assertion (autoDedupe wired in 98e8b03) - official-rank-publish.test.ts asserted the pre-autoDedupe return body; surfaced now that   docs checks pass again (earlier CI runs failed at buglog-subsections before reaching tests) - semantic-equivalent update per repo precedent for legal return-body extension; officialRank   still asserted present; full suite 165+1265 green locally
+  - `fe7f7f4` 2026-12-31 17:16:13 +0800 docs(experience): 恢复被 d9c2304 覆盖丢失的采集去重章（168→169）+ #67 建议单 + 索引重生
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->

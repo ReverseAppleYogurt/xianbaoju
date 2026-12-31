@@ -28,7 +28,7 @@ export type WeiboPost = {
   author: string;
   text: string;
   createdAt: string;
-  /** createdAt 的 epoch 毫秒，0 表示源站未给时间；排序只用它，别用格式化串 */
+  /** createdAt 的 epoch 毫秒；源站未给时间或时间非法时为 undefined，排序只用它，别用格式化串 */
   createdAtMs?: number;
   url: string;
   pics: string[];
@@ -141,6 +141,37 @@ async function apiGet<T>(url: string, referer = "https://weibo.com/"): Promise<T
   }
 }
 
+const CN_OFFSET_MS = 8 * 3600_000;
+
+/**
+ * 固定 +08 的发布时间串 `YYYY-MM-DD HH:mm:ss`，纯函数，不依赖部署机 TZ / ICU。
+ * 以前用 toLocaleString("zh-CN") 会随进程时区和 ICU 版本漂移，同一帖子在不同机器上
+ * 时间串不一致，且无法直接做字符串比较/解析。
+ */
+export function formatWeiboTime(ms: number): string {
+  if (!Number.isFinite(ms)) return "";
+  const d = new Date(ms + CN_OFFSET_MS);
+  const p = (n: number) => String(n).padStart(2, "0");
+  return (
+    `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ` +
+    `${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`
+  );
+}
+
+/**
+ * 微博时间串 → 库内统一格式 `YYYY-MM-DD HH:mm:ss`，非法返回 undefined。
+ * 兼容三种输入：新固定 +08 串 `YYYY-MM-DD HH:mm:ss`、ISO `YYYY-MM-DDTHH:mm:ss`、
+ * 旧版 toLocaleString 产出的斜杠串 `YYYY/M/D HH:mm:ss`（历史上已入库的帖子）。
+ */
+export function weiboStamp(raw: string): string | undefined {
+  const m = /^(\d{4})[\/-](\d{1,2})[\/-](\d{1,2})[ T](\d{1,2}):(\d{2}):(\d{2})$/.exec(
+    String(raw ?? "").trim()
+  );
+  if (!m) return undefined;
+  const pad = (s: string) => s.padStart(2, "0");
+  return `${m[1]}-${pad(m[2])}-${pad(m[3])} ${pad(m[4])}:${m[5]}:${m[6]}`;
+}
+
 function stripHtml(html: string): string {
   return html
     .replace(/<br\s*\/?>/gi, "\n")
@@ -153,7 +184,7 @@ function stripHtml(html: string): string {
     .trim();
 }
 
-function toPost(status: Record<string, any>): WeiboPost | null {
+export function toPost(status: Record<string, any>): WeiboPost | null {
   const user = status.user ?? {};
   const id = String(status.idstr ?? status.id ?? "");
   const mblogid = String(status.mblogid ?? "");
@@ -165,10 +196,8 @@ function toPost(status: Record<string, any>): WeiboPost | null {
 
   const created = status.created_at ? new Date(status.created_at) : null;
   const createdMs = created?.getTime() ?? 0;
-  const createdAt =
-    createdMs && Number.isFinite(createdMs)
-      ? new Date(createdMs).toLocaleString("zh-CN", { hour12: false })
-      : "";
+  const validMs = Boolean(createdMs) && Number.isFinite(createdMs);
+  const createdAt = validMs ? formatWeiboTime(createdMs) : "";
 
   return {
     id,
@@ -177,6 +206,7 @@ function toPost(status: Record<string, any>): WeiboPost | null {
     author: String(user.screen_name ?? ""),
     text,
     createdAt,
+    createdAtMs: validMs ? createdMs : undefined,
     url: mblogid && uid ? `https://weibo.com/${uid}/${mblogid}` : `https://m.weibo.cn/detail/${id}`,
     pics: extractPics(status),
   };

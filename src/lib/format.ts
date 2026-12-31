@@ -145,6 +145,11 @@ export function stampMinutesAgo(minutes: number): string {
   return stamp(new Date(Date.now() - minutes * 60_000));
 }
 
+/** 按秒回退的站点时区时间戳（秒级合并窗口用，避免向上取整到分钟多抑制最多 59s） */
+export function stampSecondsAgo(seconds: number): string {
+  return stamp(new Date(Date.now() - seconds * 1000));
+}
+
 /** 把存储字符串按站点时区解析成对应时刻（带时区标记的字符串交给原生解析） */
 export function parseStamp(s: string): Date {
   const raw = s.trim();

@@ -8416,3 +8416,36 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - `scripts/dedupe-cjx8.mjs --apply` 未在本轮样例库端到端实跑（旧样例缺 `comment_links` 表属既有问题），删除路径由 `tests/auto-dedupe.test.ts` 经共享 `deletePost` 覆盖；`scripts/dedupe-audit.mjs` 基线无 `--help` 保持原样。
 - 自动去重是固定全量两遍扫描（每页 2000），受间隔节流、只在 worker 主通道轮末执行；分桶预筛比入库 FTS 模糊召回更严（宁可漏删不误删）。
 
+## 一百七十、采集鲁棒性与调度/推送加固：charset 探测、抓取重试、OpenAPI 429 冷却、到期调度、failingSources 与替换不重复推送（2026-12-31）
+
+### 170.1 背景与多角色分工
+- 需求：参考爬虫教程映射审计程序改进点（「官方 API/RSS 优先、charset、失败重试退避、调度分层、去重/增量、不重复推送」），尽量多 agent 加速。
+- 分工：3 Reader（fetch/state/push 三路审计，逐条带 path:line 证据）→ 4 Coder（coder-fetch / coder-api / coder-push / coder-schedule 分区实现）→ 4 独立 Validator（隔离副本变异证伪 + SHA256 恢复核验）→ Root 收口（4 处 Validator 建议落地修复）。全部契约过 `validate-agent-task.mjs --dir`（8 份 failed=0）。
+
+### 170.2 抓取鲁棒性（coder-fetch）
+- `src/lib/read-text.ts`：`readTextLimited` 流式收集字节（>2MB 立即中止），`detectCharset`/`decodeTextBytes` 按 content-type charset → BOM → `<meta charset>`/http-equiv/`<?xml encoding>` → 默认 utf-8 探测；gb2312/gbk/gb18030 归一 gb18030，非法标签回退 utf-8 不抛错。
+- `src/lib/fetchers.ts` `fetchText` 第 4 参 `{retries=2, retryDelayMs=300, sleep}`：只重试网络/超时错误与 429/500/502/503/504，退避线性 + Retry-After 秒数封顶 2000ms；400/401/403/404、重定向异常、SSRF/DNS 拦截、2MB 超限不重试；每次重试完整重走 fetchOnce（逐跳复查 + 同源 Cookie 不变）。
+- `src/lib/feed-parse.ts` 新建 `parseFeedItems(xml)`：RSS/Atom 统一解析（对象 link `@_href`、rel=alternate 优先、pubDate→+08 固定格式、author、content:encoded 与 description 取更长、guid 非 http(s) 不落 URL）；`rssItems` 只做映射。
+
+### 170.3 OpenAPI(cjx8) 与微博时间（coder-api）
+- `fetchers-openapi.ts`：缺 `CJX8_OPENAPI_TOKEN` 真实源抛错（id=0/dryRun 零请求）；401/403 不写 `openapi_fail`、不推进游标、抛「官方接口鉴权失败（HTTP xxx）」；429 读 Retry-After（默认 60s、夹 1–300）写 `channels_meta.openapi_cooldown_until:<sourceId>`，冷却期零请求返回 []，保留已抓条目并推进到最后一个成功分钟；`rateLimited` 标记避免「400 后转 429」被误判整轮 400。
+- `weibo.ts`：`formatWeiboTime(ms)` 固定 +08（替代 `toLocaleString` 随宿主漂移），`toPost` 补 `createdAtMs` 用于排序，`weiboStamp` 兼容横杠/斜杠/T 三种分隔（fetchers.ts 删私有实现改引用同一函数）。
+
+### 170.4 调度与可观测（coder-schedule + coder-push 接线）
+- `src/lib/schedule-policy.ts` 新建纯模块：`intervalMinutesOf`（openapi/URL 含 `/openapi/` 下限 1 分钟，其余下限 5）、`selectDueSources`（到期判定 + 超期倍率降序，`respectInterval:false` 保序）、`computeFailingSources`（连续 ≥3 次非空 `source_runs.error` 命中，遇空/ok 中断，inactive 跳过）。
+- worker 主通道改 `runActiveSources({ excludeUrlIncludes: "/openapi/", dueOnly: true })`：45–60 分钟源不再每 5 分钟被空抓，`sources.interval_min` 真正生效；手动分支不传 `dueOnly` 保持旧语义。
+- `GET /api/health` 鉴权分支新增 `failingSources`（`getRecentRunsBySource(5)` 窗口函数单查询）与按 `intervalMinutesOf` 计算的 stalled 预算；未鉴权响应保持 `{ok,status,uptimeSec}`。
+
+### 170.5 入库与推送加固（coder-push）
+- `dispatchPost` 空 catch 改 `console.warn({event:"push_dispatch_failed",postId,reason})`；cjx8 替换分支删旧帖前用 `replacementHadPushLogs(deleteIds)` 查旧帖 push_logs，**只认 `status='ok'`**（error 行说明从未送达，不抑制；Validator 实测 error-only 旧帖替换后不再推送属漏推），旧帖已送达则 `suppressPush` 跳过本次推送，入库/SSE 照常。
+- `extractPriceFromContent`（ai.ts）：正文价格只认强到手语境或裸 `¥` 且紧前非 原价/价值/运费/定金/直降/领券/已售 等标签；数字后跟量词（件/箱/盒/折…）不算价格（「到手2件 券后19.9元」→19.9）；入库价格回退 `item.price ?? extractPrice(title) ?? extractPriceFromContent(正文前300字)`。
+- 通道级合并窗口按秒：`stampSecondsAgo(mergeWindowSec)`（去掉 Math.ceil 到分钟，避免多抑制 59s）+ `isWithinMergeWindow` 闭区间判定，**未来时间戳（>now+60s）一律不在窗口内**（防源站脏数据永久压制推送）；Web Push ok 日志 detail 前置 `{delivered,attempted,failed,skipped}`，`failed>0` 额外 warn `webpush_partial_failure`。
+
+### 170.6 Validator 变异证伪与 Root 补修
+- 4 位 Validator 独立副本变异共 30+ 处全部杀死（例：调度排序反转、health 预算回退、401/403 走普通失败、429 不写冷却键、替换分支去 suppressPush、合并窗口回退分钟、正文价格去原价守卫、dueOnly 去接线）；全部逐字节恢复并核对 SHA256 与共享工作区一致。
+- 揭出的补测缺口由 Root 落地：`replacementHadPushLogs` 加 `AND status='ok'` + error 行用例；量词负向断言 + 运费/定金/价值等语境；`isWithinMergeWindow` 未来时间戳守卫 + 用例；`fetchText` 补 `504→200` 重试用例（502/504 原无正向断言）。
+- 本地门禁抓出 1 处既有断言漂移：`tests/official-rank-publish.test.ts` 的 worker 返回体字面契约仍是旧 `{ results, autoReview, officialRank, huodongSync }`，而 `98e8b03` 已合法追加 `autoDedupe` 键——该断言在 master（d9c2304/3d19f56）上同样会红。按坑③先例按语义等价更新字面契约为含 `autoDedupe`，并在本节留痕。
+- 已知非阻断残量：health/worker 接线只有源码契约测试（键名改错抓不到）；`scheduler.ts` 与 `schedule-policy.ts` 口径漂移（无 Math.floor、无 /openapi/ 快通道，当前主通道排除 openapi 无双跑）；dueOnly 无 top-N 上限（积压时单请求可能逼近 maxDuration）；`getRecentRunsBySource` 表大时 health 延迟上升。
+
+### 170.7 可迁移判据
+- ① 抓取重试白名单必须与「逐跳 SSRF 复查」绑定：每次重试完整重走 fetchOnce，而不是只在首次校验；② 429 应写冷却键（源级退避）而不是计失败跳分钟——跳分钟会把数据窗口永久跳过；401/403 是配置错误，必须抛错且不动游标；③ 推送史判定要区分 ok 与 error：只有真正送达过才抑制重复推送；④ 时间窗口判定必须显式拒绝未来时间戳；⑤ 调度策略抽纯函数（零 DB 依赖、显式 `.ts` import）才能被变异证伪；⑥ 正则价格抽取要防量词（到手2件）与语境标签（运费/定金），宁缺毋滥。

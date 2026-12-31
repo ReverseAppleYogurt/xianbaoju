@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import webpush from "web-push";
 import { run } from "./db";
-import { stampMinutesAgo } from "./format";
+import { stampSecondsAgo } from "./format";
 import {
   bumpPushFail,
   getAllPushRules,
@@ -806,10 +806,8 @@ export async function dispatchPost(post: FeedPost) {
     }
     if (isQuietHours(siteMinutesNow(), policy.quietStart, policy.quietEnd)) continue;
     if (policy.mergeWindowSec > 0) {
-      const recent = await getRecentPushedPosts(
-        channel.id,
-        stampMinutesAgo(Math.ceil(policy.mergeWindowSec / 60))
-      );
+      // 按秒精确回退：原先 Math.ceil(sec/60) 分钟会把窗口多放大最多 59 秒
+      const recent = await getRecentPushedPosts(channel.id, stampSecondsAgo(policy.mergeWindowSec));
       if (
         findRecentSimilarPush(
           { id: post.id, title: post.title, price: post.price ?? null },
@@ -888,6 +886,20 @@ export async function dispatchPost(post: FeedPost) {
       continue;
     }
     if (isSilentSkipResult(result)) continue; // 全部静默跳过：不记 sent、不写 ok 日志
+    // Web Push 结构化结果（delivered>0 才走到这里）：部分失败也要可观测，并把明细并入 ok 日志
+    const webpushResult =
+      typeof result === "object" && result !== null ? (result as WebpushResult) : null;
+    if (webpushResult && webpushResult.failed > 0) {
+      console.warn(
+        JSON.stringify({
+          event: "webpush_partial_failure",
+          delivered: webpushResult.delivered,
+          failed: webpushResult.failed,
+          attempted: webpushResult.attempted,
+          skipped: webpushResult.skipped,
+        })
+      );
+    }
     sent++;
     try {
       await logPush({
@@ -895,7 +907,20 @@ export async function dispatchPost(post: FeedPost) {
         postId: post.id,
         type: channel.type,
         status: "ok",
-        detail: JSON.stringify({ title: payload.title, push_channel_ms: ms }),
+        // 计数字段前置：logPush 会截断到 300 字符，关键统计不能被标题挤掉；
+        // 外通道（void 结果）detail 结构保持不变
+        detail: JSON.stringify(
+          webpushResult
+            ? {
+                delivered: webpushResult.delivered,
+                attempted: webpushResult.attempted,
+                failed: webpushResult.failed,
+                skipped: webpushResult.skipped,
+                title: payload.title,
+                push_channel_ms: ms,
+              }
+            : { title: payload.title, push_channel_ms: ms }
+        ),
       });
     } catch (logErr) {
       // 日志写入失败不得把已送达的通道反向计成失败

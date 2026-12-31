@@ -55,6 +55,38 @@ export function extractPrice(text: string): number | null {
   return m2 ? Number(m2[1]) : null;
 }
 
+/**
+ * 正文价格回退抽取：只认强到手价语境，宁缺毋滥。
+ *
+ * 1. 「到手/到手价/实付/券后(价)/折后(价)/特价/仅需/低至」+ 可选冒号/货币符号 + 数字（可带「元」）；
+ * 2. 「¥/￥ + 数字」，但紧邻其前是「原价/日常价/市场价/划线价」等非到手价标签时跳过。
+ *
+ * 不匹配裸的「N元」：像「满200减20元券」「原价 99 元」这类门槛/原价/券额
+ * 绝不能被当成到手价写进 posts.price。
+ */
+export function extractPriceFromContent(text: string): number | null {
+  const raw = String(text ?? "");
+  if (!raw.trim()) return null;
+  const keyword = raw.match(
+    /(?:到手价?|实付|券后价?|折后价?|特价|仅需|低至)\s*[:：]?\s*[¥￥]?\s*(\d+(?:\.\d{1,2})?)(?![件箱个只瓶包盒套台双支张枚粒袋批人次层楼页折])/
+  );
+  if (keyword) return Number(keyword[1]);
+  const symbolRe = /[¥￥]\s*(\d+(?:\.\d{1,2})?)/g;
+  let m: RegExpExecArray | null;
+  while ((m = symbolRe.exec(raw)) !== null) {
+    const before = raw.slice(Math.max(0, m.index - 8), m.index);
+    if (
+      /(?:原价|原售价|日常价|市场价|划线价|专柜价|吊牌价|参考价|门市价|价值|运费|定金|直降|领券|已售|优惠|立减)\s*[:：]?\s*$/.test(
+        before
+      )
+    ) {
+      continue;
+    }
+    return Number(m[1]);
+  }
+  return null;
+}
+
 export function hasRisk(text: string): boolean {
   return RISK_WORDS.some((w) => text.includes(w));
 }

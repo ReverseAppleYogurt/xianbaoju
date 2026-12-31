@@ -96,8 +96,10 @@ export async function POST(req: NextRequest) {
     });
     return NextResponse.json({ backfill });
   }
-  // 主通道：排除官方 OpenAPI 源，避免与 1 分钟快通道重复抓同一批 URL
-  const results = await runActiveSources({ excludeUrlIncludes: "/openapi/" });
+  // 主通道：排除官方 OpenAPI 源，避免与 1 分钟快通道重复抓同一批 URL；
+  // dueOnly：只跑已到间隔的源并按超期倍率排序（与 scheduler 同一口径），
+  // 外部 cron 每分钟触发时不会把所有源每轮都重抓一遍。
+  const results = await runActiveSources({ excludeUrlIncludes: "/openapi/", dueOnly: true });
   // 生产 scheduler 被 DISABLE_SCHEDULER=1 关闭，自动审核挂在主采集轮末尾兜底：
   // runAutoReviewOnce 内部受 AUTO_REVIEW_ENABLED 闸门控制，默认关闭时立即返回、零副作用。
   let autoReview: Awaited<ReturnType<typeof runAutoReviewOnce>> | undefined;

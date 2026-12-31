@@ -1,15 +1,21 @@
 import * as cheerio from "cheerio";
-import { XMLParser } from "fast-xml-parser";
 import type { Source } from "./types";
 import { detectPlatform, extractPrice } from "./ai";
 import { DEFAULT_DEAL_PATTERN } from "./deal-signal";
 import { detailHtmlToText, detailSelectorFor, preferFullerTitle } from "./detail-html";
 import { extractStorableImages, isStorableImage, resolveProxiedImage } from "./post-images";
 import { buildPageUrls } from "./paging";
-import { searchWeibo, searchWeiboAuthor, weiboHotSearch, weiboHotTimeline } from "./weibo";
+import {
+  searchWeibo,
+  searchWeiboAuthor,
+  weiboHotSearch,
+  weiboHotTimeline,
+  weiboStamp,
+} from "./weibo";
 import { allowPrivateSourcesForIngest, assertPublicUrlDeep } from "./ssrf";
 import { openapiItems } from "./fetchers-openapi";
 import { readTextLimited } from "./read-text";
+import { parseFeedItems } from "./feed-parse";
 import { parseIxbkComments, type IxbkComment } from "./ixbk-comments";
 
 export type RawItem = {
@@ -48,14 +54,63 @@ function normalizeTitle(title: string): string {
 /** 302/303/307 等重定向状态：fetch 用 redirect:"manual" 时需要逐跳复查 */
 const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
 
-/** fetchImpl 只用于回归测试注入桩，生产调用仍走全局 fetch */
-export async function fetchText(
+/** 可重试的瞬态状态：限流与网关/上游临时错误；其它 4xx（401/403/404 等）一律不重试 */
+const RETRYABLE_STATUSES = new Set([429, 500, 502, 503, 504]);
+/** Retry-After 等待上限：源站把秒数写成 86400 时不能把采集协程挂死 */
+const MAX_RETRY_AFTER_MS = 2000;
+
+export type FetchTextOptions = {
+  /** 最多重试次数（不含首次），默认 2 → 最多 3 次尝试 */
+  retries?: number;
+  /** 线性退避基数：第 n 次重试等待 retryDelayMs * n（n 从 1 起），默认 300 */
+  retryDelayMs?: number;
+  /** 单测注入用，默认真实 setTimeout */
+  sleep?: (ms: number) => Promise<void>;
+};
+
+class RetryableHttpError extends Error {
+  readonly retryAfterMs: number | null;
+  constructor(status: number, retryAfterMs: number | null) {
+    super(`HTTP ${status}`);
+    this.name = "RetryableHttpError";
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+/** 解析 Retry-After（秒）：上限 2s，非数字/负数忽略（返回 null 走默认退避） */
+function parseRetryAfterMs(value: string | null): number | null {
+  if (!value) return null;
+  const text = value.trim();
+  if (!/^\d+(?:\.\d+)?$/.test(text)) return null;
+  const seconds = Number(text);
+  if (!Number.isFinite(seconds) || seconds < 0) return null;
+  return Math.min(seconds * 1000, MAX_RETRY_AFTER_MS);
+}
+
+/**
+ * 只有 fetch 自身抛出的网络/超时错误才值得重试；
+ * 本项目自己抛的 Error（重定向缺 Location/非法 URL/超 3 跳、DNS 复查失败、响应体超 2MB、4xx）不重试。
+ */
+function isTransientFetchError(err: unknown): boolean {
+  if (err instanceof RetryableHttpError) return true;
+  if (typeof DOMException !== "undefined" && err instanceof DOMException) return true;
+  if (err instanceof Error) {
+    if (err.name === "AbortError" || err.name === "TimeoutError") return true;
+    if (err instanceof TypeError) return true;
+  }
+  return false;
+}
+
+function defaultSleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/** 单次尝试：redirect:"manual" 逐跳复查 + 同源 Cookie 规则，出错直接抛给 fetchText 判定是否重试 */
+async function fetchOnce(
   url: string,
-  fetchImpl: typeof fetch = fetch,
+  fetchImpl: typeof fetch,
   extraHeaders?: Record<string, string>
 ): Promise<string> {
-  // 入口 URL 先做 DNS 复查：域名解析到内网地址在字符串校验层是看不出来的
-  await assertPublicUrlDeep(url, allowPrivateSourcesForIngest());
   const origin = hostOrigin(url);
   let current = url;
   for (let hop = 0; hop <= 3; hop++) {
@@ -91,10 +146,53 @@ export async function fetchText(
       current = next;
       continue;
     }
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) {
+      if (RETRYABLE_STATUSES.has(res.status)) {
+        await res.body?.cancel().catch(() => {});
+        throw new RetryableHttpError(res.status, parseRetryAfterMs(res.headers.get("retry-after")));
+      }
+      throw new Error(`HTTP ${res.status}`);
+    }
     return readTextLimited(res);
   }
   throw new Error("重定向超过 3 跳，已中止");
+}
+
+/** fetchImpl 只用于回归测试注入桩，生产调用仍走全局 fetch */
+export async function fetchText(
+  url: string,
+  fetchImpl: typeof fetch = fetch,
+  extraHeaders?: Record<string, string>,
+  opts?: FetchTextOptions
+): Promise<string> {
+  // 入口 URL 先做 DNS 复查：域名解析到内网地址在字符串校验层是看不出来的（重试不重复查入口）
+  await assertPublicUrlDeep(url, allowPrivateSourcesForIngest());
+
+  const rawRetries = opts?.retries;
+  const maxRetries =
+    typeof rawRetries === "number" && Number.isFinite(rawRetries)
+      ? Math.max(0, Math.floor(rawRetries))
+      : 2;
+  const rawDelay = opts?.retryDelayMs;
+  const retryDelayMs =
+    typeof rawDelay === "number" && Number.isFinite(rawDelay) && rawDelay >= 0 ? rawDelay : 300;
+  const sleep = opts?.sleep ?? defaultSleep;
+
+  let failed = 0;
+  for (;;) {
+    try {
+      return await fetchOnce(url, fetchImpl, extraHeaders);
+    } catch (err) {
+      failed++;
+      if (failed > maxRetries || !isTransientFetchError(err)) throw err;
+      // Retry-After（已封顶 2s）优先；否则按 retryDelayMs * 第几次失败 线性退避
+      const waitMs =
+        err instanceof RetryableHttpError && err.retryAfterMs !== null
+          ? err.retryAfterMs
+          : retryDelayMs * failed;
+      await sleep(waitMs);
+    }
+  }
 }
 
 function hostOrigin(url: string): string {
@@ -280,18 +378,6 @@ function demoItems(source: Source): RawItem[] {
 
 /* ------------------------------ rss ------------------------------ */
 
-function textOf(node: unknown): string {
-  if (!node) return "";
-  if (typeof node === "string") return node;
-  if (typeof node === "number") return String(node);
-  if (Array.isArray(node)) return textOf(node[0]);
-  if (typeof node === "object") {
-    const obj = node as Record<string, unknown>;
-    if ("#text" in obj) return String(obj["#text"] ?? "");
-  }
-  return "";
-}
-
 function asArray<T>(value: T | T[] | undefined): T[] {
   if (!value) return [];
   return Array.isArray(value) ? value : [value];
@@ -307,40 +393,30 @@ async function rssItems(source: Source): Promise<RawItem[]> {
   })();
   const limit = Math.min(Number(cfg.limit ?? 20) || 20, 50);
   const xml = await fetchText(source.url);
-  const parser = new XMLParser({ ignoreAttributes: false, trimValues: true });
-  const doc = parser.parse(xml) as Record<string, any>;
+  const items = parseFeedItems(xml);
 
-  const channelItems = asArray(doc?.rss?.channel?.item);
-  const entries = asArray(doc?.feed?.entry);
-  const list = channelItems.length ? channelItems : entries;
-
-  return list
+  return items
     .slice(0, limit)
-    .map((item: any) => {
-      const title = textOf(item.title).trim();
-      let link = textOf(item.link).trim();
-      if (!link && Array.isArray(item.link)) {
-        link = textOf(item.link.find((l: any) => l?.["@_rel"] === "alternate") ?? item.link[0]);
-      }
-      if (!link && item.guid) link = textOf(item.guid);
-      const rawHtml = String(item["content:encoded"] ?? item.description ?? item.summary ?? "");
-      const desc = textOf(item.description || item.summary || item["content:encoded"]).trim();
+    .map((item) => {
+      const rawHtml = item.description;
       // RSS 正文里的第一张图就是配图；之前只映射 title/link/description，少数派源 29 条全 0 图
       const imgTag = /<img\b[^>]*?(?:src|data-src)\s*=\s*["']([^"']+)["']/i.exec(rawHtml);
       let image = imgTag?.[1]?.trim() ?? "";
       if (image && !/^https?:\/\//i.test(image)) {
         try {
-          image = new URL(image, link || source.url).toString();
+          image = new URL(image, item.url || source.url).toString();
         } catch {
           image = "";
         }
       }
       return {
-        title,
-        url: link,
-        description: desc,
+        title: item.title,
+        url: item.url,
+        description: item.description,
         image: image || undefined,
         platform: source.platform || undefined,
+        author: item.author,
+        publishedAt: item.publishedAt,
       };
     })
     .filter((i: RawItem) => i.title);
@@ -801,14 +877,6 @@ async function weiboItems(
         publishedAt: weiboStamp(p.createdAt),
       };
     });
-}
-
-/** 微博 createdAt（zh-CN 本地串，如 2026/11/4 09:30:05）→ 库内统一格式，非法返回 undefined */
-function weiboStamp(raw: string): string | undefined {
-  const m = /^(\d{4})\/(\d{1,2})\/(\d{1,2})\s+(\d{1,2}):(\d{2}):(\d{2})$/.exec(raw.trim());
-  if (!m) return undefined;
-  const pad = (s: string) => s.padStart(2, "0");
-  return `${m[1]}-${pad(m[2])}-${pad(m[3])} ${pad(m[4])}:${m[5]}:${m[6]}`;
 }
 
 export async function fetchSource(

@@ -1362,6 +1362,26 @@ export async function getRecentRuns(limit = 20): Promise<SourceRun[]> {
   );
 }
 
+/**
+ * 每个源最近 N 条运行记录（新→旧），供 /api/health 计算连续失败源。
+ * 单次窗口函数查询避免 N+1；返回按 source_id 升序、同源内 id 降序的稳定顺序，
+ * 只取 source_id/error 两列，不把错误详情之外的大字段带回路由层。
+ */
+export async function getRecentRunsBySource(
+  limitPerSource = 5
+): Promise<Array<{ source_id: number; error: string | null }>> {
+  const limit = Math.max(1, Math.min(50, Math.floor(Number(limitPerSource) || 5)));
+  return all<{ source_id: number; error: string | null }>(
+    `SELECT source_id, error FROM (
+       SELECT id, source_id, error,
+              ROW_NUMBER() OVER (PARTITION BY source_id ORDER BY id DESC) AS rn
+         FROM source_runs
+     ) WHERE rn <= ?
+     ORDER BY source_id ASC, id DESC`,
+    [limit]
+  );
+}
+
 export async function getSourceHosts(): Promise<string[]> {
   const rows = await all<{ url: string }>(`SELECT url FROM sources WHERE url <> ''`);
   const hosts = new Set<string>();

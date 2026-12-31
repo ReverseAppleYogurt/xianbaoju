@@ -1,7 +1,7 @@
 /** 推送策略：免打扰时段 + 同类消息合并窗口，以及订阅偏好解析 */
 
 import { duplicateScore, prepareTitle } from "./dedupe";
-import { hhmm, stamp } from "./format";
+import { hhmm, parseStamp, stamp } from "./format";
 
 export type PushPolicy = { quietStart: string; quietEnd: string; mergeWindowSec: number };
 
@@ -114,17 +114,48 @@ export function isSimilarPushTitle(
   return score !== null && score >= SIMILARITY_THRESHOLD;
 }
 
-/** 近期列表里是否有同 id 之外、与 target 相似的标题；windowSec<=0 直接关闭合并 */
+/**
+ * 合并窗口时间判定：created_at 按站点时区解析（parseStamp），距 nowMs 不超过 windowSec 秒
+ * （闭区间）即在窗口内。非法/空时间戳或 windowSec<=0 一律不在窗口内。
+ */
+export function isWithinMergeWindow(createdAt: string, nowMs: number, windowSec: number): boolean {
+  if (!(windowSec > 0)) return false;
+  if (typeof createdAt !== "string" || !createdAt.trim()) return false;
+  const createdMs = parseStamp(createdAt).getTime();
+  if (!Number.isFinite(createdMs)) return false;
+  // 未来时间戳（源站脏数据 / 时钟回拨）不属于「刚推送过」，不能永久压制新推送
+  if (createdMs > nowMs + 60_000) return false;
+  return nowMs - createdMs <= windowSec * 1000;
+}
+
+/**
+ * 近期列表里是否有同 id 之外、与 target 相似的标题；windowSec<=0 直接关闭合并。
+ * 列表项带 created_at 时按站点时区再校一次窗口（SQL 的 since 只到秒级字符串）；
+ * 不带 created_at 的调用（用户级进程内合并缓存）沿用旧口径，不做时间过滤。
+ */
 export function findRecentSimilarPush(
   target: { id: number; title: string; price?: number | null },
-  recent: readonly { id: number; title: string; price?: number | null }[],
-  windowSec: number
+  recent: readonly {
+    id: number;
+    title: string;
+    price?: number | null;
+    created_at?: string | null;
+  }[],
+  windowSec: number,
+  nowMs: number = Date.now()
 ): boolean {
   if (windowSec <= 0) return false;
   const targetPrep = prepareTitle(target.title);
   const targetPrice = target.price ?? null;
   for (const item of recent) {
     if (item.id === target.id) continue;
+    if (
+      typeof item.created_at === "string" &&
+      item.created_at.trim() !== "" &&
+      !isWithinMergeWindow(item.created_at, nowMs, windowSec)
+    ) {
+      continue;
+    }
     const score = duplicateScore(
       targetPrep,
       prepareTitle(item.title),

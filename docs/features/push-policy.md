@@ -75,7 +75,9 @@ node --check public/sw.js      # Service Worker 语法检查
 ## 静默跳过与日志语义
 
 - **采集分发（`dispatchPost`，带 `post`）**：Web Push 全部订阅被用户规则、免打扰或合并窗口跳过时 `delivered = 0`（`attempted` 可为 0），以及没有任何订阅时，不抛错、不记 ok 日志、不写 `push_logs`（避免污染通道级 `getRecentPushedPosts` 的合并依据），也不累加 `fail_count`。
-- **有订阅送达才记 ok**：`delivered > 0`（即使部分订阅失败）才记 ok 日志；真正失败（有尝试且全部失败，或外部通道返回错误）才写 error 日志并按 §错误分类与自动停用 处理。
+- **有订阅送达才记 ok**：`delivered > 0`（即使部分订阅失败）才记 ok 日志；真正失败（有尝试且全部失败，或外部通道返回错误）才写 error 日志并按 §错误分类与自动停用 处理。Web Push 结构化结果的 ok 日志 `detail` 前置并入 `{ delivered, attempted, failed, skipped }`（再保留 `title` 与 `push_channel_ms`，整体仍受 300 字符截断）；`failed > 0` 时额外 `console.warn(JSON.stringify({ event: "webpush_partial_failure", delivered, failed, attempted, skipped }))`。外通道（void 结果）`detail` 仍是 `{ title, push_channel_ms }`。
+- **通道级合并按秒**（2026-12-31）：`dispatchPost` 的 SQL `since` 改用 `stampSecondsAgo(policy.mergeWindowSec)`（不再 `Math.ceil` 到分钟，最多避免多抑制 59 秒），窗口判定用 `isWithinMergeWindow(createdAt, nowMs, windowSec)`（`parseStamp` 站点时区，闭区间 `now - created <= windowSec*1000`，非法/空/窗口 ≤0 为 false）；`findRecentSimilarPush(..., nowMs?)` 仅在列表项带非空 `created_at` 时校窗口，旧调用（不带 `created_at` 的用户级缓存）行为不变。
+- **同一线报不因 cjx8 替换二次推送**：入库 cjx8 替换分支删除旧帖前查旧帖 `push_logs`（`replacementHadPushLogs(deleteIds)`），旧帖已推送过则本次跳过 `dispatchPost`（入库照常，旧帖否则会连带清掉 `push_logs` 后再推新帖造成重复）；旧帖从未推送过则照常推新帖。
 - **测试通道（`testChannel`，无 post）**：绕过用户规则、免打扰与合并窗口，保持「点测试必达」；Web Push 没有任何可发送订阅时点测试报「没有已订阅的浏览器」。
 - **测试日志不参与合并**：测试只写 `post_id = 0` 的日志，`getRecentPushedPosts` 只取 `status='ok'` 且 `post_id > 0` 的记录。
 
