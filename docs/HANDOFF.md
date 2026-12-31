@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=63faf0a branch=master generated=2026-12-31T07:31:45.105Z -->
-- 采集时间：`2026-12-31T07:31:45.105Z`
-- 采集时 HEAD：`63faf0a`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
-- 工作树：38 个改动（M .gitignore、 M deploy/scheduled-deploy.sh、 M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md、 M docs/features/README.md、 M docs/features/huodong.md、 M docs/人工待办.md …）
+<!-- head=0461d11 branch=master generated=2026-12-31T08:13:18.936Z -->
+- 采集时间：`2026-12-31T08:13:18.936Z`
+- 采集时 HEAD：`0461d11`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+- 工作树：35 个改动（M .gitignore、 M deploy/scheduled-deploy.sh、MM docs/BUG经验录.md、MM docs/EXPERIENCE-INDEX.md、MM docs/ci-suggestions.md、 M docs/features/README.md、 M package.json、MM scripts/affiliate-backfill.mjs …）
 - 本地最新验证：`artifacts/verify-20261231-103951.json` mode=`quick` ok=`false` commit=`05006ec`；失败步骤：format(1)
 - 最近提交：
+  - `0461d11` 2026-12-31 15:45:14 +0800 feat(huodong): 京东三类活动接入 /huodong（京享红包/超补爆品/奖励活动人工通道）
+  - `fa6b2fa` 2026-12-31 15:33:24 +0800 docs(experience): chapter 165 第四轮全局工程管理/Bug 扫描/性能优化（8 项修复 + 原子提交技法）+ 建议单 #66 + index/handoff refresh
   - `63faf0a` 2026-12-31 15:28:01 +0800 fix(global-audit): 2026-12-31 全局扫描修复（5 路 Reader + 3 组 Coder/Validator）
   - `d89fb61` 2026-12-31 07:26:47 +0000 fix(official-rank): register FTS functions before backfill --apply posts_fts_au trigger calls cjk_tokens(); unregistered connection made the production --apply fail (BUG经验录 21.2 recurrence inside this feature). Register registerFtsFunctions(new SqlJsCompat(db)) when apply; self-test gains 4 cases proving unregistered apply throws+rolls back and registered apply syncs posts_fts (29/29).
   - `359c254` 2026-12-31 06:53:48 +0000 fix(official-rank): copy overhaul per user directive 2026-12-31 - rename lists: 高佣->热销 (京东热销榜/淘宝热销精选/拼多多热销榜) - drop commission line and affiliate disclosure line from content - append direct link line (直达链接：) to each item - backfill script for existing posts (dry-run default, --apply, self-test 25/25) - tests: prefix assertions flipped, commission/disclosure negative asserts
-  - `84ba556` 2026-12-31 06:45:28 +0000 docs(pages): rewrite /about disclaimer and /about/terms per aggregator-site norms - /about#disclaimer: 6-item list (sources incl. partner APIs like cjx8, freshness, no-transaction, affiliate /go disclosure, user content, takedown process) - /about/terms: expand sections 2/5 with same anchors, fix literal **markdown** rendering, bump last-updated - tests/disclaimer-copy.test.ts 2 source-contract cases (mounted via migrations-expiry import; package.json untouched)
-  - `119b49a` 2026-12-31 06:29:15 +0000 docs(experience): chapter 163 huodong-sync 大促活动自动同步与 CI 建议单 #64（env-leak 备份复发）；index/handoff refresh
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
@@ -66,7 +66,6 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | 2026-12-30 境外访问闸门与 cjx8 优先去重 | `master` @ `d16b312`（`3e2ddef` 访问闸门开关、`b259960`+`d16b312` cjx8 去重） | 已上线：nginx geoip2 边缘屏蔽非 CN/HK/MO/TW、仅 12 个实测 GitHub runner `/32`、ACME 例外；后台 `/admin/geo-gate`（`data/geo-gate.json` 真值源 + 5s root 同步器落 nginx/fail2ban）；入库 cjx8 优先 + 生产清理 33 条历史重复（备份 718M gz、黑名单 `reason=cjx8-dedupe`、跨采集周期 0 回灌）。`b259960` 已由 CD 部署（`ok=1 window=116s active=ciying-web-g`）；`d16b312` CI/Docker/E2E 绿、CD 排队；`Security audit` 因 dev 依赖外部 advisory 红（零依赖变化） | 证据 `20261012125003/artifacts/{geo-block,geo-switch,dedupe-cjx8}-20261230/`；`.deploy-anchor` 仍 `3e2ddef`（anchor-sync 未完成）；active 容器名从 `/var/lib/xianbaoju/bluegreen.active` 取；经验第 153 章 |
 | 2026-12-30 `Security audit` 外部 advisory 漂移根治（第 154 章） | `master` @ `7188ee8`（修复）+ `b9f4cb1`（#60 落地） | 根因：外部 advisory 库活输入与 commit 解耦 + #55 只移红点未分类 dev-only，同类第 5 次（#25/#42/#43/#54/本轮）。本轮用父包作用域 override 把三处 dev-only `minimatch` 11.x 升到 `^11.0.25`（锁 11.0.31、根 3.1.5 保留），全量与生产 `npm audit` 均 0；独立 Validator 变异证伪 pass=true。经验第 154 章（154.6）+ 建议单 #60；**#60 已批准并落地**（审批 `ea848d4`、落地 `b9f4cb1`；`check-audit-drift.mjs` 双判据 fail-closed + 负测 23 例、`security-audit.yml` 分类 step 收口、`trustFiles` 同步；同 SHA `b9f4cb1` 四路 workflow + CD 全 success） | 证据 `20261012125003/artifacts/security-audit-20261230/`；`ci.yml` PR 侧因 `CI_ANCHORS` 整块保护不走文件审批、本轮未改，仍严格全量审计（残量，如要 PR 侧降级须人类另批信任模型）；后续改 `check-audit-drift.mjs`/`security-audit.yml` 仍须 `trustRootApprovals` 覆盖；分类只降 dev-only 漂移为告警，不降 `audit-level`、生产依赖硬阻断不变 |
 
-| 2026-12-31 全局扫描第 4 轮（第 165 章） | `master` @ `63faf0a`（16 文件 +298/-12，文档后续单独提交） | 已提交推送，CI/Docker 验证中：价格排序表达式索引 idx_posts_price_asc/desc + v38 半状态库 idx_login_codes_purpose 兜底（POST_DEFAULTS_INDEX_SQL + PERF-B EQP 断言）、软导航 key 漏网（频道页 Ranking + 详情页 CopyButton×2/ShareBar/PostShareExtras）、admin 7 处 target=_blank 补 rel、backfill-price-flag 备份 0600/dry-run readonly/busy_timeout、affiliate-backfill writeFailed 退出码、unsubscribe/subscribe-confirm 三路由 20/min 限流；3 组独立 Validator 变异 10 次全红并逐字节恢复 | 并发会话同仓：提交走临时 index + commit-tree + CAS update-ref（165.6）；本地 npm test 在并发编辑期不可靠，放行以 CI 干净 runner 为准 |
 **当前阻断：无已授权代码阻断；以下仅待人工决策/动作，不在本轮授权范围**
 
 - trustRootApprovals 已有 18 条（16 条至 `2027-12-31`、2 条至 `2027-06-30`，无 `2026-12-31` 到期项）；后续新增审批仍需人类拍板；

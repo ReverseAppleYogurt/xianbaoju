@@ -8207,6 +8207,31 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 京东 activity.query 未传 activeDate（默认当天窗口）；如需大促全周期覆盖可按日期窗口拉取。
 - 多多活动链接是 mobile.yangkeduo.com 原始推广页（未走短链），PDD 短链 60 天有效可后续评估 generate_short_url 生效性。
 
+## 第一百六十四章 官方热榜文案改版：去「高佣」/删佣金行/补直达链接（2026-12-31）
+
+### 164.1 背景与改版口径
+- 用户 2026-12-31 指令（附 /huodong 官方热榜帖截图）：①「高佣」字样一律改「热销」（含榜单名与标题）；②删「佣金：佣金比例 x%｜预计佣金 ¥y」与「含推广链接：通过本站链接下单，本站可能获得联盟佣金」两行；③内容里补上对应链接。
+- 实现（提交 f1a3aaa，远端 359c254e）：src/lib/official-rank.ts 榜单名常量改 京东热销榜/淘宝热销精选/拼多多热销榜；buildOfficialRankContent 删佣金行与声明行，每条末尾 push `直达链接：${item.promoUrl}`；Pick 增 promoUrl、移除 commissionRate/commissionAmount；defaults.ts official-rank 频道 description 同步；official-rank-publish.ts 注释漂移一并修。
+
+### 164.2 存量回填脚本（scripts/official-rank-copy-backfill.mjs）
+- 三重判据锚定存量帖：c.slug='official-rank' AND p.source_name='线报局 · 官方热榜' AND p.fingerprint LIKE 'official-rank|%'；title 三映射（淘宝高佣精选→淘宝热销精选等）+ 裸「高佣」兜底替换；content 删「佣金：」「含推广链接：」行并按 post_links 补 `直达链接：<target_url>`（优先 /go 推广链）；UPDATE channels.description。
+- 默认 readonly dry-run；--apply 走 db.transaction 包裹（出错整体回滚）；--self-test 25/25 含内存库端到端与事务回滚用例（包装 db.prepare 在指定 id 时 throw，断言首笔写入被回滚）。
+
+### 164.3 Validator 变异证伪与自测盲区
+- 独立 Validator 提 2 个盲区并要求补测：①「裸高佣」不在三映射里（标题如「积分高佣兑换」）→ 补兜底用例；②事务回滚无断言 → 补 throw 注入用例。经验：回填/迁移类脚本的自测必须覆盖「部分失败回滚」，不只测 happy path。
+- 变异证伪 4+3 次全红并逐字节恢复（SHA256 留痕 artifacts/officialrank-copy-20261231/）。
+
+### 164.4 验证与生产回填
+- 本地：两测试文件 27/27、全量 1228/1228、prettier 0（回填脚本曾 format:check 红已 --write 修复）、回填脚本 --self-test 25/25。
+- 生产：容器内 dry-run matched=36 全部可补链后 --apply 实际 changed=36 / skipped_no_link=0 / description_updated=1（matched=45：多出的 9 条为新发布帖，已是新文案且有直达链接行，无需改）；curl https://xianbaoju.com/p/658594 验证「热销精选」且「高佣/佣金比例/含推广链接」grep 计数 0、直达链接已渲染 <br><a>；/huodong 200 且「高佣」count=0。证据落 artifacts/officialrank-copy-20261231/。
+
+### 164.5 生产 --apply 复发 no such function: cjk_tokens（21.2 坑第二次出现 → 建议单 #65）
+- dry-run 全绿（matched=36 changed=36 skipped_no_link=0），--apply 却报 SqliteError: no such function: cjk_tokens：UPDATE posts 触发 posts_fts_au（调用应用层注册的 cjk_tokens()），独立脚本 better-sqlite3 连接没注册它，事务整体回滚（零写入，回滚护栏生效）。BUG经验录 21.2 已记同类，scripts/backfill-platform.mjs 有正确样板（registerFtsFunctions(new SqlJsCompat(db))），新脚本没对照 → 同类错误第二次出现，出 ci-suggestions #65。
+- 修复（cae8807，远端 d89fb610）：apply 模式打开库后注册 FTS 函数；self-test 追加 4 例（未注册 apply 必抛 no such function 且回滚、注册后成功且 posts_fts 索引同步为 cjk 单字 token），29/29。经验：独立写库脚本的 self-test 必须装真实 FTS 触发器环境，:memory: 裸表测不出这类坑。
+
+### 164.6 多会话暂存区冲突与恢复
+- 精确提交时误把并发会话 pre-staged 的 16 个文件一起提交（git commit 不带路径会收走整个暂存区）→ git reset --soft HEAD~1 撤销、unstage 并发文件、重新只提交单文件；工作树内容零变动，并经 SessionControl 通知对方会话重新 add。经验：并发会话同仓时，提交一律 `git commit -- <paths>` 显式限定路径（或提交前 `git status` 核对 staged 集合），绝不信「刚 add 过」。
+
 ## 一百六十五、第四轮全局工程管理 / Bug 扫描 / 性能优化：19 候选证伪到 8 修复、并发会话共享 index 的原子提交与 prettier 折行打崩源码契约（2026-12-31）
 
 ### 165.1 开工与多角色分工

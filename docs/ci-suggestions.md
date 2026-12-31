@@ -1024,6 +1024,14 @@
 - 或建议脚本：scripts/check-prod-config.mjs 增加本地负测：模拟根目录存在 .env.local.bak-<ts> 时给出明确修复指引（指向 .deploy-backup）。
 - 豁免风险：① 若 .deploy-backup 内出现新的 .env 变体（非 .env.local.bak-*）应仍 FAIL——白名单建议按「.deploy-backup/ 深度 ≥1 目录 + 文件名 .env.local.bak-*」收窄；② 自动收容不得移动 .env.local/.env.example 本体。
 
+## #65 CI 建议单：独立写库脚本必注册 FTS 自定义函数（cjk_tokens 触发器坑第二次复发）
+
+- 复发问题：scripts/official-rank-copy-backfill.mjs --apply 时 UPDATE posts 触发 posts_fts_au（调用 cjk_tokens()），未注册自定义函数 → SqliteError: no such function: cjk_tokens，事务整体回滚。经验录 21.2 已记同类（python/raw sqlite 直写 posts），本次（2026-12-31 官方热榜回填）在新脚本内复发；scripts/backfill-platform.mjs 有正确样板但新脚本未对照。
+- 已复发次数 / 涉及文件：2 次；所有直写 posts 的独立脚本（scripts/*.mjs）。
+- 根因层级：结构（约束靠经验记忆，未落成机器护栏；新脚本作者不读 backfill-platform.mjs 就会复犯）。
+- 建议约束：新增 lint/检查规则：扫描 scripts/*.mjs，凡出现 `UPDATE posts|INSERT INTO posts|DELETE FROM posts` 且 import better-sqlite3 的，必须同时 import registerFtsFunctions/SqlJsCompat（或集中走 scripts/db-helpers.mjs 统一打开函数，逐个改造）；check-constraints 落成 block 规则（新增 block 规则由人类落地）。
+- 或建议脚本：scripts/check-scripts-fts.mjs 作为 npm run verify 一环；豁免需显式注释（如 dedupe-cjx8.mjs 只删行走 posts_fts_ad、不调用自定义函数，可凭注释白名单）。
+
 ## #66 CI 建议单：脚本/API 行为加固缺自动测试锚，回退不会被 CI 抓住（2026-12-31，AI 提）
 
 - 复发问题：本轮 backfill-price-flag（chmod 0600 / dry-run readonly）、affiliate-backfill（writeFailed→exit 1）、unsubscribe / subscribe-confirm 限流四处行为加固，独立 Validator 变异删除后既有测试全部仍绿，只能靠人工审查发现。
