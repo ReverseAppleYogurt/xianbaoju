@@ -8175,3 +8175,34 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - PV2b R3：发码时 `DELETE` 全表扫，量大时靠索引（非本轮）。
 - 人工项（`docs/人工待办.md`）：S1 微博 App Secret 轮换（158.5）、S2 本机 `.env.local.bak-20261114-091031` 处置——均未由 AI 代处置。
 - 服务器 `.env.local` 备份纪律（161.5 教训）同样适用于本专项口径：改 env 的备份一律落 `.deploy-backup/`。
+
+## 一百六十三、大促活动自动同步（huodong-sync）：京东 activityReq 包裹、多多 rp.prom p_id_list 与 db.ts 扩展名省略 import 的 node 直跑炸（2026-12-31）
+
+### 163.1 背景与结论
+- 需求：年货节/618/双十一/双十二/元旦等大促活动链接与利益点自动进 /huodong。结论：京东（activity.query 营销日历）与拼多多（rp.prom.url.generate channel_type=-1）可全自动；淘宝无活动列表 API，会场 ID/链接必须人工从淘宝联盟后台复制进 TB_ACTIVITY_URLS（每条 "标题|URL"），转链复用已获批的万能转链。活动接口不返回佣金比例，佣金维度仍属商品/榜单接口（official-rank）。
+- 实现：src/lib/huodong-sync.ts（核心库）+ scripts/huodong-sync.mjs（CLI，默认 dry-run）+ worker 主通道 runHuodongSyncIfDue() 接线（HUODONG_SYNC_ENABLED 门控默认关，节流挂 globalThis，默认 360 分钟）。upsert 只写 key 前缀 auto-huodong: 的行，official 恒 1，绝不改 is_active/official/color（后台手动下架不被复活）。本地全量 1222/1222，五路 workflow（CI/Docker/E2E/Security/CD）同 SHA 22e8f16 全绿；生产 dry-run JD fetched=13/converted=13、PDD 1/1，--apply 落库 14 行，公网 /huodong 渲染通过。
+
+### 163.2 平台 API 真实契约（生产首轮实测 + 官方 SDK 交叉印证）
+- 京东 jd.union.open.activity.query：业务参数必须包在 `activityReq` 内（`360buy_param_json={"activityReq":{pageIndex,pageSize,poolId}}`），分页字段是 pageIndex 不是 page；poolId：1=营销日历热门会场、2=热门榜单、6=PC 站长端；平铺 body 会 code_400 参数错误。响应主字段 id/tag(1 大促/2 佣金提升/3 常规)/advantage/毫秒 startTime/endTime/urlPC/urlM。activeDate（yyyyMMdd 前后 15 天）可选，本轮未传。
+- 多多 pdd.ddk.rp.prom.url.generate：要 p_id_list（JSON 数组且长度最大 1），单值 p_id 是 goods.promotion.url.generate 的参数，混用报 21002；channel_type=-1（活动列表）合法且必填；活动页生链要求推广位已授权备案（pdd.ddk.member.authority.query 可查）。响应主路径 rp_promotion_url_generate_response.url_list[].url。
+- 活动会场链接转链：京东活动页 urlPC/urlM 传 promotion.common.get 可转成 union-click（本轮 13/13 成功）；淘宝会场 uland 链接可走 scope 28308 万能转链。
+
+### 163.3 db.ts 扩展名省略 import 在 node 直跑必炸 → 核心库依赖注入
+- src/lib/db.ts 内部 import './schema'（无扩展名），Next 打包器能解析；node --experimental-strip-types 的 ESM 直跑解析不了，只要脚本 import 链触及 db.ts 就 Cannot find module。之前脚本（affiliate-report 等）能跑是因为只 import 了叶子模块。
+- 解法：核心库顶部绝不 import db.ts，改为注入式 HuodongSyncDbDeps{one,transaction}；缺省且 apply=true 才在函数体内 await import('./db.ts')（Next 路径）。脚本 --apply 自建 better-sqlite3 句柄注入；`one` 必须按 statement.reader 分流（写语句走 .run，直接 .get 会抛 "This statement does not return data"）。dry-run 全程不触 db。
+- 顺带根因：`one`/事务语义必须写进类型注释（fn 同步、写语句允许返回 undefined），否则两个并行 Coder 会在适配器语义上各猜各的。
+
+### 163.4 接线伴随的既有断言语义等价更新
+- worker 返回体扩展 huodongSync 后，tests/official-rank-publish.test.ts 的「路由返回串逐字匹配」断言按新返回体更新（officialRank 仍在返回体内，非放宽，注释留痕）。经验：源码逐字匹配型断言在合法扩展公共契约时，更新必须保持「原有要求仍在其中」并写明理由。
+
+### 163.5 .env.local.bak-<ts> 复发触发 CD env-leak 门禁（第 2 次 → 建议单 #64）
+- 在 /srv/xianbaoju 根目录留 .env.local.bak-<ts> 备份，DEPLOY_OK（window=177s）后验收探针 FAIL no unexpected .env files in app tree，整体 FAIL 且锚点不前移。经验录 1837（2026-11）已记过同类：备份必须进 /srv/xianbaoju/.deploy-backup/<用途>/。本次复发，按铁律 5 出 ci-suggestions #64（门禁白名单化/自动收容），不靠「下次注意」。
+
+### 163.6 生产验证链（可复现）
+- 锚点 HEAD=22e8f16 scheduled-deploy.last ok=1 window=94s；容器内 dry-run：京东 ok fetched=13（乐事年货节专场/新年豪礼/寻味中国节等，均带 union-click 推广链）、拼多多 ok 1 条、淘宝等人工配置；--apply upserted 14；库内 auto_rows=14 official=1 is_active=1；公网 https://xianbaoju.com/huodong 渲染通过（乐事年货节×8、官方标×76）。环境键 HUODONG_SYNC_ENABLED=1 / HUODONG_SYNC_INTERVAL_MIN=360 已注入 .env.local:119-120。
+
+### 163.7 残量与边界
+- 淘宝：TB_ACTIVITY_URLS 待人工配置（每次大促去联盟后台复制会场链接）；配置后自动转链+入库。
+- 佣金维度：活动接口无佣金比例；如需「高佣活动榜」走 official-rank/榜单接口另行扩展。
+- 京东 activity.query 未传 activeDate（默认当天窗口）；如需大促全周期覆盖可按日期窗口拉取。
+- 多多活动链接是 mobile.yangkeduo.com 原始推广页（未走短链），PDD 短链 60 天有效可后续评估 generate_short_url 生效性。

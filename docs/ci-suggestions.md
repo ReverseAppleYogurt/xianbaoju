@@ -1014,3 +1014,12 @@
 - **豁免风险**：守卫只挡「已部署提交的旧包」，不挡新包；不会削弱 CD 语义。临时缓解已由 AI 落地：queue 6 个滞留包移入 `/tmp/xbj-deploy/stale-20261231/`（可逆），queue 清空。
 - **当前状态**：2026-12-31 AI 已隔离滞留包并复核生产锚点 6c00687（含 38b7151）健康；守卫改动待人类批准。
 - **当前状态（更新）**：2026-12-31 人类「全权授权按建议执行，尽量多agent继续」批准落地；审批条目 `ba63a4d` 先合并（覆盖 deploy/scheduled-deploy.sh + scripts/check-cd.mjs/negative；cd.yml 经复核零改动——旧 SHA 重跑的跳过由 `check-cd.mjs --window` 反向祖先探测返回 decision=skip 实现，沿既有 docs-only skip 管线短路），实现提交 `2e08a05`（Validator 4/4 变异证伪 + `--window` 四象限实测），服务器侧带外同步与可证伪实测见 BUG经验录 159.3。残量：mtime 重传旁路（CD 反向探测兜底）、`--now` 无守卫（设计如此）、negative live 测试 git 缺失时假通过风险。
+
+## #64 CI 建议单：verify-deployment env-leak 探针对 .deploy-backup 豁免 / 备份自动收容（huodong-sync 163.5 复发）
+
+- 复发问题：把 .env.local 备份成 /srv/xianbaoju/.env.local.bak-<ts>（根目录），DEPLOY_OK 后验收探针 FAIL no unexpected .env files in app tree，CD 整体 FAIL、锚点不前移。经验录 1837 已记一次，本次（2026-12-31 huodong-sync 轮）复发。
+- 已复发次数 / 涉及文件：2 次；deploy/verify-deployment.sh（env_leak_diag）、生产 /srv/xianbaoju 根目录。
+- 根因层级：流程（备份位置规范没有机器护栏，靠「记得放进 .deploy-backup」）。
+- 建议约束：二选一：① deploy/verify-deployment.sh 的 env_leak_diag 把 /srv/xianbaoju/.deploy-backup/** 路径下的 .env* 视为合规（探针仍对仓库根与 /app 树 fail-closed）；② scheduled-deploy.sh 部署前把根目录散落的 .env.local.bak-* 自动收容进 .deploy-backup/env-backups/（只移动不删除，保留 fail-closed 判定）。
+- 或建议脚本：scripts/check-prod-config.mjs 增加本地负测：模拟根目录存在 .env.local.bak-<ts> 时给出明确修复指引（指向 .deploy-backup）。
+- 豁免风险：① 若 .deploy-backup 内出现新的 .env 变体（非 .env.local.bak-*）应仍 FAIL——白名单建议按「.deploy-backup/ 深度 ≥1 目录 + 文件名 .env.local.bak-*」收窄；② 自动收容不得移动 .env.local/.env.example 本体。
