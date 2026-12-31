@@ -2567,6 +2567,28 @@ summary:focus-visible,
   color: #fff;
   font-size: 13px;
 }
+.lightbox-zoom {
+  position: absolute;
+  left: 18px;
+  bottom: 48px;
+  display: flex;
+  gap: 8px;
+}
+.lightbox-zoom-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  border-radius: 50%;
+  background: rgba(0, 0, 0, 0.35);
+  color: #fff;
+  font-size: 20px;
+  line-height: 1;
+  cursor: pointer;
+}
+.lightbox-zoom-btn:hover {
+  background: rgba(255, 255, 255, 0.18);
+}
 @media (max-width: 640px) {
   .post-gallery-item img,
   .post-gallery-item.is-lead img {
