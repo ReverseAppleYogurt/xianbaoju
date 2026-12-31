@@ -43,6 +43,8 @@ import {
   isKnownShortenerUrl,
   isSourceRedirectUrl,
 } from "./inbound-links.ts";
+import { isWeiboShopUrl, resolveWeiboShopLink } from "./weibo-shop.ts";
+import type { WeiboShopFetchNoRedirect, WeiboShopFetchText } from "./weibo-shop.ts";
 
 export type AffiliateProvider = "jd" | "pdd" | "tb";
 
@@ -102,6 +104,16 @@ export type AffiliateDeps = {
    * 绝不从正文随机 URL 推导 origin，避免任意站外跳转被跟随。
    */
   sourceUrls?: readonly (string | null | undefined)[] | undefined;
+  /**
+   * 微博商城链接（shop.sc.weibo.com）三跳解析的 fetch 注入口（测试 stub 用）。
+   * 缺省用全局 fetch；解析只服务京东转链（京东未配置时零请求零解析）。
+   */
+  weiboShop?:
+    | {
+        fetchNoRedirect?: WeiboShopFetchNoRedirect | undefined;
+        fetchText?: WeiboShopFetchText | undefined;
+      }
+    | undefined;
 };
 
 /** HTML 实体里最常见的 & 写法，锚点 href 必须解码后才能被 provider 正确解析 */
@@ -346,6 +358,52 @@ async function resolveInboundCandidates(
   return out;
 }
 
+/**
+ * 微博商城链接（shop.sc.weibo.com/h5/goods/index?iid=...）→ 京东落地页（2026-12-31）。
+ *
+ * 正文里的微博商城链接没有佣金，唯一无登录解析路径是蜘蛛 UA 三跳
+ * （商品页 302 → 博主 union-click jdc → jda → 京东落地，见 src/lib/weibo-shop.ts）。
+ * 解析出的京东落地页交给既有京东转链路径（与 u.jd.com 解析后转链同一路径）生成我方
+ * 佣金链；落库 raw_url 用**微博商城原链**，union-click / jda 中间链绝不落库。
+ *
+ * 预算口径：只在京东 provider 已配置时解析（微博商城只落京东）；单条走 resolveWeiboShopLink
+ * 内置的单跳 3s / 总 10s 预算，整体再受整轮 budgetMs 信号约束；条数 ≤ AFFILIATE_MAX_LINKS。
+ * 解析失败维持现状：不转、不阻断采集，也不产生任何落库行。
+ */
+async function resolveWeiboShopCandidates(
+  body: string,
+  deadline: number,
+  deps: NonNullable<AffiliateDeps["weiboShop"]> | undefined
+): Promise<Map<string, string>> {
+  const out = new Map<string, string>(); // 京东落地 URL -> 微博商城原链
+  if (Date.now() >= deadline) return out;
+  const seenRaw = new Set<string>();
+  let attempts = 0;
+  for (const raw of extractInboundUrls(body, INBOUND_SCAN_LIMIT)) {
+    if (attempts >= AFFILIATE_MAX_LINKS) break;
+    if (!isWeiboShopUrl(raw) || seenRaw.has(raw)) continue;
+    seenRaw.add(raw);
+    attempts += 1;
+    let resolved: Awaited<ReturnType<typeof resolveWeiboShopLink>>;
+    try {
+      resolved = await resolveWeiboShopLink(raw, {
+        ...(deps?.fetchNoRedirect ? { fetchNoRedirect: deps.fetchNoRedirect } : {}),
+        ...(deps?.fetchText ? { fetchText: deps.fetchText } : {}),
+        // 整轮预算信号：与单跳 3s 超时取更早到期者，新增解析计入既有预算
+        signal: AbortSignal.timeout(Math.max(50, deadline - Date.now())),
+      });
+    } catch {
+      continue;
+    }
+    // jd-other 落地页 extractJdMaterialId 解不出商品/活动 ID，交给网关只会白耗一次请求
+    if (!resolved.ok || resolved.kind === "jd-other") continue;
+    const key = stripTrackingParams(resolved.landing);
+    if (!key || [...out.keys()].some((landing) => stripTrackingParams(landing) === key)) continue;
+    out.set(resolved.landing, raw);
+  }
+  return out;
+}
+
 function toLinks(provider: AffiliateProvider, results: ConvertResult[]): AffiliateLink[] {
   const out: AffiliateLink[] = [];
   for (const result of results) {
@@ -479,6 +537,22 @@ export async function convertAffiliateLinks(
       resolvedInbound = [];
     }
   }
+  // 微博商城链接 → 京东落地页：只在京东已配置时解析（只服务京东转链），计入整轮预算。
+  let weiboLandings = new Map<string, string>(); // 京东落地 URL -> 微博商城原链
+  if (jdConfig) {
+    try {
+      weiboLandings = await resolveWeiboShopCandidates(body, deadline, opts.weiboShop);
+    } catch {
+      weiboLandings = new Map();
+    }
+  }
+  // landingKey(归一化) -> 微博商城原链：京东转链结果按它把 raw_url 重映射成微博原链
+  const weiboLandingByLandingKey = new Map<string, string>();
+  for (const landing of weiboLandings.keys()) {
+    const key = stripTrackingParams(landing);
+    if (key) weiboLandingByLandingKey.set(key, weiboLandings.get(landing)!);
+  }
+
   const candidates = [...extras];
   // 与 extras 按 stripTrackingParams 归一化判重：utm 差异不能把同一商品拆成两行。
   const seenCandidate = new Set(candidates.map((url) => stripTrackingParams(url)));
@@ -487,6 +561,14 @@ export async function convertAffiliateLinks(
     if (seenCandidate.has(key)) continue;
     seenCandidate.add(key);
     candidates.push(url);
+  }
+  // 微博商城解析出的京东落地页追加进转链输入；同落地页已在候选里时不重复加
+  //（此时既有转链结果会在京东任务里按 landingKey 重映射成微博商城原链 raw_url）。
+  for (const landing of weiboLandings.keys()) {
+    const key = stripTrackingParams(landing);
+    if (!key || seenCandidate.has(key)) continue;
+    seenCandidate.add(key);
+    candidates.push(landing);
   }
   if (!body && !candidates.length) return [];
   // 追加在正文之后：保持正文里原有链接的先后（pickShopLink 与按钮选择完全不受影响）。
@@ -507,7 +589,16 @@ export async function convertAffiliateLinks(
           : resolve,
         ...(subUnionId !== undefined ? { subUnionId } : {}),
       });
-      return toLinks("jd", results);
+      // 微博商城链接：京东落地页转链成功后，raw_url 重映射回微博商城原链落库；
+      // union-click / jda 中间链绝不落库（它们只存在于 weibo-shop.ts 的解析过程里）。
+      const remapped = weiboLandingByLandingKey.size
+        ? results.map((result) => {
+            if (!result.rawUrl) return result;
+            const weiboRaw = weiboLandingByLandingKey.get(stripTrackingParams(result.rawUrl));
+            return weiboRaw ? { ...result, rawUrl: weiboRaw } : result;
+          })
+        : results;
+      return toLinks("jd", remapped);
     })()
   );
 

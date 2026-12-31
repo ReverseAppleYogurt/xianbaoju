@@ -192,6 +192,10 @@ const POST_JUMP_JD_HOSTS: ReadonlyArray<string> = [
   "jingfen.m.jd.com",
   "jingfen.jd.com",
   "union-click.jd.com",
+  // 微博商城商品页已由 weibo-shop 解析转链（落库 provider='jd'，raw_url 为商城原链），
+  // 正文链接必须走 /jump 才能命中 post_links 里我方推广行；
+  // 蜘蛛 UA 解析口径见 docs/features/affiliate.md（2026-12-31 授权）。
+  "shop.sc.weibo.com",
 ];
 const POST_JUMP_TB_DOMAINS: ReadonlyArray<string> = [
   "taobao.com",

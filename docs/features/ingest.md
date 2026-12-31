@@ -57,3 +57,14 @@ node --experimental-strip-types scripts/dedupe-cjx8.mjs           # 存量清理
 - **分桶预筛比入库模糊召回更严**：自动去重与脚本都按 `dedupe-cjx8.ts` 的归一化 30 字短标题分桶，只有同桶才进入 0.82 / 价格差 <=15% / 数字集合判定（宁可漏删不误删）；入库路径另有 FTS 召回。三条路径共用 `dedupe-cjx8.ts` 同一纯判据，不得各写阈值。
 - 30 字短标题截断统一由 `dedupe-cjx8.ts` 的 `cjx8DedupeTitle` 提供（按码点截断，与入库一致），自动去重、脚本与其它调用方不得自行 `slice(0, 30)`，否则代理对字符会导致两侧分桶不一致而漏判。
 - 自动去重挂在 worker 主通道（每次主通道采集末尾轮询），不需要改服务器 cron；上线只需部署代码并在 `.env.local` 配置 `AUTO_DEDUPE_ENABLED=1`（可选 `AUTO_DEDUPE_INTERVAL_MIN`）后重启/重建容器（`deploy/` 不在 CD 上传包内）。
+
+## 微博商城链接解析转链（2026-12-31）
+
+- **背景**：微博线报作者的拍/凑单品常带微博商城链接 `https://shop.sc.weibo.com/h5/goods/index?iid=<数字>`（无佣金）。2026-12-31 生产探测（artifacts/weibo-shop-20261231/probe1-4.sh）确认无登录解析路径：**蜘蛛 UA 是唯一放行通道**。三跳链路：
+  1. 蜘蛛 UA（`Baiduspider/2.0`）no-follow GET 商品页 → 302 Location = 原博主的 `union-click.jd.com/jdc?e=&p=...` 联盟链（普通 UA / 手机 UA / 带 Referer 全被挡到 `passport.weibo.com` SSO）；
+  2. 桌面 UA GET jdc → 200 JS 页，`var hrl = 'https://union-click.jd.com/jda?...'`；
+  3. 桌面 UA + `Referer=<jdc>` no-follow GET jda（**不需要 h5st**）→ 302 Location = 真实京东落地。
+- **落地两类与转链口径**：`item.jd.com/<数字>.html`（SKU，`extractJdMaterialId` type=sku）与 `pro(.m).jd.com/mall/active/<活动id>/`（会场页，type=activity）交给既有京东转链（`promotion.common.get`，与 huodong-sync 同款）生成我方佣金链；`jd-other`（其余 *.jd.com 路径）与解析失败一律不转、不阻断采集。落地 URL 落库前清洗掉 `daogou_uid` / `pcdk` / `utm_*` / `cu` 等上游归因参数（`cleanJdLanding`）。
+- **落库口径**：`post_links.raw_url` = **微博商城原链**（stripTrackingParams 归一化），`target_url` = 我方推广链，`provider='jd'`；**union-click / jda 中间链绝不落库**（affiliate.ts 在京东任务里把落地页转链结果的 raw_url 重映射回微博原链，`weiboLandingByLandingKey`）。QQ 日报的平台标签映射 `shop.sc.weibo.com → 京东`（`qq-notify.ts`）因此变得准确。
+- **预算与幂等**：解析只在京东 provider 已配置时进行（`jdConfig` 判空零请求），单帖 ≤ `AFFILIATE_MAX_LINKS=8` 条，单跳 3s / 总 10s 预算并计入整轮转链预算；幂等判据 = 同帖已有 `stripTrackingParams(raw_url)` 相同且 `provider <> ''` 的 post_links 行（affiliate-store 原地 UPDATE 口径）。
+- **存量回填**：`node --experimental-strip-types --env-file-if-exists=.env.local scripts/weibo-shop-backfill.mjs`（默认 dry-run；`--apply` 单事务写库 + BUSY 退避；`--limit=N`；`--self-test` 用 stub 在 ：memory: 造库自测，不打网络）。摘要 `{mode, posts, matched, resolved, converted, failed, skipped_already, busyRetries}`。
