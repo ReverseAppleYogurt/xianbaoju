@@ -290,15 +290,10 @@ test("最低价正文模式：raw_url 转站内 /go、原文链接行、前缀�
 
   // ② 多链接替换 + 长度降序防前缀遮蔽：短 raw 是长 raw 的前缀，必须先替换长的
   assert.equal(
-    buildLowPriceContentMessage(
-      "A https://u.jd.com/t B https://u.jd.com/tSMQvga C",
-      site,
-      1,
-      [
-        { rawUrl: "https://u.jd.com/t", linkId: 11 },
-        { rawUrl: "https://u.jd.com/tSMQvga", linkId: 22 },
-      ]
-    ),
+    buildLowPriceContentMessage("A https://u.jd.com/t B https://u.jd.com/tSMQvga C", site, 1, [
+      { rawUrl: "https://u.jd.com/t", linkId: 11 },
+      { rawUrl: "https://u.jd.com/tSMQvga", linkId: 22 },
+    ]),
     "A https://xianbaoju.com/go/11 B https://xianbaoju.com/go/22 C\n原文链接 https://xianbaoju.com/p/1"
   );
 
@@ -334,16 +329,11 @@ test("最低价正文模式：raw_url 转站内 /go、原文链接行、前缀�
 
   // ⑦ 带空白/控制字符的 rawUrl 被跳过，不影响其余替换
   assert.equal(
-    buildLowPriceContentMessage(
-      "看 https://x.jd.com/a b 和 https://u.jd.com/t 结束",
-      site,
-      1,
-      [
-        { rawUrl: "https://x.jd.com/a\u0000b", linkId: 9 },
-        { rawUrl: "https://x.jd.com/a b", linkId: 9 },
-        { rawUrl: "https://u.jd.com/t", linkId: 11 },
-      ]
-    ),
+    buildLowPriceContentMessage("看 https://x.jd.com/a b 和 https://u.jd.com/t 结束", site, 1, [
+      { rawUrl: "https://x.jd.com/a\u0000b", linkId: 9 },
+      { rawUrl: "https://x.jd.com/a b", linkId: 9 },
+      { rawUrl: "https://u.jd.com/t", linkId: 11 },
+    ]),
     "看 https://x.jd.com/a b 和 https://xianbaoju.com/go/11 结束\n原文链接 https://xianbaoju.com/p/1"
   );
 
