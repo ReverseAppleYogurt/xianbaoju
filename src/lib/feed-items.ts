@@ -13,6 +13,70 @@ function preview(content: string): string {
 }
 
 /**
+ * 公开 JSON 契约白名单（GET /api/feed 返回的 FeedItem）。
+ *
+ * 背景：FEED_SELECT 是 `SELECT p.*`，整行含 fingerprint、invalid_reason、
+ * source_url、author、pv、clicks、clicks_clean、is_ad、status、created_at 等
+ * 运营/内部字段，直接 `...p` 展开会把它们原样吐进公开 JSON，可被脚本批量拉取。
+ * 本函数只输出白名单内的键，多给的键一律裁掉。
+ *
+ * 注意：新增公开字段必须先改 docs/openapi.json 的 FeedItem 契约，再改这里。
+ */
+/** 公开 JSON 契约字段（docs/openapi.json FeedItem 的 12 个声明字段之外的补充键见上） */
+export type PublicFeedItem = Pick<
+  FeedPost,
+  | "id"
+  | "title"
+  | "content"
+  | "image"
+  | "platform"
+  | "price"
+  | "hot"
+  | "is_pinned"
+  | "published_at"
+  | "comment_count"
+  | "channel_slug"
+  | "channel_name"
+  | "channel_prefix"
+  | "channel_color"
+  | "monetizable"
+  | "expires_at"
+  | "expiry_confidence"
+  | "invalid_score"
+  | "invalid_reason"
+>;
+
+/**
+ * 把整行帖子裁成公开 JSON 契约白名单（19 键）。
+ * `content` 摘要由调用方算好传入（如 plainSummary(p.content, 300)），
+ * 本函数只负责裁键，不做正文清洗。
+ */
+export function toPublicFeedItem(post: FeedPost, content: string): PublicFeedItem {
+  return {
+    id: post.id,
+    title: post.title,
+    content,
+    image: post.image,
+    platform: post.platform,
+    price: post.price,
+    hot: post.hot,
+    is_pinned: post.is_pinned,
+    published_at: post.published_at,
+    comment_count: post.comment_count,
+    // 空 slug 时 Feed 端回退为 span，不透出内部 channel_id
+    channel_slug: post.channel_slug || "",
+    channel_name: post.channel_name,
+    channel_prefix: post.channel_prefix,
+    channel_color: post.channel_color,
+    monetizable: post.monetizable,
+    expires_at: post.expires_at,
+    expiry_confidence: post.expiry_confidence,
+    invalid_score: post.invalid_score,
+    invalid_reason: post.invalid_reason,
+  };
+}
+
+/**
  * 把整行数据裁成「列表真正用到的字段」再传给客户端组件。
  *
  * 背景：Next 的 RSC flight 会把传给 client component 的 props 完整序列化进 HTML，

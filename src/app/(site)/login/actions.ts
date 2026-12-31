@@ -198,7 +198,7 @@ export async function sendCodeAction(formData: FormData) {
     redirect(withNext(backTo(mode, email, "&error=smtp"), next));
   }
 
-  console.warn(`[login] 显式放行开发态（未配置 SMTP_HOST）${email} 验证码：${code}`);
+  console.warn(`[login] 显式放行开发态（未配置 SMTP_HOST）${maskEmail(email)} 验证码：${code}`);
   redirect(sentPath("&dev=console"));
 }
 

@@ -1,4 +1,4 @@
-import { randomBytes } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
 import {
   all,
   getStore,
@@ -1965,6 +1965,37 @@ export async function consumeCaptcha(id: string, code: string): Promise<boolean>
 /** 验证码用途：login 用于登录/注册，reset 只用于找回密码，互不通用 */
 export type LoginCodePurpose = "login" | "reset";
 
+// 验证码摘要密钥：与 user-auth.ts 的会话签名密钥同先例——优先环境变量，
+// 两者都缺时用进程内随机值兜底（挂 globalThis，Next 重复求值模块时保持一致；
+// 此时重启即作废，验证码只有 10 分钟 TTL，可接受）。
+const loginCodeSecretScope = globalThis as unknown as { __zhxbLoginCodeSecret?: string };
+
+function loginCodeSecret(): string {
+  const configured = process.env.USER_SECRET?.trim() || process.env.ADMIN_SECRET?.trim();
+  if (configured) return configured;
+
+  if (!loginCodeSecretScope.__zhxbLoginCodeSecret) {
+    loginCodeSecretScope.__zhxbLoginCodeSecret = randomBytes(32).toString("hex");
+    console.error(
+      "[安全] 未设置 USER_SECRET / ADMIN_SECRET，验证码摘要使用本次进程的临时随机密钥（重启后需重新获取验证码）"
+    );
+  }
+  return loginCodeSecretScope.__zhxbLoginCodeSecret;
+}
+
+/**
+ * 验证码落库摘要：HMAC-SHA256(email \0 code) 的 hex。
+ *
+ * 旧实现把 6 位验证码明文写进 login_codes：备份保留 7 天而验证码 TTL 只有 10 分钟，
+ * 拿到库文件/备份的人可用有效期内明文码登录任意邮箱。改为存摘要后，
+ * 库/备份泄露时验证码不可直接复用；校验时对用户提交的明文码重算同一摘要比对，API 行为不变。
+ */
+function loginCodeDigest(email: string, code: string): string {
+  return createHmac("sha256", loginCodeSecret())
+    .update(`${String(email).trim().toLowerCase()}\u0000${String(code)}`)
+    .digest("hex");
+}
+
 export async function saveLoginCode(
   email: string,
   code: string,
@@ -1972,13 +2003,14 @@ export async function saveLoginCode(
   purpose: LoginCodePurpose = "login"
 ) {
   // 发新码不再作废旧码：攻击者只要知道邮箱就能反复发码，把受害者刚收到的码持续置为失效。
-  // 只清掉已用 / 已过期的行，避免 login_codes 无限增长、明文验证码长期留库。
-  // 顺带清掉其它邮箱的失效码，避免明文验证码长期留库
+  // 只清掉已用 / 已过期的行，避免 login_codes 无限增长；code 存的是 HMAC 摘要（见 loginCodeDigest），
+  // 但失效行清得越干净，备份里残留的可指纹化数据越少。
+  // 顺带清掉其它邮箱的失效码，避免验证码数据长期留库
   await run(`DELETE FROM login_codes WHERE used = 1 OR expires_at < ?`, [stampMinutesAgo(0)]);
   await insert(
     `INSERT INTO login_codes (email, code, purpose, expires_at, used, created_at)
      VALUES (?, ?, ?, ?, 0, ?)`,
-    [email, code, purpose, stampMinutesAgo(-ttlMinutes), stampMinutesAgo(0)]
+    [email, loginCodeDigest(email, code), purpose, stampMinutesAgo(-ttlMinutes), stampMinutesAgo(0)]
   );
 }
 
@@ -1990,6 +2022,7 @@ export async function consumeLoginCode(
   // 「选中 + 置 used」合并成一条 UPDATE，以 changes===1 判定消费成功。
   // 旧写法先 SELECT 再 UPDATE，并发交错下同一个码可以换两次登录。
   // purpose 进 WHERE：登录码绝不能被拿来重置密码。
+  // code 列存的是 HMAC 摘要（见 loginCodeDigest），比对前对提交的明文码重算同一摘要。
   const changes = await runWithChanges(
     `UPDATE login_codes SET used = 1
      WHERE id = (
@@ -1997,7 +2030,7 @@ export async function consumeLoginCode(
        WHERE email = ? AND code = ? AND purpose = ? AND used = 0 AND expires_at >= ?
        ORDER BY id DESC LIMIT 1
      ) AND used = 0`,
-    [email, code, purpose, stampMinutesAgo(0)]
+    [email, loginCodeDigest(email, code), purpose, stampMinutesAgo(0)]
   );
   return changes === 1;
 }

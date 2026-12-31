@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { listNewer } from "@/lib/queries";
+import { toPublicFeedItem } from "@/lib/feed-items";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { plainSummary } from "@/lib/seo-geo";
@@ -20,9 +21,8 @@ export async function GET(req: NextRequest) {
   const since = Number(req.nextUrl.searchParams.get("since") ?? 0);
   const channel = req.nextUrl.searchParams.get("channel") ?? undefined;
   const posts = await listNewer(Number.isFinite(since) ? since : 0, channel);
-  const items = posts.map((p) => ({
-    ...p,
-    content: plainSummary(p.content, 300),
-  }));
+  // 公开 JSON 走白名单裁剪（toPublicFeedItem），绝不能 ...p 展开整行：
+  // fingerprint/pv/clicks/source_url 等内部与运营字段不得外泄
+  const items = posts.map((p) => toPublicFeedItem(p, plainSummary(p.content, 300)));
   return NextResponse.json({ items }, { headers: { "Cache-Control": "no-store" } });
 }

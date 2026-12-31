@@ -7,8 +7,13 @@
  * 只有显式 --execute 才真跑 ssh（仍需本机有密钥、目标可达）。
  *
  * 用法：
- *   node scripts/remote-exec.mjs --file <cmd.sh> [--host ubuntu@IP] [--key <pem>] [--known-hosts <file>] [--dry-run]
+ *   node scripts/remote-exec.mjs --file <cmd.sh> [--host ubuntu@IP] [--key <pem>] [--known-hosts <file>] [--dry-run] [--print-b64]
  *   node scripts/remote-exec.mjs --file <cmd.sh> --execute     # 真执行
+ *
+ * 输出防泄漏（隐私扫描 P2）：默认 DRY-RUN 不再回显命令文件全文的 base64（命令文件常含
+ * 查生产 PII 的 SQL，避免进 shell history / CI 日志），只打印长度与 SHA256 指纹
+ * （B64LEN / B64SHA）。需要解码验证时显式加 --print-b64 恢复打印完整 B64=。
+ * ssh 命令行仍打印（含本机密钥路径，但不含密钥内容）。
  *
  * 主机密钥策略：默认 -o StrictHostKeyChecking=accept-new（TOFU：首次连接自动接受，
  * 之后主机密钥变化即拒绝连接，阻断后续 SSH 中间人 MitM）。禁止用 no：那会对每次
@@ -22,12 +27,14 @@
 import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
+import { createHash } from "node:crypto";
 
 const argv = process.argv.slice(2);
 const fileIdx = argv.indexOf("--file");
 const hostIdx = argv.indexOf("--host");
 const keyIdx = argv.indexOf("--key");
 const execute = argv.includes("--execute");
+const printB64 = argv.includes("--print-b64");
 const file = fileIdx >= 0 ? argv[fileIdx + 1] : null;
 const knownHostsIdx = argv.indexOf("--known-hosts");
 const knownHosts = knownHostsIdx >= 0 ? argv[knownHostsIdx + 1] : null;
@@ -89,12 +96,23 @@ if (bad.length) {
 const crlf = (text.match(/\r\n/g) ?? []).length;
 const normalized = text.replace(/\r\n/g, "\n");
 const b64 = Buffer.from(normalized, "utf8").toString("base64");
-const sshCmd = `ssh -i "${key}" ${hostKeyOptsStr} -o ConnectTimeout=20 "${host}" "echo ${b64} | base64 -d | bash -s"`;
+const b64sha = createHash("sha256").update(b64).digest("hex").slice(0, 12);
 
 console.log(
   `[remote-exec] file=${path.resolve(file)} bytes=${raw.length} ascii=ok crlf=${crlf} b64len=${b64.length}B`
 );
-console.log(`[remote-exec] B64=${b64}`);
+if (printB64) {
+  // 显式 --print-b64：保持旧行为，打印完整 base64（供负测/人工解码验证）。
+  console.log(`[remote-exec] B64=${b64}`);
+} else {
+  // 默认：不回显命令全文，只给长度与指纹，防 PII/命令进 shell history / CI 日志（隐私扫描 P2）。
+  console.log(`[remote-exec] B64LEN=${b64.length}B B64SHA=${b64sha}`);
+}
+// 默认模式下 ssh 命令行同样不内嵌完整 base64（V5 评审发现的残余泄露面）；占位符仅供展示，
+// 真正执行的 spawnSync 数组仍传完整 b64。要拿可直接复制的完整命令请加 --print-b64。
+const sshCmd = `ssh -i "${key}" ${hostKeyOptsStr} -o ConnectTimeout=20 "${host}" "echo ${
+  printB64 ? b64 : `<B64 ${b64.length}B sha:${b64sha}>`
+} | base64 -d | bash -s"`;
 console.log(`[remote-exec] ssh command (${sshCmd.length} chars):`);
 console.log(sshCmd);
 if (!execute) {

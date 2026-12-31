@@ -11,6 +11,7 @@ import { PURGE_DEMO_SQL } from "@/lib/demo-purge";
 import { one, run } from "@/lib/db";
 import { checkAdminLoginLimit } from "@/lib/login-limits";
 import { clientIp } from "@/lib/req";
+import { ipPrefix } from "@/lib/req-fingerprint";
 import {
   createActivity,
   createAd,
@@ -98,7 +99,7 @@ export async function loginAction(formData: FormData) {
   // 全站桶无条件生效：默认部署未配 TRUST_PROXY 时 ip 恒为 "local"，
   // 旧写法在 ip === "local" 时整段跳过限流，单口令可被无限爆破。
   if (!checkAdminLoginLimit(ip)) {
-    console.warn(JSON.stringify({ event: "admin_login_rate_limited", ip }));
+    console.warn(JSON.stringify({ event: "admin_login_rate_limited", ip: ipPrefix(ip) }));
     redirect("/admin/login?error=rate");
   }
   const ok = await signIn(String(formData.get("password") ?? ""));
@@ -107,8 +108,8 @@ export async function loginAction(formData: FormData) {
     console.warn(
       JSON.stringify({
         event: "admin_login_failed",
-        ip,
-        ua: (h.get("user-agent") ?? "").slice(0, 120),
+        ip: ipPrefix(ip),
+        ua: (h.get("user-agent") ?? "").slice(0, 64),
       })
     );
     redirect("/admin/login?error=1");

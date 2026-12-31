@@ -33,6 +33,8 @@ if [ "$(id -u)" = "0" ]; then
 
   # 数据目录修不好就别启动：宁可启动失败，也不要 healthy 却写不进库
   chown -R app:app "$DATA_DIR"
+  # 目录 700：库文件是 0644 时，目录权限是唯一的穿越保护；防新机 mkdir 0755 后启动即同机可读
+  chmod 700 "$DATA_DIR" 2>/dev/null || true
 
   # su-exec(Alpine) 的 Debian 等价物是 gosu：不 fork 父进程，exec 后 PID 1 就是 node，
   # SIGTERM 能直达 node，容器 stop 时才会把内存里的 sql.js 库 flush 到磁盘。

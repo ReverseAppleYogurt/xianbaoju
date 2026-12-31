@@ -12,6 +12,12 @@ import fs from "node:fs";
 import path from "node:path";
 import Database from "better-sqlite3";
 
+// 删号前的整库回滚备份（含全量用户邮箱/密码哈希）必须从创建起就是 0600：
+// better-sqlite3 的 online backup 先按进程 umask（默认 022）建出 0644 目标，
+// 备份完成才 chmod 0600，这个窗口里同机低权用户可读。
+// 在创建任何文件前把 umask 收到 077，apply 分支里的 chmodSync 仍保留作兜底。
+process.umask(0o077);
+
 const root = process.cwd();
 const argv = process.argv.slice(2);
 const APPLY = argv.includes("--apply");
@@ -106,7 +112,9 @@ try {
           root,
           arg("--backup-dir") || process.env.BACKUP_DIR || "data/backups"
         );
-        fs.mkdirSync(backupDir, { recursive: true });
+        fs.mkdirSync(backupDir, { recursive: true, mode: 0o700 });
+        // 目录 700：防 umask 之外的路径（Windows/特殊环境）建出 0755，chmod 在 Windows 下是近似 no-op
+        fs.chmodSync(backupDir, 0o700);
         backupPath = path.join(backupDir, `zhxb-user-delete-${uid}-${Date.now()}.db`);
         const reader = new Database(dbPath, { readonly: true, fileMustExist: true });
         try {

@@ -72,9 +72,10 @@ test("旧库缺省仍为 login：不带 purpose 参数的调用语义不变", as
   await freshDb();
   const email = `legacy-${Date.now()}@example.com`;
   await queries.saveLoginCode(email, "333333");
+  // code 列已改为 HMAC 摘要（不可按明文码查行），改按 email 取最新一行验证 purpose 缺省值
   const row = await db.one<{ purpose: string }>(
-    "SELECT purpose FROM login_codes WHERE email = ? AND code = ?",
-    [email, "333333"]
+    "SELECT purpose FROM login_codes WHERE email = ? ORDER BY id DESC LIMIT 1",
+    [email]
   );
   assert.equal(row?.purpose, "login");
   assert.equal(await queries.consumeLoginCode(email, "333333"), true);

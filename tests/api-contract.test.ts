@@ -199,6 +199,37 @@ test("GET /api/feed 符合 FeedResponse schema", async () => {
   assert.ok(data.items.length > 0, "种子数据应至少有一条线报");
 });
 
+// 公开 JSON 契约白名单（隐私扫描 P1）：FEED_SELECT 是 SELECT p.*，
+// route 若 ...p 展开整行会把运营/内部列原样吐出去。invalid_reason 在白名单内，不算泄露。
+test("GET /api/feed 公开 JSON 只含白名单字段，不泄露 posts 内部列", async () => {
+  const res = await get("/api/feed?since=0");
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  validate("FeedResponse", data);
+  assert.ok(data.items.length > 0, "种子数据应至少有一条线报");
+  const item = data.items[0] as Record<string, unknown>;
+  const internalKeys = [
+    "source_url",
+    "source_name",
+    "author",
+    "coupon",
+    "status",
+    "is_ad",
+    "pv",
+    "clicks",
+    "clicks_clean",
+    "created_at",
+    "fingerprint",
+    "channel_id",
+  ];
+  for (const key of internalKeys) {
+    assert.equal(item[key], undefined, `公开 feed 泄露内部字段 ${key}`);
+  }
+  for (const key of ["id", "title", "content", "published_at", "channel_slug", "comment_count"]) {
+    assert.ok(key in item, `公开 feed 缺契约字段 ${key}`);
+  }
+});
+
 test("GET /api/feed?since=abc 不报错且仍返回列表", async () => {
   const res = await get("/api/feed?since=abc");
   assert.equal(res.status, 200);

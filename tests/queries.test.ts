@@ -380,10 +380,9 @@ test("验证码：并发抢占同一码只允许一次成功（SELECT+UPDATE 回
   );
   assert.equal(results.filter(Boolean).length, 1, "同一个码不能换多次登录");
   assert.equal(
-    await countRows("SELECT COUNT(*) AS c FROM login_codes WHERE code = ? AND used = 1", [
-      "333333",
-    ]),
-    1
+    await countRows("SELECT COUNT(*) AS c FROM login_codes WHERE used = 1"),
+    1,
+    "抢占成功后恰好置位一行（code 已改为 HMAC 摘要，不能按明文码查行）"
   );
 });
 
@@ -403,6 +402,36 @@ test("验证码：过期码不可用，prune 只清失效码并保留有效码",
   await queries.pruneOldRecords(1);
   assert.equal(await countRows("SELECT COUNT(*) AS c FROM login_codes"), 1, "有效码不能被清掉");
   assert.equal(await queries.consumeLoginCode(email, "123456"), true);
+});
+
+test("验证码：落库为 HMAC 摘要而非明文（库/备份泄露时验证码不可直接复用）", async () => {
+  await freshDb();
+  const email = `digest-${Date.now()}@example.com`;
+  await queries.saveLoginCode(email, "111111");
+
+  const row = await db.one<{ code: string }>("SELECT code FROM login_codes WHERE email = ?", [
+    email,
+  ]);
+  assert.ok(row, "saveLoginCode 后应能查到该行");
+  assert.notEqual(row.code, "111111", "code 列不能存明文验证码");
+  assert.match(row.code, /^[0-9a-f]{64}$/, "code 列应是 64 位 hex 的 HMAC-SHA256 摘要");
+
+  // 用与 queries.ts 相同的 secret 推导逻辑重算摘要，确认 HMAC 没挂错位置
+  const scope = globalThis as unknown as { __zhxbLoginCodeSecret?: string };
+  const secret =
+    process.env.USER_SECRET?.trim() ||
+    process.env.ADMIN_SECRET?.trim() ||
+    scope.__zhxbLoginCodeSecret;
+  assert.ok(secret, "测试进程应已有推导出的摘要密钥");
+  const { createHmac } = await import("node:crypto");
+  const expected = createHmac("sha256", secret)
+    .update(`${email.trim().toLowerCase()}\u0000111111`)
+    .digest("hex");
+  assert.equal(row.code, expected, "落库值应等于 HMAC(email \\0 code) 摘要");
+
+  // 明文码仍能正常消费，API 行为不变
+  assert.equal(await queries.consumeLoginCode(email, "111111"), true);
+  assert.equal(await queries.consumeLoginCode(email, "111111"), false);
 });
 
 test("索引：定义列序正确（同名旧索引不能假绿），补列索引已落地", async () => {
