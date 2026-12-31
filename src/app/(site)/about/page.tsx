@@ -163,7 +163,9 @@ export default function AboutPage() {
           <div className="share-qr">
             {/* eslint-disable-next-line @next/next/no-img-element */}
             <img src={qrSrc} alt="线报局 QQ 群加群二维码" width={160} height={160} loading="lazy" />
-            <span>手机 QQ 扫一扫进群{groupNumberChannel ? `（群号 ${groupNumberChannel.value}）` : ""}</span>
+            <span>
+              手机 QQ 扫一扫进群{groupNumberChannel ? `（群号 ${groupNumberChannel.value}）` : ""}
+            </span>
             <Link href="/about/group">查看加群须知 →</Link>
           </div>
         ) : null}
