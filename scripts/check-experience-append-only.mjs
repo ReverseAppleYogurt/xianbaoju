@@ -26,6 +26,7 @@
  *   node scripts/check-experience-append-only.mjs --base <git-ref> [--head <git-ref>] [--json]
  *   node scripts/check-experience-append-only.mjs --self-test
  * 退出码：0 = PASS；1 = FAIL；--self-test 有失败也是 1。
+ * （self-test 末行打印「N/N 被正确捕获」，供 check-guards.mjs parseCases 核验非假负测。）
  * SKIP（exit 0，fail-open）：--base 缺失 / 全 0 SHA / 基线解析失败——由改动路径白名单
  * （check-diff-scope）与文档结构门禁（check-docs-structure）fail-closed 兜底；
  * 受保护文件在基线中不存在（新建）→ 只跳过该文件并注明。
@@ -380,7 +381,11 @@ function runSelfTest() {
   );
 
   const failed = cases.filter((c) => !c.hit).length;
-  console.log(`SELFTEST cases=${cases.length} failed=${failed}`);
+  // 末行计数格式供 check-guards.mjs 的 parseCases 解析（「N/N 被正确捕获」）：
+  // 全捕获才被判真负测；failed>0 时分子<分母，元守卫会照常判 FAIL。
+  console.log(
+    `SELFTEST 负向用例：${cases.length - failed}/${cases.length} 被正确捕获（cases=${cases.length} failed=${failed}）`
+  );
   process.exit(failed > 0 ? 1 : 0);
 }
 
