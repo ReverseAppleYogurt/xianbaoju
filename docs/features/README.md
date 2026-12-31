@@ -18,7 +18,7 @@
 | 采集入库           | `ingest.md`         | 指纹去重、ensureDefaults 覆盖 config、cjx8 详情页已熔断、上游评论链接转链 |
 | 联盟转链           | `affiliate.md`      | 三平台并行、provider 优先排序、/go 白名单跳转、/link 不透明跳转与频道页物料广告、评论链接独立表 comment_links |
 | 后台               | `admin.md`          | Server Action + requireAdmin、IP 闸门、会话 epoch 吊销                                   |
-| 活动页             | `huodong.md`        | 进行中活动即时上下线、official 筛选与标签、03:20 过期物理清理                            |
+| 活动页             | `huodong.md`        | 进行中活动即时上下线、official 筛选与标签、03:20 过期物理清理、大促活动自动同步（JD 日历/PDD 活动链/TB 人工会场，`auto-huodong:` 前缀幂等） |
 | 用户内容围栏       | `content-guard.md`  | 保留名只卡名称；违法违规内容在服务端入口统一拦截                                         |
 | 最划算榜与 QQ 日报 | `deal-rank.md`      | 24h 优惠比例降序；17:00 Qmsg 优先，失败/缺配置回退 OneBot；无凭证告警退出                |
 | 最低价榜与 QQ 日报 | `low-price.md`      | 24h 券后价升序；19:00 把榜首标题+链接经自建 OneBot 推到 QQ 群                            |

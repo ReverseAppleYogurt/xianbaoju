@@ -7,6 +7,7 @@ import { clientIp } from "@/lib/req";
 import { isWorkerAuthorized, unauthorized } from "@/lib/worker-auth";
 import { runAutoReviewOnce } from "@/lib/auto-review-runner";
 import { runOfficialRank, runOfficialRankIfDue } from "@/lib/official-rank-publish";
+import { runHuodongSyncIfDue } from "@/lib/huodong-sync";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
@@ -104,5 +105,13 @@ export async function POST(req: NextRequest) {
   } catch {
     /* 官方榜单失败不影响采集结果 */
   }
-  return NextResponse.json({ results, autoReview, officialRank });
+  // 大促活动同步（年货节/618/双十一等）：按 HUODONG_SYNC_INTERVAL_MIN（默认 360 分钟）节流，
+  // 未启用（HUODONG_SYNC_ENABLED≠1）或未到间隔立即返回 null，不影响采集与上面两轮任务
+  let huodongSync: Awaited<ReturnType<typeof runHuodongSyncIfDue>> = null;
+  try {
+    huodongSync = await runHuodongSyncIfDue();
+  } catch {
+    /* 大促活动同步失败不影响采集结果 */
+  }
+  return NextResponse.json({ results, autoReview, officialRank, huodongSync });
 }

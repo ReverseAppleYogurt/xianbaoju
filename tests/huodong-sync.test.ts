@@ -1,0 +1,647 @@
+/**
+ * 大促活动自动同步（huodong-sync）单元测试：纯离线，不联网。
+ *
+ * 覆盖：env 解析（开关/间隔非法值）、TB_ACTIVITY_URLS 解析、key 幂等 upsert
+ * （is_active 不被复活、official 恒 1、platform 关键词命中）、JD/PDD/TB stub 转链
+ * 成功与失败隔离、apply=false 零写库、runHuodongSyncIfDue 节流与未启用返回 null。
+ * 用 :memory: 临时库挂成 db.ts 的 Store（同 tests/push-policy.test.ts 方式），测完清理。
+ */
+import test from "node:test";
+import assert from "node:assert/strict";
+import crypto from "node:crypto";
+
+import { register } from "node:module";
+register("./support/loader.mjs", import.meta.url);
+
+type SqlJsCompat = import("../src/lib/sqlite-driver.ts").SqlJsCompat;
+type HuodongSyncDbDeps = import("../src/lib/huodong-sync.ts").HuodongSyncDbDeps;
+
+const hs = await import("../src/lib/huodong-sync.ts");
+const { runMigrations } = await import("../src/lib/migrations.ts");
+const { SCHEMA_SQL } = await import("../src/lib/schema.ts");
+const { openDatabase } = await import("../src/lib/sqlite-driver.ts");
+const { TB_GENERAL_LINK_METHOD } = await import("../src/lib/tb-union.ts");
+
+/* ---------------- 临时库挂载（照 push-policy.test.ts 的 useMemoryStore） ---------------- */
+
+function openFreshDb(): SqlJsCompat {
+  const db = openDatabase(":memory:");
+  db.raw.exec(SCHEMA_SQL);
+  return db;
+}
+
+async function openMigratedDb(): Promise<SqlJsCompat> {
+  const db = openFreshDb();
+  await runMigrations(db as never);
+  return db;
+}
+
+/** 把内存库挂成 db.ts 的 Store，让 huodong-sync 直接跑在迁移后的库上；返回还原函数 */
+function useMemoryStore(db: SqlJsCompat): () => void {
+  db.checkpoint = () => {};
+  const g = globalThis as unknown as { __zhxb?: Promise<unknown> };
+  const previous = g.__zhxb;
+  const store = { db, compat: db, timer: null as ReturnType<typeof setTimeout> | null };
+  g.__zhxb = Promise.resolve(store);
+  return () => {
+    if (store.timer) clearTimeout(store.timer);
+    if (previous === undefined) delete g.__zhxb;
+    else g.__zhxb = previous;
+    db.close();
+  };
+}
+
+function activityCount(db: SqlJsCompat): number {
+  const row = db.raw.prepare("SELECT COUNT(*) AS n FROM activities").get() as { n: number };
+  return Number(row.n);
+}
+
+function activityRow(db: SqlJsCompat, key: string): Record<string, unknown> | undefined {
+  const stmt = db.raw.prepare("SELECT * FROM activities WHERE key = ?");
+  const row = stmt.get(key) as Record<string, unknown> | undefined;
+  (stmt as unknown as { finalize?: () => void }).finalize?.();
+  return row;
+}
+
+/** 注入式 DB stub（同步 better-sqlite3 语义，模拟 node 直跑脚本将要传的 deps.db） */
+function memoryDbDeps(db: SqlJsCompat): HuodongSyncDbDeps {
+  return {
+    one: (sql, params = []) => {
+      const stmt = db.raw.prepare(sql);
+      try {
+        // better-sqlite3：reader=true 走 get 返回首行；写语句（INSERT/UPSERT）必须 run()
+        if (stmt.reader) return stmt.get(...(params as never[]));
+        stmt.run(...(params as never[]));
+        return undefined;
+      } finally {
+        (stmt as unknown as { finalize?: () => void }).finalize?.();
+      }
+    },
+    transaction: <T>(fn: () => T): T => db.raw.transaction(fn)(),
+  };
+}
+
+/* ---------------- env 操作工具 ---------------- */
+
+const ENV_KEYS = [
+  "HUODONG_SYNC_ENABLED",
+  "HUODONG_SYNC_INTERVAL_MIN",
+  "HUODONG_SYNC_JD_POOL_IDS",
+  "TB_ACTIVITY_URLS",
+  "JD_UNION_ENABLED",
+  "PDD_UNION_ENABLED",
+  "TB_UNION_ENABLED",
+];
+
+async function withEnv<T>(
+  env: Record<string, string | undefined>,
+  fn: () => T | Promise<T>
+): Promise<T> {
+  const saved = new Map<string, string | undefined>();
+  for (const key of ENV_KEYS) saved.set(key, process.env[key]);
+  try {
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+    // env 恢复必须等 fn 完成后：同步恢复会让异步体内的后续 env 读取拿到旧值
+    const result = await fn();
+    return result;
+  } finally {
+    for (const [key, value] of saved) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+}
+
+/* ---------------- stub 工厂 ---------------- */
+
+const jdConfig = {
+  appKey: "test-key",
+  appSecret: "test-secret",
+  pid: "test-pid",
+  siteId: "1",
+  positionId: "2",
+  apiUrl: "https://api.jd.com/routerjson",
+  sceneId: "1",
+  timeoutMs: 1_000,
+  maxRetries: 0,
+  qps: 10,
+  cacheTtlMs: 1_000,
+  acceptOwnShortLink: true,
+};
+
+const pddConfig = {
+  clientId: "test-client",
+  clientSecret: "test-pdd-secret",
+  pid: "test-pdd-pid",
+  apiUrl: "https://gw-api.pinduoduo.com/api/router",
+  methodDetail: "pdd.ddk.goods.detail",
+  methodPromotion: "pdd.ddk.goods.promotion.url.generate",
+  timeoutMs: 1_000,
+  qps: 10,
+  cacheTtlMs: 1_000,
+};
+
+const tbConfig = {
+  appKey: "test-tb-key",
+  appSecret: "test-tb-secret",
+  adzoneId: "123",
+  session: "",
+  apiUrl: "https://eco.taobao.com/router/rest",
+  method: TB_GENERAL_LINK_METHOD,
+  itemParam: "item_url",
+  itemValue: "url" as const,
+  timeoutMs: 1_000,
+  qps: 50,
+  cacheTtlMs: 1_000,
+};
+
+type Transport = (req: { url: string; body: string }) => Promise<{ status: number; text: string }>;
+
+/** 按 360buy_param_json 里的 method 分发：活动查询 / 转链 */
+function jdStubTransport(): Transport {
+  return async (req) => {
+    const params = new URLSearchParams(req.body);
+    const method = params.get("method") ?? "";
+    if (method === "jd.union.open.activity.query") {
+      return {
+        status: 200,
+        text: JSON.stringify({
+          jd_union_open_activity_query_responce: {
+            queryResult: JSON.stringify({
+              code: 200,
+              data: [
+                {
+                  activityId: "1001",
+                  title: "年货节主会场",
+                  tagList: [{ name: "限时" }],
+                  activityPromo: "每满300减40",
+                  urlPC: "https://pro.jd.com/mall/active/abc12345/",
+                },
+                {
+                  activityId: "1002",
+                  title: "无推广链脏数据",
+                  urlPC: "https://pro.jd.com/mall/active/dirty9999/",
+                },
+              ],
+            }),
+          },
+        }),
+      };
+    }
+    if (method === "jd.union.open.promotion.common.get") {
+      const biz = JSON.parse(params.get("360buy_param_json") ?? "{}") as {
+        promotionCodeReq?: { materialId?: string };
+      };
+      const materialId = biz.promotionCodeReq?.materialId ?? "";
+      // materialId 含 dirty 的活动网关不给推广链：验证「拿不到推广链整条跳过」
+      const data = materialId.includes("dirty")
+        ? []
+        : [{ clickURL: "https://union-click.jd.com/jx?d=test" }];
+      return {
+        status: 200,
+        text: JSON.stringify({
+          jd_union_open_promotion_common_get_responce: {
+            queryResult: JSON.stringify({ code: 200, data }),
+          },
+        }),
+      };
+    }
+    return { status: 200, text: "{}" };
+  };
+}
+
+function pddStubTransport(payload: unknown): Transport {
+  return async () => ({ status: 200, text: JSON.stringify(payload) });
+}
+
+/** 万能转链 stub：material_list → material_url_list 逐条回 coupon_short_url */
+function tbStubTransport(target: string): Transport {
+  return async (req) => {
+    const params = new URLSearchParams(req.body);
+    const materialList = (params.get("material_list") ?? "").split(",").filter(Boolean);
+    return {
+      status: 200,
+      text: JSON.stringify({
+        tbk_dg_general_link_convert_response: {
+          data: {
+            material_url_list: {
+              material_url_list: materialList.map((material) => ({
+                input_material_url: material,
+                code: 0,
+                link_info_dto: { coupon_short_url: target },
+              })),
+            },
+          },
+        },
+      }),
+    };
+  };
+}
+
+const NOW_MS = new Date("2026-12-31T04:00:00Z").getTime();
+
+/* ---------------- 用例 ---------------- */
+
+test("huodongSyncEnabled：仅 '1' 开，默认关", () => {
+  withEnv({ HUODONG_SYNC_ENABLED: undefined }, () => {
+    assert.equal(hs.huodongSyncEnabled(), false);
+  });
+  withEnv({ HUODONG_SYNC_ENABLED: "1" }, () => {
+    assert.equal(hs.huodongSyncEnabled(), true);
+  });
+  for (const bad of ["0", "true", " 1 x", "yes", ""]) {
+    withEnv({ HUODONG_SYNC_ENABLED: bad }, () => {
+      assert.equal(hs.huodongSyncEnabled(), false, `值 ${JSON.stringify(bad)} 必须视为关闭`);
+    });
+  }
+});
+
+test("huodongSyncIntervalMinutes：默认 360，非法回退默认，最小 15", () => {
+  const cases: [string | undefined, number][] = [
+    [undefined, 360],
+    ["", 360],
+    ["abc", 360],
+    ["12.9x", 360],
+    ["600", 600],
+    ["10", 15],
+    ["0", 15],
+    ["-5", 15],
+    ["30.7", 30],
+  ];
+  for (const [raw, want] of cases) {
+    withEnv({ HUODONG_SYNC_INTERVAL_MIN: raw }, () => {
+      assert.equal(hs.huodongSyncIntervalMinutes(), want, `输入 ${String(raw)} 应得 ${want}`);
+    });
+  }
+});
+
+test("huodongJdPoolIds：默认 1,2；非法回退默认；去重", () => {
+  withEnv({ HUODONG_SYNC_JD_POOL_IDS: undefined }, () => {
+    assert.deepEqual(hs.huodongJdPoolIds(), [1, 2]);
+  });
+  withEnv({ HUODONG_SYNC_JD_POOL_IDS: "3" }, () => {
+    assert.deepEqual(hs.huodongJdPoolIds(), [3]);
+  });
+  withEnv({ HUODONG_SYNC_JD_POOL_IDS: "5, 5,7" }, () => {
+    assert.deepEqual(hs.huodongJdPoolIds(), [5, 7]);
+  });
+  withEnv({ HUODONG_SYNC_JD_POOL_IDS: "abc,," }, () => {
+    assert.deepEqual(hs.huodongJdPoolIds(), [1, 2]);
+  });
+});
+
+test("parseTbActivityUrls：换行/分号分隔、标题兜底、非法 URL 过滤", () => {
+  const parsed = hs.parseTbActivityUrls(
+    [
+      "年货节|https://s.click.taobao.com/t?x=1",
+      "双11|https://uland.taobao.com/coupon?x=2",
+      "|||",
+      "broken https://[bad",
+    ].join("\n")
+  );
+  assert.equal(parsed.length, 2);
+  assert.deepEqual(
+    parsed.map((entry) => entry.title),
+    ["年货节", "双11"]
+  );
+  // 分号同样是合法条目分隔符
+  const semicolon = hs.parseTbActivityUrls(
+    "双12|https://uland.taobao.com/z;https://s.click.taobao.com/t?y=3"
+  );
+  assert.deepEqual(
+    semicolon.map((entry) => entry.title),
+    ["双12", "淘宝·官方活动2"]
+  );
+  // 缺标题：淘宝·官方活动 + 序号兜底
+  const noTitle = hs.parseTbActivityUrls(
+    "https://s.click.taobao.com/t?x=1\nhttps://uland.taobao.com/y"
+  );
+  assert.deepEqual(
+    noTitle.map((entry) => entry.title),
+    ["淘宝·官方活动1", "淘宝·官方活动2"]
+  );
+  // 空 / 全非法 → 空列表
+  assert.deepEqual(hs.parseTbActivityUrls(""), []);
+  assert.deepEqual(hs.parseTbActivityUrls("not-a-url"), []);
+  // http 也接受（活动链接可能是 http）
+  const http = hs.parseTbActivityUrls("x|http://s.click.taobao.com/t?x=1");
+  assert.equal(http.length, 1);
+});
+
+test("upsertHuodongPlan：key 幂等不新增行，is_active 不被复活，official 恒 1", async () => {
+  const db = await openMigratedDb();
+  const restore = useMemoryStore(db);
+  try {
+    const item = (title: string, url: string) => ({
+      platform: "jd" as const,
+      platformName: "京东",
+      key: "auto-huodong:jd:1001",
+      title,
+      url,
+      content: "正文",
+      startAt: "2026-12-31 12:00:00",
+      endAt: "2027-01-01 12:00:00",
+    });
+    await hs.upsertHuodongPlan(
+      [item("年货节主会场", "https://union-click.jd.com/jx?d=a")],
+      memoryDbDeps(db)
+    );
+    assert.equal(activityCount(db), 1);
+    const first = activityRow(db, "auto-huodong:jd:1001");
+    assert.equal(first?.official, 1);
+    assert.equal(first?.is_active, 1);
+    assert.equal(first?.platform, "京东");
+
+    // 后台手动下架
+    db.raw.exec("UPDATE activities SET is_active = 0 WHERE key = 'auto-huodong:jd:1001'");
+
+    // 同 key 二次 upsert：不新增行、更新标题与 URL、is_active 保持 0、official 保持 1
+    await hs.upsertHuodongPlan(
+      [item("年货节主会场（更新）", "https://union-click.jd.com/jx?d=b")],
+      memoryDbDeps(db)
+    );
+    assert.equal(activityCount(db), 1, "同 key 二次 upsert 不得新增行");
+    const second = activityRow(db, "auto-huodong:jd:1001");
+    assert.equal(second?.title, "年货节主会场（更新）");
+    assert.equal(second?.url, "https://union-click.jd.com/jx?d=b");
+    assert.equal(second?.is_active, 0, "同步绝不复活后台手动下架的活动");
+    assert.equal(second?.official, 1, "official 恒为 1");
+    assert.equal(second?.start_at, "2026-12-31 12:00:00");
+  } finally {
+    restore();
+  }
+});
+
+test("platform 关键词命中 /huodong 的 PLATFORM_KEYWORDS 分类（京东/拼多多/淘宝）", () => {
+  // 与 src/app/(site)/huodong/page.tsx 的 PLATFORM_KEYWORDS 同口径：
+  // jd:["京","jd"], taobao:["淘","tb","taobao","天猫","tmall"], pdd:["拼","pdd","百亿补贴"]
+  const keywords: Record<string, string[]> = {
+    jd: ["京", "jd"],
+    taobao: ["淘", "tb", "taobao", "天猫", "tmall"],
+    pdd: ["拼", "pdd", "百亿补贴"],
+  };
+  for (const platform of ["京东", "拼多多", "淘宝"] as const) {
+    const matched = Object.entries(keywords).filter(([, words]) =>
+      words.some((word) => platform.toLowerCase().includes(word))
+    );
+    assert.equal(matched.length, 1, `${platform} 必须恰好命中一个分类`);
+    assert.equal(
+      matched[0][0],
+      platform === "京东" ? "jd" : platform === "淘宝" ? "taobao" : "pdd"
+    );
+  }
+});
+
+test("runHuodongSyncOnce：JD/PDD/TB stub 转链成功，三平台计划齐备", async () => {
+  const db = await openMigratedDb();
+  const restore = useMemoryStore(db);
+  try {
+    const result = await withEnv(
+      {
+        HUODONG_SYNC_JD_POOL_IDS: "1",
+        TB_ACTIVITY_URLS: "年货节淘会场|https://s.click.taobao.com/t?src=1",
+      },
+      () =>
+        hs.runHuodongSyncOnce({
+          deps: {
+            nowMs: NOW_MS,
+            jd: { config: jdConfig, transport: jdStubTransport() as never },
+            pdd: {
+              config: pddConfig,
+              transport: pddStubTransport({
+                pdd_ddk_rp_prom_url_generate_response: {
+                  rp_prom_info: {
+                    url: "https://mobile.yangkeduo.com/proxy/api/c/activity.html?pid=test",
+                    short_url: "https://p.pinduoduo.com/abc",
+                  },
+                },
+              }),
+            },
+            tb: {
+              config: tbConfig,
+              transport: tbStubTransport("https://s.click.taobao.com/t?converted=1") as never,
+            },
+          },
+        })
+    );
+    assert.equal(result.applied, false, "默认 dry-run 不落库");
+    assert.equal(result.jd.converted, 1, "JD 只有拿到推广链的活动计入 converted");
+    assert.equal(result.jd.fetched, 2, "JD fetched 统计含被跳过的脏数据");
+    assert.ok(result.jd.skipped.some((reason) => reason.includes("jd_no_promo:1002")));
+    assert.equal(result.pdd.converted, 1);
+    assert.equal(result.tb.converted, 1);
+
+    const keys = result.plan.map((item) => item.key);
+    assert.deepEqual(keys.sort(), [
+      "auto-huodong:jd:1001",
+      "auto-huodong:pdd:chan-1",
+      `auto-huodong:tb:${crypto.createHash("sha1").update("https://s.click.taobao.com/t?src=1", "utf8").digest("hex").slice(0, 16)}`,
+    ]);
+    const platforms = result.plan.map((item) => item.platformName);
+    assert.ok(platforms.includes("京东"));
+    assert.ok(platforms.includes("拼多多"));
+    assert.ok(platforms.includes("淘宝"));
+    // 时间缺省：JD/PDD 以 now 起、+24h 止；TB +7d
+    const jdItem = result.plan.find((item) => item.platform === "jd");
+    assert.equal(jdItem?.startAt, "2026-12-31 12:00:00");
+    const pddItem = result.plan.find((item) => item.platform === "pdd");
+    assert.equal(pddItem?.endAt, "2027-01-01 12:00:00");
+    const tbItem = result.plan.find((item) => item.platform === "tb");
+    assert.equal(tbItem?.endAt, "2027-01-07 12:00:00");
+    assert.equal(activityCount(db), 0, "dry-run 不得写库");
+  } finally {
+    restore();
+  }
+});
+
+test("runHuodongSyncOnce(apply:true)：落库且 upserted 计数正确", async () => {
+  const db = await openMigratedDb();
+  const restore = useMemoryStore(db);
+  try {
+    const result = await withEnv(
+      {
+        HUODONG_SYNC_JD_POOL_IDS: "1",
+        // 注意：转链结果有全局缓存，这里用与上一用例不同的输入 URL，避免命中旧缓存
+        TB_ACTIVITY_URLS: "年货节淘会场|https://s.click.taobao.com/t?src=8",
+      },
+      () =>
+        hs.runHuodongSyncOnce({
+          apply: true,
+          deps: {
+            nowMs: NOW_MS,
+            jd: { config: jdConfig, transport: jdStubTransport() as never },
+            pdd: {
+              config: pddConfig,
+              transport: pddStubTransport({
+                error_response: { error_code: "40004", sub_msg: "权限不足" },
+              }),
+            },
+            tb: {
+              config: tbConfig,
+              transport: tbStubTransport("https://uland.taobao.com/coupon?converted=1") as never,
+            },
+          },
+        })
+    );
+    assert.equal(result.applied, true);
+    assert.equal(result.jd.upserted, 1);
+    assert.equal(result.pdd.upserted, 0, "PDD 网关报错记 skipped，不落库");
+    assert.equal(result.tb.upserted, 1);
+    assert.ok(result.pdd.skipped.some((reason) => reason.startsWith("pdd_gateway:")));
+    assert.equal(activityCount(db), 2);
+    const tbRow = activityRow(db, result.plan.find((item) => item.platform === "tb")?.key ?? "");
+    assert.equal(tbRow?.official, 1);
+    assert.equal(tbRow?.url, "https://uland.taobao.com/coupon?converted=1");
+    // TB 只取成功转出 s.click/uland 的条目：转出目标已替换为 uland
+  } finally {
+    restore();
+  }
+});
+
+test("失败隔离：JD transport 抛错不影响 PDD/TB，也不拖垮调用方", async () => {
+  const db = await openMigratedDb();
+  const restore = useMemoryStore(db);
+  try {
+    const result = await withEnv(
+      {
+        HUODONG_SYNC_JD_POOL_IDS: "1",
+        TB_ACTIVITY_URLS: "双12淘会场|https://uland.taobao.com/x?src=2",
+      },
+      () =>
+        hs.runHuodongSyncOnce({
+          deps: {
+            nowMs: NOW_MS,
+            jd: {
+              config: jdConfig,
+              transport: (async () => {
+                throw new Error("network down");
+              }) as never,
+            },
+            pdd: {
+              config: pddConfig,
+              transport: pddStubTransport({
+                pdd_ddk_rp_prom_url_generate_response: {
+                  rp_prom_info: { mobile_url: "https://mobile.yangkeduo.com/mall_page.html?pid=p" },
+                },
+              }),
+            },
+            tb: {
+              config: tbConfig,
+              transport: tbStubTransport("https://s.click.taobao.com/t?ok=1") as never,
+            },
+          },
+        })
+    );
+    assert.ok(
+      result.jd.skipped.some((reason) => reason.startsWith("pool_1:")),
+      "JD 失败记 skipped"
+    );
+    assert.equal(result.jd.converted, 0);
+    assert.equal(result.pdd.converted, 1, "PDD 不受 JD 失败影响");
+    assert.equal(result.tb.converted, 1, "TB 不受 JD 失败影响");
+    assert.equal(activityCount(db), 0);
+  } finally {
+    restore();
+  }
+});
+
+test("TB 转链失败该条跳过：非 s.click/uland 目标不计入 converted", async () => {
+  const db = await openMigratedDb();
+  const restore = useMemoryStore(db);
+  try {
+    const result = await withEnv(
+      {
+        TB_ACTIVITY_URLS: "a|https://s.click.taobao.com/t?x=1\nb|https://s.click.taobao.com/t?x=2",
+      },
+      () =>
+        hs.runHuodongSyncOnce({
+          deps: {
+            nowMs: NOW_MS,
+            tb: {
+              config: tbConfig,
+              transport: tbStubTransport("https://www.taobao.com/not-promo") as never,
+            },
+          },
+        })
+    );
+    assert.equal(result.tb.converted, 0);
+    assert.equal(result.tb.fetched, 2);
+    assert.ok(result.tb.skipped.length >= 2, "两条都因目标非 s.click/uland 被跳过");
+    assert.equal(activityCount(db), 0);
+  } finally {
+    restore();
+  }
+});
+
+test("runHuodongSyncOnce：全部平台未配置 → skipped 且零写库", async () => {
+  const db = await openMigratedDb();
+  const restore = useMemoryStore(db);
+  try {
+    const result = await withEnv(
+      {
+        JD_UNION_ENABLED: undefined,
+        PDD_UNION_ENABLED: undefined,
+        TB_UNION_ENABLED: undefined,
+        TB_ACTIVITY_URLS: "x|https://s.click.taobao.com/t?x=1",
+      },
+      () => hs.runHuodongSyncOnce({ deps: { nowMs: NOW_MS } })
+    );
+    assert.ok(result.jd.skipped.includes("jd_union_not_configured"));
+    assert.ok(result.pdd.skipped.includes("pdd_union_not_configured"));
+    assert.ok(result.tb.skipped.includes("tb_union_not_configured"));
+    assert.equal(result.plan.length, 0);
+    assert.equal(activityCount(db), 0);
+  } finally {
+    restore();
+  }
+});
+
+test("runHuodongSyncIfDue：未启用返回 null；未到间隔返回 null；到点跑一轮", async () => {
+  const savedState = (globalThis as unknown as { __zhxbHuodongSyncState?: unknown })
+    .__zhxbHuodongSyncState;
+  const db = await openMigratedDb();
+  const restore = useMemoryStore(db);
+  try {
+    // 未启用：立即 null，零副作用
+    await withEnv({ HUODONG_SYNC_ENABLED: undefined }, async () => {
+      assert.equal(await hs.runHuodongSyncIfDue({ deps: { nowMs: NOW_MS } }), null);
+    });
+    assert.equal(
+      (globalThis as unknown as { __zhxbHuodongSyncState?: unknown }).__zhxbHuodongSyncState,
+      undefined,
+      "未启用时不得写节流状态"
+    );
+
+    await withEnv({ HUODONG_SYNC_ENABLED: "1" }, async () => {
+      hs.resetHuodongSyncThrottleForTest();
+      const first = await hs.runHuodongSyncIfDue({ deps: { nowMs: NOW_MS } });
+      assert.ok(first, "启用且无节流记录时必须跑一轮");
+      assert.equal(first?.applied, false);
+      // 同一时刻再来一轮：间隔未到 → null
+      const second = await hs.runHuodongSyncIfDue({ deps: { nowMs: NOW_MS } });
+      assert.equal(second, null, "未到 HUODONG_SYNC_INTERVAL_MIN 间隔应返回 null");
+      // 超过间隔（默认 360 分钟）后再次触发
+      const third = await hs.runHuodongSyncIfDue({
+        deps: { nowMs: NOW_MS + 361 * 60_000 },
+      });
+      assert.ok(third, "超过间隔应再次执行");
+    });
+  } finally {
+    hs.resetHuodongSyncThrottleForTest();
+    if (savedState !== undefined) {
+      (globalThis as unknown as { __zhxbHuodongSyncState?: unknown }).__zhxbHuodongSyncState =
+        savedState;
+    }
+    restore();
+  }
+});
+
+test("huodongTbKey：sha1 前 16 位，同 URL 稳定、不同 URL 不同", () => {
+  const a = hs.huodongTbKey("https://s.click.taobao.com/t?x=1");
+  assert.equal(a, hs.huodongTbKey("https://s.click.taobao.com/t?x=1"));
+  assert.match(a, /^auto-huodong:tb:[0-9a-f]{16}$/);
+  assert.notEqual(a, hs.huodongTbKey("https://s.click.taobao.com/t?x=2"));
+});
