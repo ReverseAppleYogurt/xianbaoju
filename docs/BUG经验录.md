@@ -8449,3 +8449,52 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 
 ### 170.7 可迁移判据
 - ① 抓取重试白名单必须与「逐跳 SSRF 复查」绑定：每次重试完整重走 fetchOnce，而不是只在首次校验；② 429 应写冷却键（源级退避）而不是计失败跳分钟——跳分钟会把数据窗口永久跳过；401/403 是配置错误，必须抛错且不动游标；③ 推送史判定要区分 ok 与 error：只有真正送达过才抑制重复推送；④ 时间窗口判定必须显式拒绝未来时间戳；⑤ 调度策略抽纯函数（零 DB 依赖、显式 `.ts` import）才能被变异证伪；⑥ 正则价格抽取要防量词（到手2件）与语境标签（运费/定金），宁缺毋滥。
+
+## 一百七十一、防采集加固：公开 API nginx 限流 + fail2ban 封禁链，「真人验证码」判定不加（2026-12-31 用户指令「按建议加固。加个真人验证码？」）
+
+### 171.1 需求与验证码决策
+
+- 承接同日防御评估建议（公开 API nginx limit_req、botseek 覆盖 /search），用户追加「加个真人验证码？」。
+- 决策：**不给公开 API/RSS/页面加验证码**。三条依据：① RSS 客户端不执行 JS，验证码直接打死合规订阅者；② 爬虫不执行 JS，验证码拦不住；③ 验证码只防交互滥用，而交互路径（反馈/登录/找回密码）已有 `src/lib/captcha.ts` 数学验证码 + per-IP 失败限流。等效方案是「nginx 429 + fail2ban 自动封禁」——机器过不去、真人无感。Turnstile 等第三方挑战需站长账号，留档为可选未实施。
+- 功能地图新建 `docs/features/anti-scrape.md` 并注册 features/README（服务器侧配置的文档化，仓库无运行时改动）。
+
+### 171.2 Reader 审计（只读取证）
+
+- nginx：9 个 zone 已就位（SSE/worker/static/img/rss/feedback/page + server 级 xbj_req 兜底），但 `/api/feed /api/rank /api/suggest /search` 无专用 location，落宽松闸门（页面级 30r/s burst150）——**<10r/s 慢速采集不设防**。
+- fail2ban：4 jail；`xianbaoju-botseek` filter 只匹配漏洞探测路径（phpinfo/.env/wp-login…）+ 测绘 UA，**/search 慢速刷拿 200 不被任何 jail 覆盖**；429 行由 xj-429-abuse（5 次/600s 封 2h）覆盖且格式匹配正常。
+- 日志热点（全历史/近两日）：/api/feed 45790/2344、/go/ 16742、/search 1516/78、/api/suggest 524、/api/rank 29；429 共 492 条全部来自 /rss.xml 与 /feedback，四个目标端点为 0；无每分钟 >10 次的 IP——当前流量温和，本轮闸门是纸面防御先于攻击。
+- 应用层：feed 120/min、rank/suggest 60/min、go 120/min、img、feedback、login-limits 均有预检；/search 页面（force-dynamic，每请求打 DB）应用层与边缘层双裸奔。
+
+### 171.3 实施（全服务器侧，备份先行）
+
+- 备份 `/srv/xianbaoju/.deploy-backup/20261231-180815-antiscrape/`（site/limits/filter/jail 四份）。
+- limits.conf 追加 `xbj_api`（1r/s，RSS 轮询与真人远低于此）与 `xbj_search`（6r/s）两 zone；site 文件两个公网块（listen 80 公网 + listen 443）各插 `location ^~ /api/feed|/api/rank|/api/suggest`（burst=20 nodelay、limit_conn 6）与 `location = /search`（burst=15 nodelay、limit_conn 10）；**default_server 内部块不加**——/api/health 与蓝绿部署探针走内部 80，限流会让部署验收假红。
+- fail2ban 新增 `xj-search-flood`（filter 只匹配 `/search` 请求行，maxretry=60/600s 封 1h）补「慢速刷拿 200 绕过 429」缺口；ignoreip 与 xj-429-abuse 逐字一致（用户 IP + 12 runner + 回环）。
+- 封禁链成环：nginx 429 → xj-429-abuse 封 2h；/search 慢速 200 → xj-search-flood 封 1h。
+- `nginx -t` 通过才 reload；fail2ban-client reload 后 `status xj-search-flood` 确认加载。
+
+### 171.4 实施翻车三连与修复（行级插入的边界重算）
+
+- 翻车 1：PowerShell 行内 `\$(seq 1 30)` 被外层 PS 当命令替换解析，远端 for 循环消失、ssh 挂死——复杂探针一律落 `.sh` scp 执行并先 `sed -i 's/\r$//'`。
+- 翻车 2（被验收探针抓出）：apply 脚本按行号区间定位 server 块，第二组 location 误入 `listen 80 default_server` 内部块、443 块漏插。**对照实验定位法**：rss.xml（既有 zone）压测 3×429 证明 limit_req 机制正常 → 429 不来必是 location 归属错 → 行号核对坐实。
+- 翻车 3：fix 脚本删除误插组后用删除前的过期索引定位 443 块，**又插回 default 块**。
+- fix2 终态：每次删除/插入后基于当前行**重算块边界**（spans）再定位，终态断言「恰好 2 组、公网 80 块 + 443 块各一、default 块为空」才写盘。
+
+### 171.5 验收（reload 后可证伪探针）
+
+- 并发 40（xargs -P 10）：/api/feed 28×429、/search 31×429、/api/suggest 35×429、/api/rank 35×429；冷却 22s 后单发 200（限流非封禁）。
+- 正常路径零影响：health（内部 3000）=200、robots=200、首页 https=200、/rss.xml=200、SSE /api/feed/stream=200 且仍走 xbj_sse（`^~ /api/feed` 更短前缀不劫持更长前缀 location）。
+- geo 闸门/deny 行未动：境外 UA 403 持续出现在新日志；日志新增 429 行路径全部为四个目标端点（不含 rss.xml），证明 429 由新 location 产生。
+- 独立 Validator（validator-nginx，只读）7 项验收 + 变异式说明（rss.xml 反例），报告 `validator-verdict.md`；verdict 结论见 20261012125003/artifacts/antiscrape-20261231/evidence.md 末节回填。
+
+### 171.6 可迁移判据
+
+- ① 验证码的适用面是「表单交互」，对 RSS/爬虫/页面抓取三场景全部无效；防御公开读接口的正确等效物是速率闸门 + 自动封禁链，真人无感。
+- ② 限流矩阵逐端点分层：SSE 长连接、worker 探测、静态资源、页面路由、公开 API 各自独立 zone——「一个全局 rate」会误杀首屏并发或漏掉慢速采集。
+- ③ server 配置行级插入必须「删/插后重算块边界」，且 default_server（探针通道）与公网块的限流语义必须分离——插错块最响的信号不是报错而是「验收探针全 200」。
+- ④ 对照实验定位配置不生效：找一个已知会 429 的旧 zone（rss.xml）做阳性对照，把「机制坏了」与「规则没挂上」两类原因分开。
+- ⑤ ignoreip 是防误封底线：探针源（回环）、部署 runner、站长 IP 必须在所有 jail 一致；否则验收探针自己会把站长封 2h。
+
+### 171.7 一句话
+
+> 真人验证码打不了爬虫（不执行 JS）、更不能打死 RSS 客户端；公开读接口的等效防线是 nginx 逐端点 zone + fail2ban 封禁链，配置改完必须用「阳性对照 + 突发探针 + 冷却单发」三步证伪，插错 server 块的唯一报应就是探针全 200。
