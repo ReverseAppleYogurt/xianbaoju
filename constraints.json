@@ -415,6 +415,19 @@
         "expiresAt": "2027-12-31",
         "reason": "#63（BUG经验录第 159 章）：scheduled-deploy.sh 无锚点守卫 + 回滚不清队列，滞留旧包被每日 cron 取「最新包」消费成降级部署（2026-12-30 21:00 UTC 实锤消费 12-23 的 db52484 未遂）。三项改动：① cron 模式消费包前加锚点守卫——包 sha 等于 .deploy-anchor HEAD、或包 mtime 早于锚点 DEPLOYED_AT_UTC 时 SKIP 并把包移出 queue（隔离目录，不删除、不构建、不切流）；② rollback() 把包移出 queue；③ cd.yml 在部署前查 .deploy-anchor，若锚点 sha 已是本次提交的后代（git merge-base --is-ancestor）则跳过部署并按 success 结束，防重跑旧 CD run 造成降级。只收紧（挡已部署的旧包），不放宽任何校验：包格式/HMAC/磁盘/蓝绿切换/验收探针与 --now 路径校验一字不改；check-cd.mjs/negative 仅同步新增守卫断言与变异，既有断言不删。",
         "source": "用户 2026-12-31 对 #63 落地请求回复「全权授权按建议执行，尽量多agent继续」；审批条目先单独提交并推送，被批准文件改动后提交，禁止同一提交自批。deploy/ 不随 CD 上传，服务器侧另行带外同步并做可证伪验收。"
+      },
+      {
+        "files": [
+          "scripts/check-experience-append-only.mjs",
+          "scripts/check-diff-scope.mjs",
+          "scripts/check-diff-scope.negative.mjs",
+          ".github/workflows/ci.yml"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2026-12-31",
+        "expiresAt": "2027-12-31",
+        "reason": "#67（同类事故第三次，BUG经验录 167.7 / docs/ci-suggestions.md #67）：新增只读判定 scripts/check-experience-append-only.mjs（含 --self-test 可证伪负测）——BASE..HEAD 净 diff 中 docs/BUG经验录.md 与 docs/ci-suggestions.md 的非标题删除行必须由提交信息 AppendOnly-Allow 显式声明；BUG经验录 章标题全保留、末章号不回退；ci-suggestions #N 全保留。作为独立 step 接入 ci.yml（置于经验索引门禁之后、外循环验证之前，不动 CI_ANCHORS 与 gateBlock 安全模板）；新判定器纳入 check-diff-scope 的 trustFiles 逐字比对并补负测。只新增/加强门禁，不改 rules 数组、tests 既有断言或检查严格度。",
+        "source": "用户 2026-12-31 对 #67 落地请求回复「按建议继续」；审批条目先单独提交并推送，判定器/工作流改动后提交，禁止同一提交自批。"
       }
     ],
     "mustExist": [
