@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=323c7f6 branch=master generated=2026-12-31T01:48:31.638Z -->
-- 采集时间：`2026-12-31T01:48:31.638Z`
-- 采集时 HEAD：`323c7f6`（分支 `master`，上游 `origin/master`，ahead 0 / behind 0）
+<!-- head=6cf4fc5 branch=master generated=2026-12-31T03:14:57.111Z -->
+- 采集时间：`2026-12-31T03:14:57.111Z`
+- 采集时 HEAD：`6cf4fc5`（分支 `master`，上游 `origin/master`，ahead 1 / behind 0）
 - 工作树：2 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md）
-- 本地最新验证：`artifacts/verify-20261230-232550.json` mode=`full` ok=`false` commit=`2d7b9fd`；失败步骤：build(1)
+- 本地最新验证：`artifacts/verify-20261231-103951.json` mode=`quick` ok=`false` commit=`05006ec`；失败步骤：format(1)
 - 最近提交：
-  - `323c7f6` 2026-12-31 01:39:42 +0000 feat(push): quiet hours and similar-title merge policy with v48 subscription prefs - Add push-policy module (site-timezone quiet window incl. cross-midnight, merge window 0..3600s reusing dedupe similarity 0.82 with >15% price gate); channel-level gate in dispatchPost and user-level gate in sendWebpush with bounded globalThis merge cache; test pushes bypass both. - Add v48 migration for push_subscriptions preferences (per-column sqlGuards), queries updatePushSubscriptionPreferences / getRecentPushedPosts, /settings/notify preference form+action, admin/push config keys and copy updates; harden SW install/showNotification/notificationclick URL origin. - Add tests/push-policy.test.ts (15 cases) wired via tests/migrations-expiry.test.ts; sync perf-indexes v48 expectation; docs/features/push-policy.md feature map and /push copy updated.
-  - `2a9875e` 2026-12-30 15:39:46 +0000 docs(handoff): refresh HEAD after push channel hardening
-  - `cfcee97` 2026-12-30 15:36:16 +0000 fix(push): align /push claims with implementation and harden six channels
-  - `a48ba64` 2026-12-30 12:24:28 +0000 docs(handoff): 刷新 HEAD 至 b9f4cb1 并校正 #60 负测为 23 例
-  - `b9f4cb1` 2026-12-30 11:34:34 +0000 feat(ci): #60 dev-only advisory 漂移分类判定器与 Security audit 接线
+  - `6cf4fc5` 2026-12-31 11:14:12 +0800 fix(security): multi-agent security scan patches (queries CSPRNG fingerprint, ssh host-key checking, compose pin+sha256, verify-deployment de-eval)
+  - `38b7151` 2026-12-31 11:11:24 +0800 fix(constraints): #62 scripts.test trust-root gate becomes deletion-only (approved)
+  - `7cc2634` 2026-12-31 11:07:28 +0800 feat(official-rank): 三平台官方联盟榜单采集按佣金 TOP3 自动发布官方热榜频道
+  - `05006ec` 2026-12-31 10:31:24 +0800 chore(trust-root): approve #62 scripts.test deletion-only gate (ci-suggestions #62)
+  - `3163c31` 2026-12-31 10:20:12 +0800 docs(experience): chapter 157 orphan-base CI exit2 and suggestions #61/#62
 - 最近部署证据：`artifacts/deploy-online-health-20261207.txt`、`artifacts/deploy-identity-verify-20261207.txt`、`artifacts/deploy-sudo-diagnose-20261207.txt`
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。

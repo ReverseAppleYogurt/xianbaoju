@@ -7967,3 +7967,44 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - **现象**：#62（见 157.3）交人类审批后，人类于 2026-12-31「批准」；审批条目 `05006ec` 先合并进基线的 trustRootApprovals，恰好覆盖 `scripts/check-constraints.mjs` 与 `scripts/check-constraints.negative.mjs`，判定器改动随后落地。
 - **落地**：`trustRootViolations()` 里 `package.json scripts.test` 的检查由全等比较改为集合求差——从基线与当前 scripts.test 用正则 `/tests\/[\w.@/-]*\.test\.ts/g` 提取测试文件清单，基线有而当前没有的文件即「删减」，逐个列名报 `TRUST_ROOT_BASELINE`；当前 scripts.test 缺失时按「全部基线文件被删」fail-closed。rules / scan / writeAllow / forbidden / mustExist 的全等比较保持原样。负测新增用例「信任根：测试列表新增放行（#62）」（追加 `tests/newly-added.test.ts` 期望全绿），既有「删减被抓」用例改后仍红（基线文件大量缺失）。
 - **证据**：`20261012125003/artifacts/s62-scripts-test-20261231/coder-verify.txt`（negative 全 PASS、`check-constraints --base HEAD~1`、`check-diff-scope --base HEAD~1`、`check-guards`、`experience-index --check`、prettier --check 全部退出码 0）。
+
+## 一百五十八、全局安全扫描与补丁（银企黑客攻击同类漏洞排查）：供应链/应用面/脚本面/密钥面四路 Reader + 四组 Coder/Validator，P0 零、P2 补丁四组（2026-12-31）
+
+> 背景：用户指令「全局扫描程序安全漏洞、打上安全补丁，近期银企被黑客攻击，类似漏洞也给扫描补上」。多角色流程：4 路 Reader（Explore 只读）分域扫描 → 4 组文件独占 Coder/Validator（契约 `20261012125003/artifacts/agent-tasks/security-20261231/`，`validate-agent-task --dir` 8/8 OK）→ 全部 Validator 做变异证伪（变异→红、逐字节恢复→绿）。证据：`20261012125003/artifacts/security-20261231/evidence.md` 与 `readers/`（npm audit JSON、lock 解析）。实现提交 `6cf4fc5`。
+
+### 158.1 扫描结论：代码级 P0/P1 零，历史多轮加固的存量有效性得到复验
+
+- 供应链：`npm audit --omit=dev` 0 漏洞；全量仅 1 个 dev-only js-yaml high（#60 判定器已覆盖的分类）；lock 全部 resolved 指向 registry.npmjs.org、无异常 hasInstallScript；workflows pin SHA、persist-credentials: false。
+- 应用面：SQL 全参数化、admin 36 个写 action 全覆盖 `requireAdminAction`、session HMAC+timingSafeEqual+epoch、SSRF/开放重定向/XSS/fs 路径/深合并/CSRF/限流/scrypt+DUMMY_HASH 十类逐项闭环。
+- 脚本与部署面：spawnSync 静态字面量、mktemp/umask 077、cron 绝对 PATH、compose no-new-privileges+cap_drop+uid 999 闭环。
+- 密钥面：全库无真实硬编码密钥；NEXT_PUBLIC 全公开信息；日志无 token/密码；错误回传白名单。
+- **教训**：对「多轮已加固」的仓库，扫描的价值在**复核存量闭环是否仍成立**与**找脆弱模式**（eval、TOFU、latest 下载、Math.random），而不是从零找洞。
+
+### 158.2 P2-1：remote-exec.mjs `StrictHostKeyChecking=no` = 无条件信任任意主机密钥（TOFU/MitM 面）
+
+- 修复：默认 `accept-new`（首连 TOFU、之后主机密钥变化即拒绝）；新增 `--known-hosts <file>` 强制 `yes` + `UserKnownHostsFile`（完全禁 TOFU）；字符串与 spawnSync 数组两处经统一 `hostKeyOpts` 生成，行为一致；负测 4→7 例。
+- **判据**：ops 类 ssh 封装脚本里 `no` 不是「方便」，是把会话与密钥暴露给任意中间人；至少 `accept-new`，严格场景 `--known-hosts`。
+
+### 158.3 P2-2：setup-server.sh compose `releases/latest/download` 无 hash 校验 = 供应链无审计基线
+
+- 修复：pin `COMPOSE_VERSION="v2.40.3"` + 硬编码官方双架构 SHA256（release `.sha256` 文件核对）；下载失败容忍语义保留（网络不通 warn 继续），**下载成功而校验失败必须 exit 1**；`tests/security.test.ts` 新增 4 断言（pin 存在、sha256sum -c、禁 latest、双 SHA 在位）。
+- **判据**：bootstrap 脚本「一次性 root 执行」的下载必须有版本 + hash 双 pin；容忍网络失败不等于容忍校验失败，两类 `|| true` 必须区分。
+
+### 158.4 P2-3：verify-deployment.sh `eval "$2"` 与 self-test eval 自身源码行 = 脆弱模式 + 实际错判
+
+- 修复：check/todo 改 `"$@"` 直接执行（调用点 `bash -c '...'`）、self-test 改源码断言+真实函数复现、新增 DOMAIN `^[A-Za-z0-9.-]+$` 与 PROBE_BASE 白名单校验（防环境变量携带 shell 元字符）；`grep eval` 0 命中；PASS/FAIL/TODO 输出与旧版逐字节一致（Validator 用 HEAD 原版整脚本 vs 重构版整脚本同夹具对比证明）。
+- **额外发现（Validator 证伪时抓出）**：旧 eval 形态对多词实参会展平——`bash -c 'command -v docker'` 经 eval 变成 `bash -c command`（恒 PASS），`! find|grep` 管道串变 `bash -c '!'`（假 FAIL）——即旧门禁的 docker available 检查从未真正生效。**去 eval 不是风格洁癖，是修真 bug**。
+- **判据**：等价性证明的变异设计要按「原版整脚本 vs 新版整脚本」对比，不能只换执行机制再对比输出（多词实参下逐字节一致本就不可能，那正是要修的缺陷）。
+
+### 158.5 P2-4 与两个「判定接受」项：Math.random fingerprint、开发态验证码日志、nopwd 枚举
+
+- 修复：`queries.ts:1139` 手工建帖 fingerprint `Math.random` → `randomBytes(4).toString("hex")`（保持 `manual-<ts>-<hex>` 形状，prune `LIKE 'manual-%'` 兼容）。
+- 接受（留档）：开发态验证码明文进日志——`insecureDevAllowed()` 双门闩（`NODE_ENV==='development' && ALLOW_INSECURE_DEV==='1'`）已 fail-closed，弱化输出会破坏开发态可用性；登录 `nopwd` 错误码半枚举——注释明确的产品取舍、时序已用 DUMMY_HASH 对齐。
+- **判据**：非凭据随机也统一走 CSPRNG（形状不变、消费方无感）；「修」与「接受」都要在证据包里写明判定依据，不留含糊。
+
+### 158.6 扫描期并发与一个本地密钥遗留
+
+- 本轮与另一会话（第 157 章 #62 落地 + official-rank 功能）并行：**提交只用显式路径 add 自己的 7 个文件**，对方 BUG经验录/ci-suggestions 改动完全不碰；门禁跑在合并树上（npm test 1187/1187），diff-scope `--base HEAD` 7/7。
+- Coder C4 顺带发现仓库根 `.env.local.bak-20261114-091031`：**未被 git 跟踪**（`.gitignore` `.env.*`）、历史提交预检确认无密钥入库，属本机明文遗留（含 ADMIN_PASSWORD/ADMIN_SECRET/WORKER_TOKEN 等键）——处置已登记 `docs/人工待办.md` S2，不由 AI 代删。
+- 微博 App Secret 轮换（83 章事故遗留 + 仓库已 public）登记为待办 S1。
+- **判据**：扫描报告里「文件存在但没进 git」和「进了 git」是两个完全不同级别的事件，处置动作与留痕位置必须分开写。
