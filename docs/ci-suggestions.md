@@ -1023,3 +1023,11 @@
 - 建议约束：二选一：① deploy/verify-deployment.sh 的 env_leak_diag 把 /srv/xianbaoju/.deploy-backup/** 路径下的 .env* 视为合规（探针仍对仓库根与 /app 树 fail-closed）；② scheduled-deploy.sh 部署前把根目录散落的 .env.local.bak-* 自动收容进 .deploy-backup/env-backups/（只移动不删除，保留 fail-closed 判定）。
 - 或建议脚本：scripts/check-prod-config.mjs 增加本地负测：模拟根目录存在 .env.local.bak-<ts> 时给出明确修复指引（指向 .deploy-backup）。
 - 豁免风险：① 若 .deploy-backup 内出现新的 .env 变体（非 .env.local.bak-*）应仍 FAIL——白名单建议按「.deploy-backup/ 深度 ≥1 目录 + 文件名 .env.local.bak-*」收窄；② 自动收容不得移动 .env.local/.env.example 本体。
+
+## #66 CI 建议单：脚本/API 行为加固缺自动测试锚，回退不会被 CI 抓住（2026-12-31，AI 提）
+
+- 复发问题：本轮 backfill-price-flag（chmod 0600 / dry-run readonly）、affiliate-backfill（writeFailed→exit 1）、unsubscribe / subscribe-confirm 限流四处行为加固，独立 Validator 变异删除后既有测试全部仍绿，只能靠人工审查发现。
+- 已复发次数 / 涉及文件：第 1 次；scripts/backfill-price-flag.mjs、scripts/affiliate-backfill.mjs、src/app/api/unsubscribe/route.ts、src/app/api/subscribe/confirm/route.ts。
+- 根因层级：流程（行为类修复没有断言锚，只测 happy path）。
+- 建议脚本/测试：tests 追加三个低成本断言并经 migrations-expiry 入口挂载——① backfill-price-flag --apply 后 backupPath 文件 mode 为 0600（可用临时目录库实测）；② affiliate-backfill mock 写失败后 process.exitCode=1；③ unsubscribe / subscribe-confirm 路由在限流桶打满后返回 429（可直接调用 route handler 或源码契约锚定 rateLimit 调用点）。
+- 豁免风险：低；均为行为断言，不改严格度、不放宽既有用例。

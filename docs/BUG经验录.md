@@ -8206,3 +8206,50 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 佣金维度：活动接口无佣金比例；如需「高佣活动榜」走 official-rank/榜单接口另行扩展。
 - 京东 activity.query 未传 activeDate（默认当天窗口）；如需大促全周期覆盖可按日期窗口拉取。
 - 多多活动链接是 mobile.yangkeduo.com 原始推广页（未走短链），PDD 短链 60 天有效可后续评估 generate_short_url 生效性。
+
+## 一百六十五、第四轮全局工程管理 / Bug 扫描 / 性能优化：19 候选证伪到 8 修复、并发会话共享 index 的原子提交与 prettier 折行打崩源码契约（2026-12-31）
+
+### 165.1 开工与多角色分工
+
+- 开工三步齐全；审计基线 HEAD=84ba556，工作树有并发会话 official-rank 在飞改动（全部避开）。5 路只读 Reader 并行分域：数据性能 / 安全后端 / Web SEO / 部署脚本 / 采集联盟并发。
+- 19 条候选 → Root 逐条回读代码证伪，剔除 11 条（在册同类：SEC-01 匿名订阅偏好回显；刻意设计：SEC-03 auth 一次性口令日志、SEC-04 LRU、WEB-04 增量流不滤 is_ad 与首屏口径一致；收益不值：DATA-02/04；在飞文件：OPS-04、ING-05 official-rank；窄触发面+复杂度高：ING-01/02/03/04 推送与采集竞态；deploy/ 不随 CD：OPS-06）→ 8 项修复按 3 组文件独占 Coder↔Validator 派发，契约 artifacts/agent-tasks/global-audit2-20261231 6/6 PASS。
+- 实现提交 63faf0a（16 文件 +298/-12）。
+
+### 165.2 性能：价格排序表达式索引与 v38 半状态库索引兜底
+
+- queries.ts postOrderBy 的 priceAsc/priceDesc 排序键是 `CASE WHEN p.price IS NULL THEN 1 ELSE 0 END` + p.price 表达式，普通索引无法满足 → 全 published 扫描 + TEMP B-TREE（121.2 同型，121 章只物化了默认序）。修法：idx_posts_price_asc/desc 两条表达式索引，表达式与 ORDER BY 逐字一致（表名前缀差异不影响匹配），进 POST_DEFAULTS_INDEX_SQL 开机必执行段；EQP 断言走新索引且无 TEMP B-TREE FOR ORDER BY。
+- migrations v38 guard 探列 purpose 命中时整段跳过 sql（含 CREATE INDEX idx_login_codes_purpose），半状态库漏索引（「guard 跳过整段迁移 SQL」第 2 次出现，121.2 为第 1 次）→ 同入 POST_DEFAULTS_INDEX_SQL 兜底；测试用 DROP INDEX + 复跑 runMigrations 证明迁移确实无法自愈。
+- 经验：迁移新增索引必须同步进开机必执行段；表达式索引必须与查询表达式逐字一致并用 EQP 锁定。
+
+### 165.3 Web：软导航 key 漏网与 admin rel 口径
+
+- 121 章补 key 只覆盖 Feed/PostGallery/PostDwellTracker/CommentForm，本轮漏网两处：频道页 `<Ranking initial={rank} />`（/c/a→/c/b 显示上一频道热门）与详情页 CopyButton×2/ShareBar/PostShareExtras（copied/qrOpen 旧态残留）。修法：`key={`channel|${channel.slug}`}` 与 `key={`post|${post.id}`}`。
+- admin 后台 7 处 `target="_blank"` 补 `rel="noopener noreferrer"`（feedback 原本已有 noreferrer）；新增 tests/ui-softnav-contract.test.ts 源码契约 3 用例，经 tests/migrations-expiry.test.ts import 挂载（scripts.test 信任根未动）。
+
+### 165.4 脚本与 API：备份权限、退出码与限流
+
+- scripts/backfill-price-flag.mjs：--apply 在线备份补 umask 077 + chmod 0600（姊妹脚本已做，漏网）；dry-run 改 readonly 打开；busy_timeout 5000。
+- scripts/affiliate-backfill.mjs：写失败只计数不传播退出码（恒 exit 0）→ APPLY 且 writeFailed>0 时 process.exitCode=1。
+- src/app/api/unsubscribe（GET/POST）与 subscribe/confirm（GET）无限流、每请求一次查库 → 按 feed 模式加 clientIp + rateLimit 20/min，429 保留 HTML/noindex 语义；限流在查库之前。边界：RFC 8058 one-click 由邮件服务商出口 IP 发起，聚合场景可能 429，属可用性非正确性，上线后监控。
+
+### 165.5 独立 Validator 变异证伪
+
+- 三组 Validator 变异 10 次（删 3 条索引、键漂移、删 key/rel、删 chmod/readonly/exitCode/rateLimit）全部变红并逐字节恢复，SHA256 前后一致。
+- ops 域 4 项修复均无自动测试能抓住（变异后既有测试全绿）→ 出 ci-suggestions #66，建议补备份权限断言、exitCode mock 用例与限流 429 用例。
+
+### 165.6 并发会话同仓的原子提交：临时 index + commit-tree + CAS update-ref
+
+- 共享 index 三次被并发会话操作波及：我方 git add 后对方 commit 误收 16 文件（对方 reset --soft 归还）、对方重排 index 清掉我方暂存、对方在我两步操作间又前进一个提交。修法：GIT_INDEX_FILE 指向临时 index → read-tree HEAD → hash-object -w + update-index 逐文件入 → write-tree → commit-tree -p HEAD → update-ref refs/heads/master <new> <expected-old>（CAS，期望值不匹配即失败），完全不碰共享 index；schema.ts 等混合文件用只含我方 hunk 的手工 blob。
+- 硬约束：tree→commit→CAS 必须在同一个工具调用内完成（shell 状态不跨调用、HEAD 随时可能被并发前进）；提交前后都用 git log/status 现场复核。
+
+### 165.7 prettier 折行打崩源码契约
+
+- prettier --write 把 admin `<Link>` 属性折行后，契约正则 `target="_blank" rel=`（单空格）假红；改为 `target="_blank"\s+rel=` 兼容同行与跨行。经验：源码契约断言必须容忍格式化器的合法排版变化（\s+），同时仍锚定语义结构防放水。
+
+### 165.8 本地门禁与 CI 判读
+
+- 本轮 16 文件 prettier/eslint/typecheck 全绿；目标测试 perf-indexes 6/6、ui-softnav 3/3。npm test 在并发会话编辑期不可靠（首轮 1236/1237，数分钟后对方改 package.json/queries 等出现 141 用例 19 红，全部落其未提交域）→ 放行以 CI 干净 runner（同 SHA ci.yml+docker.yml 双绿）为准，符合 139.7 先例。
+
+### 165.9 残量
+
+- ING-01/02 推送通道级与用户级合并「先查后发」跨容器竞态（蓝绿双容器，触发面窄）；ING-05 official-rank-publish 跨进程 marker（文件在飞）；OPS-05 huodong-sync --apply 无 pre-apply 备份；OPS-06 health-cron ntfy 失败吞掉（deploy/ 不随 CD）；WEB-04 增量流不滤 is_ad 与首屏口径一致待产品定；SEC-01 匿名订阅偏好回显属在册「endpoint 即能力凭证」同类。
