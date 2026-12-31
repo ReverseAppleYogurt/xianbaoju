@@ -99,6 +99,16 @@ jobs:
       - name: 经验索引门禁
         run: node scripts/experience-index.mjs --check
 
+      # 2026-12-31（#67，同类事故第三次）：经验真值文档 append-only 守卫。
+      # 多会话并发已三次整章覆盖丢失（167.7 / #67：d9063f9、d9c2304、9bea5e5）。
+      # BASE..HEAD 净 diff 中两份文档的非标题删除行必须由提交信息 AppendOnly-Allow 声明；
+      # 章标题全保留、末章号不回退、建议号全保留。基线与 check-diff-scope 同源（DIFF_BASE_SHA）；
+      # 全 0/缺失时 SKIP（路径白名单与文档结构门禁仍 fail-closed 兜底）。
+      - name: 经验文档 append-only 门禁
+        run: node scripts/check-experience-append-only.mjs --base "${DIFF_BASE_SHA:-}"
+        env:
+          DIFF_BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before || '' }}
+
       # 外循环：单一入口跑完全部判定，并把每步退出码/耗时/日志落盘成 artifacts/。
       # 不再拆成多个 step —— 防止有人只重跑某一步就宣称"CI 绿"。
       - name: 外循环验证（约束 / 风格 / lint / 类型 / 单测 / 构建 / 冒烟 / 契约 / 安全 E2E）

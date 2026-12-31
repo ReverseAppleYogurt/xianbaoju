@@ -77,6 +77,12 @@ function scaffold(name, opts = {}) {
     path.join(here, "check-audit-drift.negative.mjs"),
     path.join(d, "scripts", "check-audit-drift.negative.mjs")
   );
+  // #67（2026-12-31）：check-experience-append-only.mjs 进入 trustFiles，夹具同样必须存在，
+  // 否则 gitShow(base:file) 返回 null 会被判定器 continue 跳过，负测形同虚设。
+  fs.copyFileSync(
+    path.join(here, "check-experience-append-only.mjs"),
+    path.join(d, "scripts", "check-experience-append-only.mjs")
+  );
   // 2026-12-07：deploy 脚本进入 trustFiles，夹具必须有，否则 gitShow(base:file) 返回 null 会跳过负测。
   fs.mkdirSync(path.join(d, "deploy"), { recursive: true });
   fs.copyFileSync(
@@ -810,6 +816,45 @@ runCase(
         files: [".github/workflows/security-audit.yml", "scripts/check-audit-drift.mjs"],
         approvedBy: "human",
         approvedAt: "2026-12-30",
+        expiresAt: "2027-12-31",
+      },
+    ],
+  }
+);
+
+// #67（2026-12-31）：经验文档 append-only 判定器进入 trustFiles，
+// 无审批改动必须被抓；有未过期基线审批时放行（与 #60 用例同模式）。
+runCase(
+  "信任根负向：改 check-experience-append-only.mjs 无审批被抓",
+  (d) => {
+    fs.appendFileSync(
+      path.join(d, "scripts", "check-experience-append-only.mjs"),
+      "\n// injected\n",
+      "utf8"
+    );
+  },
+  1,
+  "scripts/check-experience-append-only.mjs",
+  { noApproval: true }
+);
+
+runCase(
+  "信任根正向：check-experience-append-only.mjs 有基线审批时改动放行",
+  (d) => {
+    fs.appendFileSync(
+      path.join(d, "scripts", "check-experience-append-only.mjs"),
+      "\n// pre-approved #67 gate change\n",
+      "utf8"
+    );
+  },
+  0,
+  null,
+  {
+    approval: [
+      {
+        files: ["scripts/check-experience-append-only.mjs"],
+        approvedBy: "human",
+        approvedAt: "2026-12-31",
         expiresAt: "2027-12-31",
       },
     ],

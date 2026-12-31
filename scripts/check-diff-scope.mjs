@@ -283,6 +283,8 @@ function trustRootViolations(base, config, writable, forbidden) {
     // #60（2026-12-30 人类批准 ea848d4）：审计漂移分类判定器与负测纳入逐字比对。
     "scripts/check-audit-drift.mjs",
     "scripts/check-audit-drift.negative.mjs",
+    // #67（2026-12-31 人类批准）：经验文档 append-only 判定器纳入逐字比对。
+    "scripts/check-experience-append-only.mjs",
   ];
   for (const file of trustFiles) {
     const before = gitShow(`${base}:${file}`);
