@@ -190,6 +190,14 @@ export async function convertPendingCommentLinks(opts: {
       // ?url= 中转页不在 sourceUrls 推导的 origins 内，resolveInboundCandidates 会过滤掉它；
       // 仅把 embeddedTargetOf 解包出的内层目标交给 affiliateExtraUrls 白名单筛后再转链。
       extraUrls: [...keyToRaw.values()].map(embeddedTargetOf).filter(Boolean),
+      // 评论路径保持「评论不动」：禁用微博正文 permalink 解析（weibo.com/<uid>/<bid> 与
+      // m.weibo.cn/detail/<id>），零 SSR 请求、零推广行写入；tb/jd/pdd 商品链转链不受影响。
+      // resolveWeiboPostCandidates 对 undefined deps 会回退默认网络实现，故显式注入空桩。
+      weiboPost: {
+        fetchText: async () => ({ status: 0, text: "" }),
+        fetchNoRedirect: async () => ({ status: 0 }),
+        resolve: async () => null,
+      },
     });
   } catch {
     return 0;

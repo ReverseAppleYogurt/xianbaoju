@@ -427,3 +427,68 @@ test("静态契约：纯逻辑不 import db.ts、相对 import 显式 .ts、back
   }
   assert.equal(pkg.scripts.test.includes("tests/affiliate.test.ts"), true, "既有测试入口不得删减");
 });
+
+/* ---------------- 评论路径禁用 weiboPost 与正文路径保留 ---------------- */
+
+test("评论路径 convertAffiliateLinks opts 注入空 weiboPost resolver：permalink 零 SSR、零推广行", async () => {
+  const commentSrc = readSource("src/lib/comment-link-store.ts");
+  const callAt = commentSrc.indexOf("convertAffiliateLinks)(bodyParts.join");
+  assert.ok(callAt >= 0, "评论路径应调用 convertAffiliateLinks");
+  const optsBlock = commentSrc.slice(callAt, callAt + 1600);
+  assert.match(optsBlock, /weiboPost:\s*\{/, "评论 opts 必须显式传入 weiboPost deps");
+  assert.match(optsBlock, /fetchText:\s*async \(\) => \(\{ status: 0, text: "" \}\)/);
+  assert.match(optsBlock, /fetchNoRedirect:\s*async \(\) => \(\{ status: 0 \}\)/);
+  assert.match(optsBlock, /resolve:\s*async \(\) => null/);
+
+  jdRequests.length = 0;
+  const unexpected: string[] = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = (async () => {
+    unexpected.push("network");
+    throw new Error("评论路径不得发起网络请求");
+  }) as typeof fetch;
+  try {
+    const links = await convertAffiliateLinks(
+      `${POST_ACTIVE}\nhttps://m.weibo.cn/detail/RulMKfe1f`,
+      {
+        postId: 667112,
+        budgetMs: 500,
+        jd: { config: JD_CONFIG, transport: jdGatewayTransport },
+        weiboPost: {
+          fetchText: async () => ({ status: 0, text: "" }),
+          fetchNoRedirect: async () => ({ status: 0 }),
+          resolve: async () => null,
+        },
+      }
+    );
+    assert.deepEqual(unexpected, [], "空 resolver 不得触发默认 SSR/短链网络实现");
+    assert.equal(links.filter((l) => l.status === "converted").length, 0, "零推广行写入");
+    assert.equal(jdRequests.length, 0);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test("普通 convertAffiliateLinks 仍保留微博 permalink 解析能力（正文路径不误关）", async () => {
+  const affiliateSrc = readSource("src/lib/affiliate.ts");
+  assert.match(affiliateSrc, /extractWeiboPostLinks\(body\)/);
+  assert.match(affiliateSrc, /resolveWeiboPostCandidates\(postLinks/);
+
+  jdRequests.length = 0;
+  const ssr = ssrStub({ [POST_ACTIVE]: renderDataHtml(`<a href="${SCLICK_JD}">网页链接</a>`) });
+  const shop = shopThreeHopStub(ACTIVE_LANDING);
+  const links = await convertAffiliateLinks(`正文 ${POST_ACTIVE} 速冲`, {
+    postId: 667113,
+    jd: { config: JD_CONFIG, transport: jdGatewayTransport },
+    weiboPost: {
+      fetchText: async (url, init) =>
+        url === POST_ACTIVE ? ssr.fetchText(url, init) : shop.fetchText(url, init),
+      fetchNoRedirect: shop.fetchNoRedirect,
+    },
+  });
+  assert.equal(ssr.calls.length, 1, "正文路径仍会对 permalink 发起 1 次 SSR");
+  const converted = links.filter((l) => l.status === "converted" && l.rawUrl === POST_ACTIVE);
+  assert.equal(converted.length, 1, JSON.stringify(links));
+  assert.equal(converted[0].targetUrl, PROMO);
+  assert.equal(converted[0].provider, "jd");
+});
