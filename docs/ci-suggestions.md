@@ -1048,3 +1048,12 @@
 - 豁免风险：刻意删章（如归档重编号）需在提交信息显式声明并走人工确认；护栏只拦截「无声明的内容丢失」。
 - **当前状态**：2026-12-31 用户「按建议继续」批准落地；审批条目 852ef1c 先行入库，实现提交 12dffdc（判定器+ci.yml step+trustFiles/负测；Validator 5 次变异证伪、self-test 10/10、三事故提交复现红）；62a5da1 修正 self-test 计数格式过 check-guards 元守卫；残量：fail-open 面由既有 fail-closed 门禁兜底、cnToArabic 0-999、历史 body 改写提交今后需 AppendOnly-Allow 声明。
 - **当前状态（2026-12-31 第二次更新）**：#67 判定器落地同日发生第 4 次同类事故——并发会话 0c13ee2/87505e7 基于陈旧 blob 把 167-172 章与 #67 整块顶掉（门禁当笔拦下其自身替换，但历史性丢失靠增量 per-push diff 抓不到），由恢复提交从 b65d9c9 blob 原文纯追加复原（0 删除；因 fd579b7 已占新 167 章而重编号 168-173）；教训与门禁盲区记 BUG经验录 173.6。
+
+## #68 CI 建议单：push-via-api 陈旧 blob 覆盖已从文档蔓延到 src 代码（queries.ts 整轮丢失，master 连续三红）
+
+- 复发问题：第 5 次同类事故、第 1 次命中 src 代码（2026-12-31）。并发会话 19c544d「perf(db): 慢查询治理」基于陈旧 queries.ts blob（无 cjx8 数据保护接线、无 adslot getOfficialRankTopPicks）叠加推送，一次顶掉两轮改动：cjx8 机读出口剔除三处闸门（listPosts/listNewer/rankPosts excludeCjx8 + CJX8_SOURCE_EXCLUDE_SQL）与 adslot 站内展示位数据源。结果 master CI/Docker/E2E 三路红（Export getOfficialRankTopPicks doesn't exist），生产因仍跑 ab3c869 未受影响。
+- 已复发次数 / 涉及文件：5 次（文档 4 次 + 本次 src 1 次）；src/lib/queries.ts、所有经 Git Data API 叠加推送的会话。
+- 根因层级：流程（既有 #67 门禁 check-experience-append-only 只覆盖 BUG经验录/ci-suggestions 两份文档，src/lib/*.ts 的 push-via-api 前置基线核对形同虚设——本轮推送脚本曾按「远端 blob == 本地父版本」核对，但基线选错（本地平行历史）时该断言永不触发，等于没拦）。
+- 建议约束：① push-via-api 一律以「远端当前 blob」为合并底稿，禁止以本地平行历史的文件为 diff 基线；② 推送前断言逐文件比对「远端 blob == 预期基线 blob」（预期基线必须显式声明 sha，不得从本地推导）；③ 对 src/lib 核心库（queries/db/ingest）增加推送后 grep 断言：跨轮已知导出（如 getOfficialRankTopPicks、CJX8_SOURCE_EXCLUDE_SQL）不得因推送消失——可落成 scripts/check-remote-invariants.mjs 走 API 抓 blob 校验（新增 block 规则由人类落地）。
+- 豁免风险：有意的重构删除需提交信息显式声明被删导出清单，护栏只拦「无声明的内容丢失」。
+- **当前状态**：同日由恢复提交修复——远端 19c544d 版 queries.ts 为底稿逐字回补 cjx8 三处闸门与 adslot picks 块（perf 轮 EXISTS 计数改写原样保留），本地 tsc 0 + official-rank/queries/paging 74/74 绿后经 API 叠加推送。
