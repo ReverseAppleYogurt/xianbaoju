@@ -20,6 +20,10 @@ import { USELESS_BOT_TOKENS, USELESS_UA_PATTERNS } from "../src/lib/ai-crawler-p
 import { LIST_POSTS_MAX_PAGE } from "../src/lib/paging.ts";
 import { SITE_CORE_KEYWORDS } from "../src/lib/seo-keywords.ts";
 import {
+  OTHER_VERIFICATION_ENV,
+  buildSiteVerificationMetadata,
+} from "../src/lib/site-verification.ts";
+import {
   AI_ALLOW_GROUPS,
   AI_BENIGN_BOTS,
   AI_EDGE_BLOCK_CRAWLERS,
@@ -382,21 +386,60 @@ function behaviorChecks() {
     !llms.includes("A[B]") && !llms.includes("\u202e"),
     "采集标题写入 Markdown 前被净化"
   );
+  /* 站长验证 meta（2027-01-02）：360 / 搜狗 / 神马与既有平台共用单一映射表 */
+  const expectedVerification = {
+    "360-site-verification": "SANLIU_SITE_VERIFICATION",
+    sogou_site_verification: "SOGOU_SITE_VERIFICATION",
+    "shenma-site-verification": "SHENMA_SITE_VERIFICATION",
+  };
+  const verificationMap = Object.fromEntries(
+    OTHER_VERIFICATION_ENV.map(([envName, metaName]) => [metaName, envName])
+  );
+  const verificationBuilt = buildSiteVerificationMetadata({
+    SANLIU_SITE_VERIFICATION: "t-360",
+    SOGOU_SITE_VERIFICATION: "t-sogou",
+    SHENMA_SITE_VERIFICATION: "t-shenma",
+    BAIDU_SITE_VERIFICATION: "t-baidu",
+    BING_SITE_VERIFICATION: "t-bing",
+    GOOGLE_SITE_VERIFICATION: "t-google",
+  });
+  check(
+    "seo.verification-meta",
+    Object.entries(expectedVerification).every(([metaName, envName]) => {
+      return verificationMap[metaName] === envName && Boolean(verificationBuilt.other?.[metaName]);
+    }) &&
+      verificationBuilt.google === "t-google" &&
+      verificationBuilt.other?.["baidu-site-verification"] === "t-baidu" &&
+      verificationBuilt.other?.["msvalidate.01"] === "t-bing" &&
+      Object.keys(buildSiteVerificationMetadata({}).other ?? {}).length === 0 &&
+      buildSiteVerificationMetadata({}).google === undefined,
+    "五个 other 平台 env→meta 映射齐全（含 360-site-verification / sogou_site_verification / shenma-site-verification），未配置不输出"
+  );
 }
 
 /* ---------------- 结构断言（源码接线，无法行为化的部分） ---------------- */
 async function wiringChecks() {
-  const [layout, smoke, pkg, detailPage, constraints, sitemapIndexRoute, sitemapRoute, queries] =
-    await Promise.all([
-      source("src/app/layout.tsx"),
-      source("scripts/smoke.mjs"),
-      source("package.json"),
-      source("src/app/(site)/p/[id]/page.tsx"),
-      source("constraints.json"),
-      source("src/app/sitemap-index.xml/route.ts"),
-      source("src/app/sitemap.xml/route.ts"),
-      source("src/lib/queries.ts"),
-    ]);
+  const [
+    layout,
+    siteVerification,
+    smoke,
+    pkg,
+    detailPage,
+    constraints,
+    sitemapIndexRoute,
+    sitemapRoute,
+    queries,
+  ] = await Promise.all([
+    source("src/app/layout.tsx"),
+    source("src/lib/site-verification.ts"),
+    source("scripts/smoke.mjs"),
+    source("package.json"),
+    source("src/app/(site)/p/[id]/page.tsx"),
+    source("constraints.json"),
+    source("src/app/sitemap-index.xml/route.ts"),
+    source("src/app/sitemap.xml/route.ts"),
+    source("src/lib/queries.ts"),
+  ]);
 
   check(
     "layout.nonce",
@@ -405,10 +448,25 @@ async function wiringChecks() {
   );
   check(
     "layout.verification",
-    ["GOOGLE_SITE_VERIFICATION", "BAIDU_SITE_VERIFICATION", "BING_SITE_VERIFICATION"].every((k) =>
-      layout.includes(k)
-    ),
-    "三个站长平台验证均为配置驱动"
+    /buildSiteVerificationMetadata\(process\.env\)/.test(layout) &&
+      /Object\.keys\(verification\)\.length \? \{ verification \}/.test(layout) &&
+      [
+        "GOOGLE_SITE_VERIFICATION",
+        "BAIDU_SITE_VERIFICATION",
+        "BING_SITE_VERIFICATION",
+        "SANLIU_SITE_VERIFICATION",
+        "SOGOU_SITE_VERIFICATION",
+        "SHENMA_SITE_VERIFICATION",
+      ].every((k) => siteVerification.includes(k)) &&
+      [
+        "baidu-site-verification",
+        "msvalidate.01",
+        "360-site-verification",
+        "sogou_site_verification",
+        "shenma-site-verification",
+      ].every((m) => siteVerification.includes(m)) &&
+      !/SITE_VERIFICATION/.test(layout),
+    "站长平台验证统一走 src/lib/site-verification.ts（6 个 env、5 个 other meta），根布局不重复硬编码"
   );
   check(
     "routes.smoke-wired",

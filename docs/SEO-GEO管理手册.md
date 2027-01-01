@@ -114,6 +114,11 @@ node --experimental-strip-types scripts/seo-geo-audit.mjs --url http://127.0.0.1
 | `GOOGLE_SITE_VERIFICATION` | Google Search Console 验证 meta                                         | 无验证标签，需改用 DNS TXT 验证                      |
 | `BAIDU_SITE_VERIFICATION`  | 百度站长验证 meta                                                       | 同上                                                 |
 | `BING_SITE_VERIFICATION`   | Bing Webmaster（`msvalidate.01`）验证 meta                              | 同上                                                 |
+| `SANLIU_SITE_VERIFICATION` | 360 站长验证 meta（`360-site-verification`）                            | 同上                                                 |
+| `SOGOU_SITE_VERIFICATION`  | 搜狗站长验证 meta（`sogou_site_verification`）                          | 同上                                                 |
+| `SHENMA_SITE_VERIFICATION` | 神马搜索站长验证 meta（`shenma-site-verification`）                     | 同上                                                 |
+
+> 环境变量 → meta name 映射的单一真值源是 `src/lib/site-verification.ts`（`OTHER_VERIFICATION_ENV`），根布局 `src/app/layout.tsx` 只调 `buildSiteVerificationMetadata(process.env)`；由 `tests/seo-geo.test.ts` 与 `scripts/seo-geo-audit.mjs`（`seo.verification-meta` / `layout.verification`）双门禁锁定。2027-01-02 起生产 `.env.local` 已注入 360 / 搜狗 / 神马三项，首页 head 输出对应 meta。
 
 > `NEXT_PUBLIC_*` 是**构建期**变量，改了必须 rebuild；其余变量 restart 即可（工作区 `AGENTS.md:33`）。这是已知限制，处理建议见第 6 节 #1（建议 A/B），不要把它当成可忽略的注释。
 
@@ -498,7 +503,7 @@ CI 建议单
 - **DB 7d pageview 159751**：`search=91`、`utm=15`、`direct=157933`。`direct` 占绝对多数且含大量机器/伪装 UA 请求，**不可当作真实用户直访量**；`search` 与 `utm` 合计仅 106。
 - **`/feedback?post=` 7d 共 74915 次，其中 71141 次为爬虫**：反馈表单被爬虫高频消耗抓取预算，已由本轮代码从 robots 与 metadata 两侧收口（见 9.3）。
 - **AI 抓取与引荐倒挂**：AI 类爬虫抓取 20 万+ 详情页，但 AI 站点引荐（`sourceType="ai"`）仅 1–15 次；抓取量并不能自动转化为可引用曝光或回流。
-- **站长验证状态**：DNS TXT 为空；首页无 `google-site-verification` 与 `msvalidate.01` meta；百度文件验证路径实测 200 / 32B（文件已落盘、nginx 精确 location 生效，但尚未在百度站长后台完成验证与 sitemap 提交）。
+- **站长验证状态**：DNS TXT 为空；首页无 `google-site-verification` 与 `msvalidate.01` meta；百度文件验证路径实测 200 / 32B（文件已落盘、nginx 精确 location 生效，但尚未在百度站长后台完成验证与 sitemap 提交）。（**2027-01-02 更新**：360 / 搜狗 / 神马三项验证 meta 已由用户提供 token 并在生产 `.env.local` 配置，首页 head 输出 `360-site-verification`、`sogou_site_verification`、`shenma-site-verification`；映射单一真值源 `src/lib/site-verification.ts`。）
 - **归因结论**：与 `docs/BUG经验录.md` 第五十九章一致——技术可抓取性是必要条件但非充分条件；当前瓶颈是「**从未在站长平台验证并主动提交 sitemap + 新站考察期 + 真实外链与自然搜索需求不足**」，不是 robots/meta/SSR/sitemap 实现故障，不应回头重写已就绪的 SEO/GEO 主体。
 
 ### 9.2 技术面已就绪 vs 人类必须完成的站长平台动作
@@ -522,11 +527,11 @@ CI 建议单
 | **百度站长** | 文件验证优先：`/var/www/verification/baidu_verify_*.html` 已 200 / 32B（**无 DNS TXT 可用**）；或 HTML 标签验证：在 `.env.local` 配 `BAIDU_SITE_VERIFICATION` 后输出 `baidu-site-verification` meta（restart 生效，无需 rebuild） | 后台完成验证 → 开启**普通收录**（手动提交 + 可按需开自动提交/API）→ 提交 `https://xianbaoju.com/sitemap-index.xml`；对应 7d 中 `m.baidu.com` 433 条的主要增量来源 |
 | **Bing Webmaster** | **单独添加 DNS TXT 记录**（不与百度/Google 共用；如改用 meta 则配 `BING_SITE_VERIFICATION` 输出 `msvalidate.01`） | 验证通过后提交同一 `https://xianbaoju.com/sitemap-index.xml`；Bing 索引是 Copilot / ChatGPT 搜索曝光的上游入口（对应 `bing` 110 条） |
 | **Google Search Console** | DNS TXT 或 meta（配 `GOOGLE_SITE_VERIFICATION` 输出 `google-site-verification`，当前首页无该 meta） | 验证通过后提交同一 sitemap；注意 `Google-Extended` / `Applebot-Extended` 仅是训练 opt-out token，不影响 `Googlebot` 收录（对应 `google` 4 条） |
-| **搜狗 / 360 站长** | 按平台要求放验证文件或 HTML meta | 验证后提交同一 `https://xianbaoju.com/sitemap-index.xml`；中文搜索补充入口 |
-| **神马搜索** | 不单独做验证 | 依赖百度收录导入，先完成百度普通收录与 sitemap 提交，再观察神马侧同步 |
+| **搜狗 / 360 站长** | 已在 `.env.local` 配 `SANLIU_SITE_VERIFICATION`（`360-site-verification`）与 `SOGOU_SITE_VERIFICATION`（`sogou_site_verification`），首页 head 输出；在各自站长后台点「HTML 标签验证」 | 验证通过后提交同一 `https://xianbaoju.com/sitemap-index.xml`；中文搜索补充入口 |
+| **神马搜索** | 已在 `.env.local` 配 `SHENMA_SITE_VERIFICATION`（`shenma-site-verification`），首页 head 输出；在神马站长后台点「HTML 标签验证」 | 验证通过后提交同一 `https://xianbaoju.com/sitemap-index.xml`，并观察神马侧同步 |
 | **新站考察期与外链建设（持续运营）** | 无平台验证项 | 搜索引擎对新站有考察期；需持续产出真实可引用内容、建设自然外部链接与真实分享回流（勿刷量/伪装 UA），按周观察站长平台索引覆盖率、抓取频次、真实搜索点击与 AI 引荐数 |
 
-> 操作约束：① 三个验证 meta 均为配置驱动（`src/app/layout.tsx`），不配就不输出；`NEXT_PUBLIC_*` 为构建期变量，改动需 rebuild，普通验证变量 restart 即可。② **线上 nginx 与 `deploy/nginx.conf` 模板已漂移，绝不可为加验证 location 重跑 `deploy/setup-server.sh`**，会覆盖 `root.txt` 与百度验证文件等精确规则；先备份 `/etc/nginx/sites-available/xianbaoju`，照抄 `location = /文件名 { root /var/www/verification; }`，`nginx -t` PASS 后再 reload（第五十九章 59.3、ci-suggestions #47 / BUG经验录 52.5）。③ 提交入口统一为 `https://xianbaoju.com/sitemap-index.xml`（内部已列主表与分片；robots 同时声明主表 + 索引双入口）。
+> 操作约束：① 站长验证 meta 均为配置驱动（真值源 `src/lib/site-verification.ts`，根布局 `src/app/layout.tsx` 调用；6 个 env = `GOOGLE_SITE_VERIFICATION` + 5 个 `other` 平台），不配就不输出；新增平台只改真值源映射表 + §4.2 表并同步 `tests/seo-geo.test.ts` / `scripts/seo-geo-audit.mjs`。`NEXT_PUBLIC_*` 为构建期变量，改动需 rebuild，普通验证变量 restart 即可。② **线上 nginx 与 `deploy/nginx.conf` 模板已漂移，绝不可为加验证 location 重跑 `deploy/setup-server.sh`**，会覆盖 `root.txt` 与百度验证文件等精确规则；先备份 `/etc/nginx/sites-available/xianbaoju`，照抄 `location = /文件名 { root /var/www/verification; }`，`nginx -t` PASS 后再 reload（第五十九章 59.3、ci-suggestions #47 / BUG经验录 52.5）。③ 提交入口统一为 `https://xianbaoju.com/sitemap-index.xml`（内部已列主表与分片；robots 同时声明主表 + 索引双入口）。
 
 ### 9.3 本轮代码改动口径（2026-12-27，已落地行为）
 

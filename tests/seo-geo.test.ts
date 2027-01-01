@@ -47,6 +47,10 @@ import {
   xmlEscape,
 } from "../src/lib/seo-geo.ts";
 import { junkEdgeBlockRegexSource } from "../src/lib/ai-crawler-policy.ts";
+import {
+  OTHER_VERIFICATION_ENV,
+  buildSiteVerificationMetadata,
+} from "../src/lib/site-verification.ts";
 
 const SITE = "https://xianbaoju.com";
 
@@ -933,4 +937,53 @@ test("USELESS_UA_PATTERNS pattern4：不命中含 like Gecko 的 HeadlessChrome�
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159";
   assert.equal(pattern4.test(e2eUa), false, "含 like Gecko 的 HeadlessChrome 不得被 pattern4 命中");
   assert.equal(pattern4.test(e2eUa.replace(" Edg/159", "")), false, "去掉 Edg 后缀同样豁免");
+});
+
+test("站长验证 meta：env→meta name 映射覆盖 360/搜狗/神马，未配置不输出", () => {
+  const metaNames = Object.fromEntries(OTHER_VERIFICATION_ENV);
+  assert.equal(metaNames.BAIDU_SITE_VERIFICATION, "baidu-site-verification");
+  assert.equal(metaNames.BING_SITE_VERIFICATION, "msvalidate.01");
+  assert.equal(metaNames.SANLIU_SITE_VERIFICATION, "360-site-verification");
+  assert.equal(metaNames.SOGOU_SITE_VERIFICATION, "sogou_site_verification");
+  assert.equal(metaNames.SHENMA_SITE_VERIFICATION, "shenma-site-verification");
+
+  const built = buildSiteVerificationMetadata({
+    SANLIU_SITE_VERIFICATION: "4742b95f512ca833ee9acd059a443c35",
+    SOGOU_SITE_VERIFICATION: "gx1evPAi0c",
+    SHENMA_SITE_VERIFICATION: "f4034f4e2ecae6a57d708255542ec2f6_1798820717",
+  });
+  assert.equal(built.google, undefined);
+  assert.deepEqual(built.other, {
+    "360-site-verification": "4742b95f512ca833ee9acd059a443c35",
+    sogou_site_verification: "gx1evPAi0c",
+    "shenma-site-verification": "f4034f4e2ecae6a57d708255542ec2f6_1798820717",
+  });
+
+  // 空值 / 纯空白不输出（避免占位 token 上线）；google 走独立的 verification.google
+  assert.deepEqual(buildSiteVerificationMetadata({ SANLIU_SITE_VERIFICATION: "  " }), {});
+  assert.deepEqual(buildSiteVerificationMetadata({}), {});
+  assert.equal(
+    buildSiteVerificationMetadata({ GOOGLE_SITE_VERIFICATION: " g-token " }).google,
+    "g-token"
+  );
+  assert.deepEqual(buildSiteVerificationMetadata({ SOGOU_SITE_VERIFICATION: "" }), {});
+});
+
+test("根布局接入 buildSiteVerificationMetadata，env→meta 映射不在 layout 重复硬编码", () => {
+  const layout = readFileSync(new URL("../src/app/layout.tsx", import.meta.url), "utf8");
+  assert.match(
+    layout,
+    /import \{ buildSiteVerificationMetadata \} from "@\/lib\/site-verification"/
+  );
+  assert.match(layout, /const verification = buildSiteVerificationMetadata\(process\.env\)/);
+  assert.match(
+    layout,
+    /\.\.\.\(Object\.keys\(verification\)\.length \? \{ verification \} : \{\}\)/
+  );
+  assert.doesNotMatch(
+    layout,
+    /BAIDU_SITE_VERIFICATION|BING_SITE_VERIFICATION|GOOGLE_SITE_VERIFICATION|SANLIU_SITE_VERIFICATION|SOGOU_SITE_VERIFICATION|SHENMA_SITE_VERIFICATION/,
+    "验证 env 只在 src/lib/site-verification.ts 单一真值源里声明"
+  );
+  assert.doesNotMatch(layout, /baidu-site-verification|msvalidate\.01/, "meta name 同理不得散落");
 });
