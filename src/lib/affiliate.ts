@@ -45,6 +45,8 @@ import {
 } from "./inbound-links.ts";
 import { isWeiboShopUrl, resolveWeiboShopLink } from "./weibo-shop.ts";
 import type { WeiboShopFetchNoRedirect, WeiboShopFetchText } from "./weibo-shop.ts";
+import { extractWeiboPostLinks, resolveWeiboPostCandidates } from "./weibo-post-link.ts";
+import type { WeiboPostResolve } from "./weibo-post-link.ts";
 
 export type AffiliateProvider = "jd" | "pdd" | "tb";
 
@@ -112,6 +114,17 @@ export type AffiliateDeps = {
     | {
         fetchNoRedirect?: WeiboShopFetchNoRedirect | undefined;
         fetchText?: WeiboShopFetchText | undefined;
+      }
+    | undefined;
+  /**
+   * 微博正文 permalink（weibo.com/<uid>/<bid> / m.weibo.cn/detail/<id>）解析的 fetch 注入口
+   * （测试 stub 用）。只服务京东活动落地转链，正文无 permalink 时零请求。
+   */
+  weiboPost?:
+    | {
+        fetchNoRedirect?: WeiboShopFetchNoRedirect | undefined;
+        fetchText?: WeiboShopFetchText | undefined;
+        resolve?: WeiboPostResolve | undefined;
       }
     | undefined;
 };
@@ -538,12 +551,27 @@ export async function convertAffiliateLinks(
     }
   }
   // 微博商城链接 → 京东落地页：只在京东已配置时解析（只服务京东转链），计入整轮预算。
-  let weiboLandings = new Map<string, string>(); // 京东落地 URL -> 微博商城原链
+  let weiboLandings = new Map<string, string>(); // 京东落地 URL -> 微博原链（商城链 / 正文 permalink）
   if (jdConfig) {
     try {
       weiboLandings = await resolveWeiboShopCandidates(body, deadline, opts.weiboShop);
     } catch {
       weiboLandings = new Map();
+    }
+    try {
+      const postLinks = extractWeiboPostLinks(body);
+      if (postLinks.length) {
+        const postLandings = await resolveWeiboPostCandidates(postLinks, {
+          deadline,
+          ...(opts.weiboPost ?? {}),
+          signal: AbortSignal.timeout(Math.max(50, deadline - Date.now())),
+        });
+        for (const [landing, permalink] of postLandings.landings) {
+          weiboLandings.set(landing, permalink);
+        }
+      }
+    } catch {
+      // 正文 permalink 解析失败不影响既有微博商城链与其余 provider
     }
   }
   // landingKey(归一化) -> 微博商城原链：京东转链结果按它把 raw_url 重映射成微博原链
