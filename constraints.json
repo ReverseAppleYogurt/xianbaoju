@@ -4,7 +4,12 @@
   "owner": "human",
   "note": "本文件的 rules 数组只允许人类修改。AI 只能读取并遵守；发现规则不合理时输出建议，不得自行放宽或删除。trustLadder 阶段评定与本次授权例外见下方 authorization。",
   "trustLadder": {
-    "levels": ["L0 人工全审", "L1 抽样审", "L2 只审证据", "L3 自动合并"],
+    "levels": [
+      "L0 人工全审",
+      "L1 抽样审",
+      "L2 只审证据",
+      "L3 自动合并"
+    ],
     "stage": "L1",
     "stageName": "抽样审（AI 自证放行）",
     "assessedAt": "2026-11-10",
@@ -54,9 +59,26 @@
     "regressTo": "出现任意一次「CI 绿但线上或回归出错」，立刻回退 L0，并输出一条 CI 建议单；新增 block 规则由人类落地。"
   },
   "scan": {
-    "include": ["src", "scripts", "tests", "tools"],
-    "exclude": ["node_modules", ".next", "data", "artifacts", "test-results", "playwright-report"],
-    "extensions": [".ts", ".tsx", ".mjs", ".js"]
+    "include": [
+      "src",
+      "scripts",
+      "tests",
+      "tools"
+    ],
+    "exclude": [
+      "node_modules",
+      ".next",
+      "data",
+      "artifacts",
+      "test-results",
+      "playwright-report"
+    ],
+    "extensions": [
+      ".ts",
+      ".tsx",
+      ".mjs",
+      ".js"
+    ]
   },
   "agentPathScope": {
     "note": "Agent 读取范围（上下文预算边界）+ 改动路径白名单（CI 强制）。2026-11-22 按用户明确授权由 AI 新增，rules 数组与检查严格度未改动。recommended/forbidden 管读，writeAllow 管写（scripts/check-diff-scope.mjs 在 CI 独立门禁里执行，不进 verify 的 14 步）；白名单默认拒绝未列出的根目录新文件。禁读路径若确实需要读取内容，必须先说明理由并取得人类同意，不要用「临时 grep 一下」绕过。",
@@ -119,7 +141,10 @@
     ],
     "trustRootApprovals": [
       {
-        "files": ["scripts/check-diff-scope.mjs", "scripts/check-diff-scope.negative.mjs"],
+        "files": [
+          "scripts/check-diff-scope.mjs",
+          "scripts/check-diff-scope.negative.mjs"
+        ],
         "approvedBy": "human",
         "approvedAt": "2026-11-23",
         "expiresAt": "2027-12-31",
@@ -129,7 +154,10 @@
         "source": "用户 2026-11-22「都授权给你，按建议执行」；本轮 CI 红的必要修复。审批条目先合并、判定器改动后合并，禁止同 PR 自批"
       },
       {
-        "files": ["scripts/check-diff-scope.mjs", "scripts/check-diff-scope.negative.mjs"],
+        "files": [
+          "scripts/check-diff-scope.mjs",
+          "scripts/check-diff-scope.negative.mjs"
+        ],
         "approvedBy": "human",
         "approvedAt": "2026-11-24",
         "expiresAt": "2027-12-31",
@@ -139,7 +167,10 @@
         "source": "用户 2026-11-24「按建议继续，批准按建议放行」；批准 ci-suggestions #34。审批条目先单独合并，判定器改动后合并，禁止同 PR 自批。"
       },
       {
-        "files": ["scripts/check-diff-scope.mjs", "scripts/check-diff-scope.negative.mjs"],
+        "files": [
+          "scripts/check-diff-scope.mjs",
+          "scripts/check-diff-scope.negative.mjs"
+        ],
         "approvedBy": "human",
         "approvedAt": "2026-11-24",
         "expiresAt": "2027-12-31",
@@ -149,7 +180,10 @@
         "source": "用户 2026-11-24 治理裁定「批准新审批后修复（推荐）」；对应 ci-suggestions #36。"
       },
       {
-        "files": ["scripts/check-constraints.mjs", "scripts/check-constraints.negative.mjs"],
+        "files": [
+          "scripts/check-constraints.mjs",
+          "scripts/check-constraints.negative.mjs"
+        ],
         "approvedBy": "human",
         "approvedAt": "2026-11-26",
         "expiresAt": "2027-12-31",
@@ -159,7 +193,10 @@
         "source": "用户 2026-11-26「其他全部按建议继续其他待办，包括需要我放行的，继续完成方案」；审批条目先单独合并，判定器改动后合并，禁止同 PR 自批。"
       },
       {
-        "files": ["scripts/check-diff-scope.mjs", "scripts/check-diff-scope.negative.mjs"],
+        "files": [
+          "scripts/check-diff-scope.mjs",
+          "scripts/check-diff-scope.negative.mjs"
+        ],
         "approvedBy": "human",
         "approvedAt": "2026-11-28",
         "expiresAt": "2027-12-31",
@@ -321,7 +358,10 @@
         "source": "用户 2026-12-07「推荐是否影响 github 的使用，不影响就授权按建议多agent完成」明确授权；审批条目先单独提交并推送，判定器/工作流/部署脚本改动后提交，禁止同一提交自批。"
       },
       {
-        "files": [".github/workflows/ci.yml", ".github/workflows/security-audit.yml"],
+        "files": [
+          ".github/workflows/ci.yml",
+          ".github/workflows/security-audit.yml"
+        ],
         "approvedBy": "human",
         "approvedAt": "2026-12-10",
         "expiresAt": "2027-06-30",
@@ -396,7 +436,10 @@
         "source": "用户 2026-12-30 对 #60 结构性方案批准请求回复「批准」；审批条目先单独提交并推送，判定器/工作流改动后提交，禁止同一提交自批。"
       },
       {
-        "files": ["scripts/check-constraints.mjs", "scripts/check-constraints.negative.mjs"],
+        "files": [
+          "scripts/check-constraints.mjs",
+          "scripts/check-constraints.negative.mjs"
+        ],
         "approvedBy": "human",
         "approvedAt": "2026-12-31",
         "expiresAt": "2027-12-31",
@@ -428,6 +471,16 @@
         "expiresAt": "2027-12-31",
         "reason": "#67（同类事故第三次，BUG经验录 167.7 / docs/ci-suggestions.md #67）：新增只读判定 scripts/check-experience-append-only.mjs（含 --self-test 可证伪负测）——BASE..HEAD 净 diff 中 docs/BUG经验录.md 与 docs/ci-suggestions.md 的非标题删除行必须由提交信息 AppendOnly-Allow 显式声明；BUG经验录 章标题全保留、末章号不回退；ci-suggestions #N 全保留。作为独立 step 接入 ci.yml（置于经验索引门禁之后、外循环验证之前，不动 CI_ANCHORS 与 gateBlock 安全模板）；新判定器纳入 check-diff-scope 的 trustFiles 逐字比对并补负测。只新增/加强门禁，不改 rules 数组、tests 既有断言或检查严格度。",
         "source": "用户 2026-12-31 对 #67 落地请求回复「按建议继续」；审批条目先单独提交并推送，判定器/工作流改动后提交，禁止同一提交自批。"
+      },
+      {
+        "files": [
+          "scripts/check-diff-scope.negative.mjs"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2027-01-01",
+        "expiresAt": "2027-12-31",
+        "reason": "跨年后负测审批夹具 expiresAt 硬编码 2026-12-31 过期，导致 check-diff-scope.mjs 负测「基线有效审批覆盖时改动放行」52/54 失败、全仓 CI 红灯；仅将 3 处夹具 expiresAt 改为 2027-12-31，不放宽任何断言与 rules。",
+        "source": "用户 2027-01-01 在 AskUserQuestion「批准修改（推荐）」明确批准信任根修改；审批条目先单独合并，判定器改动后合并，禁止同提交自批"
       }
     ],
     "mustExist": [
@@ -451,7 +504,11 @@
       "title": "FTS4 没有 bm25()",
       "why": "官方 sqlite wasm 只编了 FTS3/FTS4，SQL 里写 bm25() 会运行时报 no such function；类型检查和单测都发现不了。",
       "instead": "用 matchinfo(t,'pcnalx') 取命中数据，在 src/lib/fts.ts 里自算 BM25，并通过自定义函数 fts_rank() 交给 SQL 排序。",
-      "files": ["src/**/*.ts", "src/**/*.tsx", "scripts/**/*.mjs"],
+      "files": [
+        "src/**/*.ts",
+        "src/**/*.tsx",
+        "scripts/**/*.mjs"
+      ],
       "allowFiles": [],
       "pattern": "(?:select|order\\s+by)[^;\\n]*\\bbm25\\s*\\(",
       "flags": "i"
@@ -463,7 +520,11 @@
       "title": "禁止新增 sql.js 依赖（数据层已迁 better-sqlite3）",
       "why": "sql.js 是全内存 wasm，db.export() 落盘是「关库→读文件→重开库」，会丢自定义函数与 WAL 语义，是上一轮 cjk_tokens/fts_rank 丢失的根因。",
       "instead": "统一走 src/lib/db.ts 的 better-sqlite3 连接（WAL）；确需兼容旧代码时复用现有 6 个存量文件。",
-      "files": ["src/**/*.ts", "src/**/*.tsx", "scripts/**/*.mjs"],
+      "files": [
+        "src/**/*.ts",
+        "src/**/*.tsx",
+        "scripts/**/*.mjs"
+      ],
       "allowFiles": [
         "src/lib/db.ts",
         "src/lib/fts.ts",
@@ -483,7 +544,10 @@
       "title": "图床域名必须走白名单",
       "why": "next/image 的 optimizer 由服务器发起请求，放通任意域名等于把站点变成 SSRF 代理；组件直接引用未登记图床会整页 400 破图。",
       "instead": "域名加进 src/lib/image-hosts.ts 的 IMAGE_HOSTS（单一来源，next.config 由它生成），组件侧用 canOptimize() 判断，未知域名回退原生 img 并带 onError。",
-      "files": ["src/**/*.ts", "src/**/*.tsx"],
+      "files": [
+        "src/**/*.ts",
+        "src/**/*.tsx"
+      ],
       "allowFiles": [],
       "pattern": "https?://[a-z0-9.-]+/[^\\s\"')]*\\.(?:jpg|jpeg|png|webp|gif)",
       "flags": "i",
@@ -496,7 +560,10 @@
       "title": "密钥不得进入 NEXT_PUBLIC_*",
       "why": "NEXT_PUBLIC_ 前缀的变量会被内联进客户端 bundle，WORKER_TOKEN / AI_API_KEY / VAPID 私钥一旦进来等于公开泄露。",
       "instead": "只在服务端 Route Handler / Server Action 中读取 process.env，客户端通过 API 间接调用。",
-      "files": ["src/**/*.ts", "src/**/*.tsx"],
+      "files": [
+        "src/**/*.ts",
+        "src/**/*.tsx"
+      ],
       "allowFiles": [],
       "pattern": "NEXT_PUBLIC_[A-Z0-9_]*(SECRET|TOKEN|PASSWORD|PRIVATE|API_KEY)"
     },
@@ -507,8 +574,13 @@
       "title": "cjx8.com 抓取源冻结，不再新增",
       "why": "cjx8 robots.txt 明令封禁 AI 爬虫，详情页有 WAF 人机校验，长期抓取有技术与法律风险；它不是可依赖的上游。",
       "instead": "新增源优先授权 API / RSS；确需补量只保留标题+链接，并按 docs 的合规要求逐步迁移。",
-      "files": ["src/**/*.ts", "src/**/*.tsx"],
-      "allowFiles": ["src/lib/defaults.ts"],
+      "files": [
+        "src/**/*.ts",
+        "src/**/*.tsx"
+      ],
+      "allowFiles": [
+        "src/lib/defaults.ts"
+      ],
       "pattern": "cjx8\\.com"
     },
     {
