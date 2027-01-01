@@ -8883,3 +8883,36 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - better-sqlite3 的 `EXPLAIN QUERY PLAN` 同样必须绑定全部占位符参数（`.all()` 零参会报 Too few）；探针 SQL 写成字面 `LIMIT 20` 却仍传 3 个参数会报 Too many parameter values——先数占位符再传参（`sql.match(/\?/g)` 自检最快）。
 - `docker exec` 非 sudo 会撞 docker.sock 权限；容器内探针文件用完必须删（本轮 probe-after/probe-after2/probe-mini 均已清理）。
 
+## 一百八十一、统计分析页时段面板搬家 + 非用户登录时段点击统计 + 平铺排版：新测试登记与弱断言变异逃逸（2027-01-01 用户指令「登录时段分布放到最底，加一个非用户登录时段点击统计，所有统计面板平铺整个页面」）
+
+### 181.1 起因与终态
+- 用户看后台「登录时段分布」面板（24 小时全 0 的示例），要求：① 该面板放到页面最底；② 加一个非用户登录时段点击统计；③ 所有统计面板重新排版、平铺整个页面方便查看（原布局 15+ 块面板单列竖排成一屏一屏的纵向长页）。
+- 终态：实现提交 **2eccfae7470601f61ca90f3cf630d573352c740c**（7 文件 +494/-292，基线 origin/master 09d11a1）。五路同 SHA 全 success：CI 53122723790 / Docker 53122723741 / E2E 53122724317 / Security audit 53122723716 / CD 53123045774。生产 .deploy-anchor HEAD=2eccfae… DEPLOYED_AT_UTC=2027-01-01T10:11:58Z SOURCE=cd-…；active 容器 ciying-web（127.0.0.1:3000），容器内 stat.ts 含 statClickHours、analytics page.tsx 含「非用户登录时段点击统计」，127.0.0.1 的 http/https /api/health 均 200。
+- 内循环证据（干净 worktree xbj-analytics-layout，origin/master 基线）：typecheck/lint/prettier/check-test-coverage exit 0，npm test 全量 **1367/1367**（pretest 子套件 250/250）。证据包 20261012125003/artifacts/analytics-layout-20270101/（evidence.md、test-full-final.log、validator-verdict.md、page-diff/full-diff、remote-runs 查询脚本）。契约 artifacts/agent-tasks/analytics-layout-20270101/{c1,v1}.json：c1=done、v1=validated，validate-agent-task.mjs --dir failed=0。
+
+### 181.2 口径与设计（复用者照此）
+- 「非用户登录时段」可操作定义：**该小时 0 次站点登录/注册成功事件**。新增面板标题「非用户登录时段点击统计（近 7 天）」，展示全部 24 小时转链点击，对 0 登录的小时在 hint 标「无登录」，读者一眼对照左侧登录时段看出「有点击但无登录」的凌晨窗口（自动化点击可疑信号）。这样比只列出无登录小时的子集信息更全（被「登录多、点击也多」的时段也能同框比较）。
+- 数据层：`statClickHours(days=7)`（src/lib/stat.ts）与 `statLoginHours` 同窗口（stampMinutesAgo(window*24*60)）、同 substr(created_at,12,2) 分桶、同补零 24 桶与「warn 后返回零值不 500」兜底；**差异在 path 过滤**：登录面板必须排除 path<>'/admin/login'（ADMIN_LOGIN_PATH，防后台登录污染），而转链 click 恒为公网访客行为、不会出现后台登录路径，无需该条件（但因此也不要给 click 加 visitor 去重——口径是点击次数不是人数，valueLabel 写「转链点击次数（按小时）」）。
+- 位置与排版：登录面板与新增面板并排放在**趋势四个 TrendSection 之后**的第二个 .analytics-grid 里（即页面最底）；上方面板全部包进第一个 .analytics-grid（宽屏两列 repeat(2, minmax(0, 1fr))、gap 26px、align-items:start，≤1000px 回落 1fr）。来源分布（ShareBar 横向占比条）、今日地域分布（内联 SVG 地图）、停留质量与退出页（内部自带 4 卡 admin-grid）三块加 .analytics-span-2（grid-column: 1 / -1）整行铺，避免窄半格挤压。趋势 TrendSection 在网格外保持整行与原有内联样式。
+- 后台/统计类面板纯排版改动也涉及 JSX 移动整块代码，注意页面顶部 Promise.all 解构顺序与入参数组下标必须同步（先加解构项再加函数调用，错位会让后续所有解构整体错位且 TS 不报错——本次按类型同名解构避免下标耦合，仍建议逐项检查）。
+
+### 181.3 坑一：新增测试文件未登记 package.json 清单，CI 固定清单根本不跑它
+- node --test tests/xxx.test.ts 本地手动跑能绿，但本仓 npm test 是**硬编码文件清单**，且 scripts/check-test-coverage.mjs 校验每个 tests/*.test.ts 都可达。首轮漏把 tests/analytics-layout.test.ts 加进 package.json 的 test 脚本：本地全量 npm test 绿，check-test-coverage.mjs exit=1（「不可达: tests/analytics-layout.test.ts」），npm run verify 门禁会拦，CI 固定清单也永不执行这条新护栏。
+- 守则：新增任何 tests/*.test.ts，第一件事登记进 package.json test 脚本清单（纯函数/DB 单测进 test，带副作用 import 或被并发限定的按仓内既有分类进 pretest）；验收命令里固定跑 node scripts/check-test-coverage.mjs 看退出码，不能只看 npm test 绿。
+
+### 181.4 坑二：源码契约断言写宽 → 被说明文案/同名 CSS 块「假绿」，变异删真逻辑照样过（Validator 抓出）
+- 两处典型过宽正则：① 断言新面板有「无登录」标注写成 `/无登录/`——页面说明文字「标注「无登录」的小时…」本身就含这个词，变异整行删掉 hint 判定逻辑后测试仍绿（M2）；② 断言网格存在写成 `/.analytics-grid\s*\{/`——@media 查询块里的 .analytics-grid 同样匹配，把基础规则的 repeat(2,…) 改成 1fr 或删掉基础块仍绿（M3）。
+- 收紧口径（复审三变异 M1'/M2'/M3' 全红验证）：① 锚定实现代码判定行本体，如 `/hint: \(loginCountByHour\.get\(h\.hour\) \?\? 0\) === 0 \? "无登录" : ""/`（注意先做 prettier 格式化再写正则，锚点要跟格式化后的换行/括号一致）；② CSS 断言锚定「选择器 + 声明块关键值 + 所在作用域」：基础规则必须含 `display: grid;\s*grid-template-columns: repeat(2, minmax(0, 1fr));`，媒体查询断言整个 @media 块结构（含收尾花括号），让「基础规则被删」和「列数退化」两种变异都红。
+- 可迁移判据（下沉护栏的写法）：源码契约测试的正则**禁止用中文文案词或裸选择器名**作为功能存在性证据，必须锚「可执行语句/配置键值」；新写护栏后必须做一次「删掉被保护逻辑」的变异确认变红再交付。本轮正是 Validator 与 Coder 分离拦下了「实现+自测自洽但护栏无效」的假绿（首轮 verdict=fail 揪出 3 点，复审 pass）。
+
+### 181.5 环境与并发工作区坑（本次实测复现）
+- **主 checkout 又是多会话脏树且本地 HEAD 落后**：跑全量 npm test 报 tests/migrations-expiry.test.ts 找不到 tests/cjx8-source-guard.test.ts（后者被其他会话删除但前者未同步）→ 环境假红，与本轮无关。守则：验收一律在 origin/master 拉干净 worktree（git worktree add --detach origin/master），node_modules 用目录 Junction 指向主仓免重装（worktree 内首次全量 npm test 约几分钟）；把主树的改动复制到干净基线前，先对 origin/master 版本做 diff，确认增量恰好只有本次改动（防主树旧版整文件覆盖并发会话改动，即 167.7 陈旧 blob 教训）。
+- **外包布局容器触发大面积缩进重排**：把 15 个顶层 panel 包进一层 div 后，JSX 内层统一缩进 +2，prettier 归一后 page.tsx diff 达 +326/-291（占全提交绝大多数行），但实质逻辑只有新增查询与新面板。证据里写明「主体为包裹网格引起的缩进重排」，避免后人误判为大范围重写；prettier --check 未动过的远端原版必须通过再跑 --write，若原版自身不过 --check 说明环境/版本错配，立即停手排查而非重写全文。
+- **GitHub Actions 轮询 head_sha 必须传 40 位完整 SHA**：首轮脚本用短 SHA（'2eccfae'）查 /actions/runs?head_sha=... 恒返回 0 条，脚本空循环 40 分钟才超时退出（exit≠0），实际 CI 早已全部 success。查 run 时先 git rev-parse HEAD 取完整 SHA；PS5.1 的 Invoke-RestMethod 直连 api.github.com 偶发「从传输流收到意外的 EOF」，改用 node fetch + 有限重试，PS 里调 npm 用 npm.cmd（npm.ps1 被执行策略拒绝）。
+- **中文文件读写别走 PS 重定向**：`git show origin/master:docs/BUG经验录.md > file` 在 PS5.1 会写成 UTF-16（grep 中文标题 0 命中），改用 node execFileSync（带 -c core.quotepath=false）拿 Buffer 再 writeFileSync，中文路径不经 PowerShell 字符串层二次编码。
+
+### 181.6 持续护栏落点
+- tests/analytics-layout.test.ts（3 条源码契约，已登记进 CI 固定 npm test 清单）：登录时段面板必须在趋势区块之后且非用户登录时段点击统计同处最底；新面板数据链（statClickHours 导入与调用、loginCountByHour Map、0 登录标注判定行本体、独立 valueLabel）齐全；页面有 analytics-grid 与 ≥3 处 analytics-span-2、网格面板不带旧内联 marginBottom、CSS 两列声明/span-2 整行/窄屏单列媒体块齐全；statClickHours 的 kind='click'、24 桶补零、失败兜底在源码中存在。上述任一回归都会被 CI 直接拦红。
+- tests/stat.test.ts 新增 statClickHours 往返用例：固定墙钟注入 click 原始行验证 UTC→站点墙钟桶位（16:15→00 时桶、02:00→10 时桶）、24 桶补零、与登录时段互不混桶。
+- docs/features/admin.md「统计维度」节同步了上述口径；下次若要加「登录高峰时段」以外的维度，沿用 statLoginHours/statClickHours 的同窗口模板并同时登记测试清单。
+
