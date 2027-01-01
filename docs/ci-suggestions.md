@@ -1074,3 +1074,12 @@
 - **#66**：`tests/behavior-hardening.test.ts` 三条行为锚（备份 0600 / affiliate-backfill 写失败 exit 1 / unsubscribe 与 subscribe-confirm 限流 429）经 `tests/migrations-expiry.test.ts` side-effect import 挂载，零 package.json 改动。
 - **#69**：③ `check-test-coverage.mjs` 已独立接入 ci.yml（CI_ANCHORS 之外）；① 夹具日期动态化、② append-only `--` 删除行补严、④ setup-server cron 补齐、⑤ #62 pretest 扩面、⑥ R1 cd-evidence 审批文案勘误均属信任根或文档，草案见 A1–A4 / B3。
 - **B1**（新登记）：`/api/rank` 非法 window 400 与既有 `tests/api-contract.test.ts:247-252` 断言 200 回退 1h 冲突，按铁律不放宽既有断言已 revert，待人类裁定 API 契约（见审批草案 B1）。
+
+## #70 CI 建议单：append-only 标题豁免集与文档结构门禁均不识别阿拉伯数字章号，手误标题被静默忽略且修正时误报非标题删除（2027-01-01，AI 提）
+
+- 复发问题：第 1 次（汇总建单）。2027-01-01 推送第 185 章时推送脚本把章号误写成阿拉伯数字 `## 109、`（小节 `### 109.1`–`109.5`）：① `check-docs-structure.mjs` 的 `buglog-chapters` 用中文数字章号正则，静默跳过该标题报「174 章唯一且递增」，只有 `buglog-subsections` 报「小节 109.1 不属于当前第 184 章」才暴露；② `check-experience-append-only.mjs` 的标题豁免集 `CHAPTER_RE` 同样只认中文数字，修正提交把 `## 109、` 改为 `## 一百八十五、` 时该行被计为「非标题删除 1 行、声明 0」而 CI 红（正文零改动）。
+- 已复发次数 / 涉及文件：1 次；scripts/check-experience-append-only.mjs（`CHAPTER_RE` 标题豁免集）、scripts/check-docs-structure.mjs（`buglog-chapters` 静默忽略非中文章号标题）。
+- 根因层级：门禁（两处判定对「格式非法的章标题」均按「不存在」处理而非 fail-closed；修正手误标题反而触发 delete 判定，没有对「阿拉伯数字章号」的单列告警或兼容）。
+- 建议约束：① `check-docs-structure.mjs` 的 `buglog-chapters` 对 `^##\s+\d+[、.章]` 的章级标题直接 FAIL（报「章号须用中文数字」），不得静默忽略；② `check-experience-append-only.mjs` 的 `CHAPTER_RE` 兼容阿拉伯数字章号（或在 issue 中单列而非当作非标题删除），并对历史误写标题的修正给出明确指引（`AppendOnly-Allow` 或豁免）；③ 推送脚本的章号拼接函数不得把 >=100 的数字回退为阿拉伯数字，补单测锁死 185 等边界（本条属工作区临时脚本，建议同类判据写进经验章）。
+- 豁免风险：低；①② 为既有门禁补严（fail-closed），③ 为提交前脚本自测。
+- **当前状态**：2027-01-01 已由修正提交 `eaad95c`（仅改 6 行标题 `109→一百八十五`/`109.x→185.x` + 索引重生，`buglog-chapters` 175 章唯一递增、`buglog-subsections` OK）恢复文档结构；本建议单待人类决定是否改 `scripts/check-*.mjs`（属信任根，需 `trustRootApprovals`）。
