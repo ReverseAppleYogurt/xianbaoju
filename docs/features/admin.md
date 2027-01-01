@@ -64,6 +64,16 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - **四个环境变量**（`humanUvCleanConfig()` 读取并归一化，非法值回落默认）：`PV_HUMAN_UV_MODE=off|observe|enforce`（默认 `enforce`，非法值回落 `enforce`，非 `enforce` 保持旧 SQL 语义）、`PV_HUMAN_MAX_DAILY_PAGES`（默认 `50`，最小 `2`）、`PV_HUMAN_POOL_CRAWLER_MIN`（默认 `20`，最小 `1`）、`PV_HUMAN_POOL_UV_MIN`（默认 `5`，最小 `1`）；与 `PV_HUMAN_MODE` 访问层窗口独立，不旁路请求、不改 robots/GEO、不按国家/IP 封禁。
 - **边界与回退**：纯统计降噪、非安全边界，换 IP 或慢速抓取仍可绕过；共享 NAT/CGNAT 下若出现误伤（同段高 crawler 与多访客碰巧无点击，或单日正常高频浏览），可设 `PV_HUMAN_UV_MODE=observe` 观测对比或 `off` 完全回退旧语义，再按业务调阈值。
 
+### 访客执行证明与交互真人 UV（2027-01-01）
+
+- **背景**：生产诊断显示 2027-01-01 当日 1074 UV 中仅 17 个访客有 `dwell`、10 个有 `ui_click`、0 登录，UA 大量为微信 7/Android 6/Chrome 4/空 UA，24 小时分布熵 0.976；且 `is_clean` 逐 PV 计数导致 `todayUvClean` 与 `todayUv` 恒等，`dwell/click` 与 `pageview` 的 `visitor_key` 派生输入不同（完整 UA vs 设备大类）永远关联不上。本轮把判定从「请求特征」升级为「页面 JS 是否真的执行」。
+- **执行证明**：`src/lib/visitor-proof.ts` 提供 HMAC 短期令牌（TTL 30 分钟、时钟偏差 60s、绑定 `visitorKey` 与签发秒，`VISITOR_CONFIRM_COOKIE='zhxb_vc'` HttpOnly + SameSite=Lax，跟随 `isHttps` 决定 Secure）。`proxy.ts` 的 `collectPageview(req, pathname, res, secure)` 在写 pageview 前把令牌写入响应 cookie（复用已派生的 `visitorKey`，不新增 `makePageviewVisitorKey(` / `classifyDevice(ua)` 调用点，保持既有源码守护）。`src/components/visit-confirm-tracker.tsx` 挂在 `(site)/layout.tsx`：每次进页面上报 `view_confirm`（带客户端环境风险位），首次用户手势（`pointerdown`/`keydown`/`touchstart`/`wheel`）上报一次 `engage`。
+- **接口校验**：`/api/events` 新增 `kind='view_confirm' | 'engage'`（`stat.ts` 的 `StatEventKind` 与 `KINDS` 白名单同步，否则会被降级成 pageview）；两者必须携带有效令牌（`verifyVisitorToken(token, visitorKey)` 失败返回 400 不落库），path 走 `isKnownPageRoute` 白名单。`dwell/ui_click/view_confirm/engage` 的 `visitor_key` 统一改用 `makePageviewVisitorKey({ ip, device, day })`，与 pageview 同源可关联。
+- **环境风险位**：客户端上报 `risk`，服务端 `sanitizeVisitorRisk` 掩码到 4 个已知位并写 `extra='r<risk>'`：1=`navigator.webdriver`、2=`hardwareConcurrency<=0`、4=屏幕宽/高<=0、8=WebGL 渲染器命中 SwiftShader/llvmpipe/software。`extra='r0'` 即无风险位。风险位只做统计降噪，不是安全边界（可执行 JS 的无头浏览器仍可伪造）。
+- **机房来源标记**：`src/lib/idc-ranges.ts` 维护高置信云厂商/IDC CIDR 清单（腾讯云、阿里云、DigitalOcean、Vultr、Hetzner、GCP 等，IPv4，非穷尽），`proxy.ts` 在 pageview 写 `extra='idc'`——只标记不封禁、不改访问放行。
+- **统计口径（`statOverview` 纯追加字段，不改 `todayPv/todayUv/todayUvClean` 旧 SQL 与兜底）**：`todayUvConfirmed` = 当日 `kind='view_confirm' AND extra='r0'` 去重 `visitor_key`；`todayUvHuman` = confirmed 中当日有 `dwell/ui_click/engage` 且不在 `pageview.extra='idc'` 集合内的去重访客；`todayUvIdc` = 当日 `pageview.extra='idc'` 去重访客。查询异常兜底均为 0。`/admin` 与 `/admin/analytics` 在既有「今日真人 UV」卡片后新增三张卡片展示（旧卡片标题与说明文案保留）。
+- **边界**：只影响统计展示，不阻断请求、不改 robots/GEO；`view_confirm`/`engage` 与 `dwell` 等新事件保留 180 天随明细清理；无交互的真人（只读不点）会计入 confirmed 但不计入 human，属设计取舍。`statDimensions().onlineIps`（近 5 分钟在线 IP TOP10）的 `hits` 排除 `view_confirm/engage`，避免执行证明把在线来源事件数放大。
+
 ### 真人点击判据与点击侧行为窗口（2026-12-23）
 
 - **判定入口与顺序**：`src/lib/stat-collect.ts` 新增 `classifyClickHuman({ ua, key, nowMs })`，顺序为 `isProbeUserAgent`（探针 UA）→ `isCrawlerUserAgent`（公开爬虫 UA，沿用 `CRAWLER_UA_RE` 与 `crawlerBrand`，禁止泛匹配 `/bot|crawler/i`）→ `checkClickBehaviorBurst`（行为窗口），返回 `{ human, reason }`，`reason` 为 `"" | "crawler" | "probe" | "burst"`。未知 UA（如 `test-agent`）默认 `human=true`，保证既有统计测试不回归。

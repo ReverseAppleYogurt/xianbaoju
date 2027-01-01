@@ -89,6 +89,24 @@ export default async function AdminHome({
           </span>
         </div>
         <div className="stat">
+          <b>{stat.todayUvConfirmed}</b>
+          <span>今日 JS 确认 UV（执行证明）</span>
+          <span className="dim" style={{ display: "block", fontSize: 11, marginTop: 4 }}>
+            浏览器真实执行 JS 且令牌校验通过、无环境风险位
+          </span>
+        </div>
+        <div className="stat">
+          <b>{stat.todayUvHuman}</b>
+          <span>今日交互真人 UV（确认+手势+非机房）</span>
+          <span className="dim" style={{ display: "block", fontSize: 11, marginTop: 4 }}>
+            JS 确认 + 手势/点击/停留事件 + 非 IDC 网段
+          </span>
+        </div>
+        <div className="stat">
+          <b>{stat.todayUvIdc}</b>
+          <span>今日机房 IP UV（仅标记不封）</span>
+        </div>
+        <div className="stat">
           <b>{stat.online}</b>
           <span>近 5 分钟在线（仅后台可见）</span>
         </div>

@@ -904,6 +904,8 @@ test("recordStat：所有 kind 统一排除本机/admin 来源，不传 IP 与�
     "ui_click",
     "crawler",
     "sec",
+    "view_confirm",
+    "engage",
   ];
   assert.deepEqual(whitelist, kinds, "KINDS 白名单变化时必须同步扩充排除用例");
 

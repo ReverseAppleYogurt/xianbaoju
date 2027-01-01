@@ -1,6 +1,7 @@
 import { headers } from "next/headers";
 import BackToTop from "@/components/back-to-top";
 import ClickTracker from "@/components/click-tracker";
+import VisitConfirmTracker from "@/components/visit-confirm-tracker";
 import Footer from "@/components/footer";
 import Masthead from "@/components/masthead";
 import Sidebar from "@/components/sidebar";
@@ -43,6 +44,7 @@ export default async function SiteLayout({ children }: { children: React.ReactNo
       </div>
       <Footer />
       <ClickTracker />
+      <VisitConfirmTracker />
       <BackToTop />
     </>
   );

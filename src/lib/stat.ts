@@ -4,6 +4,7 @@ import { stamp, stampMinutesAgo } from "./format";
 import { lookupProvinceCity } from "./geoip";
 import { isExcludedStatIp } from "./stat-collect.ts";
 import { ipPrefix } from "./req-fingerprint.ts";
+import { visitorKeySalt } from "./visitor-proof.ts";
 import {
   classifyDevice,
   classifyRegion,
@@ -16,7 +17,15 @@ import {
 export type StatSourceType =
   "direct" | "search" | "external" | "utm" | "ai" | "crawler" | "security";
 export type StatEventKind =
-  "pageview" | "click" | "dwell" | "login" | "ui_click" | "crawler" | "sec";
+  | "pageview"
+  | "click"
+  | "dwell"
+  | "login"
+  | "ui_click"
+  | "crawler"
+  | "sec"
+  | "view_confirm"
+  | "engage";
 export type StatTargetType = "site" | "post" | "channel" | "link";
 
 export type StatRecord = {
@@ -139,14 +148,10 @@ export function classifyTraffic(
 // 这只是「去标识化派生盐」，不是安全密钥：目的是让访客键里不出现 IP / UA 原文
 // （完整 IP 现在仅落在 stat_events.ip_full，供后台安全审计使用），
 // 而不是抵御能读到代码的人。需要跨进程一致的 UV 时请显式配置 STAT_VISITOR_SALT。
-const VISITOR_SALT_FALLBACK = "xianbaoju-visitor-key-v1";
+// 盐的读取统一收口在 visitor-proof.ts 的 visitorKeySalt()，令牌与访客键共用同一份。
 
 export function makeVisitorKey(input: { ip: string; ua: string; day: string }): string {
-  const salt =
-    process.env.STAT_VISITOR_SALT?.trim() ||
-    process.env.ADMIN_SECRET?.trim() ||
-    VISITOR_SALT_FALLBACK;
-  return createHmac("sha256", salt)
+  return createHmac("sha256", visitorKeySalt())
     .update(`${input.ip}|${input.ua}|${input.day}`)
     .digest("hex")
     .slice(0, 32);
@@ -175,12 +180,8 @@ export function makePageviewVisitorKey({
  * 的留存口径；跨周不可关联、仍不可还原 IP/UA。仅 pageview 写入，登录/点击不写。
  */
 export function makeStableVisitorKey(input: { ip: string; ua: string }): string {
-  const salt =
-    process.env.STAT_VISITOR_SALT?.trim() ||
-    process.env.ADMIN_SECRET?.trim() ||
-    VISITOR_SALT_FALLBACK;
   const week = Math.floor(Date.now() / (7 * 24 * 60 * 60 * 1000));
-  return createHmac("sha256", salt)
+  return createHmac("sha256", visitorKeySalt())
     .update(`${input.ip}|${input.ua}|w${week}`)
     .digest("hex")
     .slice(0, 32);
@@ -231,6 +232,8 @@ const KINDS = new Set<string>([
   "ui_click",
   "crawler",
   "sec",
+  "view_confirm",
+  "engage",
 ]);
 const TARGET_TYPES = new Set<string>(["site", "post", "channel", "link"]);
 const SOURCE_TYPES = new Set<string>([
@@ -385,6 +388,12 @@ async function statOverviewInner(): Promise<{
   todayPv: number;
   todayUv: number;
   todayUvClean: number;
+  /** 今日 JS 执行确认 UV：持有有效短期令牌的 view_confirm 且环境风险位为 0 的去重访客 */
+  todayUvConfirmed: number;
+  /** 今日交互真人 UV：JS 确认 + 当日有 dwell/ui_click/engage 交互 + 非 IDC/云厂商来源 */
+  todayUvHuman: number;
+  /** 今日机房/云厂商来源 UV：仅按 pageview.extra='idc' 标记统计，不封禁 */
+  todayUvIdc: number;
   online: number;
   sources: Array<{ source_type: string; source: string; pv: number }>;
   channels: Array<{ channel_slug: string; clicks: number; pv: number }>;
@@ -460,6 +469,37 @@ async function statOverviewInner(): Promise<{
        FROM stat_events WHERE kind = 'pageview' AND created_at >= ?`,
     [cutoff]
   );
+  // 执行证明 / 交互真人 / 机房来源三项新口径（2027-01-01，纯追加，不改 todayPv/todayUv/todayUvClean）：
+  // - view_confirm 由 /api/events 校验 proxy 下发的短期 HMAC 令牌后写入，extra='r0' 表示无环境风险位；
+  // - engage/dwell/ui_click 的 visitor_key 与 pageview 同源（makePageviewVisitorKey：IP+设备大类+日），
+  //   因此可按 visitor_key 直接关联；
+  // - 机房来源在 pageview 写入时由 extra='idc' 标记（idc-ranges.ts，只标记不封禁）。
+  const proofRows = await one<{ confirmed: number; human: number; idc: number }>(
+    `WITH confirmed AS (
+       SELECT DISTINCT visitor_key
+         FROM stat_events
+        WHERE kind = 'view_confirm' AND created_at >= ? AND created_at < ?
+          AND extra = 'r0' AND visitor_key <> ''
+     ),
+     engaged AS (
+       SELECT DISTINCT visitor_key
+         FROM stat_events
+        WHERE kind IN ('dwell', 'ui_click', 'engage') AND created_at >= ? AND created_at < ?
+          AND visitor_key <> ''
+     ),
+     idc AS (
+       SELECT DISTINCT visitor_key
+         FROM stat_events
+        WHERE kind = 'pageview' AND created_at >= ? AND created_at < ?
+          AND extra = 'idc' AND visitor_key <> ''
+     )
+     SELECT (SELECT COUNT(*) FROM confirmed) AS confirmed,
+            (SELECT COUNT(*) FROM confirmed
+              WHERE visitor_key IN (SELECT visitor_key FROM engaged)
+                AND visitor_key NOT IN (SELECT visitor_key FROM idc)) AS human,
+            (SELECT COUNT(*) FROM idc) AS idc`,
+    [dayStart, dayEndExclusive, dayStart, dayEndExclusive, dayStart, dayEndExclusive]
+  );
   const sources = await all<{ source_type: string; source: string; pv: number }>(
     `SELECT source_type, source, COUNT(*) AS pv
        FROM stat_events
@@ -498,6 +538,9 @@ async function statOverviewInner(): Promise<{
     todayPv: Number(totals?.pv ?? 0),
     todayUv: Number(totals?.uv ?? 0),
     todayUvClean: Number(totals?.uv_clean ?? 0),
+    todayUvConfirmed: Number(proofRows?.confirmed ?? 0),
+    todayUvHuman: Number(proofRows?.human ?? 0),
+    todayUvIdc: Number(proofRows?.idc ?? 0),
     online: Number(onlineRow?.uv ?? 0),
     sources: sources.map((row) => ({
       source_type: String(row.source_type ?? ""),
@@ -530,6 +573,9 @@ export async function statOverview(): Promise<Awaited<ReturnType<typeof statOver
       todayPv: 0,
       todayUv: 0,
       todayUvClean: 0,
+      todayUvConfirmed: 0,
+      todayUvHuman: 0,
+      todayUvIdc: 0,
       online: 0,
       sources: [],
       channels: [],
@@ -597,6 +643,7 @@ async function statDimensionsInner(): Promise<StatDimensions> {
               COUNT(*) AS hits, COUNT(DISTINCT visitor_key) AS visitors
          FROM stat_events
         WHERE created_at >= ? AND ip_label <> '' AND path <> ?
+          AND kind NOT IN ('view_confirm', 'engage')
         GROUP BY label, ip_full, ip_label
         ORDER BY hits DESC, label ASC LIMIT 10`,
       [cutoff, ADMIN_LOGIN_PATH]

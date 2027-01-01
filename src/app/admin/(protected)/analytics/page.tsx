@@ -381,6 +381,29 @@ export default async function AdminAnalytics() {
           </span>
         </div>
         <div className="stat">
+          <b>{overview.todayUvConfirmed}</b>
+          <span>今日 JS 确认 UV（执行证明）</span>
+          <span className="dim" style={{ display: "block", fontSize: 11, marginTop: 4 }}>
+            浏览器真实执行页面 JS 并携带服务端短期令牌回传 view_confirm、且无
+            webdriver/零核/零屏/软件渲染 风险位；只发 HTTP 的脚本不计入
+          </span>
+        </div>
+        <div className="stat">
+          <b>{overview.todayUvHuman}</b>
+          <span>今日交互真人 UV（确认+手势+非机房）</span>
+          <span className="dim" style={{ display: "block", fontSize: 11, marginTop: 4 }}>
+            JS 确认 + 当日有首次手势/点击/停留事件 + 非云厂商或 IDC 网段（机房只标记不封禁）；
+            无任何交互的访客不计入
+          </span>
+        </div>
+        <div className="stat">
+          <b>{overview.todayUvIdc}</b>
+          <span>今日机房 IP UV（仅标记不封）</span>
+          <span className="dim" style={{ display: "block", fontSize: 11, marginTop: 4 }}>
+            命中内置云厂商/IDC 网段清单的今日 pageview 去重访客（非穷尽，只统计不拦截）
+          </span>
+        </div>
+        <div className="stat">
           <b>{overview.online}</b>
           <span>近 5 分钟在线（仅后台可见）</span>
         </div>

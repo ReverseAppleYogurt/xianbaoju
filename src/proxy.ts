@@ -36,6 +36,12 @@ import {
   shouldCollectPv,
 } from "./lib/stat-collect";
 import { rateLimit } from "./lib/ratelimit";
+import { isIdcIp } from "./lib/idc-ranges";
+import {
+  issueVisitorToken,
+  VISITOR_CONFIRM_COOKIE,
+  VISITOR_CONFIRM_TTL_MS,
+} from "./lib/visitor-proof";
 
 /**
  * Next 16 的 proxy（原 middleware）：
@@ -180,7 +186,12 @@ function channelExists(slug: string): boolean {
 }
 
 /** fire-and-forget：同步与异步异常全部吞掉，绝不影响主站响应 */
-function collectPageview(req: NextRequest, pathname: string): void {
+function collectPageview(
+  req: NextRequest,
+  pathname: string,
+  res: NextResponse,
+  secure: boolean
+): void {
   try {
     // 管理员本人在前台浏览、自家健康检查探针都不计入统计：
     // 前者避免「自己看一眼就让 PV+1 / 占掉一个 UV」，后者避免 self-heal 每 6s 打首页灌水。
@@ -300,6 +311,16 @@ function collectPageview(req: NextRequest, pathname: string): void {
       platform: req.headers.get("sec-ch-ua-platform"),
       platformVersion: req.headers.get("sec-ch-ua-platform-version"),
     });
+    // 执行证明令牌：HttpOnly 短期 cookie，绑定本次 pageview 的 visitor_key 与签发秒；
+    // 前端 JS 必须真的运行并通过 /api/events 回传 view_confirm，才计入「JS 确认 UV」。
+    // 只发 HTTP 请求的脚本拿不到也不执行 JS，因此无法产生确认事件（统计降噪，非安全边界）。
+    res.cookies.set(VISITOR_CONFIRM_COOKIE, issueVisitorToken(visitorKey), {
+      httpOnly: true,
+      sameSite: "lax",
+      secure,
+      path: "/",
+      maxAge: Math.floor(VISITOR_CONFIRM_TTL_MS / 1000),
+    });
     void recordStat(
       {
         kind: "pageview",
@@ -322,6 +343,8 @@ function collectPageview(req: NextRequest, pathname: string): void {
         deviceOs: deviceDetail.os,
         deviceBrowser: deviceDetail.browser,
         isClean: human,
+        // 云厂商/IDC 来源只标记不封禁：extra='idc' 供后台单独统计机房流量
+        extra: isIdcIp(ip) ? "idc" : "",
         // 第二参数仅供 recordStat 内部做本地 GeoIP 查表，绝不写入事件对象/SQL/日志
       },
       ip
@@ -470,7 +493,7 @@ export function proxy(req: NextRequest) {
     res.headers.set("Cache-Control", "no-store");
     res.headers.set("X-Robots-Tag", "noindex, nofollow");
   }
-  if (shouldCollectPv(pathname, req.method)) collectPageview(req, pathname);
+  if (shouldCollectPv(pathname, req.method)) collectPageview(req, pathname, res, isHttps);
   return applyCspHeaders(res, policy);
 }
 

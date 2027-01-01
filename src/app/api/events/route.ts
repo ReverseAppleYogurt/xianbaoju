@@ -4,24 +4,36 @@ import { clientIp } from "@/lib/req";
 import { rateLimit } from "@/lib/ratelimit";
 import { getPost } from "@/lib/queries";
 import { isKnownPageRoute } from "@/lib/stat-collect";
-import { recordStat, makeVisitorKey, todayStamp } from "@/lib/stat";
+import { recordStat, makePageviewVisitorKey, todayStamp } from "@/lib/stat";
 import { classifyDevice, classifyRegion, maskIpLabel } from "@/lib/stat-dimensions";
+import {
+  riskExtra,
+  sanitizeVisitorRisk,
+  verifyVisitorToken,
+  VISITOR_CONFIRM_COOKIE,
+} from "@/lib/visitor-proof";
 
 export const dynamic = "force-dynamic";
 export const runtime = "nodejs";
 
 /**
- * 停留/点击埋点：
+ * 停留/点击/执行证明埋点（全部由前端 JS 主动上报，失败静默、绝不影响页面）：
  * - kind=dwell：详情页停留 ≥2 秒上报一次（不落毫秒数，隐私最小），postId 必须是已发布帖；
  * - kind=ui_click：页面内点击（九宫格桶 + 元素类别进 extra），path 必须命中真实页面路由
- *   白名单（isKnownPageRoute），杜绝把 /wp-login.php 这类扫描目标写进统计。
- * 命中页面可见性变化/pagehide 时由前端 sendBeacon 上报；失败静默，绝不影响页面。
+ *   白名单（isKnownPageRoute），杜绝把 /wp-login.php 这类扫描目标写进统计；
+ * - kind=view_confirm：执行证明。必须携带 proxy 在 HTML 响应下发的 HttpOnly 短期令牌 cookie
+ *   （VISITOR_CONFIRM_COOKIE），且令牌与本次请求派生的 visitorKey 匹配、未过期；
+ *   客户端同时上报环境风险位（webdriver/零核/零屏/软件渲染），写入 extra='r<risk>'；
+ * - kind=engage：首次用户手势（pointerdown/keydown/touchstart/wheel）上报一次，同样要求有效令牌。
+ * 访客键统一与 pageview 同源（makePageviewVisitorKey：IP + 设备大类 + 日），
+ * 这样 dwell/ui_click/engage/view_confirm 都能按 visitor_key 关联回 pageview，供「交互真人 UV」统计。
  * probe/crawler 由 UA 判定跳过，避免自愈探针灌水。
  */
 const PROBE_UA = /health|self.?heal|uptime|probe|curl|node-fetch/i;
 
 const GRID_RE = /^[1-9]$/;
 const EL_RE = /^[abu]$/;
+const PROOF_KINDS = new Set(["view_confirm", "engage"]);
 
 function limited(res: { ok: boolean; retryAfter: number }) {
   return NextResponse.json(
@@ -60,6 +72,20 @@ function recordRateLimited(req: NextRequest, kind: string): void {
   })();
 }
 
+function targetOfPath(pathname: string): {
+  targetType: "post" | "channel" | "site";
+  targetId: number;
+  channelSlug: string;
+} {
+  const postMatch = /^\/p\/([^/]+)\/?$/.exec(pathname);
+  const channelMatch = /^\/c\/([^/]+)\/?$/.exec(pathname);
+  return {
+    targetType: postMatch ? "post" : channelMatch ? "channel" : "site",
+    targetId: postMatch ? Number(postMatch[1]) || 0 : 0,
+    channelSlug: channelMatch?.[1] ?? "",
+  };
+}
+
 export async function POST(req: NextRequest) {
   const ua = req.headers.get("user-agent") ?? "";
   if (PROBE_UA.test(ua)) return NextResponse.json({ ok: true, ignored: true });
@@ -71,36 +97,44 @@ export async function POST(req: NextRequest) {
     path?: unknown;
     grid?: unknown;
     el?: unknown;
+    risk?: unknown;
   };
-  if (body.kind !== "dwell" && body.kind !== "ui_click") {
+  const kind = typeof body.kind === "string" ? body.kind : "";
+  if (kind !== "dwell" && kind !== "ui_click" && kind !== "view_confirm" && kind !== "engage") {
     return NextResponse.json({ ok: false }, { status: 400 });
   }
 
   // 未配 TRUST_PROXY 时 ip 恒为 "local"，per-IP 桶会变成全站共享：跳过它，只留全站兜底
   if (ip !== "local") {
-    const perIp = rateLimit(
-      `events:${body.kind}:${ip}`,
-      body.kind === "ui_click" ? 60 : 30,
-      60_000
-    );
+    const perIp = rateLimit(`events:${kind}:${ip}`, kind === "ui_click" ? 60 : 30, 60_000);
     if (!perIp.ok) {
-      recordRateLimited(req, body.kind);
+      recordRateLimited(req, kind);
       return limited(perIp);
     }
   }
-  const global = rateLimit(
-    `events:${body.kind}:__global`,
-    body.kind === "ui_click" ? 1200 : 600,
-    60_000
-  );
+  const global = rateLimit(`events:${kind}:__global`, kind === "ui_click" ? 1200 : 600, 60_000);
   if (!global.ok) {
-    recordRateLimited(req, body.kind);
+    recordRateLimited(req, kind);
     return limited(global);
   }
 
-  const visitorKey = makeVisitorKey({ ip, ua, day: todayStamp().slice(0, 10) });
+  // 与 pageview 同源派生：同一 IP + 设备大类 + 自然日得到同一 visitor_key
+  const device = classifyDevice(ua);
+  const visitorKey = makePageviewVisitorKey({
+    ip,
+    device,
+    day: todayStamp().slice(0, 10),
+  });
 
-  if (body.kind === "dwell") {
+  // 执行证明类事件：必须持有有效短期令牌（proxy 下发），否则一律拒绝
+  if (PROOF_KINDS.has(kind)) {
+    const token = req.cookies.get(VISITOR_CONFIRM_COOKIE)?.value;
+    if (!verifyVisitorToken(token, visitorKey)) {
+      return NextResponse.json({ ok: false }, { status: 400 });
+    }
+  }
+
+  if (kind === "dwell") {
     const postId = Number(body.postId);
     if (!Number.isSafeInteger(postId) || postId <= 0) {
       return NextResponse.json({ ok: false }, { status: 400 });
@@ -124,11 +158,34 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
-  // ---- ui_click：页面内点击热力 ----
   const rawPath = typeof body.path === "string" ? body.path.split("?")[0].slice(0, 512) : "";
   if (!rawPath || !isKnownPageRoute(rawPath)) {
     return NextResponse.json({ ok: false }, { status: 400 });
   }
+
+  if (kind === "view_confirm" || kind === "engage") {
+    const target = targetOfPath(rawPath);
+    await recordStat(
+      {
+        kind,
+        targetType: target.targetType,
+        targetId: target.targetId,
+        path: rawPath,
+        channelSlug: target.channelSlug,
+        visitorKey,
+        sourceType: "direct",
+        source: "",
+        device,
+        region: classifyRegion(ip),
+        ipLabel: maskIpLabel(ip),
+        extra: kind === "view_confirm" ? riskExtra(sanitizeVisitorRisk(body.risk)) : "",
+      },
+      ip
+    );
+    return NextResponse.json({ ok: true });
+  }
+
+  // ---- ui_click：页面内点击热力 ----
   const grid = Number(body.grid);
   const el = typeof body.el === "string" ? body.el : "";
   if (!GRID_RE.test(String(grid)) || !EL_RE.test(el)) {
