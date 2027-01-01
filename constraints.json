@@ -436,6 +436,31 @@
         "expiresAt": "2027-12-31",
         "reason": "跨年后负测审批夹具 expiresAt 硬编码 2026-12-31 过期，导致 check-diff-scope.mjs 负测「基线有效审批覆盖时改动放行」52/54 失败、全仓 CI 红灯；仅将 3 处夹具 expiresAt 改为 2027-12-31，不放宽任何断言与 rules。",
         "source": "用户 2027-01-01 在 AskUserQuestion「批准修改（推荐）」明确批准信任根修改；审批条目先单独合并，判定器改动后合并，禁止同提交自批"
+      },
+      {
+        "files": [
+          "scripts/check-diff-scope.mjs",
+          "scripts/check-diff-scope.negative.mjs",
+          "scripts/check-experience-append-only.mjs",
+          "scripts/check-constraints.mjs",
+          "scripts/check-constraints.negative.mjs",
+          "scripts/check-docs-structure.mjs",
+          "scripts/check-docs-structure.negative.mjs",
+          "deploy/setup-server.sh"
+        ],
+        "approvedBy": "human",
+        "approvedAt": "2027-01-01",
+        "expiresAt": "2027-12-31",
+        "reason": "A1/A2/A4/A6/#70/A3 护栏收口：① check-diff-scope.negative.mjs 审批夹具 expiresAt 改为当前 UTC 年+1 动态生成（消除 2028 时间炸弹，#69①）；② check-experience-append-only.mjs 的 gitDiffDeleted 对 -- 开头删除行 fail-open 补严，CHAPTER_RE 兼容阿拉伯数字章号（A2/#70）；③ check-constraints.mjs 的 #62 测试清单检查扩展到 scripts.pretest（A4）；④ check-docs-structure.mjs 对非中文数字章号标题 fail-closed（#70）；⑤ check-diff-scope.mjs 把 check-scripts-fts.mjs/.negative.mjs 纳入 trustFiles（A6）；⑥ deploy/setup-server.sh 补齐线上实际 cron.d 注册（stats/digest/geoip 等）并对齐主 cron，不启用 P0-STOP 的 prune-noimage（A3）。只扩大/加强门禁，不改 rules 数组、不放宽 tests 既有断言或检查严格度。",
+        "source": "用户 2027-01-01「按建议全速推进」（采纳上一轮建议第一档 A1/A2/A3/A4/A6/#70）；审批条目先单独提交并推送，判定器/脚本改动后提交，禁止同一提交自批。"
+      },
+      {
+        "files": ["src/app/api/rank/route.ts", "tests/api-contract.test.ts", "docs/质量检查.md"],
+        "approvedBy": "human",
+        "approvedAt": "2027-01-01",
+        "expiresAt": "2027-12-31",
+        "reason": "B1：/api/rank 非法 window 由静默归一 1h 改为 400 明确错误（缺省 window 仍默认 1h，合法 1h/3h/6h 不变），与页面路由 src/app/(site)/rank/[window]/page.tsx 及 stat-collect 白名单口径一致；人类授权同步更新既有契约断言 tests/api-contract.test.ts:247-252 与 docs/质量检查.md:53,124（不是 AI 单方面放宽）。",
+        "source": "用户 2027-01-01「按建议全速推进」（采纳上一轮建议第二档 B1 选②并明确授权更新既有契约断言）。"
       }
     ],
     "mustExist": [
