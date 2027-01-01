@@ -1066,3 +1066,11 @@
 - 建议脚本/测试：① check-diff-scope 夹具日期改「当前年+1」动态生成（同信任根 52/54 教训）；② append-only 判定器对 `--` 开头行补负测；③ check-test-coverage 接入 ci.yml 一条 step；④ setup-server.sh 与服务器实际 cron 清单 diff 断言；⑤ #62 判定器扩面需改信任根，走 trustRootApprovals 审批由人类落地。
 - 豁免风险：低；①③④ 为纯新增校验，② 为既有门禁补严。
 
+
+### 2027-01-01 全待办收口状态更新（本轮仅追加，不修改既有条目）
+
+- **#64**：方案①（env-leak 白名单按 `.deploy-backup/<dir>/.../.env.local.bak-*` 收窄 + self-test 双例 + `check-prod-config` 根目录 bak 收容指引）已随代码提交 `39b1972` 落地；方案② `scheduled-deploy.sh` 自动收容属信任根，审批草案见 `20261012125003/artifacts/backlog-all-20270101/approval-drafts.md` A5。
+- **#65**：新增只读判定 `scripts/check-scripts-fts.mjs` + `.negative.mjs`（8/8）并作为独立 ci.yml step 接入（不改 verify.mjs 16 步契约）；纳入 trustFiles 的信任根改动草案见 A6。
+- **#66**：`tests/behavior-hardening.test.ts` 三条行为锚（备份 0600 / affiliate-backfill 写失败 exit 1 / unsubscribe 与 subscribe-confirm 限流 429）经 `tests/migrations-expiry.test.ts` side-effect import 挂载，零 package.json 改动。
+- **#69**：③ `check-test-coverage.mjs` 已独立接入 ci.yml（CI_ANCHORS 之外）；① 夹具日期动态化、② append-only `--` 删除行补严、④ setup-server cron 补齐、⑤ #62 pretest 扩面、⑥ R1 cd-evidence 审批文案勘误均属信任根或文档，草案见 A1–A4 / B3。
+- **B1**（新登记）：`/api/rank` 非法 window 400 与既有 `tests/api-contract.test.ts:247-252` 断言 200 回退 1h 冲突，按铁律不放宽既有断言已 revert，待人类裁定 API 契约（见审批草案 B1）。

@@ -9043,3 +9043,36 @@ Validator 独立扫描在 rankPosts 之外发现同款旧病：`rankDeals`（`de
 - 全量 npm test 250/250（pretest）+ 1383/1383 exit 0；tsc/eslint/prettier exit 0；Validator 5 变异全红 + 逐字节恢复（首轮 fail 仅因调试日志残留，清除后转 pass）。
 - 生产效果：稳态流量首页 TTFB 多数 0.09-0.14s 直出（旧值/热缓存），rank/deal-rank/low-price 0.09-0.12s；改动前基线多为 1.8-2.0s。
 - 残量：① 采集轮内多源连续批次每批失效一次，轮内时段仍出现 ~1.8s 冷态（进一步优化=一轮多源合并为单一写批次，需改 scheduler 入口，另立任务）；② C 类 COUNT expires 过滤 ~800ms 与 rank hot TEMP B-TREE 本体未优化（第 177 章残量，已被 SWR/预热移出访客关键路径）；③ WAL checkpoint TRUNCATE 4-5s 未动（写路径，不影响读）。
+
+## 109、全待办收口：SEO 官方 CIDR 36 段、第七轮扫描 6 项修复与 #64/#65/#66/#69③ 非信任根护栏（2027-01-01 用户「继续待办」→「全部」）
+
+### 109.1 范围与角色分工
+- 本轮按用户「全部」同时推进四条线：183.5 爬虫残量、CI 建议单 #64–#69、第七轮全局工程/Bug 扫描、HANDOFF §2 线上运维残量。4 路只读 Reader 分域盘点 → 7 组文件独占 Coder + 6 位独立 Validator（契约 14 份 `validate-agent-task.mjs --dir failed=0`，6 位 Validator 变异全红并逐字节恢复 SHA256）→ Root 汇总与上线。
+- 验收基于 origin/master 干净 worktree `xbj-backlog-all-20270101`（基线 `bc21568`；推送前并发会话推进到 `3d5a9b5`，7 文件零重叠，安全重定基后 CAS `force:false` 推送 `39b1972`）。证据 `20261012125003/artifacts/backlog-all-20270101/`。
+
+### 109.2 183.5 残量：官方 CIDR 核验与行为层评估
+- `deploy/xianbaoju-geo.conf` 的 `$xbj_seo_crawler` 由 10 段扩至 **36 段**：新增 Applebot 官方 `https://search.developer.apple.com/applebot.json`（creationTime 2026-09-15）全 **24 段**（均属 Apple 自有 `17.0.0.0/8`，非云厂商公网段）+ DuckDuckBot 官方 `duckduckbot.json` 在册且历史访问 200 实测的 **2 段**（`40.88.21.235/32`、`20.191.45.212/32`）。不把 DDG 486 条云 `/32` 全量静态写入（云 IP 再分配复用风险 + 配置膨胀）；`scripts/seo-geo-audit.mjs:646` 的 `geoSeoCidrs` 同步，门禁 `edge.geo-seo-whitelist` 升为 36 段。
+- 生产带外备份 `/srv/xianbaoju/.deploy-backup/20270101T131011Z-seo-cidr-applebot-dd/`，`nginx -t` PASS、reload 0、36 段与 6 字段 map 实测命中、`/api/health=200`；公网 16 行 UA 矩阵 16/16 不变，`seo-geo-audit` passed=56 failed=0 warnings=0。
+- 行为层评估：fail2ban 0.11.2 已启用 5 个 jail（sshd / botseek / xj-429-abuse / xj-ai-feedback / xj-search-flood）+ nginx `limit_req`；`xj-ai-vendor` 存在但保持禁用（含 GEO 放行 UA，**禁启用**）。当日 429 79 条/8 IP，`49.76.76.27` 已被 `xj-429-abuse` 封禁。结论：暂不新建 jail；可选把 `xj-429-abuse` maxretry 5→3 或新建只匹配 `/p/<id>` 行为且不含厂商 UA、ignoreip 含全部 36 段 SEO CIDR 的 jail，**切勿用 403 计数触发频率 jail**（已验证 Googlebot/Bingbot 官方段仍有 403）。
+
+### 109.3 第七轮扫描 6 项修复与 1 项契约冲突回退
+- `src/lib/affiliate.ts:445` `boundedTransport` 用 `combineAbortSignals(req.signal, AbortSignal.timeout(Math.max(300, remaining)))` 组合而非替换 provider 单请求 timeoutMs（同文件 `boundedResolve`/`boundedTbFetchHtml` 已有正确样板）；回归 2 用例（80ms 单请求超时 < 300ms；预算耗尽不再调 transport）。
+- `src/lib/affiliate-store.ts:126` `convertAffiliateLinks(opts.content, { ...opts, budgetMs })` 让首轮转链与 `maybeAutolinkPdd` 真正共用 5s 预算；显式 `budgetMs` 优先生效。
+- `src/lib/stat.ts:1063-1101` `rollupStatDay` 的 DELETE + 三条 INSERT 收进一次 `await transaction((db) => {...})`，第二/三条 INSERT 注入 `RAISE(ABORT)` 时整体回滚，消除半天聚合。
+- `deploy/self-heal.sh:130,144,149` `--dry-run` 下 `$FAILS_FILE` 递增/清零与 `rm -f "$PENDING"` 全部加 `DRY_RUN -eq 0` 守卫，只在内存中模拟计划；正常模式行为不变（Validator 用 /tmp stub+flock shim 4 用例 + 3 变异全红）。
+- `deploy/stats-cron.sh` 复用 `activities-prune-cron.sh` 的 `read_env` 注入 `STAT_RETENTION_DAYS` / `STAT_PRUNE_BATCH` / `SITE_TZ`（去 CRLF/首尾空白/行内注释），保留 DB_PATH `/app/data/*` 映射；DB_PATH/TZ_OFFSET 保留原 `awk | tr -d '\r'` 读法以兼容 `tests/retention.test.ts:180` 既有源码契约（**不放宽既有断言**）。
+- **B1 回退**：`/api/rank?window=24h` 静默归一 1h 与页面/采集白名单 404 冲突，但 `tests/api-contract.test.ts:247-252` 与 `docs/质量检查.md:53,124` 明确锁定 200 回退 1h；按铁律「不放宽/删改既有断言取绿」revert 两文件，契约状态标 `blocked`，需人类裁定是否同步更新契约断言后再改 API。
+
+### 109.4 CI 建议单 #64–#69 非信任根部分
+- #66：`tests/behavior-hardening.test.ts` 新增 3 条行为锚（backfill-price-flag umask/chmod/readonly 契约 + POSIX 0600 实测；affiliate-backfill 写失败 `process.exitCode=1` 的真实触发器夹具；unsubscribe/subscribe-confirm 限流桶打满 429 且 stub 查库 0 次），经 `tests/migrations-expiry.test.ts` 一行 side-effect import 挂载，零 `package.json` 改动。
+- #64 方案①收窄：`deploy/verify-deployment.sh` 的 `env_leaks()` 从整目录 `.deploy-backup` prune 收窄为只放过 `.deploy-backup/<dir>/.../.env.local.bak-*`，非 bak 变体与根目录散落备份仍 fail-closed；`--self-test` 补双例。`scripts/check-prod-config.mjs/.negative.mjs` 补根目录 bak 收容指引负测 7/7。
+- #65：`scripts/check-scripts-fts.mjs` + `.negative.mjs`（8/8）只读扫 `scripts/*.mjs`，凡 import `better-sqlite3` 且直写 posts 须注册 `registerFtsFunctions`/`SqlJsCompat` 或显式 `// FTS-WAIVER: <reason>`；作为独立 ci.yml step 接入，不改 verify.mjs 16 步契约。
+- #69③：`node scripts/check-test-coverage.mjs` 作为独立 step 接入 ci.yml「护栏负测门禁」之后，位于 `CI_ANCHORS` 与 gateBlock 之外，`check-diff-scope --base HEAD` 16/16 pass 验证无锚点违规。
+- 信任根部分（#64 方案②自动收容、#65 trustFiles、#69 ①②④⑤⑥）与 B1 决策、fail2ban 行为层选项、线上运维残量已生成可执行审批草案 `artifacts/backlog-all-20270101/approval-drafts.md`，**未写入 `constraints.json`、未自批**。
+
+### 109.5 线上运维残量核对与可迁移判据
+- 锚点/容器/备份/锁健康：`.deploy-anchor=bc21568`、active `ciying-web|3000`、health 200、`ciying-backup` healthy、7 份 `.db.gz` 均 0600、磁盘余 11G；无僵死锁（fuser/lsof 实测）。清理 1 个无引用孤儿锁 `/var/lock/xianbaoju-worker.lock`（备份 `.deploy-backup/20270101T131109Z-orphan-lock/`），其余 9 个锁正由 cron 复用不可批量删。standby 容器不存在属蓝绿排空设计；线上 cron 清单与 `setup-server.sh` 有 3 条活跃任务+3 个独立 cron.d 漂移，**勿整体重跑 setup-server.sh**。
+- 判据 1：并发会话推进 master 时，先 `diff-tree` 核对重叠文件集；零重叠可安全 `reset --mixed origin/master` + `checkout --` 还原非本轮文件，再全量复验，禁止在陈旧基线上 CAS 推送（#68）。
+- 判据 2：修复源码若与既有源码契约测试冲突（如 `/api/rank`），宁可回退并登记人类决策，也不得删改既有断言取绿；必要时采用「保留旧读法 + 新增变量走新读法」的兼容实现（如 stats-cron 保留 awk | tr -d '\r'）。
+- 判据 3：官方爬虫白名单以官方 JSON 清单为准，不凭印象加整段云厂商 CIDR；DuckDuckBot 486 条 /32 仅按实测命中最小补段，Applebot 24 段全属 Apple 自有 17/8。
+- 判据 4：新增护栏必须附可证伪变异；Validator 曾发现「纯删断言不会让测试变红」与「status: 0 数值缺断言」两处弱锚，已通过反向断言/夹具失效变异区分承重断言。
