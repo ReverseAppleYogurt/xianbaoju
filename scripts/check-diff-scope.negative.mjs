@@ -335,7 +335,7 @@ runCase(
         files: ["deploy/scheduled-deploy.sh", "deploy/anchor-sync.sh"],
         approvedBy: "human",
         approvedAt: "2026-12-07",
-        expiresAt: "2026-12-31",
+        expiresAt: "2027-12-31",
       },
     ],
   }
@@ -377,7 +377,7 @@ runCase(
       files: ["scripts/check-diff-scope.mjs"],
       approvedBy: "human",
       approvedAt: "2026-11-23",
-      expiresAt: "2026-12-31",
+      expiresAt: "2027-12-31",
     },
   ];
   fs.writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
@@ -415,7 +415,7 @@ runCase(
         files: ["scripts/check-diff-scope.mjs", "scripts/check-diff-scope.negative.mjs"],
         approvedBy: "human",
         approvedAt: "2026-11-23",
-        expiresAt: "2026-12-31",
+        expiresAt: "2027-12-31",
       },
     ],
   });
