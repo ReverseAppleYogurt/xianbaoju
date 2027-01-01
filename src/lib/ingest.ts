@@ -13,6 +13,7 @@ import {
   type PreparedCjx8Candidate,
 } from "./dedupe-cjx8";
 import { inferPlatform } from "./post-platforms";
+import { prewarmHotReads } from "./prewarm";
 import { flagForPrice } from "./post-price";
 import { parsePostExpiry } from "./post-expiry";
 import { isAllowedUrl, safeHost } from "./allowlist";
@@ -178,9 +179,13 @@ type IngestInput = {
  * 一轮采集 = 一个写批次：批内 insert 只落盘，结束统一失效一次读缓存。
  * 批次按异步上下文隔离（AsyncLocalStorage），其它请求的写不受影响；
  * 异常路径也会在 finally 里统一失效，不存在「深度残留导致永久不失效」。
+ * 批次结束后立即后台预热热门读查询（prewarmHotReads）：批次失效后的
+ * 第一个访客不再硬扛整页重建（2027-01-01 生产实测首页冷态 ~1.8s）。
  */
 export async function ingestItems(input: IngestInput): Promise<IngestBatch> {
-  return withWriteBatch(() => ingestItemsInner(input));
+  const batch = await withWriteBatch(() => ingestItemsInner(input));
+  prewarmHotReads();
+  return batch;
 }
 
 async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {

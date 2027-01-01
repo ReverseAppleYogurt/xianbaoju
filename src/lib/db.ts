@@ -77,6 +77,9 @@ export async function withWriteBatch<T>(fn: () => Promise<T>): Promise<T> {
     try {
       return await fn();
     } finally {
+      // 保持硬失效语义（写后立即可见 + queries.test 批次契约）。批次后的访客体感
+      // 由 ingest.ts 在批次结束调用的 prewarmHotReads() 兜底：后台立即重建热门查询，
+      // 下一个访客大概率命中热缓存，不再硬扛整页重建（2027-01-01 生产实测 ~1.8s）。
       if (depth === 0) invalidateReadCache();
     }
   });

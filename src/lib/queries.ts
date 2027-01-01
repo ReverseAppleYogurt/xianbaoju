@@ -168,7 +168,10 @@ export async function listPosts(opts: {
   const page = Math.min(Math.max(1, Math.floor(opts.page ?? 1)), LIST_POSTS_MAX_PAGE);
   // 筛选维度必须进缓存键，否则「只看京东」和「全部」会命中同一份列表
   const key = `posts:${opts.slug ?? ""}:${q}:${page}:${opts.pageSize ?? PAGE_SIZE}:${postFilterCacheKey(filters)}:${opts.includeExpired ? "all" : "live"}:${opts.excludeCjx8 ? "nc" : ""}`;
-  return cached(key, 5_000, () => listPostsUncached({ ...opts, page, q, filters }));
+  // 5s TTL 内的稳态流量仍会频繁穿过重算；15s + cache.ts 的 SWR（过期立即回旧值、
+  // 后台单飞刷新）把重建成本移出访客关键路径；批次硬失效后的冷启动由 ingest 的
+  // prewarmHotReads 后台预热兜底（2027-01-01）。
+  return cached(key, 15_000, () => listPostsUncached({ ...opts, page, q, filters }));
 }
 
 async function listPostsUncached(opts: {
@@ -540,13 +543,14 @@ export async function getOfficialRankTopPicks(): Promise<OfficialRankTopPick[]> 
 const WINDOW_MINUTES: Record<RankWindow, number> = { "1h": 60, "3h": 180, "6h": 360 };
 
 export async function rankPosts(window: RankWindow = "1h", opts?: { excludeCjx8?: boolean }) {
-  const since = stampMinutesAgo(WINDOW_MINUTES[window]);
+  // 旧缓存键含分钟级 since：每轮整分钟换键，旧值永远命中不了，每分钟都硬扛一次
+  // ~830ms 的窗口聚合 + TEMP B-TREE 重算（2027-01-01 生产实测 753-891ms）。
+  // 改为稳定键：since 移进 fn（每次刷新取当分钟窗口），TTL 内复用，SWR 让刷新后台化。
   // excludeCjx8 必须进缓存键：/api/rank 机读出口与页面热榜不能共用同一份缓存
-  return cached(
-    `rank:${window}:${since.slice(0, 16)}:${opts?.excludeCjx8 ? "nc" : ""}`,
-    15_000,
-    () => rankPostsUncached(window, since, opts?.excludeCjx8 ?? false)
-  );
+  return cached(`rank:${window}:${opts?.excludeCjx8 ? "nc" : ""}`, 30_000, () => {
+    const since = stampMinutesAgo(WINDOW_MINUTES[window]);
+    return rankPostsUncached(window, since, opts?.excludeCjx8 ?? false);
+  });
 }
 
 function rankPostsUncached(window: RankWindow, since: string, excludeCjx8 = false) {
@@ -2629,10 +2633,11 @@ export async function listRecentAutoReviewedIds(
 export async function rankDeals(limit = 20): Promise<RankedDeal[]> {
   // 候选要读整段正文，先夹住返回条数并给 SQL 设上限，避免大库一次请求把内存打满。
   const clamped = Math.min(Math.max(1, Math.floor(Number(limit) || 0)), 50);
-  const since = stampMinutesAgo(1440);
-  const bucket = since.slice(0, 16);
-  const rows = await cached(`deals:24h:${bucket}`, 60_000, () =>
-    all<
+  // 缓存键不再含分钟级 since（同 rankPosts 旧病：每分钟换键=每分钟必冷启动一次 2 万行扫描）；
+  // since 移进 fn，TTL 内复用，SWR 让刷新后台化。
+  const rows = await cached("deals:24h", 60_000, () => {
+    const since = stampMinutesAgo(1440);
+    return all<
       DiscountCandidate & { channel_prefix: string; channel_color: string; channel_name: string }
     >(
       `SELECT p.id, p.title, p.content, p.coupon, p.price, p.price_flag, p.published_at,
@@ -2645,8 +2650,8 @@ export async function rankDeals(limit = 20): Promise<RankedDeal[]> {
        ORDER BY p.published_at DESC
        LIMIT 20000`,
       [since, stamp(), INVALID_HIDE_SCORE]
-    )
-  );
+    );
+  });
   return rankByDiscount(rows, clamped);
 }
 
@@ -2654,10 +2659,10 @@ export async function rankLowestPrices(limit = 20): Promise<RankedLowPrice[]> {
   // 只夹住返回条数；候选集不能设 SQL LIMIT，否则按库内价或 id 截断会漏掉真正最低价。
   // 筛选条件来自 lowPriceCandidatePredicate，cron 与页面共用，避免两处榜单漂移。
   const clamped = Math.min(Math.max(1, Math.floor(Number(limit) || 0)), 50);
-  const since = stampMinutesAgo(1440);
-  const bucket = since.slice(0, 16);
-  const rows = await cached(`low-price:24h:${bucket}`, 60_000, () =>
-    all<
+  // 缓存键不再含分钟级 since（同 rankPosts 旧病，见 rankDeals 内注释）。
+  const rows = await cached("low-price:24h", 60_000, () => {
+    const since = stampMinutesAgo(1440);
+    return all<
       LowPriceCandidate & { channel_prefix: string; channel_color: string; channel_name: string }
     >(
       `SELECT p.id, p.title, p.content, p.coupon, p.price, p.price_flag, p.published_at,
@@ -2666,8 +2671,8 @@ export async function rankLowestPrices(limit = 20): Promise<RankedLowPrice[]> {
        WHERE ${lowPriceCandidatePredicate("p")}
        ORDER BY p.id DESC`,
       [since, stamp(), INVALID_HIDE_SCORE]
-    )
-  );
+    );
+  });
   return rankLowestPricesPure(rows, clamped);
 }
 
