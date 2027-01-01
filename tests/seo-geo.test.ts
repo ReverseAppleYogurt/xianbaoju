@@ -15,10 +15,13 @@ import {
   AI_USER_FETCHERS,
   ALLOWED_API_PATHS,
   BLOCKED_PATHS,
+  EDGE_BLOCK_ALL_CRAWLERS,
   GEO_SEARCH_CRAWLERS,
   SITEMAP_MAX_EXTRA_PAGES,
   SITEMAP_PAGE_SIZE,
   SITE_FALLBACK,
+  USELESS_BOT_TOKENS,
+  USELESS_UA_PATTERNS,
   activityJsonLd,
   aiEdgeBlockRegexSource,
   buildLlmsFullText,
@@ -43,6 +46,7 @@ import {
   siteJsonLd,
   xmlEscape,
 } from "../src/lib/seo-geo.ts";
+import { junkEdgeBlockRegexSource } from "../src/lib/ai-crawler-policy.ts";
 
 const SITE = "https://xianbaoju.com";
 
@@ -553,10 +557,12 @@ test("边缘拦截正则：精确命中训练抓取，不误伤放行组 / 用�
   assert.equal(src, (AI_EDGE_BLOCK_CRAWLERS as readonly string[]).join("|"));
 });
 
-test("robots 规则总数 = 通用组 + 放行组 + 训练拒绝组", () => {
+test("robots 规则总数 = 通用组 + 放行组 + 训练拒绝组 + 无用爬虫组", () => {
+  // 2027-01-01：USELESS_BOT_TOKENS（24 个杂鱼爬虫）逐 token 追加 Disallow: / 拒绝组，
+  // 组数语义从 1+9+21=31 扩为 1+9+21+24=55；属组数语义变化，非放宽既有断言。
   assert.equal(
     buildRobots(SITE).rules.length,
-    1 + AI_ALLOW_GROUPS.length + AI_TRAINING_CRAWLERS.length,
+    1 + AI_ALLOW_GROUPS.length + AI_TRAINING_CRAWLERS.length + USELESS_BOT_TOKENS.length,
     "放行/拒绝组不得合并或漏项"
   );
 });
@@ -799,4 +805,132 @@ test("activityJsonLd：Event 字段、startDate/endDate 与安全外链", () => 
   });
   assert.ok(String(fallback.description).includes("红包口令XYZ"));
   assert.equal("sameAs" in fallback, false);
+});
+
+/* 2027-01-01 杂鱼爬虫屏蔽：USELESS_BOT_TOKENS robots 拒绝组 / 边缘正则 / UA 形态 pattern（全部新增断言，不放宽旧断言） */
+test("robots：USELESS_BOT_TOKENS 与放行组 / GEO 组 / 训练组无交集，且逐 token 自带拒绝组", () => {
+  const useless = USELESS_BOT_TOKENS as readonly string[];
+  const allow = AI_ALLOW_GROUPS as readonly string[];
+  const geo = GEO_SEARCH_CRAWLERS as readonly string[];
+  const training = AI_TRAINING_CRAWLERS as readonly string[];
+  const edge = AI_EDGE_BLOCK_CRAWLERS as readonly string[];
+
+  assert.equal(useless.length, 24, "无用爬虫清单保持 24 项");
+  for (const token of useless) {
+    assert.ok(!allow.includes(token), `${token} 不得进入放行组`);
+    assert.ok(!geo.includes(token), `${token} 不得进入 GEO 搜索组`);
+    assert.ok(!training.includes(token), `${token} 不得进入训练拒绝组`);
+    const rule = buildRobots(SITE).rules.find((r) => r.userAgent === token);
+    assert.ok(rule, `缺少 ${token} 拒绝组`);
+    assert.deepEqual(rule?.disallow, ["/"], `${token} 拒绝组必须 Disallow: /`);
+    assert.ok(!rule?.allow?.length, `${token} 拒绝组不得有任何 Allow`);
+  }
+  // 杂鱼组并入策略自检：放行 / GEO token 进无用组即自相矛盾
+  assert.equal(policyGroupsAreDisjoint(), true, "策略分组必须互不相交");
+  // 边缘硬拦截全集 = 19 训练抓取精确 token + 24 无用爬虫 token，且无用组不与旧边缘组重叠
+  assert.equal(EDGE_BLOCK_ALL_CRAWLERS.length, edge.length + useless.length);
+  for (const token of useless) assert.ok(!edge.includes(token), `${token} 不应在旧边缘组`);
+});
+
+test("junk 边缘正则：真实 UA 样例逐 token 命中，搜索引擎 / 放行组 / 真实浏览器不命中", () => {
+  const re = new RegExp(
+    "(?:^|[^A-Za-z0-9])(?:" + junkEdgeBlockRegexSource() + ")(?:[^A-Za-z0-9]|$)",
+    "i"
+  );
+  assert.equal(
+    junkEdgeBlockRegexSource(),
+    (USELESS_BOT_TOKENS as readonly string[]).join("|"),
+    "正则源与无用爬虫清单精确对齐"
+  );
+  for (const ua of [
+    "Mozilla/5.0 (compatible; YangmaoRadar/1.0)",
+    "Mozilla/5.0 (compatible; YangmaoDaily/1.0; +https://dsh.fuqiba.com/yangmao/)",
+    "KabbiYangmaoCollector/1.0 (+personal intel collector; public feeds only)",
+    "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; KeenableBot/1.0; +https://keenable.ai/bot)",
+    "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Keenable-User/1.0; +https://keenable.ai/bot)",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) LocalCouponReader/1.0",
+    "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.19041.6456",
+    "newspaper/0.9.5",
+    "undici",
+    "undici/6.19.0",
+    "Go-http-client/1.1",
+    "Mozilla/5.0 (compatible; Infrawatch/1.0; +https://infrawat.ch/)",
+    "Mozilla/5.0 (compatible; GenomeCrawlerd/1.0; +https://www.nokia.com/genomecrawler)",
+    "Mozilla/5.0 (compatible; SERankingBacklinksBot/1.0; +https://seranking.com/backlinks-crawler)",
+    "Mozilla/5.0 (compatible; Odin; https://docs.getodin.com/)",
+    "Mozilla/5.0 zgrab/0.x",
+    "Mozilla/5.0 (compatible; ReconX-L2S/1.0)",
+    "visionheight.com/scan Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/126.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (compatible; MuseSpace/1.0)",
+    "Muse-PersonalAgent/0.3",
+    "LitePrice/1.0 (public price reader)",
+    "DealWatch/1.0 (personal subscription reader)",
+    "ShiQuan/1.0 Android personal coupon reader",
+    "Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)",
+  ]) {
+    assert.ok(re.test(ua), `junk 边缘正则应命中：${ua}`);
+  }
+  // 负向：传统搜索引擎 / AI 放行组 / 真实浏览器（含微信）一个 junk token 都不含
+  for (const ua of [
+    "Googlebot/2.1 (+http://www.google.com/bot.html)",
+    "Mozilla/5.0 (compatible; Baiduspider/2.0; +http://www.baidu.com/search/spider.html)",
+    "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; bingbot/2.0; +http://www.bing.com/bingbot.htm) Chrome/116.0.1938.76 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36; compatible; OAI-SearchBot/1.4; +https://openai.com/searchbot",
+    "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ChatGPT-User/1.0; +https://openai.com/bot)",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 18_3 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.3 Mobile/22D63 Safari/604.1",
+    "Mozilla/5.0 (Linux; Android 16; PLY110 Build/BP2A.250605.015; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/156.0.8078.81 Mobile Safari/537.36 XWEB/1560073 MMWEBSDK/20261102 MMWEBID/7978 REV/ee2050ff9498219c02fb6146100f78cfcbf8f724 MicroMessenger/8.0.81.3240(0x28005139) WeChat/arm64 Weixin NetType/5G Language/zh_CN ABI/arm64",
+  ]) {
+    assert.ok(!re.test(ua), `junk 边缘正则不应命中：${ua}`);
+  }
+});
+
+test("USELESS_UA_PATTERNS：裸 Mozilla / 缺 like Gecko 的伪造 Chrome 形态命中，真实浏览器与放行组不命中", () => {
+  const patterns = USELESS_UA_PATTERNS.map((source) => new RegExp(source, "i"));
+  const hit = (ua: string): number[] =>
+    patterns.map((re, i) => (re.test(ua) ? i : -1)).filter((i) => i >= 0);
+
+  // 正向：逐 pattern 精确命中（索引 = USELESS_UA_PATTERNS 定义顺序）
+  assert.deepEqual(hit("Mozilla/5.0"), [0], "pattern1 整串裸 Mozilla/5.0");
+  assert.deepEqual(
+    hit("Mozilla/5.0 (Windows NT 10.0; Win64; x64)"),
+    [1],
+    "pattern2 裸 Windows 前缀整串"
+  );
+  assert.deepEqual(hit("Mozilla/5.0 Muse hybrid monitor"), [2], "pattern3 Muse 前缀");
+  assert.deepEqual(
+    hit("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/116.0.0.0 Safari/537.36"),
+    [3],
+    "pattern4 缺 like Gecko 的 Linux Chrome 农场（23098/天）"
+  );
+  assert.deepEqual(
+    hit("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126"),
+    [3],
+    "pattern4 缺 like Gecko 的 Windows 伪造 Chrome"
+  );
+
+  // 负向：真实 Chrome / Edge / 微信 XWEB / 放行组 / Firefox / iPhone 一个 pattern 都不命中
+  for (const ua of [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/159.0.0.0 Safari/537.36 Edg/159.0.0.0",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/156.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Linux; Android 16; PLY110 Build/BP2A.250605.015; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/156.0.8078.81 Mobile Safari/537.36 XWEB/1560073 MMWEBSDK/20261102 MMWEBID/7978 REV/ee2050ff9498219c02fb6146100f78cfcbf8f724 MicroMessenger/8.0.81.3240(0x28005139) WeChat/arm64 Weixin NetType/5G Language/zh_CN ABI/arm64",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36; compatible; OAI-SearchBot/1.4; +https://openai.com/searchbot",
+    "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; ChatGPT-User/1.0; +https://openai.com/bot)",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0",
+    "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1",
+    "Googlebot/2.1 (+http://www.google.com/bot.html)",
+  ]) {
+    assert.deepEqual(hit(ua), [], `任何 pattern 都不应命中：${ua}`);
+  }
+});
+
+test("USELESS_UA_PATTERNS pattern4：不命中含 like Gecko 的 HeadlessChrome（保护 CI E2E）", () => {
+  // CI Playwright E2E 的 headless chromium UA 带 (KHTML, like Gecko) 段：
+  // pattern4 的负向前瞻以 like Gecko 为豁免条件，屏蔽 45 个腾讯云 IP 的无头农场
+  // 时不得误伤 CI E2E 流量（ai-crawler-policy 禁录清单同样点名 HeadlessChrome）。
+  const pattern4 = new RegExp(USELESS_UA_PATTERNS[3], "i");
+  const e2eUa =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/159.0.0.0 Safari/537.36 Edg/159";
+  assert.equal(pattern4.test(e2eUa), false, "含 like Gecko 的 HeadlessChrome 不得被 pattern4 命中");
+  assert.equal(pattern4.test(e2eUa.replace(" Edg/159", "")), false, "去掉 Edg 后缀同样豁免");
 });

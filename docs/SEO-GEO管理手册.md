@@ -128,7 +128,7 @@ node --experimental-strip-types scripts/seo-geo-audit.mjs --url http://127.0.0.1
 
 ### 4.4 AI 爬虫策略口径
 
-唯一真值源是 `src/lib/ai-crawler-policy.ts`：robots、nginx、fail2ban、统计侧清单都从它派生，口径按**四类矩阵**判定（只屏蔽 AI 厂商训练/批量爬虫，放行 AI 搜索/引用（GEO）与用户触发 AI 代访）。
+唯一真值源是 `src/lib/ai-crawler-policy.ts`：robots、nginx、fail2ban、统计侧清单都从它派生，口径按**四类矩阵**判定（只屏蔽 AI 厂商训练/批量爬虫，放行 AI 搜索/引用（GEO）与用户触发 AI 代访；2027-01-01 起矩阵扩为五类，见下表第五类行与小节 4.7）。
 
 | 类别 | 数量 | robots 声明 | 访问层 | 代表 UA（完整清单以真值源为准） |
 | --- | --- | --- | --- | --- |
@@ -136,6 +136,7 @@ node --experimental-strip-types scripts/seo-geo-audit.mjs --url http://127.0.0.1
 | 训练 opt-out token（含在上组） | 2 | `Disallow: /`，无 `Allow` | **不拦截**（本身不抓页面，无 UA 流量） | `Google-Extended`、`Applebot-Extended` |
 | 搜索 / 引用放行（GEO） | 3 | 独立 UA 组，各自完整 allow/disallow | 放行 | `OAI-SearchBot`、`Claude-SearchBot`、`PerplexityBot` |
 | 用户触发 AI 代访与 AI 浏览器放行 | 5 + 1 | 独立 UA 组，各自完整 allow/disallow | 放行 | `ChatGPT-User`、`Claude-User`、`Claude-Agent`、`Perplexity-User`、`Meta-ExternalFetcher`；另有良性 `OAI-AdsBot` 同在 `AI_ALLOW_GROUPS`（9 个放行组） |
+| 第五类：无用杂鱼爬虫（2027-01-01 新增，含 AI 厂商小众站点如 keenable.ai） | `USELESS_BOT_TOKENS` 24 个 + `USELESS_UA_PATTERNS` 4 条 | 24 个 token 经 `src/lib/seo-geo.ts:161` 逐组 `Disallow: /`（不并 `*` 组）；4 条正则**不进** robots（robots 是前缀语义，不支持负向正则） | nginx `$xbj_junk_ua`/`$xbj_junk_ip_exempt`/`$xbj_junk_block` 三段 + 双 server `if` 返回 403（内网/回环 IP 豁免，`location = /robots.txt` 例外保留），详见 4.7 | `YangmaoRadar`、`KeenableBot`、`Keenable-User`、`Go-http-client`、`undici`、`newspaper`、`WindowsPowerShell`、`zgrab`、`Nmap`、裸 UA 全串正则（`^Mozilla/5\.0$` 等）等，完整清单以真值源为准 |
 
 - **官方分工（2026）**：`GPTBot` = 训练、`OAI-SearchBot` = ChatGPT 搜索、`ChatGPT-User` = 用户触发；`ClaudeBot` = 训练、`Claude-SearchBot` = Claude 搜索、`Claude-User` = 用户触发、`Claude-Agent` = 托管浏览器。因此 `GPTBot`/`ClaudeBot` 已从放行组移到训练拒绝组，GEO 由 `OAI-SearchBot`/`Claude-SearchBot`/`PerplexityBot` 承接；用户触发取页器可能不遵守 robots，但**访问层必须放行**。
 - **传统搜索引擎永不拦**：`GEO_SEARCH_CRAWLERS`（`Googlebot`、`Bingbot`、`Baiduspider`、`Applebot`、`Sogou`、`360Spider`、`YandexBot`、`DuckDuckBot`、`PetalBot`）由 `*` 组覆盖，不列入任何拒绝/边缘拦截清单。
@@ -166,6 +167,89 @@ node --experimental-strip-types scripts/seo-geo-audit.mjs --url http://127.0.0.1
 | `curl -s https://xianbaoju.com/robots.txt` 内容 | 9 个放行组各自完整 allow/disallow、21 个 `Disallow: /`、主表 + 索引双入口 |
 
 **`nginx -t`、备份与回滚口径**：按第 8 节合规红线，改 `/etc/nginx/sites-available/xianbaoju` 前先 `sudo cp -a /etc/nginx/sites-available/xianbaoju /etc/nginx/sites-available/xianbaoju.bak-<时间戳>`；改完 `sudo nginx -t` 通过后 `sudo systemctl reload nginx`（不 restart 打断在途请求），fail2ban 侧用 `sudo fail2ban-client status` 复核 jail 列表后 `sudo systemctl reload fail2ban`，再跑上表。回滚即 `sudo cp -a <备份> /etc/nginx/sites-available/xianbaoju` → `sudo nginx -t` → `sudo systemctl reload nginx` → 复跑验收表；nginx 属服务器文件，回滚不需要 rebuild 应用（只有改 `NEXT_PUBLIC_*` 才必须 rebuild）。**生产 nginx 已与仓库模板漂移**（含 `location ^~ /_next/static/`、`location ^~ /api/img` 等线上修复），**不要重跑 `deploy/setup-server.sh` 覆盖**，否则静态资源/图片代理限流修复回归；部署前先备份并合并服务器配置。
+
+### 4.6 SEO 爬虫 geo 白名单（2027-01-01）
+
+> 证据：`C:\Users\Administrator\CodeBuddy\20261012125003\artifacts\bot-block-20270101\` 下 `probe9.out` / `probe4.out` / `probe3.out`（2027-01-01 生产 access log 统计）；仓库内基线巡检 `artifacts/bot-block-20270101/baseline-audit.json`（`mode=self`、`passed=44`、`failed=0`）。以下读数为当日现场值，会随日期漂移。
+
+**事故口径（为什么要改）**
+
+- 2026-12-30 上线的 geo 闸门把境外 IP 一律 403，而主流搜索引擎官方爬虫出口在美国：2027-01-01 实测 **Bingbot 当日 656 条全部 403、Googlebot 403 计 301 条（248 + 53 两个 UA 变体），两者 200 命中为 0**（probe9 UA 榜、probe4「bingbot/Googlebot 200 count = 0」、probe3「403 lines UA top」）。SEO 收录入口当天完全断流。
+- 403 样本的出口 IP `157.55.39.x` / `207.46.13.x` / `52.167.144.x` / `66.249.64.x` 均属官方爬虫段（probe4「403 bingbot sample」），证明被拦的是真爬虫，不是伪装流量。
+- 与 geo 闸门机制的关系：闸门状态由 `deploy/xianbaoju-geo-gate-sync.sh` 每 5s 渲染 `/etc/nginx/conf.d/xianbaoju-geo-switch.conf`（`$xbj_geo_enabled` / `$xbj_geo_manual_allow`，渲染逻辑 `deploy/xianbaoju-geo-gate-sync.sh:65-76`，gate 日志路径 `deploy/xianbaoju-geo-gate-sync.sh:12`；probe3 末尾两行 `mode=bypass→enforce` 即该日志的当日记录）。白名单是**静态官方段**，与人工 `allowIps` 互不覆盖。
+
+**修法（本轮已落地）**
+
+- `/etc/nginx/conf.d/xianbaoju-geo.conf` 新增 `$xbj_seo_crawler` geo 白名单：命中下列官方段即在 geo 拦截判定前放行；geo 判定的组合 map 随之由 5 字段升 6 字段。
+- 9 个已验证官方段：
+
+| 段                 | 归属                 |
+| ------------------ | -------------------- |
+| `66.249.64.0/19`   | Googlebot            |
+| `157.55.39.0/24`   | Bingbot              |
+| `207.46.13.0/24`   | Bingbot              |
+| `40.77.167.0/24`   | Bingbot              |
+| `40.77.202.0/24`   | Bingbot              |
+| `52.167.144.0/24`  | Bingbot              |
+| `114.119.128.0/17` | PetalBot（华为）     |
+| `5.255.255.0/24`   | Yandex               |
+| `95.108.152.0/22`  | Yandex               |
+
+- 验收口径：Bingbot / Googlebot UA（`Mozilla/5.0 … compatible; bingbot/2.0 …`、`… compatible; Googlebot/2.1 …`）从官方段访问首页、详情页与 `/robots.txt` 均 200；白名单只做**放行方向**的官方段例外，不新增任何按 IP / 国别的拦截名单。
+- **残量（如实）**：`Applebot` / `DuckDuckBot` 的官方出口段本轮未核验，**不盲加**；核验通过后再补段，避免把伪装流量放进白名单。
+
+### 4.7 无用爬虫屏蔽清单（2027-01-01）
+
+**真值源（单一，只改 `src/lib/ai-crawler-policy.ts`）**
+
+- `src/lib/ai-crawler-policy.ts:137-162` 新增 `USELESS_BOT_TOKENS`（24 个）；`src/lib/ai-crawler-policy.ts:178-183` 新增 `USELESS_UA_PATTERNS`（4 条正则**源字符串**，大小写不敏感由调用方处理：nginx `~*` / JS `i` flag）；禁录清单注释与代码同源，见 `src/lib/ai-crawler-policy.ts:129-135`。
+- robots 声明层：24 个 token 经 `src/lib/seo-geo.ts:161` 在 21 个训练拒绝组之后逐组追加独立 `Disallow: /`（不与 `*` 组合并），robots.txt 现为 1 个 `*` 组 + 9 个放行组 + 21 + 24 = 45 个 Disallow 组；`USELESS_UA_PATTERNS` 不进 robots（前缀语义不支持负向正则）。
+- 边缘派生导出：`EDGE_BLOCK_ALL_CRAWLERS`（`src/lib/ai-crawler-policy.ts:185`，= `AI_EDGE_BLOCK_CRAWLERS` + `USELESS_BOT_TOKENS`）、`junkEdgeBlockRegexSource()`（`src/lib/ai-crawler-policy.ts:188-190`）；`policyGroupsAreDisjoint()` 已把无用组并入互不相交自检（`src/lib/ai-crawler-policy.ts:193-207`）；`seo-geo.ts` 的 re-export 见 `src/lib/seo-geo.ts:49-53`。
+
+**nginx 边缘执行（服务器侧 `/etc/nginx/sites-available/xianbaoju`）**
+
+- 新增三段组合：`$xbj_junk_ua`（UA 命中 `USELESS_BOT_TOKENS` 精确 token 或 `USELESS_UA_PATTERNS` 全串锚定正则）→ `$xbj_junk_ip_exempt`（内网 / 回环 IP 豁免）→ `$xbj_junk_block`（两者组合得出是否 403）；双 server 各一个 `if` 返回 403；`location = /robots.txt` 例外保留（声明文件恒 200，与 4.5 验收表同一口径）。
+
+**当日实测命中量（2027-01-01，probe9.out，全站 access log 口径）**
+
+| UA / token                      | 命中/天 | 备注                                                       |
+| ------------------------------- | ------- | ---------------------------------------------------------- |
+| Chrome/116 假 Chrome 农场       | 23098   | `^(?!.*like Gecko).*Chrome/` 一条拦掉，45 个独立 IP（见下） |
+| `Go-http-client/1.1`            | 2603    | 集中拉 `/_next/static` 静态资源（probe4 paths top）         |
+| `KeenableBot/1.0`               | 1045    | keenable.ai 小众 AI 站爬虫；probe3 403 UA 榜第 1（1036 条） |
+| `YangmaoRadar/1.0`              | 856     | 聚合站刷子                                                 |
+| `LocalCouponReader/1.0`         | 212     | 主要打 `/rss.xml`（probe4：单 IP 200 条 200）              |
+| `YangmaoDaily/1.0`              | 156     | 聚合站刷子                                                 |
+| `undici`                        | 124     | 集中打 `/`（probe4：223.84.171.146）                       |
+| `WindowsPowerShell/5.1`         | 107     | 库默认 UA                                                  |
+| `newspaper/0.9.5`               | 74      | 集中打 `/opengraph-image`                                  |
+| `Keenable-User/1.0`             | 58      | 同 keenable.ai                                             |
+| `Muse-PersonalAgent/0.3`        | 40      | 个人代理                                                   |
+| `MuseSpace/1.0`                 | 38      | 个人爬虫                                                   |
+| `DealWatch/1.0`                 | 35      | 个人订阅读取器                                             |
+| `Infrawatch/1.0`                | 28      | 监控类                                                     |
+| `GenomeCrawlerd/1.0`            | 20      | 测绘类                                                     |
+| `zgrab`                         | 17      | 扫描器                                                     |
+| `SERankingBacklinksBot/1.0`     | 13      | SEO 外链爬虫                                               |
+| `Odin`                          | 12      | 测绘类                                                     |
+| `Nmap`（Scripting Engine）      | 12      | 扫描器                                                     |
+| `ReconX-L2S/1.0`                | 8       | 扫描器                                                     |
+| `visionheight`                  | 6       | 扫描器                                                     |
+| `KabbiYangmaoCollector/1.0`     | 3       | 仅 `/rss.xml`                                              |
+| `ShiQuan/1.0`                   | 1       | 仅 `/rss.xml`                                              |
+| `LitePrice/1.0`                 | 1       | 仅 `/rss.xml`                                              |
+| `FreebieRadar/2.1` + `-PublicReview` | 20+12 | `/rss.xml` 等个人阅读器（单 token `FreebieRadar` 以词边界同时覆盖两个变体） |
+
+- 裸 UA 整串正则命中：`^Mozilla/5\.0$` 96/天、`^Mozilla/5\.0 (Windows NT 10.0; Win64; x64)$` 106/天、`^Mozilla/5\.0 Muse`（Muse hybrid monitor）9/天。
+- Chrome/116 农场细节：UA `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/116.0.0.0` 缺 `like Gecko` 段 = 伪造浏览器；当日 23098 条、45 个独立 IP（probe4 唯一 IP 计数），路径集中在 `/_next/static/chunks/*` 与 `/icon.svg`，状态分布 200 21473 / 499 1146 / 429 2（probe4）。2012 年后真实 Chrome UA 必含 `like Gecko` 段，Edge / 微信 / `OAI-SearchBot` 等 UA 因含该段或属放行组不受影响。
+
+**禁录清单（防后人踩，永不加入拦截）**（与 `src/lib/ai-crawler-policy.ts:129-135` 注释同源）
+
+- **不拦 `android`**：裸 `android` UA（59/天）只能靠整串匹配处理，不得进 token 清单——token 边界会命中所有 Android 真机 UA。
+- **不拦 `curl`**：127.0.0.1 健康检查与本机巡检必用（当日 5710 条 `curl/7.81.0` 多为本机；probe3 首段样本即 `curl/7.81.0` 打 `/api/health`、`HEAD /`），封了直接断自检与部署验收。
+- **不拦 `HeadlessChrome`**：CI Playwright E2E 全走该 UA，屏蔽即全红；且与真实 Chrome UA 同构，不做 UA 一刀切。
+- **不写裸 Mozilla 前缀泛词**（如只写 `^Mozilla/5\.0`）：真实浏览器与放行组 UA 均以该前缀开头，会整站误伤；正则只允许与完整 UA 等值的 `^…$` 全串锚定或形态级（负向）锚定。
+- **绝不按 IP / 国家拦截**：无用爬虫分散在共享出口，按 IP / 国家会连带误伤真实用户与搜索引擎出口（与 4.4 红线一致）；geo 层只加官方段放行白名单（4.6），不加拦截名单。
 
 ---
 
@@ -337,6 +421,8 @@ CI 建议单
 - 联盟跳转 `/go/` 与后台 `/admin` 保持屏蔽；推广链接保留 `nofollow sponsored`。
 - 不改线上 nginx 配置前先备份 `/etc/nginx/sites-available/xianbaoju`（模板漂移见工作区 `AGENTS.md:37`）。
 - 新增/调整厂商 UA 只改 `src/lib/ai-crawler-policy.ts`，并由 `scripts/seo-geo-audit.mjs` 的 token 一致性检查约束 nginx / fail2ban / stat 清单漂移，禁止在多处各写一份。
+- 2027-01-01 起 `USELESS_BOT_TOKENS` / `USELESS_UA_PATTERNS` / `EDGE_BLOCK_ALL_CRAWLERS` 与既有 AI_* / GEO_* 导出同属 `src/lib/ai-crawler-policy.ts` 单一真值源：robots（`src/lib/seo-geo.ts:161`）、nginx `$xbj_junk_*`、fail2ban、统计侧清单都必须从它派生，禁止在边缘或统计里另写清单；nginx / fail2ban / 统计与真值源的 parity 门禁由 `scripts/seo-geo-audit.mjs` 的 token 一致性检查承担（既有 `edge.nginx-token-parity` / `edge.fail2ban-token-parity` / `stats.ua-token-parity` 覆盖 AI 组；无用组 parity 检查待巡检脚本补接，接入前以真值源导出 + `tests/seo-geo.test.ts` 断言为准）。
+- 无用爬虫口径红线：不拦 `android` / `curl` / `HeadlessChrome`（探针、自检与 E2E 依赖 + 真实浏览器同构误伤，理由与证据见 4.7 禁录清单）；不写裸 Mozilla 前缀宽松正则，只允许全串/形态级锚定；绝不按 IP / 国家拦截；SEO 爬虫 geo 白名单只做官方段**放行方向**例外（见 4.6），不得反向扩成拦截名单。
 - 本手册的记录只反映仓库代码；线上真实状态以现场 `git log -1`、`status --porcelain` 与真机拨测为准。
 
 ---

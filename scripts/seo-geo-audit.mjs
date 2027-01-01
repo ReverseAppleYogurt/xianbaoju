@@ -16,6 +16,7 @@ import path from "node:path";
 import process from "node:process";
 import { fileURLToPath } from "node:url";
 
+import { USELESS_BOT_TOKENS, USELESS_UA_PATTERNS } from "../src/lib/ai-crawler-policy.ts";
 import { LIST_POSTS_MAX_PAGE } from "../src/lib/paging.ts";
 import { SITE_CORE_KEYWORDS } from "../src/lib/seo-keywords.ts";
 import {
@@ -168,8 +169,9 @@ function behaviorChecks() {
   check(
     "robots.training-block",
     AI_TRAINING_CRAWLERS.length >= 5 &&
-      cfg.rules.length === 1 + AI_ALLOW_GROUPS.length + AI_TRAINING_CRAWLERS.length,
-    `${AI_TRAINING_CRAWLERS.length} 个训练/批量抓取 UA 被拒绝，放行组 ${AI_ALLOW_GROUPS.length} 个`
+      cfg.rules.length ===
+        1 + AI_ALLOW_GROUPS.length + AI_TRAINING_CRAWLERS.length + USELESS_BOT_TOKENS.length,
+    `${AI_TRAINING_CRAWLERS.length} 个训练/批量抓取 + ${USELESS_BOT_TOKENS.length} 个杂鱼 UA 被拒绝，放行组 ${AI_ALLOW_GROUPS.length} 个`
   );
   check(
     "robots.vendor-training-blocked",
@@ -502,25 +504,58 @@ async function wiringChecks() {
   );
 
   /* 2026-12-23 边缘拦截 / 统计清单与单一真值源的 token 对齐（新增 check，不放宽既有 check） */
-  const [nginx, nginxLimits, fail2ban, statCollect] = await Promise.all([
+  /* 2027-01-01 增量：杂鱼 token / pattern / SEO 白名单三张表一并入 parity 门禁 */
+  const [nginx, nginxLimits, fail2ban, statCollect, geoConf] = await Promise.all([
     source("deploy/nginx.conf"),
     source("deploy/nginx-limits.conf"),
     source("deploy/fail2ban-ai-vendor-filter.conf"),
     source("src/lib/stat-collect.ts"),
+    source("deploy/xianbaoju-geo.conf"),
   ]);
   const edgeSrc = aiEdgeBlockRegexSource();
   const forbiddenTokens = [...AI_ALLOW_GROUPS, ...GEO_SEARCH_CRAWLERS];
   const edgeTokenLine =
     nginx.split(/\r?\n/).find((line) => line.includes(`(?:${edgeSrc})(?:[^A-Za-z0-9]|$)`)) || "";
+  const junkTokenSrc = USELESS_BOT_TOKENS.join("|");
+  const junkTokenLine =
+    nginx.split(/\r?\n/).find((line) => line.includes(`(?:${junkTokenSrc})(?:[^A-Za-z0-9]|$)`)) ||
+    "";
   const blockHits = nginx.split("if ($xbj_ai_training_block) { return 403; }").length - 1;
+  const junkBlockHits = nginx.split("if ($xbj_junk_block) { return 403; }").length - 1;
   check(
     "edge.nginx-token-parity",
     Boolean(edgeTokenLine) &&
+      Boolean(junkTokenLine) &&
+      USELESS_BOT_TOKENS.every((t) => junkTokenLine.includes(t)) &&
+      forbiddenTokens.every((t) => !edgeTokenLine.includes(t) && !junkTokenLine.includes(t)) &&
       nginx.includes('map "$xbj_ai_training_ua:$xbj_ai_policy_exempt"') &&
+      nginx.includes('map "$xbj_junk_ua:$xbj_junk_ip_exempt:$xbj_ai_policy_exempt"') &&
       nginx.includes("~^/robots\\.txt$ 1;") &&
       blockHits === 2 &&
-      forbiddenTokens.every((t) => !edgeTokenLine.includes(t)),
-    `nginx 边缘清单与 ${AI_EDGE_BLOCK_CRAWLERS.length} 项精确对齐、robots 豁免、双 server 403（命中 ${blockHits} 次）`
+      junkBlockHits === 2,
+    `nginx 边缘清单与 ${AI_EDGE_BLOCK_CRAWLERS.length} 项 AI token + ${USELESS_BOT_TOKENS.length} 项杂鱼 token 精确对齐、robots 豁免复用、双 server 各 403（AI ${blockHits} 次 / 杂鱼 ${junkBlockHits} 次）`
+  );
+  const junkUaMap = /map \$http_user_agent \$xbj_junk_ua \{([\s\S]*?)^\}/m.exec(nginx)?.[1] || "";
+  const junkIpGeo = /geo \$xbj_junk_ip_exempt \{([\s\S]*?)^\}/m.exec(nginx)?.[1] || "";
+  const junkIpCidrs = [
+    "127.0.0.0/8",
+    "10.0.0.0/8",
+    "172.16.0.0/12",
+    "192.168.0.0/16",
+    "169.254.0.0/16",
+    "::1/128",
+    "fc00::/7",
+    "fe80::/10",
+  ];
+  check(
+    "edge.useless-ua-pattern-parity",
+    Boolean(junkUaMap) &&
+      USELESS_UA_PATTERNS.every((p) => junkUaMap.includes(p)) &&
+      nginx.includes("~^1:0:0$ 1;") &&
+      junkBlockHits === 2 &&
+      Boolean(junkIpGeo) &&
+      junkIpCidrs.every((c) => junkIpGeo.includes(c)),
+    `杂鱼 UA 4 条 pattern 与真值源逐字一致、组合 map ~^1:0:0$ 1;、双 server 403、内网豁免 ${junkIpCidrs.length} 段齐全`
   );
   const failRegex = fail2ban
     .split(/\r?\n/)
@@ -585,7 +620,7 @@ async function wiringChecks() {
       .map((t) => t.trim())
       .filter(Boolean)
   );
-  const statTokens = [...AI_EDGE_BLOCK_CRAWLERS, ...AI_ALLOW_GROUPS];
+  const statTokens = [...AI_EDGE_BLOCK_CRAWLERS, ...AI_ALLOW_GROUPS, ...USELESS_BOT_TOKENS];
   check(
     "stats.ua-token-parity",
     Boolean(uaReBody) &&
@@ -593,7 +628,43 @@ async function wiringChecks() {
         (t) => uaTokenSet.has(t.toLowerCase()) && uaReLower.includes(t.toLowerCase())
       ) &&
       statTokens.every((t) => crawlerBrand(`Mozilla/5.0 (compatible; ${t}/1.0)`) !== ""),
-    `CRAWLER_UA_RE / CRAWLER_BRANDS 覆盖 ${statTokens.length} 个策略 token（边缘拦截 + 放行组）`
+    `CRAWLER_UA_RE / CRAWLER_BRANDS 覆盖 ${statTokens.length} 个策略 token（边缘拦截 + 杂鱼 token + 放行组）`
+  );
+  // 独立重算无用组与放行/GEO/训练组的交集：不依赖 policyGroupsAreDisjoint 内部自检，
+  // 消除 Validator 指出的「阉割内部子检查」等效变异盲区（2027-01-01）。
+  const uselessOverlap = [
+    ...AI_ALLOW_GROUPS,
+    ...GEO_SEARCH_CRAWLERS,
+    ...AI_TRAINING_CRAWLERS,
+  ].filter((ua) => USELESS_BOT_TOKENS.includes(ua));
+  check(
+    "policy.useless-disjoint-independent",
+    uselessOverlap.length === 0,
+    `独立交集自检：${USELESS_BOT_TOKENS.length} 个无用 token 与放行/GEO/训练组重叠数=${uselessOverlap.length}`
+  );
+  /* 2027-01-01 SEO 回归：geo 闸门曾把 Googlebot / Bingbot 拦成 403，白名单归档并入门禁 */
+  const geoSeoCidrs = [
+    "66.249.64.0/19",
+    "157.55.39.0/24",
+    "207.46.13.0/24",
+    "40.77.167.0/24",
+    "40.77.202.0/24",
+    "52.167.144.0/24",
+    "114.119.128.0/17",
+    "5.255.255.0/24",
+    "95.108.152.0/22",
+  ];
+  const geoSeoGeo = /geo \$xbj_seo_crawler \{([\s\S]*?)^\}/m.exec(geoConf)?.[1] || "";
+  check(
+    "edge.geo-seo-whitelist",
+    Boolean(geoConf) &&
+      Boolean(geoSeoGeo) &&
+      geoSeoCidrs.every((c) => geoSeoGeo.includes(c)) &&
+      /map "\$xbj_cn_region:\$xbj_github_runner:\$xbj_geo_manual_allow:\$xbj_geo_uri_exempt:\$xbj_seo_crawler:\$xbj_geo_enabled" \$xbj_geo_block \{/.test(
+        geoConf
+      ) &&
+      geoConf.includes('"0:0:0:0:0:1" 1;'),
+    `deploy/xianbaoju-geo.conf 归档含 $xbj_seo_crawler 白名单 ${geoSeoCidrs.length} 段（Googlebot/Bingbot/PetalBot/Yandex），组合 map 为 6 字段且 block 行 "0:0:0:0:0:1"`
   );
 
   // 已知未修项只告警、不阻断：详情页 Article 仍用无时区 T 串，且 jsonLdSafe 有第二份实现

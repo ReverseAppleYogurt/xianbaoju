@@ -23,8 +23,11 @@ import {
   AI_SEARCH_CRAWLERS,
   AI_TRAINING_CRAWLERS,
   AI_USER_FETCHERS,
+  EDGE_BLOCK_ALL_CRAWLERS,
   GEO_SEARCH_CRAWLERS,
   NON_AI_TOOL_CRAWLERS,
+  USELESS_BOT_TOKENS,
+  USELESS_UA_PATTERNS,
   aiEdgeBlockRegexSource,
   policyGroupsAreDisjoint,
 } from "./ai-crawler-policy.ts";
@@ -43,8 +46,11 @@ export {
   AI_SEARCH_CRAWLERS,
   AI_TRAINING_CRAWLERS,
   AI_USER_FETCHERS,
+  EDGE_BLOCK_ALL_CRAWLERS,
   GEO_SEARCH_CRAWLERS,
   NON_AI_TOOL_CRAWLERS,
+  USELESS_BOT_TOKENS,
+  USELESS_UA_PATTERNS,
   aiEdgeBlockRegexSource,
   policyGroupsAreDisjoint,
 };
@@ -138,7 +144,9 @@ export interface RobotsConfig {
 /**
  * 生成 robots 配置：通用爬虫 + AI_ALLOW_GROUPS 全部放行，AI_TRAINING_CRAWLERS 全部拒绝。
  * 放行组每个 UA 都复制完整 allow / disallow（分组不合并 `*`）；训练组与 opt-out token
- * 只写 `Disallow: /`。不输出 `Host:`：Google 从未支持该指令，Yandex 要求纯域名（不带
+ * 只写 `Disallow: /`。USELESS_BOT_TOKENS（无 SEO / GEO 价值的杂鱼爬虫）同样逐个写
+ * `Disallow: /`，不合并进 `*` 组（见上方「AI 爬虫分类」说明）。
+ * 不输出 `Host:`：Google 从未支持该指令，Yandex 要求纯域名（不带
  * scheme），且在未配 NEXT_PUBLIC_SITE_URL 时会把 http://localhost:3000 写进线上 robots.txt。
  */
 export function buildRobots(site: string = SITE_URL): RobotsConfig {
@@ -150,6 +158,7 @@ export function buildRobots(site: string = SITE_URL): RobotsConfig {
       { userAgent: "*", allow, disallow },
       ...AI_ALLOW_GROUPS.map((ua) => ({ userAgent: ua, allow, disallow })),
       ...AI_TRAINING_CRAWLERS.map((ua) => ({ userAgent: ua, disallow: ["/"] })),
+      ...USELESS_BOT_TOKENS.map((ua) => ({ userAgent: ua, disallow: ["/"] })),
     ],
     sitemap: sitemapDeclarations(root),
   };

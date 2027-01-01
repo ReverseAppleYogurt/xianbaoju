@@ -218,3 +218,67 @@ test("无头浏览器池精确指纹：识别 Chrome/116 无头 UA，不误伤�
     true
   );
 });
+
+/* 2027-01-01 杂鱼爬虫：USELESS_BOT_TOKENS 23 个 token 对齐（UA 样本取自生产 access log 实捕，全部新增断言） */
+const JUNK_UAS_20270101: Array<[string, string]> = [
+  ["Mozilla/5.0 (compatible; YangmaoRadar/1.0)", "YangmaoRadar"],
+  ["Mozilla/5.0 (compatible; YangmaoDaily/1.0; +https://dsh.fuqiba.com/yangmao/)", "yangmao"],
+  ["KabbiYangmaoCollector/1.0 (+personal intel collector; public feeds only)", "kabbi"],
+  [
+    "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; KeenableBot/1.0; +https://keenable.ai/bot)",
+    "Keenable",
+  ],
+  [
+    "Mozilla/5.0 AppleWebKit/537.36 (KHTML, like Gecko; compatible; Keenable-User/1.0; +https://keenable.ai/bot)",
+    "Keenable",
+  ],
+  ["Mozilla/5.0 (Windows NT 10.0; Win64; x64) LocalCouponReader/1.0", "localcoupon"],
+  [
+    "Mozilla/5.0 (Windows NT; Windows NT 10.0; zh-CN) WindowsPowerShell/5.1.19041.6456",
+    "powershell",
+  ],
+  ["newspaper/0.9.5", "newspaper"],
+  ["undici", "undici"],
+  ["Go-http-client/1.1", "gohttp"],
+  ["Mozilla/5.0 (compatible; Infrawatch/1.0; +https://infrawat.ch/)", "infrawatch"],
+  ["Mozilla/5.0 (compatible; GenomeCrawlerd/1.0; +https://www.nokia.com/genomecrawler)", "genome"],
+  [
+    "Mozilla/5.0 (compatible; SERankingBacklinksBot/1.0; +https://seranking.com/backlinks-crawler)",
+    "SERanking",
+  ],
+  ["Mozilla/5.0 (compatible; Odin; https://docs.getodin.com/)", "odin"],
+  ["Mozilla/5.0 zgrab/0.x", "zgrab"],
+  ["Mozilla/5.0 (compatible; ReconX-L2S/1.0)", "reconx"],
+  [
+    "visionheight.com/scan Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/126.0.0.0 Safari/537.36",
+    "visionheight",
+  ],
+  ["Mozilla/5.0 (compatible; MuseSpace/1.0)", "muse"],
+  ["Muse-PersonalAgent/0.3", "muse"],
+  ["LitePrice/1.0 (public price reader)", "liteprice"],
+  ["DealWatch/1.0 (personal subscription reader)", "dealwatch"],
+  ["ShiQuan/1.0 Android personal coupon reader", "shiquan"],
+  ["Mozilla/5.0 (compatible; Nmap Scripting Engine; https://nmap.org/book/nse.html)", "nmap"],
+  ["FreebieRadar/2.1 (public activity reader)", "freebie"],
+  ["FreebieRadar-PublicReview/1.0", "freebie"],
+];
+
+test("2027-01-01 杂鱼爬虫 23 个 token：isCrawlerUserAgent 命中且品牌短名稳定无空格", () => {
+  assert.equal(JUNK_UAS_20270101.length, 25);
+  for (const [ua, brand] of JUNK_UAS_20270101) {
+    assert.equal(collect.isCrawlerUserAgent(ua), true, ua);
+    assert.equal(collect.crawlerBrand(ua), brand, ua);
+    assert.ok(brand.length > 0 && !brand.includes(" "), `${ua} 品牌含空格：${brand}`);
+  }
+  // 家族泛化不得吞掉既有具体短名：具体品牌映射仍在泛化正则之前命中
+  assert.equal(collect.crawlerBrand("Mozilla/5.0 (compatible; YangmaoRadar/1.0)"), "YangmaoRadar");
+  assert.equal(collect.crawlerBrand("Mozilla/5.0 Muse hybrid monitor"), "MuseMonitor");
+  assert.equal(collect.crawlerBrand("KeenableBot/1.0"), "Keenable");
+  assert.equal(collect.crawlerBrand("SERankingBacklinksBot/1.0"), "SERanking");
+  // 真实浏览器与假样本不漂移
+  const realChrome =
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0 Safari/537.36";
+  assert.equal(collect.isCrawlerUserAgent(realChrome), false, "正常 Chrome UA 仍非爬虫");
+  assert.equal(collect.crawlerBrand(realChrome), "", "正常 Chrome UA 无品牌");
+  assert.equal(collect.isCrawlerUserAgent(null), false);
+});

@@ -10,6 +10,7 @@ import {
   AI_TRAINING_CRAWLERS,
   BLOCKED_PATHS,
   GEO_SEARCH_CRAWLERS,
+  USELESS_BOT_TOKENS,
   buildRobots,
   policyGroupsAreDisjoint,
 } from "../src/lib/seo-geo.ts";
@@ -45,10 +46,12 @@ test("robots：AI 单一真值源计数（21/19/2/9/9/39）不变，规则总数
   assert.equal(GEO_SEARCH_CRAWLERS.length, 9, "GEO 搜索组保持 9 项");
   assert.equal((AI_ALL_KNOWN_TOKENS as readonly string[]).length, 39, "已知 token 总数保持 39 项");
   assert.equal(policyGroupsAreDisjoint(), true, "策略分组必须互不相交");
+  assert.equal(USELESS_BOT_TOKENS.length, 24, "无用爬虫组保持 24 项");
+  // 2027-01-01：公式扩为通用组 + 放行组 + 训练拒绝组 + 无用拒绝组（55 条），只增不放松。
   assert.equal(
     buildRobots(SITE).rules.length,
-    1 + AI_ALLOW_GROUPS.length + AI_TRAINING_CRAWLERS.length,
-    "robots 规则总数 = 通用组 + 放行组 + 训练拒绝组"
+    1 + AI_ALLOW_GROUPS.length + AI_TRAINING_CRAWLERS.length + USELESS_BOT_TOKENS.length,
+    "robots 规则总数 = 通用组 + 放行组 + 训练拒绝组 + 无用拒绝组"
   );
 });
 

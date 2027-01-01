@@ -170,7 +170,7 @@ export function isProbeUserAgent(ua: string | null | undefined): boolean {
  * 本清单只做识别与品牌映射、不做拦截，统计降噪不是安全边界。
  */
 const CRAWLER_UA_RE =
-  /(?:Googlebot|Baiduspider|Bingbot|YandexBot|DuckDuckBot|Sogou|360Spider|YisouSpider|Slurp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|Bytespider|bingpreview|Google-InspectionTool|Google-Read-Aloud|chrome-lighthouse|GTmetrix|UptimeRobot|Datadog|NewRelicPinger|StatusCake|Pingdom|GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|PerplexityBot|Perplexity-User|meta-webindexer|CensysInspect|KeenableBot|CCBot|meta-externalagent|Amazonbot|YouBot|cohere-ai|anthropic-ai|Google-Extended|ElevenlabsCrawler|SERankingBacklinksBot|Claude-SearchBot|Claude-User|Claude-Agent|OAI-AdsBot|Meta-ExternalFetcher|Google-CloudVertexBot|AI2Bot|EleutherAI|HuggingFaceBot|ExaSearchBot|YangmaoRadar|Muse hybrid monitor|YandexImages|YandexMobileBot|YandexMetrika|YandexRenderResourcesBot|YandexVideo|YandexAccessibilityBot|YandexMarket|YandexSitelinks|YandexAdNet|YandexSearchShop|GoogleOther|FeedFetcher-Google|GoogleTranslate|msnbot|adidxbot|MicrosoftPreview|Bing-Evergreen|Applebot-Extended|Scrapy|PhantomJS|JinaReaderBot|Firecrawl|Diffbot|DataForSeoBot|BLEXBot|MojeekBot|SeznamBot|MistralAI-User|HeadlessChrome)/i;
+  /(?:Googlebot|Baiduspider|Bingbot|YandexBot|DuckDuckBot|Sogou|360Spider|YisouSpider|Slurp|facebookexternalhit|Facebot|Twitterbot|LinkedInBot|WhatsApp|TelegramBot|Applebot|AhrefsBot|SemrushBot|MJ12bot|DotBot|PetalBot|Bytespider|bingpreview|Google-InspectionTool|Google-Read-Aloud|chrome-lighthouse|GTmetrix|UptimeRobot|Datadog|NewRelicPinger|StatusCake|Pingdom|GPTBot|OAI-SearchBot|ChatGPT-User|ClaudeBot|Claude-Web|PerplexityBot|Perplexity-User|meta-webindexer|CensysInspect|KeenableBot|CCBot|meta-externalagent|Amazonbot|YouBot|cohere-ai|anthropic-ai|Google-Extended|ElevenlabsCrawler|SERankingBacklinksBot|Claude-SearchBot|Claude-User|Claude-Agent|OAI-AdsBot|Meta-ExternalFetcher|Google-CloudVertexBot|AI2Bot|EleutherAI|HuggingFaceBot|ExaSearchBot|YangmaoRadar|Muse hybrid monitor|YandexImages|YandexMobileBot|YandexMetrika|YandexRenderResourcesBot|YandexVideo|YandexAccessibilityBot|YandexMarket|YandexSitelinks|YandexAdNet|YandexSearchShop|GoogleOther|FeedFetcher-Google|GoogleTranslate|msnbot|adidxbot|MicrosoftPreview|Bing-Evergreen|Applebot-Extended|Scrapy|PhantomJS|JinaReaderBot|Firecrawl|Diffbot|DataForSeoBot|BLEXBot|MojeekBot|SeznamBot|MistralAI-User|HeadlessChrome|YangmaoDaily|KabbiYangmaoCollector|Keenable-User|LocalCouponReader|WindowsPowerShell|newspaper|undici|Go-http-client|Infrawatch|GenomeCrawlerd|Odin|zgrab|ReconX-L2S|visionheight|MuseSpace|Muse-PersonalAgent|LitePrice|DealWatch|ShiQuan|FreebieRadar|Nmap)/i;
 export function isCrawlerUserAgent(ua: string | null | undefined): boolean {
   if (!ua) return false;
   return CRAWLER_UA_RE.test(ua.trim());
@@ -269,6 +269,31 @@ const CRAWLER_BRANDS: Array<[RegExp, string]> = [
   [/seznambot/i, "SeznamBot"],
   [/mistralai-user/i, "MistralAI-User"],
   [/headlesschrome/i, "HeadlessChrome"],
+  // 2027-01-01 杂鱼爬虫（与 ai-crawler-policy 的 USELESS_BOT_TOKENS 对齐）：
+  // 泛化正则必须排在具体家族之后——kabbi 先于 yangmao（KabbiYangmaoCollector 含
+  // yangmao 子串），keenable 在既有 /keenablebot/ 之后兜住 Keenable-User，
+  // yangmao 在既有 /yangmaoradar/ 之后兜住 YangmaoDaily，muse 在既有
+  // /muse hybrid monitor/ 之后兜住 MuseSpace / Muse-PersonalAgent。
+  [/kabbiyangmaocollector/i, "kabbi"],
+  [/yangmao/i, "yangmao"],
+  [/keenable/i, "Keenable"],
+  [/localcoupon/i, "localcoupon"],
+  [/powershell/i, "powershell"],
+  [/newspaper/i, "newspaper"],
+  [/undici/i, "undici"],
+  [/go-http-client/i, "gohttp"],
+  [/infrawatch/i, "infrawatch"],
+  [/genomecrawler/i, "genome"],
+  [/odin/i, "odin"],
+  [/zgrab/i, "zgrab"],
+  [/reconx/i, "reconx"],
+  [/visionheight/i, "visionheight"],
+  [/muse/i, "muse"],
+  [/liteprice/i, "liteprice"],
+  [/dealwatch/i, "dealwatch"],
+  [/shiquan/i, "shiquan"],
+  [/freebieradar/i, "freebie"],
+  [/nmap/i, "nmap"],
 ];
 
 export function crawlerBrand(ua: string | null | undefined): string {

@@ -19,6 +19,9 @@
  * 因此不进 nginx / fail2ban 的 UA 硬拦截；NON_AI_TOOL_CRAWLERS 属非 AI 厂商的 SEO /
  * 测绘工具，按边缘 UA 对齐口径一并纳入硬拦截。硬拦截只用 AI_EDGE_BLOCK_CRAWLERS 精确匹配。
  *
+ * 无用爬虫（USELESS_BOT_TOKENS / USELESS_UA_PATTERNS）见文末分组：非搜索引擎、无引用
+ * 回链价值，robots 与边缘 403 双层拦截；明确禁录清单防止误伤真机、健康检查与 CI。
+ *
  * 单一真值源约束：新增 / 调整厂商 UA 只改本文件，禁止在 nginx 模板、fail2ban 配置、
  * robots 路由或巡检脚本里另写一份清单；放行组、边缘拦截组、正则来源与互不相交自检
  * 全部由本文件推导。保持 `.ts` 显式相对导入风格，便于 strip-types 直接 import。
@@ -111,11 +114,95 @@ export function aiEdgeBlockRegexSource(): string {
   return AI_EDGE_BLOCK_CRAWLERS.join("|");
 }
 
+/**
+ * 无用爬虫 token 精确清单（顺序固定）：非搜索引擎、无引用回链价值的杂鱼爬虫，屏蔽后
+ * SEO / GEO 零损失。
+ *
+ * 来源：2027-01-01 生产 /var/log/nginx/xianbaoju.access.log 实测 200 命中
+ * （YangmaoRadar 856/天、KeenableBot 1045/天、Go-http-client 2603/天、
+ * LocalCouponReader 212/天等，完整数据见 artifacts/agent-tasks/bot-block-20270101/
+ * 同目录 evidence 摘要）。分类：聚合站刷子（Yangmao* / ShiQuan / LitePrice / DealWatch /
+ * Muse*）、扫描器（zgrab / Nmap / ReconX-L2S / visionheight / GenomeCrawlerd / SERanking
+ * Backlinks）、库默认 UA（Go-http-client / undici / newspaper / WindowsPowerShell）与
+ * 个人爬虫（Keenable* / LocalCouponReader / Infrawatch / Odin）。
+ *
+ * 明确禁录清单（防止未来误伤，永不加入本组）：
+ * - `android`：token 边界会命中所有 Android 真机 UA（probe9.out 中 59/天的裸 `android`
+ *   只能靠 nginx 正则整串匹配处理，不得进 token 清单）；
+ * - `curl`：127.0.0.1 健康检查与用户自测必用（5710/天，多为本机）；
+ * - `HeadlessChrome`：CI Playwright E2E 全走该 UA，屏蔽即全红；
+ * - 裸 `Mozilla/5.0 (` 前缀类泛词：真实浏览器与放行组 UA 均以该前缀开头；
+ * - 禁止按 IP / 国家拦截：会误伤真实用户与搜索引擎出口。
+ */
+export const USELESS_BOT_TOKENS = [
+  "YangmaoRadar",
+  "YangmaoDaily",
+  "KabbiYangmaoCollector",
+  "KeenableBot",
+  "Keenable-User",
+  "LocalCouponReader",
+  "WindowsPowerShell",
+  "newspaper",
+  "undici",
+  "Go-http-client",
+  "Infrawatch",
+  "GenomeCrawlerd",
+  "SERankingBacklinksBot",
+  "Odin",
+  "zgrab",
+  "ReconX-L2S",
+  "visionheight",
+  "MuseSpace",
+  "Muse-PersonalAgent",
+  "LitePrice",
+  "DealWatch",
+  "ShiQuan",
+  "FreebieRadar",
+  "Nmap",
+] as const;
+
+/**
+ * 无用爬虫的整串 / 形态正则源清单（顺序固定）：这些是「正则源字符串」而非 RegExp 对象，
+ * nginx PCRE 与 JS RegExp 语义一致；大小写不敏感由调用方处理（nginx ~* / JS `i` flag）。
+ * token 清单（USELESS_BOT_TOKENS）覆盖「名字可精确枚举」的爬虫，这里覆盖伪装成裸
+ * Mozilla 前缀的伪造 UA：
+ * 1. 整串裸 `Mozilla/5.0`（96/天）；
+ * 2. 裸 Windows 前缀整串 `Mozilla/5.0 (Windows NT 10.0; Win64; x64)`（106/天）；
+ * 3. `Mozilla/5.0 Muse` 开头的 Muse hybrid monitor；
+ * 4. Chrome UA 缺 `(KHTML, like Gecko)` 段 = 伪造浏览器：一网打尽 45 个腾讯云 IP 的
+ *    `Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/116.0.0.0` Linux 农场
+ *    （23098/天），以及 `Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126` 之类。
+ *    所有 2012 年后真实 Chrome UA 必含 `like Gecko` 段，Edge / 微信 / OAI-SearchBot 等
+ *    UA 因含 `like Gecko` 或属放行组不受影响。
+ */
+export const USELESS_UA_PATTERNS = [
+  "^Mozilla/5\\.0$",
+  "^Mozilla/5\\.0 \\(Windows NT 10\\.0; Win64; x64\\)$",
+  "^Mozilla/5\\.0 Muse",
+  "^(?!.*like Gecko).*Chrome/",
+] as const;
+
+/** 边缘硬拦截全集：AI 训练抓取精确 token + 无用爬虫精确 token，供 nginx / fail2ban 对齐 */
+export const EDGE_BLOCK_ALL_CRAWLERS = [...AI_EDGE_BLOCK_CRAWLERS, ...USELESS_BOT_TOKENS];
+
+/** 无用爬虫组的边缘正则片段来源：镜像 aiEdgeBlockRegexSource，调用方自行加包裹 */
+export function junkEdgeBlockRegexSource(): string {
+  return USELESS_BOT_TOKENS.join("|");
+}
+
 /** 拒绝组与放行组 / GEO 组两两不得有交集：同一 UA 不能既被拦又被放行 */
 export function policyGroupsAreDisjoint(): boolean {
   const training = new Set<string>(AI_TRAINING_CRAWLERS);
   const allow = new Set<string>(AI_ALLOW_GROUPS);
   const geo = new Set<string>(GEO_SEARCH_CRAWLERS);
+  const useless = new Set<string>(USELESS_BOT_TOKENS);
   const overlap = (a: Set<string>, b: Set<string>) => [...a].some((ua) => b.has(ua));
-  return !overlap(training, allow) && !overlap(training, geo) && !overlap(allow, geo);
+  return (
+    !overlap(training, allow) &&
+    !overlap(training, geo) &&
+    !overlap(allow, geo) &&
+    // 无用组并入自检：任何放行 / GEO token 被列进无用组都意味着策略自相矛盾
+    !overlap(useless, allow) &&
+    !overlap(useless, geo)
+  );
 }
