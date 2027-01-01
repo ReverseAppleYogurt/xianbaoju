@@ -125,11 +125,43 @@ export function extractTitleTokens(title: string): string[] {
   return out;
 }
 
-/** 标题全部 token 都出现在商品名里（拉丁字符不区分大小写）才算命中 */
+/** 长中文 token 的 bigram 最低覆盖率（容忍促销尾词与词序差异，仍要求规格数字逐一精确出现） */
+export const AUTOLINK_BIGRAM_CONTAINMENT = 0.75;
+
+function normalizeMatchText(value: string): string {
+  return value.toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
+}
+
+/** 长 token 内的规格数字锚点（如 3瓶 / 860g / 145ml）；价格串已在分词前剔除 */
+function extractSpecAnchors(normalizedToken: string): string[] {
+  return (
+    normalizedToken.match(
+      /\d+(?:\.\d+)?(?:ml|kg|g|l|cm|mm|度|罐|瓶|袋|盒|件|包|支|条|片|枚|个|本|册|提|箱|w|mah)/g
+    ) ?? []
+  );
+}
+
+/**
+ * 候选 token 匹配：短 token（纯拉丁/数字或 ≤3 字）精确包含；
+ * ≥4 字中文 token 要求 ①内部全部规格锚点精确出现（防 3瓶 误配单瓶）②bigram 覆盖率 ≥ 0.75。
+ */
 export function candidateMatchesTokens(tokens: readonly string[], goodsName: string): boolean {
-  const name = typeof goodsName === "string" ? goodsName.toLowerCase() : "";
+  const name = typeof goodsName === "string" ? normalizeMatchText(goodsName) : "";
   if (!name || !tokens.length) return false;
-  return tokens.every((token) => name.includes(token.toLowerCase()));
+  return tokens.every((raw) => {
+    const token = normalizeMatchText(raw);
+    if (!token) return false;
+    const chars = Array.from(token);
+    if (!/[一-龥]/.test(token) || chars.length < 4) return name.includes(token);
+    for (const spec of extractSpecAnchors(token)) {
+      if (!name.includes(spec)) return false;
+    }
+    const grams = new Set<string>();
+    for (let i = 0; i < chars.length - 1; i += 1) grams.add(chars[i]! + chars[i + 1]!);
+    let hit = 0;
+    for (const g of grams) if (name.includes(g)) hit += 1;
+    return grams.size > 0 && hit / grams.size >= AUTOLINK_BIGRAM_CONTAINMENT;
+  });
 }
 
 /** 价格闸门：|现价-帖价|/帖价 ≤ tolerance（帖价/candidate 价非法都算不过） */

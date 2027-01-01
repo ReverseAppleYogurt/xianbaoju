@@ -700,3 +700,35 @@ test("写库：总开关关闭 → 零请求零写库", async () => {
     else process.env.AUTOLINK_ENABLED = previous;
   }
 });
+
+test("候选 token 匹配（中文 bigram 修正）：容忍促销尾词与括号断词，拒绝错品牌/缺规格套装", () => {
+  // 生产实测反例：帖「玛丽黛佳自然生动眉笔送替换装」应匹配带替换装商品，而非被整串逐字卡死
+  const browTokens = extractTitleTokens("玛丽黛佳自然生动眉笔送替换装 19元");
+  assert.equal(
+    candidateMatchesTokens(
+      browTokens,
+      "【玛丽黛佳】自然生动眉笔(自然款)带替换芯不脱色持久防水防汗"
+    ),
+    true
+  );
+  // 促销尾词本身未出现在商品名时仍可过（覆盖率 ≥0.75），但完全不同的品牌/主体不能过
+  assert.equal(
+    candidateMatchesTokens(extractTitleTokens("恭王府文创国风香膏 23元"), "故宫文创珍宝小羊香膏"),
+    false
+  );
+
+  // 规格锚点硬约束：3瓶 套装绝不能匹配不含 3瓶 的单瓶 60ml 商品（即便整体 bigram 覆盖率 >0.75）
+  const sprayTokens = extractTitleTokens("诺斯清生理性海盐水鼻腔喷雾器任选3瓶 86元");
+  assert.equal(
+    candidateMatchesTokens(sprayTokens, "【诺斯清】生理性海盐水鼻腔喷雾器60ml清洁护理液正品包邮"),
+    false
+  );
+  assert.equal(
+    candidateMatchesTokens(sprayTokens, "【诺斯清】生理性海盐水鼻腔喷雾器60ml*3瓶任选组合装"),
+    true
+  );
+
+  // 纯拉丁/短规格 token 仍精确包含
+  assert.equal(candidateMatchesTokens(["340g"], "中粮梅林午餐肉罐头340g*3罐"), true);
+  assert.equal(candidateMatchesTokens(["340g"], "中粮梅林午餐肉罐头200g"), false);
+});
