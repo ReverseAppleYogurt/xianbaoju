@@ -8949,3 +8949,47 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 4. 生产清理重复行只做精确主键白名单 + 业务谓词双守卫 + 单事务 changes 断言 + 删前备份；验证幂等时区分「存量重复写」与「运行窗口内在线并发新帖的正常首写」。
 
 > 补记（推送事故与恢复）：本章首次提交 `214bf133` 误用 GitHub `contents` API 读取超 1MB 的 `BUG经验录.md`（该接口超限返回 `encoding=none` 且 `content` 为空串），叠加未校验 `baseBug.length` 与「章号 181 与并发 `c350509` 撞号」两个缺陷，导致经验录被单章覆盖且 CI append-only/索引门禁如实变红。本提交以 `git/blobs` API 拉取 `c350509` 真实完整 blob（不截断）前向恢复全部原文，并改用第 182 章追加；未 force-push 改写历史。可迁移教训：① 读取 >1MB 仓库文件一律走 `git/blobs/{sha}` 或 raw，禁用 `contents` 的 content 字段；② 拼接前硬断言原文长度/行数下限与章号唯一性，并在推送后核对 `compare` 删除行数为 0 再放行；③ 每次动手前重新拉 master 最新文档查章号，不能沿用数分钟前的章号快照。
+
+## 一百八十三、无用杂鱼爬虫边缘拦截与 geo 闸门误伤 Googlebot/Bingbot 修复：真值源双层扩展、禁录清单与多角色证伪（2027-01-01）
+
+### 183.1 用户指令与线上只读证据：同时存在「SEO 被误拦」和「杂鱼畅通」两个问题
+
+- 用户指令：「还有很多机器人还是AI在爬网站的内容，seo、geo不影响、没用的都给他屏蔽了」。按 137 章口径不凭印象列清单，先取生产 \`/var/log/nginx/xianbaoju.access.log\`（当日 51667 行，另有 \`xianbaoju-geo-gate.log\`）做全量 UA 分布与状态码画像，发现两个方向相反的问题：
+- **SEO 被误伤（P0）**：2026-12-30 上线的 geo 闸门（\`if ($xbj_geo_block) return 403\`，只放 CN/HK/MO/TW 与 12 个 GitHub runner /32）把从境外官方 IP 抓取的 Googlebot / Bingbot 一并 403。当日 Bingbot UA **656 条全部 403、200 命中 0**，Googlebot UA **300+ 条全部 403、200 命中 0**；抽样 IP 为微软官方段（207.46.13.x / 157.55.39.x / 52.167.144.x）与 Google 官方段（66.249.64.x），fail2ban 各 jail 封禁列表均不含它们——不是 AI 拦截也不是行为封禁，而是国家闸门的连带误伤。Baiduspider（1082/天）与 Baiduspider-render（53/天）因在国内 IP 段正常 200。
+- **杂鱼畅通**：AI 训练爬虫与 KeenableBot（1045/天）大多被 geo 闸门或 UA 拦截打成 403，但国内 IP 的杂鱼爬虫大量 200：
+  - 假 Chrome 农场：UA \`Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/116.0.0.0 Safari/537.36\`（缺 \`(KHTML, like Gecko)\` 段）**23098 条/天、45 个独立 IP**（腾讯云 58.87.114 / 123.206.65 / 192.144.202 / 152.136.145 等 /24 段），主要抓 \`/_next/static/chunks/*\` 与带 \`?_rsc=\` 页面，状态 200=21473 / 499=1146 / 429=2；另有同类 Windows 裸 Chrome（\`Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/126\` 9/天）。
+  - 自报杂鱼与个人聚合刷子（全部 200）：\`Go-http-client/1.1\` 2603/天（抓静态 chunk）、\`KeenableBot\` 1045/天、\`YangmaoRadar\` 856/天（羊毛聚合站 \`dsh.fuqiba.com\` 系）、\`LocalCouponReader/1.0\` 212/天（专刷 \`/rss.xml\`）、\`YangmaoDaily\` 156/天、\`undici\` 124/天（IP 223.84.171.146）、\`WindowsPowerShell/5.1\` 107/天（IP 120.35.245.82 逐条翻 \`/p/<id>\` 详情页，非用户白名单 125.79.x）、\`newspaper/0.9.5\` 74/天、\`Keenable-User\` 58/天、\`Muse-PersonalAgent\` 40/天、\`MuseSpace\` 38/天、\`DealWatch\` 35/天、\`Infrawatch\` 28/天、\`GenomeCrawlerd\` 20/天、\`FreebieRadar\` 20+12/天、\`zgrab\` 17/天、\`SERankingBacklinksBot\` 13/天、\`Odin\` 12/天、\`Nmap Scripting Engine\` 12/天等。
+  - 已天然放行不该误伤的 UA（同样 200 居多）：真 Chrome/Edge、iPhone、微信 XWEB（1312/天）、\`curl/7.81.0\`（5710/天，多为 127.0.0.1 健康检查）、\`OAI-SearchBot\`、\`ChatGPT-User\`、\`HeadlessChrome\`（265+20/天）。
+
+### 183.2 定案：24 个精确 token + 4 条结构 pattern 进单一真值源，附五条禁录红线
+
+- 沿用 137 章单一真值源 \`src/lib/ai-crawler-policy.ts\` 扩展三类导出：\`USELESS_BOT_TOKENS\`（24 个精确 UA token：YangmaoRadar / YangmaoDaily / KabbiYangmaoCollector / KeenableBot / Keenable-User / LocalCouponReader / WindowsPowerShell / newspaper / undici / Go-http-client / Infrawatch / GenomeCrawlerd / SERankingBacklinksBot / Odin / zgrab / ReconX-L2S / visionheight / MuseSpace / Muse-PersonalAgent / LitePrice / DealWatch / ShiQuan / FreebieRadar / Nmap）、\`USELESS_UA_PATTERNS\`（4 条正则源串：\`^Mozilla/5\\.0$\`、\`^Mozilla/5\\.0 \\(Windows NT 10\\.0; Win64; x64\\)$\`、\`^Mozilla/5\\.0 Muse\`、\`^(?!.*like Gecko).*Chrome/\`）、\`EDGE_BLOCK_ALL_CRAWLERS\` 与 \`junkEdgeBlockRegexSource()\`。\`policyGroupsAreDisjoint()\` 把无用组并入与放行/GEO 组的无交集自检。\`AI_ALL_KNOWN_TOKENS\` 保持 39 不变（它是 AI 组索引，不含杂鱼组）。
+- 第 4 条 pattern（Chrome 缺 like Gecko 段即伪造）一条规则覆盖整个农场及其轮换：2012 年后所有真实 Chrome 系 UA（含 Edge、微信 WebView、带 Chrome 兼容段但属放行组的 OAI-SearchBot UA）都含 \`like Gecko\`。
+- **五条禁录红线**（写进真值源注释与手册 §4.7，防止后人「见 bot 就拦」）：
+  1. \`android\`：token 边界 \`[^A-Za-z0-9]\` 大小写不敏感会命中所有 \`Android 10; K\` 真机 UA；
+  2. \`curl\`：本机 127.0.0.1 健康检查与日常排障/用户自测都用它，交给行为层；
+  3. \`HeadlessChrome\`：CI Playwright E2E 默认走 HeadlessChrome，边缘 403 会让 e2e workflow 全红；
+  4. 裸 \`Mozilla/5.0 (\` 前缀类泛词：会连坐全部真实浏览器，只能写带 \`$\` 锚的整串正则；
+  5. 不按 IP/国家封厂商 UA（国家层只由既定 geo 闸门负责，且需给验证过的搜索引擎开白名单）。
+- robots 声明层：24 个 token 在 \`buildRobots()\` 里逐组追加独立 \`Disallow: /\`（不与 \`*\` 合并），robots 总规则 31 → **55**（1 通用 + 9 放行 + 21 训练拒绝 + 24 无用拒绝）；4 条 pattern 不进 robots（robots 前缀语义表达不了负向正则）。统计层 \`CRAWLER_UA_RE\` 与 \`CRAWLER_BRANDS\` 同步追加（24 token 全覆盖，audit \`stats.ua-token-parity\` 达 52 个策略 token），只影响识别口径不产生 403。
+
+### 183.3 nginx 与 geo 双落点：内网豁免 + 已验证搜索引擎 CIDR 白名单
+
+- \`deploy/nginx.conf\`（以及生产 \`/etc/nginx/sites-available/xianbaoju\` 幂等合入）：AI 三张 map 后新增 \`$xbj_junk_ua\`（token 边界正则 + 4 条加引号的 \`~*\` pattern）、\`geo $xbj_junk_ip_exempt\`（127/8、10/8、172.16/12、192.168/16、169.254/16、::1、fc00::/7、fe80::/10 内网豁免——\`undici\` 与 \`Go-http-client\` 是通用库默认 UA，自家容器/脚本互调可能产生，必须豁免）、组合 \`$xbj_junk_block\`（\`~^1:0:0$\`，复用 \`$xbj_ai_policy_exempt\` 使 \`/robots.txt\` 永远 200 可读声明）；内部 80 与 443 两个反代 server 各加 \`if ($xbj_junk_block) { return 403; }\`。AI map 与公网 80 跳转 server 未动。
+- geo 白名单：把生产 \`/etc/nginx/conf.d/xianbaoju-geo.conf\` 归档入仓为 \`deploy/xianbaoju-geo.conf\` 并增量加入 \`geo $xbj_seo_crawler\` 共 **9 个已核验官方 CIDR**（Googlebot \`66.249.64.0/19\`；Bingbot \`157.55.39.0/24\`/\`207.46.13.0/24\`/\`40.77.167.0/24\`/\`40.77.202.0/24\`/\`52.167.144.0/24\`；PetalBot \`114.119.128.0/17\`；Yandex \`5.255.255.0/24\`/\`95.108.152.0/22\`），组合 map 升 6 字段 \`$xbj_cn_region:$xbj_github_runner:$xbj_geo_manual_allow:$xbj_geo_uri_exempt:$xbj_seo_crawler:$xbj_geo_enabled\`、block 行 \`"0:0:0:0:0:1" 1;\`。只放行特定官方段、不整段放行云厂商；Applebot / DuckDuckBot 官方段未核验暂列残量，不盲加。geo 文件不进 CD 包，线上走带外备份 + 合入 + \`nginx -t\` + reload（与 137 章一致）。
+
+- 代码提交：`d8fdb7884b708161bad984a9e4c2fff125b31759`（master，10 文件 +571/-13，经 Git Data API 在远端最新树上 CAS 推送；推送前逐文件核对远端 blob sha == 本地 HEAD，零陈旧覆盖）。
+
+### 183.4 门禁下沉、多角色证伪与收口新抓到的三个漏点
+
+- 契约 8 份（4 Coder 文件独占 + 4 Validator 互指），\`validate-agent-task.mjs --dir\` 初跑 \`failed=0\`；Validator 阶段 4/4 verdict=pass，共 **10 组变异全红并逐字节恢复 SHA256**（删 KeenableBot→测试与 nginx parity 双红；pattern4 改 likeGecko→Edge/HeadlessChrome 误伤断言红；删 junk if 行/删 pattern 行/删 FreebieRadar/改错 geo 6 字段行→对应 parity check 全红；删 FreebieRadar 统计 token/改品牌映射→stat-ai 红；翻转 Chrome 负向断言→测试红）。手册 Validator 对照 probe 证据抽查 31 行数字全一致。回填契约时 PowerShell \`Set-Content -Encoding UTF8\` 写入 BOM 导致 \`cannot parse JSON\`，改用 \`[System.IO.File]::WriteAllText\` + \`UTF8Encoding($false)\` 去 BOM 后恢复 \`failed=0\`（PS5.1 写 JSON 给脚本读必踩）。
+- **漏点 1（目录树枚举测试硬编码）**：只把 \`tests/seo-geo.test.ts\` 交给 Coder 时，全库另一个 \`tests/traffic-robots.test.ts\` 也硬编码了 \`buildRobots().rules.length == 1+allow+training\`（31），单独跑目标测试全绿、合跑 10 文件才暴露 \`55 !== 31\`。修复为公式 \`1+AI_ALLOW_GROUPS+AI_TRAINING_CRAWLERS+USELESS_BOT_TOKENS\` 并加 \`USELESS_BOT_TOKENS.length===24\` 锁定（只增不放松）。排障初判成「node:test 同进程跨文件污染」（177 章 D 型），二分定位到特定文件才发现是真实断言公式漏改——**跨文件失败先读具体断言 diff，不要先入为主套环境根因；也不要在 Validator 正在做磁盘变异的窗口并发跑测试（窗口内测试红属污染，需隔离重跑分辨）**。
+- **漏点 2（清单残量）**：首轮真值源 23 token 漏了自报 RSS 阅读器 \`FreebieRadar\`（\`/2.1\` 与 \`-PublicReview/1.0\` 合计 32/天），Root 收口补齐为 24 个，词边界 \`FreebieRadar\` 以 \`-\` 为非字母数字边界同时覆盖两个变体。
+- **漏点 3（等效变异盲区）**：Validator 指出 \`policyGroupsAreDisjoint()\` 内部子检查被阉割（如 \`!overlap(useless,geo)\` 恒改 \`true\`）时门禁仍绿，属等效变异。为消除盲区在 \`seo-geo-audit.mjs\` 新增独立检查 \`policy.useless-disjoint-independent\`：由 audit 脚本自己重算 \`USELESS_BOT_TOKENS\` 与放行/GEO/训练组的交集必须为 0，不再依赖模块自检函数。audit 检查数由基线 44 增至 **47**（passed=47 failed=0 warnings=2，两 warn 为本机 git 不在 PATH 与 SITE_URL 未设，属环境假警）。
+- 本地集成证据：audit 47/0/2warn；\`seo-geo/stat-ai/stat-collect/traffic-robots\` 及 \`geo-gate/geo-map/geoip/proxy-crawler/seo-keywords/stat\` 共 10 文件 **171/171** 通过；\`tsc --noEmit\` 0、\`eslint\` 0、改动文件 \`prettier --check\` 全过。
+
+### 183.5 线上验收矩阵与残量（nginx 执行层先行，robots 声明随 CD）
+
+- nginx 带外合入：备份目录 \`/srv/xianbaoju/.deploy-backup/<UTC>-bot-block/\`（\`xianbaoju\` 与 \`xianbaoju-geo.conf\` 原件），幂等合入输出 \`SITES merged junk_map=1 if=2\`、\`GEO merged seo_crawler=9row map=6field\`、\`NGINX_T 0\`、\`RELOAD 0\`。守卫计数：\`junk_map=1 junk_geo=1 junk_block_map=1 junk_if=2 ai_if=2 geo_seo_crawler=1 geo_cidr=9 geo_row6=1\`；内部 \`robots=200 health=200 chrome_ua=200 bingbot_ua=200 gptbot=403 gptbot_robots=200\`；内网探针打 \`fake_chrome\`/\`bare_mozilla\` 得 200 是回环豁免预期（拦截只针对公网非内网源）。历史漂移项（\`api-img\`/\`static\` location）未触碰。
+- 本机公网出口（非内网 IP）对 \`https://xianbaoju.com\` 跑 **16 行 UA × 路径矩阵，16/16 全符合预期**：8 个杂鱼 UA（YangmaoRadar、KeenableBot、Go-http-client、undici、WindowsPowerShell、Chrome/116 假 Chrome、裸 Mozilla/5.0、FreebieRadar \`/rss.xml\`）**全部 403**；8 个保留对象（真 Chrome 200、bingbot UA 200、\`OAI-SearchBot\` \`/llms.txt\` 200、\`ChatGPT-User\` 200、HeadlessChrome 200、真实 Android UA 200、curl \`/api/health\` 200、杂鱼 UA 请求 \`/robots.txt\` 200）**全部 200**。
+- 残量与待收口：① robots 声明层（55 条规则）随本次提交 CI/CD 构建应用镜像后生效，需线上 \`curl /robots.txt\` 核对杂鱼组出现且总 Disallow 组 45；② Applebot / DuckDuckBot 官方 CIDR 未加（未核验段），其境外抓取仍受 geo 闸门约束；③ 假 UA 轮换（含 like Gecko 的完整伪装 Chrome）与代理池 IP 低频轮换仍需行为层（fail2ban 频率 jail、UV 清洗）兜底，UA 精确清单不是唯一防线；④ Yandex/DDG 以外的境外非主流搜索对中国线报站收益可忽略，Geo 白名单后续按真实日志扩段不预加。
