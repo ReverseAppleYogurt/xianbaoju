@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=9081c8b branch=HEAD generated=2026-12-31T17:55:21.120Z -->
-- 采集时间：`2026-12-31T17:55:21.120Z`
-- 采集时 HEAD：`9081c8b`（分支 `HEAD`，上游 `未设置`）
-- 工作树：2 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md）
+<!-- head=09b8549 branch=HEAD generated=2027-01-01T05:26:39.038Z -->
+- 采集时间：`2027-01-01T05:26:39.038Z`
+- 采集时 HEAD：`09b8549`（分支 `HEAD`，上游 `未设置`）
+- 工作树：3 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md）
 - 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
-  - `9081c8b` 2026-12-31 17:32:19 +0000 fix(qq-notify): 恢复被 a2eb842 重写误删的最低价日报正文模式（人类 2026-12-31 授权口径）a2eb842 重写 qq-notify.ts 时删除 buildLowPriceContentMessage 与全部辅助符号，并把 buildLowPriceMessage 退回 3 参数：- deploy/low-price-digest/send-low-price-digest.mjs 113 行 import 该函数、179 行恒传第 4 参 postId（a2eb842 未改该脚本），干净树子进程直接崩溃 buildLowPriceContentMessage is not a function → CI 单测 fail；qq-notify.test.ts 的 SQLite/HTTP stub 子进程用例（claimSentKey 等）句柄残留致 npm test 300s 超时（CI exit=-1），master CI 红、CD 停摆，性能修复链（19c544d/ed9d6ea queries.ts COUNT EXISTS + 索引）无法部署 - 恢复：buildLowPriceContentMessage + LOW_PRICE_CONTENT_MAX_CHARS + CONTENT_URL/PURE_URL_PATTERN + resolveContentPlatform/Action + buildLowPriceMessage 可选 postId 追加原文链接行（逐字取自 ed9d6ea blob）- 同步修正 a2eb842 测试断言（messages[0] 恢复含『原文链接』行的授权口径）并留痕 - 本地验证：qq-notify 38/38 exit 0（10s 正常退出，挂起根除）、全量 npm test 1285/1285 exit 0（63s）、prettier/typecheck exit 0；变异证伪：删恢复块 not ok 复现（fail 1+挂起），恢复后全绿
-  - `a2eb842` 2027-01-01 00:51:18 +0800 fix(test): PERF-D 恢复 process.env.DB_PATH，修复 delete-post-fingerprint 全量假红 + 隔离契约护栏
-  - `e0c0906` 2027-01-01 00:45:32 +0800 feat(qq-digest): 新增 07:00 三平台热销榜 TOP1 QQ 日报（京东/淘宝/拼多多各 TOP1）
-  - `ed9d6ea` 2026-12-31 16:22:03 +0000 fix(perf): queries.ts 以远端 blob 为基线重做——补回并发会话 excludeCjx8/getOfficialRankTopPicks，保留 COUNT EXISTS 改写 19c544d 的 queries.ts 取自陈旧工作树，缺并发会话经 API 推入远端的 cjx8-guard 查询改动（excludeCjx8 选项与缓存键、rankPosts(window,opts)、getOfficialRankTopPicks、parseOfficialRankTitleRank），CI typecheck 红（CD skip 未部署）。本提交以 d10b879 的 queries.ts blob 为唯一基线（diff --no-index 仅 20+/6-，全部落在 listPostsUncached 的 COUNT EXISTS 改写与 slugFilter 拎出），四要素 grep 验证齐全，typecheck/lint/test 恢复全绿。
-  - `6afce3d` 2027-01-01 00:15:32 +0800 fix(weibo-shop): 回填转链装配补真实 transport 与 post_<id> 归因位
+  - `09b8549` 2027-01-01 12:57:16 +0800 fix(scan): 第六轮全局工程管理/bug扫描/性能优化——24 文件 +812/-102
+  - `53877c1` 2027-01-01 03:53:01 +0000 docs(经验录): 追加 178.7 微博商城回填终态与 179.8 page_size/40009 复探确认
+  - `059e259` 2027-01-01 03:16:44 +0000 docs(experience): 追加第一百七十九章（autolink 中文 token 假阴性、PDD 40009 风控与跨年负测审批）并刷新索引
+  - `1566e95` 2027-01-01 02:54:01 +0000 fix(autolink): 中文长 token 改 bigram+规格锚点匹配修复 0 召回，回填脚本入库
+  - `74d29b1` 2027-01-01 02:34:13 +0000 style: prettier --write 修复 autolink 与 constraints 格式门禁（纯空白改动）
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->
@@ -64,6 +64,7 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 优先 + OneBot 回退、19:00 OneBot 两条独立链路 | **代码已在 master**（`src/lib/qq-notify.ts` 最新 `b5daa4e7...`）；生产 active 容器 `discount-digest/send-discount-digest.mjs` 曾漂移旧版（sha256 前缀 `149f03d0`、无 OneBot 回退，证据 `artifacts/audit-global-20261211/onebot-fallback-drift-20261211.md`），本轮由 Root 同步为 `B5DC34AB...` 并 dry-run 验证；2026-12-23 03:25:52 QQ 服务端 `[KickedOffLine]` 致登录失效（12-05 19:59 曾发生一次）；同日扫码恢复后 `--force` 真发验收通过 `messageId=1432785583`；compose 加 `ACCOUNT=3068796784` 自动快速登录。19:00 此前已恢复（2026-12-10 00:02）。两者均不列为当前已授权代码阻断 | 历史故障读 `docs/BUG经验录.md` 第九十五章；接手先按 §0 SSH 核对 active 容器内脚本 hash/mtime、`ONEBOT_*`/`QMSG_*` 键名（不打印值）、当日日志与幂等键；19:00 补发必须 `DIGEST_SOURCE=manual`；不再要求用户提供 Qmsg key |
 | 2026-12-30 境外访问闸门与 cjx8 优先去重 | `master` @ `d16b312`（`3e2ddef` 访问闸门开关、`b259960`+`d16b312` cjx8 去重） | 已上线：nginx geoip2 边缘屏蔽非 CN/HK/MO/TW、仅 12 个实测 GitHub runner `/32`、ACME 例外；后台 `/admin/geo-gate`（`data/geo-gate.json` 真值源 + 5s root 同步器落 nginx/fail2ban）；入库 cjx8 优先 + 生产清理 33 条历史重复（备份 718M gz、黑名单 `reason=cjx8-dedupe`、跨采集周期 0 回灌）。`b259960` 已由 CD 部署（`ok=1 window=116s active=ciying-web-g`）；`d16b312` CI/Docker/E2E 绿、CD 排队；`Security audit` 因 dev 依赖外部 advisory 红（零依赖变化） | 证据 `20261012125003/artifacts/{geo-block,geo-switch,dedupe-cjx8}-20261230/`；`.deploy-anchor` 仍 `3e2ddef`（anchor-sync 未完成）；active 容器名从 `/var/lib/xianbaoju/bluegreen.active` 取；经验第 153 章 |
 | 2026-12-30 `Security audit` 外部 advisory 漂移根治（第 154 章） | `master` @ `7188ee8`（修复）+ `b9f4cb1`（#60 落地） | 根因：外部 advisory 库活输入与 commit 解耦 + #55 只移红点未分类 dev-only，同类第 5 次（#25/#42/#43/#54/本轮）。本轮用父包作用域 override 把三处 dev-only `minimatch` 11.x 升到 `^11.0.25`（锁 11.0.31、根 3.1.5 保留），全量与生产 `npm audit` 均 0；独立 Validator 变异证伪 pass=true。经验第 154 章（154.6）+ 建议单 #60；**#60 已批准并落地**（审批 `ea848d4`、落地 `b9f4cb1`；`check-audit-drift.mjs` 双判据 fail-closed + 负测 23 例、`security-audit.yml` 分类 step 收口、`trustFiles` 同步；同 SHA `b9f4cb1` 四路 workflow + CD 全 success） | 证据 `20261012125003/artifacts/security-audit-20261230/`；`ci.yml` PR 侧因 `CI_ANCHORS` 整块保护不走文件审批、本轮未改，仍严格全量审计（残量，如要 PR 侧降级须人类另批信任模型）；后续改 `check-audit-drift.mjs`/`security-audit.yml` 仍须 `trustRootApprovals` 覆盖；分类只降 dev-only 漂移为告警，不降 `audit-level`、生产依赖硬阻断不变 |
+| 2027-01-01 第六轮全局工程管理扫描（第 180 章） | `master` @ `0a499f8`（24 文件 +1238/-102） | 已交付：`/search` FTS 窗口计数单查询（SQL 3800ms→2184ms）、comments LIKE 586ms→2-3ms（`idx_comments_status_time`+缓存）、suggestNames SEARCH、R1 非 ASCII 缓存 key 串读修复、价格到手语境、验证码退避 subject 改用户 id、push 端点/搜索 q/频道页兜底/feed 卸载清理/parseStamp/stripTags/health-cron fail-closed 等 20 项；4 组 Coder/Validator 变异证伪全红逐字节恢复；npm test 1346/1346；五路 workflow 同 SHA 全 success（CI `53092011781`/Docker `53092011826`/E2E `53092011796`/Security `53092011760`/CD `53092279636`）；生产锚点 `.deploy-anchor=0a499f8`（DEPLOYED_AT_UTC 2027-01-01T05:16:39Z，active=ciying-web:3000），health 200，容器补丁 grep 4/4 命中；经验第 180 章 + 建议单 #69；证据 `20261012125003/artifacts/scan-20270101/`（含 wait-runs/probe-after*/prod-verify*） | 注：0a499f8 经 Git Data API 推送（本地 09b8549 同 tree），HANDOFF §1 head=09b8549 属采集快照，现场以 §0 命令输出为准；门禁治理残留见 #69（#62 pretest 旁路、append-only `--` fail-open、check-diff-scope 夹具 2028、R1 审批漂移、setup-server cron、check-test-coverage 未接 CI）；数据层残量见第 180.7 节 |
 
 **当前阻断：无已授权代码阻断；以下仅待人工决策/动作，不在本轮授权范围**
 

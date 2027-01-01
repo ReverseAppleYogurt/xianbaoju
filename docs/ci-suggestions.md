@@ -1057,3 +1057,12 @@
 - 建议约束：① push-via-api 一律以「远端当前 blob」为合并底稿，禁止以本地平行历史的文件为 diff 基线；② 推送前断言逐文件比对「远端 blob == 预期基线 blob」（预期基线必须显式声明 sha，不得从本地推导）；③ 对 src/lib 核心库（queries/db/ingest）增加推送后 grep 断言：跨轮已知导出（如 getOfficialRankTopPicks、CJX8_SOURCE_EXCLUDE_SQL）不得因推送消失——可落成 scripts/check-remote-invariants.mjs 走 API 抓 blob 校验（新增 block 规则由人类落地）。
 - 豁免风险：有意的重构删除需提交信息显式声明被删导出清单，护栏只拦「无声明的内容丢失」。
 - **当前状态**：同日由恢复提交修复——远端 19c544d 版 queries.ts 为底稿逐字回补 cjx8 三处闸门与 adslot picks 块（perf 轮 EXISTS 计数改写原样保留），本地 tsc 0 + official-rank/queries/paging 74/74 绿后经 API 叠加推送。
+
+## #69 CI 建议单：第六轮扫描残留——门禁自身治理缺口与已留档数据层热点（2027-01-01，AI 提）
+
+- 复发问题：第 1 次（汇总建单）。本轮扫描发现的门禁自身缺口均为既有判据的第二顺位失效面，尚未造成回归，按铁律 5 建单防第二次。
+- 已复发次数 / 涉及文件：1 次；scripts/check-constraints.mjs（#62 pretest 只校验 scripts.test 旁路面）、scripts/check-experience-append-only.mjs（`--` 开头删除行 fail-open）、scripts/check-diff-scope 负测夹具硬编码 2027-12-31（2028 复发时间炸弹）、constraints.json cd-evidence 审批（R1 修复后实现路径漂移）、deploy/setup-server.sh（漏 4 类每日 cron 注册）、scripts/check-test-coverage.mjs（正向判定未接 CI，本地可漂移）。
+- 根因层级：流程（门禁自身随时间漂移：夹具写死日期、审批与实现漂移、旁路面未覆盖，均无自检）。
+- 建议脚本/测试：① check-diff-scope 夹具日期改「当前年+1」动态生成（同信任根 52/54 教训）；② append-only 判定器对 `--` 开头行补负测；③ check-test-coverage 接入 ci.yml 一条 step；④ setup-server.sh 与服务器实际 cron 清单 diff 断言；⑤ #62 判定器扩面需改信任根，走 trustRootApprovals 审批由人类落地。
+- 豁免风险：低；①③④ 为纯新增校验，② 为既有门禁补严。
+

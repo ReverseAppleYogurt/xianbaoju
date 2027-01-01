@@ -8833,3 +8833,53 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - **修正后严格 1 次 `page_size=10` 只读探针**：显式注入 `createFetchTransport()`，仍得 `50001/40009`「当前duoId因大量调取商品接口但出单较少被限制使用」；按 fail-closed 保持 `.env.local` 与 active 容器双开关 `0,0`，未重启、未跑 dry-run、未 `--apply`，`pdd` 行数 10124→10124、`id=1011336` 完好、health 200；独立 Validator verdict=pass。
 
 - **可迁移判据**：独立网关探针参数必须与生产实际调用参数对齐（pageSize 合法区间 10-100），`subCode=3000000` 不可误判为风控解除；40009 账号级限制只能等解除或更换 duoId，严禁靠加大零转化搜索样本试探。
+
+## 第一百八十章：2027-01-01 第六轮全局工程管理扫描（搜索 2.5s 双查询、非 ASCII 缓存串读、价格语境与入口卫生加固）
+
+### 180.1 背景与流程
+
+- 用户指令「全局工程管理，性能优化，bug扫描」。按开工三步读规范与经验索引（近章复用方法，只报新点），第六轮扫描：Reader×4（data/lib/web/ops）→ 38 条候选 → 本轮修 20 项（4 组 Coder/Validator 契约，`validate-agent-task --dir` failed=0）→ Root 收口集成 → 提交 0a499f81 五路 workflow 全绿。
+- 基线：远端 master=53877c1；生产锚点 HEAD=1566e95a、active=ciying-web-g|3001、AUTOLINK 双开关 0/0。worktree 隔离改动，全量 npm test 基线 1285/1285。
+
+### 180.2 /search?q=元 热态 2.5s 根因：同一 FTS 查询跑两遍 + 评论 LIKE 全表扫
+
+- 生产只读拆解（容器内 better-sqlite3 readonly + EXPLAIN）：`searchByFts` total 1.29s + items 1.26s——同一 FTS MATCH + matchinfo(`pcnalx`) 连跑两遍（一遍 COUNT 一遍取页），匹配词表大时 matchinfo 计算代价 ×2。改法：`FTS_FEED_SELECT` 注入 `COUNT(*) OVER () AS __total` 窗口计数，单查询同时取页与总数；空页（窗口计 0）才回退轻量 COUNT 确认真空。
+- 评论/活动 LIKE `'%元%'` 586ms（comments 84,604 行全表扫）：新增 `idx_comments_status_time(status, created_at DESC, id DESC)` 前缀索引 + 查询套 `search:comments:` 60s 缓存（写路径 invalidateReadCache 立即清，不放大陈旧窗口）；顺带补 idx_push_logs_post/idx_favorites_post/idx_read_marks_post 三个 post_id 索引。
+- `suggestNames` posts 分支旧计划 SCAN posts + TEMP B-TREE DISTINCT：补 `status='published'` 后命中覆盖索引 SEARCH，去排序。
+- 生产实测（180.6 详列）：/search?q=元 2.544s → 2.18s（SQL 层 3800ms→2184ms，matchinfo 一遍）；其余入口（首页、feed、rss）无回归。
+- 可迁移判据：FTS「计数 + 取页」两遍查询可用窗口函数合一；同一 matchinfo 跑两遍的代价是 ×2，热入口禁止双跑；LIKE 前缀扫 + 短 TTL 缓存 + 写路径主动失效的组合适合低频写入口。
+
+### 180.3 R1 非 ASCII 大小写缓存串读（Validator 独立抓出）
+
+- `searchCommentsAndActivities` 首版缓存 key 归一用全量 `toLowerCase()`：会把 É/é、西里尔等非 ASCII 大小写折进同一 key，而 SQL LIKE 只对 ASCII 大小写不敏感——60s 内 `CAFÉ` 与 `café` 两个不同查询共用缓存互串（v1-scan-data R1 实测）。
+- 修复：key 只对 ASCII 大写字母归一（`replace(/[A-Z]/g, c => c.toLowerCase())`），与 SQLite LIKE 的 ASCII 不敏感语义严格对齐；PERF-J ⑥ 固化回归红判据。
+- 可迁移判据：缓存 key 的归一化必须与底层数据匹配语义逐字对齐，任何超出匹配语义的折叠（全码点 toLowerCase、NFKC 等）都可能制造串读；缓存类修复必须由 Validator 用异脚本证伪。
+
+### 180.4 价格提取上下文修复
+
+- 旧 `extractPrice` 抓第一个 `<数>元`：「原价￥199 到手￥39」抽到 199。修复：强到手语境（到手/券后/折后/秒杀等）优先 + 前缀标签（原价/日常价/划线价/价值/运费/定金等）跳过；`extractPriceFromContent` 共用同一 STRONG_PRICE_RE。
+- 接线同类点位：fetchers 详情正文改用 extractPriceFromContent；ingest 价格计算上移到去重之前，去重判据与候选池用计算价（原先先去重后算价，价格参与判据时为空）。
+
+### 180.5 入口与卫生加固（P1 起记）
+
+- P1（可用性）：帖子评论验证码退避 subject 用「昵称」——昵称用户可填，填「匿名」即全站共享同一冷却桶（一帖退避全站评论被封）。修复：subject 改登录用户 id（未登录回退 ip）；feedback 同步不再传 contact。
+- push 订阅端点拒含 userinfo 或非 443 默认端口的 endpoint（防内网探测/SSRF 面）；搜索页两处 q 统一 `trim().slice(0, 40)`（防超长 FTS 查询表达式）；频道页 rank/ads/platforms 各自 `.catch(() => [])` 兜底；feed.tsx 卸载清理 toast/pill/sync 定时器（内存泄漏）。
+- 卫生：parseStamp 时分秒范围校验（`00:00:99`→NaN 不再非法成时间）；stripTags 单轮实体解码补 quot/apos/数字实体；official-rank-publish 统一 nowMs；deploy/health-cron.sh python3 失败改 fail-closed（原 `|| true` 吞告警）；tests/weibo-shop.test.ts 接线进 migrations-expiry（原孤儿测试不进全量）、package.json pretest 去重复 autolink。
+
+### 180.6 生产验收（改后）
+
+- 锚点：HEAD=0a499f81 DEPLOYED_AT_UTC=2027-01-01T05:16:39Z；本轮 CD 切流后 active=ciying-web（3000）；health=200。
+- 容器只读 SQL 拆解（q=「元」，候选 1998）：FTS 旧口径两遍合计 3800ms（2079+1721）→ **单查询 2184ms（-43%）**，total 口径一致（old=new=1998）；comments LIKE `'%元%'` 586ms → **2-3ms**（EXPLAIN `SEARCH cm USING INDEX idx_comments_status_time`）；suggestNames 0ms（`SEARCH posts USING INDEX idx_posts_status_id`，改前 SCAN + TEMP B-TREE）。
+- 页面（服务器本机）：/search?q=元 首跑 2.18s（改前热态 2.544s），重复访问命中 60s 缓存 0.033s；新词首跑 0.93-0.99s；health 与首页无回归。
+- 容器补丁 grep：FTS_FEED_SELECT=3、__total=7、idx_comments_status_time=1、search:comments:=1（4/4 命中）；临时探针文件已清理。
+
+### 180.7 残留（ci-suggestions #69 与留档）
+
+- 门禁治理残留出 #69；数据层残留：getSimilarTitles 全量算分（详情页路径 878ms，需单独设计）、/api/img 无服务端缓存、feed OFFSET 深分页、prune.mjs 未分批、upstream-comments N+1、detail-backfill source_url LIKE 全表扫；lib 残留：标题裸「N元」仍可能抽「满200减20元」（既有口径）、login/reset-password email 退避桶可被定向锁号（另立任务）。
+
+### 180.8 容器只读探针的三个坑（本轮实测）
+
+- readonly 直开容器 DB 后 `no such function: fts_rank`：fts_rank/cjk_tokens 是应用层注册的 JS 自定义函数，独立探针必须内嵌 bm25 + parseMatchinfo 并 `db.function('fts_rank', ...)` 注册后才能跑 FTS 查询。
+- better-sqlite3 的 `EXPLAIN QUERY PLAN` 同样必须绑定全部占位符参数（`.all()` 零参会报 Too few）；探针 SQL 写成字面 `LIMIT 20` 却仍传 3 个参数会报 Too many parameter values——先数占位符再传参（`sql.match(/\?/g)` 自检最快）。
+- `docker exec` 非 sudo 会撞 docker.sock 权限；容器内探针文件用完必须删（本轮 probe-after/probe-after2/probe-mini 均已清理）。
+
