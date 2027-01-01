@@ -23,6 +23,8 @@ export const runtime = "nodejs";
  *   白名单（isKnownPageRoute），杜绝把 /wp-login.php 这类扫描目标写进统计；
  * - kind=view_confirm：执行证明。必须携带 proxy 在 HTML 响应下发的 HttpOnly 短期令牌 cookie
  *   （VISITOR_CONFIRM_COOKIE），且令牌与本次请求派生的 visitorKey 匹配、未过期；
+ *   令牌缺失/无效或路径不在白名单时静默忽略（200 ignored，绝不落库），不返回 4xx：
+ *   本机/被排除 IP 等未下发 cookie 的页面上报不应在浏览器控制台产生错误；
  *   客户端同时上报环境风险位（webdriver/零核/零屏/软件渲染），写入 extra='r<risk>'；
  * - kind=engage：首次用户手势（pointerdown/keydown/touchstart/wheel）上报一次，同样要求有效令牌。
  * 访客键统一与 pageview 同源（makePageviewVisitorKey：IP + 设备大类 + 日），
@@ -126,11 +128,11 @@ export async function POST(req: NextRequest) {
     day: todayStamp().slice(0, 10),
   });
 
-  // 执行证明类事件：必须持有有效短期令牌（proxy 下发），否则一律拒绝
+  // 执行证明类事件：必须持有有效短期令牌（proxy 下发），否则静默忽略（不落库、不报错）
   if (PROOF_KINDS.has(kind)) {
     const token = req.cookies.get(VISITOR_CONFIRM_COOKIE)?.value;
     if (!verifyVisitorToken(token, visitorKey)) {
-      return NextResponse.json({ ok: false }, { status: 400 });
+      return NextResponse.json({ ok: true, ignored: true });
     }
   }
 
@@ -160,6 +162,8 @@ export async function POST(req: NextRequest) {
 
   const rawPath = typeof body.path === "string" ? body.path.split("?")[0].slice(0, 512) : "";
   if (!rawPath || !isKnownPageRoute(rawPath)) {
+    // 证明类埋点静默忽略，避免未知路径在浏览器控制台刷 400；ui_click 保持既有 400 语义
+    if (PROOF_KINDS.has(kind)) return NextResponse.json({ ok: true, ignored: true });
     return NextResponse.json({ ok: false }, { status: 400 });
   }
 

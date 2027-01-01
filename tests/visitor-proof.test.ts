@@ -215,24 +215,28 @@ function proofRequest(
   });
 }
 
-test("/api/events：view_confirm/engage 必须持有效令牌，否则 400 且不落库；有效令牌落库且 visitor_key 与 pageview 同源", async () => {
+test("/api/events：view_confirm/engage 无有效令牌或非白名单路径时静默忽略（200 ignored 且不落库）；有效令牌落库且 visitor_key 与 pageview 同源", async () => {
   await freshDb();
   const day = stat.todayStamp().slice(0, 10);
   const visitorKey = stat.makePageviewVisitorKey({ ip: fixedIp.value, device: "desktop", day });
   const validToken = issueVisitorToken(visitorKey);
   const wrongToken = issueVisitorToken("some-other-visitor");
 
-  // 无令牌 / 错令牌 / 非白名单路径 → 400，且没有任何 view_confirm/engage 行
+  // 无令牌 / 错令牌 / 非白名单路径 → 静默忽略（200 ignored，绝不返回 4xx 让浏览器控制台报错），
+  // 且没有任何 view_confirm/engage 行
   const noToken = await route.POST(proofRequest({ kind: "view_confirm", path: "/", risk: 0 }));
-  assert.equal(noToken.status, 400);
+  assert.equal(noToken.status, 200);
+  assert.equal(((await noToken.json()) as { ignored?: boolean }).ignored, true);
   const badToken = await route.POST(
     proofRequest({ kind: "view_confirm", path: "/", risk: 0 }, wrongToken)
   );
-  assert.equal(badToken.status, 400);
+  assert.equal(badToken.status, 200);
+  assert.equal(((await badToken.json()) as { ignored?: boolean }).ignored, true);
   const badPath = await route.POST(
     proofRequest({ kind: "view_confirm", path: "/wp-login.php", risk: 0 }, validToken)
   );
-  assert.equal(badPath.status, 400);
+  assert.equal(badPath.status, 200);
+  assert.equal(((await badPath.json()) as { ignored?: boolean }).ignored, true);
   assert.equal(
     Number((await db.one<{ c: number }>("SELECT COUNT(*) AS c FROM stat_events"))?.c ?? -1),
     0,
@@ -393,6 +397,7 @@ test("接线守卫：proxy 下发短期令牌 cookie 与 idc 标记，站点布�
 
   const api = read("src/app/api/events/route.ts");
   assert.match(api, /verifyVisitorToken\(token, visitorKey\)/, "执行证明接口必须校验令牌");
+  assert.match(api, /ignored:\s*true/, "执行证明校验失败必须静默忽略（不回 4xx）");
   assert.match(api, /makePageviewVisitorKey\(/, "访客键必须与 pageview 同源派生");
   assert.match(api, /riskExtra\(sanitizeVisitorRisk\(body\.risk\)\)/);
   assert.match(api, /kind === "view_confirm" \|\| kind === "engage"/);
