@@ -1023,6 +1023,7 @@
 - 建议约束：二选一：① deploy/verify-deployment.sh 的 env_leak_diag 把 /srv/xianbaoju/.deploy-backup/** 路径下的 .env* 视为合规（探针仍对仓库根与 /app 树 fail-closed）；② scheduled-deploy.sh 部署前把根目录散落的 .env.local.bak-* 自动收容进 .deploy-backup/env-backups/（只移动不删除，保留 fail-closed 判定）。
 - 或建议脚本：scripts/check-prod-config.mjs 增加本地负测：模拟根目录存在 .env.local.bak-<ts> 时给出明确修复指引（指向 .deploy-backup）。
 - 豁免风险：① 若 .deploy-backup 内出现新的 .env 变体（非 .env.local.bak-*）应仍 FAIL——白名单建议按「.deploy-backup/ 深度 ≥1 目录 + 文件名 .env.local.bak-*」收窄；② 自动收容不得移动 .env.local/.env.example 本体。
+- **当前状态（2027-01-01 补记，第 3 次触发）**：方案①收窄白名单随 39b1972 部署后，生产 `.deploy-backup/<目录>/` 下 12-04 至 01-01 各会话留下的 13 个裸命名 `.env.local` 备份全部命中 FAIL，导致 2027-01-01 15:54 UTC 的 CD（run 53161119596，目标 18c3800）在「DEPLOY_OK + 容器已切流 ciying-web-g:3001」后验收失败、锚点未前移。本轮处置：13 个文件在原目录改名为 `.env.local.bak-legacy-20270101`（只改名不删除、内容未动），手工复跑 `deploy/verify-deployment.sh` 得 `RESULT: PASS`，随后重跑 CD 收口。追加建议：a) 新增一次性迁移/收容脚本，把 `.deploy-backup/**` 内不符合 `.env.local.bak-*` 命名的历史备份正规化（保留原内容）；b) `scripts/check-prod-config.mjs` 的指引覆盖「.deploy-backup 子目录内裸 .env.local」，避免只提示根目录散落备份；c) 今后所有会话备份 `.env.local` 一律命名为 `.env.local.bak-<时间戳>` 或放进 `.deploy-backup/env-backups/`。
 
 ## #65 CI 建议单：独立写库脚本必注册 FTS 自定义函数（cjk_tokens 触发器坑第二次复发）
 
