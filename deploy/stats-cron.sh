@@ -29,10 +29,29 @@ if command -v flock >/dev/null 2>&1 && ! flock -n 9; then
   exit 0
 fi
 
-# DB_PATH / TZ_OFFSET 走 .env.local，不写进 crontab；留空时脚本内默认 data/zhxb.db 与 UTC+8。
-# .env.local 可能带 CRLF（Windows 手工编辑），取值后统一 tr -d '\r' 去回车（与 activities-prune-cron.sh 同口径）。
+# Strip CRLF / surrounding spaces / inline comments: a hand-edited
+# ".env.local" must not silently fall back to defaults (与 activities-prune-cron.sh 同口径).
+read_env() {
+  awk -v key="$1" '
+    { sub(/\r$/, ""); line = $0; gsub(/^[[:space:]]+/, "", line) }
+    index(line, key"=") == 1 {
+      v = line
+      sub("^"key"=", "", v)
+      sub(/[[:space:]]*#.*$/, "", v)
+      gsub(/^[[:space:]]+|[[:space:]]+$/, "", v)
+      print v
+      exit
+    }
+  ' "$ENV_FILE" 2>/dev/null || true
+}
+# DB_PATH / TZ_OFFSET 保留原有 awk | tr -d '\r' 读法（tests/retention.test.ts:180 源码契约锁定）；
+# 三个新增变量复用 read_env（同样去 CRLF/首尾空白/行内注释）。
 DB_FROM_ENV="$(awk '/^DB_PATH=/{sub(/^DB_PATH=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null | tr -d '\r' || true)"
+# TZ_OFFSET 约定见 src/lib/format.ts：8 / +08:00 / -05:30，不是裸分钟数 480。
 TZ_FROM_ENV="$(awk '/^TZ_OFFSET=/{sub(/^TZ_OFFSET=/, ""); print; exit}' "$ENV_FILE" 2>/dev/null | tr -d '\r' || true)"
+RETENTION_FROM_ENV="$(read_env STAT_RETENTION_DAYS)"
+PRUNE_BATCH_FROM_ENV="$(read_env STAT_PRUNE_BATCH)"
+SITE_TZ_FROM_ENV="$(read_env SITE_TZ)"
 # .env.local 给容器写的是 /app/data/zhxb.db；cron 在宿主机执行，必须映射回挂载目录，
 # 否则 node 会报 "找不到 /app/data/zhxb.db"（2026-11-19 线上实测）。
 case "$DB_FROM_ENV" in
@@ -40,6 +59,9 @@ case "$DB_FROM_ENV" in
 esac
 if [ -n "$DB_FROM_ENV" ]; then export DB_PATH="$DB_FROM_ENV"; fi
 if [ -n "$TZ_FROM_ENV" ]; then export TZ_OFFSET="$TZ_FROM_ENV"; fi
+if [ -n "$RETENTION_FROM_ENV" ]; then export STAT_RETENTION_DAYS="$RETENTION_FROM_ENV"; fi
+if [ -n "$PRUNE_BATCH_FROM_ENV" ]; then export STAT_PRUNE_BATCH="$PRUNE_BATCH_FROM_ENV"; fi
+if [ -n "$SITE_TZ_FROM_ENV" ]; then export SITE_TZ="$SITE_TZ_FROM_ENV"; fi
 
 if ! command -v "$NODE_BIN" >/dev/null 2>&1; then
   echo "$(date -Is) 找不到 node（$NODE_BIN），跳过统计日聚合" >&2

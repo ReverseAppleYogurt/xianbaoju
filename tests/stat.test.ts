@@ -315,6 +315,77 @@ test("SQLite 往返：recordStat → statOverview → rollupStatDay → statSeri
   );
 });
 
+test("rollupStatDay：DELETE 与三条 INSERT 同事务，第二/三条 INSERT 失败整体回滚", async () => {
+  await freshDb();
+  const date = "2026-11-15";
+  const createdAt = `${date} 09:00:00`;
+  // 让三条 INSERT（site / channel / post）各至少产出一行
+  await db.run(
+    `INSERT INTO stat_events (kind, target_type, target_id, path, channel_slug, visitor_key,
+       source_type, source, created_at) VALUES
+       ('pageview', 'post', 42, '/p/42', 'deals', 'v1', 'direct', '', ?),
+       ('pageview', 'post', 42, '/p/42', 'deals', 'v1', 'direct', '', ?),
+       ('click', 'post', 42, '/go/42', 'deals', 'v2', 'direct', '', ?),
+       ('pageview', 'site', 0, '/', 'tech', 'v3', 'direct', '', ?)`,
+    [createdAt, createdAt, createdAt, createdAt]
+  );
+  // 预置当天完整 stat_daily（数值与重算结果不同，能抓出任何半写）+ 另一天对照行
+  await db.run(
+    `INSERT INTO stat_daily (stat_date, scope, scope_id, pv, uv, clicks) VALUES
+       (?, 'site', 0, 99, 88, 77),
+       (?, 'channel:deals', 0, 11, 7, 5),
+       (?, 'post', 42, 6, 4, 3),
+       (?, 'post', 99, 2, 2, 0),
+       ('2026-11-14', 'site', 0, 10, 8, 1)`,
+    [date, date, date, date]
+  );
+  type DailyRow = {
+    stat_date: string;
+    scope: string;
+    scope_id: number;
+    pv: number;
+    uv: number;
+    clicks: number;
+  };
+  const snapshot = () =>
+    db.all<DailyRow>(
+      "SELECT stat_date, scope, scope_id, pv, uv, clicks FROM stat_daily ORDER BY stat_date, scope, scope_id"
+    );
+  const before = await snapshot();
+  assert.equal(before.length, 5);
+
+  // 临时触发器注入异常：分别命中第二条（channel）与第三条（post）INSERT，不改生产函数签名
+  for (const [trigger, when, message] of [
+    ["inject_rollup_channel", "NEW.scope LIKE 'channel:%'", "inject channel insert failure"],
+    ["inject_rollup_post", "NEW.scope = 'post'", "inject post insert failure"],
+  ] as const) {
+    await db.run(
+      `CREATE TEMP TRIGGER ${trigger} AFTER INSERT ON stat_daily
+       WHEN ${when} BEGIN SELECT RAISE(ABORT, '${message}'); END`
+    );
+    try {
+      await assert.rejects(() => stat.rollupStatDay(date), new RegExp(message));
+      assert.deepEqual(await snapshot(), before, `${message}：stat_daily 必须与调用前逐行一致`);
+    } finally {
+      await db.run(`DROP TRIGGER IF EXISTS ${trigger}`);
+    }
+  }
+
+  // 正常路径结果与旧实现三条 INSERT 完全一致，且幂等重算无副作用
+  const expected = { date, events: 4, days: 4 };
+  const expectedRows: DailyRow[] = [
+    { stat_date: "2026-11-14", scope: "site", scope_id: 0, pv: 10, uv: 8, clicks: 1 },
+    { stat_date: date, scope: "channel:deals", scope_id: 0, pv: 2, uv: 1, clicks: 1 },
+    { stat_date: date, scope: "channel:tech", scope_id: 0, pv: 1, uv: 1, clicks: 0 },
+    { stat_date: date, scope: "post", scope_id: 42, pv: 2, uv: 1, clicks: 1 },
+    { stat_date: date, scope: "site", scope_id: 0, pv: 3, uv: 2, clicks: 1 },
+  ];
+  assert.deepEqual(await stat.rollupStatDay(date), expected);
+  assert.deepEqual(await snapshot(), expectedRows);
+  assert.deepEqual(await stat.rollupStatDay(date), expected);
+  assert.deepEqual(await snapshot(), expectedRows);
+});
+
 test("口径固化：只有 click 没有 pageview 的访客不进 UV（日表/实时一致）", async () => {
   await freshDb();
   const today = stat.todayStamp().slice(0, 10);

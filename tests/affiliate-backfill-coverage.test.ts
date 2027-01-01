@@ -920,3 +920,134 @@ test("拼多多：注入时钟验证 pddunion 桶 40ms 轮询、上限 min(1000m
   assert.equal(qpsZero, false);
   assert.equal(zeroCalls, 0, "qps<=0 直接失败，不调用 rateLimit");
 });
+
+/**
+ * convertAndStoreAffiliateLinks 的共享预算探针：子进程 mock.module 只包一层 spy，
+ * 记录传入 convertAffiliateLinks 的 opts.budgetMs 后仍调用真实实现，
+ * 注入慢 resolver/transport 验证到点后停止发起新网络调用。
+ */
+const BUDGET_PROBE = `
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { register } from "node:module";
+import { mock } from "node:test";
+import { pathToFileURL } from "node:url";
+
+const root = process.cwd();
+register(pathToFileURL(path.join(root, "tests/support/loader.mjs")).href);
+const dir = fs.mkdtempSync(path.join(os.tmpdir(), "xbj-store-budget-"));
+process.env.DB_PATH = path.join(dir, "test.db");
+delete process.env.AUTOLINK_ENABLED;
+delete process.env.AUTOLINK_PDD_ENABLED;
+
+const affiliateUrl = pathToFileURL(path.join(root, "src/lib/affiliate.ts")).href;
+const real = await import(affiliateUrl);
+const seen = [];
+mock.module(affiliateUrl, {
+  namedExports: {
+    ...real,
+    convertAffiliateLinks: async (content, opts) => {
+      seen.push({ budgetMs: opts?.budgetMs, at: Date.now() });
+      return real.convertAffiliateLinks(content, opts);
+    },
+  },
+});
+const db = await import(pathToFileURL(path.join(root, "src/lib/db.ts")).href);
+const store = await import(pathToFileURL(path.join(root, "src/lib/affiliate-store.ts")).href);
+
+const PDD_CONFIG = {
+  clientId: "pdd-client",
+  clientSecret: "pdd-secret-NEVER-LOG",
+  pid: "1234567_123456789",
+  apiUrl: "https://gw-api.pinduoduo.com/api/router",
+  methodDetail: "pdd.ddk.goods.detail",
+  methodPromotion: "pdd.ddk.goods.promotion.url.generate",
+  timeoutMs: 2000,
+  qps: 50,
+  cacheTtlMs: 1,
+};
+const content =
+  Array.from({ length: 8 }, (_, i) =>
+    "https://mobile.yangkeduo.com/goods.html?goods_sign=SIGN_BUDGET_" + i
+  ).join("\\n") + "\\nhttps://t.cn/BUDGET8";
+
+const calls = { transport: [], resolve: [] };
+const wait = (signal, ms) =>
+  new Promise((done) => {
+    const timer = setTimeout(done, ms);
+    if (signal) {
+      signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(timer);
+          done();
+        },
+        { once: true }
+      );
+    }
+  });
+const slowTransport = async (req) => {
+  calls.transport.push(Date.now());
+  await wait(req.signal, 120);
+  return { status: 0, text: "" };
+};
+const slowResolve = async (_url, signal) => {
+  calls.resolve.push(Date.now());
+  await wait(signal, 60);
+  return null;
+};
+const deps = {
+  pdd: { config: PDD_CONFIG, transport: slowTransport },
+  resolveShortLink: slowResolve,
+};
+
+try {
+  await store.convertAndStoreAffiliateLinks({ postId: 1, content, ...deps });
+  assert.equal(
+    seen[0]?.budgetMs,
+    store.INGEST_AFFILIATE_BUDGET_MS,
+    "不传 budgetMs 时必须把 5000ms 共享预算传给 convertAffiliateLinks"
+  );
+  assert.equal(seen[0]?.budgetMs, 5000);
+  assert.ok(
+    calls.transport.length > 0 && calls.resolve.length > 0,
+    "慢 resolver/transport 必须真实被调用"
+  );
+
+  calls.transport.length = 0;
+  calls.resolve.length = 0;
+  const start = Date.now();
+  await store.convertAndStoreAffiliateLinks({ postId: 2, content, ...deps, budgetMs: 200 });
+  const elapsed = Date.now() - start;
+  assert.equal(seen[1]?.budgetMs, 200, "显式 budgetMs 必须优先生效");
+  assert.ok(
+    calls.transport.length >= 1 && calls.transport.length <= 3,
+    "200ms 预算下慢 transport 调用次数应有界（实际 " + calls.transport.length + "）"
+  );
+  assert.ok(
+    calls.transport.every((t) => t <= start + 240),
+    "首个转链阶段在 200ms 预算后不得发起新的 transport 调用"
+  );
+  assert.ok(
+    calls.resolve.every((t) => t <= start + 240),
+    "首个转链阶段在 200ms 预算后不得发起新的 resolver 调用"
+  );
+  assert.ok(elapsed < 1000, "200ms 预算截断后应在 1s 内结束（实际 " + elapsed + "ms）");
+  console.log("BUDGET_PROBE_OK " + JSON.stringify({ seen, calls, elapsed }));
+} finally {
+  await db.closeStore();
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+}
+`;
+
+test("共享预算：默认把 INGEST_AFFILIATE_BUDGET_MS 传给 convertAffiliateLinks，显式 budgetMs 优先生效并按 200ms 截断", () => {
+  const result = spawnSync(
+    process.execPath,
+    ["--experimental-test-module-mocks", "--input-type=module", "-e", BUDGET_PROBE],
+    { cwd: root, encoding: "utf8" }
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  assert.match(result.stdout, /BUDGET_PROBE_OK/);
+});

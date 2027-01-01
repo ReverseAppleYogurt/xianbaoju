@@ -1379,6 +1379,85 @@ test("预算：到点后不再发起网络调用，剩余链接快速判 unresol
   assert.notEqual(results[0]?.status, "converted");
 });
 
+test("预算：transport 保留 provider 单请求 timeoutMs，80ms 即 abort，不被 8s 预算吞掉", async () => {
+  let calls = 0;
+  let abortDelayMs: number | undefined;
+  const transport: Transport = async (req) => {
+    calls += 1;
+    const started = Date.now();
+    await new Promise<void>((resolve) => {
+      if (req.signal.aborted) {
+        abortDelayMs = Date.now() - started;
+        resolve();
+        return;
+      }
+      // 兜底解除等待：若实现丢弃 req.signal，快速失败而不是卡满 8s 预算
+      const watchdog = setTimeout(resolve, 500);
+      req.signal.addEventListener(
+        "abort",
+        () => {
+          clearTimeout(watchdog);
+          abortDelayMs = Date.now() - started;
+          resolve();
+        },
+        { once: true }
+      );
+    });
+    return { status: 0, text: "" };
+  };
+
+  const results = await convertAffiliateLinks("https://item.jd.com/100207553379.html", {
+    postId: 993,
+    budgetMs: 8_000,
+    jd: {
+      config: { ...JD_CONFIG, timeoutMs: 80 },
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    pdd: { config: null },
+    tb: { config: null },
+  });
+
+  assert.equal(calls, 1, "京东网关应被调一次");
+  assert.notEqual(abortDelayMs, undefined, "transport 必须收到会在单请求超时时 abort 的 signal");
+  assert.ok(
+    (abortDelayMs ?? Infinity) >= 50 && (abortDelayMs ?? Infinity) < 300,
+    `应在 ~80ms 触发 abort 而非等待 8s 预算，实际 ${abortDelayMs}ms`
+  );
+  assert.equal(
+    results.some((r) => r.status === "converted"),
+    false
+  );
+});
+
+test("预算：预算耗尽后 boundedTransport 直接返回 status 0，不再调用 transport", async () => {
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: "{}" }));
+  const results = await convertAffiliateLinks("https://item.jd.com/100207553379.html", {
+    postId: 994,
+    budgetMs: 50,
+    jd: {
+      config: JD_CONFIG,
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {
+        // 拖过整轮预算后再进入 transport
+        await new Promise((resolve) => setTimeout(resolve, 120));
+      },
+    },
+    pdd: { config: null },
+    tb: { config: null },
+  });
+
+  assert.equal(seen.length, 0, "预算耗尽时不得再调用 transport");
+  assert.equal(
+    results.some((r) => r.status === "converted"),
+    false
+  );
+});
+
 test("异常隔离：某平台内部抛错时其它平台结果照常返回", async () => {
   await withEnv({}, async () => {
     const results = await convertAffiliateLinks("https://u.jd.com/eGeOky3", {

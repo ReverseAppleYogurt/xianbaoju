@@ -326,3 +326,7 @@ test("测试隔离契约：perf-indexes 的 PERF-D 在测试体里改 process.en
     "恢复必须先于 tmp 清理"
   );
 });
+
+// #66：行为加固断言锚（备份 0600 / affiliate 写失败 exit 1 / 订阅退订限流 429）同理，
+// scripts.test 为信任根不可改，挂到本入口保证 npm test 实际执行。
+import "./behavior-hardening.test.ts";

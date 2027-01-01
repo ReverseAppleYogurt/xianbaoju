@@ -439,7 +439,11 @@ function boundedTransport(deadline: number, transport: Transport): Transport {
   return async (req) => {
     const remaining = deadline - Date.now();
     if (remaining <= 0) return { status: 0, text: "" };
-    return transport({ ...req, signal: AbortSignal.timeout(Math.max(300, remaining)) });
+    // 单请求 timeout 与整轮预算取更早到期者，不能被 8s 预算吞掉
+    return transport({
+      ...req,
+      signal: combineAbortSignals(req.signal, AbortSignal.timeout(Math.max(300, remaining))),
+    });
   };
 }
 

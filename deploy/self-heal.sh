@@ -127,24 +127,26 @@ record_cool() { printf '%s|%s\n' "$((COOL_COUNT + 1))" "$COOL_START" > "$1"; }
 # A previous reboot that came back healthy: clear the marker and log recovery.
 if [ -f "$PENDING" ] && probe_ok; then
   log "REBOOT_RECOVERED $(tr '\n' ' ' < "$PENDING")"
-  rm -f "$PENDING"
+  if [ "$DRY_RUN" -eq 0 ]; then rm -f "$PENDING"; fi
 fi
 
 if ! csp_ok; then
   log "WARN CSP header missing on front door (tamper/config signal, NO restart)"
 fi
 
+# Under --dry-run the failure counter is simulated in memory only so the plan
+# level (L1/L2/L3) can be selected without touching any state file.
 fails=$(read_num "$FAILS_FILE")
 case "$fails" in ''|*[!0-9]*) fails=0 ;; esac
 
 if probe_ok; then
   if [ "$fails" -ne 0 ]; then log "RECOVERED (counter reset)"; fi
-  echo 0 > "$FAILS_FILE"
+  if [ "$DRY_RUN" -eq 0 ]; then echo 0 > "$FAILS_FILE"; fi
   exit 0
 fi
 
 fails=$((fails + 1))
-echo "$fails" > "$FAILS_FILE"
+if [ "$DRY_RUN" -eq 0 ]; then echo "$fails" > "$FAILS_FILE"; fi
 log "PROBE_FAILED $fails/$FAIL_THRESHOLD"
 if [ "$fails" -lt "$FAIL_THRESHOLD" ]; then exit 0; fi
 

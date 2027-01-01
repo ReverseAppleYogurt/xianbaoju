@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=09b8549 branch=HEAD generated=2027-01-01T05:26:39.038Z -->
-- 采集时间：`2027-01-01T05:26:39.038Z`
-- 采集时 HEAD：`09b8549`（分支 `HEAD`，上游 `未设置`）
-- 工作树：3 个改动（M docs/BUG经验录.md、 M docs/EXPERIENCE-INDEX.md、 M docs/ci-suggestions.md）
+<!-- head=bc21568 branch=HEAD generated=2027-01-01T13:11:18.632Z -->
+- 采集时间：`2027-01-01T13:11:18.632Z`
+- 采集时 HEAD：`bc21568`（分支 `HEAD`，上游 `未设置`）
+- 工作树：18 个改动（M .github/workflows/ci.yml、 M deploy/self-heal.sh、 M deploy/stats-cron.sh、 M deploy/verify-deployment.sh、 M deploy/xianbaoju-geo.conf、 M scripts/check-prod-config.mjs、 M scripts/check-prod-config.negative.mjs、 M scripts/seo-geo-audit.mjs …）
 - 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
 - 最近提交：
-  - `09b8549` 2027-01-01 12:57:16 +0800 fix(scan): 第六轮全局工程管理/bug扫描/性能优化——24 文件 +812/-102
-  - `53877c1` 2027-01-01 03:53:01 +0000 docs(经验录): 追加 178.7 微博商城回填终态与 179.8 page_size/40009 复探确认
-  - `059e259` 2027-01-01 03:16:44 +0000 docs(experience): 追加第一百七十九章（autolink 中文 token 假阴性、PDD 40009 风控与跨年负测审批）并刷新索引
-  - `1566e95` 2027-01-01 02:54:01 +0000 fix(autolink): 中文长 token 改 bigram+规格锚点匹配修复 0 召回，回填脚本入库
-  - `74d29b1` 2027-01-01 02:34:13 +0000 style: prettier --write 修复 autolink 与 constraints 格式门禁（纯空白改动）
+  - `bc21568` 2027-01-01 20:01:09 +0800 docs(经验录): 第 183 章纯追加 183.7 终态（第 10 段 rDNS Googlebot 段 192.178.4.0/24）并同步白名单归档/门禁
+  - `966e5fd` 2027-01-01 19:50:23 +0800 docs(经验录): 追加第 183 章（无用杂鱼爬虫边缘拦截与 geo 闸门误伤 Googlebot/Bingbot 修复）并刷新索引
+  - `d8fdb78` 2027-01-01 19:46:30 +0800 feat(crawler-policy): block 24 junk crawler tokens + 4 fake-UA patterns at edge, whitelist verified SEO crawlers in geo gate
+  - `5098921` 2027-01-01 19:46:10 +0800 fix(docs): 恢复被 contents 截断覆盖的经验录全文并以第 182 章纯追加微博 permalink 复查经验
+  - `214bf13` 2027-01-01 19:39:50 +0800 docs(经验录): 追加第 181 章（微博链接全形态复查与 permalink 保守补链、评论隔离与幂等收口）并刷新索引
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->
@@ -64,11 +64,12 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | QQ 群日报故障（2026-12-09） | 生产 `43.143.21.3`；17:00 Qmsg 优先 + OneBot 回退、19:00 OneBot 两条独立链路 | **代码已在 master**（`src/lib/qq-notify.ts` 最新 `b5daa4e7...`）；生产 active 容器 `discount-digest/send-discount-digest.mjs` 曾漂移旧版（sha256 前缀 `149f03d0`、无 OneBot 回退，证据 `artifacts/audit-global-20261211/onebot-fallback-drift-20261211.md`），本轮由 Root 同步为 `B5DC34AB...` 并 dry-run 验证；2026-12-23 03:25:52 QQ 服务端 `[KickedOffLine]` 致登录失效（12-05 19:59 曾发生一次）；同日扫码恢复后 `--force` 真发验收通过 `messageId=1432785583`；compose 加 `ACCOUNT=3068796784` 自动快速登录。19:00 此前已恢复（2026-12-10 00:02）。两者均不列为当前已授权代码阻断 | 历史故障读 `docs/BUG经验录.md` 第九十五章；接手先按 §0 SSH 核对 active 容器内脚本 hash/mtime、`ONEBOT_*`/`QMSG_*` 键名（不打印值）、当日日志与幂等键；19:00 补发必须 `DIGEST_SOURCE=manual`；不再要求用户提供 Qmsg key |
 | 2026-12-30 境外访问闸门与 cjx8 优先去重 | `master` @ `d16b312`（`3e2ddef` 访问闸门开关、`b259960`+`d16b312` cjx8 去重） | 已上线：nginx geoip2 边缘屏蔽非 CN/HK/MO/TW、仅 12 个实测 GitHub runner `/32`、ACME 例外；后台 `/admin/geo-gate`（`data/geo-gate.json` 真值源 + 5s root 同步器落 nginx/fail2ban）；入库 cjx8 优先 + 生产清理 33 条历史重复（备份 718M gz、黑名单 `reason=cjx8-dedupe`、跨采集周期 0 回灌）。`b259960` 已由 CD 部署（`ok=1 window=116s active=ciying-web-g`）；`d16b312` CI/Docker/E2E 绿、CD 排队；`Security audit` 因 dev 依赖外部 advisory 红（零依赖变化） | 证据 `20261012125003/artifacts/{geo-block,geo-switch,dedupe-cjx8}-20261230/`；`.deploy-anchor` 仍 `3e2ddef`（anchor-sync 未完成）；active 容器名从 `/var/lib/xianbaoju/bluegreen.active` 取；经验第 153 章 |
 | 2026-12-30 `Security audit` 外部 advisory 漂移根治（第 154 章） | `master` @ `7188ee8`（修复）+ `b9f4cb1`（#60 落地） | 根因：外部 advisory 库活输入与 commit 解耦 + #55 只移红点未分类 dev-only，同类第 5 次（#25/#42/#43/#54/本轮）。本轮用父包作用域 override 把三处 dev-only `minimatch` 11.x 升到 `^11.0.25`（锁 11.0.31、根 3.1.5 保留），全量与生产 `npm audit` 均 0；独立 Validator 变异证伪 pass=true。经验第 154 章（154.6）+ 建议单 #60；**#60 已批准并落地**（审批 `ea848d4`、落地 `b9f4cb1`；`check-audit-drift.mjs` 双判据 fail-closed + 负测 23 例、`security-audit.yml` 分类 step 收口、`trustFiles` 同步；同 SHA `b9f4cb1` 四路 workflow + CD 全 success） | 证据 `20261012125003/artifacts/security-audit-20261230/`；`ci.yml` PR 侧因 `CI_ANCHORS` 整块保护不走文件审批、本轮未改，仍严格全量审计（残量，如要 PR 侧降级须人类另批信任模型）；后续改 `check-audit-drift.mjs`/`security-audit.yml` 仍须 `trustRootApprovals` 覆盖；分类只降 dev-only 漂移为告警，不降 `audit-level`、生产依赖硬阻断不变 |
+| 2027-01-01 全待办收口（第 184 章：183.5 残量 + #64–#69 + 第七轮扫描 + 线上残量） | 基线 `bc21568`（本轮提交见 §1 最新 SHA） | 4 路只读 Reader 分域盘点 + 7 组文件独占 Coder / 6 位独立 Validator（契约 14 份 `validate-agent-task.mjs --dir failed=0`，6 位 Validator 变异全红逐字节恢复 SHA256；B1 `/api/rank` 因与既有 `tests/api-contract.test.ts:247-252` 冲突 revert 并登记人类决策）。① 183.5：$xbj_seo_crawler 由 10 段扩至 36 段（Applebot 官方 applebot.json 24 段 + DuckDuckBot 官方实测 2 段），`deploy/xianbaoju-geo.conf` 与 `scripts/seo-geo-audit.mjs` 同步，生产带外备份+`nginx -t`+reload，公网 16 行 UA 矩阵 16/16、`seo-geo-audit` passed=56 failed=0；② 第七轮扫描修 6 项（affiliate boundedTransport 组合 signal、affiliate-store 5s 预算透传、rollupStatDay 事务、self-heal `--dry-run` 不写状态、stats-cron 注入三变量）；③ CI 建议单 #66 行为测试锚、#64 env-leak 收窄、#65 FTS 注册护栏、#69③ `check-test-coverage` 接入 ci.yml（均在 CI_ANCHORS 之外），`check-diff-scope --base HEAD` 13/13 pass；④ 线上核对锚点/容器/备份/锁健康，清理 1 个无引用孤儿锁 `xianbaoju-worker.lock`（备份 `.deploy-backup/20270101T131109Z-orphan-lock/`）。证据 `20261012125003/artifacts/backlog-all-20270101/` | 信任根判定器改动（#64 方案②自动收容、#65 trustFiles、#69 ①②④⑤⑥）需人类先批 `trustRootApprovals` 条目，审批草案见 `artifacts/backlog-all-20270101/approval-drafts.md`；B1 `/api/rank` 非法 window 400 与 `tests/api-contract.test.ts:247-252` 冲突，未改既有断言，待人类裁定 API 契约；`deploy/` 改动不随 CD 上传，生产生效需带外同步（备份+`bash -n`）；standby 容器不存在属蓝绿排空设计，cron 清单漂移勿重跑 `setup-server.sh` |
 | 2027-01-01 第六轮全局工程管理扫描（第 180 章） | `master` @ `0a499f8`（24 文件 +1238/-102） | 已交付：`/search` FTS 窗口计数单查询（SQL 3800ms→2184ms）、comments LIKE 586ms→2-3ms（`idx_comments_status_time`+缓存）、suggestNames SEARCH、R1 非 ASCII 缓存 key 串读修复、价格到手语境、验证码退避 subject 改用户 id、push 端点/搜索 q/频道页兜底/feed 卸载清理/parseStamp/stripTags/health-cron fail-closed 等 20 项；4 组 Coder/Validator 变异证伪全红逐字节恢复；npm test 1346/1346；五路 workflow 同 SHA 全 success（CI `53092011781`/Docker `53092011826`/E2E `53092011796`/Security `53092011760`/CD `53092279636`）；生产锚点 `.deploy-anchor=0a499f8`（DEPLOYED_AT_UTC 2027-01-01T05:16:39Z，active=ciying-web:3000），health 200，容器补丁 grep 4/4 命中；经验第 180 章 + 建议单 #69；证据 `20261012125003/artifacts/scan-20270101/`（含 wait-runs/probe-after*/prod-verify*） | 注：0a499f8 经 Git Data API 推送（本地 09b8549 同 tree），HANDOFF §1 head=09b8549 属采集快照，现场以 §0 命令输出为准；门禁治理残留见 #69（#62 pretest 旁路、append-only `--` fail-open、check-diff-scope 夹具 2028、R1 审批漂移、setup-server cron、check-test-coverage 未接 CI）；数据层残量见第 180.7 节 |
 
 **当前阻断：无已授权代码阻断；以下仅待人工决策/动作，不在本轮授权范围**
 
-- trustRootApprovals 已有 18 条（16 条至 `2027-12-31`、2 条至 `2027-06-30`，无 `2026-12-31` 到期项）；后续新增审批仍需人类拍板；
+- trustRootApprovals 已有 24 条（22 条至 `2027-12-31`、2 条至 `2027-06-30`，无 `2026-12-31` 到期项）；后续新增审批仍需人类拍板（本轮 #64/#65/#69 信任根部分审批草案见 `20261012125003/artifacts/backlog-all-20270101/approval-drafts.md`）；
 - ci-suggestions #57/#58：已由人类批准（审批 `49fbf19`）并随 `88457db` 落地上线（CD `52198350137` success，`HOME_RETRY attempt=1 code=200`，`check-cd` 103/103），详见 BUG经验录第 146 章；#53 的 `verify-deployment.sh` 诊断增强已随 `7319455` 落地（统一备份入口 `deploy/backup-env.sh` 与 block 规则仍待人类决定）；
 - 生产磁盘已由备份压缩与统一 7 份轮转根治（2026-12-28 `7319455` 上线后清 build cache 2.615GB，`free=15332M` ≈ 15.0GB > `MIN_FREE_GB=12`，7 份 `.db.gz` 均 0600，`ciying-backup` healthy）；#57/#58 已上线通过 CD `52198350137` 验收、17:00/19:00 日报 2026-12-27 均真发成功；仍待评估：standby 容器不存在与 `/var/lock` 11 处脚本/9 个陈旧锁文件迁移；
 - 旧 worktree/分支破坏性清理；

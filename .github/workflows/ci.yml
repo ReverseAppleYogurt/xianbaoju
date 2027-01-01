@@ -70,6 +70,14 @@ jobs:
           node scripts/check-guards.mjs
           node scripts/check-guards.negative.mjs
 
+      # 2027-01-01 #65 / #69③：独立写库脚本 FTS 注册门禁与测试覆盖闭包门禁。
+      # 两个独立 step，不改 verify.mjs 16 步，也不触碰 CI_ANCHORS 安全锚点块。
+      - name: 独立写库脚本 FTS 注册门禁
+        run: node scripts/check-scripts-fts.mjs
+
+      - name: 测试覆盖闭包门禁
+        run: node scripts/check-test-coverage.mjs
+
       # 2026-12-04：CD here-doc 缩进事故后新增。cd.yml 生成的 shell 在解析阶段
       # exit 2，所有既有门禁全绿；这里对 workflows 的 run: | 块跑 bash -n。
       - name: Workflow shell 语法门禁

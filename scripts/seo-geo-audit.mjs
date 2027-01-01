@@ -654,6 +654,34 @@ async function wiringChecks() {
     "114.119.128.0/17",
     "5.255.255.0/24",
     "95.108.152.0/22",
+    // Applebot 官方 applebot.json 24 段（2026-09-15）
+    "17.241.208.160/27",
+    "17.241.193.160/27",
+    "17.241.200.160/27",
+    "17.166.192.48/28",
+    "17.166.240.48/28",
+    "17.166.248.48/28",
+    "17.166.20.0/24",
+    "17.166.21.0/24",
+    "17.166.22.0/24",
+    "17.166.23.0/24",
+    "17.166.24.0/24",
+    "17.166.25.0/24",
+    "17.166.232.0/24",
+    "17.166.233.0/24",
+    "17.166.234.0/24",
+    "17.166.235.0/24",
+    "17.166.236.0/24",
+    "17.166.237.0/24",
+    "17.166.150.0/24",
+    "17.166.151.0/24",
+    "17.166.152.0/24",
+    "17.166.153.0/24",
+    "17.166.154.0/24",
+    "17.166.155.0/24",
+    // DuckDuckBot 官方 duckduckbot.json 在册且历史实测 200 的 2 段
+    "40.88.21.235/32",
+    "20.191.45.212/32",
   ];
   const geoSeoGeo = /geo \$xbj_seo_crawler \{([\s\S]*?)^\}/m.exec(geoConf)?.[1] || "";
   check(
@@ -665,7 +693,7 @@ async function wiringChecks() {
         geoConf
       ) &&
       geoConf.includes('"0:0:0:0:0:1" 1;'),
-    `deploy/xianbaoju-geo.conf 归档含 $xbj_seo_crawler 白名单 ${geoSeoCidrs.length} 段（Googlebot/Bingbot/PetalBot/Yandex），组合 map 为 6 字段且 block 行 "0:0:0:0:0:1"`
+    `deploy/xianbaoju-geo.conf 归档含 $xbj_seo_crawler 白名单 ${geoSeoCidrs.length} 段（Googlebot/Bingbot/PetalBot/Yandex/Applebot/DuckDuckBot），组合 map 为 6 字段且 block 行 "0:0:0:0:0:1"`
   );
 
   // 已知未修项只告警、不阻断：详情页 Article 仍用无时区 T 串，且 jsonLdSafe 有第二份实现

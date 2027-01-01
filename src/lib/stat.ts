@@ -1,5 +1,5 @@
 import { createHmac } from "node:crypto";
-import { all, one, run, runNoCache } from "./db";
+import { all, one, runNoCache, transaction } from "./db";
 import { stamp, stampMinutesAgo } from "./format";
 import { lookupProvinceCity } from "./geoip";
 import { isExcludedStatIp } from "./stat-collect.ts";
@@ -1060,43 +1060,46 @@ export async function rollupStatDay(
   );
   const events = Number(ev?.c ?? 0);
 
-  // 幂等：先清当天旧聚合再重算；无事件时不留 NULL 行
-  await run("DELETE FROM stat_daily WHERE stat_date = ?", [date]);
-  if (events > 0) {
-    await run(
-      `INSERT INTO stat_daily (stat_date, scope, scope_id, pv, uv, clicks)
-       SELECT ?, 'site', 0,
-              COUNT(CASE WHEN kind = 'pageview' THEN 1 END),
-              COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
-              COUNT(CASE WHEN kind = 'click' THEN 1 END)
-         FROM stat_events WHERE created_at >= ? AND created_at < ?`,
-      [date, dayStart, dayEndExclusive]
-    );
-    await run(
-      `INSERT INTO stat_daily (stat_date, scope, scope_id, pv, uv, clicks)
-       SELECT ?, 'channel:' || channel_slug, 0,
-              COUNT(CASE WHEN kind = 'pageview' THEN 1 END),
-              COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
-              COUNT(CASE WHEN kind = 'click' THEN 1 END)
-         FROM stat_events
-        WHERE created_at >= ? AND created_at < ?
-          AND kind IN ('pageview', 'click') AND channel_slug <> ''
-        GROUP BY channel_slug`,
-      [date, dayStart, dayEndExclusive]
-    );
-    await run(
-      `INSERT INTO stat_daily (stat_date, scope, scope_id, pv, uv, clicks)
-       SELECT ?, 'post', target_id,
-              COUNT(CASE WHEN kind = 'pageview' THEN 1 END),
-              COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
-              COUNT(CASE WHEN kind = 'click' THEN 1 END)
-         FROM stat_events
-        WHERE created_at >= ? AND created_at < ?
-          AND kind IN ('pageview', 'click') AND target_type = 'post' AND target_id > 0
-        GROUP BY target_id`,
-      [date, dayStart, dayEndExclusive]
-    );
-  }
+  // 幂等：DELETE 与三条 INSERT 必须在同一个同步事务里，任一步失败整体回滚，
+  // 不留「删了旧聚合但只重算了一半」的 stat_daily；无事件时不留 NULL 行。
+  await transaction((db) => {
+    db.run("DELETE FROM stat_daily WHERE stat_date = ?", [date]);
+    if (events > 0) {
+      db.run(
+        `INSERT INTO stat_daily (stat_date, scope, scope_id, pv, uv, clicks)
+         SELECT ?, 'site', 0,
+                COUNT(CASE WHEN kind = 'pageview' THEN 1 END),
+                COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
+                COUNT(CASE WHEN kind = 'click' THEN 1 END)
+           FROM stat_events WHERE created_at >= ? AND created_at < ?`,
+        [date, dayStart, dayEndExclusive]
+      );
+      db.run(
+        `INSERT INTO stat_daily (stat_date, scope, scope_id, pv, uv, clicks)
+         SELECT ?, 'channel:' || channel_slug, 0,
+                COUNT(CASE WHEN kind = 'pageview' THEN 1 END),
+                COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
+                COUNT(CASE WHEN kind = 'click' THEN 1 END)
+           FROM stat_events
+          WHERE created_at >= ? AND created_at < ?
+            AND kind IN ('pageview', 'click') AND channel_slug <> ''
+          GROUP BY channel_slug`,
+        [date, dayStart, dayEndExclusive]
+      );
+      db.run(
+        `INSERT INTO stat_daily (stat_date, scope, scope_id, pv, uv, clicks)
+         SELECT ?, 'post', target_id,
+                COUNT(CASE WHEN kind = 'pageview' THEN 1 END),
+                COUNT(DISTINCT CASE WHEN kind = 'pageview' THEN visitor_key END),
+                COUNT(CASE WHEN kind = 'click' THEN 1 END)
+           FROM stat_events
+          WHERE created_at >= ? AND created_at < ?
+            AND kind IN ('pageview', 'click') AND target_type = 'post' AND target_id > 0
+          GROUP BY target_id`,
+        [date, dayStart, dayEndExclusive]
+      );
+    }
+  });
 
   const done = await one<{ c: number }>(
     "SELECT COUNT(*) AS c FROM stat_daily WHERE stat_date = ?",

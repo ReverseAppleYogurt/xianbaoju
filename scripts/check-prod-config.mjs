@@ -155,6 +155,19 @@ if (gen === null) {
 expectOff("deploy/.env.production", false);
 expectOff(".env.local", false);
 
+// #64：根目录散落的 .env.local.bak-<ts> 会被 deploy/verify-deployment.sh 的 env_leak_diag
+// 判为 unexpected .env files 并阻断 CD（复发 2 次）。这里给出明确收容指引，
+// 而不是放宽 env 白名单：只移动不删除，且不得动 .env.local / .env.example 本体。
+const ROOT_BAK_RE = /^\.env\.local\.bak-[^/\\]+$/;
+for (const name of fs.readdirSync(ROOT)) {
+  if (!ROOT_BAK_RE.test(name)) continue;
+  issues.push(
+    `根目录存在备份文件 ${name}：deploy/verify-deployment.sh 会判 env-leak FAIL 并阻断 CD。` +
+      `修复：mkdir -p .deploy-backup/env-backups && mv ${name} .deploy-backup/env-backups/` +
+      `（只移动不删除；.deploy-backup/<目录>/.env.local.bak-* 受 env-leak 探针放行，勿动 .env.local/.env.example）。`
+  );
+}
+
 // 1b) 构建镜像源（2026-11-16 扫描 B2）：setup-server.sh 从 .env.production 生成 .env.local，
 // 模板缺这两个键时 compose build.args 会回落官方源，国内构建卡 6+ 分钟（BUG经验录 16.5）。
 // 生成器与模板必须同时带键，避免「新机器一键部署必踩坑」。

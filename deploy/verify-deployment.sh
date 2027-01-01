@@ -33,14 +33,36 @@ todo() {
 # 「精确白名单」：只放过这两个确定路径，其余任何 .env* 仍一律 FAIL，避免白名单放宽后漏报真泄漏。
 # 负向自检：`bash deploy/verify-deployment.sh --self-test` 会造一个 .env.leak 断言必须被抓到。
 # 注意：白名单随 APP_DIR 动态计算，自检改 APP_DIR 后必须重算，否则会指向真实路径。
+#
+# 2026-12-31 采纳 ci-suggestions #64 收窄白名单：原实现整目录 `-path "$APP_DIR/.deploy-backup" -prune`，
+# 备份目录内任何 .env 变体都被放过。现改为只对 `$APP_DIR/.deploy-backup/<目录>/...` 下
+# （深度 ≥1 目录）且文件名匹配 `.env.local.bak-*` 的备份放行；.deploy-backup 根目录、
+# 其它 .env 变体、仓库根与 /app 树一律 fail-closed（根目录散落备份给出修复指引见
+# scripts/check-prod-config.mjs）。
 env_leaks() {
-  find "$APP_DIR" \
-    -path "$APP_DIR/node_modules" -prune -o \
-    -path "$APP_DIR/.git" -prune -o \
-    -path "$APP_DIR/.deploy-backup" -prune -o \
-    -path "$APP_DIR/artifacts" -prune -o \
-    -type f -name '.env*' ! -name '*.example' \
-    ! -path "$APP_DIR/.env.local" ! -path "$APP_DIR/deploy/.env.production" -print
+  {
+    find "$APP_DIR" \
+      -path "$APP_DIR/node_modules" -prune -o \
+      -path "$APP_DIR/.git" -prune -o \
+      -path "$APP_DIR/artifacts" -prune -o \
+      -type f -name '.env*' ! -name '*.example' \
+      ! -path "$APP_DIR/.env.local" ! -path "$APP_DIR/deploy/.env.production" \
+      ! -path "$APP_DIR/.deploy-backup/*" -print
+    if [ -d "$APP_DIR/.deploy-backup" ]; then
+      find "$APP_DIR/.deploy-backup" -type f -name '.env*' -print | while IFS= read -r p; do
+        rel="${p#"$APP_DIR/.deploy-backup/"}"
+        case "$rel" in
+          */*)
+            case "${p##*/}" in
+              .env.local.bak-*) ;; # 合规备份：深度 ≥1 目录 + 文件名精确匹配
+              *) printf '%s\n' "$p" ;;
+            esac
+            ;;
+          *) printf '%s\n' "$p" ;; # .deploy-backup 根目录直接放 .env*：不放过
+        esac
+      done
+    fi
+  }
 }
 
 # 2026-12-28 采纳 ci-suggestions #53 诊断增强：只输出命中文件的 basename（逗号分隔），
@@ -70,28 +92,44 @@ if [ "${1:-}" = "--self-test" ]; then
   gate_diag_arg=""
   case "$gate_line" in *env_leak_diag*) gate_diag_arg=env_leak_diag ;; esac
   tmp=$(mktemp -d)
-  mkdir -p "$tmp/deploy"
+  mkdir -p "$tmp/deploy" "$tmp/.deploy-backup/env-backups"
   : > "$tmp/.env.local"             # 必需，必须放过
   : > "$tmp/deploy/.env.production" # 必需，必须放过
   : > "$tmp/.env.example"           # 模板，必须放过
-  printf 'SELFTEST_DO_NOT_LEAK=1\n' > "$tmp/.env.leak" # 真实泄漏，必须被抓到且内容不得外泄
+  : > "$tmp/.deploy-backup/env-backups/.env.local.bak-20270101T000000Z" # #64 合规备份，必须放过
   APP_DIR="$tmp"
+  # #64 双例之一：只有合规 bak 备份时整门禁必须 PASS（hits 为空）
+  bak_hits=$(env_leaks)
+  bak_fail_status=$(fail=0; CHECK_DIAG="" check "no unexpected .env files in app tree" no_env_leaks >/dev/null 2>&1; printf '%s' "$fail")
+  printf 'SELFTEST_DO_NOT_LEAK=1\n' > "$tmp/.env.leak" # 真实泄漏，必须被抓到且内容不得外泄
+  # #64 双例之二：.deploy-backup 内其它 .env 变体与深度 0 的备份必须 FAIL
+  : > "$tmp/.deploy-backup/env-backups/.env.production.bak-20270101T000000Z"
+  : > "$tmp/.deploy-backup/.env.local.bak-depth0"
   hits=$(env_leaks)
   # 在自检临时目录中用真实 check 复现门禁，取真实 FAIL 输出（含诊断后缀）
   gate_out=$(CHECK_DIAG="$(env_leak_diag)" check "no unexpected .env files in app tree" no_env_leaks)
   gate_fail_status=$(fail=0; CHECK_DIAG="$(env_leak_diag)" check "no unexpected .env files in app tree" no_env_leaks >/dev/null 2>&1; printf '%s' "$fail")
   rm -rf "$tmp"
-  if printf '%s\n' "$hits" | grep -q '/\.env\.leak$' &&
+  diag_ok=0
+  case "$gate_diag_arg" in *env_leak_diag*) diag_ok=1 ;; esac
+  if [ -z "$bak_hits" ] && [ "$bak_fail_status" = 0 ] &&
+     [ "$diag_ok" = 1 ] &&
+     printf '%s\n' "$hits" | grep -q '/\.env\.leak$' &&
+     printf '%s\n' "$hits" | grep -q '/\.env\.production\.bak-20270101T000000Z$' &&
+     printf '%s\n' "$hits" | grep -q '/\.deploy-backup/\.env\.local\.bak-depth0$' &&
+     ! printf '%s\n' "$hits" | grep -q '\.env\.local\.bak-20270101T000000Z' &&
      ! printf '%s\n' "$hits" | grep -Eq '/\.env\.local$|/deploy/\.env\.production$|/\.env\.example$' &&
-     case "$gate_diag_arg" in *env_leak_diag*) true ;; *) false ;; esac &&
-     printf '%s\n' "$gate_out" | grep -q '^FAIL  no unexpected \.env files in app tree hits=\.env\.leak$' &&
+     printf '%s\n' "$gate_out" | grep -q '^FAIL  no unexpected \.env files in app tree hits=' &&
+     printf '%s\n' "$gate_out" | grep -q 'hits=.*\.env\.leak' &&
+     printf '%s\n' "$gate_out" | grep -q '\.env\.production\.bak-20270101T000000Z' &&
+     printf '%s\n' "$gate_out" | grep -q '\.env\.local\.bak-depth0' &&
      ! printf '%s\n' "$gate_out" | grep -q "$tmp" &&
      ! printf '%s\n' "$gate_out" | grep -q 'SELFTEST_DO_NOT_LEAK' &&
      [ "$gate_fail_status" = 1 ]; then
-    echo "PASS  env-leak gate self-test (allowlist 放过必需文件，真实门禁行接 env_leak_diag、抓到 .env.leak 且诊断行只含 basename)"
+    echo "PASS  env-leak gate self-test (allowlist 放过必需文件与 .deploy-backup/<dir>/.env.local.bak-*，真实门禁行接 env_leak_diag、抓到 .env.leak 与非 bak 变体且诊断行只含 basename)"
     exit 0
   fi
-  echo "FAIL  env-leak gate self-test: gate_line=$gate_line gate_diag_arg=$gate_diag_arg gate_fail_status=$gate_fail_status"
+  echo "FAIL  env-leak gate self-test: gate_line=$gate_line gate_diag_arg=$gate_diag_arg bak_hits=$bak_hits bak_fail_status=$bak_fail_status gate_fail_status=$gate_fail_status"
   exit 1
 fi
 

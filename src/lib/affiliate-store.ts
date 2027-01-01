@@ -123,7 +123,7 @@ export async function convertAndStoreAffiliateLinks(
   const startedAt = Date.now();
   const budgetMs = Math.max(50, opts.budgetMs ?? INGEST_AFFILIATE_BUDGET_MS);
   try {
-    const links = await convertAffiliateLinks(opts.content, opts);
+    const links = await convertAffiliateLinks(opts.content, { ...opts, budgetMs });
     let written = await storeAffiliateLinks(opts.postId, links);
     // autolink 兜底：常规 URL 一条都没挂上（或本来就没链）时，按标题关键词搜拼多多
     // 唯一候选商品挂推广链。共享同一轮预算（deadline 到点不再发新请求）；

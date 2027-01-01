@@ -118,6 +118,14 @@ runCase(
   1,
   "缺少 APT_MIRROR"
 );
+runCase(
+  "根目录 .env.local.bak-<ts> 被抓且给出 .deploy-backup/env-backups/ 修复指引（#64）",
+  (c) => {
+    c[".env.local.bak-20270101T000000Z"] = "CSP_TRUSTED_TYPES=off\nADMIN_SECRET=leak\n";
+  },
+  1,
+  "mkdir -p .deploy-backup/env-backups && mv .env.local.bak-20270101T000000Z .deploy-backup/env-backups/"
+);
 
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n结果: ${pass}/${total} pass`);
