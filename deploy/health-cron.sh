@@ -55,7 +55,11 @@ rm -f "$HDR"
 problem=""
 if [ -z "$body" ]; then
   problem="站点不可达"
+elif ! command -v python3 >/dev/null 2>&1; then
+  # fail-closed：解析器缺失时命令替换只会得到空串，不能让它「空 problem = 健康」清零失败计数
+  problem="health 解析失败（未找到 python3）"
 else
+  parse_status=0
   problem="$(printf '%s' "$body" | python3 -c '
 import json, sys
 try:
@@ -73,7 +77,11 @@ s = d.get("stalledSources") or []
 if s:
     msgs.append("采集停滞 " + str(len(s)) + " 个源：" + ", ".join(str(x.get("name")) for x in s[:3]))
 print("; ".join(msgs))
-' 2>/dev/null || true)"
+' 2>/dev/null)" || parse_status=$?
+  # python3 崩溃/被杀时退出码非 0（stdout 可能为空或半截）：必须覆盖成解析失败，走告警分支
+  if [ "$parse_status" -ne 0 ]; then
+    problem="health 解析失败（python3 退出码 ${parse_status}）"
+  fi
 fi
 
 if [ -n "$problem" ]; then

@@ -59,6 +59,11 @@ const feedSelect = (extra = "") => `
   JOIN channels c ON c.id = p.channel_id
 `;
 const FEED_SELECT = feedSelect();
+// FTS 检索专用 SELECT：首列附加窗口计数 `COUNT(*) OVER ()`。窗口函数在 WHERE 过滤后、
+// ORDER BY / LIMIT OFFSET 前对整条候选结果集计数，items 与 total 一次查询同时拿到，
+// 省掉原先为 total 单独再跑一遍 FTS MATCH + matchinfo（生产实测 q=元：同一 FTS 扫描做了
+// 两遍，total 1.29s + items 1.26s）。计数口径仍是候选集内命中数，与原 COUNT 分支一致。
+const FTS_FEED_SELECT = feedSelect("COUNT(*) OVER () AS __total,");
 
 /**
  * 每页条数对齐对标站（cjx8 首页 50 条）——线报是「扫一眼」场景，
@@ -1190,8 +1195,17 @@ export async function setCommentStatus(id: number, status: string) {
 }
 
 export async function deleteComment(id: number) {
-  await run(`DELETE FROM comment_links WHERE comment_id = ?`, [id]);
-  await run(`DELETE FROM comments WHERE id = ?`, [id]);
+  // 两条 DELETE 必须同一事务（与 deletePost 同款同步事务）：旧实现拆成两次 await run()，
+  // 各自提交 + 各自 persist/清缓存，第二条失败时留下「comment_links 已删、评论还在」的半状态，
+  // 且两次全站读缓存失效。一次事务提交后统一 persist + invalidateReadCache。
+  const store = await getStore();
+  store.compat.raw.transaction(() => {
+    const db = store.compat.raw;
+    db.prepare(`DELETE FROM comment_links WHERE comment_id = ?`).run(id);
+    db.prepare(`DELETE FROM comments WHERE id = ?`).run(id);
+  })();
+  persist(store);
+  invalidateReadCache();
 }
 
 /* ---------------- admin ---------------- */
@@ -1543,6 +1557,9 @@ export async function getSourceHosts(): Promise<string[]> {
  *  - 命中数 ≤ CAP 时与旧的全量精确排序完全等价。
  * 代价：COUNT 分支也要算一遍 matchinfo + fts_rank（原「COUNT 不算分」的省法取消），
  * 但排序后物化只剩 CAP 行，后续 JOIN/分页成本恒定，整体仍是净收益。
+ * 2027-01 再进一步：total 不再单独跑 COUNT——items 查询用 `COUNT(*) OVER ()` 窗口计数
+ * 一次带回 total（见 FTS_FEED_SELECT），FTS MATCH + matchinfo 每次搜索只算一遍；
+ * 仅当当前页为空（OFFSET 超出候选集 / 无命中）没有行可带回 total 时，才回退原 COUNT 查询。
  */
 const SEARCH_FTS_CANDIDATE_CAP = 2000;
 
@@ -1569,24 +1586,38 @@ export async function searchByFts(
     ? " AND (p.expires_at = '' OR p.expiry_confidence <> 2 OR p.expires_at > ?) AND p.invalid_score < ?"
     : "";
   const expiryArg = liveCutoff ? [liveCutoff, INVALID_HIDE_SCORE] : [];
-  // 计数走同一个截断后的候选 CTE：total 即「候选集内命中数」，与 items 口径一致
-  const totalRow = await one<{ c: number }>(
+  // 单查询：items 的 SELECT 附带 COUNT(*) OVER () AS __total，窗口计数在 WHERE 过滤后、
+  // LIMIT/OFFSET 前对候选集计数；total 即「候选集（相关性前 CAP 条）内的命中数」，
+  // 与旧 COUNT 分支同一口径（未截断时等于全库命中数，截断时 = CAP），且与 items 不会漂移。
+  type FeedPostWithTotal = FeedPost & { __total?: number };
+  const rows = await all<FeedPostWithTotal>(
     `${FTS_HITS_CTE}
-     SELECT COUNT(*) AS c FROM hits JOIN posts p ON p.id = hits.docid WHERE p.status = 'published'${expirySql}`,
-    [...FTS_WEIGHTS, match, ...expiryArg]
-  );
-  const items = await all<FeedPost>(
-    `${FTS_HITS_CTE}
-     ${FEED_SELECT}
+     ${FTS_FEED_SELECT}
      JOIN hits ON hits.docid = p.id
      WHERE p.status = 'published'${expirySql}
      ORDER BY ${postOrderBy(sort, true)}
      LIMIT ? OFFSET ?`,
     [...FTS_WEIGHTS, match, ...expiryArg, pageSize, (page - 1) * pageSize]
   );
-  // total 是「候选集（相关性前 CAP 条）内的命中数」：未截断时等于全库命中总数，
-  // 截断时 = CAP（候选全部可展示），分页在候选集内进行。
-  return { items, total: Number(totalRow?.c ?? 0) };
+  let total: number;
+  if (rows.length > 0) {
+    total = Number(rows[0].__total ?? 0);
+  } else {
+    // 空页（OFFSET 超出候选集等）：窗口计数没有行可带回，回退 COUNT 查询保留 total 正确性
+    const totalRow = await one<{ c: number }>(
+      `${FTS_HITS_CTE}
+     SELECT COUNT(*) AS c FROM hits JOIN posts p ON p.id = hits.docid WHERE p.status = 'published'${expirySql}`,
+      [...FTS_WEIGHTS, match, ...expiryArg]
+    );
+    total = Number(totalRow?.c ?? 0);
+  }
+  // __total 只是 total 的载体，不进入返回给上层的 FeedPost 行结构
+  const items: FeedPost[] = rows.map((row) => {
+    const { __total, ...post } = row;
+    void __total;
+    return post;
+  });
+  return { items, total };
 }
 
 /**
@@ -2675,34 +2706,46 @@ export async function searchCommentsAndActivities(
 }> {
   const trimmed = String(q ?? "").trim();
   if (!trimmed || trimmed.length > 40) return { comments: [], activities: [] };
-  const term = escapeLike(q.trim().slice(0, 40));
-  const like = `%${term}%`;
   const rowLimit = Math.min(Math.max(1, Math.floor(Number(limit) || 20)), 100);
-  const now = stampMinutesAgo(0);
-  const [comments, activities] = await Promise.all([
-    all<{
-      id: number;
-      post_id: number;
-      author: string;
-      content: string;
-      created_at: string;
-      post_title: string;
-    }>(
-      `SELECT cm.id, cm.post_id, cm.author, cm.content, cm.created_at, p.title AS post_title
-       FROM comments cm JOIN posts p ON p.id = cm.post_id
-       WHERE cm.status = 'published' AND p.status = 'published'
-         AND (cm.content LIKE ? ESCAPE '\\' OR cm.author LIKE ? ESCAPE '\\')
-       ORDER BY cm.created_at DESC, cm.id DESC LIMIT ?`,
-      [like, like, rowLimit]
-    ),
-    all<Activity>(
-      `SELECT * FROM activities
-       WHERE is_active = 1 AND start_at <= ? AND end_at >= ?
-         AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\'
-           OR code LIKE ? ESCAPE '\\' OR platform LIKE ? ESCAPE '\\')
-       ORDER BY id ASC LIMIT ?`,
-      [now, now, like, like, like, like, rowLimit]
-    ),
-  ]);
-  return { comments, activities };
+  // 评论正文/作者只有 LIKE '%词%' 可走（B-tree 索引对前置通配符无效），生产 comments 8.4 万行
+  // 实测每次搜索页请求 ~586ms。搜索结果对同一 (q, limit) 短时间内可复用：cached() 60s 短 TTL
+  // + in-flight 去重；写路径（评论/活动变更）的 invalidateReadCache() 会立即清掉，不放大陈旧窗口。
+  // 空 q 与 >40 字已在上面直接返回，不进缓存；key 用 trim 后 q + rowLimit（截断后口径）。
+  // 只对 ASCII 字母做小写归一（与 SQLite LIKE 的 ASCII 大小写不敏感对齐）：
+  // 全量 toLowerCase() 会把 É/é、西里尔等非 ASCII 大小写折进同一个 key，而 SQL LIKE
+  // 仍区分它们，导致 ≤60s 内跨大小写串读（v1-scan-data R1 实测 'CAFÉ'/'café' 各查各错）。
+  const cacheKey = `search:comments:${trimmed
+    .replace(/[A-Z]/g, (c) => c.toLowerCase())
+    .slice(0, 40)}:${rowLimit}`;
+  return cached(cacheKey, 60_000, async () => {
+    const term = escapeLike(trimmed.slice(0, 40));
+    const like = `%${term}%`;
+    const now = stampMinutesAgo(0);
+    const [comments, activities] = await Promise.all([
+      all<{
+        id: number;
+        post_id: number;
+        author: string;
+        content: string;
+        created_at: string;
+        post_title: string;
+      }>(
+        `SELECT cm.id, cm.post_id, cm.author, cm.content, cm.created_at, p.title AS post_title
+         FROM comments cm JOIN posts p ON p.id = cm.post_id
+         WHERE cm.status = 'published' AND p.status = 'published'
+           AND (cm.content LIKE ? ESCAPE '\\' OR cm.author LIKE ? ESCAPE '\\')
+         ORDER BY cm.created_at DESC, cm.id DESC LIMIT ?`,
+        [like, like, rowLimit]
+      ),
+      all<Activity>(
+        `SELECT * FROM activities
+         WHERE is_active = 1 AND start_at <= ? AND end_at >= ?
+           AND (title LIKE ? ESCAPE '\\' OR content LIKE ? ESCAPE '\\'
+             OR code LIKE ? ESCAPE '\\' OR platform LIKE ? ESCAPE '\\')
+         ORDER BY id ASC LIMIT ?`,
+        [now, now, like, like, like, like, rowLimit]
+      ),
+    ]);
+    return { comments, activities };
+  });
 }

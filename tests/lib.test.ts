@@ -23,7 +23,13 @@ import {
   prepareCjx8Candidate,
   resolveCjx8DuplicateMatches,
 } from "../src/lib/dedupe-cjx8.ts";
-import { detectPlatform, extractPrice, hasRisk, ruleTitle } from "../src/lib/ai.ts";
+import {
+  detectPlatform,
+  extractPrice,
+  extractPriceFromContent,
+  hasRisk,
+  ruleTitle,
+} from "../src/lib/ai.ts";
 import { isAllowedUrl } from "../src/lib/allowlist.ts";
 import { assertPublicUrl } from "../src/lib/ssrf.ts";
 import { parseStamp, relativeTime, stamp } from "../src/lib/format.ts";
@@ -101,6 +107,20 @@ test("平台与价格抽取", () => {
   assert.equal(extractPrice("到手 29.9 元"), 29.9);
   assert.equal(extractPrice("【¥42.34起】洗发水"), 42.34);
   assert.equal(extractPrice("没有价格"), null);
+});
+
+test("价格抽取：原价/划线价不再被当成到手价，强到手语境优先", () => {
+  // 强到手语境优先于符号价/单位价，原价出现在前面也不干扰
+  assert.equal(extractPrice("原价¥199 到手¥39"), 39);
+  assert.equal(extractPrice("原价199元 券后39元"), 39);
+  // 只有原价语境 → 宁缺毋滥，不能返回 199
+  assert.equal(extractPrice("原价¥199"), null);
+  assert.equal(extractPrice("原价 199元"), null, "裸 N元 同样要跳过原价标签");
+  assert.equal(extractPrice("市场价¥299 运费¥10"), null, "全是非到手标签时不得返回任何数字");
+  // 量词误抽（到手2件）与 extractPriceFromContent 同一口径：取券后 19.9
+  assert.equal(extractPrice("到手2件 券后19.9元"), 19.9);
+  assert.equal(extractPriceFromContent("原价¥199 到手¥39"), 39);
+  assert.equal(extractPriceFromContent("原价¥199"), null);
 });
 
 test("风险词过滤", () => {

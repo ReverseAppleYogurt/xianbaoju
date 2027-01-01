@@ -340,7 +340,14 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
       extra.push(prepared);
     }
     const pool = extra.length ? recentCandidates.concat(extra) : recentCandidates;
-    const matches = findCjx8DuplicateMatchesPrepared({ title, price: item.price ?? null }, pool);
+    // 标题抽价优先级不变；标题没有强价格语境时回退正文（先 stripTags 去标签，只取前 300 字）。
+    // 必须先去重前算好：dedupe.ts 的价格豁免只认 target.price，用 item.price 会让
+    // 「item.price 为空、价格只写在标题/正文里」的同款更好价被相似度误吞。
+    const price =
+      item.price ??
+      extractPrice(item.title) ??
+      extractPriceFromContent(stripTags(String(item.description ?? "")).slice(0, 300));
+    const matches = findCjx8DuplicateMatchesPrepared({ title, price: price ?? null }, pool);
     // 入站 cjx8 替换纯非 cjx8 旧帖且旧帖已推送过时置 true：本次照常入库/SSE，但跳过 dispatchPost
     let suppressPush = false;
     if (matches.length > 0) {
@@ -370,11 +377,6 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
       }
     }
 
-    // 标题抽价优先级不变；标题没有强价格语境时回退正文（先 stripTags 去标签，只取前 300 字）
-    const price =
-      item.price ??
-      extractPrice(item.title) ??
-      extractPriceFromContent(stripTags(String(item.description ?? "")).slice(0, 300));
     // 价格可信度标记：只打标不改值（货号误判 / 万元级真商品），见 post-price.ts
     const priceFlag = flagForPrice(price, title);
     // 来源站给了原始发布时间（补历史存档用）就照它入库，否则用抓取时间
@@ -550,7 +552,8 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
       prepareCjx8Candidate({
         id,
         title,
-        price: item.price ?? null,
+        // 用计算后的到手价入池：同批次后续条目的价格豁免才能基于真实价差生效
+        price: price ?? null,
         source_url: item.url || sourceUrl,
       })
     );

@@ -153,8 +153,8 @@ test("评论/反馈已接入人机验证，且验证码失败会强制换图", (
   const feedbackPage = read("src/app/(site)/feedback/page.tsx");
   const e2e = read("e2e/comment-form.spec.ts");
 
-  assert.match(commentAction, /requireHumanVerification\(formData, ip, author\)/);
-  assert.match(feedbackAction, /requireHumanVerification\(formData, ip, contact\)/);
+  assert.match(commentAction, /requireHumanVerification\(formData, ip, user\?\.id\)/);
+  assert.match(feedbackAction, /requireHumanVerification\(formData, ip\)/);
   assert.match(commentForm, /<CaptchaField refreshKey=\{formKey\}/);
   assert.match(
     feedbackPage,
@@ -177,6 +177,39 @@ test("评论/反馈已接入人机验证，且验证码失败会强制换图", (
   assert.match(analytics, /captcha_block: "验证码冷却拦截"/);
 });
 
+test("验证码退避 subject 不再受用户可填字段控制：评论用登录用户 id，反馈只按 IP", () => {
+  const commentAction = read("src/app/(site)/p/[id]/actions.ts");
+  const feedbackAction = read("src/app/(site)/feedback/actions.ts");
+
+  // 评论：subject 只取服务端会话里的 user?.id（匿名即 undefined），绝不传 author 昵称
+  assert.match(
+    commentAction,
+    /const user = await currentUser\(\);\s*\n\s*const human = await requireHumanVerification\(formData, ip, user\?\.id\)/
+  );
+  assert.doesNotMatch(commentAction, /requireHumanVerification\([^)]*\bauthor\b/);
+  assert.doesNotMatch(commentAction, /requireHumanVerification\(formData, ip, fields/);
+  // 反馈：不再传 contact 作 subject，退避只剩 IP 维度
+  assert.match(feedbackAction, /const human = await requireHumanVerification\(formData, ip\);/);
+  assert.doesNotMatch(feedbackAction, /requireHumanVerification\([^)]*\bcontact\b/);
+
+  // 运行时：匿名评论（subject=undefined）失败只落攻击者自己的 IP 桶，
+  // 他人用相同昵称「匿名」失败不会连带把别的 IP 的匿名评论者打进冷却
+  const now = 1_800_200_000_000;
+  const attackerIp = `198.51.100.${now % 200}`;
+  const victimIp = `192.0.2.${now % 200}`;
+  for (let i = 0; i < 10; i++) recordCaptchaFailure(attackerIp, undefined, now);
+  assert.equal(checkCaptchaBackoff(attackerIp, undefined, now).blocked, true);
+  assert.equal(checkCaptchaBackoff(victimIp, undefined, now).blocked, false);
+  // 对照（旧缺陷的机制）：显式同名 subject 会跨 IP 共享桶，另一 IP 用同一昵称 3 次失败即被连带冷却
+  const nick = `匿名-${now}`;
+  for (let i = 0; i < 3; i++) recordCaptchaFailure(attackerIp, nick, now);
+  assert.equal(checkCaptchaBackoff(victimIp, nick, now).blocked, true);
+  clearCaptchaFailures(attackerIp, nick);
+  clearCaptchaFailures(victimIp, undefined);
+  assert.equal(checkCaptchaBackoff(attackerIp, undefined, now).blocked, false);
+  assert.equal(checkCaptchaBackoff(victimIp, nick, now).blocked, false);
+});
+
 test("算术题备用挑战：统一票据链路，无答案泄露旁路", () => {
   const field = read("src/components/captcha-field.tsx");
   const route = read("src/app/api/captcha/math/route.ts");
@@ -195,8 +228,8 @@ test("算术题备用挑战：统一票据链路，无答案泄露旁路", () =>
   assert.doesNotMatch(route, /answer:\s*answer/);
   assert.doesNotMatch(route, /console\.\w+\([^)]*answer/);
   assert.match(login, /captchaRejected\(formData, ip, email\)/);
-  assert.match(commentAction, /requireHumanVerification\(formData, ip, author\)/);
-  assert.match(feedbackAction, /requireHumanVerification\(formData, ip, contact\)/);
+  assert.match(commentAction, /requireHumanVerification\(formData, ip, user\?\.id\)/);
+  assert.match(feedbackAction, /requireHumanVerification\(formData, ip\)/);
   assert.doesNotMatch(login, /consumeCaptcha\(id, input\)/);
   assert.doesNotMatch(login, /input\.length === CAPTCHA_LENGTH/);
   assert.match(login, /verifyCaptchaFromFormData\(formData\)/);

@@ -307,6 +307,9 @@ export async function runOfficialRank(
 export async function runOfficialRankIfDue(
   options: OfficialRankRunOptions = {}
 ): Promise<OfficialRankRunResult | null> {
+  // 节流判定与 last_run 落库必须共用同一个时钟：options.nowMs 注入时两处都用它，
+  // 否则「按注入时间判是否到点、却按真实时间记账」，下一轮节流窗口整体错位。
+  const nowMs = options.nowMs ?? Date.now();
   const interval = intervalMinutes();
   const row = await one<{ v: string }>(`SELECT v FROM channels_meta WHERE k = ? LIMIT 1`, [
     OFFICIAL_RANK_LAST_RUN_KEY,
@@ -314,7 +317,7 @@ export async function runOfficialRankIfDue(
   if (row?.v) {
     const last = parseStamp(row.v);
     const lastMs = last instanceof Date ? last.getTime() : Number.NaN;
-    if (Number.isFinite(lastMs) && Date.now() - lastMs < interval * 60_000) return null;
+    if (Number.isFinite(lastMs) && nowMs - lastMs < interval * 60_000) return null;
   }
   let result: OfficialRankRunResult;
   try {
@@ -337,7 +340,7 @@ export async function runOfficialRankIfDue(
   const allDisabled =
     result.platforms.length > 0 && result.platforms.every((p) => p.status === "disabled");
   if (options.dryRun !== true && !result.throttled && !allDisabled) {
-    const marker = stamp(new Date(options.nowMs ?? Date.now()));
+    const marker = stamp(new Date(nowMs));
     await run(
       `INSERT INTO channels_meta (k, v) VALUES (?, ?)
        ON CONFLICT(k) DO UPDATE SET v = excluded.v`,

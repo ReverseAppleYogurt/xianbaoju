@@ -45,14 +45,47 @@ export function detectPlatform(text: string): string {
   return "";
 }
 
+/** 强到手价语境：「到手/实付/券后/折后/特价/仅需/低至」+ 可选的冒号/货币符号 + 数字 */
+const STRONG_PRICE_RE =
+  /(?:到手价?|实付|券后价?|折后价?|特价|仅需|低至)\s*[:：]?\s*[¥￥]?\s*(\d+(?:\.\d{1,2})?)(?![件箱个只瓶包盒套台双支张枚粒袋批人次层楼页折])/;
+
+/** 非到手价标签（原价/划线价/运费/定金…）：紧跟其后的数字不得当到手价 */
+const NON_DEAL_LABEL_BEFORE_RE =
+  /(?:原价|原售价|日常价|市场价|划线价|专柜价|吊牌价|参考价|门市价|价值|运费|定金|直降|领券|已售|优惠|立减)\s*[:：]?\s*$/;
+
+/** 取数字前回看 8 个字符，判断是否紧跟在非到手价标签之后 */
+function afterNonDealLabel(raw: string, index: number): boolean {
+  return NON_DEAL_LABEL_BEFORE_RE.test(raw.slice(Math.max(0, index - 8), index));
+}
+
+/**
+ * 标题抽价（比 extractPriceFromContent 宽松：额外接受裸的「N元/块/r/R」）。
+ *
+ * 优先级：强到手语境 > 「¥/￥+数字」> 「N元/块/r/R」；后两者都跳过
+ * 原价/日常价/划线价/市场价/运费/定金 等非到手价标签后的数字，
+ * 避免把「原价¥199」写成到手价。量词误抽（到手2件）与正文抽价共用同一口径。
+ */
 export function extractPrice(text: string): number | null {
+  const raw = String(text ?? "");
+  if (!raw.trim()) return null;
+  // 强到手语境优先：「原价¥199 到手¥39」「原价199元 券后39元」都必须取到手价
+  const keyword = raw.match(STRONG_PRICE_RE);
+  if (keyword) return Number(keyword[1]);
   // 「¥42.34」「￥35.5」这类不带单位的写法在微博/线报里最常见
-  const m0 = text.match(/[¥￥]\s*(\d+(?:\.\d{1,2})?)/);
-  if (m0) return Number(m0[1]);
-  const m = text.match(/(\d+(?:\.\d{1,2})?)\s*(?:元|块|r|R)/);
-  if (m) return Number(m[1]);
-  const m2 = text.match(/(?:到手|实付|券后|折后)\s*(\d+(?:\.\d{1,2})?)/);
-  return m2 ? Number(m2[1]) : null;
+  const symbolRe = /[¥￥]\s*(\d+(?:\.\d{1,2})?)/g;
+  let s: RegExpExecArray | null;
+  while ((s = symbolRe.exec(raw)) !== null) {
+    if (afterNonDealLabel(raw, s.index)) continue;
+    return Number(s[1]);
+  }
+  // 「29.9元 / 29.9块 / 29.9r」同样跳过前缀标签（原价199元 / 运费10元）
+  const unitRe = /(\d+(?:\.\d{1,2})?)\s*(?:元|块|r|R)/g;
+  let m: RegExpExecArray | null;
+  while ((m = unitRe.exec(raw)) !== null) {
+    if (afterNonDealLabel(raw, m.index)) continue;
+    return Number(m[1]);
+  }
+  return null;
 }
 
 /**
@@ -67,21 +100,12 @@ export function extractPrice(text: string): number | null {
 export function extractPriceFromContent(text: string): number | null {
   const raw = String(text ?? "");
   if (!raw.trim()) return null;
-  const keyword = raw.match(
-    /(?:到手价?|实付|券后价?|折后价?|特价|仅需|低至)\s*[:：]?\s*[¥￥]?\s*(\d+(?:\.\d{1,2})?)(?![件箱个只瓶包盒套台双支张枚粒袋批人次层楼页折])/
-  );
+  const keyword = raw.match(STRONG_PRICE_RE);
   if (keyword) return Number(keyword[1]);
   const symbolRe = /[¥￥]\s*(\d+(?:\.\d{1,2})?)/g;
   let m: RegExpExecArray | null;
   while ((m = symbolRe.exec(raw)) !== null) {
-    const before = raw.slice(Math.max(0, m.index - 8), m.index);
-    if (
-      /(?:原价|原售价|日常价|市场价|划线价|专柜价|吊牌价|参考价|门市价|价值|运费|定金|直降|领券|已售|优惠|立减)\s*[:：]?\s*$/.test(
-        before
-      )
-    ) {
-      continue;
-    }
+    if (afterNonDealLabel(raw, m.index)) continue;
     return Number(m[1]);
   }
   return null;

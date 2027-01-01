@@ -56,8 +56,10 @@ export async function submitFeedbackAction(formData: FormData) {
   }
 
   // L2 人机验证：会写 contact 等可能含 PII 的字段，必须先过验证码或 10 分钟通过票据。
-  // 联系地址只以摘要参与退避，原文不进内存 key 或日志。
-  const human = await requireHumanVerification(formData, ip, contact);
+  // 不再传 contact 作退避 subject：contact 是用户可填字段，拿它当 subject 会让攻击者
+  // 定向把某个联系方式打进 60s~1h 冷却。只按 IP 桶退避；local/unknown（无可信 IP）时
+  // subject 缺省 → 摘要为 ""、不建 subject 桶，退避恒放行，仅剩验证码校验本身兜底。
+  const human = await requireHumanVerification(formData, ip);
   if (!human.ok) redirect(`/feedback?error=${human.code}`);
 
   const pageUrl = await safePageUrl();

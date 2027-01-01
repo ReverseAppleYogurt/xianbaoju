@@ -28,7 +28,9 @@ export async function generateMetadata({
 }): Promise<Metadata> {
   const sp = await searchParams;
   const rawQ = Array.isArray(sp.q) ? sp.q[0] : sp.q;
-  const q = (rawQ ?? "").trim();
+  // 口径与 queries.listPosts / searchCommentsAndActivities 的 q 截断（trim + 前 40 字）一致：
+  // metadata、H1、listPosts、评论/活动检索与 recordSearchQuery 共用同一个 q。
+  const q = (rawQ ?? "").trim().slice(0, 40);
   return {
     title: q ? `搜索「${q}」` : "搜索",
     description: q
@@ -53,7 +55,8 @@ export default async function SearchPage({
 }) {
   const sp = await searchParams;
   const rawQ = Array.isArray(sp.q) ? sp.q[0] : sp.q;
-  const q = (rawQ ?? "").trim();
+  // 与 generateMetadata 同口径：trim + 截断前 40 字，避免 >40 字时线报有结果而评论/活动恒空
+  const q = (rawQ ?? "").trim().slice(0, 40);
   const rawPage = Array.isArray(sp.page) ? sp.page[0] : sp.page;
   const page = Math.max(1, Math.floor(Number(rawPage || "1")) || 1);
   const filters = parsePostFilters({

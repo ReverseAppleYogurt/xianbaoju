@@ -73,7 +73,12 @@ export async function addCommentAction(
   }
 
   // L2 人机验证：zh_hv 有效期内免挑战，否则必须过一次性图形验证码。
-  const human = await requireHumanVerification(formData, ip, author);
+  // 退避 subject 只能是服务端可信的登录用户 id：author 是用户可填昵称（默认「匿名」），
+  // 拿它当 subject 会让攻击者用相同昵称连续失败，把全体匿名/同昵称评论者打进 60s~1h 冷却。
+  // 匿名访客传 undefined：subject 摘要为 ""，不建 subject 桶，仅按 IP 桶退避；
+  // 无 IP 的 local 模式下 subject 桶 key 为空 → 退避恒放行（仅剩验证码本身兜底）。
+  const user = await currentUser();
+  const human = await requireHumanVerification(formData, ip, user?.id);
   if (!human.ok) return fail(human.error, fields);
 
   // 反垃圾：评论必须带非链接文字（纯链接拒绝）、不超过 200 字、10 分钟内不许重复；

@@ -249,7 +249,44 @@ function linkOrText(url: string, postId?: number, opts?: RenderContentOptions): 
   )}</a>`;
 }
 
-/** 去掉 HTML 标签（RSS 摘要里常带 <p> <img>） */
+/**
+ * HTML 实体单轮解码用：命名实体 + 十进制/十六进制数字实体。
+ *
+ * 必须一次正则扫描完成：若先把 `&amp;` 换成 `&` 再跑其余实体，`&amp;lt;` 会被
+ * 二次解码成 `<`（源文本里的字面量 `&lt;` 被还原成标签），`&amp;#39;` 同理变成 `'`。
+ * 命名分支沿用原有实体（nbsp/lt/gt/amp），补齐 quot/apos；数字分支覆盖 `&#8217;`、
+ * `&#x27;` 等形态。替换函数拿到的始终是原始输入里的片段，解出的 `&` 不会再进扫描。
+ */
+const HTML_ENTITY_RE = /&(?:(nbsp|lt|gt|quot|apos|amp)|#(x[0-9a-fA-F]+|\d+));/g;
+
+const NAMED_ENTITIES: Record<string, string> = {
+  nbsp: " ",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  amp: "&",
+};
+
+function decodeHtmlEntity(
+  match: string,
+  named: string | undefined,
+  numeric: string | undefined
+): string {
+  if (named) return NAMED_ENTITIES[named];
+  if (!numeric) return match;
+  const hex = numeric.startsWith("x");
+  const digits = hex ? numeric.slice(1) : numeric;
+  // 超长数字串不可能是合法码点（且会丢精度），原样保留
+  if (digits.length > 8) return match;
+  const cp = Number.parseInt(digits, hex ? 16 : 10);
+  // 非法码点（0 / 代理项 / 超出 U+10FFFF）原样保留：既不抛 RangeError，也不吞进正文
+  if (!Number.isFinite(cp) || cp <= 0 || cp > 0x10ffff) return match;
+  if (cp >= 0xd800 && cp <= 0xdfff) return match;
+  return String.fromCodePoint(cp);
+}
+
+/** 去掉 HTML 标签（RSS 摘要里常带 <p> <img>），并按单轮语义解码常见实体 */
 export function stripTags(html: string): string {
   return (html ?? "")
     .replace(/<script[\s\S]*?<\/script>/gi, " ")
@@ -257,10 +294,7 @@ export function stripTags(html: string): string {
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<\/p>/gi, "\n")
     .replace(/<[^>]+>/g, "")
-    .replace(/&nbsp;/g, " ")
-    .replace(/&amp;/g, "&")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
+    .replace(HTML_ENTITY_RE, decodeHtmlEntity)
     .replace(/\n{3,}/g, "\n\n")
     .trim();
 }

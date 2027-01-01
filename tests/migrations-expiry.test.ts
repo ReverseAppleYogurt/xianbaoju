@@ -39,6 +39,12 @@ import "./ui-softnav-contract.test.ts";
 import "./cjx8-source-guard.test.ts";
 // 灯箱缩放契约（初始 fit-width 不小于内嵌、点击放大/还原、顶对齐、防拖误触）同理：挂到本入口。
 import "./lightbox-zoom.test.ts";
+// 微博商城转链（weibo-shop）回归同理：scripts.test 为信任根不可改，挂到本入口保证 npm test 实际执行。
+import "./weibo-shop.test.ts";
+// 2027-01-01 扫描修复卫生回归（parseStamp 时分秒/实体解码/推送端点/榜单 nowMs/健康探针 fail-closed）同理。
+import "./scan-hygiene.test.ts";
+// 2027-01-01 扫描修复 Web 契约（验证码退避 subject/搜索 q 截断/频道页降级/feed 定时器清理）同理。
+import "./scan-web-contract.test.ts";
 
 import { MIGRATIONS, runMigrations } from "../src/lib/migrations.ts";
 import { POST_DEFAULTS_INDEX_SQL, SCHEMA_SQL } from "../src/lib/schema.ts";

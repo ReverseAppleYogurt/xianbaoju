@@ -1,6 +1,6 @@
 import * as cheerio from "cheerio";
 import type { Source } from "./types";
-import { detectPlatform, extractPrice } from "./ai";
+import { detectPlatform, extractPriceFromContent } from "./ai";
 import { DEFAULT_DEAL_PATTERN } from "./deal-signal";
 import { detailHtmlToText, detailSelectorFor, preferFullerTitle } from "./detail-html";
 import { extractStorableImages, isStorableImage, resolveProxiedImage } from "./post-images";
@@ -722,7 +722,8 @@ async function htmlItems(
           item.description = best;
           if (!item.platform) item.platform = detectPlatform(best) || undefined;
           if (item.price === null || item.price === undefined) {
-            item.price = extractPrice(best);
+            // 详情正文只认强到手语境，不能用宽松 extractPrice（会把正文里的原价/门槛数字当到手价）
+            item.price = extractPriceFromContent(best);
           }
         } else if (best.length <= 20) {
           // 详情页 200 但正文容器取不到：WAF 改版时全站帖会静默退回 tooltip，必须留痕

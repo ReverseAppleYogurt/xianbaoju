@@ -62,10 +62,14 @@ async function termDictionary(): Promise<Map<string, number>> {
 // 名称集合变化靠写路径 invalidateReadCache() 失效，TTL 只作漏失效/异常路径的兜底。
 async function suggestNames(): Promise<string[]> {
   return cached("suggest:names", 60_000, async () => {
+    // posts 分支必须带 status = 'published'：与部分索引 idx_posts_platform 的 WHERE
+    // （status = 'published' AND platform <> ''）呼应，规划器才能改走覆盖索引部分扫描
+    // （生产实测旧计划 SCAN posts，新计划 SEARCH posts USING COVERING INDEX idx_posts_platform）。
+    // 语义上联想只应来自前台可见的已发布帖，草稿/回收站里的平台名本就不该进下拉。
     const rows = await all<{ name: string }>(
       `SELECT name FROM channels WHERE is_active = 1
        UNION
-       SELECT DISTINCT platform FROM posts WHERE platform <> ''
+       SELECT DISTINCT platform FROM posts WHERE platform <> '' AND status = 'published'
        LIMIT 60`
     );
     return rows.map((row) => row.name).filter(Boolean);

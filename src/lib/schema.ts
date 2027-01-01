@@ -512,6 +512,18 @@ CREATE INDEX IF NOT EXISTS idx_posts_status_platform ON posts(status, platform);
 -- push_logs 按通道排查（后台推送日志按通道+状态过滤、created_at 倒序取最近）：
 -- channel_id/status 等值前缀 + created_at 排序，post_id 留在索引内免回表。
 CREATE INDEX IF NOT EXISTS idx_push_logs_channel_time ON push_logs(channel_id, status, created_at DESC, post_id);
+-- 站内搜索扩展（queries.ts searchCommentsAndActivities）的评论查询：
+-- WHERE cm.status = 'published' ... ORDER BY cm.created_at DESC, cm.id DESC LIMIT ?
+-- 既有 idx_comments_post(post_id, created_at) / idx_comments_status(post_id, status) 都以 post_id 为前导列，
+-- 跨帖按状态+时间取最新评论只能全表扫（生产 84,604 行实测 LIKE 查询 ~586ms）。
+-- (status, created_at DESC, id DESC)：status 等值进入 SEARCH 条件，ORDER BY 与索引序一致免排序。
+CREATE INDEX IF NOT EXISTS idx_comments_status_time ON comments(status, created_at DESC, id DESC);
+-- deletePost 的 8 张子表删除里，push_logs / favorites / read_marks 只有 post_id 关联：
+-- push_logs 没有任何以 post_id 开头的索引；favorites / read_marks 的主键是 (user_id, post_id)，
+-- post_id 不是前缀，按 post_id 单条件 DELETE 只能全表扫。三张表各补单列 post_id 索引。
+CREATE INDEX IF NOT EXISTS idx_push_logs_post ON push_logs(post_id);
+CREATE INDEX IF NOT EXISTS idx_favorites_post ON favorites(post_id);
+CREATE INDEX IF NOT EXISTS idx_read_marks_post ON read_marks(post_id);
 -- 维护 posts.monetizable：读路径不再做 EXISTS 子查询，写入时按帖重算（每次只更新对应 post）。
 -- provider='' 的原链不算可结算；删除最后一条转链行后必须回落 0（不能只增不减）；
 -- 更新 post_id 换帖时新旧两帖都要重算；UPDATE OF provider, post_id 不覆盖高频的 clicks 更新。

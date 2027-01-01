@@ -203,6 +203,84 @@ test("入库：标题高度相似但价格不同的两条都入库（B12 同款�
   );
 });
 
+test("入库：去重使用计算后的到手价，标价更差的同款旧帖不再吞掉更好价", async () => {
+  await freshDb();
+  const title = "维达抽纸整箱装实惠装家庭装 到手39元";
+  // 旧帖：同款、同标题，但库里记录的是更差价 79.9
+  await db.run(
+    `INSERT INTO posts (channel_id, title, content, source_name, source_url, price, status, published_at, created_at)
+     VALUES (?, ?, ?, ?, ?, ?, 'published', ?, ?)`,
+    [
+      channelId,
+      title,
+      title,
+      "测试源 · 旧帖",
+      "https://example.com/old-price",
+      79.9,
+      stamp(),
+      stamp(),
+    ]
+  );
+
+  // 新帖 item.price 未给，到手价 39 只能从标题抽出
+  const batch = await ingestBatch([{ title, url: "https://example.com/better-price" }]);
+  // priceMismatch(39, 79.9) 相对差 >15% → 价格豁免生效，不被相似度判重吞掉
+  assert.equal(
+    batch.added,
+    1,
+    "同款更好价不能被吞（去重必须看到计算后的 39，而不是 item.price 的空值）"
+  );
+  assert.equal(batch.skipped, 0);
+  const rows = await db.all<{ price: number | null; source_url: string }>(
+    "SELECT price, source_url FROM posts ORDER BY id ASC"
+  );
+  assert.equal(Number(rows[1]?.price), 39, "入库价格应为到手价 39");
+  assert.equal(rows[1]?.source_url, "https://example.com/better-price");
+
+  // 同价（到手价都 39）仍应判重：豁免只在真实价差 >15% 时生效
+  const dup = await ingestBatch([{ title, url: "https://example.com/same-price" }]);
+  assert.equal(dup.added, 0, "同价同款应判重");
+  assert.equal(dup.skipped, 1);
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM posts"), 2);
+});
+
+test("入库：同批次候选池用计算后的到手价判重，正文原价不干扰同款更好价", async () => {
+  await freshDb();
+  const title = "维达抽纸整箱装实惠装家庭装 到手价";
+  const batch = await ingestBatch([
+    {
+      title,
+      url: "https://example.com/batch-a",
+      description: "原价¥199 到手¥39 限量促销",
+    },
+    {
+      title,
+      url: "https://example.com/batch-b",
+      description: "原价¥199 到手¥19.9 限量促销",
+    },
+  ]);
+  assert.equal(batch.added, 2, "同批次第二条的更好价不能被第一条按无价判重吞掉");
+  assert.equal(batch.skipped, 0);
+  const prices = await db.all<{ price: number | null }>("SELECT price FROM posts ORDER BY id ASC");
+  assert.deepEqual(
+    prices.map((row) => Number(row.price)),
+    [39, 19.9]
+  );
+});
+
+test("入库：标题含「原价199元 券后39元」时 posts.price 取券后到手价而非原价", async () => {
+  await freshDb();
+  const batch = await ingestBatch([
+    {
+      title: "原价199元 券后39元 维达抽纸整箱装实惠装家庭装",
+      url: "https://example.com/orig-vs-coupon",
+    },
+  ]);
+  assert.equal(batch.added, 1);
+  const row = await db.one<{ price: number | null }>("SELECT price FROM posts LIMIT 1");
+  assert.equal(Number(row?.price), 39, "posts.price 必须是到手价 39，不是原价 199");
+});
+
 test("入库：来源给的未来发布时间不采用，回落到抓取时间", async () => {
   await freshDb();
   const future = "2099-01-01 00:00:00";

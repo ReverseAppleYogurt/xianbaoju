@@ -505,11 +505,17 @@ export default function Feed({
     };
   }, [menu]);
 
-  // 卸载时释放 pending 的 rAF 与长按定时器
+  // 卸载时释放 pending 的 rAF、长按定时器与 toast/pill/已读同步定时器
   useEffect(() => {
     return () => {
       if (tipRaf.current !== null) cancelAnimationFrame(tipRaf.current);
       if (pressTimer.current) clearTimeout(pressTimer.current);
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+      if (pillTimer.current) clearTimeout(pillTimer.current);
+      if (syncTimer.current) clearTimeout(syncTimer.current);
+      toastTimer.current = null;
+      pillTimer.current = null;
+      syncTimer.current = null;
     };
   }, []);
 

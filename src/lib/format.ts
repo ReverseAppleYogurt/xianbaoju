@@ -159,14 +159,13 @@ export function parseStamp(s: string): Date {
   const month = Number(m[2]);
   const day = Number(m[3]);
   if (month < 1 || month > 12 || day < 1 || day > 31) return new Date(NaN);
-  const ms = toUtcMs({
-    year,
-    month,
-    day,
-    hour: Number(m[4] ?? "0"),
-    minute: Number(m[5] ?? "0"),
-    second: Number(m[6] ?? "0"),
-  });
+  const hour = Number(m[4] ?? "0");
+  const minute = Number(m[5] ?? "0");
+  const second = Number(m[6] ?? "0");
+  // 时分秒越界必须显式拒绝：Date.UTC 会把 10:99:00 归一化成同一天的 11:39:00 而不报错，
+  // 下面的反解比对只查年月日，拦不住这类「日期没变、时刻被悄悄改写」的脏数据。
+  if (hour > 23 || minute > 59 || second > 59) return new Date(NaN);
+  const ms = toUtcMs({ year, month, day, hour, minute, second });
   // Date.UTC 会把 2026-02-31 归一化成 03-03 而不报错：反解比对，字段不一致说明源站给了非法日期
   const back = siteParts(ms);
   if (back.year !== year || back.month !== month || back.day !== day) return new Date(NaN);

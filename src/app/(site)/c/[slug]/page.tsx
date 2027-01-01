@@ -97,11 +97,12 @@ export default async function ChannelPage({
   const user = await currentUser();
   const [{ items, total, pages, page: effectivePage }, rank, ads, subscribedRule, platforms] =
     await Promise.all([
+      // 信息流保持裸调用（失败交给错误边界）；排行/广告/平台下拉异常降级为空，与首页同口径
       listPosts({ slug, page, filters, includeExpired: filters.showExpired }),
-      rankPosts("1h"),
-      getActiveAds(),
+      rankPosts("1h").catch(() => []),
+      getActiveAds().catch(() => []),
       user ? findPushRule(user.id, "channel", channel.slug) : Promise.resolve(null),
-      getPlatforms(),
+      getPlatforms().catch(() => []),
     ]);
   const ad =
     ads[0] && !filters.hideAds

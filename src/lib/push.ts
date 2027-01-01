@@ -287,12 +287,19 @@ export function isValidPushSubscriptionKeyMaterial(p256dh: unknown, auth: unknow
 
 export function isAllowedPushSubscriptionEndpoint(endpoint: string): boolean {
   if (!endpoint.startsWith("https://") || endpoint.length > 600) return false;
-  let host: string;
+  let url: URL;
   try {
-    host = new URL(endpoint).hostname.toLowerCase();
+    url = new URL(endpoint);
   } catch {
     return false;
   }
+  // 与 allowlist 的出站口径一致：只认 https、不带 userinfo、只走默认端口。
+  // `https://u:p@fcm.googleapis.com/x` / `:8443` 这类地址入库后会被 web-push 当成
+  // 另一台主机或另一条路径发请求，白名单只校验 hostname 时形同虚设。
+  if (url.protocol !== "https:") return false;
+  if (url.username !== "" || url.password !== "") return false;
+  if (url.port !== "" && url.port !== "443") return false;
+  const host = url.hostname.toLowerCase();
   return PUSH_SUBSCRIBE_HOSTS.some((h) => (h.startsWith(".") ? host.endsWith(h) : host === h));
 }
 
