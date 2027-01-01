@@ -68,3 +68,10 @@ node --experimental-strip-types scripts/dedupe-cjx8.mjs           # 存量清理
 - **落库口径**：`post_links.raw_url` = **微博商城原链**（stripTrackingParams 归一化），`target_url` = 我方推广链，`provider='jd'`；**union-click / jda 中间链绝不落库**（affiliate.ts 在京东任务里把落地页转链结果的 raw_url 重映射回微博原链，`weiboLandingByLandingKey`）。QQ 日报的平台标签映射 `shop.sc.weibo.com → 京东`（`qq-notify.ts`）因此变得准确。
 - **预算与幂等**：解析只在京东 provider 已配置时进行（`jdConfig` 判空零请求），单帖 ≤ `AFFILIATE_MAX_LINKS=8` 条，单跳 3s / 总 10s 预算并计入整轮转链预算；幂等判据 = 同帖已有 `stripTrackingParams(raw_url)` 相同且 `provider <> ''` 的 post_links 行（affiliate-store 原地 UPDATE 口径）。
 - **存量回填**：`node --experimental-strip-types --env-file-if-exists=.env.local scripts/weibo-shop-backfill.mjs`（默认 dry-run；`--apply` 单事务写库 + BUSY 退避；`--limit=N`；`--self-test` 用 stub 在 ：memory: 造库自测，不打网络）。摘要 `{mode, posts, matched, resolved, converted, failed, skipped_already, busyRetries}`。
+
+## 批次收尾读缓存预热（prewarmHotReads，2027-01-01）
+
+- **背景**：`withWriteBatch` 结束的 `invalidateReadCache()` 硬全清是「写后立即可见」契约（`queries.test.ts` 批次用例锁定），但每轮 worker 跑完全站缓存归零，批次后的第一个访客要硬扛整页重建（2027-01-01 生产实测首页冷态 TTFB ~1.8s，其中 C 类 COUNT ~800ms + rank 窗口聚合 ~830ms）。
+- **机制**：`ingestItems` 在写批次结束后调用 `prewarmHotReads()`（`src/lib/prewarm.ts`），以与首页 `(site)/page.tsx` 完全相同的口径后台重建热门查询（`listPosts({page:1})` / `rankPosts("1h")` / `getChannels` / `getPlatforms` / `getActiveAds`）。利用 `cached()` 的 in-flight 去重，预热期间到达的访客与预热共享同一次计算，预热完成后直接命中热缓存。预热只是加速不是正确性依赖：任何一路失败静默忽略，不影响采集结果。
+- **配套**：`src/lib/cache.ts` 的 `cached()` 支持 stale-while-revalidate（TTL 过期且在宽限期内立即回旧值 + 后台单飞刷新，默认宽限 `clamp(ttl*4, 15s, 120s)`，`{staleMs: 0}` 显式关闭）；`rankPosts` 缓存键已去掉分钟级 `since`（旧键每分钟换键 = 每分钟必冷启动一次重算）。契约测试 `tests/cache-swr.test.ts`（SWR 行为 + 源码契约，已登记进 package.json test 清单）。
+- **不变量**：批次结束仍硬失效（`db.ts withWriteBatch` 语义不变）；管理类写（撤帖/删评）继续走 `invalidateReadCache()` 硬失效，SWR 只作用于自然过期；预热代码里任何查询口径改动必须与首页保持同一键（否则预热白做）。

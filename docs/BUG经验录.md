@@ -9001,3 +9001,45 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - **杂鱼拦截在真实外部流量转化**：reload 后日志尾段 YangmaoRadar 60 条中 59 条 403，`Go-http-client` 从非内网腾讯云 IP（159.75.199.224）访问静态 chunk 全 403。内网 IP 探针仍 200 属 `$xbj_junk_ip_exempt` 设计预期。
 - **第 10 段白名单（rDNS 补段）**：白名单生效后 `66.249.64.7`/`.8`（`crawl-66-249-64-*.googlebot.com`）Googlebot 从全 403 恢复连续 200（页面与静态 chunk 均 200）；对仍在 403 的爬虫 UA 来源 IP 全量做 `gethostbyaddr` 反向 DNS 复核：Bingbot 全部落在已放行的 5 个 `/24` 内，Googlebot 唯一遗漏段为 `192.178.4.0/24`（PTR 实测 `crawl-192-178-4-34/35/36.googlebot.com` 等）。已将 `192.178.4.0/24` 补入线上 `/etc/nginx/conf.d/xianbaoju-geo.conf`（备份 `.deploy-backup/<UTC>-seo-cidr2/`，`nginx -t` + reload 通过）及仓库 `deploy/xianbaoju-geo.conf` 与 `edge.geo-seo-whitelist` 门禁列表（共 **10 段**）。
 - **并发经验录事故旁证（可迁移）**：推送前核远端健康度时发现 master `214bf133` 曾把 8919 行的 `BUG经验录.md` 覆盖成单章 33 行（并发会话脚本误用非追加方式写整文件），随后并发会话在 `5098921`/`c350509` 系谱自行恢复并占用第 181/182 章。本轮按「不在损坏基线上叠章、代码与文档分开推、章节号从远端 blob 动态取 max+1、推送后 compare 核对 +44/-0」处理成功。另：PowerShell `Set-Content -Encoding UTF8` 会给 JSON 加 BOM 让 Node 校验器报 `cannot parse JSON`（改 `UTF8Encoding($false)`）；Windows `cmd /c mklink` 经 Node `execFileSync` 传参报语法错误（改用 `fs.symlinkSync(target, link, 'junction')`）；CI 的 `format:check` 受 `.prettierignore` 忽略 `*.md`，显式对 md 跑 `prettier --check` 不设 ignore-path 会产生与 CI 无关的假警。
+
+## 一百八十四、用户体感性能轮：读缓存 SWR、分钟级缓存键必冷病与采集批次预热（2027-01-01）
+
+### 184.1 现象与定位链
+
+用户问「当前访问强度需要升级服务器吗」→ 只读探测（load 0.75/4 核、容器 CPU 0.02%、443 并发 ≈3、44 req/min）证明容量远未到顶，公网冷态 TTFB 1.8-2.0s 的根因全在软件层。分层实测（直连 3000 / 本机过 nginx 443 / 公网）把冷态成本钉在三个点上：
+
+1. 首页/详情页 `export const dynamic = "force-dynamic"`，全动态渲染，仅靠进程内 `cached()` TTL 兜底；
+2. `cached()` 无 SWR：TTL 过期后第一个请求**阻塞扛整次重算**（首页五路合计 ~1.8s，其中 C 类 COUNT ~800ms + rank 窗口聚合 ~830ms，均为第 177 章归档残量）；
+3. `rankPosts` 缓存键含分钟级 `since.slice(0,16)`：**每轮整分钟换键，旧值永远命中不了**，等于每分钟必冷启动一次 830ms 重算——TTL 再长也没用，键在轮换。
+
+判据：冷态时延分层对比 + 容器日志 slow_query 聚合，先分清「机器不够」还是「键在轮换/缓存被全清」，别一上来就扩容。
+
+### 184.2 采集批次硬失效：既有断言挡住「软失效」，改走「硬失效 + 预热」
+
+`withWriteBatch`（唯一调用方 ingest.ts）结束 `invalidateReadCache()` 全清——写后立即可见的既有契约（queries.test「批次结束必须失效缓存」锁死）。后果：每轮 worker 跑完全站缓存归零，批次后第一个访客硬扛 ~1.8s。曾想改成批次软失效（markStaleCache），**放弃**：任何失效后回旧值的实现都会破坏既有断言（tests/** 既有断言不放宽的授权边界）。落地改为「保持硬失效 + `ingestItems` 批次结束立即 `prewarmHotReads()` 后台预热首页五路查询」：语义不变，访客冷窗口从「直到有人来扛」缩短为「与预热共享 in-flight 同一次计算」，`/api/import` 外部导入同链路自动覆盖。
+
+### 184.3 SWR 实现三坑
+
+cache.ts 落地 stale-while-revalidate：TTL 过期且 `staleUntil > now` → 立即回旧值 + 后台单飞刷新；默认宽限 `clamp(ttl*4, 15s, 120s)`（下限保采集瞬间访客，上限兜旁路脚本直写库的陈旧上限）；`{staleMs: 0}` 显式关。三个坑：
+
+1. **后台刷新失败必须 rethrow**：硬未命中路径可能正等同一个 task（running 登记），静默吞掉会让等待方拿到 undefined；`void` 调用侧再 `.catch(() => {})`，否则 unhandledRejection 直接崩 Node 进程。
+2. **generation 守卫保持**：失效期间完成的旧任务不得写回（既有语义）。
+3. **`invalidateCache` 保持硬删**：撤帖/删评等管理写必须写后立即可见，SWR 只作用于自然过期；Validator 独立复核确认已撤内容不会复活。
+
+### 184.4 同类收口：分钟级缓存键是「一类病」不是单点
+
+Validator 独立扫描在 rankPosts 之外发现同款旧病：`rankDeals`（`deals:24h:${分钟bucket}`）与 `rankLowestPrices`（`low-price:24h:${分钟bucket}`）——每分钟换键 = 每分钟必冷启动一次 2 万行/全量候选扫描。三条键全部同轮改稳定键（`rank:${window}:` / `deals:24h` / `low-price:24h`），`since` 移进 fn（每次刷新取当分钟窗口），并写进同一条源码契约测试（`tests/cache-swr.test.ts`，禁止 `since`/`bucket` 再拼进这几类键）。判据：发现「键里拼时间桶」时，必须沿 cached() 全部调用点枚举同类，不是只修被报出的那个。
+
+### 184.5 测试与工程坑
+
+1. **node:test 下 waitFor 轮询「内部计数器」是伪契约**：「后台刷新完成」若用 `waitFor(() => calls === 2)` 断言，裸脚本绿、test runner 下稳定假绿/假红——`calls` 在后台 fn 的同步段就置位，早于任务收尾写回。**判据：断言后台任务完成必须轮询可观测终态**（缓存条目 value/expiresAt 已更新），不能轮询任务内部计数器。
+2. **源码契约锚点要跟 prettier 终态走**：契约正则按多行写法锚定后，prettier --write 把调用折成单行，断言立刻红。锚「可执行语句本体」必须以格式化后的最终形态为准。
+3. **调试日志必须即用即删**：本轮排障在 cache.ts 加的 `[dbg-bg]` console.error 忘删，被 Validator 卫生检查抓出成为首轮 fail 唯一整改项。排障日志一律带可 grep 的独立前缀并在收尾清单里 grep 自查。
+4. **bsdtar 解压远端 tarball 会把中文文件名弄成乱码**（`BUG经验录.md` → `BUG缁忛獙褰_md`），导致 check-constraints 报 docs 引用落空的伪失败；中文路径一律用 Git Data API 拉 blob + Node writeFileSync 写盘。
+
+### 184.6 交付终态与残量
+
+- 代码提交 3d5a9b51（7 文件：cache.ts / db.ts / queries.ts / ingest.ts / prewarm.ts 新 / tests/cache-swr.test.ts 新 / package.json 登记），五路全 success（CI/Docker/E2E/Security/CD），生产锚点 HEAD=3d5a9b51 DEPLOYED_AT_UTC=2027-01-01T13:30:08Z，容器 ciying-web-g 健康且新代码 grep 命中（prewarmHotReads/staleUntil/稳定键均在容器内）。
+- 全量 npm test 250/250（pretest）+ 1383/1383 exit 0；tsc/eslint/prettier exit 0；Validator 5 变异全红 + 逐字节恢复（首轮 fail 仅因调试日志残留，清除后转 pass）。
+- 生产效果：稳态流量首页 TTFB 多数 0.09-0.14s 直出（旧值/热缓存），rank/deal-rank/low-price 0.09-0.12s；改动前基线多为 1.8-2.0s。
+- 残量：① 采集轮内多源连续批次每批失效一次，轮内时段仍出现 ~1.8s 冷态（进一步优化=一轮多源合并为单一写批次，需改 scheduler 入口，另立任务）；② C 类 COUNT expires 过滤 ~800ms 与 rank hot TEMP B-TREE 本体未优化（第 177 章残量，已被 SWR/预热移出访客关键路径）；③ WAL checkpoint TRUNCATE 4-5s 未动（写路径，不影响读）。
