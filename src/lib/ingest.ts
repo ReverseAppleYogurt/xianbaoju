@@ -1,7 +1,7 @@
 import crypto from "node:crypto";
 import { flushNow, insert, one, run, transaction, withWriteBatch } from "./db";
 import { fetchSource, type RawItem } from "./fetchers";
-import { extractPrice, extractPriceFromContent, hasRisk, rewriteTitle, shortenTitle } from "./ai";
+import { extractPrice, hasRisk, rewriteTitle, shortenTitle } from "./ai";
 import {
   CJX8_DELETE_REASON,
   findCjx8DuplicateMatchesPrepared,
@@ -45,7 +45,6 @@ import { saveUpstreamComments } from "./upstream-comments";
 import { IXBK_COMMENT_SOURCE } from "./ixbk-comments";
 import { isCjx8PostUrl } from "./cjx8-comments";
 import { syncCjx8Comments } from "./cjx8-comment-sync";
-import { selectDueSources } from "./schedule-policy.ts";
 
 /**
  * 入库标题上限。
@@ -97,25 +96,6 @@ async function removableNonCjx8Ids(ids: readonly number[]): Promise<number[]> {
     if (row && isDeletableNonCjx8Duplicate(row)) out.push(id);
   }
   return out;
-}
-
-/**
- * 替换式去重前的推送史检查：待删除的非 cjx8 旧帖是否已有 push_logs 记录。
- *
- * 必须在 deletePost 之前调用——deletePost 会连同旧帖的 push_logs 一并物理删除。
- * 只认 status='ok'（真正送达过）的记录：旧帖只有 error 行说明从未触达用户，
- * 本次 cjx8 替换后应照常推送新帖；旧帖曾 ok 推送过则不再二次推送；
- * 完全没有记录（入站时 push 关闭 / 无通道 / 被合并）则照常推送新帖。
- */
-export async function replacementHadPushLogs(ids: readonly number[]): Promise<boolean> {
-  const valid = ids.filter((id) => Number.isInteger(id) && id > 0);
-  if (!valid.length) return false;
-  const placeholders = valid.map(() => "?").join(", ");
-  const row = await one<{ c: number }>(
-    `SELECT COUNT(*) AS c FROM push_logs WHERE post_id IN (${placeholders}) AND status = 'ok'`,
-    valid
-  );
-  return Number(row?.c ?? 0) > 0;
 }
 
 /** 来源发布时间解析：只有「格式合法（YYYY-MM-DD HH:mm:ss）且不晚于当前时间」才采用，
@@ -341,8 +321,6 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
     }
     const pool = extra.length ? recentCandidates.concat(extra) : recentCandidates;
     const matches = findCjx8DuplicateMatchesPrepared({ title, price: item.price ?? null }, pool);
-    // 入站 cjx8 替换纯非 cjx8 旧帖且旧帖已推送过时置 true：本次照常入库/SSE，但跳过 dispatchPost
-    let suppressPush = false;
     if (matches.length > 0) {
       const incomingIsCjx8 = isCjx8SourceUrl(item.url || sourceUrl);
       const plan = resolveCjx8DuplicateMatches(incomingIsCjx8, matches);
@@ -358,10 +336,6 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
       }
       // cjx8 条目命中非 cjx8 旧帖：物理删除旧帖并写 deleted_fingerprints
       //（原因 cjx8-dedupe）止住删-采-删，再让本次 cjx8 条目正常入库；任一删除失败则保守跳过。
-      // 删前先查旧帖是否已有 push_logs：旧帖曾推送过则本次替换后不再二次推送，防同一条线报推两次。
-      if (plan.deleteIds.length > 0) {
-        suppressPush = await replacementHadPushLogs(plan.deleteIds);
-      }
       const deletedAll =
         plan.deleteIds.length > 0 ? await deleteNonCjx8Duplicates(plan.deleteIds) : false;
       if (!deletedAll) {
@@ -370,11 +344,7 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
       }
     }
 
-    // 标题抽价优先级不变；标题没有强价格语境时回退正文（先 stripTags 去标签，只取前 300 字）
-    const price =
-      item.price ??
-      extractPrice(item.title) ??
-      extractPriceFromContent(stripTags(String(item.description ?? "")).slice(0, 300));
+    const price = item.price ?? extractPrice(item.title);
     // 价格可信度标记：只打标不改值（货号误判 / 万元级真商品），见 post-price.ts
     const priceFlag = flagForPrice(price, title);
     // 来源站给了原始发布时间（补历史存档用）就照它入库，否则用抓取时间
@@ -531,6 +501,8 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
     await convertAndStoreAffiliateLinks({
       postId: id,
       content,
+      // autolink 兜底挂链要按标题判断价格模式/黑名单/关键词（见 src/lib/autolink.ts）
+      title,
       budgetMs: INGEST_AFFILIATE_BUDGET_MS,
       extraUrls: [
         ...(item.affiliateUrls ?? []),
@@ -558,38 +530,27 @@ async function ingestItemsInner(input: IngestInput): Promise<IngestBatch> {
 
     const post = await getPost(id);
     if (post) {
-      // cjx8 数据保护（2026-12-31）：SSE 是机读实时出口，cjx8 官方接口源帖不进事件流；
-      // 入库/页面/推送照常，只是不再向 /api/feed/stream 批量广播。
-      if (!isCjx8SourceUrl(item.url) && !isCjx8SourceUrl(sourceUrl)) {
-        publish({
-          id: post.id,
-          channel_slug: post.channel_slug,
-          channel_name: post.channel_name,
-          channel_prefix: post.channel_prefix,
-          channel_color: post.channel_color,
-          title: post.title,
-          content: post.content,
-          platform: post.platform,
-          price: post.price,
-          hot: post.hot,
-          published_at: post.published_at,
-          comment_count: post.comment_count,
-          monetizable: post.monetizable,
-        });
-      }
-      if (input.push !== false && !suppressPush) {
+      publish({
+        id: post.id,
+        channel_slug: post.channel_slug,
+        channel_name: post.channel_name,
+        channel_prefix: post.channel_prefix,
+        channel_color: post.channel_color,
+        title: post.title,
+        content: post.content,
+        platform: post.platform,
+        price: post.price,
+        hot: post.hot,
+        published_at: post.published_at,
+        comment_count: post.comment_count,
+        monetizable: post.monetizable,
+      });
+      if (input.push !== false) {
         try {
           const res = await dispatchPost(post);
           pushed += res.sent;
-        } catch (err) {
-          // 推送失败不影响入库，但要可观测：不再静默吞掉异常
-          console.warn(
-            JSON.stringify({
-              event: "push_dispatch_failed",
-              postId: post.id,
-              reason: err instanceof Error ? err.message.slice(0, 160) : "unknown",
-            })
-          );
+        } catch {
+          /* 推送失败不影响入库 */
         }
       }
     }
@@ -702,27 +663,15 @@ export async function runActiveSources(
     urlIncludes?: string;
     /** 跳过 URL 含该子串的源（主通道排除快通道负责的源，避免重复抓） */
     excludeUrlIncludes?: string;
-    /**
-     * 只跑已到期的源（按最近运行间隔判定；openapi 快通道始终到期、空/非法 last_run_at 视为到期，
-     * 按超期倍率降序）。未传时保持原有「所有启用的源按 id 顺序」语义不变。
-     */
-    dueOnly?: boolean;
   } = {}
 ): Promise<IngestResult[]> {
-  const allSources = await getSources();
-  const sources = opts.dueOnly
-    ? selectDueSources(allSources, Date.now(), {
-        urlIncludes: opts.urlIncludes,
-        excludeUrlIncludes: opts.excludeUrlIncludes,
-        respectInterval: true,
-      })
-    : allSources.filter((s) => {
-        if (!s.is_active) return false;
-        const url = String(s.url ?? "");
-        if (opts.urlIncludes && !url.includes(opts.urlIncludes)) return false;
-        if (opts.excludeUrlIncludes && url.includes(opts.excludeUrlIncludes)) return false;
-        return true;
-      });
+  const sources = (await getSources()).filter((s) => {
+    if (!s.is_active) return false;
+    const url = String(s.url ?? "");
+    if (opts.urlIncludes && !url.includes(opts.urlIncludes)) return false;
+    if (opts.excludeUrlIncludes && url.includes(opts.excludeUrlIncludes)) return false;
+    return true;
+  });
   const results: IngestResult[] = [];
   for (const source of sources) {
     // 单源异常不能拖垮整批：快通道 7 个源、主通道 9 个源串行，一个 throw 会让后面全跳过

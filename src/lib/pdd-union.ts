@@ -34,6 +34,11 @@ export type PddUnionConfig = {
   apiUrl: string;
   methodDetail: string;
   methodPromotion: string;
+  /**
+   * 关键词搜索接口（autolink 兜底挂链用）。
+   * 可选：老的测试/调用方构造的字面量不带它；未配置时回落 pdd.ddk.goods.search。
+   */
+  methodKeyword?: string;
   timeoutMs: number;
   qps: number;
   cacheTtlMs: number;
@@ -56,7 +61,7 @@ export type PddDeps = {
 
 export type PddDiagnostic = {
   event: "pdd_union_failed";
-  stage: "goods_sign" | "detail" | "promotion" | "url_validate";
+  stage: "goods_sign" | "detail" | "promotion" | "url_validate" | "keyword_search";
   reason: string;
   method?: string | undefined;
   httpStatus?: number | undefined;
@@ -100,6 +105,7 @@ export function readPddUnionConfig(): PddUnionConfig | null {
     apiUrl,
     methodDetail: env("PDD_UNION_METHOD_DETAIL") || "pdd.ddk.goods.detail",
     methodPromotion: env("PDD_UNION_METHOD_PROMOTION") || "pdd.ddk.goods.promotion.url.generate",
+    methodKeyword: env("PDD_UNION_METHOD_KEYWORD") || "pdd.ddk.goods.search",
     timeoutMs: envInt("PDD_UNION_TIMEOUT_MS", 3_000, 100, 30_000),
     // 对齐京东默认 10 qps；批量回填时低 qps 会把本机限流误记成 failed。
     qps: envInt("PDD_UNION_QPS", 10, 1, 50),
@@ -543,6 +549,121 @@ export async function convertPddLinks(
     const results: ConvertResult[] = [];
     for (const link of links) results.push(await convertOne(link, config, deps));
     return results;
+  } catch {
+    return [];
+  }
+}
+
+/* ---------------- 关键词搜索（autolink 兜底挂链用） ---------------- */
+
+export type PddGoodsSearchItem = {
+  goodsId: string | null;
+  goodsSign: string | null;
+  goodsName: string;
+  /** 现价（元）：min_group_price 网关单位是分，除以 100；缺失/非法返回 null */
+  priceYuan: number | null;
+};
+
+/**
+ * 解析 pdd.ddk.goods.search 响应：goods_search_response.goods_list[]。
+ * 实测字段：goods_sign / goods_name / min_group_price（分）/ sales_tip / goods_id（数字）。
+ * 任何结构异常都返回 []，绝不抛出。
+ */
+export function parsePddGoodsSearch(payload: unknown): PddGoodsSearchItem[] {
+  try {
+    const list = (
+      payload as { goods_search_response?: { goods_list?: unknown } } | null | undefined
+    )?.goods_search_response?.goods_list;
+    if (!Array.isArray(list)) return [];
+    const out: PddGoodsSearchItem[] = [];
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const rec = item as Record<string, unknown>;
+      const goodsName = String(rec.goods_name ?? "").trim();
+      if (!goodsName) continue;
+      const goodsSign =
+        typeof rec.goods_sign === "string" && GOODS_SIGN_RE.test(rec.goods_sign)
+          ? rec.goods_sign
+          : null;
+      const goodsId =
+        typeof rec.goods_id === "string" && /^\d{6,}$/.test(rec.goods_id)
+          ? rec.goods_id
+          : typeof rec.goods_id === "number" &&
+              Number.isSafeInteger(rec.goods_id) &&
+              rec.goods_id > 0
+            ? String(rec.goods_id)
+            : null;
+      const cents = Number(rec.min_group_price);
+      const priceYuan =
+        Number.isFinite(cents) && cents > 0 && Number.isSafeInteger(cents) ? cents / 100 : null;
+      out.push({ goodsId, goodsSign, goodsName, priceYuan });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * 按关键词搜索拼多多联盟商品（仅 autolink 兜底挂链使用，常规转链不走这里）。
+ *
+ * 实测口径：keyword/page/page_size/pid/custom_parameters 全部是**顶层参数**——
+ * 放进 param_json 会被网关忽略或直接报错；不带 pid 报 50001 未备案。
+ * 复用既有 QPS 限流 / in-flight TTL 缓存 / boundedTransport；deadline 到点后
+ * 不再发起新请求（纳入 INGEST_AFFILIATE_BUDGET_MS 整轮预算）。
+ * 未配置返回 []（零请求）；失败诊断沿用 emitPddFailure（脱敏）。
+ */
+export async function searchPddGoodsByKeyword(
+  keyword: string,
+  deps: PddDeps = {},
+  opts: { deadline?: number | undefined; pageSize?: number | undefined } = {}
+): Promise<PddGoodsSearchItem[]> {
+  try {
+    const config = deps.config !== undefined ? deps.config : readPddUnionConfig();
+    const kw = String(keyword ?? "").trim();
+    if (!config || !kw) return [];
+    if (opts.deadline !== undefined && Date.now() >= opts.deadline) return [];
+    const pageSize = Math.min(50, Math.max(1, Math.floor(opts.pageSize ?? 10)));
+    const cacheFn = deps.cached ?? cached;
+    const limit = deps.rateLimit ?? rateLimit;
+    const nowFn = deps.now ?? Date.now;
+    const transport = deps.transport ?? NOOP_TRANSPORT;
+    const cacheKey = `pddunion:search:${crypto
+      .createHash("sha256")
+      .update(
+        `${kw}|${config.pid}|${config.methodKeyword ?? "pdd.ddk.goods.search"}|${pageSize}`,
+        "utf8"
+      )
+      .digest("hex")}`;
+
+    return await cacheFn(cacheKey, config.cacheTtlMs, async () => {
+      const res = await requestPdd(
+        config,
+        config.methodKeyword ?? "pdd.ddk.goods.search",
+        {
+          pid: config.pid,
+          keyword: kw,
+          page: "1",
+          page_size: String(pageSize),
+          custom_parameters: buildPddCustomParameters(deps.subUnionId),
+        },
+        transport,
+        limit,
+        nowFn
+      );
+      if (!res.ok) {
+        emitPddFailure(
+          deps,
+          config,
+          "keyword_search",
+          config.methodKeyword ?? "pdd.ddk.goods.search",
+          res,
+          [kw]
+        );
+        return [];
+      }
+      return parsePddGoodsSearch(res.payload);
+    });
   } catch {
     return [];
   }
