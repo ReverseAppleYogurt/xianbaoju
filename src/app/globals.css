@@ -1755,6 +1755,23 @@ ol {
   grid-column: 1 / -1;
 }
 
+/* 统计面板内标签切换（趋势 7/30/90/365、设备四榜、安全预警/点击分布双视角）：
+   同一面板多张图收成一张，用按钮切换；复用既有 .tab 按钮样式，仅补可见边框与换行。 */
+.admin-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+
+.admin-tabs .tab {
+  padding: 3px 10px;
+}
+
+.admin-tabs .tab:not(.active) {
+  border-color: var(--line);
+}
+
 @media (max-width: 1000px) {
   .analytics-grid {
     grid-template-columns: 1fr;

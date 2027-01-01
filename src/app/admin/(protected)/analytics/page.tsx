@@ -32,6 +32,7 @@ import {
   type TrendPoint,
 } from "@/components/admin-charts";
 import AdminRegionMap from "@/components/admin-region-map";
+import AdminTabs, { type AdminTabItem } from "@/components/admin-tabs";
 
 export const dynamic = "force-dynamic";
 
@@ -61,38 +62,34 @@ function formatIpAddress(address: string): string {
     .join("·");
 }
 
-function TrendSection({
-  title,
-  points,
-  note,
-}: {
-  title: string;
-  points: TrendPoint[];
-  note?: string;
-}) {
-  const sampled = note ? points.filter((_, i) => i % 7 === 0) : points;
-  return (
-    <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-      <div className="section-title">
-        {title}
-        {note ? (
-          <span className="dim" style={{ marginLeft: 10, fontSize: 12, fontWeight: 400 }}>
-            {note}
-          </span>
-        ) : null}
+/** 趋势折线图内容：统一空态 + 区间合计 + 图例 + 折线；365 天按每 7 天采样（约 53 个点）。 */
+function TrendBlock({ points, sampled = false }: { points: TrendPoint[]; sampled?: boolean }) {
+  const shown = sampled ? points.filter((_, i) => i % 7 === 0) : points;
+  if (shown.length === 0) {
+    return (
+      <div className="empty" style={{ padding: "16px 10px" }}>
+        暂无趋势数据。
       </div>
-      {sampled.length === 0 ? (
-        <div className="empty" style={{ padding: "16px 10px" }}>
-          暂无趋势数据。
-        </div>
-      ) : (
-        <>
-          <ChartLegend />
-          <TrendChart points={sampled} />
-        </>
-      )}
-    </div>
+    );
+  }
+  return (
+    <>
+      <div className="dim" style={{ fontSize: 12, marginBottom: 8 }}>
+        {trendSummary(points)}
+      </div>
+      <ChartLegend />
+      <TrendChart points={shown} />
+    </>
   );
+}
+
+/** 趋势区间合计：PV 为页面浏览量合计；UV 是自然日去重值，跨天累计为「人次」（与面板口径一致）。 */
+function trendSummary(points: TrendPoint[]): string {
+  if (points.length === 0) return "";
+  const pv = points.reduce((s, p) => s + p.pv, 0);
+  const uv = points.reduce((s, p) => s + p.uv, 0);
+  const clicks = points.reduce((s, p) => s + p.clicks, 0);
+  return `区间合计：PV ${pv} · UV 人次 ${uv} · 点击 ${clicks}`;
 }
 
 export default async function AdminAnalytics() {
@@ -239,6 +236,124 @@ export default async function AdminAnalytics() {
     hint: formatIpAddress(r.address),
   }));
 
+  // 趋势四张图（7/30/90/365 天）合成一张图，用按钮切换时间范围
+  const trendTabs: AdminTabItem[] = [
+    { key: "7d", label: "近 7 天", content: <TrendBlock points={series7} /> },
+    { key: "30d", label: "近 30 天", content: <TrendBlock points={series30} /> },
+    { key: "90d", label: "近 90 天（季度）", content: <TrendBlock points={series90} /> },
+    {
+      key: "365d",
+      label: "近 365 天（年度）",
+      note: "每 7 天采样一个点（约 53 个）",
+      content: <TrendBlock points={series365} sampled />,
+    },
+  ];
+
+  // 设备面板四张榜（大类/型号/系统/浏览器）合成一张图，用按钮切换维度
+  const deviceTabs: AdminTabItem[] = [
+    {
+      key: "class",
+      label: "大类",
+      content:
+        deviceRows.length === 0 ? (
+          <div className="empty" style={{ padding: "24px 10px" }}>
+            暂无设备数据。
+          </div>
+        ) : (
+          <BarChart rows={deviceRows} color="var(--stamp)" valueLabel="页面浏览量 PV" />
+        ),
+    },
+    ...[
+      {
+        key: "model",
+        label: "型号 TOP10",
+        rows: deviceDetail.models,
+        others: deviceDetail.others.models,
+        color: "var(--stamp)",
+      },
+      {
+        key: "os",
+        label: "系统版本 TOP10",
+        rows: deviceDetail.oses,
+        others: deviceDetail.others.oses,
+        color: "var(--archive)",
+      },
+      {
+        key: "browser",
+        label: "浏览器版本 TOP10",
+        rows: deviceDetail.browsers,
+        others: deviceDetail.others.browsers,
+        color: "var(--mustard)",
+      },
+    ]
+      .filter((block) => block.rows.length > 0)
+      .map((block) => ({
+        key: block.key,
+        label: block.label,
+        content: (
+          <BarChart
+            rows={[...block.rows, ...(block.others ?? [])].map((r) => ({
+              label: r.label,
+              value: r.pv,
+            }))}
+            color={block.color}
+            valueLabel="页面浏览量 PV"
+          />
+        ),
+      })),
+  ];
+
+  // 安全预警面板：事件类型 / 来源 IP 两个视角合成一张图，用按钮切换
+  const securityTabs: AdminTabItem[] = [
+    {
+      key: "kind",
+      label: "按事件类型",
+      content: (
+        <BarChart
+          rows={secKindRows}
+          color="var(--stamp-deep)"
+          valueLabel="安全事件次数（按类型）"
+        />
+      ),
+    },
+    ...(secIpRows.length > 0
+      ? [
+          {
+            key: "ip",
+            label: "来源 IP TOP10",
+            content: (
+              <BarChart
+                rows={secIpRows}
+                color="var(--stamp-deep)"
+                valueLabel="事件次数（按来源 IP）"
+                labelWidth={480}
+                hintWidth={200}
+              />
+            ),
+          },
+        ]
+      : []),
+  ];
+
+  // 页面点击分布面板：九宫格热力 / 页面 TOP10 合成一张图，用按钮切换
+  const hasHeatGrid = clickHeat.grid.length === 9 && clickHeat.grid.some((v) => v > 0);
+  const clickHeatTabs: AdminTabItem[] = [
+    ...(hasHeatGrid
+      ? [
+          {
+            key: "grid",
+            label: "九宫格热力",
+            content: <GridHeat grid={clickHeat.grid} valueLabel="全站九宫格点击热力" />,
+          },
+        ]
+      : []),
+    {
+      key: "pages",
+      label: "点击最多页面 TOP10",
+      content: <BarChart rows={clickPageRows} color="var(--mustard)" valueLabel="页面内点击次数" />,
+    },
+  ];
+
   return (
     <>
       <div style={{ marginBottom: 16 }}>
@@ -351,50 +466,7 @@ export default async function AdminAnalytics() {
             访问浏览器不发该头）。 今日无明细的 PV {deviceDetail.unknown} 条（历史老数据或未识别
             UA）。
           </div>
-          {deviceRows.length === 0 ? (
-            <div className="empty" style={{ padding: "24px 10px" }}>
-              暂无设备数据。
-            </div>
-          ) : (
-            <BarChart rows={deviceRows} color="var(--stamp)" valueLabel="页面浏览量 PV" />
-          )}
-          {[
-            {
-              title: "设备型号 TOP10",
-              rows: deviceDetail.models,
-              others: deviceDetail.others.models,
-              color: "var(--stamp)",
-            },
-            {
-              title: "系统版本 TOP10",
-              rows: deviceDetail.oses,
-              others: deviceDetail.others.oses,
-              color: "var(--archive)",
-            },
-            {
-              title: "浏览器版本 TOP10",
-              rows: deviceDetail.browsers,
-              others: deviceDetail.others.browsers,
-              color: "var(--mustard)",
-            },
-          ].map(
-            (block) =>
-              block.rows.length > 0 && (
-                <div key={block.title} style={{ marginTop: 18 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-                    {block.title}
-                  </div>
-                  <BarChart
-                    rows={[...block.rows, ...(block.others ?? [])].map((r) => ({
-                      label: r.label,
-                      value: r.pv,
-                    }))}
-                    color={block.color}
-                    valueLabel="页面浏览量 PV"
-                  />
-                </div>
-              )
-          )}
+          <AdminTabs ariaLabel="今日设备分布维度" tabs={deviceTabs} />
         </div>
 
         <div className="panel analytics-span-2">
@@ -547,20 +619,12 @@ export default async function AdminAnalytics() {
             前端把视口切成 3×3 九宫格上报点击桶（不记录坐标原文/选择器/文本）；路径白名单外的点击
             一律丢弃。共 {clickHeat.total} 条。
           </div>
-          {clickPageRows.length === 0 ? (
+          {clickPageRows.length === 0 && !hasHeatGrid ? (
             <div className="empty" style={{ padding: "24px 10px" }}>
               暂无点击数据。
             </div>
           ) : (
-            <>
-              <div style={{ marginBottom: 16 }}>
-                <GridHeat grid={clickHeat.grid} valueLabel="全站九宫格点击热力" />
-              </div>
-              <div className="section-title" style={{ fontSize: 14 }}>
-                点击最多的页面 TOP10
-              </div>
-              <BarChart rows={clickPageRows} color="var(--mustard)" valueLabel="页面内点击次数" />
-            </>
+            <AdminTabs ariaLabel="页面点击分布视角" tabs={clickHeatTabs} />
           )}
         </div>
 
@@ -590,41 +654,18 @@ export default async function AdminAnalytics() {
               近 24 小时无安全事件。
             </div>
           ) : (
-            <>
-              <div style={{ marginBottom: 16 }}>
-                <BarChart
-                  rows={secKindRows}
-                  color="var(--stamp-deep)"
-                  valueLabel="安全事件次数（按类型）"
-                />
-              </div>
-              <div className="section-title" style={{ fontSize: 14 }}>
-                来源 IP TOP10
-              </div>
-              <BarChart
-                rows={secIpRows}
-                color="var(--stamp-deep)"
-                valueLabel="事件次数（按来源 IP）"
-                labelWidth={480}
-                hintWidth={200}
-              />
-            </>
+            <AdminTabs ariaLabel="安全预警视角" tabs={securityTabs} />
           )}
         </div>
       </div>
 
-      <div className="section-title">趋势</div>
-      <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-        UV（独立访客数）按自然日去重（同一访客跨天会重复计入），跨天累计口径为「人次」。
+      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
+        <div className="section-title">趋势</div>
+        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+          UV（独立访客数）按自然日去重（同一访客跨天会重复计入），跨天累计口径为「人次」。
+        </div>
+        <AdminTabs ariaLabel="趋势时间范围" tabs={trendTabs} />
       </div>
-      <TrendSection title="近 7 天" points={series7} />
-      <TrendSection title="近 30 天" points={series30} />
-      <TrendSection title="近 90 天（季度）" points={series90} />
-      <TrendSection
-        title="近 365 天（年度）"
-        points={series365}
-        note="每 7 天采样一个点（约 53 个）"
-      />
 
       <div className="analytics-grid">
         <div className="panel">

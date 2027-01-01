@@ -164,3 +164,11 @@ npm test -- tests/admin-gate.test.ts tests/admin-session.test.ts tests/password.
 - **生效链路**：宿主机 root 同步器 `/usr/local/sbin/xianbaoju-geo-gate-sync.sh` 由 systemd timer 每 5 秒触发，读同一文件并生成 `/etc/nginx/conf.d/xianbaoju-geo-switch.conf`（`$xbj_geo_enabled` 与 `$xbj_geo_manual_allow`）及 `/etc/fail2ban/jail.d/99-geo-manual-allow.conf`（各 jail 的 `ignoreip`），仅在内容变化时 `nginx -t && nginx -s reload` 与 `fail2ban-client set <jail> addignoreip/delignoreip`（不 reload fail2ban、不清空既有封禁）。基线 CN/HK/MO/TW、私有/回环、12 个实测 GitHub CD runner 与 ACME 挑战路径写在 `/etc/nginx/conf.d/xianbaoju-geo.conf` 与既有 jail 配置，不随后台名单变化。
 - **语义**：`bypass` 只跳过国家维度屏蔽；AI 训练爬虫 UA 拦截、漏洞路径 404、限流与 fail2ban 行为型封禁仍生效。手动放行 IP 同时进入 nginx geo 与 fail2ban ignoreip，用于 runner 轮换或临时放行单个海外 IP。
 - 生产镜像 runner 只 COPY `scripts/backup.mjs`（构建上下文密钥门禁），但会整目录复制 `src/lib/`；同步 CLI 实现在 `src/lib/jd-orders-sync-cli.ts`（`scripts/jd-order-sync.mjs` 只是本地/`npm run orders:sync` 转发入口），因此 web 容器内可直接执行 `docker exec -i ciying-web node --experimental-strip-types src/lib/jd-orders-sync-cli.ts`；快照写在挂载卷 `/app/data`，后台页直接读取。`scripts/affiliate-report.mjs` 不进镜像，本地/CI 对账用。
+
+## 统计面板多图合并为按钮切换（`/admin/analytics`，2027-01-01）
+
+- **组件**：新增 `src/components/admin-tabs.tsx`（`"use client"`，`AdminTabs` + `AdminTabItem`），`useState` 切换当前标签、`useId` 生成唯一 id，图表仍由服务端渲染成 ReactNode 作为 `content` 传入，无新依赖；语义 `role="tablist"/"tab"/"tabpanel"` + `aria-selected`/`aria-controls`/`aria-labelledby`，支持方向键与 Home/End 切换。
+- **趋势**：原四块独立 `TrendSection` 面板（近 7/30/90/365 天）合并为页面底部单个整行面板内的 `AdminTabs`（`ariaLabel="趋势时间范围"`），四个标签分别绑定 `statSeries("site", 0, 7/30/90/365)`；365 天仍每 7 天采样一个点（`TrendBlock sampled`，带「每 7 天采样一个点（约 53 个）」说明）；每个标签内新增「区间合计：PV / UV 人次 / 点击」一行（UV 跨天累计为「人次」，与口径说明一致）。旧 `TrendSection` 组件已删除，页面内唯一内联整行面板样式（`className="panel" style={{ padding: 16, marginBottom: 26 }}`）保留在这一处。
+- **其余多图面板同样收成按钮切换**：设备分布（大类 / 型号 TOP10 / 系统版本 TOP10 / 浏览器版本 TOP10，空榜自动不生成标签）、安全预警（按事件类型 / 来源 IP TOP10，IP 榜为空时不生成标签）、页面点击分布（九宫格热力 / 点击最多页面 TOP10，热力无数据时不生成标签）；空数据守卫（暂无设备数据 / 近 24 小时无安全事件 / 暂无点击数据）保留。
+- **样式**：`globals.css` 新增 `.admin-tabs`（flex + `flex-wrap: wrap` + gap 6px + margin-bottom 12px）并复用既有 `.tab` / `.tab.active` 按钮样式（非激活态补 `border-color: var(--line)`）。
+- **契约测试**：`tests/analytics-layout.test.ts` 追加 3 条（趋势合并与 365 采样、其余面板标签化与空态守卫、AdminTabs 客户端语义与样式），既有 3 条断言与 `inlinePanels.length === 1` 未放宽；4 个变异（改采样步长 / 断 onClick / 还原安全预警与设备面板）全部被拦下并逐字节恢复。
