@@ -645,6 +645,7 @@ async function wiringChecks() {
   /* 2027-01-01 SEO 回归：geo 闸门曾把 Googlebot / Bingbot 拦成 403，白名单归档并入门禁 */
   const geoSeoCidrs = [
     "66.249.64.0/19",
+    "192.178.4.0/24",
     "157.55.39.0/24",
     "207.46.13.0/24",
     "40.77.167.0/24",

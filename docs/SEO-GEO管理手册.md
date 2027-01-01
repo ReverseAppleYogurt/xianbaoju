@@ -181,11 +181,12 @@ node --experimental-strip-types scripts/seo-geo-audit.mjs --url http://127.0.0.1
 **修法（本轮已落地）**
 
 - `/etc/nginx/conf.d/xianbaoju-geo.conf` 新增 `$xbj_seo_crawler` geo 白名单：命中下列官方段即在 geo 拦截判定前放行；geo 判定的组合 map 随之由 5 字段升 6 字段。
-- 9 个已验证官方段：
+- 10 个已验证官方段（`192.178.4.0/24` 由 2027-01-01 生产 rDNS `crawl-192-178-4-*.googlebot.com` 核验补入）：
 
 | 段                 | 归属                 |
 | ------------------ | -------------------- |
 | `66.249.64.0/19`   | Googlebot            |
+| `192.178.4.0/24`   | Googlebot（rDNS 实证） |
 | `157.55.39.0/24`   | Bingbot              |
 | `207.46.13.0/24`   | Bingbot              |
 | `40.77.167.0/24`   | Bingbot              |
