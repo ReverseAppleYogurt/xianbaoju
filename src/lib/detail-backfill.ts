@@ -153,8 +153,6 @@ export async function backfillIxbkDetails(
           await convertAndStoreAffiliateLinks({
             postId: row.id,
             content: body,
-            // autolink 兜底挂链要按标题判断价格模式/黑名单/关键词（见 src/lib/autolink.ts）
-            title: row.title,
             extraUrls: [row.source_url],
             budgetMs: INGEST_AFFILIATE_BUDGET_MS,
           });

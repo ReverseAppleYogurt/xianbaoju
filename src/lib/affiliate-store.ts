@@ -11,8 +11,6 @@ import { isAllowedUrl } from "./allowlist.ts";
 import { stripTrackingParams } from "./jd-union.ts";
 import { convertAffiliateLinks } from "./affiliate.ts";
 import type { AffiliateDeps, AffiliateLink } from "./affiliate.ts";
-import { autolinkPdd, isProductDomainRawUrl } from "./autolink.ts";
-import type { PddDeps } from "./pdd-union.ts";
 
 /** 采集/回填/后台建帖共用的单帖预算：不因为覆盖更多入口而放宽 */
 export const INGEST_AFFILIATE_BUDGET_MS = 5_000;
@@ -72,72 +70,13 @@ export async function storeAffiliateLinks(
   return written;
 }
 
-/**
- * autolink 兜底挂链：只兜「真没链」的帖 —— post_links 无任何 provider!='' 行，
- * 且无商品域 raw 链接（jd/淘宝系/多多系/uland）。判据与写库口径见 src/lib/autolink.ts；
- * 写库仍走 storeAffiliateLinks 收口（白名单 + 归一化 UPDATE/INSERT + monetizable 触发器）。
- * 每帖最多 1 条 provider='pdd' 行；任何异常只丢兜底，不影响主流程。
- */
-async function maybeAutolinkPdd(
-  postId: number,
-  opts: { content: string; title?: string | undefined; pdd?: AffiliateDeps["pdd"] },
-  deadline: number
-): Promise<number> {
-  const title = typeof opts.title === "string" ? opts.title.trim() : "";
-  if (!Number.isSafeInteger(postId) || postId <= 0 || !title) return 0;
-  const rows = await all<{ provider: string | null; raw_url: string }>(
-    `SELECT provider, raw_url FROM post_links WHERE post_id = ?`,
-    [postId]
-  );
-  if (rows.some((r) => String(r.provider ?? "") !== "")) return 0;
-  if (rows.some((r) => isProductDomainRawUrl(String(r.raw_url ?? "")))) return 0;
-  // 归因位与主转链链路同口径：post_<id>，供多多侧按帖对账
-  const pdd: Partial<PddDeps> = {
-    ...(opts.pdd ?? {}),
-    subUnionId: opts.pdd?.subUnionId ?? `post_${postId}`,
-  };
-  const outcome = await autolinkPdd({
-    title,
-    content: opts.content,
-    postId,
-    deadline,
-    pdd,
-  });
-  if (!outcome.link) return 0;
-  // label 与 affiliate.ts 的 LABELS.pdd 同文案；守卫（白名单/归一化）由 storeAffiliateLinks 统一执行
-  return storeAffiliateLinks(postId, [
-    {
-      provider: "pdd",
-      rawUrl: outcome.link.rawUrl,
-      status: "converted",
-      targetUrl: outcome.link.targetUrl,
-      label: "去拼多多购买",
-    },
-  ]);
-}
-
 /** 转换 + 落库的一次性入口：采集 / 正文回填 / 后台建帖共用同一预算与幂等规则 */
 export async function convertAndStoreAffiliateLinks(
-  opts: { postId: number; content: string; title?: string | undefined } & AffiliateDeps
+  opts: { postId: number; content: string } & AffiliateDeps
 ): Promise<number> {
-  const startedAt = Date.now();
-  const budgetMs = Math.max(50, opts.budgetMs ?? INGEST_AFFILIATE_BUDGET_MS);
   try {
     const links = await convertAffiliateLinks(opts.content, opts);
-    let written = await storeAffiliateLinks(opts.postId, links);
-    // autolink 兜底：常规 URL 一条都没挂上（或本来就没链）时，按标题关键词搜拼多多
-    // 唯一候选商品挂推广链。共享同一轮预算（deadline 到点不再发新请求）；
-    // 开关未开 = 零请求零写库；任何异常都降级，绝不影响入库主流程。
-    try {
-      written += await maybeAutolinkPdd(
-        opts.postId,
-        { content: opts.content, title: opts.title, pdd: opts.pdd },
-        startedAt + budgetMs
-      );
-    } catch {
-      /* autolink 降级：兜底失败只丢这一条 */
-    }
-    return written;
+    return await storeAffiliateLinks(opts.postId, links);
   } catch {
     /* provider 或 DB 任一环节异常都只降级为「本次不转链」 */
     return 0;

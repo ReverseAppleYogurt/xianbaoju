@@ -8712,3 +8712,54 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 多会话共享主工作树时，本地全量测试绿不等于远端提交绿；验收必须在干净 worktree 或只取远端 blob 进行，推送前以远端 ref 为基线做 tree 断言。
 - 重写模块时必须按调用方（含 `deploy/` 脚本）逐个核对导出的公共符号；仅同步改自己重写的测试会制造「实现-测试自洽但调用链断裂」的假绿。
 
+
+## 一百七十八、微博商城链接三跳解析转京东联盟与回填转链装配双坑（2026-12-31）
+
+### 178.1 背景与报障
+
+- 微博线报作者的拍/凑单品常带 `shop.sc.weibo.com/h5/goods/index?iid=<数字>` 微博商城链接，点击落微博商城页（下游是博主自己的京东联盟归因链），**佣金归博主、我方零收益**，且 /jump 出站链对该域无转链。
+- 用户追问「为什么这两个是微博的链接？没有佣金吗？」后选 **B：做微博商城解析转链**（登录态抓取→提取京东 SKU→联盟转链）。目标：无登录态解析成真实京东落地页（item/active），复用既有京东联盟 promotion.common.get 生成我方佣金链，并对存量 published 帖回填补链。
+
+### 178.2 探测定界（probe1-4.sh，2026-12-31 生产直测）
+
+- probe1：iPhone/微博 app/微信 UA 跟随跳转、带 m.weibo.cn Referer、四个疑似 JSON 接口端点（/aj/goods/detail 等）**全部被挡 passport.weibo.com SSO 或无果**——常规 UA 无登录解析路径不存在。
+- probe2：**蜘蛛 UA 是唯一通路**——Googlebot/Baiduspider UA GET 商品页放行不落 SSO；PC 版域名变体无更多线索。
+- probe3：蜘蛛 UA **no-follow** GET 商品页 → 302 Location = 原博主的 `union-click.jd.com/jdc?e=&p=...` 联盟链；桌面 UA 跟随后从落地页 HTML 抓 skuId/item.jd.com 编号。
+- probe4（定稿三跳口径）：①蜘蛛 UA no-follow GET 商品页 → 302 Location=jdc；②桌面 UA GET jdc → 200 JS 页，抽 `var hrl = '<jda>'`；③桌面 UA + `Referer=jdc` **no-follow GET jda（不需要 h5st）** → 302 Location = 真实京东落地 `item.jd.com/<sku>.html` 或 `pro.m.jd.com/mall/active/<活动id>/`。
+
+### 178.3 实现口径（d10b879，8 文件 +1124/-2）
+
+- `src/lib/weibo-shop.ts`（新）：`SPIDER_UA`（Baiduspider/2.0）+ `DESKTOP_UA` 两常量；三跳 `resolveWeiboShopLink` 纯逻辑 + 注入 fetch（deps.fetchNoRedirect/fetchText/signal），**顶层禁 import db.ts**，单跳 3s、总预算 10s（`AbortSignal.any` 取更早到期），任何失败/超时返回 `{ok:false, reason}` 绝不抛出。
+- 域判据：`isWeiboShopUrl` host **恰为** shop.sc.weibo.com 才算（子域伪装不匹配）；302 Location 只放行 `union-click.jd.com / u.jd.com / 3.cn` 联盟点击域，jda 必须 union-click.jd.com——蜘蛛 UA 失效时落 `shop_redirect_not_union` 便于定位。
+- 落地分类 `classifyJdLanding`：item.jd.com/<6-20位>.html、item.m.jd.com/product/<数字> → item；pro(.m).jd.com/mall/active/<id>/ → active；其余 *.jd.com → jd-other；非京东域 null。落地清洗 `cleanJdLanding` 去 daogou_uid/pcdk/utm_*/cu 与 hash，保留 sku/活动 id 定位参数。
+- affiliate 集成：解析走既有候选/预算管道（`resolveWeiboShopCandidates` 候选 ≤8 条、外部 8s 预算 signal 注入），既有断言未放宽。**union-click/jda 中间链绝不落库**：raw_url=微博商城原链（stripTrackingParams 归一），target_url=我方网关推广链，provider='jd'。
+- `html.ts`：POST_JUMP_JD_HOSTS 追加 shop.sc.weibo.com，正文里的微博商城链接走 /jump 出站（Root 2026-12-31 授权）。
+- `scripts/weibo-shop-backfill.mjs`（新）：默认 **dry-run（readonly 零写库）**，`--apply` 单事务整体写 + SQLITE_BUSY 退避（busy_timeout=10000 + 最多 8 次 250ms 起指数退避），`--self-test` :memory: stub 自测不打网络，`--limit=N`。**幂等判据：同帖已有 raw_url（stripTrackingParams 后）相同且 provider<>'' 的行即跳过**。只 INSERT post_links 不写 posts（无 FTS 触发器链路，免 cjk_tokens 探针）。末行单行 JSON 摘要 `{mode,posts,matched,resolved,converted,failed,skipped_already,busyRetries}`。
+- 五路 CI/CD 同 SHA 全 success：CI 52991968214 / Docker 52991968370 / E2E 52991968233 / Security audit 52991968257 / CD 52992449836；生产锚点 `HEAD=d10b879 DEPLOYED_AT_UTC=2026-12-31T15:48:24Z`，容器 ciying-web 内三件套在位、/api/health=200。
+- Validator（validator-weiboshop）verdict=pass：复跑 18 新用例 + 既有单测共 52 全绿；typecheck/lint/format:check 过；5 次变异（hop1 换普通 UA / 删 jdc var hrl 抽取 / 删落地分类 jd.com 域校验 / 删候选预算 ≤8 / 删回填幂等判据）均先红、SHA256 逐字节恢复复绿；回填 --self-test 全绿。
+
+### 178.4 生产回填事故与修复（6afce3d，本轮核心教训）
+
+- 首轮生产 `--apply` 摘要：`{"mode":"apply","posts":1718,"matched":1886,"resolved":1570,"converted":0,"failed":1885,"skipped_already":1,"busyRetries":0}`——三跳解析成功 1570，转链 0 成功。**单事务零写入，库无损**。
+- 落地分布实测（样本 60 条唯一微博链）：item=41（68%）、active=17（28%）、other=2。item 落地 `item.jd.com/<数字>.html` 主站数字 SKU 按 2026-12-09 既定决策返回 `unresolved / scene2_required`（sceneId=2 不申请、不使用），属预期不转链；active 活动页本应可转却全 failed。
+- **根因 1（零网络）**：`convertJdShortLinks(landing)` 默认 `deps.transport ?? NOOP_TRANSPORT`，而 `NOOP_TRANSPORT`（jd-union.ts:503）是 `async () => ({ status: 0, text: "" })`——不注入真实 transport 则网关根本没被调用，全部静默 failed。
+- **根因 2（归因位）**：注入真实 transport 后网关仍回 `{"code":2001215,"message":"pid的第一段与您的unionId不能相同"}`——此码 `official-rank.ts:63` 已有留痕「promotion.common.get 只传 pid 实测 2001215，必须走 subUnionId」。同时注入 `transport: createFetchTransport()` 与 `subUnionId: post_<id>` 的容器实测立刻返回 code 200 / `status: converted` + 我方 union-click 推广链。
+- **修复口径（6afce3d，2 文件 +23/-3）**：`defaultDeps.convert` 签名加 postId，镜像 `affiliate.ts:583-590` 京东任务口径注入真实 transport 与 `subUnionId=\`post_${postId}\``（与 ingest 归因同路）；新增源码口径回归测试锁定 `createFetchTransport()`、`subUnionId: post_<id>`、`deps.convert(landing, post.id)` 三处装配。本地 19/19 测试、format:check、typecheck 全绿；全仓同类排查仅此一处裸调，push 撞并发会话（远端已到 e18b91d）后 rebase 干净推 `e18b91d..6afce3d`。
+- 后续纯追加：待 6afce3d 部署后重跑 `--apply` 的最终摘要与 `/p/663548`、`/p/663167` 抽查结果另行追加小节，不改本节已推送句子（append-only 门禁，ch173）。
+
+### 178.5 可迁移判据
+
+1. 无登录解析反爬站点先试**蜘蛛 UA**：内容站对搜索引擎蜘蛛放行是 SEO 刚需，比破解签名/找接口便宜得多；普通 UA 恒 302 SSO 时蜘蛛 UA 是硬前提，302 Location 白名单校验（只放行联盟点击域）既防误吞 SSO 页又给「蜘蛛 UA 被封」留了独立失败信号。
+2. 联盟中间页（jdc）抽 `var hrl` 二段跳 + Referer 回指是京东联盟点击链通用解法：jda 跳不要求 h5st，no-follow 只看 302 Location 省流量；中间链只作解析中介、绝不落库，落库一律「上游原链（归一化）+ 我方推广链」。
+3. **调用库函数做生产补链前必须核对默认 deps 是否 NOOP**：`convertJdShortLinks` 默认 NOOP_TRANSPORT/NOOP_RESOLVE 是为了单测零网络，裸调必然静默 failed；真实 transport 必须显式注入，并用注入式 logging transport 抓网关原始响应，不能只看 `status: failed`。
+4. **京东 promotion.common.get 的归因位不是可选项**：只传 pid 必回 2001215「pid的第一段与您的unionId不能相同」，必须带 `subUnionId`（ingest 用 `post_<id>`、官方热榜用 `official_rank`）；同一业务码在官方热榜章节已有留痕，新调用方漏接即同类复发，须以源码口径测试锁死。
+5. 「归一化后相同 + provider<>'' 即跳过」是回填幂等的通用判据：能兼容既有行原地 UPDATE 与新插入两种转链写法，重跑收敛为 converted=0、skipped_already 增量、行数不变；单事务写库保证被杀/失败零部分写入。
+6. 解析器一律「纯逻辑 + 注入 fetch + 顶层禁 db/env」：回填脚本与单测共用 stub 即可覆盖解析/转链/幂等/事务回滚/limit 全路径，--self-test 不打网络可在 CI 跑。
+7. 批量补链脚本三件套口径：默认 dry-run readonly、--apply 单事务 + BUSY 指数退避（线上库与 web 进程共用必撞锁）、末行单行 JSON 摘要便于机器核对。
+
+### 178.6 残量与已知坑
+
+- **微博封蜘蛛 UA 即解析全部失效**（第一跳被挡 passport.weibo.com SSO，`shop_redirect_not_union` 只记 failed 不阻断不写库）；属上游不可控，需人工换新通路。
+- 变异测试盲区：只改 SPIDER_UA 常量值（如换成另一合法蜘蛛 UA）单测不红——行为级判定只能靠 probe 实测兜底。
+- 落地分类 jd-other 不转链（保守失败）；主站数字 SKU 按 2026-12-09 既定决策不转链（scene2_required），故本次存量回填预期只转 active 活动页部分；微博商城归因参数只按已知清单清洗，新参数出现需补 LANDING_DROP_KEYS。
+- 本机到 api.github.com 偶发 ConnectTimeoutError（wait-runs 轮询崩溃属网络抖动非 CI 问题，脚本已加退避重试）；并发会话活跃，经验录章号以远端 blob 实测最大值为准（本章落 178，177 已被并发会话占用）。
