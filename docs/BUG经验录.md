@@ -8763,3 +8763,55 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 变异测试盲区：只改 SPIDER_UA 常量值（如换成另一合法蜘蛛 UA）单测不红——行为级判定只能靠 probe 实测兜底。
 - 落地分类 jd-other 不转链（保守失败）；主站数字 SKU 按 2026-12-09 既定决策不转链（scene2_required），故本次存量回填预期只转 active 活动页部分；微博商城归因参数只按已知清单清洗，新参数出现需补 LANDING_DROP_KEYS。
 - 本机到 api.github.com 偶发 ConnectTimeoutError（wait-runs 轮询崩溃属网络抖动非 CI 问题，脚本已加退避重试）；并发会话活跃，经验录章号以远端 blob 实测最大值为准（本章落 178，177 已被并发会话占用）。
+
+## 一百七十九、无商品链线报自动挂拼多多推广链（autolink）：中文 token 假阴性、PDD 40009 duoId 风控与跨年负测时间炸弹（2027-01-01）
+
+### 179.1 起因与结果概览
+
+- 用户报帖 `472365`（「梅林 经典午餐肉罐头 340g 17.89元」，线报酷来源）只有原文/活动信息、无商品购买推广链。先单点补链：选用户确认的拼多多「【3罐】中粮梅林午餐肉罐头340g」¥22.14（goods_sign `E9H2Qstbci5tvwoBwfDBHaM8x3YEhYYHUg_JBVqJD2gx`）生链写入 `link_id=1011336`，`provider='pdd'`，`/go/1011336` 302 精确跳 `mobile.yangkeduo.com` 券落地页，公网 `/p/472365` 渲染通过。
+- 随后用户追加「尽量多agent加速完成，确保不再发生类似问题」，目标扩展为三层：①新帖入库自动兜底挂链 ②存量无链商品帖回填机制 ③判据下沉为测试与独立 Validator 变异证伪。存量回填范围用户确认「近 7 天先行 + 抽样」，匹配口径用户确认「严格口径」（唯一强候选才挂，宁缺毋滥）。
+- 终态：autolink 代码已合入 master（`1566e95a`）并五路全绿部署到生产；但因拼多多 `pdd.ddk.goods.search` 对 duoId 触发上游风控（见 179.4），生产双开关已主动关回 `0` 保护账号，存量 `--apply` 未执行（零错挂、零批量误写）。
+
+### 179.2 架构与判据（已上线）
+
+- **统一收口**：三个入口（`ingest.ts` 采集、`queries.ts` createPost、`detail-backfill.ts` 正文回填）都汇聚到 `src/lib/affiliate-store.ts` `convertAndStoreAffiliateLinks(opts)` → 常规 URL 转链后调用 `maybeAutolinkPdd` → `autolinkPdd`（`src/lib/autolink.ts`，纯判据模块不 import `db.ts`）→ 写库仍走 `storeAffiliateLinks`。只写 `post_links` 不写 `posts` 故无 FTS `cjk_tokens` 需求。`official-rank-publish.ts` 自带 promoUrl 不接入。
+- **双开关 fail-closed**：`AUTOLINK_ENABLED === "1"` ∧ `AUTOLINK_PDD_ENABLED === "1"` ∧ `readPddUnionConfig() != null`；`readAutolinkConfig()` 为 null 时零请求零写库。异常双层 catch 降级，共享 `INGEST_AFFILIATE_BUDGET_MS` deadline。开关与完整判据说明同步在 `docs/features/affiliate.md`「无链商品帖自动挂拼多多推广链（autolink）」节。
+- **六道判据**：①无 `provider!=''` 行且无商品域 raw 链接（`isProductDomainRawUrl`）②`autolinkGate` 价格正则 + 活动词黑名单（签到/抽奖/红包/活动等 12 词）③`pdd.ddk.goods.search` 搜索（顶层参数 `pid`/`keyword`/`page=1`/`page_size=10`/`custom_parameters`，`methodKeyword` 默认 `pdd.ddk.goods.search`，env `PDD_UNION_METHOD_KEYWORD` 可覆写）④`candidateMatchesTokens` ⑤`priceWithinTolerance` 价差 ≤30% ⑥`selectAutolinkCandidate` 唯一候选（0 或 ≥2 均 skip），生链 `convertPddLinks` 后过 `isPddPromotionTarget`（https 且 host 恰为 `mobile.yangkeduo.com` 且带 `pid`、`goods_sign`），每帖最多 1 条 `provider='pdd'`。
+- **存量回填脚本**：`scripts/autolink-backfill.mjs`（默认 dry-run `readonly` 连接零写库；`--apply` 才 `busy_timeout=10000` + 每帖事务内幂等复检后 INSERT；config null 在开 DB 前 exit 2；参数 `--limit` 1..1000 / `--sample` 0..100 / `--offset`）。测试在 `tests/autolink.test.ts`（18 用例），挂 `package.json` `test` 与 `pretest` 双清单。
+
+### 179.3 坑一：中文无空格导致整串 token 100% 假阴性（已修复）
+
+- **现象**：开关开启后首轮生产 dry-run `--limit 200`：scanned=200、eligible=65，`no_candidate=65`（100% 卡死）、`ambiguous=0`、`convert_failed=0`。真正「搜不到货」通常伴随大量 `ambiguous` 或偶发命中，100% 同因失败本身就是结构性判据出错的信号。
+- **根因**：`extractTitleTokens` 按连续非标点字符块切 token，无空格的中文标题把整段商品描述+促销尾词并成一个 10~15 字长 token（如 `玛丽黛佳自然生动眉笔送替换装`），`candidateMatchesTokens` 又要求该整串在 `goodsName` 里逐字连续包含。生产实测 30 个 eligible 帖的搜索 HTTP 全部 200、正常返回 7~10 个候选，其中多例价格 ±30% 闸门已过（如帖「玛丽黛佳…眉笔送替换装 19元」对上商品 `【玛丽黛佳】自然生动眉笔…` ¥17.78/¥22.8/¥18.1），全部死在 token 闸门。
+- **修复口径**（`1566e95a`）：短 token（纯拉丁/数字或 ≤3 字）仍精确 `includes`；≥4 字中文 token 改为：①token 内所有规格数字锚点（正则匹配 `ml/kg/g/l/cm/mm/度/罐/瓶/袋/盒/件/包/支/条` 等量纲）必须在商品名逐一精确出现 ②字符 bigram 覆盖率 ≥ `AUTOLINK_BIGRAM_CONTAINMENT`（0.75）。价格 ±30% 与唯一候选闸门保持不变，既有测试断言零删改、只追加新用例。
+- **为什么要加规格锚点**：上线前用真实候选做 bigram 三档模拟（0.8/0.75/0.7）时，三档唯一命中数都一样（5 唯一 / 25 歧义），且 0.8 都出现把「诺斯清…喷雾器任选3瓶 86元」误配到单瓶 60ml 商品（因为 `任选3瓶` 粘在 19 字长 token 末尾，只贡献 3 个未命中 bigram，覆盖率仍 >0.8）。规格数字单独硬卡后该误配被精确拦截。
+
+### 179.4 坑二：PDD duoId 风控 50001/40009 与静默 no_candidate（生产保护性关停）
+
+- **现象**：token 修正部署到 `ciying-web-g`（容器内确认新代码标记与双开关 `1,1` 都在）后，300 帖 dry-run 的 101 条 eligible 仍全部 `no_candidate`、`would_insert=0`。
+- **真因**：用注入 `search` 回调打印原始 stderr 抓到 `{"event":"pdd_union_failed","stage":"keyword_search","reason":"gateway_error","method":"pdd.ddk.goods.search","httpStatus":200,"errorCode":"50001","subCode":"40009","message":"当前duoId因大量调取商品接口但出单较少被限制使用"}`。即拼多多联盟对 duoId 做了「大量调商品搜索接口但出单少」的账号级风控（httpStatus 200 但业务 errorCode=50001）。前期反复多轮 200/300 帖 dry-run 和诊断探针（累计上千次零转化搜索）本身就是触发/加重风控的行为。
+- **可迁移判据**：
+  1. `searchPddGoodsByKeyword` 对网关业务拒绝返回 `[]`，与「真搜不到」在 `autolinkPdd` 聚合层都表现为 `no_candidate`；排障先看 stderr 的 `pdd_union_failed`（含 `stage`/`errorCode`/`subCode`/`message`），不要盯着聚合统计反复重跑。
+  2. 联盟层 `*-union.ts` 默认 `NOOP_TRANSPORT` 是刻意约定（防单测误发网络）：`autolink.ts` 内部已注入 `createFetchTransport()`，但手写独立探针直接调 `searchPddGoodsByKeyword` 必须显式传 `transport: createFetchTransport()`，否则拿到的是假空数组（本轮一度因此误判成关键词/代码 bug）。
+  3. 遇到上游账号级风控（40009）立即停止批量调用并关开关止损，不能靠继续加大 dry-run 样本「测一下恢复没有」——那会继续累加零转化调用。
+- **止损与现状**：生产 `/srv/xianbaoju/.env.local` 中 `AUTOLINK_ENABLED=0`、`AUTOLINK_PDD_ENABLED=0`（改前备份到 `/srv/xianbaoju/.deploy-backup/autolink-off-*` 及开启前备份 `autolink-20270101T024406Z`），用 `docker compose --env-file .env.local up -d --no-build web-g` 重建 active 容器使 env 生效。实测 active 为 `ciying-web-g|3001`、容器内 `ENV=0,0`、`health_3001=200`、公网 200。容器内 `/app/src/lib/autolink.ts` 代码保留，上游限制解除后只需改回 `1` 并重建容器即可恢复。
+
+### 179.5 坑三：跨年 expiresAt 硬编码炸掉全仓 CI（信任根两步审批）
+
+- **现象**：`9242e63d` 的 CI 卡在 Step 8 护栏负测门禁，报 `FAIL negative-self-tests check-diff-scope.mjs: negative-file exit=1 cases=52/54 err=基线审批时改动放行 (exit=0)`（run `53072258624`），与业务代码无关。
+- **根因**：`scripts/check-diff-scope.negative.mjs` 第 338/380/418 行夹具硬编码 `expiresAt: "2026-12-31"`，跨入 2027-01-01 后审批全部过期，期望「有效审批覆盖放行（exit=0）」的用例失败。
+- **处理**：`scripts/check-diff-scope.negative.mjs` 属信任根文件，按「审批条目先单独合并、禁止同提交自批」铁律，先用 AskUserQuestion 取得人类明确批准，再经 Git Data API 分两次独立提交：先 `2a1ca922`（compare 仅 `constraints.json` 1 文件，追加 `trustRootApprovals` 条目），后 `d53d4990`（compare 仅负测脚本 1 文件，3 处 `expiresAt` 改 `2027-12-31`，断言零放宽）。
+- **附带小坑**：第一次用 `JSON.stringify` 重写 `constraints.json` 改变了数组折行风格导致 CI Step 15 `prettier --check .` 红（连同 autolink 5 个文件共 6 个文件）；用仓库本地 `prettier --stdin-filepath <p>` 做纯空白格式化修复（`74d29b1`，推送前脚本断言 `constraints.json` 格式化前后 JSON.parse deepEqual 相等、其余文件去空白字符串恒等）。可迁移：①夹具过期日期禁写死当前年末，应用相对未来时间或远未来日期；②手改 JSON 后同样要过 prettier。
+
+### 179.6 多会话并发推送安全与 Validator 证据
+
+- 本任务早期曾两次踩多会话基线坑（`17ed7cb` 用本地旧基线 `8fc45ff` 整文件覆盖远端新代码、`a70af84` `git apply --3way` 在 index 与工作树不一致下静默删远端 157 行且本地旧树测试假绿）。正确姿势：每次推送前从 API 拉最新远端 ref（或 tarball）→ 基于最新 blob 做精确锚点替换/脚本合并 → 用 Git Data API 创建 commit + `PATCH force:false` CAS 推送（失败重读 ref 重来）→ compare 核对改动文件集合与增删行数完全符合预期（如 `1566e95a` 仅 3 文件：`+35/-3`、`+32/-0`、`+398/-0`）。
+- `1566e95a` 五路 workflow（`verify`/`docker-verify`/`playwright`/`audit`/`deploy`）全部 `completed/success`。
+- **Validator 结论**：v1（`validator-autolink`）对初版实现做 4 项变异证伪全红并逐字节恢复，漏点补测后全量测试通过（契约 `v1-autolink-impl` 状态 `validated`）。v2（`validator-autolink-backfill`）对回填脚本与中文 token 判据独立复核、4 项变异证伪与生产只读检查结论：pass —— 源码安全边界全过，4 项变异全红并哈希自证恢复（dry-run readonly 改可写后行为级真实新建并写入 DB、绕过 isPddPromotionTarget 后非推广链写入成功、删规格锚点循环导致「3瓶误配单瓶」断言变红、bigram 阈值改 0 导致错品牌等 2 用例变红）；生产只读复核 active=ciying-web-g|3001、双开关均为 0、容器 autolink.ts sha256 与 1566e95a 完全一致、开关为 0 下跑回填脚本 exit 2 且 abort=autolink_config_missing（未开 DB 零写入）、link_id=1011336 完好且全表无其它 autolink 写入痕迹（pdd provider 计数前后均为 10124）；五路 run 全 success（verify 53078681953 / docker 53078681996 / playwright 53078681980 / audit 53078681945 / deploy 53079074753），契约 v2-autolink-backfill 已置 validated。
+
+### 179.7 残量与后续条件
+
+1. 拼多多 `50001/40009` duoId 限制解除前，生产 autolink 双开关保持 `0`（不自动挂新帖、不批量回填），但开关/代码/脚本全部就绪；解除后先小样本（如 `--limit 20 --sample 10`）确认无 40009 再考虑开开关和分批 `--apply`。
+2. `autolinkPdd` 对外 `reason` 将上游搜索网关拒绝与真无候选统一归为 `no_candidate`（排查须结合 stderr `pdd_union_failed`），后续若增强可在 `AutolinkOutcome` 增加 `search_error` 原因（本轮未改 `pdd-union.ts` 缓存语义与接口返回签名）。
+3. 价格正则目前只认 `<数>元`，Coder dry-run 观测到「9.5亓」等「亓」写法归入 `no_price`（本轮未放宽价格正则）。
+4. 「唯一候选」严格判据下，拼多多同商品多卖家铺货常见（本轮模拟中歧义跳过 25 条 vs 唯一 5 条），因此挂链率天然偏保守，这是用户选定「宁缺毋滥」的预期行为，不是缺陷。

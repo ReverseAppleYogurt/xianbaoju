@@ -213,3 +213,22 @@ npm run orders:sync                         # 京东订单按更新时间增量�
 - **已知渲染边界（html.ts 只读确认，未改）**：详情页正文链接重写走 `renderContent` → `shouldJumpViaPost`（`POST_JUMP_JD_HOSTS` 等 host 白名单），`shop.sc.weibo.com` 不在其中，微博链接仍渲染为直连原链、不生成 `/jump?u=<微博原链>&p=<postId>`；因此微博原链的 post_links 行不会被正文 /jump 命中（详情页直达按钮不受影响，`provider='jd'` 行照常进主 CTA）。要让正文微博链接走中转需在 `POST_JUMP_*` 增加 `shop.sc.weibo.com`（html.ts 在 write_paths 之外，由 Root 决策）。
 - **正文渲染（2026-12-31 追加授权，已落地）**：`shop.sc.weibo.com` 已加入 `html.ts` 的 `POST_JUMP_JD_HOSTS`，正文渲染走 `/jump` 命中我方转链行——详情页正文里的微博商城链接在有 postId 时生成 `/jump?u=<商城原链>&p=<postId>`，命中同 `raw_url` 的 `provider='jd'` post_links 行；库内无对应行时 `/jump` 按 provider 判定拦截，不直连上游。
 - **回填脚本**：`scripts/weibo-shop-backfill.mjs`（口径仿 official-rank-dedupe-cleanup：`--dry-run` 默认、`--apply` 单事务 + BUSY 退避、`--self-test` :memory: stub 自测含事务回滚、`--limit=N`）。幂等判据：同帖已有归一化 raw_url 相同且 `provider <> ''` 的行则跳过。只写 post_links、不写 posts（无 FTS 探针需求）。京东联盟未配置时先打 stderr 警告（转链会全部 failed）。
+## 无链商品帖自动挂拼多多推广链（autolink，2027-01-01）
+
+- **定位**：只兜「真没链」的帖子（`post_links` 无 `provider!=''` 行，且无商品域 raw 链接 `isProductDomainRawUrl`），不改常规 URL 转链优先级。统一挂接在 `convertAndStoreAffiliateLinks`（`src/lib/affiliate-store.ts` `maybeAutolinkPdd`）内，采集入库（`ingest.ts`）、手动建帖（`queries.ts` `createPost`）、正文回填（`detail-backfill.ts`）三个入口自动生效；写库仍走 `storeAffiliateLinks` 收口（白名单 + `stripTrackingParams` + `monetizable` 触发器），只写 `post_links` 不写 `posts`。
+- **双开关 fail-closed**：必须同时 `AUTOLINK_ENABLED=1` 且 `AUTOLINK_PDD_ENABLED=1`（严格等于 `"1"`）且 `readPddUnionConfig()` 非空才启用；任一不满足 `readAutolinkConfig()` 返回 null，零请求零写库。异常双层 catch 降级，绝不影响入库主流程，共享 `INGEST_AFFILIATE_BUDGET_MS` deadline。
+- **严格候选判据（`src/lib/autolink.ts`，纯判据模块不 import `db.ts`）**：
+  1. `autolinkGate`：标题（或正文首行）抽出 `<正数>元` 价格 `extractPostPrice`；命中黑名单词（签到/抽奖/红包/活动/线报/教程/软件/攻略/邀请/兼职/返利）即 skip。
+  2. `pdd.ddk.goods.search` 关键词搜索（`searchPddGoodsByKeyword`，顶层参数 `pid`/`keyword`/`page=1`/`page_size=10`/`custom_parameters`；`keyword = tokens.join(" ")`，method 可用 `PDD_UNION_METHOD_KEYWORD` 覆写）。注意：直接调 `searchPddGoodsByKeyword` 若不传 `deps.transport` 默认 `NOOP_TRANSPORT` 返回 `[]`；生产 `autolinkPdd` 内部已注入 `createFetchTransport()`，写独立探针必须显式传 transport。
+  3. `candidateMatchesTokens`：短 token（纯拉丁/数字或 ≤3 字）精确包含；≥4 字中文 token 要求 ①内部规格数字锚点（`3瓶`/`860g`/`145ml` 等）逐一精确出现 ②bigram 覆盖率 ≥ `AUTOLINK_BIGRAM_CONTAINMENT`（0.75）。解决中文无空格导致整串促销尾词卡死，同时防「3瓶套装误配单瓶」。
+  4. 价格闸门 `priceWithinTolerance`：`|候选现价 - 帖价| / 帖价 ≤ 0.30`（`AUTOLINK_PRICE_TOLERANCE`）。
+  5. 唯一强候选 `selectAutolinkCandidate`：过全部闸门的候选必须恰好 1 个；0 个（`no_candidate`）或 ≥2 个（`ambiguous_candidates`）一律 skip，宁缺毋滥；缺 `goodsId`/`goodsSign` 也 skip。
+  6. 现场生链与守卫：只走 `convertPddLinks`（goods_sign 直转），产出 `target_url` 必须过 `isPddPromotionTarget`（https 且 host 恰为 `mobile.yangkeduo.com`，query 同时含 `pid` 与 `goods_sign`）；每帖最多 1 条 `provider='pdd'` 行（兜底 label `去拼多多购买`）。
+- **上游风控与排障口径（2027-01-01 生产实证）**：
+  - `pdd.ddk.goods.search` 返回 `errorCode=50001 subCode=40009`「当前duoId因大量调取商品接口但出单较少被限制使用」时，`searchPddGoodsByKeyword` 降级返回 `[]`，`autolinkPdd` 最终 `reason` 也是 `no_candidate` —— **不能只凭 `no_candidate` 认定真无匹配商品**，必须查日志中的 `{"event":"pdd_union_failed","stage":"keyword_search",...}`（含 `errorCode`/`subCode`/`message`）。
+  - 一旦触发 40009 duoId 风控，继续批量试跑搜索会加重「大量调用不出单」风控指标；应立即把双开关关回 `0`（**2027-01-01 起生产 `.env.local` 双开关保持 `0` 关闭**），待上游限制解除并经小样本验证后再开启。开关与 `.env.local` 备份位置见 `docs/BUG经验录.md` 第一百七十九章。
+- **存量回填脚本 `scripts/autolink-backfill.mjs`**：
+  - 默认 dry-run（`readonly` 连接零写库）；`--apply` 才 `busy_timeout=10000` + 每帖独立事务内幂等复检后 `INSERT INTO post_links (post_id, raw_url, target_url, provider)`（只写 `pdd` 行）。
+  - 候选 SQL：近 7 天（`datetime(created_at,'+8 hours') >= datetime('now','-7 days')`）`published`、无 `provider!=''` 行、无商品域 `raw_url`（SQL GLOB 粗筛 + JS `isProductDomainRawUrl` 精确复检）；`--limit`（1..1000 默认 200）/`--sample`（0..100 默认 20）/`--offset`；config 为 null 时在打开 DB 前 exit 2（`autolink_config_missing`）。
+  - 容器内运行（CD 镜像不保证带该脚本，走宿主挂载卷 `/srv/xianbaoju/data/` = `/app/data/`）：把脚本 `install` 到 `/srv/xianbaoju/data/autolink-backfill.mjs`，在 active 容器执行 `node --experimental-strip-types /app/data/autolink-backfill.mjs [--apply]`，用完删除副本；`../src/lib/autolink.ts` 从 `/app/data/` 或仓库 `scripts/` 解析均指向同一模块。
+- **测试**：`tests/autolink.test.ts` 挂 `package.json` 的 `test` 与 `pretest` 双清单；`autolinkPdd` 支持 `candidates` / `search` 注入便于纯离线单测。
