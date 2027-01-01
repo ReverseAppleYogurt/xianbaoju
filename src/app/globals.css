@@ -1737,6 +1737,30 @@ ol {
   margin-bottom: 22px;
 }
 
+/* 统计分析页平铺排版：宽屏两列并排（地图/来源/停留质量等整行面板用 analytics-span-2），
+   窄屏回落单列；面板内边距与间距统一收口，子面板不再各自写 marginBottom。 */
+.analytics-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 26px;
+  align-items: start;
+  margin-bottom: 26px;
+}
+
+.analytics-grid .panel {
+  padding: 16px;
+}
+
+.analytics-span-2 {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 1000px) {
+  .analytics-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .stat {
   padding: 14px 16px;
   border: 1px solid var(--line);

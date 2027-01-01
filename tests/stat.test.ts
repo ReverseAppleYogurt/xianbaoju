@@ -1910,3 +1910,43 @@ test("statOverview().todayUvClean（enforce）：高置信同源爬虫池零点�
     }
   );
 });
+
+test("点击时段分布：kind='click' 按 24 小时补零聚合，与登录时段同口径", async () => {
+  await freshDb();
+  // 与登录时段用例同款：recordStat 的 created_at 由 todayStamp 决定、测试无法控时，
+  // 直接注入固定墙钟时间的 click 原始行（与 trackClick 落库形态一致）
+  const insertClick = (wallClockIso: string) =>
+    db.insert(
+      `INSERT INTO stat_events (kind, target_type, target_id, path, channel_slug, visitor_key,
+         source_type, source, device, region, ip_label, visitor_stable, extra, created_at)
+       VALUES ('click', 'post', 1, '/p/1', '', 'ch1', 'direct', '', 'desktop', '', '9.9.9.*', '', '', ?)`,
+      [wallClockIso]
+    );
+  const clickAt = new Date(Date.now() - 86_400_000);
+  clickAt.setUTCHours(16, 15, 0, 0); // UTC 16:15 = 站点默认 UTC+8 的次日 00:15 → 00 时桶
+  insertClick(
+    new Date(clickAt.getTime() + 8 * 3600_000).toISOString().slice(0, 19).replace("T", " ")
+  );
+  const clickAt2 = new Date(Date.now() - 2 * 86_400_000);
+  clickAt2.setUTCHours(2, 0, 0, 0); // UTC 02:00 = 墙钟 10:00 → 10 时桶
+  insertClick(
+    new Date(clickAt2.getTime() + 8 * 3600_000).toISOString().slice(0, 19).replace("T", " ")
+  );
+
+  const hours = await stat.statClickHours(7);
+  assert.equal(hours.length, 24, "补零到 24 桶");
+  assert.equal(hours[0].count, 1, "UTC 16:15 → 墙钟 00 时桶");
+  assert.equal(hours[10].count, 1, "UTC 02:00 → 墙钟 10 时桶");
+  assert.equal(
+    hours.reduce((s, h) => s + h.count, 0),
+    2
+  );
+  // 与登录时段互不混桶：本库无 login 行，登录时段应全零
+  const logins = await stat.statLoginHours(7);
+  assert.equal(
+    logins.reduce((s, h) => s + h.count, 0),
+    0,
+    "click 不应计入登录时段"
+  );
+  await freshDb();
+});

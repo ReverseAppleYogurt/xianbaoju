@@ -3,6 +3,7 @@ import { getPostsByIds } from "@/lib/queries";
 import { subscriberStats } from "@/lib/email-subscribers";
 import {
   statClickHeat,
+  statClickHours,
   statClickIps,
   statCrawlers,
   statDimensions,
@@ -107,6 +108,7 @@ export default async function AdminAnalytics() {
     retention,
     engagement,
     clickHeat,
+    clickHours,
     crawlers,
     security,
     deviceDetail,
@@ -125,6 +127,7 @@ export default async function AdminAnalytics() {
     statRetention(),
     statEngagement(),
     statClickHeat(7),
+    statClickHours(7),
     statCrawlers(7),
     statSecurity(),
     statDeviceDetail(),
@@ -187,6 +190,14 @@ export default async function AdminAnalytics() {
   const loginHourRows = loginHours.map((h) => ({
     label: `${String(h.hour).padStart(2, "0")} 时`,
     value: h.count,
+  }));
+  // 非用户登录时段 = 该小时 0 次登录/注册成功事件；与登录时段逐小时对照，
+  // 「有点击但无登录」的时段（尤其凌晨）是自动化点击的可疑信号。
+  const loginCountByHour = new Map(loginHours.map((h) => [h.hour, h.count]));
+  const clickHourRows = clickHours.map((h) => ({
+    label: `${String(h.hour).padStart(2, "0")} 时`,
+    value: h.count,
+    hint: (loginCountByHour.get(h.hour) ?? 0) === 0 ? "无登录" : "",
   }));
   const retentionParts = [
     {
@@ -275,332 +286,331 @@ export default async function AdminAnalytics() {
         </div>
       </div>
 
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">来源分布</div>
-        {sourceParts.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 10px" }}>
-            暂无来源数据。
-          </div>
-        ) : (
-          <ShareBar parts={sourceParts} />
-        )}
-      </div>
-
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">频道点击 TOP10</div>
-        {topChannels.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 10px" }}>
-            暂无频道点击数据。
-          </div>
-        ) : (
-          <BarChart rows={topChannels} color="var(--stamp)" valueLabel="转链点击次数" />
-        )}
-      </div>
-
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">内容点击 TOP10</div>
-        {topPosts.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 10px" }}>
-            暂无内容点击数据。
-          </div>
-        ) : (
-          <BarChart rows={topPosts} color="var(--archive)" valueLabel="转链点击次数" />
-        )}
-      </div>
-
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">详情页停留 TOP10（近 7 天）</div>
-        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          只统计停留事件次数与去重访客，不记录停留毫秒；切换标签页/关闭页面时上报一次。
-        </div>
-        {dwell.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 10px" }}>
-            暂无停留数据。
-          </div>
-        ) : (
-          <BarChart
-            rows={dwell.map((d) => ({
-              label: dwellTitles.get(d.targetId)?.slice(0, 18) || `#${d.targetId}`,
-              value: d.events,
-              hint: `访客 ${d.visitors}`,
-            }))}
-            color="var(--mustard)"
-            valueLabel="停留事件次数"
-          />
-        )}
-      </div>
-
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">今日设备分布（大类 / 型号 / 系统 / 浏览器）</div>
-        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          按 UA 粗粒度解析：大类 + 型号 + 系统版本 + 浏览器主版本，不记录完整 UA。 苹果设备 UA
-          不含具体机型（只有 iPhone/iPad）；本站已声明 client hints 采集，HTTPS
-          上线后浏览器自动补齐安卓冻结 UA 的真实型号与 Windows 10/11 区分（当前纯 HTTP
-          访问浏览器不发该头）。 今日无明细的 PV {deviceDetail.unknown} 条（历史老数据或未识别
-          UA）。
-        </div>
-        {deviceRows.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 10px" }}>
-            暂无设备数据。
-          </div>
-        ) : (
-          <BarChart rows={deviceRows} color="var(--stamp)" valueLabel="页面浏览量 PV" />
-        )}
-        {[
-          {
-            title: "设备型号 TOP10",
-            rows: deviceDetail.models,
-            others: deviceDetail.others.models,
-            color: "var(--stamp)",
-          },
-          {
-            title: "系统版本 TOP10",
-            rows: deviceDetail.oses,
-            others: deviceDetail.others.oses,
-            color: "var(--archive)",
-          },
-          {
-            title: "浏览器版本 TOP10",
-            rows: deviceDetail.browsers,
-            others: deviceDetail.others.browsers,
-            color: "var(--mustard)",
-          },
-        ].map(
-          (block) =>
-            block.rows.length > 0 && (
-              <div key={block.title} style={{ marginTop: 18 }}>
-                <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>{block.title}</div>
-                <BarChart
-                  rows={[...block.rows, ...(block.others ?? [])].map((r) => ({
-                    label: r.label,
-                    value: r.pv,
-                  }))}
-                  color={block.color}
-                  valueLabel="页面浏览量 PV"
-                />
-              </div>
-            )
-        )}
-      </div>
-
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">今日地域分布（国内省市 / 境外国家）</div>
-        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          离线双栈 IP 库本地解析，零网络请求、不记录完整 IP：国内精确到省市，境外显示中文国家名。
-          离线库不可用时回退大区粗分（标注「旧粗分」），保留段与未知单独归类。
-        </div>
-        {regionRows.length === 0 && clickRows.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 10px" }}>
-            暂无地域数据。
-          </div>
-        ) : (
-          <>
-            <AdminRegionMap rows={dimensions.regions} clickRows={clickRows} />
-            <details style={{ marginTop: 14 }}>
-              <summary style={{ cursor: "pointer", fontSize: 13 }}>
-                查看文字明细（PV {regionRows.length} 项 / 转链点击 {clickRows.length} 项）
-              </summary>
-              <div style={{ marginTop: 10 }}>
-                <BarChart rows={regionRows} color="var(--archive)" valueLabel="页面浏览量 PV" />
-              </div>
-              {clickRows.length > 0 && (
-                <div style={{ marginTop: 14 }}>
-                  <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
-                    转链点击（今日，按大区粗分；与 PV 的省市口径不同）
-                  </div>
-                  <BarChart rows={clickDetailRows} color="var(--mustard)" valueLabel="转链点击数" />
-                </div>
-              )}
-            </details>
-          </>
-        )}
-      </div>
-
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">转链点击来源 IP TOP10（今日）</div>
-        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          今日转链点击按完整来源 IP 聚合；地址粒度沿用现有
-          GeoIP（点击为大区），历史数据回退显示脱敏段。仅后台可见。
-        </div>
-        {clickIpRows.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 10px" }}>
-            今日暂无转链点击来源 IP 数据。
-          </div>
-        ) : (
-          <BarChart
-            rows={clickIpRows}
-            color="var(--mustard)"
-            valueLabel="点击次数（按来源 IP）"
-            labelWidth={480}
-            hintWidth={200}
-          />
-        )}
-      </div>
-
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">在线来源 IP TOP10（近 5 分钟）</div>
-        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          完整来源 IP + 现有 GeoIP 地址；历史数据（未存完整 IP）回退显示脱敏段。仅后台可见。
-        </div>
-        {onlineIpRows.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 10px" }}>
-            近 5 分钟暂无在线请求。
-          </div>
-        ) : (
-          <BarChart
-            rows={onlineIpRows}
-            color="var(--mustard)"
-            valueLabel="请求次数（按来源 IP）"
-            labelWidth={480}
-            hintWidth={200}
-          />
-        )}
-      </div>
-
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">重复登录 IP 段 TOP10（近 7 天）</div>
-        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          同一脱敏 IP 段登录 2 次及以上才计入；累计重复登录 {dimensions.repeatLogins.total}{" "}
-          次。仅后台可见，不记录邮箱。
-        </div>
-        {repeatLoginRows.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 10px" }}>
-            暂无重复登录记录。
-          </div>
-        ) : (
-          <BarChart rows={repeatLoginRows} color="var(--stamp-deep)" valueLabel="登录次数" />
-        )}
-      </div>
-
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">访客留存（本周活跃天数分布）</div>
-        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          基于周轮换去标识化键（HMAC(ip|ua|week)，7 天后自动换新、跨周不可关联）：把本周有过 PV 的{" "}
-          {retention.total} 个访客按活跃天数分桶；「仅 1 天」≈ 新访客，「4-7 天」≈ 高频回访。
-        </div>
-        {retention.total === 0 ? (
-          <div className="empty" style={{ padding: "24px 10px" }}>
-            本周暂无留存数据（上线后向前累积）。
-          </div>
-        ) : (
-          <ShareBar parts={retentionParts} />
-        )}
-      </div>
-
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">登录时段分布（近 7 天）</div>
-        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          登录/注册成功事件的 24 小时分布，用于发现异常时段的集中登录（撞库多发生在凌晨）。
-          仅统计站点登录/注册成功（含 OAuth），不含后台登录。
-        </div>
-        <BarChart rows={loginHourRows} color="var(--stamp)" valueLabel="登录成功次数（按小时）" />
-      </div>
-
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">停留质量与退出页（今日）</div>
-        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          深读率 = 详情页停留事件 / 详情页 PV（停留 ≥2 秒记一次，不记录毫秒）；跳出率 = 当日只浏览 1
-          页的访客占比；退出页 = 每个访客当日最后一次浏览的页面。
-        </div>
-        <div className="admin-grid" style={{ marginBottom: 14 }}>
-          <div className="stat">
-            <b>{deepReadRate}%</b>
-            <span>深读率（停留事件 / 详情 PV）</span>
-          </div>
-          <div className="stat">
-            <b>{Math.round(engagement.bounceRate * 100)}%</b>
-            <span>跳出率（当日仅 1 页访客）</span>
-          </div>
-          <div className="stat">
-            <b>{engagement.dwellVisitors}</b>
-            <span>产生停留的访客</span>
-          </div>
-          <div className="stat">
-            <b>{engagement.detailPv}</b>
-            <span>详情页 PV</span>
-          </div>
-        </div>
-        <div className="section-title" style={{ fontSize: 14 }}>
-          退出页 TOP10
-        </div>
-        {exitRows.length === 0 ? (
-          <div className="empty" style={{ padding: "16px 10px" }}>
-            今日暂无退出页数据。
-          </div>
-        ) : (
-          <BarChart rows={exitRows} color="var(--archive)" valueLabel="作为退出页的次数" />
-        )}
-      </div>
-
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">页面点击分布（近 7 天）</div>
-        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          前端把视口切成 3×3 九宫格上报点击桶（不记录坐标原文/选择器/文本）；路径白名单外的点击
-          一律丢弃。共 {clickHeat.total} 条。
-        </div>
-        {clickPageRows.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 10px" }}>
-            暂无点击数据。
-          </div>
-        ) : (
-          <>
-            <div style={{ marginBottom: 16 }}>
-              <GridHeat grid={clickHeat.grid} valueLabel="全站九宫格点击热力" />
+      <div className="analytics-grid">
+        <div className="panel analytics-span-2">
+          <div className="section-title">来源分布</div>
+          {sourceParts.length === 0 ? (
+            <div className="empty" style={{ padding: "24px 10px" }}>
+              暂无来源数据。
             </div>
-            <div className="section-title" style={{ fontSize: 14 }}>
-              点击最多的页面 TOP10
-            </div>
-            <BarChart rows={clickPageRows} color="var(--mustard)" valueLabel="页面内点击次数" />
-          </>
-        )}
-      </div>
-
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">爬虫画像（近 7 天）</div>
-        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          识别到的公开爬虫请求（不进 PV/UV 口径），按品牌短名聚合；UA 原文不落库。共{" "}
-          {crawlers.total} 次。
+          ) : (
+            <ShareBar parts={sourceParts} />
+          )}
         </div>
-        {crawlerRows.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 10px" }}>
-            近 7 天未记录到爬虫。
-          </div>
-        ) : (
-          <BarChart rows={crawlerRows} color="var(--archive)" valueLabel="抓取次数" />
-        )}
-      </div>
 
-      <div className="panel" style={{ padding: 16, marginBottom: 26 }}>
-        <div className="section-title">安全预警（近 24 小时）</div>
-        <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
-          后台入口探测 / 超大请求体 / 非法详情 id / 触发限流 四类信号；同一来源每分钟最多记 5 条
-          防风暴。持续走高的 IP 建议在 nginx 层封禁。共 {security.total} 条。
+        <div className="panel">
+          <div className="section-title">频道点击 TOP10</div>
+          {topChannels.length === 0 ? (
+            <div className="empty" style={{ padding: "24px 10px" }}>
+              暂无频道点击数据。
+            </div>
+          ) : (
+            <BarChart rows={topChannels} color="var(--stamp)" valueLabel="转链点击次数" />
+          )}
         </div>
-        {secKindRows.length === 0 ? (
-          <div className="empty" style={{ padding: "24px 10px" }}>
-            近 24 小时无安全事件。
+
+        <div className="panel">
+          <div className="section-title">内容点击 TOP10</div>
+          {topPosts.length === 0 ? (
+            <div className="empty" style={{ padding: "24px 10px" }}>
+              暂无内容点击数据。
+            </div>
+          ) : (
+            <BarChart rows={topPosts} color="var(--archive)" valueLabel="转链点击次数" />
+          )}
+        </div>
+
+        <div className="panel">
+          <div className="section-title">详情页停留 TOP10（近 7 天）</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+            只统计停留事件次数与去重访客，不记录停留毫秒；切换标签页/关闭页面时上报一次。
           </div>
-        ) : (
-          <>
-            <div style={{ marginBottom: 16 }}>
-              <BarChart
-                rows={secKindRows}
-                color="var(--stamp-deep)"
-                valueLabel="安全事件次数（按类型）"
-              />
+          {dwell.length === 0 ? (
+            <div className="empty" style={{ padding: "24px 10px" }}>
+              暂无停留数据。
             </div>
-            <div className="section-title" style={{ fontSize: 14 }}>
-              来源 IP TOP10
-            </div>
+          ) : (
             <BarChart
-              rows={secIpRows}
-              color="var(--stamp-deep)"
-              valueLabel="事件次数（按来源 IP）"
+              rows={dwell.map((d) => ({
+                label: dwellTitles.get(d.targetId)?.slice(0, 18) || `#${d.targetId}`,
+                value: d.events,
+                hint: `访客 ${d.visitors}`,
+              }))}
+              color="var(--mustard)"
+              valueLabel="停留事件次数"
+            />
+          )}
+        </div>
+
+        <div className="panel">
+          <div className="section-title">今日设备分布（大类 / 型号 / 系统 / 浏览器）</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+            按 UA 粗粒度解析：大类 + 型号 + 系统版本 + 浏览器主版本，不记录完整 UA。 苹果设备 UA
+            不含具体机型（只有 iPhone/iPad）；本站已声明 client hints 采集，HTTPS
+            上线后浏览器自动补齐安卓冻结 UA 的真实型号与 Windows 10/11 区分（当前纯 HTTP
+            访问浏览器不发该头）。 今日无明细的 PV {deviceDetail.unknown} 条（历史老数据或未识别
+            UA）。
+          </div>
+          {deviceRows.length === 0 ? (
+            <div className="empty" style={{ padding: "24px 10px" }}>
+              暂无设备数据。
+            </div>
+          ) : (
+            <BarChart rows={deviceRows} color="var(--stamp)" valueLabel="页面浏览量 PV" />
+          )}
+          {[
+            {
+              title: "设备型号 TOP10",
+              rows: deviceDetail.models,
+              others: deviceDetail.others.models,
+              color: "var(--stamp)",
+            },
+            {
+              title: "系统版本 TOP10",
+              rows: deviceDetail.oses,
+              others: deviceDetail.others.oses,
+              color: "var(--archive)",
+            },
+            {
+              title: "浏览器版本 TOP10",
+              rows: deviceDetail.browsers,
+              others: deviceDetail.others.browsers,
+              color: "var(--mustard)",
+            },
+          ].map(
+            (block) =>
+              block.rows.length > 0 && (
+                <div key={block.title} style={{ marginTop: 18 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
+                    {block.title}
+                  </div>
+                  <BarChart
+                    rows={[...block.rows, ...(block.others ?? [])].map((r) => ({
+                      label: r.label,
+                      value: r.pv,
+                    }))}
+                    color={block.color}
+                    valueLabel="页面浏览量 PV"
+                  />
+                </div>
+              )
+          )}
+        </div>
+
+        <div className="panel analytics-span-2">
+          <div className="section-title">今日地域分布（国内省市 / 境外国家）</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+            离线双栈 IP 库本地解析，零网络请求、不记录完整 IP：国内精确到省市，境外显示中文国家名。
+            离线库不可用时回退大区粗分（标注「旧粗分」），保留段与未知单独归类。
+          </div>
+          {regionRows.length === 0 && clickRows.length === 0 ? (
+            <div className="empty" style={{ padding: "24px 10px" }}>
+              暂无地域数据。
+            </div>
+          ) : (
+            <>
+              <AdminRegionMap rows={dimensions.regions} clickRows={clickRows} />
+              <details style={{ marginTop: 14 }}>
+                <summary style={{ cursor: "pointer", fontSize: 13 }}>
+                  查看文字明细（PV {regionRows.length} 项 / 转链点击 {clickRows.length} 项）
+                </summary>
+                <div style={{ marginTop: 10 }}>
+                  <BarChart rows={regionRows} color="var(--archive)" valueLabel="页面浏览量 PV" />
+                </div>
+                {clickRows.length > 0 && (
+                  <div style={{ marginTop: 14 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>
+                      转链点击（今日，按大区粗分；与 PV 的省市口径不同）
+                    </div>
+                    <BarChart
+                      rows={clickDetailRows}
+                      color="var(--mustard)"
+                      valueLabel="转链点击数"
+                    />
+                  </div>
+                )}
+              </details>
+            </>
+          )}
+        </div>
+
+        <div className="panel">
+          <div className="section-title">转链点击来源 IP TOP10（今日）</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+            今日转链点击按完整来源 IP 聚合；地址粒度沿用现有
+            GeoIP（点击为大区），历史数据回退显示脱敏段。仅后台可见。
+          </div>
+          {clickIpRows.length === 0 ? (
+            <div className="empty" style={{ padding: "24px 10px" }}>
+              今日暂无转链点击来源 IP 数据。
+            </div>
+          ) : (
+            <BarChart
+              rows={clickIpRows}
+              color="var(--mustard)"
+              valueLabel="点击次数（按来源 IP）"
               labelWidth={480}
               hintWidth={200}
             />
-          </>
-        )}
+          )}
+        </div>
+
+        <div className="panel">
+          <div className="section-title">在线来源 IP TOP10（近 5 分钟）</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+            完整来源 IP + 现有 GeoIP 地址；历史数据（未存完整 IP）回退显示脱敏段。仅后台可见。
+          </div>
+          {onlineIpRows.length === 0 ? (
+            <div className="empty" style={{ padding: "24px 10px" }}>
+              近 5 分钟暂无在线请求。
+            </div>
+          ) : (
+            <BarChart
+              rows={onlineIpRows}
+              color="var(--mustard)"
+              valueLabel="请求次数（按来源 IP）"
+              labelWidth={480}
+              hintWidth={200}
+            />
+          )}
+        </div>
+
+        <div className="panel">
+          <div className="section-title">重复登录 IP 段 TOP10（近 7 天）</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+            同一脱敏 IP 段登录 2 次及以上才计入；累计重复登录 {dimensions.repeatLogins.total}{" "}
+            次。仅后台可见，不记录邮箱。
+          </div>
+          {repeatLoginRows.length === 0 ? (
+            <div className="empty" style={{ padding: "24px 10px" }}>
+              暂无重复登录记录。
+            </div>
+          ) : (
+            <BarChart rows={repeatLoginRows} color="var(--stamp-deep)" valueLabel="登录次数" />
+          )}
+        </div>
+
+        <div className="panel">
+          <div className="section-title">访客留存（本周活跃天数分布）</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+            基于周轮换去标识化键（HMAC(ip|ua|week)，7 天后自动换新、跨周不可关联）：把本周有过 PV 的{" "}
+            {retention.total} 个访客按活跃天数分桶；「仅 1 天」≈ 新访客，「4-7 天」≈ 高频回访。
+          </div>
+          {retention.total === 0 ? (
+            <div className="empty" style={{ padding: "24px 10px" }}>
+              本周暂无留存数据（上线后向前累积）。
+            </div>
+          ) : (
+            <ShareBar parts={retentionParts} />
+          )}
+        </div>
+
+        <div className="panel analytics-span-2">
+          <div className="section-title">停留质量与退出页（今日）</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+            深读率 = 详情页停留事件 / 详情页 PV（停留 ≥2 秒记一次，不记录毫秒）；跳出率 = 当日只浏览
+            1 页的访客占比；退出页 = 每个访客当日最后一次浏览的页面。
+          </div>
+          <div className="admin-grid" style={{ marginBottom: 14 }}>
+            <div className="stat">
+              <b>{deepReadRate}%</b>
+              <span>深读率（停留事件 / 详情 PV）</span>
+            </div>
+            <div className="stat">
+              <b>{Math.round(engagement.bounceRate * 100)}%</b>
+              <span>跳出率（当日仅 1 页访客）</span>
+            </div>
+            <div className="stat">
+              <b>{engagement.dwellVisitors}</b>
+              <span>产生停留的访客</span>
+            </div>
+            <div className="stat">
+              <b>{engagement.detailPv}</b>
+              <span>详情页 PV</span>
+            </div>
+          </div>
+          <div className="section-title" style={{ fontSize: 14 }}>
+            退出页 TOP10
+          </div>
+          {exitRows.length === 0 ? (
+            <div className="empty" style={{ padding: "16px 10px" }}>
+              今日暂无退出页数据。
+            </div>
+          ) : (
+            <BarChart rows={exitRows} color="var(--archive)" valueLabel="作为退出页的次数" />
+          )}
+        </div>
+
+        <div className="panel">
+          <div className="section-title">页面点击分布（近 7 天）</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+            前端把视口切成 3×3 九宫格上报点击桶（不记录坐标原文/选择器/文本）；路径白名单外的点击
+            一律丢弃。共 {clickHeat.total} 条。
+          </div>
+          {clickPageRows.length === 0 ? (
+            <div className="empty" style={{ padding: "24px 10px" }}>
+              暂无点击数据。
+            </div>
+          ) : (
+            <>
+              <div style={{ marginBottom: 16 }}>
+                <GridHeat grid={clickHeat.grid} valueLabel="全站九宫格点击热力" />
+              </div>
+              <div className="section-title" style={{ fontSize: 14 }}>
+                点击最多的页面 TOP10
+              </div>
+              <BarChart rows={clickPageRows} color="var(--mustard)" valueLabel="页面内点击次数" />
+            </>
+          )}
+        </div>
+
+        <div className="panel">
+          <div className="section-title">爬虫画像（近 7 天）</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+            识别到的公开爬虫请求（不进 PV/UV 口径），按品牌短名聚合；UA 原文不落库。共{" "}
+            {crawlers.total} 次。
+          </div>
+          {crawlerRows.length === 0 ? (
+            <div className="empty" style={{ padding: "24px 10px" }}>
+              近 7 天未记录到爬虫。
+            </div>
+          ) : (
+            <BarChart rows={crawlerRows} color="var(--archive)" valueLabel="抓取次数" />
+          )}
+        </div>
+
+        <div className="panel">
+          <div className="section-title">安全预警（近 24 小时）</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+            后台入口探测 / 超大请求体 / 非法详情 id / 触发限流 四类信号；同一来源每分钟最多记 5 条
+            防风暴。持续走高的 IP 建议在 nginx 层封禁。共 {security.total} 条。
+          </div>
+          {secKindRows.length === 0 ? (
+            <div className="empty" style={{ padding: "24px 10px" }}>
+              近 24 小时无安全事件。
+            </div>
+          ) : (
+            <>
+              <div style={{ marginBottom: 16 }}>
+                <BarChart
+                  rows={secKindRows}
+                  color="var(--stamp-deep)"
+                  valueLabel="安全事件次数（按类型）"
+                />
+              </div>
+              <div className="section-title" style={{ fontSize: 14 }}>
+                来源 IP TOP10
+              </div>
+              <BarChart
+                rows={secIpRows}
+                color="var(--stamp-deep)"
+                valueLabel="事件次数（按来源 IP）"
+                labelWidth={480}
+                hintWidth={200}
+              />
+            </>
+          )}
+        </div>
       </div>
 
       <div className="section-title">趋势</div>
@@ -615,6 +625,31 @@ export default async function AdminAnalytics() {
         points={series365}
         note="每 7 天采样一个点（约 53 个）"
       />
+
+      <div className="analytics-grid">
+        <div className="panel">
+          <div className="section-title">登录时段分布（近 7 天）</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+            登录/注册成功事件的 24 小时分布，用于发现异常时段的集中登录（撞库多发生在凌晨）。
+            仅统计站点登录/注册成功（含 OAuth），不含后台登录。
+          </div>
+          <BarChart rows={loginHourRows} color="var(--stamp)" valueLabel="登录成功次数（按小时）" />
+        </div>
+
+        <div className="panel">
+          <div className="section-title">非用户登录时段点击统计（近 7 天）</div>
+          <div className="dim" style={{ fontSize: 12, marginBottom: 12 }}>
+            转链点击的 24 小时分布，与左侧登录时段逐小时对照；标注「无登录」的小时为非用户登录时段
+            （该小时 0 次登录/注册成功）——凌晨高点击且无登录是自动化点击的可疑信号。
+          </div>
+          <BarChart
+            rows={clickHourRows}
+            color="var(--mustard)"
+            valueLabel="转链点击次数（按小时）"
+            hintWidth={64}
+          />
+        </div>
+      </div>
     </>
   );
 }

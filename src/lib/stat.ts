@@ -1133,6 +1133,31 @@ export async function statLoginHours(days = 7): Promise<StatLoginHours> {
   }
 }
 
+/**
+ * 近 N 天转链点击时段分布（0-23 点，补零到 24 桶），与 statLoginHours 同窗口同兜底口径。
+ * 供后台「非用户登录时段点击统计」面板：与登录时段逐小时对照，
+ * 「有点击但该小时 0 登录」的时段（尤其凌晨）是自动化点击的可疑信号。
+ * 转链 click 恒为公网访客行为，不会出现后台登录路径，无需 path 过滤。
+ */
+export async function statClickHours(days = 7): Promise<StatLoginHours> {
+  const window = Math.min(90, Math.max(1, Math.floor(days) || 7));
+  try {
+    const since = stampMinutesAgo(window * 24 * 60);
+    const rows = await all<{ h: string; c: number }>(
+      `SELECT substr(created_at, 12, 2) AS h, COUNT(*) AS c
+         FROM stat_events
+        WHERE kind = 'click' AND created_at >= ?
+        GROUP BY h`,
+      [since]
+    );
+    const map = new Map(rows.map((r) => [Number(r.h), Number(r.c)]));
+    return Array.from({ length: 24 }, (_, hour) => ({ hour, count: map.get(hour) ?? 0 }));
+  } catch (err) {
+    console.warn("[stat] statClickHours 失败", err instanceof Error ? err.message : String(err));
+    return Array.from({ length: 24 }, (_, hour) => ({ hour, count: 0 }));
+  }
+}
+
 export type StatRetention = {
   total: number;
   oneDay: number;
