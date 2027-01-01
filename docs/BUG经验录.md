@@ -8764,6 +8764,16 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 - 落地分类 jd-other 不转链（保守失败）；主站数字 SKU 按 2026-12-09 既定决策不转链（scene2_required），故本次存量回填预期只转 active 活动页部分；微博商城归因参数只按已知清单清洗，新参数出现需补 LANDING_DROP_KEYS。
 - 本机到 api.github.com 偶发 ConnectTimeoutError（wait-runs 轮询崩溃属网络抖动非 CI 问题，脚本已加退避重试）；并发会话活跃，经验录章号以远端 blob 实测最大值为准（本章落 178，177 已被并发会话占用）。
 
+### 178.7 生产回填终态与失败归因（2027-01-01 续）
+
+- **终态摘要（Coder `--apply` 原文）**：`{"mode":"apply","posts":1770,"matched":1952,"resolved":1611,"converted":363,"failed":1568,"skipped_already":21,"busyRetries":0}`（耗时 4m44s，03:34:57Z→03:39:41Z，active=`ciying-web-g|3001`，生产锚点 `1566e95a` 含 6afce3d；`exitCode=0`）。
+
+- **写库与线上验收**：微博商城原链行 21→384（精确 +363 = converted，0 中间链落库、0 重复 `(post_id,raw_url)`）；`provider='jd'` 316724→317093（含在线并发 ingest 写入，非 `--apply` 部分）；`provider='pdd'` 10124 与 `id=1011336` 完好，autolink 双开关 0/0；`/p/663167` 的 `iid=...653116` 新写入 `id=1016723`（raw_url=微博商城原链，label=去京东购买），`/go/1016723` 与 `/jump?u=...653116&p=663167` 均 302 到我方 `union-click.jd.com` 推广链；独立 Validator 终态复核 verdict=pass。
+
+- **失败 1568 精确分解（Reader 只读证伪）**：`1952 = 21 skipped_already + 1611 resolved + 320 resolve失败`；`1611 = 363 converted + 1248 convert失败`；`1568 = 320 (20.4% 解析阶段：上游商品失效/跨店跳转 shop_redirect_not_union) + 1248 (79.6% 转链阶段：主体为 scene2_required，生产 JD_UNION_SCENE_ID=1 下主站数字 SKU 既定不可转，2026-12-09 决定不申请 sceneId=2)`。9 个未转换 iid 抽样中 6 个落 `item.jd.com/<数字>.html` → `scene2_required`、2 个 `shop_redirect_not_union`、1 个控制样本落 `pro.m.jd.com` 活动页 → `converted`，排除 2001215 与反爬封禁；`/p/663167` 的 `iid=...885196` 属 `scene2_required` 既定残量，另一条 `iid=...653116` 已转链。
+
+- **可迁移判据**：80% 级「回填失败率」先按阶段与 reason 分解再决定是否修代码，本例 1248 条转链失败主要是既定权限口径而非故障；摘要合并 `failed` 且丢弃 reason 是可观测性缺口（后续可拆 `failed_resolve`/`failed_convert` 并下沉测试），但不应为降失败率放宽 sceneId 口径。
+
 ## 一百七十九、无商品链线报自动挂拼多多推广链（autolink）：中文 token 假阴性、PDD 40009 duoId 风控与跨年负测时间炸弹（2027-01-01）
 
 ### 179.1 起因与结果概览
@@ -8815,3 +8825,11 @@ PR #27（`edd43c0`/`8b96670`）把依赖审计解耦：ci.yml 的 audit step 加
 2. `autolinkPdd` 对外 `reason` 将上游搜索网关拒绝与真无候选统一归为 `no_candidate`（排查须结合 stderr `pdd_union_failed`），后续若增强可在 `AutolinkOutcome` 增加 `search_error` 原因（本轮未改 `pdd-union.ts` 缓存语义与接口返回签名）。
 3. 价格正则目前只认 `<数>元`，Coder dry-run 观测到「9.5亓」等「亓」写法归入 `no_price`（本轮未放宽价格正则）。
 4. 「唯一候选」严格判据下，拼多多同商品多卖家铺货常见（本轮模拟中歧义跳过 25 条 vs 唯一 5 条），因此挂链率天然偏保守，这是用户选定「宁缺毋滥」的预期行为，不是缺陷。
+
+### 179.8 续：page_size 参数下限陷阱与 40009 风控复探确认（2027-01-01）
+
+- **首轮探针参数错误**：误传 `page_size=5` 得 `httpStatus=200 / errorCode=50001 / subCode=3000000`「参数校验失败：pageSize的取值范围是10-100！」，属探针参数错误而非风控解除；生产 `src/lib/autolink.ts` 实际用 `page_size=10`。
+
+- **修正后严格 1 次 `page_size=10` 只读探针**：显式注入 `createFetchTransport()`，仍得 `50001/40009`「当前duoId因大量调取商品接口但出单较少被限制使用」；按 fail-closed 保持 `.env.local` 与 active 容器双开关 `0,0`，未重启、未跑 dry-run、未 `--apply`，`pdd` 行数 10124→10124、`id=1011336` 完好、health 200；独立 Validator verdict=pass。
+
+- **可迁移判据**：独立网关探针参数必须与生产实际调用参数对齐（pageSize 合法区间 10-100），`subCode=3000000` 不可误判为风控解除；40009 账号级限制只能等解除或更换 duoId，严禁靠加大零转化搜索样本试探。
