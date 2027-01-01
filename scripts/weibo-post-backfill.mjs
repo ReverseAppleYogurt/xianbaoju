@@ -106,6 +106,8 @@ async function runOnDb(db, apply, deps, limit) {
     cacheHits: 0,
   };
   const plans = []; // { postId, rawUrl, targetUrl }
+  // (post_id, stripTrackingParams(raw_url)) 去重：同帖重复 permalink 或同 bid 多 active 落地只保留首条 plan
+  const plannedKeys = new Set();
   const bidCache = new Map(); // bid -> { landings: Map<active, permalink>, stats }
 
   for (const post of posts) {
@@ -138,8 +140,13 @@ async function runOnDb(db, apply, deps, limit) {
         summary.skip_no_url += 1;
         continue;
       }
-      if (keys.has(stripTrackingParams(canonical))) {
+      const rawUrl = stripTrackingParams(canonical);
+      const planKey = `${post.id}\0${rawUrl}`;
+      if (keys.has(rawUrl)) {
         summary.skipped_already += 1;
+        continue;
+      }
+      if (plannedKeys.has(planKey)) {
         continue;
       }
       for (const landing of landings.keys()) {
@@ -156,10 +163,13 @@ async function runOnDb(db, apply, deps, limit) {
           summary.failed_convert += 1;
           continue;
         }
+        // 同帖同一 permalink 只保留首个 active 落地结果（重复 link / 同 bid 多 active 落地均不重复入库）
+        if (plannedKeys.has(planKey)) continue;
+        plannedKeys.add(planKey);
         summary.converted += 1;
         plans.push({
           postId: post.id,
-          rawUrl: stripTrackingParams(canonical),
+          rawUrl,
           targetUrl: hit.targetUrl,
         });
       }
@@ -168,10 +178,14 @@ async function runOnDb(db, apply, deps, limit) {
 
   if (apply && plans.length > 0) {
     const tx = db.transaction(() => {
+      const inserted = new Set();
       for (const plan of plans) {
+        const key = `${plan.postId}\0${stripTrackingParams(plan.rawUrl)}`;
+        if (inserted.has(key)) continue;
+        inserted.add(key);
         db.prepare(INSERT_LINK).run(plan.postId, plan.rawUrl, plan.targetUrl, LABEL_JD);
       }
-      return plans.length;
+      return inserted.size;
     });
     let attempt = 0;
     for (;;) {
@@ -403,6 +417,52 @@ async function selfTest() {
     limited.posts === 1 && limited.matched === 1,
     JSON.stringify(limited)
   );
+
+  // 同帖重复 permalink + 同 bid 多 active 落地：按 (post_id, stripTrackingParams(raw_url)) 只插 1 行
+  {
+    const dupDb = createTestDb();
+    const dupPost = insertPost(dupDb, {
+      title: "dup-same-post",
+      content: `${POST_A}?utm_source=a 再发 ${POST_A} 移动态 https://m.weibo.cn/detail/RulMKfe1f`,
+    });
+    const otherPost = insertPost(dupDb, { title: "dup-other-post", content: `另一帖 ${POST_A}` });
+    const ACTIVE_LANDING_2 = "https://pro.m.jd.com/mall/active/9Z9Y8X/index.html";
+    const PROMO_2 = "https://union.click.jd.com/our-promo-2";
+    const dupDeps = {
+      resolve: async () => ({
+        landings: new Map([
+          [ACTIVE_LANDING, POST_A],
+          [ACTIVE_LANDING_2, POST_A],
+        ]),
+        stats: {},
+      }),
+      convert: async (landing) => [
+        {
+          rawUrl: landing,
+          status: "converted",
+          targetUrl: landing === ACTIVE_LANDING ? PROMO : PROMO_2,
+        },
+      ],
+    };
+    const dupOut = await runOnDb(dupDb, true, dupDeps);
+    const dupRows = linkRows(dupDb);
+    check(
+      "同帖重复 permalink/多 active 落地只插 1 行（保留首个 active 落地结果）",
+      dupOut.converted === 2 &&
+        dupRows.length === 2 &&
+        dupRows.filter((r) => r.post_id === dupPost).length === 1 &&
+        dupRows.filter((r) => r.post_id === otherPost).length === 1 &&
+        dupRows.every(
+          (r) =>
+            r.raw_url === POST_A &&
+            r.target_url === PROMO &&
+            r.provider === "jd" &&
+            r.label === LABEL_JD
+        ),
+      JSON.stringify({ dupOut, dupRows })
+    );
+    dupDb.close();
+  }
 
   console.log(failures.length === 0 ? "SELF-TEST OK" : `SELF-TEST FAILED: ${failures.join("; ")}`);
   db.close();

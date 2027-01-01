@@ -492,3 +492,38 @@ test("普通 convertAffiliateLinks 仍保留微博 permalink 解析能力（正�
   assert.equal(converted[0].targetUrl, PROMO);
   assert.equal(converted[0].provider, "jd");
 });
+
+/* ---------------- 同帖重复 permalink 去重（(post_id, stripTrackingParams(raw_url))） ---------------- */
+
+test("scripts/weibo-post-backfill.mjs --self-test：同帖重复 permalink/多 active 落地只插 1 行", () => {
+  const res = spawnSync(
+    process.execPath,
+    ["--experimental-strip-types", "scripts/weibo-post-backfill.mjs", "--self-test"],
+    { cwd: ROOT, encoding: "utf8", timeout: 60_000 }
+  );
+  assert.equal(res.status, 0, `stderr:\n${res.stderr}\nstdout:\n${res.stdout}`);
+  assert.match(
+    res.stdout,
+    /PASS 同帖重复 permalink\/多 active 落地只插 1 行（保留首个 active 落地结果）/
+  );
+  assert.match(res.stdout, /SELF-TEST OK/);
+});
+
+test("静态契约：backfill 按 (post_id, stripTrackingParams(raw_url)) 去重，落库前保首条 active", () => {
+  const backfill = readSource("scripts/weibo-post-backfill.mjs");
+  assert.match(backfill, /const rawUrl = stripTrackingParams\(canonical\)/);
+  assert.match(backfill, /const planKey = `\$\{post\.id\}\\0\$\{rawUrl\}`/);
+  assert.ok(
+    (backfill.match(/plannedKeys\.has\(planKey\)/g) ?? []).length >= 2,
+    "plan 生成前与落地结果选出后均须按同帖同 permalink 去重"
+  );
+  assert.match(backfill, /plannedKeys\.add\(planKey\)/);
+  assert.match(
+    backfill,
+    /stripTrackingParams\(plan\.rawUrl\)/,
+    "事务落库前仍按归一化 raw_url 去重"
+  );
+  assert.match(backfill, /if \(inserted\.has\(key\)\) continue;/);
+  assert.match(backfill, /readonly: !apply/);
+  assert.match(backfill, /db\.transaction\(/);
+});
