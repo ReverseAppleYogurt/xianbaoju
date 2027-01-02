@@ -1093,3 +1093,12 @@
 - **#65**：A6 已落地——`scripts/check-scripts-fts.mjs` 与 `.negative.mjs` 纳入 `trustFiles`，负测 scaffold 复制两文件并补无审批修改 FAIL / 有审批放行用例（57/57）。
 - **B1**：人类批准方案②——`/api/rank` 非法 window（`xx`/`24h`/空串）返回 400 `{error:"allowed":[...]}` 无 items，缺省仍默认 `1h`；同步 `tests/api-contract.test.ts`、`docs/质量检查.md`、`docs/openapi.json`。
 - **B2/B3**：fail2ban 维持不新建 jail（`xj-ai-vendor` 保持禁用）；线上运维残量维持上轮结论（不补 standby、不批量迁 `/var/lock`）。
+
+## #71 CI/运维建议单：auto-prune-activities 每日生成 2.4G 未压缩整库快照且保留 7 天，必然触发 CD 12G 磁盘前置门禁（2027-01-02，AI 提）
+
+- 复发问题：第 1 次；`2467760` 的 CD（run 53229252475）报 `FAIL disk free 10GB < 12GB after conservative prune`，锚点停在 `264795c`；手动压缩两份旧快照后重跑 success。
+- 已复发次数 / 涉及文件：1 次；`scripts/auto-prune-activities.mjs`（`reader.backup` 未压缩 + `keepBackups = 7*86400000`）、`data/zhxb.db.bak-activities-auto-*`（不在 `backups/zhxb-*.db.gz` 7 份轮转与 `scheduled-deploy.sh compact_backup_dbs` 白名单内）。
+- 根因层级：运维/脚本（保留策略只约束时间不约束「份数 × 单份体积」，命名游离于既有备份轮转之外；40G 盘稳态必然跌破 12G）。
+- 建议约束：① `--apply` 快照改为流式 gzip 落盘（`.gz.tmp` → `gzip -t` → `mv` + chmod 0600 + 删原 `.db`，报告 `backup` 指向 `.gz`）；② 保留策略从「7 天」改为「最近 N 份（建议 2-3 份）或压缩后总量封顶（如 ≤2GB）」并在脚本头/文档/测试锁定；③ `tests/backup-drill.test.ts` 同步 `.gz` 口径且仍断言 0600 与过期清理；④ 可选：纳入 `backups/` 统一轮转，或让 `scheduled-deploy.sh` 的 compact 白名单覆盖 `.bak-activities-auto-*`。
+- 豁免风险：保留窗口缩短减少回滚天数，需人类拍板；涉及 `tests/backup-drill.test.ts` 既有断言与设计文档口径变更（信任根审批）。
+- **当前状态**：2027-01-02 已做操作层止血（压缩现有两份 `.gz`，free 11.2G→14.2G，CD 重跑绿，生产锚点 2467760）；脚本根因待人类批准后落地。

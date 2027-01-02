@@ -9127,3 +9127,11 @@ Validator 独立扫描在 rankPosts 之外发现同款旧病：`rankDeals`（`de
 4. 把判定器加入 `trustFiles` 时，必须同时在负测 scaffold 里复制该文件，否则 `gitShow(base:file)` 为 null 被跳过、负测空转。
 5. 并发推进基线上重定基：先 diff-tree 确认零重叠 → 备份改动文件 → `reset --hard origin/master` → 拷回 → 在新基线重跑全部静态/负测/`npm test`/`check-guards` 再 CAS 推送，不凭旧基线绿灯放行。
 6. 既有契约断言与已批准需求冲突时，按人类授权同步更新契约断言与文档（B1），并把口径变化写进经验章，而不是悄悄放宽。
+
+### 186.7 本轮首次 CD 失败复盘：auto-prune-activities 每日 2.4G 未压缩整库快照无界占盘（2027-01-02）
+
+- **现象**：`2467760` 的 CD（run 53229252475）在部署前检查报 `DISK_PREFLY free=8GB min=12GB` → `DISK_LOW conservative prune`（builder/image prune + `backups/` 未压缩 `.db` 均无可回收，`DISK_BACKUP_COMPACT freed_mb=0 reason=no-candidates`）→ `FAIL disk free 10GB < 12GB after conservative prune`，锚点停在 `264795c`。非代码问题：CI/Docker/E2E/Security 均绿。
+- **根因**：`data/` 下有两份 `zhxb.db.bak-activities-auto-<ts>`（2.4G/2.5G 未压缩整库快照，0600），由 `scripts/auto-prune-activities.mjs` 每日 `--apply` 生成并保留 7 天（`keepBackups=7*86400000`），命名不在 `backups/zhxb-*.db.gz` 7 份轮转与 `scheduled-deploy.sh compact_backup_dbs` 白名单内 → 7 天后最多 ~17G，40G 盘必然反复触发 12G 门禁。旧 7 份 `.db.gz` 约 4.7G 与 docker 镜像 4.4G 也占满余量。
+- **处置**：先把两份旧快照 `gzip -1` 压缩（临时文件 → `gzip -t` 校验 → `mv -n` → 删原 `.db`，保持 0600 与 `lxd:docker` 属主）→ 4.8G 降到 1.56G，根分区 free 11221M→14523M；随后 `rerun-failed-jobs` 复跑 CD success，锚点推进 `2467760`（DEPLOYED_AT_UTC=2027-01-02T01:37:19Z，active `ciying-web|3000`），health 本地/公网 200，`/api/rank` 默认 200(window=1h)、3h 200、`xx`/空/`24h` 400+`no-store` 实测通过。同轮带外备份并同步 `deploy/setup-server.sh` 到 `/srv/xianbaoju/deploy/`（`.deploy-backup/20270102T013816Z-setup-server/`，`bash -n` 0，cron 关键字 14 处）。
+- **残量/建议**（已记 `docs/ci-suggestions.md #71`）：`auto-prune-activities.mjs` 快照应流式 gzip 落盘并把保留策略从「7 天」改为「按份数/压缩后体积封顶」，或纳入 `backups/` 统一轮转；涉及回滚窗口口径需人类拍板，本轮未改脚本。
+- **可迁移判据**：① CD 前置磁盘门禁失败不是代码回归，先看 `console_last_fail` 与 `df`/`du`，不要重推代码；② 备份类脚本的保留策略必须同时约束「份数 × 单份体积」，并核对命名是否落入既有轮转/compact 白名单；③ 清理磁盘优先「压缩+校验后删原件」而非直接删快照，保留回滚点并维持 0600 与属主。
