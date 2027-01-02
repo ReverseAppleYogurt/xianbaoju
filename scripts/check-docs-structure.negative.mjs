@@ -9,29 +9,58 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const script = path.join(here, "check-docs-structure.mjs");
 const src = path.resolve(here, "..", "docs");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "docs-neg-"));
-const docsDir = path.join(tmp, "docs");
-fs.mkdirSync(docsDir);
 const bug = fs.readFileSync(path.join(src, "BUG经验录.md"), "utf8");
 const sug = fs.readFileSync(path.join(src, "ci-suggestions.md"), "utf8");
 let pass = 0;
 let fail = 0;
+let caseNo = 0;
 
-function run(label, mutateBug, mutateSug, expectId) {
-  fs.writeFileSync(path.join(docsDir, "BUG经验录.md"), mutateBug(bug));
-  fs.writeFileSync(path.join(docsDir, "ci-suggestions.md"), mutateSug(sug));
+// 每个用例独立临时根目录（<tmp>/case-<n>），互不污染：
+// 第 5 例需要 artifacts/ 存在以触发 artifact-refs 校验，其余用例不带 artifacts/。
+function run(label, mutateBug, mutateSug, expectId, opts = {}) {
+  caseNo += 1;
+  const caseRoot = path.join(tmp, `case-${caseNo}`);
+  const docsDir = path.join(caseRoot, "docs");
+  fs.mkdirSync(docsDir, { recursive: true });
+  if (opts.artifacts) fs.mkdirSync(path.join(caseRoot, "artifacts"), { recursive: true });
   let out = "";
   let code = 0;
+  let hit = false;
+  let why = "";
   try {
-    out = execFileSync(node, [script, "--json", "--root", tmp], { encoding: "utf8" });
-  } catch (e) {
-    out = e.stdout || "";
-    code = e.status || 1;
+    fs.writeFileSync(path.join(docsDir, "BUG经验录.md"), mutateBug(bug));
+    fs.writeFileSync(path.join(docsDir, "ci-suggestions.md"), mutateSug(sug));
+    try {
+      out = execFileSync(node, [script, "--json", "--root", caseRoot], { encoding: "utf8" });
+      code = 0;
+    } catch (e) {
+      out = e.stdout || "";
+      code = typeof e.status === "number" ? e.status : 1;
+    }
+    let verdict = null;
+    try {
+      verdict = JSON.parse(out);
+    } catch {
+      why = "无法解析 checker 的 --json 输出";
+    }
+    if (verdict && Array.isArray(verdict.rows)) {
+      const row = verdict.rows.find((r) => r.id === expectId);
+      hit = code === 1 && Boolean(row) && row.ok === false;
+      if (code !== 1) why = `exit=${code}（期望 1）`;
+      else if (!row) why = `rows 中缺少 id=${expectId}`;
+      else if (row.ok !== false) why = `row ${expectId} ok=${row.ok}（期望 false）`;
+      else hit = true;
+    } else if (verdict) {
+      why = "JSON 结构缺少 rows 数组";
+    }
+  } finally {
+    fs.rmSync(caseRoot, { recursive: true, force: true });
   }
-  const hit = code === 1 && out.includes(`"id": "${expectId}"`) && out.includes('"ok": false');
   console.log(`${hit ? "PASS" : "FAIL"} ${label} (exit=${code}, expectId=${expectId})`);
   if (hit) pass++;
   else {
     fail++;
+    if (why) console.log(why);
     console.log(out.slice(0, 400));
   }
 }
@@ -69,18 +98,24 @@ run(
 // 5) artifacts/ 存在时引用缺失证据必须判红（证明干净 checkout 的 SKIP 不是永久放过）
 run(
   "artifacts 引用缺失被抓",
-  (b) => {
-    fs.mkdirSync(path.join(tmp, "artifacts"), { recursive: true });
-    return b.replace(/^## 一、.*$/m, (m) => `${m}\n\n证据见 artifacts/missing-evidence.txt。`);
-  },
+  (b) => b.replace(/^## 一、.*$/m, (m) => `${m}\n\n证据见 artifacts/missing-evidence.txt。`),
   id,
-  "artifact-refs"
+  "artifact-refs",
+  { artifacts: true }
 );
 
 // 6) 百位章号：一百章重复必须被抓（验证 cnToArabic 支持「百」）
 run(
   "百位章号重复被抓",
   (b) => `${b}\n## 一百、测试百位章\n\n### 100.1 子节\n\n## 一百、重复百位章\n`,
+  id,
+  "buglog-chapters"
+);
+
+// 7) 阿拉伯数字章号（#70）：`## 109、` 不得被静默忽略，必须 buglog-chapters FAIL
+run(
+  "阿拉伯数字章号被抓（#70）",
+  (b) => b.replace(/^## 二、.*$/m, (m) => `${m}\n## 109、非法章号`),
   id,
   "buglog-chapters"
 );

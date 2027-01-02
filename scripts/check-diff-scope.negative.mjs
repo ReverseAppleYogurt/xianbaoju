@@ -9,6 +9,11 @@ const CHECKER = path.join(here, "check-diff-scope.mjs");
 const CONFIG = path.join(here, "..", "constraints.json");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "diffscopeneg-"));
 const gitExe = process.env.GIT_BIN || "git";
+// #69①（A1）：审批夹具的 expiresAt 不能写死年份，否则跨年后过期会让正向用例假红（2028 复发全红）。
+// 按当前 UTC 年 +1 动态生成未来日期，保持「未过期审批」语义不变。
+const NEXT_YEAR = new Date().getUTCFullYear() + 1;
+const FUTURE_END = `${NEXT_YEAR}-12-31`;
+const FUTURE_MID = `${NEXT_YEAR}-06-30`;
 let pass = 0;
 let total = 0;
 
@@ -82,6 +87,16 @@ function scaffold(name, opts = {}) {
   fs.copyFileSync(
     path.join(here, "check-experience-append-only.mjs"),
     path.join(d, "scripts", "check-experience-append-only.mjs")
+  );
+  // #65（A6）：check-scripts-fts 判定器与负测进入 trustFiles，夹具同样必须存在，
+  // 否则 gitShow(base:file) 返回 null 会被判定器 continue 跳过，负测形同虚设。
+  fs.copyFileSync(
+    path.join(here, "check-scripts-fts.mjs"),
+    path.join(d, "scripts", "check-scripts-fts.mjs")
+  );
+  fs.copyFileSync(
+    path.join(here, "check-scripts-fts.negative.mjs"),
+    path.join(d, "scripts", "check-scripts-fts.negative.mjs")
   );
   // 2026-12-07：deploy 脚本进入 trustFiles，夹具必须有，否则 gitShow(base:file) 返回 null 会跳过负测。
   fs.mkdirSync(path.join(d, "deploy"), { recursive: true });
@@ -335,7 +350,7 @@ runCase(
         files: ["deploy/scheduled-deploy.sh", "deploy/anchor-sync.sh"],
         approvedBy: "human",
         approvedAt: "2026-12-07",
-        expiresAt: "2027-12-31",
+        expiresAt: FUTURE_END,
       },
     ],
   }
@@ -377,7 +392,7 @@ runCase(
       files: ["scripts/check-diff-scope.mjs"],
       approvedBy: "human",
       approvedAt: "2026-11-23",
-      expiresAt: "2027-12-31",
+      expiresAt: FUTURE_END,
     },
   ];
   fs.writeFileSync(cfgPath, `${JSON.stringify(cfg, null, 2)}\n`, "utf8");
@@ -415,7 +430,7 @@ runCase(
         files: ["scripts/check-diff-scope.mjs", "scripts/check-diff-scope.negative.mjs"],
         approvedBy: "human",
         approvedAt: "2026-11-23",
-        expiresAt: "2027-12-31",
+        expiresAt: FUTURE_END,
       },
     ],
   });
@@ -776,7 +791,8 @@ runCase(
         files: [".github/workflows/security-audit.yml", "scripts/experience-index.mjs"],
         approvedBy: "human",
         approvedAt: "2026-12-10",
-        expiresAt: "2027-06-30",
+        // 该夹具原为 2027-06-30（半年期短审批），保持中期到期语义不变。
+        expiresAt: FUTURE_MID,
       },
     ],
   }
@@ -816,7 +832,7 @@ runCase(
         files: [".github/workflows/security-audit.yml", "scripts/check-audit-drift.mjs"],
         approvedBy: "human",
         approvedAt: "2026-12-30",
-        expiresAt: "2027-12-31",
+        expiresAt: FUTURE_END,
       },
     ],
   }
@@ -855,7 +871,61 @@ runCase(
         files: ["scripts/check-experience-append-only.mjs"],
         approvedBy: "human",
         approvedAt: "2026-12-31",
-        expiresAt: "2027-12-31",
+        expiresAt: FUTURE_END,
+      },
+    ],
+  }
+);
+
+// #65（A6，2027-01-01）：FTS 护栏判定器与负测进入 trustFiles，
+// 无审批改动必须被抓；有未过期基线审批时放行（与 #60/#67 用例同模式）。
+runCase(
+  "信任根负向：改 check-scripts-fts.mjs 无审批被抓",
+  (d) => {
+    fs.appendFileSync(path.join(d, "scripts", "check-scripts-fts.mjs"), "\n// injected\n", "utf8");
+  },
+  1,
+  "scripts/check-scripts-fts.mjs",
+  { noApproval: true }
+);
+
+runCase(
+  "信任根负向：改 check-scripts-fts.negative.mjs 无审批被抓",
+  (d) => {
+    fs.appendFileSync(
+      path.join(d, "scripts", "check-scripts-fts.negative.mjs"),
+      "\n// injected\n",
+      "utf8"
+    );
+  },
+  1,
+  "scripts/check-scripts-fts.negative.mjs",
+  { noApproval: true }
+);
+
+runCase(
+  "信任根正向：check-scripts-fts 判定器与负测有基线审批时改动放行",
+  (d) => {
+    fs.appendFileSync(
+      path.join(d, "scripts", "check-scripts-fts.mjs"),
+      "\n// pre-approved #65 gate change\n",
+      "utf8"
+    );
+    fs.appendFileSync(
+      path.join(d, "scripts", "check-scripts-fts.negative.mjs"),
+      "\n// pre-approved #65 negative change\n",
+      "utf8"
+    );
+  },
+  0,
+  null,
+  {
+    approval: [
+      {
+        files: ["scripts/check-scripts-fts.mjs", "scripts/check-scripts-fts.negative.mjs"],
+        approvedBy: "human",
+        approvedAt: "2027-01-01",
+        expiresAt: FUTURE_END,
       },
     ],
   }

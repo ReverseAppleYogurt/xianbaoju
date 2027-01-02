@@ -288,3 +288,126 @@ test("unsubscribe GET/POST 与 subscribe-confirm GET 限流桶打满返回 429 �
     assert.equal(g.__behaviorSubCalls, 1, `${item.label} 清桶后 stub 查库恰好 1 次`);
   }
 });
+
+// ---------------------------------------------------------------------------
+// ④ deploy/setup-server.sh：cron 安装模板与线上 /etc/cron.d/ 对齐（BUG 经验录 174 章 / #69④）。
+//    纯静态文本契约（CI Linux 与本地 Windows 通用，不依赖本机 bash）：
+//    - 主 cron.d 追加 backfillDetail / scheduled-deploy / validity-score，且 heredoc 为未引号 <<EOF，
+//      运行时变量必须以转义形态出现在源码，避免安装期被求值成空串；
+//    - prune-noimage 保持注释停用，活跃行正则匹配不到；
+//    - stats / digest / geoip 三个独立 cron.d 块与精确调度行、CRON_TZ 口径、日志 touch+chmod 600。
+// ---------------------------------------------------------------------------
+test("setup-server.sh：主 cron 补齐线上三条活跃任务、prune-noimage 保持停用、stats/digest/geoip 独立块与日志权限", () => {
+  const setup = fs.readFileSync(path.join(ROOT, "deploy/setup-server.sh"), "utf8");
+  const EOL = "\\r?\\n";
+
+  // --- 主 /etc/cron.d/xianbaoju 块（未引号 <<EOF，安装期展开 $APP_DIR） ---
+  const mainBlock = setup.match(
+    new RegExp(
+      `cat > /etc/cron\\.d/xianbaoju <<EOF${EOL}([\\s\\S]*?)${EOL}EOF${EOL}chmod 644 /etc/cron\\.d/xianbaoju`
+    )
+  )?.[1];
+  assert.ok(mainBlock, "必须存在 cat > /etc/cron.d/xianbaoju <<EOF ... EOF + chmod 644 块");
+  const mainLines = mainBlock.split(/\r?\n/);
+
+  const backfillLine = mainLines.find((l) => l.startsWith("30 4 * * * root TOK="));
+  assert.ok(backfillLine, "主 cron 必须含 04:30 backfillDetail 行");
+  assert.equal(
+    backfillLine,
+    String.raw`30 4 * * * root TOK=\$(grep -m1 '^WORKER_TOKEN=' $APP_DIR/.env.local | cut -d= -f2- | tr -d '"'); [ -n "\$TOK" ] && curl -s -m 280 -X POST http://127.0.0.1:3000/api/worker/run -H "x-worker-token: \$TOK" -H 'content-type: application/json' -d '{"backfillDetail":50}' >/dev/null 2>&1`,
+    "backfillDetail 行必须精确：TOK=\\$(grep ...) 与 \\$TOK 为转义形态（运行时求值），$APP_DIR 安装期展开"
+  );
+  assert.doesNotMatch(
+    mainBlock,
+    /(?<!\\)TOK=\$\(grep/,
+    "源码不得出现未转义 TOK=$(grep：未引号 heredoc 会在 setup 安装期就把 TOK 求值成空串"
+  );
+  assert.doesNotMatch(mainBlock, /(?<!\\)\$TOK/, "源码中运行时 $TOK 必须写成 \\$TOK");
+
+  assert.ok(
+    mainLines.includes(
+      "0 5 * * * root $APP_DIR/deploy/scheduled-deploy.sh >> /var/log/xianbaoju-scheduled-deploy.log 2>&1"
+    ),
+    "主 cron 必须含 05:00 scheduled-deploy.sh 精确行"
+  );
+  assert.ok(
+    mainLines.includes(
+      "30 5 * * * root $APP_DIR/deploy/validity-score-cron.sh >> /var/log/xianbaoju-validity.log 2>&1"
+    ),
+    "主 cron 必须含 05:30 validity-score-cron.sh 精确行"
+  );
+
+  // prune-noimage：只允许注释停用形态，活跃行正则（不区分是否带 root/APP_DIR 等变体）必须匹配不到
+  assert.ok(
+    mainLines.includes("# P0-STOP-20261211（主动停用，勿启用）：0 4 prune-noimage"),
+    "必须保留 P0-STOP-20261211 停用注释行"
+  );
+  assert.ok(
+    mainLines.includes(
+      "# 0 4 * * * root $APP_DIR/deploy/prune-noimage-cron.sh >> /var/log/xianbaoju-prune.log 2>&1"
+    ),
+    "prune-noimage 必须保持注释停用行"
+  );
+  const activeLines = mainLines.filter((l) => l.trim() !== "" && !l.trimStart().startsWith("#"));
+  assert.equal(
+    activeLines.some((l) => /\b0 4 \* \* \*\s+.*prune-noimage-cron\.sh/.test(l)),
+    false,
+    "prune-noimage 绝不能是主 cron 的活跃行"
+  );
+  assert.doesNotMatch(
+    setup,
+    /^\s*0 4 \* \* \*\s+root\s+\S*prune-noimage-cron\.sh/m,
+    "setup-server.sh 任何位置都不得存在 prune-noimage 活跃调度行"
+  );
+
+  // --- 三个独立 cron.d 块：沿用 CRON_TZ=Asia/Shanghai 范式（geoip 按线上原文无 CRON_TZ，UTC） ---
+  const expectBlock = (name: string, schedule: string, log: string, withTz: boolean) => {
+    const scheduleRe = schedule.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const re = new RegExp(
+      `cat > /etc/cron\\.d/${name} <<EOF_CRON${EOL}` +
+        `SHELL=/bin/bash${EOL}` +
+        `PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin${EOL}` +
+        (withTz ? `CRON_TZ=Asia/Shanghai${EOL}` : "") +
+        `${scheduleRe}${EOL}` +
+        `EOF_CRON${EOL}` +
+        `chmod 644 /etc/cron\\.d/${name}`
+    );
+    assert.match(
+      setup,
+      re,
+      `/etc/cron.d/${name} 必须存在且精确匹配调度行 ${schedule}（withTz=${withTz}）`
+    );
+    assert.ok(setup.includes(log), `日志 ${log} 必须出现在安装模板`);
+  };
+
+  expectBlock(
+    "xianbaoju-stats",
+    String.raw`10 3 * * * root $APP_DIR/deploy/stats-cron.sh >> /var/log/xianbaoju-stats.log 2>&1`,
+    "/var/log/xianbaoju-stats.log",
+    true
+  );
+  expectBlock(
+    "xianbaoju-digest",
+    String.raw`0 8 * * * root $APP_DIR/deploy/digest-cron.sh >> /var/log/xianbaoju-digest.log 2>&1`,
+    "/var/log/xianbaoju-digest.log",
+    true
+  );
+  expectBlock(
+    "xianbaoju-geoip",
+    String.raw`0 4 1 * * root /usr/local/sbin/xianbaoju-geoip-update.sh >> /var/log/nginx/xianbaoju-geoip-update.log 2>&1`,
+    "/var/log/nginx/xianbaoju-geoip-update.log",
+    false
+  );
+
+  // --- stats / digest 日志先建 0600 文件（沿用现有 touch + chmod 600 范式） ---
+  for (const name of ["stats", "digest"]) {
+    const logPath = `/var/log/xianbaoju-${name}.log`;
+    assert.match(
+      setup,
+      new RegExp(
+        `touch ${logPath.replace(/\./g, "\\.")}${EOL}chmod 600 ${logPath.replace(/\./g, "\\.")}`
+      ),
+      `${logPath} 必须紧跟 touch -> chmod 600`
+    );
+  }
+});

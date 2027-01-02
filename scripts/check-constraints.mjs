@@ -72,13 +72,20 @@ function loadBaseConfig(base) {
     throw new Error(`无法读取基线 constraints.json (${base}): ${err.message}`);
   }
 }
-/** 测试列表是信任根：基线没有 package.json 时跳过（老仓库/影子夹具兼容）。 */
-function loadBaseTestScript(base) {
+/**
+ * 测试列表是信任根：基线没有 package.json 时跳过（老仓库/影子夹具兼容）。
+ * 2027-01-01（A4/#69⑤）：同时读取 scripts.test 与 scripts.pretest，两者都是
+ * 信任根（pretest 漏检会绕过 #62 基线检查，且覆盖清单依赖 pretest）。
+ */
+function loadBaseTestScripts(base) {
   try {
     const pkg = JSON.parse(git(["show", `${base}:package.json`]));
-    return typeof pkg.scripts?.test === "string" ? pkg.scripts.test : null;
+    return {
+      test: typeof pkg.scripts?.test === "string" ? pkg.scripts.test : null,
+      pretest: typeof pkg.scripts?.pretest === "string" ? pkg.scripts.pretest : null,
+    };
   } catch {
-    return null;
+    return { test: null, pretest: null };
   }
 }
 /** 递归按 key 排序后再序列化：replacer 数组只对顶层有效，对象数组会被退化成 [{},{}]。 */
@@ -95,26 +102,33 @@ function canonical(value) {
   return JSON.stringify(norm(value));
 }
 /** 信任根基线检查：rules 全等、writeAllow 未新增、forbidden 未削弱、mustExist 未删。 */
-function trustRootViolations(baseCfg, baseTestScript) {
+function trustRootViolations(baseCfg, baseTestScripts) {
   const cur = JSON.parse(readFileSync(CONFIG_PATH, "utf8"));
   const errs = [];
-  if (baseTestScript !== null) {
-    let currentTestScript = null;
+  const baseTestsByField = baseTestScripts ?? {};
+  if (baseTestsByField.test !== null || baseTestsByField.pretest !== null) {
+    let currentScripts = null;
     try {
-      currentTestScript = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).scripts
-        ?.test;
+      currentScripts = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")).scripts ?? null;
     } catch {
-      currentTestScript = null;
+      currentScripts = null;
     }
-    // 2026-12-31（#62，人类批准 trustRootApprovals）：scripts.test 改为「只禁删减、允许新增」。
-    const baseTests = baseTestScript.match(/tests\/[\w.@/-]*\.test\.ts/g) ?? [];
-    const currentTests =
-      typeof currentTestScript === "string"
-        ? (currentTestScript.match(/tests\/[\w.@/-]*\.test\.ts/g) ?? [])
-        : [];
-    const removed = baseTests.filter((t) => !currentTests.includes(t));
-    if (removed.length > 0)
-      errs.push(`package.json scripts.test 测试列表被删减：${removed.join(", ")}`);
+    // 2026-12-31（#62，人类批准 trustRootApprovals）：scripts.test 改为「只禁删减、允许新增」；
+    // 2027-01-01（A4/#69⑤）：scripts.pretest 同样按「只禁删减、允许新增」比对，
+    // 两字段各自与自身基线比对，互不混算，避免跨字段同名测试重复或误报。
+    for (const field of ["test", "pretest"]) {
+      const baseScript = baseTestsByField[field];
+      if (typeof baseScript !== "string") continue;
+      const currentScript = currentScripts?.[field];
+      const baseTests = baseScript.match(/tests\/[\w.@/-]*\.test\.ts/g) ?? [];
+      const currentTests =
+        typeof currentScript === "string"
+          ? (currentScript.match(/tests\/[\w.@/-]*\.test\.ts/g) ?? [])
+          : [];
+      const removed = baseTests.filter((t) => !currentTests.includes(t));
+      if (removed.length > 0)
+        errs.push(`package.json scripts.${field} 测试列表被删减：${removed.join(", ")}`);
+    }
   }
   const baseRules = baseCfg.rules ?? [];
   const curRules = cur.rules ?? [];
@@ -447,7 +461,7 @@ function main() {
         trustRoot = {
           enabled: true,
           base,
-          violations: trustRootViolations(loadBaseConfig(base), loadBaseTestScript(base)),
+          violations: trustRootViolations(loadBaseConfig(base), loadBaseTestScripts(base)),
         };
       }
     } catch (err) {

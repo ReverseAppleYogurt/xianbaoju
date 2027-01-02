@@ -285,6 +285,9 @@ function trustRootViolations(base, config, writable, forbidden) {
     "scripts/check-audit-drift.negative.mjs",
     // #67（2026-12-31 人类批准）：经验文档 append-only 判定器纳入逐字比对。
     "scripts/check-experience-append-only.mjs",
+    // #65（2027-01-01 人类批准 A6）：FTS 护栏判定器与负测纳入逐字比对。
+    "scripts/check-scripts-fts.mjs",
+    "scripts/check-scripts-fts.negative.mjs",
   ];
   for (const file of trustFiles) {
     const before = gitShow(`${base}:${file}`);

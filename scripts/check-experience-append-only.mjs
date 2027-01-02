@@ -18,7 +18,9 @@
  * 5) ci-suggestions：base 的 `## #N` 编号集合必须是 head 集合的子集。
  *
  * 实现说明：生产路径的删除行集合取自 `git diff --no-color -U0 <base> <head> -- <file>` 的
- * 删除行（- 前缀行，排除 --- 头）；git 调用全部用 execFileSync 数组参数（防注入），并统一
+ * hunk 内删除行（parseUnifiedDiffDeleted：仅在 `@@` hunk 内收集 `-` 开头行，hunk 外文件头
+ * 一律不算，`--` 开头正文行输出为 `---foo` 也不被误当文件头——修 ci-suggestions #69②）；
+ * git 调用全部用 execFileSync 数组参数（防注入），并统一
  * core.quotepath=false（中文路径不被八进制转义）。self-test 不依赖 git，用内置纯文本
  * LCS diff（diffDeletedLines）对合成文本算删除行，两者语义一致（同一行集合定义）。
  *
@@ -42,8 +44,8 @@ const MAX_BUFFER = 64 * 1024 * 1024;
 
 // 受保护的经验真值文档（append-only 集合）
 const PROTECTED_FILES = ["docs/BUG经验录.md", "docs/ci-suggestions.md"];
-// 章标题：`## 第166章、` / `## 十六、` 等中文数字章号（check-docs-structure 同族语法）
-const CHAPTER_RE = /^##\s+(?:第)?([一二三四五六七八九十百零]+)(?:章|、)\s*(.*)$/;
+// 章标题：`## 第166章、` / `## 十六、` / `## 109、`（#70：兼容阿拉伯数字章号）
+const CHAPTER_RE = /^##\s+(?:第)?([一二三四五六七八九十百零]+|\d+)(?:章|、)\s*(.*)$/;
 // 小节标题：`### 164.1[c] `（check-docs-structure 同口径；重编号免声明，整章丢失仍被规则 3 拦）
 const SECTION_RE = /^###\s+\d+\.\d+[a-z]?\s/;
 // 建议标题：`## #67 xxx`
@@ -58,9 +60,11 @@ const headIdx = argv.indexOf("--head");
 const headArg = headIdx >= 0 ? argv[headIdx + 1] || "HEAD" : "HEAD";
 
 const cnDigit = { 零: 0, 一: 1, 二: 2, 三: 3, 四: 4, 五: 5, 六: 6, 七: 7, 八: 8, 九: 9 };
-// 中文数字转阿拉伯：支持 0-999（含 百/十/零），非法串返回 -1（逻辑与 check-docs-structure.mjs 一致）
+// 中文数字转阿拉伯：支持 0-999（含 百/十/零），非法串返回 -1（逻辑与 check-docs-structure.mjs 一致）；
+// #70：纯阿拉伯数字串直接返回 Number(s)（`## 109、` 视为章标题）。
 const cnToArabic = (s) => {
   if (typeof s !== "string" || !s) return -1;
+  if (/^\d+$/.test(s)) return Number(s);
   let section = 0;
   let number = 0;
   for (const ch of s) {
@@ -150,13 +154,35 @@ function diffDeletedLines(baseText, headText) {
   return deleted;
 }
 
-/** 生产路径：git diff -U0 的删除行集合（去掉 - 前缀，排除 --- 文件头）。 */
+/**
+ * 纯函数：解析 unified diff 文本 → 删除行数组（去掉行首单个 `-`）。
+ * hunk 感知（修 #69② fail-open）：`@@` 进入/重置 hunk 状态，`diff --git ` 退出 hunk 状态；
+ * 仅在 hunk 内收集以单个 `-` 开头的行并 slice(1)。hunk 之前的文件头（diff --git / index /
+ * --- a/x / +++ b/x）一律不算删除行；hunk 内删除行即使输出为 `---foo`（原内容 `--foo`）或
+ * `--- a/x` 也是删除行，必须捕获。
+ */
+function parseUnifiedDiffDeleted(text) {
+  const out = [];
+  let inHunk = false;
+  for (const line of String(text).split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) {
+      inHunk = false;
+      continue;
+    }
+    if (line.startsWith("@@")) {
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk) continue;
+    if (line.startsWith("-")) out.push(line.slice(1));
+  }
+  return out;
+}
+
+/** 生产路径：git diff -U0 的删除行集合（hunk 感知解析，见 parseUnifiedDiffDeleted）。 */
 function gitDiffDeleted(base, head, filePath) {
   const text = git(["diff", "--no-color", "-U0", base, head, "--", filePath]);
-  return String(text)
-    .split(/\r?\n/)
-    .filter((line) => line.startsWith("-") && !line.startsWith("---"))
-    .map((line) => line.slice(1));
+  return parseUnifiedDiffDeleted(text);
 }
 
 const shortLine = (line) => (line.length > 40 ? `${line.slice(0, 37)}...` : line);
@@ -376,6 +402,75 @@ function runSelfTest() {
     BUG,
     `## 第一百六十六章、${ch166}\n### 166.1 甲\nbody166\n`,
     `## 第一百六十五章、旧章A\nbody165\n`,
+    0,
+    true
+  );
+
+  // 纯解析函数回归（#69②）：文件头 `--- a/...` 与 hunk 内删除行 `---foo`（原文 `--foo`）、
+  // `--- a/x` 必须区分：文件头不算删除行，hunk 内 `-` 开头行必须捕获并去掉单个 `-`。
+  {
+    const label = "PURE parseUnifiedDiffDeleted 保留 -- 开头删除行（#69②）";
+    const diff = [
+      "diff --git a/docs/BUG经验录.md b/docs/BUG经验录.md",
+      "index 1111111..2222222 100644",
+      "--- a/docs/BUG经验录.md",
+      "+++ b/docs/BUG经验录.md",
+      "@@ -1,2 +1,1 @@",
+      "-## 第一章、A",
+      "---foo",
+      "@@ -9,1 +8,0 @@",
+      "--- a/x",
+      "",
+    ].join("\n");
+    const got = parseUnifiedDiffDeleted(diff);
+    const want = ["## 第一章、A", "--foo", "-- a/x"];
+    const hit = JSON.stringify(got) === JSON.stringify(want);
+    cases.push({ label, hit, result: { got, want } });
+    console.log(
+      `${hit ? "OK  " : "FAIL"} ${label}（期望 ['## 第一章、A','--foo','-- a/x']，实际 ${JSON.stringify(got)}）`
+    );
+    if (!hit) console.log(`     got: ${JSON.stringify(got)} | want: ${JSON.stringify(want)}`);
+  }
+  // BAD（端到端，走 parseUnifiedDiffDeleted 删除行集合）：删 `--` 开头正文行且未声明 → FAIL
+  {
+    const label = "BAD 删 -- 开头正文行未声明（#69②）";
+    const baseText = "## 第一章、A\nline1\n--foo\nline2\n";
+    const headText = "## 第一章、A\nline1\nline2\n";
+    const deleted = parseUnifiedDiffDeleted(
+      [
+        "diff --git a/docs/BUG经验录.md b/docs/BUG经验录.md",
+        "--- a/docs/BUG经验录.md",
+        "+++ b/docs/BUG经验录.md",
+        "@@ -2,2 +2,1 @@",
+        "---foo",
+        "",
+      ].join("\n")
+    );
+    const r = evaluateFile({ path: BUG, baseText, headText, declared: 0, deleted });
+    const hit = r.ok !== true;
+    cases.push({ label, hit, result: r });
+    console.log(`${hit ? "OK  " : "FAIL"} ${label}（期望FAIL，实际${r.ok ? "PASS" : "FAIL"}）`);
+    if (!hit)
+      console.log(
+        `     deleted: ${JSON.stringify(deleted)} issues: ${r.issues.join(" | ") || "（无）"}`
+      );
+  }
+  // GOOD（#70）：阿拉伯数字章号 109 重编号为中文数字 一百八十五（仅标题行变化、标题文本不变）
+  // → 视为标题豁免，非标题删除 0 → PASS
+  add(
+    "GOOD 章标题 109→一百八十五 重编号免声明（#70）",
+    BUG,
+    "## 109、T\nbody109\n",
+    "## 一百八十五、T\nbody109\n",
+    0,
+    false
+  );
+  // BAD（#70）：阿拉伯数字章号整章丢失（标题文本消失）仍被规则 3 拦截
+  add(
+    "BAD 阿拉伯数字章号整章丢失（#70）",
+    BUG,
+    `## 第一百八十五章、旧章A\nbody185\n## 109、${ch166}\nbody109\n`,
+    "## 第一百八十五章、旧章A\nbody185\n",
     0,
     true
   );

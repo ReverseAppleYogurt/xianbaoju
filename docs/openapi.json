@@ -50,6 +50,7 @@
     "/api/rank": {
       "get": {
         "summary": "排行",
+        "description": "window 缺省默认 1h；提供但不在 1h/3h/6h 白名单（含空串）返回 400 明确错误，不再静默回退。响应统一 Cache-Control: no-store。",
         "parameters": [
           { "name": "window", "in": "query", "schema": { "enum": ["1h", "3h", "6h"] } }
         ],
@@ -59,6 +60,24 @@
             "content": {
               "application/json": {
                 "schema": { "$ref": "#/components/schemas/RankResponse" }
+              }
+            }
+          },
+          "400": {
+            "description": "非法 window（error=invalid window，allowed=[1h,3h,6h]，不含 items）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": ["error", "allowed"],
+                  "properties": {
+                    "error": { "type": "string" },
+                    "allowed": {
+                      "type": "array",
+                      "items": { "type": "string", "enum": ["1h", "3h", "6h"] }
+                    }
+                  }
+                }
               }
             }
           }

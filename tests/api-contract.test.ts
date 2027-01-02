@@ -244,11 +244,40 @@ test("GET /api/rank?window=3h 符合 RankResponse schema", async () => {
   assert.equal(data.window, "3h");
 });
 
-test("GET /api/rank?window=xx 回退到 1h", async () => {
-  const res = await get("/api/rank?window=xx");
+test("GET /api/rank 缺省 window 默认 1h 且符合 RankResponse schema", async () => {
+  const res = await get("/api/rank");
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get("cache-control") ?? "", /no-store/);
   const data = await res.json();
   validate("RankResponse", data);
   assert.equal(data.window, "1h");
+});
+
+test("GET /api/rank?window=6h 符合 RankResponse schema", async () => {
+  const res = await get("/api/rank?window=6h");
+  assert.equal(res.status, 200);
+  const data = await res.json();
+  validate("RankResponse", data);
+  assert.equal(data.window, "6h");
+});
+
+test("GET /api/rank 非法 window 返回 400 明确错误（不回退 1h）", async () => {
+  // 白名单 1h/3h/6h；参数存在但非法（xx / 24h / 空串）一律 400，响应不得含 items
+  for (const bad of ["xx", "24h", ""]) {
+    const res = await get(`/api/rank?window=${encodeURIComponent(bad)}`);
+    assert.equal(res.status, 400, `window=${JSON.stringify(bad)} 应返回 400`);
+    assert.match(res.headers.get("cache-control") ?? "", /no-store/);
+    const data = (await res.json()) as {
+      error?: unknown;
+      allowed?: unknown;
+      items?: unknown;
+      window?: unknown;
+    };
+    assert.equal(data.error, "invalid window");
+    assert.deepEqual(data.allowed, ["1h", "3h", "6h"]);
+    assert.equal(data.items, undefined, "400 响应不得含 items");
+    assert.equal(data.window, undefined, "400 响应不得回退 window");
+  }
 });
 
 test("GET /api/suggest 符合 SuggestResponse schema", async () => {

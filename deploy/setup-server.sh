@@ -230,6 +230,10 @@ touch /var/log/xianbaoju-low-price-digest.log
 chmod 600 /var/log/xianbaoju-low-price-digest.log
 touch /var/log/xianbaoju-official-top-digest.log
 chmod 600 /var/log/xianbaoju-official-top-digest.log
+touch /var/log/xianbaoju-stats.log
+chmod 600 /var/log/xianbaoju-stats.log
+touch /var/log/xianbaoju-digest.log
+chmod 600 /var/log/xianbaoju-digest.log
 chmod +x "$APP_DIR"/deploy/*.sh
 # CD 降权 P0：root-only 信任根目录与 HMAC 密钥占位。密钥值由 GitHub Secret 对应的
 # 安装流程写入，仓库与脚本都不保存明文；空文件会让 scheduled-deploy.sh fail-closed。
@@ -262,6 +266,15 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 * * * * * root ALLOW_REBOOT=1 $APP_DIR/deploy/self-heal.sh >> /var/log/xianbaoju-self-heal.log 2>&1
 # 完整性：每 10 分钟只读比对源码/nginx/DB，差异只报告不删除
 */10 * * * * root $APP_DIR/deploy/integrity-baseline.sh check >> /var/log/xianbaoju-integrity.log 2>&1
+# 详情回填：每日 04:30 全量补全详情（worker API；TOK 运行时从 .env.local 读取，不写进 crontab）
+# 本 heredoc 未加引号：运行时变量一律以 \$ 转义，避免安装期被展开成空串
+30 4 * * * root TOK=\$(grep -m1 '^WORKER_TOKEN=' $APP_DIR/.env.local | cut -d= -f2- | tr -d '"'); [ -n "\$TOK" ] && curl -s -m 280 -X POST http://127.0.0.1:3000/api/worker/run -H "x-worker-token: \$TOK" -H 'content-type: application/json' -d '{"backfillDetail":50}' >/dev/null 2>&1
+# 定时部署：每日 05:00 检查 CD 包并发布
+0 5 * * * root $APP_DIR/deploy/scheduled-deploy.sh >> /var/log/xianbaoju-scheduled-deploy.log 2>&1
+# 有效性评分：每日 05:30 重算活动/信息有效性分数
+30 5 * * * root $APP_DIR/deploy/validity-score-cron.sh >> /var/log/xianbaoju-validity.log 2>&1
+# P0-STOP-20261211（主动停用，勿启用）：0 4 prune-noimage
+# 0 4 * * * root $APP_DIR/deploy/prune-noimage-cron.sh >> /var/log/xianbaoju-prune.log 2>&1
 EOF
 chmod 644 /etc/cron.d/xianbaoju
 # 过期活动清理独立 cron.d：每日 03:20（UTC+8），只删 is_active=1 且超保留期的行。
@@ -310,6 +323,29 @@ CRON_TZ=Asia/Shanghai
 0 7 * * * root $APP_DIR/deploy/official-top-digest-cron.sh >> /var/log/xianbaoju-official-top-digest.log 2>&1
 EOF_CRON
 chmod 644 /etc/cron.d/xianbaoju-official-top-digest
+# 统计快照独立 cron.d：每日 03:10（UTC+8）；与线上一致，脚本内部从 .env.local 映射路径。
+cat > /etc/cron.d/xianbaoju-stats <<EOF_CRON
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+CRON_TZ=Asia/Shanghai
+10 3 * * * root $APP_DIR/deploy/stats-cron.sh >> /var/log/xianbaoju-stats.log 2>&1
+EOF_CRON
+chmod 644 /etc/cron.d/xianbaoju-stats
+# 每日摘要独立 cron.d：每日 08:00（UTC+8）。
+cat > /etc/cron.d/xianbaoju-digest <<EOF_CRON
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+CRON_TZ=Asia/Shanghai
+0 8 * * * root $APP_DIR/deploy/digest-cron.sh >> /var/log/xianbaoju-digest.log 2>&1
+EOF_CRON
+chmod 644 /etc/cron.d/xianbaoju-digest
+# GeoIP 库更新独立 cron.d：每月 1 日 04:00（UTC，与线上原文一致，不设 CRON_TZ）。
+cat > /etc/cron.d/xianbaoju-geoip <<EOF_CRON
+SHELL=/bin/bash
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+0 4 1 * * root /usr/local/sbin/xianbaoju-geoip-update.sh >> /var/log/nginx/xianbaoju-geoip-update.log 2>&1
+EOF_CRON
+chmod 644 /etc/cron.d/xianbaoju-geoip
 # 出站闸门的 @reboot 持久化：egress-guard.sh check 把 cron.d 的 PATH/SHELL/@reboot
 # 三项列为必检。历史上靠手工安装，重装新机必然缺这项导致部署验收 FAIL（2026-11-17 扫描 H3）。
 # cron 不继承 /etc/crontab 的 PATH，必须显式写全 /usr/sbin（ip/docker/iptables 在此）。

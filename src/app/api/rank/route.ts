@@ -17,8 +17,16 @@ export async function GET(req: NextRequest) {
     );
   }
 
-  const raw = req.nextUrl.searchParams.get("window") ?? "1h";
-  const window: RankWindow = raw === "3h" || raw === "6h" ? raw : "1h";
+  // 缺省 window 默认 1h；参数存在但不在白名单（含空串）一律 400，
+  // 与页面路由 /rank/[window]（非法 404）及 stat-collect 白名单口径一致，不再静默归一
+  const raw = req.nextUrl.searchParams.get("window");
+  if (raw !== null && raw !== "1h" && raw !== "3h" && raw !== "6h") {
+    return NextResponse.json(
+      { error: "invalid window", allowed: ["1h", "3h", "6h"] },
+      { status: 400, headers: { "Cache-Control": "no-store" } }
+    );
+  }
+  const window: RankWindow = raw ?? "1h";
   // cjx8 数据保护：/api/rank 是机读出口；页面热榜（rankPosts 默认）不受影响
   const items = await rankPosts(window, { excludeCjx8: true });
   return NextResponse.json({ window, items }, { headers: { "Cache-Control": "no-store" } });

@@ -67,6 +67,12 @@ for (let i = 0; i < bugLines.length; i++) {
     currentChapter = n;
     continue;
   }
+  // #70 fail-closed：章级标题但章号写成阿拉伯数字（`## 109、` / `## 109. xxx` / `## 第109章`）
+  // ——旧实现只匹配中文数字章号会把这类非法标题静默忽略，此处显式报错。
+  if (/^##\s+(?:第)?\d+\s*(?:[章、]|\.)/.test(line)) {
+    chapterIssues.push(`L${i + 1} 章号须用中文数字（发现「${line.slice(0, 24)}」）`);
+    continue;
+  }
   const sub = line.match(/^###\s+(\d+)\.(\d+)([a-z]?)\s/);
   if (sub) {
     const parent = Number(sub[1]);
