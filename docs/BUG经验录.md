@@ -9091,3 +9091,39 @@ Validator 独立扫描在 rankPosts 之外发现同款旧病：`rankDeals`（`de
 - 判据 2：修复源码若与既有源码契约测试冲突（如 `/api/rank`），宁可回退并登记人类决策，也不得删改既有断言取绿；必要时采用「保留旧读法 + 新增变量走新读法」的兼容实现（如 stats-cron 保留 awk | tr -d '\r'）。
 - 判据 3：官方爬虫白名单以官方 JSON 清单为准，不凭印象加整段云厂商 CIDR；DuckDuckBot 486 条 /32 仅按实测命中最小补段，Applebot 24 段全属 Apple 自有 17/8。
 - 判据 4：新增护栏必须附可证伪变异；Validator 曾发现「纯删断言不会让测试变红」与「status: 0 数值缺断言」两处弱锚，已通过反向断言/夹具失效变异区分承重断言。
+
+## 一百八十六、信任根护栏获批落地与 /api/rank 400 契约变更：两步式审批、负测弱锚整改与并发重定基（2027-01-02 用户「按建议全速推进」→「记录经验」）
+
+### 186.1 范围与两步式审批落地
+- 上轮审批草案（`artifacts/backlog-all-20270101/approval-drafts.md`）经人类「按建议全速推进」批准后，按「审批先行」两步式推进：先由 `push-approval.mjs` 仅改 `constraints.json` 的 `agentPathScope.trustRootApprovals` 推送 **`d9e16a9`**（新增 2 条审批：护栏 A1/A2/A3/A4/A6/#70 + B1 `/api/rank` 契约授权；审批条目与判定器改动不同提交，禁止自批）；再在干净 worktree `xbj-backlog-all-20270101` 完成 13 文件实现，CAS 推 **`9a3cc4c`**（+13 文件，base `264795c`）。
+- 推送前并发会话已把远端从 `5c8f867` 推到 `264795c`（6 个提交：访客执行证明、交互真人 UV 口径、首页站长验证 meta 等，共 22 文件）。`cmp-remote` 的 diff-tree 证实与本轮 13 文件零重叠 → 备份 13 文件 → `reset --hard origin/master` → 拷回 → 新基线全量静态 16 项 0 退出 + `npm test` 1403/1403 + `check-guards` 22 护栏 PASS → 才推（不在旧基线绿灯上放行）。
+- 契约：`artifacts/agent-tasks/adopt-20270101/` 10 份（5 Coder + 5 Validator），`validate-agent-task.mjs --dir` failed=0；证据 `20261012125003/artifacts/adopt-20270101/`（push-approval.log、impl-commit.json、test-full-264795c.log、check-guards-264795c.log 等）。
+
+### 186.2 信任根护栏落地（A1/A2/A4/A6/#70）
+- **A1**（#69①）：`scripts/check-diff-scope.negative.mjs` 6 处审批夹具 `expiresAt` 硬编码 `2027-12-31`/`2027-06-30` 改为按当前 UTC 年+1 动态生成（`NEXT_YEAR`/`FUTURE_END`/`FUTURE_MID`），消除 2028 跨年全红的时间炸弹；负测 57/57。
+- **A2**（#69②）：`scripts/check-experience-append-only.mjs` 新增 hunk 感知纯函数 `parseUnifiedDiffDeleted`，修复「被删行内容以 `--` 开头时 diff 行为 `---...` 被 `startsWith("---")` 当文件头滤掉」的 fail-open；`@@` 重置 hunk、`diff --git` 退出 hunk；self-test 10→14 例（`--foo`/`-- a/x` 纯解析 + 端到端 BAD/GOOD）。
+- **#70**：同一 `CHAPTER_RE` 兼容阿拉伯数字章号 + `cnToArabic` 纯数字分支；`scripts/check-docs-structure.mjs` 的 `buglog-chapters` 对 `^##\s+(?:第)?\d+\s*[章、]` 非中文章号标题 fail-closed（不再静默忽略）；负测新增第 7 例。
+- **A4**（#69⑤）：`scripts/check-constraints.mjs` 把 #62 的「只禁删减、允许新增」测试清单信任根从 `scripts.test` 扩到 `scripts.pretest`（双列表分别校验、报错可区分、基线缺字段兼容跳过）；`check-constraints.negative.mjs` 21/21（pretest 删减被抓 / 新增放行）。
+- **A6**（#65）：`scripts/check-diff-scope.mjs` 的 `trustFiles` 纳入 `scripts/check-scripts-fts.mjs` 与 `.negative.mjs`；负测 `scaffold()` 同步把两文件复制进夹具（否则 `gitShow(base:file)` 为 null 被跳过、负测形同虚设），新增「无审批修改 FAIL / 有审批放行」用例。
+
+### 186.3 A3 setup-server cron 对齐与静态契约
+- `deploy/setup-server.sh` 主 `/etc/cron.d/xianbaoju` 补齐线上三条活跃任务：`30 4` backfillDetail:50（heredoc 内 `\$(grep ...)`/`\$TOK` 正确转义，确保写入 cron 的是运行时求值而非安装期展开）、`0 5` scheduled-deploy.sh、`30 5` validity-score-cron.sh；`prune-noimage` 保持 `# P0-STOP-20261211` 注释停用。
+- 新增 3 个独立 cron.d 块（沿用 `cat > ... <<EOF_CRON` + `chmod 644` + CRON_TZ=Asia/Shanghai）：`xianbaoju-stats`（10 3）、`xianbaoju-digest`（0 8）、`xianbaoju-geoip`（0 4 1，UTC），并补 stats/digest 日志 touch+chmod 600。
+- `tests/behavior-hardening.test.ts` 新增 4 条纯静态源码契约（不依赖本机 bash）：精确调度行、heredoc 转义形态、prune-noimage 无活跃行、日志 chmod；`bash -n` 0，Validator 用 bash 模拟展开实证运行时 `$TOK` 未被求值。
+
+### 186.4 B1 /api/rank 非法 window 400 契约变更
+- 人类批准方案②后推翻上轮 185.3 的「保持 200 回退 1h」：`src/app/api/rank/route.ts` 缺省 window 仍默认 `1h`，提供但不在 `1h/3h/6h` 白名单（含 `xx`/`24h`/空串）返回 400 `{error:"invalid window",allowed:["1h","3h","6h"]}`（无 items、`Cache-Control: no-store`）；限流与 excludeCjx8 保护不变。
+- 同步 `tests/api-contract.test.ts`（旧「回退 1h」用例改 400 + 缺省/3h/6h/24h/空串覆盖）与 `docs/质量检查.md` 口径，并补 `docs/openapi.json` 的 `/api/rank` 400 响应文档（Validator 建议项）。`api-contract.test.ts` 属 CI `verify --full` contract 步骤（依赖 build），本地以 tsc + next dev 探针实测 200/400 行为佐证。
+
+### 186.5 Validator 证伪与负测弱锚整改
+- 5 位独立 Validator 分头校验（diff-scope/constraints、append-only/docs、negative、rank、setup-cron），全部变异证伪并逐字节恢复（SHA256 对照）。
+- **Validator V2 首轮 verdict=fail 抓出真实弱锚**：`scripts/check-docs-structure.negative.mjs` 的命中判定是 `out.includes("\"id\": ...") && out.includes('"ok": false')` 两个独立子串——`id` 行恒存在、`ok:false` 可被无关 row（本地环境 `artifact-refs` 128 处历史缺失）满足，且第 5 例 mkdir `artifacts/` 未清理污染后续用例；导致删掉 `check-docs-structure.mjs` 的 #70 生产检查分支（M3）后负测仍假绿。
+- 整改：`run()` 解析 checker `--json` 输出，断言 `rows.find(r=>r.id===expectId)?.ok === false`；每个用例独立临时根目录并在用例后清理；整改后复审 M3' 变异确认第 7 例变红、第 6 例仍 PASS 才判 pass。
+
+### 186.6 可迁移判据
+1. 信任根变更「两步式」：人类批准后先单提交审批条目（`constraints.json`），判定器/被保护文件另提交，禁止同提交自批；审批落库后再实现，CI 的信任根审批校验才会认。
+2. 负测夹具日期禁写年份常量（2028 时间炸弹）；用「当前 UTC 年+1」动态生成并保持语义。
+3. 门禁负测判「是否命中」禁对 JSON/stdout 做独立子串匹配——带 id 的行恒存在、失败标志可能来自别的 row；必须解析结构化输出并锚到 `id` 对应 `ok`；多用例共享临时目录会互相污染（一个用例创建 `artifacts/` 就能让后续 `artifact-refs` 判断翻转）。
+4. 把判定器加入 `trustFiles` 时，必须同时在负测 scaffold 里复制该文件，否则 `gitShow(base:file)` 为 null 被跳过、负测空转。
+5. 并发推进基线上重定基：先 diff-tree 确认零重叠 → 备份改动文件 → `reset --hard origin/master` → 拷回 → 在新基线重跑全部静态/负测/`npm test`/`check-guards` 再 CAS 推送，不凭旧基线绿灯放行。
+6. 既有契约断言与已批准需求冲突时，按人类授权同步更新契约断言与文档（B1），并把口径变化写进经验章，而不是悄悄放宽。

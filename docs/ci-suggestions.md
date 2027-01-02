@@ -1084,3 +1084,12 @@
 - 建议约束：① `check-docs-structure.mjs` 的 `buglog-chapters` 对 `^##\s+\d+[、.章]` 的章级标题直接 FAIL（报「章号须用中文数字」），不得静默忽略；② `check-experience-append-only.mjs` 的 `CHAPTER_RE` 兼容阿拉伯数字章号（或在 issue 中单列而非当作非标题删除），并对历史误写标题的修正给出明确指引（`AppendOnly-Allow` 或豁免）；③ 推送脚本的章号拼接函数不得把 >=100 的数字回退为阿拉伯数字，补单测锁死 185 等边界（本条属工作区临时脚本，建议同类判据写进经验章）。
 - 豁免风险：低；①② 为既有门禁补严（fail-closed），③ 为提交前脚本自测。
 - **当前状态**：2027-01-01 已由修正提交 `eaad95c`（仅改 6 行标题 `109→一百八十五`/`109.x→185.x` + 索引重生，`buglog-chapters` 175 章唯一递增、`buglog-subsections` OK）恢复文档结构；本建议单待人类决定是否改 `scripts/check-*.mjs`（属信任根，需 `trustRootApprovals`）。
+
+### 2027-01-02 信任根条目获批落地状态更新（本轮仅追加，不修改既有条目）
+
+- **审批**：人类「按建议全速推进」批准上轮三档建议；审批条目单独先行提交 `d9e16a9`（`constraints.json` trustRootApprovals 新增 2 条），实现另提交 `9a3cc4c`（13 文件，base `264795c` 并发重定基后 CAS 推送；全量 1403/1403 测试 + 22 护栏 PASS）。
+- **#70**：已落地——`scripts/check-docs-structure.mjs` 对非中文章号标题 fail-closed；`scripts/check-experience-append-only.mjs` 的 `CHAPTER_RE` 兼容阿拉伯数字章号 + `cnToArabic` 纯数字分支；`check-docs-structure.negative.mjs` 改解析 `--json` 行级断言（`rows.find(id).ok === false`）+ 每用例独立临时目录隔离，Validator 复审 M3' 变异确认变红。
+- **#69**：① A1 夹具日期动态化（check-diff-scope.negative 6 处按 UTC 年+1）、② A2 `parseUnifiedDiffDeleted` hunk 感知解析修复 `--` 开头删除行 fail-open（self-test 14/14）、④ A3 setup-server.sh 补齐线上 stats/digest/geoip 独立 cron.d 与主 cron backfillDetail/scheduled-deploy/validity-score（prune-noimage 保持 P0-STOP 注释）+ 4 条静态源码契约、⑤ A4 `scripts.pretest` 纳入 #62 测试清单信任根（negative 21/21）均已落地；⑥ R1 文案勘误仍属文档小项，未改判定器。
+- **#65**：A6 已落地——`scripts/check-scripts-fts.mjs` 与 `.negative.mjs` 纳入 `trustFiles`，负测 scaffold 复制两文件并补无审批修改 FAIL / 有审批放行用例（57/57）。
+- **B1**：人类批准方案②——`/api/rank` 非法 window（`xx`/`24h`/空串）返回 400 `{error:"allowed":[...]}` 无 items，缺省仍默认 `1h`；同步 `tests/api-contract.test.ts`、`docs/质量检查.md`、`docs/openapi.json`。
+- **B2/B3**：fail2ban 维持不新建 jail（`xj-ai-vendor` 保持禁用）；线上运维残量维持上轮结论（不补 standby、不批量迁 `/var/lock`）。
