@@ -9264,3 +9264,10 @@ Validator 独立扫描在 rankPosts 之外发现同款旧病：`rankDeals`（`de
 5. 验证器每轮要证伪「上一轮修复引入的新面」：本型经历 4 轮才收敛（前缀弱锚 → 整文件替换 → 复制到末尾 → 通过）；记录并区分「真门禁失效假绿」与「纯理论不可解边界」，不为后者无限加码。
 6. 用户问「QQ 定时消息呢？」先三层定界：cron 是否执行（syslog CRON）→ 脚本是否成功（cron 日志）→ 是否已发送（`channels_meta` 幂等键）；再看容器内文件，不先怀疑 QQ 通道。
 7. 残量：#73 结构性缺口（CD 不更新 `/etc/xianbaoju/Dockerfile`、compose 无 parity、`verify-deployment.sh` 不在 trustFiles）；2027-01-01 未补发；2027-01-02 日报为 16:26 补发（非 07:00 准点）；群客户端可见性未截图，以 OneBot messageId 与 `channels_meta` 为据。
+
+### 189.8 终审勘误与补证（纯追加，不改 189.1–189.7 原文；监督 Agent 终审 PASS-WITH-ISSUES）
+- 锚点读数补证：189.6 引用的 `DEPLOYED_AT_UTC=2027-01-02T08:39:58Z` 原始快照见 `anchor-after.out`（2027-01-02T08:51Z 捕获）；`postdeploy.out` 捕获时刻为 08:39:23Z，当时 `.deploy-anchor` 仍为 `HEAD=dd9ea169… DEPLOYED_AT_UTC=2027-01-02T07:36:33Z`，而 `scheduled-deploy.last` 已显示 `ok=1 sha=3bc37524 window=170s`；新锚点由 CD 工作流收尾步骤于 08:39:58Z 写入，`anchor-after.out` 记录 `HEAD=3bc37524… DEPLOYED_AT_UTC=2027-01-02T08:39:58Z`、`active=ciying-web-g|3001`、`scheduled-deploy.last ok=1`。
+- docs-only CD 证据：`anchor-after.out` 同时记录 docs 提交 `f123158a` 触发的 CD `53274260098`（event=workflow_run，conclusion=success）步骤 6「跳过部署」= completed/success、步骤 7–9 skipped，生产锚点保持 `3bc37524`；代码 CD `53272594004` 步骤 7–9 success（步骤 6「跳过部署」skipped 表示非纯文档、正常部署）。
+- 更正 189.6 表述：`docs/HANDOFF.md`（原误写 `scripts/HANDOFF.md`）已由并发会话在 `3bc3752` 上 `--write` 刷新；`handoff-status.mjs --check` 未接入 `.github/workflows/*.yml`、`package.json` 或 `verify.mjs`，属本地/手动校验命令（不是 CI 步骤）；本机 worktree 因无远端新对象报「记录 HEAD 3bc3752 不在当前历史」仅属环境差异，不能表述为「远端 CI 可通过」。
+- 契约状态：`artifacts/agent-tasks/official-top-digest-20270102/s1-supervisor.json` 终态 `validated` 并带 `worker_trace`（`supervisor-final.md`）；c1=`done`、v1=`validated`。
+- 监督 Agent 终审结论 `PASS-WITH-ISSUES`（无规则违纪与硬红线违规，剩余为文档/证据表述精度）；结构性缺口（CD 不更新 `/etc/xianbaoju/Dockerfile` 与 compose、`verify-deployment.sh` 不在 trustFiles）已入 `docs/ci-suggestions.md #73` 待人类批准。
