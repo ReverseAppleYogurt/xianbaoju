@@ -295,7 +295,7 @@
 | 71 | CI/运维建议单：auto-prune-activities 每日生成 2.4G 未压缩整库快照且保留 7 天，必然触发 CD 12G 磁盘前置门禁（2027-01-02，AI 提） | 1097 |
 | 72 | CI/测试建议单：固定末位篡改型负测存在 1/16 概率假红（2027-01-02，AI 提） | 1105 |
 
-## 4. 功能地图（共 17 份）
+## 4. 功能地图（共 18 份）
 
 | 文件 | 标题 |
 | --- | --- |
@@ -304,6 +304,7 @@
 | docs/features/affiliate.md | 联盟转链（affiliate） |
 | docs/features/anti-scrape.md | 防采集加固（边缘限流与封禁，2026-12-31 起） |
 | docs/features/backup.md | 备份与恢复（backup） |
+| docs/features/bot-shield.md | bot-shield（行为层自动识别拦截伪装爬虫与高频机器访问） |
 | docs/features/content-guard.md | 用户内容围栏（content-guard） |
 | docs/features/deal-rank.md | 最划算榜与 QQ 群日报 |
 | docs/features/footprints.md | 用户足迹（`/footprints`） |
