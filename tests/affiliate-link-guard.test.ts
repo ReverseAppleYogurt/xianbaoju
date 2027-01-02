@@ -488,7 +488,8 @@ test("B5 /link：有效签名 token 302 + noindex + 归因统计 + 静态白名�
   assert.equal(st.materialClicks.length, 1);
 
   const st2 = freshState();
-  const tampered = `${token.slice(0, -1)}${token.endsWith("A") ? "B" : "A"}`;
+  const dot = token.lastIndexOf(".");
+  const tampered = `${token.slice(0, dot + 1)}${token[dot + 1] === "A" ? "B" : "A"}${token.slice(dot + 2)}`;
   const bad = await GET(new NextRequest(`http://127.0.0.1:3000/link/${tampered}`), {
     params: Promise.resolve({ token: tampered }),
   });

@@ -140,8 +140,8 @@ test("访客令牌：签发可校验、TTL 内有效、过期/未来偏差/篡�
   );
   assert.equal(verifyVisitorToken(token, "vk-1", t0 - 120_000), false, "签发时间过远未来拒绝");
   assert.equal(verifyVisitorToken(token, "vk-2", t0), false, "不同 visitorKey 拒绝");
-  const lastMacChar = token.at(-1);
-  const tampered = `${token.slice(0, -1)}${lastMacChar === "0" ? "1" : "0"}`;
+  const dot = token.indexOf(".");
+  const tampered = `${token.slice(0, dot + 1)}${token[dot + 1] === "0" ? "1" : "0"}${token.slice(dot + 2)}`;
   assert.equal(verifyVisitorToken(tampered, "vk-1", t0), false, "篡改签名拒绝");
   assert.equal(verifyVisitorToken("", "vk-1", t0), false);
   assert.equal(verifyVisitorToken(undefined, "vk-1", t0), false);

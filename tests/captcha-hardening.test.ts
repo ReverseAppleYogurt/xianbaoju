@@ -47,10 +47,16 @@ test("zh_hv 票据：伪造、过期、跨网段/UA/浏览器实例均拒绝", (
   assert.equal(verifyHumanTicket(ticket, "43.143.21.3", ua, "other-vid", now), false);
   assert.equal(verifyHumanTicket(ticket, "43.143.21.3", ua, "", now), false);
   assert.equal(verifyHumanTicket(ticket, "43.143.21.3", ua, vid, now + 10 * 60_000), false);
-  const last = ticket.at(-1);
-  const flipped = last === "0" ? "1" : "0";
+  const dot = ticket.lastIndexOf(".");
+  const flipped = ticket[dot + 1] === "0" ? "1" : "0";
   assert.equal(
-    verifyHumanTicket(`${ticket.slice(0, -1)}${flipped}`, "43.143.21.3", ua, vid, now),
+    verifyHumanTicket(
+      `${ticket.slice(0, dot + 1)}${flipped}${ticket.slice(dot + 2)}`,
+      "43.143.21.3",
+      ua,
+      vid,
+      now
+    ),
     false
   );
   assert.equal(verifyHumanTicket("", "43.143.21.3", ua, vid, now), false);
