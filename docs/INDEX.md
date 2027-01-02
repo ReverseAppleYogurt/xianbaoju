@@ -34,6 +34,7 @@ npm run db:stats                          # 数据现状（条数/带图/空频�
 0. 工作区编程总规范 `C:\Users\Administrator\CodeBuddy\20261012125003\AGENT-CODING-STANDARD.md`（v3.1，强制；任何模型 / Agent 未读不得开工）。
 1. `docs/HANDOFF.md`（当前现场）→ 2. 本文件 → 3. `AGENTS.md`（规则）→ 4. `constraints.json`（机器可读 block 规则）→ 5. `docs/BUG经验录.md` 速查 6 条。
    改代码前再读 `docs/工程规范.md`；找活干看 `docs/人工待办.md`。
+   开工第一句必须输出会话声明并落盘 `artifacts/<任务目录>/session-declaration.md`（五字段：角色 / 允许写入路径 / 验收命令 / 证据落盘位置 / 经验依据；2027-01-02 起机器强制，见 `scripts/check-session-declaration.mjs`，`npm test` 本机必检，CI 无 artifacts 自动 skip）。
 
 ---
 

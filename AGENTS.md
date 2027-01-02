@@ -10,6 +10,7 @@
 2. 读 `constraints.json` —— 取 `trustLadder.stage`（当前阶段）与 `rules` 里所有 `block` 规则。
 3. 读本文件第 2、3 节 —— 确认本次任务走内循环还是外循环。
 4. 跑 `npm run verify:constraints` —— 基线必须是绿的；开工前就红说明环境已被污染，先报告，不要在上面继续改。
+5. **开工第一句输出会话声明，并落盘 `artifacts/<任务目录>/session-declaration.md`**（2027-01-02 用户指令「确保以后不再发生，就算换 AI 或者账号也一样」，已下沉为机器门禁）：五字段缺一不可——`角色`（Root/Reader/Coder/Validator/Tester/Reporter）、`允许写入路径`、`验收命令`、`证据落盘位置`、`经验依据`（读了哪些 BUG经验录章节 / EXPERIENCE-INDEX 检索词 / 记忆锚，三步第一步的可核查锚点）。任务目录命名带 `-YYYYMMDD` 后缀；`node scripts/check-session-declaration.mjs` 扫描 artifacts 强制（门禁日 20270102 之前为 legacy 跳过，`screens/`、`agent-tasks/` 豁免），且 `tests/session-declaration.test.ts` 已登记进 `npm test`（CI 无 artifacts 自动 skip，本机必检）。缺声明 = 交付不完整；`npm test` 会红。
 
 `constraints.json` 的 `rules` 数组**只允许人类修改**。AI 只能读；认为某条规则碍事时，走第 5 节的建议单，不许自己删规则或加 `allowFiles`。（`trustLadder` 阶段字段的例外见第 2、6 节的 2026-11-10 授权。）
 
