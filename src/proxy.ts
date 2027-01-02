@@ -42,6 +42,7 @@ import {
   VISITOR_CONFIRM_COOKIE,
   VISITOR_CONFIRM_TTL_MS,
 } from "./lib/visitor-proof";
+import { evaluateBotShield } from "./lib/bot-shield";
 
 /**
  * Next 16 的 proxy（原 middleware）：
@@ -53,7 +54,11 @@ import {
  *    next dev 关闭是因为 HMR 依赖 eval / 无 nonce 内联脚本；
  * 3. 后台入口收敛：ADMIN_GATE_ENABLED 未设置时按 ADMIN_ALLOWED_IPS 启停，
  *    显式开启时非白名单来源访问 /admin* 一律 404（判定在 lib/admin-gate.ts，
- *    纯函数可单测），并给后台响应加 X-Robots-Tag。
+ *    纯函数可单测），并给后台响应加 X-Robots-Tag；
+ * 4. 行为层 bot-shield：在 admin 闸门之后、postId 校验之前调
+ *    evaluateBotShield（判定在 lib/bot-shield.ts，纯函数可单测），
+ *    拦截伪装浏览器与高频机器访问，enforce 命中返回 403 + Retry-After，
+ *    observe 只记 sec 事件放行，off 恒放行；放行组 UA 与本机/admin IP 恒豁免。
  */
 
 const REPORTING_ENDPOINTS = 'csp-endpoint="/api/csp-report"';
@@ -458,6 +463,37 @@ export function proxy(req: NextRequest) {
     console.warn(JSON.stringify({ event: "admin_access_blocked", path: pathname.slice(0, 60) }));
     recordSecEvent(req, pathname, "admin_blocked");
     return applyCspHeaders(hardNotFound(req, requestHeaders), policy);
+  }
+
+  // 行为层 bot-shield（判定在 lib/bot-shield.ts，纯函数可单测）：
+  // 豁免（放行组 UA / 本机 / ADMIN_ALLOWED_IPS）→ 伪装浏览器 → 页面高频，三态
+  // BOT_SHIELD_MODE 控制。enforce 命中返回 403 + Retry-After（高频给封禁剩余秒数，
+  // 伪装给 60），observe 只记 sec 事件继续放行（recordSecEvent 自身每 IP 5/min 节流）。
+  const shield = evaluateBotShield({
+    method: req.method,
+    pathname,
+    ua: req.headers.get("user-agent"),
+    headers: req.headers,
+    ip: clientIpFromHeaders(req.headers),
+    nowMs: Date.now(),
+    searchParams: req.nextUrl.searchParams,
+  });
+  if (shield.action === "block") {
+    recordSecEvent(
+      req,
+      pathname,
+      shield.reason === "doc_rate" ? "bot_shield_rate" : "bot_shield_forged"
+    );
+    return applyCspHeaders(
+      new NextResponse("forbidden", {
+        status: 403,
+        headers: { "Retry-After": String(shield.retryAfter ?? 60) },
+      }),
+      policy
+    );
+  }
+  if (shield.action === "observe") {
+    recordSecEvent(req, pathname, "bot_shield_" + shield.reason);
   }
 
   const postId = matched ? parsePostProxySegment(matched[1]) : null;
