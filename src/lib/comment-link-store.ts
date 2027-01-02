@@ -10,7 +10,7 @@
  * 为什么独立于 affiliate-store.ts：post_links 是「帖子主 CTA 按钮区」，写入会改变
  * posts.monetizable 并影响详情页按钮排序；评论链接必须与之隔离，只在评论正文内展示。
  */
-import { all, run } from "./db";
+import { all, runWithChanges } from "./db";
 import { isAllowedUrl } from "./allowlist.ts";
 import { stripTrackingParams } from "./jd-union.ts";
 import type { ResolveShortLink } from "./jd-union.ts";
@@ -22,6 +22,13 @@ import type { CommentLink } from "./types";
 
 /** 单帖评论链接转链预算：比正文入库 5s 更短，避免评论拖慢入库/评论提交 */
 export const COMMENT_AFFILIATE_BUDGET_MS = 3_000;
+
+/** 评论路径禁用微博正文 permalink 解析的空依赖桩（零 SSR 请求，供入库与回填共用） */
+export const COMMENT_DISABLED_WEIBO_POST = {
+  fetchText: async () => ({ status: 0, text: "" }),
+  fetchNoRedirect: async () => ({ status: 0 }),
+  resolve: async () => null,
+};
 
 const MAX_URL_LEN = 2048;
 
@@ -78,12 +85,12 @@ export async function storeCommentLinkCandidates(
     const raw = trimCommentUrl(String(urls[slot] ?? "")).slice(0, MAX_URL_LEN);
     if (!raw) continue;
     try {
-      await run(
+      const changes = await runWithChanges(
         `INSERT OR IGNORE INTO comment_links (comment_id, post_id, slot, raw_url, target_url, provider, label)
          VALUES (?, ?, ?, ?, '', '', '')`,
         [commentId, postId, slot, raw]
       );
-      written += 1;
+      if (changes > 0) written += 1;
     } catch {
       /* 单条候选写失败只丢这一条，不阻断评论落库 */
     }
@@ -158,26 +165,34 @@ export async function convertPendingCommentLinks(opts: {
   // 只在映射无歧义时归位，绝不把 A 行的推广链写到 B 行。
   const landingToKey = new Map<string, string>();
   const ambiguousLandings = new Set<string>();
+  // 中间链/落地 → 原评论 key：?url= 解包出的内层短链再由 trackedResolve 解析时，
+  // 需要沿别名归位到最初评论 key；任意别名歧义即删除映射，绝不串写。
+  const aliasToOrigin = new Map<string, string>();
+  for (const key of byKey.keys()) aliasToOrigin.set(normalizeLandingKey(key), key);
   const recordLanding = (inputKey: string, landingUrl: string | null) => {
+    const normalizedInput = normalizeLandingKey(inputKey);
+    const originKey = aliasToOrigin.get(normalizedInput) ?? normalizedInput;
     const landingKey = normalizeLandingKey(landingUrl ?? "");
-    if (!landingKey || landingKey === inputKey) return;
+    if (!landingKey || landingKey === originKey) return;
     const prev = landingToKey.get(landingKey);
-    if (prev && prev !== inputKey) {
+    const prevOrigin = aliasToOrigin.get(landingKey);
+    if ((prev && prev !== originKey) || (prevOrigin && prevOrigin !== originKey)) {
       ambiguousLandings.add(landingKey);
       landingToKey.delete(landingKey);
+      aliasToOrigin.delete(landingKey);
       return;
     }
     if (ambiguousLandings.has(landingKey)) return;
-    landingToKey.set(landingKey, inputKey);
+    landingToKey.set(landingKey, originKey);
+    aliasToOrigin.set(landingKey, originKey);
   };
   for (const [key, raw] of keyToRaw) recordLanding(key, embeddedTargetOf(raw));
 
   const resolve = opts.resolveShortLink ?? resolveShortLink;
   const trackedResolve: ResolveShortLink = async (rawUrl, signal) => {
-    const inputKey = normalizeKey(rawUrl);
     const resolved = await resolve(rawUrl, signal);
     const finalUrl = String(resolved?.finalUrl ?? "").trim();
-    if (finalUrl && byKey.has(inputKey)) recordLanding(inputKey, finalUrl);
+    if (finalUrl) recordLanding(rawUrl, finalUrl);
     return resolved;
   };
 
@@ -220,13 +235,12 @@ export async function convertPendingCommentLinks(opts: {
     if (!targets?.length) continue;
     for (const row of targets) {
       try {
-        await run(`UPDATE comment_links SET target_url = ?, label = ?, provider = ? WHERE id = ?`, [
-          result.targetUrl,
-          result.label,
-          result.provider,
-          row.id,
-        ]);
-        converted += 1;
+        const changes = await runWithChanges(
+          `UPDATE comment_links SET target_url = ?, label = ?, provider = ?
+            WHERE id = ? AND provider = ''`,
+          [result.targetUrl, result.label, result.provider, row.id]
+        );
+        if (changes > 0) converted += 1;
       } catch {
         /* 单行写失败只丢这一条 */
       }

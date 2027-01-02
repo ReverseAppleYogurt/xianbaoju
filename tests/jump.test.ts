@@ -473,7 +473,7 @@ test("/jump：同帖多条归一化匹配行，首行脏目标不饿死后续合
 
 test("/jump 路由：extraHosts 先加载，再供白名单放行解析复用（源码锁定）", () => {
   const src = fs.readFileSync(new URL("../src/app/jump/route.ts", import.meta.url), "utf8");
-  const hostsAt = src.indexOf("extraHosts = (await getSourceHosts())");
+  const hostsAt = src.indexOf("extraHosts = safeRedirectHosts(await getSourceHosts())");
   const resolveAt = src.indexOf("resolveJumpTarget(u, postId, extraHosts)");
   assert.ok(hostsAt >= 0, "extraHosts 必须先加载");
   assert.ok(resolveAt >= 0, "放行解析必须复用 extraHosts 白名单口径");

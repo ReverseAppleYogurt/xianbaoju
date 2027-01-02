@@ -17,6 +17,7 @@ import { prewarmHotReads } from "./prewarm";
 import { flagForPrice } from "./post-price";
 import { parsePostExpiry } from "./post-expiry";
 import { isAllowedUrl, safeHost } from "./allowlist";
+import { safeRedirectHosts } from "./redirect-hosts.ts";
 import { publish } from "./bus";
 import { dispatchPost } from "./push";
 import { stamp, stampMinutesAgo, parseStamp } from "./format";
@@ -148,7 +149,8 @@ function safeLink(item: RawItem, sourceUrl: string): string | null {
   // 避免 /go 侧虽拦但库里仍在新增（2026-11-17 扫描 H2）。
   if (item.url && isJdShortLink(item.url)) return null;
   if (item.url && isNonJdUpstreamAffiliateLink(item.url)) return null;
-  if (item.url && isAllowedUrl(item.url, sourceHost ? [sourceHost] : [])) return item.url;
+  if (item.url && isAllowedUrl(item.url, sourceHost ? safeRedirectHosts([sourceHost]) : []))
+    return item.url;
   return null;
 }
 

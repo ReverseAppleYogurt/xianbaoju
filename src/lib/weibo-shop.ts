@@ -62,9 +62,10 @@ export function isWeiboShopUrl(raw: string): boolean {
 }
 
 /**
- * 京东落地页分类：item.jd.com/<数字>.html、item.m.jd.com/product/<数字> → item；
- * pro(.m).jd.com/mall/active/<活动id>/ → active；其余 *.jd.com 路径 → jd-other；
- * 非京东域返回 null（fail）。与 jd-union.ts 的 extractJdMaterialId 形态口径对齐。
+ * 京东落地页分类：https 形态与 jd-union.ts 的 extractJdMaterialId / shortlink.ts 的
+ * isJdLandingPage 对齐——item(.m).jd.com/<数字>.html（另保留既有 item.m.jd.com/product/<数字>
+ * 历史 item 形态）→ item；pro(.m).jd.com/mall/active/<活动id>/ → active；
+ * 其余 *.jd.com 路径 → jd-other；非 https / 非京东域返回 null（fail）。
  */
 export function classifyJdLanding(
   raw: string
@@ -75,7 +76,7 @@ export function classifyJdLanding(
   } catch {
     return null;
   }
-  if (url.protocol !== "http:" && url.protocol !== "https:") return null;
+  if (url.protocol !== "https:") return null;
   const host = url.hostname.toLowerCase().replace(/\.$/, "");
   if (!/(^|\.)jd\.com$/.test(host)) return null;
   const path = url.pathname;
@@ -85,7 +86,7 @@ export function classifyJdLanding(
   if (/^\/product\/\d{6,20}/i.test(path) && /^item\.m\.jd\.com$/.test(host)) {
     return { kind: "item", landing: url.toString() };
   }
-  if (/^\/mall\/active\/[A-Za-z0-9_-]{6,64}\//i.test(path)) {
+  if (/^\/mall\/active\/[A-Za-z0-9_-]{6,64}\//i.test(path) && /^pro(?:\.m)?\.jd\.com$/.test(host)) {
     return { kind: "active", landing: url.toString() };
   }
   return { kind: "jd-other", landing: url.toString() };
@@ -219,7 +220,9 @@ export async function resolveWeiboShopLink(
     }
     return { ok: true, kind: classified.kind, landing: cleanJdLanding(classified.landing) };
   } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    return { ok: false, reason: `network_error(${message.slice(0, 120)})` };
+    // 只附白名单 err.name：err.message 可能带原链 / 签名 / union-click 中间链，绝不回显
+    const rawName = err instanceof Error ? err.name : "";
+    const safeName = /^[A-Za-z][A-Za-z0-9_]{0,39}$/.test(rawName) ? rawName : "Error";
+    return { ok: false, reason: `network_error(${safeName})` };
   }
 }

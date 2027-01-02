@@ -21,10 +21,14 @@ function redirectHome(): NextResponse {
 export async function GET(req: NextRequest, ctx: { params: Promise<{ token: string }> }) {
   try {
     const ip = await clientIp();
-    if (!rateLimit(`link:${ip}`, 120, 60_000).ok) {
+    const limited = rateLimit(`link:${ip}`, 120, 60_000);
+    if (!limited.ok) {
       const res = new NextResponse("请求过于频繁，请稍后再试", {
         status: 429,
-        headers: { "Retry-After": "60", "Content-Type": "text/plain; charset=utf-8" },
+        headers: {
+          "Retry-After": String(limited.retryAfter),
+          "Content-Type": "text/plain; charset=utf-8",
+        },
       });
       res.headers.set("X-Robots-Tag", "noindex, nofollow");
       return res;

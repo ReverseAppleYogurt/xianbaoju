@@ -5,6 +5,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { convertAffiliateLinks } from "../src/lib/affiliate.ts";
+import { extractJdMaterialId } from "../src/lib/jd-union.ts";
 import type { JdUnionConfig, Transport } from "../src/lib/jd-union.ts";
 import { renderContent } from "../src/lib/html.ts";
 import {
@@ -147,6 +148,44 @@ test("classifyJdLanding：item / active / jd-other / 非京东域", () => {
   assert.equal(classifyJdLanding(""), null);
 });
 
+test("classifyJdLanding 认定的每个 URL 都必被 extractJdMaterialId 接受", () => {
+  const cases: Array<{
+    url: string;
+    kind: "item" | "active" | "jd-other" | null;
+    materialType?: "sku" | "activity";
+  }> = [
+    { url: "https://item.jd.com/10162324507361.html", kind: "item", materialType: "sku" },
+    { url: "https://item.m.jd.com/10162324507361.html?cu=true", kind: "item", materialType: "sku" },
+    { url: "https://item.m.jd.com/product/10162324507361.html", kind: "item", materialType: "sku" },
+    {
+      url: "https://pro.jd.com/mall/active/3A1B2C/index.html?sku=1",
+      kind: "active",
+      materialType: "activity",
+    },
+    {
+      url: "https://pro.m.jd.com/mall/active/3A1B2C/index.html?sku=1",
+      kind: "active",
+      materialType: "activity",
+    },
+    // 收紧后：非 pro(.m).jd.com 的活动路径与非 https 落地不再判 item/active
+    { url: "https://m.jd.com/mall/active/3A1B2C/index.html", kind: "jd-other" },
+    { url: "https://www.jd.com/mall/active/3A1B2C/index.html", kind: "jd-other" },
+    { url: "https://shop.sc.weibo.com/h5/goods/index?iid=1", kind: null },
+    { url: "http://item.jd.com/10162324507361.html", kind: null },
+  ];
+  for (const c of cases) {
+    const got = classifyJdLanding(c.url);
+    assert.equal(got?.kind ?? null, c.kind, `分类漂移：${c.url}`);
+    if (got && got.kind !== "jd-other") {
+      assert.equal(
+        extractJdMaterialId(c.url)?.type,
+        c.materialType,
+        `classifyJdLanding 认定 ${c.kind} 的 URL 必须被 extractJdMaterialId 接受：${c.url}`
+      );
+    }
+  }
+});
+
 /* ---------------- resolveWeiboShopLink ---------------- */
 
 test("resolveWeiboShopLink：三跳成功（item 落地），蜘蛛 UA 与 Referer 口径正确", async () => {
@@ -217,6 +256,30 @@ test("resolveWeiboShopLink：落地非京东域 → fail", async () => {
   const result = await resolveWeiboShopLink(SHOP_URL, { fetchNoRedirect, fetchText });
   assert.deepEqual(result.ok, false);
   assert.match(!result.ok ? result.reason : "", /landing_not_jd/);
+});
+
+test("resolveWeiboShopLink：失败 reason 固定 network_error，不回显 err.message 中的 URL/签名/中间链", async () => {
+  const leakingMessage =
+    "GET https://shop.sc.weibo.com/h5/goods/index?iid=10162324507361&sign=SECRET_SIG " +
+    "redirect https://union-click.jd.com/jdc?e=&p=TOKEN failed";
+  const fetchNoRedirect: WeiboShopFetchNoRedirect = async () => {
+    throw new Error(leakingMessage);
+  };
+  const errResult = await resolveWeiboShopLink(SHOP_URL, { fetchNoRedirect });
+  assert.equal(errResult.ok, false);
+  const reason = !errResult.ok ? errResult.reason : "";
+  assert.match(reason, /^network_error\(Error\)$/);
+  assert.ok(!reason.includes("shop.sc.weibo.com"), "reason 不得回显商城原链");
+  assert.ok(!reason.includes("iid="), "reason 不得回显 iid 参数");
+  assert.ok(!reason.includes("union-click.jd.com"), "reason 不得回显联盟中间链");
+  assert.ok(!reason.includes("SECRET_SIG"), "reason 不得回显签名");
+
+  const stringThrow: WeiboShopFetchNoRedirect = async () => {
+    throw `boom ${leakingMessage}`;
+  };
+  const strResult = await resolveWeiboShopLink(SHOP_URL, { fetchNoRedirect: stringThrow });
+  assert.equal(strResult.ok, false);
+  assert.equal(!strResult.ok ? strResult.reason : "", "network_error(Error)");
 });
 
 test("resolveWeiboShopLink：非微博商城链接直接 fail，零请求", async () => {
@@ -307,6 +370,10 @@ test("affiliate.ts / weibo-shop.ts 不把 union-click / jda 当落库 raw_url（
   assert.match(
     affiliateSource,
     /weiboLandingByLandingKey\.get\(stripTrackingParams\(result\.rawUrl\)\)/
+  );
+  assert.match(
+    affiliateSource,
+    /return weiboRaw \? \{ \.\.\.result, rawUrl: weiboRaw \} : result;/
   );
   const weiboSource = readSource("src/lib/weibo-shop.ts");
   // 解析层产出的 landing 必须是京东落地（classifyJdLanding 拒绝非京东域），中间链不外泄

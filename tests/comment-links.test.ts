@@ -735,3 +735,463 @@ await import(new URL("scripts/comment-links-backfill.mjs", rootUrl).href);
     fsFixture.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 });
+
+// —— aff-guard-c2 追加回归：3s 预算/weiboPost 隔离 + 两层包装归位 + 计数/并发 ——
+
+const { COMMENT_AFFILIATE_BUDGET_MS, COMMENT_DISABLED_WEIBO_POST } =
+  await import("../src/lib/comment-link-store.ts");
+
+test("源码契约：存量回填与入库同口径锁定 3s 预算、禁用 weiboPost 空桩与无前置落地登记（锚可执行语句）", () => {
+  const root = pathFixture.resolve(
+    pathFixture.dirname(fixtureFileUrlToPath(import.meta.url)),
+    ".."
+  );
+  const storeSrc = fsFixture.readFileSync(
+    pathFixture.join(root, "src/lib/comment-link-store.ts"),
+    "utf8"
+  );
+  const scriptSrc = fsFixture.readFileSync(
+    pathFixture.join(root, "scripts/comment-links-backfill.mjs"),
+    "utf8"
+  );
+  assert.equal(COMMENT_AFFILIATE_BUDGET_MS, 3_000);
+  assert.deepEqual(Object.keys(COMMENT_DISABLED_WEIBO_POST).sort(), [
+    "fetchNoRedirect",
+    "fetchText",
+    "resolve",
+  ]);
+  assert.match(storeSrc, /export const COMMENT_AFFILIATE_BUDGET_MS = 3_000;/);
+  assert.match(storeSrc, /export const COMMENT_DISABLED_WEIBO_POST = \{/);
+  assert.match(scriptSrc, /export const COMMENT_AFFILIATE_BUDGET_MS = 3_000;/);
+  assert.match(scriptSrc, /export const COMMENT_DISABLED_WEIBO_POST = \{/);
+  assert.match(scriptSrc, /budgetMs:\s*COMMENT_AFFILIATE_BUDGET_MS/);
+  assert.match(scriptSrc, /weiboPost:\s*COMMENT_DISABLED_WEIBO_POST/);
+  assert.doesNotMatch(storeSrc, /if \(finalUrl && byKey\.has\(inputKey\)\)/);
+  assert.doesNotMatch(scriptSrc, /if \(finalUrl && keyToRaw\.has\(inputKey\)\)/);
+});
+
+test("comment-links-backfill：permalink 只走禁用空桩（fetch 调用数 0）且注入 budgetMs=3000", () => {
+  const root = pathFixture.resolve(
+    pathFixture.dirname(fixtureFileUrlToPath(import.meta.url)),
+    ".."
+  );
+  const dir = fsFixture.mkdtempSync(pathFixture.join(osFixture.tmpdir(), "xbj-bf-iso-"));
+  const dbPath = pathFixture.join(dir, "test.db");
+  const optsOut = pathFixture.join(dir, "opts.jsonl");
+  const runnerPath = pathFixture.join(dir, "mock-runner.mjs");
+  const postId = 9201;
+  const permalink = "https://weibo.com/3194506490/RulMKfe1f";
+
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE posts (
+      id INTEGER PRIMARY KEY,
+      source_url TEXT NOT NULL DEFAULT '',
+      published_at TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'published'
+    );
+    CREATE TABLE comments (
+      id INTEGER PRIMARY KEY,
+      post_id INTEGER NOT NULL,
+      source TEXT NOT NULL DEFAULT '',
+      source_id TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE comment_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      comment_id INTEGER NOT NULL,
+      post_id INTEGER NOT NULL,
+      slot INTEGER NOT NULL,
+      raw_url TEXT NOT NULL,
+      target_url TEXT NOT NULL DEFAULT '',
+      provider TEXT NOT NULL DEFAULT '',
+      label TEXT NOT NULL DEFAULT '',
+      UNIQUE(comment_id, slot)
+    );
+  `);
+  db.prepare("INSERT INTO posts (id, source_url, published_at) VALUES (?, ?, ?)").run(
+    postId,
+    "https://cjx8.com/post/9201",
+    "2026-12-28 10:00:00"
+  );
+  db.prepare(
+    "INSERT INTO comments (id, post_id, source, source_id, content) VALUES (?, ?, ?, ?, ?)"
+  ).run(3001, postId, "cjx8", "c-iso-1", `转发[链接]`);
+  db.close();
+
+  // 先拿真实 convertAffiliateLinks，再用 mock.module 包裹以捕获 opts；全局 fetch 计数并阻断
+  const runner = `import fs from "node:fs";
+import { mock } from "node:test";
+import { pathToFileURL } from "node:url";
+
+const rootUrl = pathToFileURL(${JSON.stringify(root + pathFixture.sep)}).href;
+const optsOut = ${JSON.stringify(optsOut)};
+const permalink = ${JSON.stringify(permalink)};
+const fetchCalls = [];
+globalThis.fetch = async (url) => {
+  fetchCalls.push(String(url));
+  throw new Error("评论路径不得发起网络请求: " + String(url));
+};
+
+const realAffiliate = await import(new URL("src/lib/affiliate.ts", rootUrl).href);
+
+mock.module(new URL("src/lib/cjx8-comment-fetch.ts", rootUrl).href, {
+  namedExports: {
+    fetchCjx8Comments: async () => [{ sourceId: "c-iso-1", links: [permalink] }],
+  },
+});
+mock.module(new URL("src/lib/shortlink.ts", rootUrl).href, {
+  namedExports: { isJdLandingPage: () => false, resolveShortLink: async () => null },
+});
+mock.module(new URL("src/lib/affiliate.ts", rootUrl).href, {
+  namedExports: {
+    convertAffiliateLinks: async (body, opts) => {
+      fs.appendFileSync(
+        optsOut,
+        JSON.stringify({
+          budgetMs: opts?.budgetMs,
+          weiboPostKeys: Object.keys(opts?.weiboPost ?? {}).sort(),
+          fetchCalls: [...fetchCalls],
+        }) + "\\n",
+        "utf8"
+      );
+      return realAffiliate.convertAffiliateLinks(body, {
+        ...opts,
+        jd: {
+          config: {
+            appKey: "k", appSecret: "s", pid: "1", siteId: "2", positionId: "3",
+            apiUrl: "https://api.jd.com/routerjson", sceneId: "1",
+            timeoutMs: 1000, maxRetries: 0, qps: 100, cacheTtlMs: 1000,
+          },
+          transport: async () => ({ status: 200, text: "{}" }),
+          cached: async (_k, _ttl, fn) => fn(),
+          rateLimit: () => ({ ok: true, remaining: 100, retryAfter: 0 }),
+          assertPublic: async () => {},
+        },
+        pdd: { config: null },
+        tb: { config: null },
+      });
+    },
+  },
+});
+await import(new URL("scripts/comment-links-backfill.mjs", rootUrl).href);
+fs.appendFileSync(
+  optsOut,
+  JSON.stringify({ finalFetchCalls: [...fetchCalls] }) + "\\n",
+  "utf8"
+);
+`;
+  fsFixture.writeFileSync(runnerPath, runner, "utf8");
+
+  try {
+    const run = spawnFixtureSync(
+      process.execPath,
+      [
+        "--experimental-strip-types",
+        "--experimental-test-module-mocks",
+        runnerPath,
+        "--source",
+        "cjx8",
+        "--ids",
+        String(postId),
+        "--apply",
+        "--delay",
+        "0",
+      ],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          DB_PATH: dbPath,
+          CJX8_DETAIL_FETCH_DISABLED: "1",
+        },
+        encoding: "utf8",
+      }
+    );
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    const records = fsFixture
+      .readFileSync(optsOut, "utf8")
+      .trim()
+      .split(/\r?\n/)
+      .map((line) => JSON.parse(line));
+    const convertOpts = records.find((r) => "budgetMs" in r);
+    const finalRecord = records.find((r) => "finalFetchCalls" in r);
+    assert.equal(convertOpts?.budgetMs, 3000, "必须注入 3s 转链预算");
+    assert.deepEqual(convertOpts?.weiboPostKeys, ["fetchNoRedirect", "fetchText", "resolve"]);
+    assert.deepEqual(convertOpts?.fetchCalls, [], "convertAffiliateLinks 入口前不得有网络调用");
+    assert.deepEqual(
+      finalRecord?.finalFetchCalls,
+      [],
+      "permalink 评论在真实 convertAffiliateLinks 下必须 fetch 调用数 0"
+    );
+  } finally {
+    fsFixture.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("评论链接两层包装评论：?url= 内层 t.cn 短链再解析时按别名归位到原评论槽", async () => {
+  const postId = 9008;
+  const innerShort = "https://t.cn/LAYER2A";
+  const wrapper = `https://source.example.com/jump?url=${encodeURIComponent(innerShort)}`;
+  const landing = "https://item.jd.com/555.html";
+  const target = "https://union-click.jd.com/our-layer2";
+
+  await storeCommentLinkCandidates(801, postId, [wrapper]);
+
+  const converted = await convertPendingCommentLinks({
+    postId,
+    budgetMs: 1000,
+    resolveShortLink: fixtureResolve({ [innerShort]: landing }),
+    convert: (async (body, opts) => {
+      const urls = String(body)
+        .split("\n")
+        .map((u) => u.trim())
+        .filter(Boolean);
+      const out: Awaited<ReturnType<FixtureConvert>> = [];
+      for (const url of urls) {
+        // 复现真实 convertAffiliateLinks：extraUrls 解包出的内层短链被交给 trackedResolve
+        const inner = embeddedTargetOf(url) ?? url;
+        const resolved = await opts?.resolveShortLink?.(inner, AbortSignal.timeout(1000));
+        const rawUrl = String(resolved?.finalUrl ?? inner);
+        out.push({
+          provider: "jd",
+          rawUrl,
+          status: "converted",
+          targetUrl: rawUrl === landing ? target : "",
+          label: "去京东购买",
+        });
+      }
+      return out;
+    }) as FixtureConvert,
+  });
+
+  assert.equal(converted, 1);
+  const rows = await readFixtureLinks(postId);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.raw_url, wrapper);
+  assert.equal(rows[0]?.target_url, target, "内层 t.cn 再解析出的落地页必须归位到原 wrapper 槽");
+  assert.equal(rows[0]?.provider, "jd");
+});
+
+test("comment-links-backfill：两条 ?url= 内层短链评论各自归位、不串写", () => {
+  const root = pathFixture.resolve(
+    pathFixture.dirname(fixtureFileUrlToPath(import.meta.url)),
+    ".."
+  );
+  const dir = fsFixture.mkdtempSync(pathFixture.join(osFixture.tmpdir(), "xbj-bf-l2-"));
+  const dbPath = pathFixture.join(dir, "test.db");
+  const runnerPath = pathFixture.join(dir, "mock-runner.mjs");
+  const postId = 9202;
+  const innerA = "https://t.cn/LAYER2BF1";
+  const innerB = "https://t.cn/LAYER2BF2";
+  const wrapperA = `https://source.example.com/jump?url=${encodeURIComponent(innerA)}`;
+  const wrapperB = `https://source.example.com/jump?url=${encodeURIComponent(innerB)}`;
+  const resolutions: Record<string, string> = {
+    [innerA]: "https://item.jd.com/611.html",
+    [innerB]: "https://item.jd.com/622.html",
+  };
+  const targets: Record<string, string> = {
+    "https://item.jd.com/611.html": "https://union-click.jd.com/backfill-611",
+    "https://item.jd.com/622.html": "https://union-click.jd.com/backfill-622",
+  };
+  const comments = [
+    { sourceId: "c-l2-1", links: [wrapperA] },
+    { sourceId: "c-l2-2", links: [wrapperB] },
+  ];
+
+  const db = new Database(dbPath);
+  db.exec(`
+    CREATE TABLE posts (
+      id INTEGER PRIMARY KEY,
+      source_url TEXT NOT NULL DEFAULT '',
+      published_at TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'published'
+    );
+    CREATE TABLE comments (
+      id INTEGER PRIMARY KEY,
+      post_id INTEGER NOT NULL,
+      source TEXT NOT NULL DEFAULT '',
+      source_id TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL DEFAULT ''
+    );
+    CREATE TABLE comment_links (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      comment_id INTEGER NOT NULL,
+      post_id INTEGER NOT NULL,
+      slot INTEGER NOT NULL,
+      raw_url TEXT NOT NULL,
+      target_url TEXT NOT NULL DEFAULT '',
+      provider TEXT NOT NULL DEFAULT '',
+      label TEXT NOT NULL DEFAULT '',
+      UNIQUE(comment_id, slot)
+    );
+  `);
+  db.prepare("INSERT INTO posts (id, source_url, published_at) VALUES (?, ?, ?)").run(
+    postId,
+    "https://cjx8.com/post/9202",
+    "2026-12-28 10:00:00"
+  );
+  db.prepare(
+    "INSERT INTO comments (id, post_id, source, source_id, content) VALUES (?, ?, ?, ?, ?)"
+  ).run(4001, postId, "cjx8", "c-l2-1", "好价[链接]");
+  db.prepare(
+    "INSERT INTO comments (id, post_id, source, source_id, content) VALUES (?, ?, ?, ?, ?)"
+  ).run(4002, postId, "cjx8", "c-l2-2", "再看[链接]");
+  db.close();
+
+  const runner = `import { mock } from "node:test";
+import { pathToFileURL } from "node:url";
+
+const rootUrl = pathToFileURL(${JSON.stringify(root + pathFixture.sep)}).href;
+const resolutions = ${JSON.stringify(resolutions)};
+const targets = ${JSON.stringify(targets)};
+const comments = ${JSON.stringify(comments)};
+const embedded = (url) => {
+  try {
+    const value = new URL(url).searchParams.get("url");
+    return value && /^https?:\\/\\//i.test(value) ? value : null;
+  } catch {
+    return null;
+  }
+};
+
+mock.module(new URL("src/lib/cjx8-comment-fetch.ts", rootUrl).href, {
+  namedExports: { fetchCjx8Comments: async () => comments },
+});
+mock.module(new URL("src/lib/shortlink.ts", rootUrl).href, {
+  namedExports: {
+    isJdLandingPage: () => false,
+    resolveShortLink: async (rawUrl) => {
+      const finalUrl = resolutions[rawUrl] ?? "";
+      return finalUrl ? { finalUrl } : null;
+    },
+  },
+});
+mock.module(new URL("src/lib/affiliate.ts", rootUrl).href, {
+  namedExports: {
+    convertAffiliateLinks: async (body, opts) => {
+      const urls = [
+        ...String(body).split("\\n").map((u) => u.trim()).filter(Boolean),
+        ...(opts?.extraUrls ?? []),
+      ];
+      const out = [];
+      const seen = new Set();
+      for (const url of urls) {
+        const inner = embedded(url) ?? url;
+        const resolved = await opts?.resolveShortLink?.(inner, AbortSignal.timeout(1000));
+        const landing = String(resolved?.finalUrl ?? inner);
+        if (seen.has(landing) || !targets[landing]) continue;
+        seen.add(landing);
+        out.push({ provider: "jd", rawUrl: landing, status: "converted", targetUrl: targets[landing], label: "去京东购买" });
+      }
+      return out;
+    },
+  },
+});
+await import(new URL("scripts/comment-links-backfill.mjs", rootUrl).href);
+`;
+  fsFixture.writeFileSync(runnerPath, runner, "utf8");
+
+  try {
+    const run = spawnFixtureSync(
+      process.execPath,
+      [
+        "--experimental-strip-types",
+        "--experimental-test-module-mocks",
+        runnerPath,
+        "--source",
+        "cjx8",
+        "--ids",
+        String(postId),
+        "--apply",
+        "--delay",
+        "0",
+      ],
+      {
+        cwd: root,
+        env: {
+          ...process.env,
+          DB_PATH: dbPath,
+          CJX8_DETAIL_FETCH_DISABLED: "1",
+        },
+        encoding: "utf8",
+      }
+    );
+    assert.equal(run.status, 0, run.stderr || run.stdout);
+    assert.ok(run.stdout.includes("可转链=2"), run.stdout);
+
+    const verify = new Database(dbPath, { readonly: true });
+    const rows = verify
+      .prepare(
+        `SELECT raw_url, target_url, provider FROM comment_links
+          WHERE post_id = ? ORDER BY comment_id ASC, slot ASC`
+      )
+      .all(postId) as Array<{ raw_url: string; target_url: string; provider: string }>;
+    verify.close();
+    assert.deepEqual(
+      rows.map((r) => [r.raw_url, r.target_url, r.provider]),
+      [
+        [wrapperA, targets[resolutions[innerA]], "jd"],
+        [wrapperB, targets[resolutions[innerB]], "jd"],
+      ],
+      "两条两层包装评论必须各自归位、不得串写"
+    );
+  } finally {
+    fsFixture.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+  }
+});
+
+test("storeCommentLinkCandidates：重复写入同 (comment_id, slot) 时 written 只计实际新增行", async () => {
+  const postId = 9010;
+  const first = await storeCommentLinkCandidates(1001, postId, ["https://u.jd.com/dup"]);
+  const second = await storeCommentLinkCandidates(1001, postId, ["https://u.jd.com/dup"]);
+  assert.equal(first, 1);
+  assert.equal(second, 0, "INSERT OR IGNORE 未插入时不得计入 written");
+  assert.equal((await readFixtureLinks(postId)).length, 1);
+});
+
+test("convertPendingCommentLinks：并发回写同行时 provider='' 条件保证仅一次 converted 且不覆盖", async () => {
+  const postId = 9011;
+  const short = "https://t.cn/RACE1";
+  const landing = "https://item.jd.com/888.html";
+  const targetA = "https://union-click.jd.com/race-a";
+  const targetB = "https://union-click.jd.com/race-b";
+  await storeCommentLinkCandidates(1101, postId, [short]);
+
+  let releaseA: () => void = () => {};
+  const gate = new Promise<void>((resolve) => {
+    releaseA = resolve;
+  });
+  const convertA = (async (body, opts) => {
+    await gate;
+    return fixtureConverter({ [landing]: targetA })(body, opts);
+  }) as FixtureConvert;
+  const convertB = (async (body, opts) => {
+    releaseA();
+    return fixtureConverter({ [landing]: targetB })(body, opts);
+  }) as FixtureConvert;
+
+  const [a, b] = await Promise.all([
+    convertPendingCommentLinks({
+      postId,
+      budgetMs: 1000,
+      resolveShortLink: fixtureResolve({ [short]: landing }),
+      convert: convertA,
+    }),
+    convertPendingCommentLinks({
+      postId,
+      budgetMs: 1000,
+      resolveShortLink: fixtureResolve({ [short]: landing }),
+      convert: convertB,
+    }),
+  ]);
+  assert.equal(
+    a + b,
+    1,
+    "UPDATE 必须带 AND provider=''，并发回写只有 1 次实际变更被计入 converted"
+  );
+  const rows = await readFixtureLinks(postId);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0]?.provider, "jd");
+  assert.ok([targetA, targetB].includes(rows[0]?.target_url ?? ""));
+});

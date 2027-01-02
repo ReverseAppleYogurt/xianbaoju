@@ -18,6 +18,7 @@
 import {
   createFetchTransport,
   convertJdShortLinks,
+  extractJdMaterialId,
   isJdShortLink,
   readJdUnionConfig,
   stripTrackingParams,
@@ -153,8 +154,10 @@ export function extractAnchorHrefs(html: string): string[] {
   const re = /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
   for (const match of html.matchAll(re)) {
     const raw = decodeHref((match[1] ?? match[2] ?? match[3] ?? "").trim()).slice(0, 800);
-    if (!/^https?:\/\//i.test(raw) || seen.has(raw)) continue;
-    seen.add(raw);
+    if (!/^https?:\/\//i.test(raw)) continue;
+    const key = stripTrackingParams(raw);
+    if (seen.has(key)) continue;
+    seen.add(key);
     out.push(raw);
   }
   return out;
@@ -183,8 +186,11 @@ export function affiliateExtraUrls(
     const raw = String(value ?? "")
       .trim()
       .slice(0, 800);
-    if (!raw || seen.has(raw)) continue;
-    seen.add(raw);
+    if (!raw) continue;
+    // 归一化判重：utm/spm 变体属于同一条商品，不能挤占 MAX_LINKS 名额
+    const key = stripTrackingParams(raw);
+    if (seen.has(key)) continue;
+    seen.add(key);
     let host: string;
     try {
       const url = new URL(raw);
@@ -286,8 +292,10 @@ async function resolveInboundCandidates(
   const seenCandidate = new Set<string>();
   const pushCandidate = (value: string) => {
     const raw = value.trim().slice(0, 800);
-    if (!raw || seenCandidate.has(raw)) return;
-    seenCandidate.add(raw);
+    if (!raw) return;
+    const key = stripTrackingParams(raw);
+    if (seenCandidate.has(key)) return;
+    seenCandidate.add(key);
     candidates.push(raw);
   };
   for (const url of extractInboundUrls(body, INBOUND_SCAN_LIMIT)) pushCandidate(url);
@@ -394,8 +402,9 @@ async function resolveWeiboShopCandidates(
   let attempts = 0;
   for (const raw of extractInboundUrls(body, INBOUND_SCAN_LIMIT)) {
     if (attempts >= AFFILIATE_MAX_LINKS) break;
-    if (!isWeiboShopUrl(raw) || seenRaw.has(raw)) continue;
-    seenRaw.add(raw);
+    const rawKey = stripTrackingParams(raw);
+    if (!isWeiboShopUrl(raw) || seenRaw.has(rawKey)) continue;
+    seenRaw.add(rawKey);
     attempts += 1;
     let resolved: Awaited<ReturnType<typeof resolveWeiboShopLink>>;
     try {
@@ -408,8 +417,11 @@ async function resolveWeiboShopCandidates(
     } catch {
       continue;
     }
-    // jd-other 落地页 extractJdMaterialId 解不出商品/活动 ID，交给网关只会白耗一次请求
-    if (!resolved.ok || resolved.kind === "jd-other") continue;
+    // 与 jd-union-pure.ts / extractJdMaterialId 口径对齐：jd-other 及
+    // item.m.jd.com/product/<数字> 等解不出可转物料 ID 的落地页直接拒收，不白耗网关请求
+    if (!resolved.ok || resolved.kind === "jd-other" || !extractJdMaterialId(resolved.landing)) {
+      continue;
+    }
     const key = stripTrackingParams(resolved.landing);
     if (!key || [...out.keys()].some((landing) => stripTrackingParams(landing) === key)) continue;
     out.set(resolved.landing, raw);
@@ -571,6 +583,17 @@ export async function convertAffiliateLinks(
           signal: AbortSignal.timeout(Math.max(50, deadline - Date.now())),
         });
         for (const [landing, permalink] of postLandings.landings) {
+          // 与微博商城链落同一归一化 landing 时保留先到的商城映射，避免同键两行互相覆盖
+          const key = stripTrackingParams(landing);
+          if (!key) continue;
+          let exists = false;
+          for (const existing of weiboLandings.keys()) {
+            if (stripTrackingParams(existing) === key) {
+              exists = true;
+              break;
+            }
+          }
+          if (exists) continue;
           weiboLandings.set(landing, permalink);
         }
       }
@@ -579,15 +602,25 @@ export async function convertAffiliateLinks(
     }
   }
   // landingKey(归一化) -> 微博商城原链：京东转链结果按它把 raw_url 重映射成微博原链
+  // 同一归一化键只保留第一条映射，避免后写的 permalink 静默覆盖微博商城原链
   const weiboLandingByLandingKey = new Map<string, string>();
   for (const landing of weiboLandings.keys()) {
     const key = stripTrackingParams(landing);
-    if (key) weiboLandingByLandingKey.set(key, weiboLandings.get(landing)!);
+    if (key && !weiboLandingByLandingKey.has(key)) {
+      weiboLandingByLandingKey.set(key, weiboLandings.get(landing)!);
+    }
   }
 
-  const candidates = [...extras];
-  // 与 extras 按 stripTrackingParams 归一化判重：utm 差异不能把同一商品拆成两行。
-  const seenCandidate = new Set(candidates.map((url) => stripTrackingParams(url)));
+  const candidates: string[] = [];
+  // extras 自身与其后追加的候选都按 stripTrackingParams 归一化判重：
+  // utm/spm 差异不能把同一商品拆成两行并挤占 MAX_LINKS 名额。
+  const seenCandidate = new Set<string>();
+  for (const url of extras) {
+    const key = stripTrackingParams(url);
+    if (!key || seenCandidate.has(key)) continue;
+    seenCandidate.add(key);
+    candidates.push(url);
+  }
   for (const url of resolvedInbound) {
     const key = stripTrackingParams(url);
     if (seenCandidate.has(key)) continue;

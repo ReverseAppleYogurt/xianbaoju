@@ -40,6 +40,7 @@ import {
   getSourceHosts,
 } from "@/lib/queries";
 import { isAllowedUrl } from "@/lib/allowlist";
+import { safeRedirectHosts } from "@/lib/redirect-hosts";
 import { runActiveSources, runSource } from "@/lib/ingest";
 import { assertPushChannelConfig, testChannel } from "@/lib/push";
 import { checkLinks } from "@/lib/linkcheck";
@@ -263,7 +264,7 @@ export async function createPostAction(formData: FormData) {
   // 归一化后入库；写入闸门与 /go 运行时闸门必须一致，否则合法外链会变成点击 403 的死链
   const href = safeExternalHref(linkUrl);
   if (linkUrl && !href) return;
-  if (href && !isAllowedUrl(href, await getSourceHosts())) return;
+  if (href && !isAllowedUrl(href, safeRedirectHosts(await getSourceHosts()))) return;
 
   const id = await createPost({
     channelId,

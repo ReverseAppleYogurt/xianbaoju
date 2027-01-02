@@ -38,6 +38,14 @@ import { stripTrackingParams } from "../src/lib/jd-union.ts";
 import { resolveShortLink } from "../src/lib/shortlink.ts";
 import { assertPublicUrlDeep } from "../src/lib/ssrf.ts";
 
+/** 与 comment-link-store.ts 同口径：单帖 3s 预算 + 禁用微博正文 permalink 解析的空桩 */
+export const COMMENT_AFFILIATE_BUDGET_MS = 3_000;
+export const COMMENT_DISABLED_WEIBO_POST = {
+  fetchText: async () => ({ status: 0, text: "" }),
+  fetchNoRedirect: async () => ({ status: 0 }),
+  resolve: async () => null,
+};
+
 const argv = process.argv.slice(2);
 const has = (name) => argv.includes(name);
 const valueOf = (name, fallback) => {
@@ -317,25 +325,31 @@ for (const sourceKey of selected) {
     // 显式记录「落地页 → 原始输入键」的唯一映射，只在映射无歧义时归位，绝不串写。
     const landingToKey = new Map();
     const ambiguousLandings = new Set();
+    const aliasToOrigin = new Map();
+    for (const key of keyToRaw.keys()) aliasToOrigin.set(normalizeLandingKey(key), key);
     const recordLanding = (inputKey, landingUrl) => {
+      const originKey =
+        aliasToOrigin.get(normalizeLandingKey(inputKey)) ?? normalizeLandingKey(inputKey);
       const landingKey = normalizeLandingKey(landingUrl);
-      if (!landingKey || landingKey === inputKey) return;
+      if (!landingKey || landingKey === originKey) return;
       const prev = landingToKey.get(landingKey);
-      if (prev && prev !== inputKey) {
+      const prevOrigin = aliasToOrigin.get(landingKey);
+      if ((prev && prev !== originKey) || (prevOrigin && prevOrigin !== originKey)) {
         ambiguousLandings.add(landingKey);
         landingToKey.delete(landingKey);
+        aliasToOrigin.delete(landingKey);
         return;
       }
       if (ambiguousLandings.has(landingKey)) return;
-      landingToKey.set(landingKey, inputKey);
+      landingToKey.set(landingKey, originKey);
+      aliasToOrigin.set(landingKey, originKey);
     };
     for (const [key, raw] of keyToRaw) recordLanding(key, embeddedTargetOf(raw));
 
     const trackedResolve = async (rawUrl, signal) => {
-      const inputKey = stripTrackingParams(rawUrl) || String(rawUrl ?? "");
       const resolved = await resolveShortLink(rawUrl, signal);
       const finalUrl = String(resolved?.finalUrl ?? "").trim();
-      if (finalUrl && keyToRaw.has(inputKey)) recordLanding(inputKey, finalUrl);
+      if (finalUrl) recordLanding(rawUrl, finalUrl);
       return resolved;
     };
 
@@ -344,10 +358,13 @@ for (const sourceKey of selected) {
       try {
         results = await convertAffiliateLinks(uniqueUrls.join("\n"), {
           postId: Number(post.id),
+          budgetMs: COMMENT_AFFILIATE_BUDGET_MS,
           resolveShortLink: trackedResolve,
           // ?url= 中转页不在 sourceUrls 推导的 origins 内；仅把 embeddedTargetOf 解包出的
           // 内层目标交给 affiliateExtraUrls 白名单筛后再转链。
           extraUrls: [...keyToRaw.values()].map(embeddedTargetOf).filter(Boolean),
+          // 与评论入库同口径：禁用微博正文 permalink 解析，零 SSR 请求。
+          weiboPost: COMMENT_DISABLED_WEIBO_POST,
         });
       } catch {
         results = [];

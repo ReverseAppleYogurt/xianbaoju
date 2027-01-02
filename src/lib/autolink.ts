@@ -291,15 +291,34 @@ export type AutolinkOutcome = {
   reason: string;
 };
 
+/** 任一输入 signal 先 abort 即 abort：Node 22 用内置 AbortSignal.any，缺失时用最小组合兜底 */
+function combineAbortSignals(...signals: AbortSignal[]): AbortSignal {
+  if (typeof AbortSignal.any === "function") return AbortSignal.any(signals);
+  const controller = new AbortController();
+  for (const signal of signals) {
+    if (signal.aborted) {
+      controller.abort(signal.reason);
+      break;
+    }
+    signal.addEventListener("abort", () => controller.abort(signal.reason), { once: true });
+  }
+  return controller.signal;
+}
+
 /**
  * 预算到点即断流的 transport 包装：autolink 是入库链路的最后一环，
- * 与 convertAffiliateLinks 的 boundedTransport 同一语义，超预算直接走 failed 分支。
+ * 与 convertAffiliateLinks 的 boundedTransport 同一语义：把剩余预算压进 req.signal，
+ * 单请求 timeoutMs 与整轮 deadline 取更早到期者，超预算直接走 failed 分支。
  */
 function deadlineTransport(deadline: number | undefined, transport: Transport): Transport {
   if (deadline === undefined) return transport;
   return async (req) => {
-    if (Date.now() >= deadline) return { status: 0, text: "" };
-    return transport(req);
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return { status: 0, text: "" };
+    const budgetSignal = AbortSignal.timeout(Math.max(300, remaining));
+    const signals = [budgetSignal];
+    if (req.signal) signals.push(req.signal);
+    return transport({ ...req, signal: combineAbortSignals(...signals) });
   };
 }
 

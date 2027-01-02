@@ -24,7 +24,7 @@ import { rateLimit } from "./ratelimit.ts";
 import { isAllowedUrl } from "./allowlist.ts";
 import { assertPublicUrl } from "./ssrf.ts";
 import { isUpstreamAffiliateUrl, stripShopMention } from "./jd-union-pure.ts";
-import { waitUnionSlot } from "./jd-union.ts";
+import { stripTrackingParams, waitUnionSlot } from "./jd-union.ts";
 import type { ConvertResult, Transport } from "./jd-union.ts";
 
 export type PddUnionConfig = {
@@ -219,7 +219,9 @@ export function parsePddLinks(content: string): PddLink[] {
   for (const match of text.matchAll(PDD_URL_RE)) {
     if (out.length >= MAX_LINKS) break;
     const raw = stripShopMention(match[0].replace(/[.,;:]+$/, ""));
-    if (seen.has(raw)) continue;
+    // 归一化判重：utm/spm/pid 变体属于同一商品，不能占满 MAX_LINKS
+    const key = stripTrackingParams(raw);
+    if (seen.has(key)) continue;
     let url: URL;
     try {
       url = new URL(raw);
@@ -228,7 +230,7 @@ export function parsePddLinks(content: string): PddLink[] {
     }
     if (url.username || url.password) continue;
     if (isPddNonProductUrl(raw)) continue;
-    seen.add(raw);
+    seen.add(key);
     const goodsId = extractPddGoodsId(raw);
     const goodsSign = extractPddGoodsSign(raw);
     out.push(goodsSign ? { rawUrl: raw, goodsId, goodsSign } : { rawUrl: raw, goodsId });
@@ -660,7 +662,9 @@ export async function searchPddGoodsByKeyword(
           res,
           [kw]
         );
-        return [];
+        // 失败必须抛出让 cached() 不落盘空数组（否则 10 分钟内假 no_candidate 堵死重试）；
+        // 外层 catch 统一降级返回 []，成功响应（含真空列表）才进缓存。
+        throw new Error("pdd keyword search failed");
       }
       return parsePddGoodsSearch(res.payload);
     });

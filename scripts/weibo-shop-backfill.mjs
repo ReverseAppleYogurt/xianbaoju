@@ -52,6 +52,10 @@ const INSERT_LINK = `
   INSERT INTO post_links (post_id, raw_url, target_url, label, clicks, provider)
   VALUES (?, ?, ?, ?, 0, 'jd')`;
 
+const UPDATE_EMPTY_LINK = `
+  UPDATE post_links SET target_url = ?, label = ?, provider = 'jd'
+   WHERE id = ? AND provider = ''`;
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** 真实网络解析/转链；self-test 用 stub deps 覆盖，不打网络 */
@@ -81,16 +85,23 @@ function weiboUrlsOf(content) {
   return out;
 }
 
-/** 该帖已有的「已转链」raw_url 归一化集合（幂等判据） */
+/** 该帖已有的 raw_url 归一化键 → {id, provider}（幂等判据 + 空 provider 行原地升级） */
 function convertedRawKeys(db, postId) {
-  const rows = db.prepare("SELECT raw_url, provider FROM post_links WHERE post_id = ?").all(postId);
-  const keys = new Set();
+  const rows = db
+    .prepare("SELECT id, raw_url, provider FROM post_links WHERE post_id = ?")
+    .all(postId);
+  const byKey = new Map();
   for (const row of rows) {
-    if (String(row.provider ?? "") === "") continue;
     const key = stripTrackingParams(String(row.raw_url ?? ""));
-    if (key) keys.add(key);
+    if (!key) continue;
+    const provider = String(row.provider ?? "");
+    const prev = byKey.get(key);
+    // 同键多行时优先 provider 非空行（已转链），否则保留首个空 provider 行供 UPDATE
+    if (!prev || (!prev.provider && provider)) {
+      byKey.set(key, { id: Number(row.id), provider });
+    }
   }
-  return keys;
+  return byKey;
 }
 
 /**
@@ -108,15 +119,20 @@ async function runOnDb(db, apply, deps, limit) {
   let failed = 0;
   let skippedAlready = 0;
   const plans = []; // { postId, rawUrl, targetUrl }
+  const plannedKeys = new Set();
 
   for (const post of posts) {
     const keys = convertedRawKeys(db, post.id);
     for (const raw of weiboUrlsOf(post.content)) {
       matched += 1;
-      if (keys.has(stripTrackingParams(raw))) {
+      const rawKey = stripTrackingParams(raw);
+      if (keys.get(rawKey)?.provider) {
         skippedAlready += 1;
         continue;
       }
+      const planKey = `${post.id}\0${rawKey}`;
+      if (plannedKeys.has(planKey)) continue;
+      plannedKeys.add(planKey);
       let landing = null;
       try {
         const r = await deps.resolve(raw);
@@ -145,15 +161,36 @@ async function runOnDb(db, apply, deps, limit) {
         continue;
       }
       converted += 1;
-      plans.push({ postId: post.id, rawUrl: stripTrackingParams(raw), targetUrl: hit.targetUrl });
+      plans.push({ postId: post.id, rawUrl: rawKey, targetUrl: hit.targetUrl });
     }
   }
 
   let busyRetries = 0;
   if (apply && plans.length > 0) {
     const tx = db.transaction(() => {
+      const inserted = new Set();
+      const emptyRowsByPost = new Map();
       for (const plan of plans) {
-        db.prepare(INSERT_LINK).run(plan.postId, plan.rawUrl, plan.targetUrl, LABEL_JD);
+        const key = `${plan.postId}\0${plan.rawUrl}`;
+        if (inserted.has(key)) continue;
+        inserted.add(key);
+        let emptyRows = emptyRowsByPost.get(plan.postId);
+        if (!emptyRows) {
+          emptyRows = db
+            .prepare("SELECT id, raw_url FROM post_links WHERE post_id = ? AND provider = ''")
+            .all(plan.postId)
+            .map((r) => ({
+              id: Number(r.id),
+              key: stripTrackingParams(String(r.raw_url ?? "")),
+            }));
+          emptyRowsByPost.set(plan.postId, emptyRows);
+        }
+        const upgrade = emptyRows.find((r) => r.key === plan.rawUrl);
+        if (upgrade) {
+          db.prepare(UPDATE_EMPTY_LINK).run(plan.targetUrl, LABEL_JD, upgrade.id);
+        } else {
+          db.prepare(INSERT_LINK).run(plan.postId, plan.rawUrl, plan.targetUrl, LABEL_JD);
+        }
       }
       return plans.length;
     });
@@ -370,6 +407,47 @@ async function selfTest() {
     limited.posts === 1 && limited.matched === 1,
     JSON.stringify(limited)
   );
+
+  // P2-8：同 raw_url 已有 provider='' 行时原地 UPDATE 升级，不新增行
+  const upgradeDb = createTestDb();
+  insertPost(upgradeDb, { title: "空provider升级", content: `拍这个 ${SHOP_A} 速冲` }); // id 1
+  upgradeDb
+    .prepare(
+      "INSERT INTO post_links (post_id, raw_url, target_url, label, clicks, provider) VALUES (1, ?, '', '直达链接', 0, '')"
+    )
+    .run(SHOP_A);
+  const upgraded = await runOnDb(upgradeDb, true, deps);
+  const upgradedRows = linkRows(upgradeDb);
+  check(
+    "P2-8 已有 provider='' 同行原地升级为 provider='jd' 且不增行",
+    upgraded.converted === 1 &&
+      upgradedRows.length === 1 &&
+      upgradedRows[0].raw_url === stripTrackingParams(SHOP_A) &&
+      upgradedRows[0].target_url === PROMO &&
+      upgradedRows[0].provider === "jd" &&
+      upgradedRows[0].label === LABEL_JD,
+    JSON.stringify({ upgraded, upgradedRows })
+  );
+  upgradeDb.close();
+
+  // P2-8：同帖重复商城链（归一化后同键）只生成 1 行
+  const dupDb = createTestDb();
+  insertPost(dupDb, {
+    title: "同帖重复链",
+    content: `拍这个 ${SHOP_A} 和 ${SHOP_A}&utm_source=x 速冲`,
+  });
+  const dup = await runOnDb(dupDb, true, deps);
+  const dupRows = linkRows(dupDb);
+  check(
+    "P2-8 同帖重复链只生成 1 行",
+    dup.matched === 2 &&
+      dup.converted === 1 &&
+      dupRows.length === 1 &&
+      dupRows[0].raw_url === stripTrackingParams(SHOP_A) &&
+      dupRows[0].provider === "jd",
+    JSON.stringify({ dup, dupRows })
+  );
+  dupDb.close();
 
   console.log(failures.length === 0 ? "SELF-TEST OK" : `SELF-TEST FAILED: ${failures.join("; ")}`);
   db.close();

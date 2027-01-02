@@ -1321,3 +1321,39 @@ test("限流：waitUnionSlot 注入时钟验证 40ms 轮询、上限 min(1000ms,
   assert.equal(qpsZero, false);
   assert.equal(zeroCalls, 0, "qps<=0 直接失败，不调用 rateLimit");
 });
+
+/* 2027-01-02：缓存键必须含 siteId/positionId，避免不同推广位共用推广链接 */
+test("缓存：不同 positionId/siteId 不得共用缓存 key，两次转换都打网关且请求体位置正确", async () => {
+  const keys: string[] = [];
+  const cachedSpy = <T>(key: string, _ttl: number, fn: () => Promise<T>): Promise<T> => {
+    keys.push(key);
+    return fn();
+  };
+  const { transport, seen } = makeTransport(() => ({
+    status: 200,
+    text: clickResponse("https://union.click.jd.com/position-ok"),
+  }));
+
+  const configs: JdUnionConfig[] = [
+    { ...CONFIG_SCENE2, siteId: "7654321", positionId: "99887766" },
+    { ...CONFIG_SCENE2, siteId: "7654321", positionId: "11223344" },
+    { ...CONFIG_SCENE2, siteId: "1234567", positionId: "11223344" },
+  ];
+  for (const config of configs) {
+    const results = await convertJdShortLinks(
+      FINAL_URL,
+      baseDeps({ config, transport, cached: cachedSpy, resolveShortLink: resolver })
+    );
+    assert.equal(results[0]?.status, "converted");
+  }
+
+  assert.equal(seen.length, 3, "不同 siteId/positionId 各自调用 transport，不命中旧缓存");
+  assert.equal(new Set(keys).size, 3, "缓存 key 必须含 siteId/positionId");
+  seen.forEach((req, index) => {
+    const payload = JSON.parse(new URLSearchParams(req.body).get("360buy_param_json") ?? "{}") as {
+      promotionCodeReq: { siteId: string; positionId: string };
+    };
+    assert.equal(payload.promotionCodeReq.siteId, configs[index]?.siteId);
+    assert.equal(payload.promotionCodeReq.positionId, configs[index]?.positionId);
+  });
+});

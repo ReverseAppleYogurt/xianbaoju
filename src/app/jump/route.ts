@@ -5,7 +5,7 @@ import { redirectTo } from "@/lib/redirect";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { clientIpFromHeaders } from "@/lib/client-ip";
-import { assertPublicUrl } from "@/lib/ssrf";
+import { safeRedirectHosts } from "@/lib/redirect-hosts";
 import { POST_ID_RE } from "@/lib/stat-collect";
 
 export const dynamic = "force-dynamic";
@@ -18,26 +18,17 @@ export const dynamic = "force-dynamic";
  * provider 推广链；命中就跳我方 target_url，没命中才跳原链。
  * 渲染期与跳转期都不调用联盟 API：转链结果全部来自入库/回填阶段已落库的数据。
  */
-function isSafeRedirectHost(host: string): boolean {
-  if (!host || host.length > 253) return false;
-  const labels = host.split(".");
-  if (labels.length < 2) return false;
-  if (labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return false;
-  try {
-    assertPublicUrl(`https://${host}`);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function GET(req: NextRequest) {
   // 中转跳转会写日志/被爬虫滥用，按 IP 限流（与 /go 同口径）
   const ip = await clientIp();
-  if (!rateLimit(`jump:${ip}`, 120, 60_000).ok) {
+  const limited = rateLimit(`jump:${ip}`, 120, 60_000);
+  if (!limited.ok) {
     return new NextResponse("请求过于频繁，请稍后再试", {
       status: 429,
-      headers: { "Retry-After": "60", "Content-Type": "text/plain; charset=utf-8" },
+      headers: {
+        "Retry-After": String(limited.retryAfter),
+        "Content-Type": "text/plain; charset=utf-8",
+      },
     });
   }
 
@@ -53,7 +44,7 @@ export async function GET(req: NextRequest) {
 
   let extraHosts: string[] = [];
   try {
-    extraHosts = (await getSourceHosts()).filter(isSafeRedirectHost);
+    extraHosts = safeRedirectHosts(await getSourceHosts());
   } catch {
     /* 读源失败只走静态白名单 */
   }

@@ -4,45 +4,39 @@ import { allowedExternalUrl } from "@/lib/allowlist";
 import { rateLimit } from "@/lib/ratelimit";
 import { clientIp } from "@/lib/req";
 import { clientIpFromHeaders } from "@/lib/client-ip";
-import { assertPublicUrl } from "@/lib/ssrf";
+import { safeRedirectHosts } from "@/lib/redirect-hosts";
+import { POST_ID_RE } from "@/lib/stat-collect";
 import { redirectTo } from "@/lib/redirect";
 
 export const dynamic = "force-dynamic";
 
 /**
- * 动态白名单只接受合法公网域名，且每次点击重新取。
- *
- * 之前用模块级 `hostCache`：既违反 constraints 的「跨请求缓存必须挂 globalThis 且可失效」，
- * 又让 sources 表新写入的任意域名在 60 秒内自动获得跳转权限。这里不做 is_active 过滤——
- * 采集源停用不应让历史帖子里的链接变 403；真正的闸门是「合法域名 + 非内网」。
+ * 动态白名单只接受合法公网域名，且每次点击重新取（闸门统一在 lib/redirect-hosts.ts）。
+ * 不做 is_active 过滤——采集源停用不应让历史帖子里的链接变 403。
  */
-function isSafeRedirectHost(host: string): boolean {
-  if (!host || host.length > 253) return false;
-  const labels = host.split(".");
-  if (labels.length < 2) return false;
-  if (labels.some((label) => !/^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(label))) return false;
-  try {
-    assertPublicUrl(`https://${host}`);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string }> }) {
   const { id } = await ctx.params;
+  // Number(id) 会接受 0x10 / 1e2 / 1.0 / 01 并命中真实行、污染 stat_events.path，
+  // 因此先用与 /p/<id> 同口径的 POST_ID_RE 卡住 id 形态。
+  if (!POST_ID_RE.test(id)) {
+    return redirectTo("/");
+  }
   const linkId = Number(id);
-  if (!Number.isInteger(linkId) || linkId <= 0) {
+  if (!Number.isSafeInteger(linkId) || linkId <= 0) {
     return redirectTo("/");
   }
 
   // 每次点击会写 3 条记录（WAL），不限流就是一个低成本的写放大放大器。
   // 120 次/分对真人足够（一页 20 条也不可能一分钟点 120 次）。
   const ip = await clientIp();
-  if (!rateLimit(`go:${ip}`, 120, 60_000).ok) {
+  const limited = rateLimit(`go:${ip}`, 120, 60_000);
+  if (!limited.ok) {
     return new NextResponse("请求过于频繁，请稍后再试", {
       status: 429,
-      headers: { "Retry-After": "60", "Content-Type": "text/plain; charset=utf-8" },
+      headers: {
+        "Retry-After": String(limited.retryAfter),
+        "Content-Type": "text/plain; charset=utf-8",
+      },
     });
   }
 
@@ -58,7 +52,7 @@ export async function GET(req: NextRequest, ctx: { params: Promise<{ id: string 
 
   let extraHosts: string[] = [];
   try {
-    extraHosts = (await getSourceHosts()).filter(isSafeRedirectHost);
+    extraHosts = safeRedirectHosts(await getSourceHosts());
   } catch {
     /* 读源失败时只走静态白名单，不阻断跳转 */
   }

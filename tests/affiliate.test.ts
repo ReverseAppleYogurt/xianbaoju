@@ -2411,3 +2411,137 @@ test("淘宝抓页：HTML 解码窗口与 read-text.ts 2MB 上限一致，400KB 
   assert.match(source, /MAX_TEXT_BYTES/);
   assert.doesNotMatch(source, /\.slice\(0,\s*400_000\)/);
 });
+
+/* ---------------- P1-3 / P2-1 / P2-2：归一化去重与微博落地闸门 ---------------- */
+
+test("归一化去重：8 条同 SKU utm/spm 变体不挤占 MAX_LINKS，第 9 条可转活动页仍被转", async () => {
+  const { affiliateExtraUrls } = await import("../src/lib/affiliate.ts");
+  const skuVariants = Array.from(
+    { length: 8 },
+    (_, i) => `https://item.jd.com/100012043978.html?utm_source=v${i}&spm=s${i}`
+  );
+  const activity = "https://pro.jd.com/mall/active/AbC_123/index.html";
+  assert.equal(
+    affiliateExtraUrls([...skuVariants, activity]).length,
+    2,
+    "extras 自身必须按归一化键去重，8 条同 SKU 只留 1 条"
+  );
+
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: OURS_CLICK }));
+  const results = await convertAffiliateLinks("", {
+    postId: 31,
+    extraUrls: [...skuVariants, activity],
+    jd: {
+      config: { ...JD_CONFIG, sceneId: "1" },
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    pdd: { config: null },
+    tb: { config: null },
+  });
+
+  const converted = results.filter((link) => link.status === "converted");
+  assert.equal(converted.length, 1, "活动页必须被转，且无重复候选");
+  assert.equal(converted[0]?.rawUrl, activity);
+  assert.equal(converted[0]?.targetUrl, "https://union.click.jd.com/ours");
+  assert.equal(seen.length, 1, "只为活动页打一次网关");
+  const skuRows = results.filter((link) =>
+    link.rawUrl.startsWith("https://item.jd.com/100012043978.html")
+  );
+  assert.equal(skuRows.length, 1, "8 条同 SKU utm 变体只能产生 1 条候选");
+  assert.equal(skuRows[0]?.reason, "scene2_required");
+});
+
+function weiboShopStubs(landing: string) {
+  const shopRaw = "https://shop.sc.weibo.com/h5/goods/index?iid=123456";
+  const jdc = "https://union-click.jd.com/jdc?e=1";
+  const jda = "https://union-click.jd.com/jda?e=1";
+  return {
+    shopRaw,
+    fetchNoRedirect: async (url: string) => {
+      if (url === shopRaw) return { status: 302, location: jdc };
+      if (url === jda) return { status: 302, location: landing };
+      return { status: 404 };
+    },
+    fetchText: async (url: string) =>
+      url === jdc ? { status: 200, text: `var hrl = '${jda}';` } : { status: 404, text: "" },
+  };
+}
+
+test("微博落地合并：商城链与正文 permalink 落同一归一化 landing 时保留商城 raw_url 映射", async () => {
+  const shopLanding = "https://pro.jd.com/mall/active/AbC_123/index.html?spm=shop";
+  const postLanding = "https://pro.jd.com/mall/active/AbC_123/index.html?spm=post";
+  const shop = weiboShopStubs(shopLanding);
+  const permalink = "https://weibo.com/123456789/AbCdEfGhI";
+  const ssr = JSON.stringify({
+    status: {
+      text: '好价 <a href="https://t.cn/short1">抢</a>',
+      user: { id: 123456789 },
+      bid: "AbCdEfGhI",
+    },
+  });
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: OURS_CLICK }));
+
+  const results = await convertAffiliateLinks(`${shop.shopRaw} ${permalink}`, {
+    postId: 32,
+    jd: {
+      config: { ...JD_CONFIG, sceneId: "1" },
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    pdd: { config: null },
+    tb: { config: null },
+    weiboShop: { fetchNoRedirect: shop.fetchNoRedirect, fetchText: shop.fetchText },
+    weiboPost: {
+      fetchText: async (url) =>
+        url === permalink
+          ? { status: 200, text: `$render_data = [${ssr}];` }
+          : { status: 404, text: "" },
+      resolve: async (url) => (url === "https://t.cn/short1" ? postLanding : null),
+    },
+  });
+
+  const converted = results.filter((link) => link.status === "converted");
+  assert.equal(converted.length, 1, "同一归一化 landing 只转一次");
+  assert.equal(converted[0]?.rawUrl, shop.shopRaw, "商城原链映射不能被同落地 permalink 静默覆盖");
+  assert.equal(converted[0]?.targetUrl, "https://union.click.jd.com/ours");
+  assert.equal(seen.length, 1);
+  const materialId = JSON.parse(
+    new URLSearchParams(seen[0]?.body ?? "").get("360buy_param_json") ?? "{}"
+  ) as { promotionCodeReq: { materialId: string } };
+  assert.equal(
+    materialId.promotionCodeReq.materialId,
+    "https://pro.jd.com/mall/active/AbC_123/index.html",
+    "spm 等归因参数不得进入转链物料"
+  );
+});
+
+test("微博商城落地闸门：item.m.jd.com/product/<数字> 解不出物料 ID 时拒收且不发网关", async () => {
+  const shop = weiboShopStubs("https://item.m.jd.com/product/100207553379");
+  const { transport, seen } = recordingTransport(() => ({ status: 200, text: OURS_CLICK }));
+  const results = await convertAffiliateLinks(shop.shopRaw, {
+    postId: 33,
+    jd: {
+      config: { ...JD_CONFIG, sceneId: "2" },
+      transport,
+      cached: noCache,
+      rateLimit: allowAll,
+      assertPublic: async () => {},
+    },
+    pdd: { config: null },
+    tb: { config: null },
+    weiboShop: { fetchNoRedirect: shop.fetchNoRedirect, fetchText: shop.fetchText },
+  });
+
+  assert.match(
+    readSource("src/lib/affiliate.ts"),
+    /resolved\.kind === "jd-other" \|\| !extractJdMaterialId\(resolved\.landing\)/,
+    "微博商城落地候选必须显式收口到 extractJdMaterialId 可执行判据"
+  );
+  assert.deepEqual(results, [], "非 extractJdMaterialId 可转形态的落地页不得进入候选");
+  assert.equal(seen.length, 0, "不得为不可转落地页打网关");
+});

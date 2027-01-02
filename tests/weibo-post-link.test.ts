@@ -120,7 +120,7 @@ test("isWeiboPostUrl：只认 weibo.com/<uid>/<bid> 与 m.weibo.cn/detail/<id>�
   assert.equal(isWeiboPostUrl(POST_ACTIVE), true);
   assert.equal(isWeiboPostUrl("https://www.weibo.com/3194506490/RulMKfe1f?utm_source=x"), true);
   assert.equal(isWeiboPostUrl("https://m.weibo.cn/detail/RulMKfe1f"), true);
-  assert.equal(isWeiboPostUrl("https://m.weibo.cn/detail/5372335863628813"), true);
+  assert.equal(isWeiboPostUrl("https://m.weibo.cn/detail/5372335863628813"), false);
   // 13 位数字 mid 落「微博-出错了」，不支持
   assert.equal(isWeiboPostUrl("https://weibo.com/5748988380/5302615305094255"), false);
   assert.equal(isWeiboPostUrl("https://weibo.com/detail/5302615305094255"), false);
@@ -151,6 +151,24 @@ test("extractWeiboPostLinks：两形态 + 锚点 + 去重 + 单轮实体解码",
     ).length,
     0
   );
+});
+
+test("13 位数字 mid 的 m.weibo.cn/detail 不被识别，resolveWeiboPostCandidates 零 fetchText", async () => {
+  assert.equal(isWeiboPostUrl("https://m.weibo.cn/detail/1234567890123"), false);
+  assert.deepEqual(extractWeiboPostLinks("https://m.weibo.cn/detail/1234567890123"), []);
+  const ssr = ssrStub({});
+  const r = await resolveWeiboPostCandidates(["https://m.weibo.cn/detail/1234567890123"], {
+    fetchText: ssr.fetchText,
+    fetchNoRedirect: async () => {
+      throw new Error("13 位 mid 不得发起落地跳转");
+    },
+    resolve: async () => {
+      throw new Error("13 位 mid 不得发起短链解析");
+    },
+  });
+  assert.equal(ssr.calls.length, 0, "13 位 mid 不得触发 SSR fetchText");
+  assert.equal(r.stats.permalinks, 0);
+  assert.equal(r.landings.size, 0);
 });
 
 /* ---------------- $render_data / $CONFIG / 单轮解码 ---------------- */

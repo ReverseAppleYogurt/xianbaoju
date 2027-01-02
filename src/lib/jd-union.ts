@@ -330,8 +330,10 @@ export function parseJdShortLinks(content: string): ParsedJdShortLink[] {
   candidates.sort((a, b) => a.index - b.index);
   const seen = new Set<string>();
   const unique = candidates.filter((candidate) => {
-    if (seen.has(candidate.hit.rawUrl)) return false;
-    seen.add(candidate.hit.rawUrl);
+    // 归一化判重：utm/spm 变体属于同一商品，不能占满 MAX_LINKS 挤掉后续可转链接
+    const key = stripTrackingParams(candidate.hit.rawUrl);
+    if (seen.has(key)) return false;
+    seen.add(key);
     return true;
   });
 
@@ -641,10 +643,10 @@ async function convertOne(
     // clickURL 为 union-click.jd.com）。先于 resolver 尝试原链直传；失败静默回退既有落地页路径。
     if (hit.token && config.sceneId === "1") {
       const rawMaterialId = stripTrackingParams(rawUrl);
-      // 缓存键含原链 materialId + pid + sceneId + subUnionId，避免跨帖归因串链；
-      // raw| 前缀与落地页路径的 key 隔离。
+      // 缓存键含原链 materialId + pid + sceneId + siteId/positionId + subUnionId，
+      // 避免跨帖归因串链或不同推广位共用同一推广链接；raw| 前缀与落地页路径的 key 隔离。
       const rawCacheKey = `jdunion:${sha256(
-        `raw|${rawMaterialId}|${config.pid}|${config.sceneId}|${subUnionId ?? ""}`
+        `raw|${rawMaterialId}|${config.pid}|${config.sceneId}|${config.siteId}|${config.positionId}|${subUnionId ?? ""}`
       )}`;
       try {
         const rawTarget = await cacheFn(rawCacheKey, config.cacheTtlMs, async () => {
@@ -693,8 +695,10 @@ async function convertOne(
       return { rawUrl, status: "failed" };
     }
 
-    // 归因位必须进缓存 key：同商品不同帖子要拿到各自 subUnionId 的推广链接
-    const cacheKey = `jdunion:${sha256(`${materialId}|${config.pid}|${config.sceneId}|${subUnionId ?? ""}`)}`;
+    // 归因位与推广位必须进缓存 key：同商品不同帖子/不同 siteId/positionId 要拿到各自的推广链接
+    const cacheKey = `jdunion:${sha256(
+      `${materialId}|${config.pid}|${config.sceneId}|${config.siteId}|${config.positionId}|${subUnionId ?? ""}`
+    )}`;
     // cached() 会把 null 也写进缓存；改成失败即抛错，让 cached 的 finally 不落盘
     const targetUrl = await cacheFn(cacheKey, config.cacheTtlMs, async () => {
       const promoted = await requestPromotion({

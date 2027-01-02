@@ -18,6 +18,7 @@ import { similarity } from "../src/lib/dedupe.ts";
 import { parseStamp, stamp } from "../src/lib/format.ts";
 import { invalidateReadCache } from "../src/lib/cache.ts";
 import type { RawItem } from "../src/lib/fetchers.ts";
+import type { StoreTransaction } from "../src/lib/affiliate-store.ts";
 
 type DbModule = typeof import("../src/lib/db.ts");
 type IngestModule = typeof import("../src/lib/ingest.ts");
@@ -882,4 +883,117 @@ test("归一化幂等：转链 rawUrl 带/不带 utm 都匹配同一行，未配
       }
     );
   });
+});
+
+test("storeAffiliateLinks：仅 unresolved/非法结果时零 SELECT；并发重复调用同键只留 1 行", async () => {
+  await freshDb();
+  const affiliate = await import("../src/lib/affiliate-store.ts");
+  const sku = testSku();
+  const id = await queries.createPost({
+    channelId,
+    title: "storeAffiliateLinks 事务与零读测试",
+    content: "正文没有链接",
+    platform: "京东",
+    status: "published",
+  });
+
+  let txCalls = 0;
+  const spyTx: StoreTransaction = async () => {
+    txCalls += 1;
+    throw new Error("不应进入事务执行 SELECT");
+  };
+  const written = await affiliate.storeAffiliateLinks(
+    id,
+    [
+      {
+        provider: "jd",
+        rawUrl: `https://item.jd.com/${sku}.html`,
+        status: "unresolved",
+        label: "去京东购买",
+      },
+      {
+        provider: "jd",
+        rawUrl: `https://item.jd.com/${sku}.html`,
+        status: "converted",
+        targetUrl: "https://evil.example.com/steal",
+        label: "去京东购买",
+      },
+      {
+        provider: "jd",
+        rawUrl: "https://evil.example.com/raw",
+        status: "converted",
+        targetUrl: "https://union.click.jd.com/ours",
+        label: "去京东购买",
+      },
+    ],
+    { transaction: spyTx }
+  );
+  assert.equal(written, 0);
+  assert.equal(txCalls, 0, "无合格 converted 结果连 SELECT 都不发");
+  assert.equal(await countRows("SELECT COUNT(*) AS c FROM post_links WHERE post_id = ?", [id]), 0);
+
+  // 并发 + 重复调用：归一化键相同的 utm/spm 变体不得堆重复行
+  const writes = await Promise.all(
+    Array.from({ length: 5 }, (_, i) =>
+      affiliate.storeAffiliateLinks(id, [
+        {
+          provider: "jd",
+          rawUrl: `https://item.jd.com/${sku}.html?utm_source=c${i}&spm=s${i}`,
+          status: "converted",
+          targetUrl: `https://union.click.jd.com/c${i}`,
+          label: "去京东购买",
+        },
+      ])
+    )
+  );
+  assert.equal(
+    writes.reduce((a, b) => a + b, 0),
+    5
+  );
+  const rows = await db.all<{ raw_url: string; target_url: string; provider: string }>(
+    "SELECT raw_url, target_url, provider FROM post_links WHERE post_id = ?",
+    [id]
+  );
+  assert.equal(rows.length, 1, "重复/并发调用后同归一化键行数必须为 1");
+  assert.equal(rows[0]?.raw_url, `https://item.jd.com/${sku}.html`);
+  assert.equal(rows[0]?.provider, "jd");
+});
+
+test("storeAffiliateLinks：同归一化键存在 provider 空行与推广行时优先更新推广行", async () => {
+  await freshDb();
+  const affiliate = await import("../src/lib/affiliate-store.ts");
+  const sku = testSku();
+  const rawUrl = `https://item.jd.com/${sku}.html?utm_source=outer`;
+  const id = await queries.createPost({
+    channelId,
+    title: "同键多行优先推广行测试",
+    content: "正文没有链接",
+    platform: "京东",
+    status: "published",
+    linkUrl: rawUrl,
+  });
+  // 模拟历史遗留：同归一化键既有无 provider 原链行，又有我方推广行
+  await db.insert(
+    `INSERT INTO post_links (post_id, raw_url, target_url, label, clicks, provider)
+     VALUES (?, ?, ?, '去京东购买', 0, 'jd')`,
+    [id, `https://item.jd.com/${sku}.html`, "https://union.click.jd.com/old"]
+  );
+
+  const written = await affiliate.storeAffiliateLinks(id, [
+    {
+      provider: "jd",
+      rawUrl,
+      status: "converted",
+      targetUrl: "https://union.click.jd.com/new",
+      label: "去京东购买",
+    },
+  ]);
+  assert.equal(written, 1);
+  const rows = await db.all<{ target_url: string; provider: string }>(
+    "SELECT target_url, provider FROM post_links WHERE post_id = ? ORDER BY id ASC",
+    [id]
+  );
+  assert.equal(rows.length, 2, "不删除历史行，只更新选中的那一行");
+  assert.equal(rows[0]?.target_url, rawUrl, "provider 为空的原链行不得被改写");
+  assert.equal(rows[1]?.target_url, "https://union.click.jd.com/new", "应更新 provider='jd' 行");
 });

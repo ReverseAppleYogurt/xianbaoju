@@ -33,7 +33,7 @@ import {
   readAutolinkConfig,
 } from "../src/lib/autolink.ts";
 import type { AutolinkCandidate, AutolinkConfig } from "../src/lib/autolink.ts";
-import type { PddUnionConfig } from "../src/lib/pdd-union.ts";
+import type { PddDiagnostic, PddUnionConfig } from "../src/lib/pdd-union.ts";
 import type { Transport, TransportRequest } from "../src/lib/jd-union.ts";
 
 type DbModule = typeof import("../src/lib/db.ts");
@@ -484,6 +484,120 @@ test("autolinkPdd：deadline 到点不再发新请求", async () => {
     { link: null, reason: "no_candidate" }
   );
   assert.equal(gw.calls.length, 0, "预算已耗尽不得发任何网关请求");
+});
+
+test("autolinkPdd：真实 cached() 下关键词搜索 50001/40009 不固化空候选，第二次仍发请求", async () => {
+  const { invalidateCache } = await import("../src/lib/cache.ts");
+  invalidateCache("pddunion");
+  const gw = pddGateway({
+    goods: [
+      goods({
+        goodsName: "小米蓝牙耳机 无线运动 限时特惠 双耳",
+        priceYuan: 19,
+        goodsSign: "CACHEOK1",
+        goodsId: "801",
+      }),
+    ],
+  });
+  const diagnostics: PddDiagnostic[] = [];
+  let searchAttempts = 0;
+  const transport: Transport = async (req) => {
+    const type = new URLSearchParams(req.body).get("type") ?? "";
+    if (type === "pdd.ddk.goods.search" && searchAttempts === 0) {
+      searchAttempts += 1;
+      return {
+        status: 200,
+        text: JSON.stringify({
+          error_response: { error_code: 50001, sub_code: "40009", sub_msg: "参数错误" },
+        }),
+      };
+    }
+    return gw.transport(req);
+  };
+  const run = () =>
+    autolinkPdd({
+      title: "小米蓝牙耳机 19.9元 限时特惠",
+      config: CONFIG_ON,
+      quiet: true,
+      pdd: { transport, onDiagnostic: (info) => diagnostics.push(info) },
+    });
+
+  const first = await run();
+  assert.equal(first.link, null);
+  assert.equal(first.reason, "no_candidate");
+  assert.equal(
+    gw.calls.filter((c) => c.type === "pdd.ddk.goods.search").length,
+    0,
+    "失败搜索不得进入真实 cached()，否则下次被假空数组挡住"
+  );
+  assert.equal(diagnostics.length, 1);
+  assert.equal(diagnostics[0]?.stage, "keyword_search");
+  assert.equal(diagnostics[0]?.errorCode, "50001");
+  assert.equal(diagnostics[0]?.subCode, "40009");
+
+  const second = await run();
+  assert.ok(second.link, `第二次应挂链成功：reason=${second.reason}`);
+  assert.equal(
+    gw.calls.filter((c) => c.type === "pdd.ddk.goods.search").length,
+    1,
+    "第二次必须真的发搜索请求并返回非空候选"
+  );
+  assert.equal(diagnostics.length, 1, "第二次不应再报同一诊断");
+});
+
+test("autolinkPdd：deadline 剩余预算压进 req.signal，不被 config.timeoutMs 吞掉", async () => {
+  const started = Date.now();
+  let abortDelayMs: number | null = null;
+  let promotionSignal: AbortSignal | undefined;
+  const gw = pddGateway({
+    goods: [
+      goods({
+        goodsName: "小米蓝牙耳机 限时特惠 双耳",
+        priceYuan: 19,
+        goodsSign: "DEADLINE1",
+        goodsId: "401",
+      }),
+    ],
+  });
+  const transport: Transport = async (req) => {
+    const type = new URLSearchParams(req.body).get("type") ?? "";
+    if (type === "pdd.ddk.goods.promotion.url.generate") {
+      promotionSignal = req.signal;
+      if (req.signal.aborted) {
+        abortDelayMs = Date.now() - started;
+        return { status: 0, text: "" };
+      }
+      await new Promise<void>((resolve) => {
+        const watchdog = setTimeout(resolve, 1_500);
+        req.signal.addEventListener(
+          "abort",
+          () => {
+            clearTimeout(watchdog);
+            resolve();
+          },
+          { once: true }
+        );
+      });
+      abortDelayMs = Date.now() - started;
+      return { status: 0, text: "" };
+    }
+    return gw.transport(req);
+  };
+  const outcome = await autolinkPdd({
+    title: "小米蓝牙耳机 19.9元 限时特惠",
+    config: { pdd: { ...PDD_CONFIG, timeoutMs: 5_000 } },
+    quiet: true,
+    pdd: { transport, cached: noCache },
+    deadline: Date.now() + 120,
+  });
+  assert.ok(promotionSignal, "promotion transport 必须收到 signal");
+  assert.equal(promotionSignal.aborted, true, "deadline 剩余预算到点必须取消请求");
+  assert.notEqual(abortDelayMs, null, "signal 必须真实触发 abort");
+  assert.ok(
+    (abortDelayMs ?? Infinity) < 1_000,
+    `应在 ~300ms 取消而非等 config.timeoutMs=5000，实际 ${abortDelayMs}ms`
+  );
+  assert.equal(outcome.link, null);
 });
 
 /* ---------------- 写库链路（affiliate-store 收口） ---------------- */

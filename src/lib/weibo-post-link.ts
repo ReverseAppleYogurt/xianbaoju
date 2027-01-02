@@ -85,7 +85,7 @@ const MAX_LANDING_HOPS_PER_POST = 2;
 const MAX_SCAN_URLS = 64;
 
 const PERMALINK_PATH_RE = /^\/(\d{5,12})\/([A-Za-z0-9]{9})\/?$/;
-const DETAIL_PATH_RE = /^\/detail\/([A-Za-z0-9]{9}|\d{13,19})\/?$/;
+const DETAIL_PATH_RE = /^\/detail\/([A-Za-z0-9]{9})\/?$/;
 const TAOBAO_DOMAINS = ["taobao.com", "tmall.com", "tmall.hk", "tb.cn"];
 const JD_UNION_HOSTS = ["union-click.jd.com", "u.jd.com", "3.cn"];
 
