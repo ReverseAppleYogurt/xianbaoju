@@ -420,3 +420,149 @@ test("auto-prune-activities：--apply 生成的 .bak-activities-auto-* 整库快
     );
   }
 });
+
+// #71：opt-in 快照压缩（默认仍为未压缩 .db，上面既有断言一字不改）。
+test("auto-prune-activities：COMPRESS=1 产出 0600 的 .bak-activities-auto-*.gz 且解压后 integrity ok", () => {
+  const dir = path.join(TMP_DIR, `auto-prune-gzip-${Date.now()}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const dbFile = path.join(dir, "activities.db");
+  const sqlite = new Database(dbFile);
+  try {
+    sqlite.exec(
+      "CREATE TABLE activities (id INTEGER PRIMARY KEY, key TEXT, title TEXT, platform TEXT, end_at TEXT)"
+    );
+    sqlite
+      .prepare("INSERT INTO activities (key,title,platform,end_at) VALUES (?,?,?,?)")
+      .run("expired-gzip", "expired activity", "jd", "2020-01-01 00:00:00");
+  } finally {
+    sqlite.close();
+  }
+
+  const result = spawnSync(
+    process.execPath,
+    [path.join(root, "scripts/auto-prune-activities.mjs"), "--apply"],
+    {
+      cwd: dir,
+      env: {
+        ...process.env,
+        DB_PATH: dbFile,
+        ACTIVITIES_PRUNE_BACKUP_COMPRESS: "1",
+        ACTIVITIES_PRUNE_BACKUP_KEEP: "3",
+      },
+      encoding: "utf8",
+    }
+  );
+  assert.equal(result.status, 0, result.stderr || result.stdout);
+  const report = JSON.parse(result.stdout.trim()) as {
+    backup: string;
+    deleted: number;
+    backupCompress: boolean;
+    backupKeepCount: number;
+  };
+  assert.equal(report.backupCompress, true);
+  assert.equal(report.backupKeepCount, 3);
+  assert.match(report.backup, /\.bak-activities-auto-\d+\.gz$/, "压缩模式产物应为 .gz");
+  assert.equal(report.deleted, 1);
+  const entries = fs.readdirSync(dir).filter((f) => f.includes(".bak-activities-auto-"));
+  assert.equal(entries.length, 1, "压缩模式应仅留一份 .gz，不残留 .db 或 .gz.tmp");
+  assert.equal(entries[0], path.basename(report.backup));
+  if (process.platform !== "win32") {
+    assert.equal(fs.statSync(report.backup).mode & 0o777, 0o600, "压缩快照也必须是 0600");
+  }
+  const zlib = require("node:zlib") as typeof import("node:zlib");
+  const restored = path.join(dir, "restored.db");
+  fs.writeFileSync(restored, zlib.gunzipSync(fs.readFileSync(report.backup)));
+  const opened = new Database(restored, { readonly: true, fileMustExist: true });
+  try {
+    const check = opened.prepare("PRAGMA integrity_check").get() as { integrity_check: string };
+    assert.equal(check.integrity_check, "ok");
+    const row = opened.prepare("SELECT COUNT(*) AS n FROM activities").get() as { n: number };
+    assert.equal(row.n, 1, "快照在删除前创建，应保留被删活动以便回滚");
+  } finally {
+    opened.close();
+  }
+});
+
+// #71：份数封顶同时覆盖 .db/.gz 混合历史，且默认 TTL 也能清掉过期 .gz。
+test("auto-prune-activities：KEEP=N 按份数封顶并覆盖 .db/.gz 混合，默认 TTL 清理过期 .gz", () => {
+  const dir = path.join(TMP_DIR, `auto-prune-keep-${Date.now()}`);
+  fs.mkdirSync(dir, { recursive: true });
+  const dbFile = path.join(dir, "activities.db");
+  const sqlite = new Database(dbFile);
+  try {
+    sqlite.exec(
+      "CREATE TABLE activities (id INTEGER PRIMARY KEY, key TEXT, title TEXT, platform TEXT, end_at TEXT)"
+    );
+    sqlite
+      .prepare("INSERT INTO activities (key,title,platform,end_at) VALUES (?,?,?,?)")
+      .run("expired-keep", "expired activity", "jd", "2020-01-01 00:00:00");
+  } finally {
+    sqlite.close();
+  }
+
+  const prefix = "activities.db.bak-activities-auto-";
+  const now = Date.now();
+  for (let i = 1; i <= 4; i += 1) {
+    const name = `${prefix}${1700000000000 + i}${i % 2 === 0 ? ".gz" : ""}`;
+    const p = path.join(dir, name);
+    fs.writeFileSync(p, Buffer.from(`stub-${i}`));
+    const at = (now - i * 86_400_000) / 1000;
+    fs.utimesSync(p, at, at);
+  }
+  const tmpName = `${prefix}1799999999999.gz.tmp`;
+  fs.writeFileSync(path.join(dir, tmpName), Buffer.from("partial"));
+
+  const run = (env: Record<string, string>) =>
+    spawnSync(process.execPath, [path.join(root, "scripts/auto-prune-activities.mjs"), "--apply"], {
+      cwd: dir,
+      env: { ...process.env, DB_PATH: dbFile, ...env },
+      encoding: "utf8",
+    });
+  const capped = run({ ACTIVITIES_PRUNE_BACKUP_KEEP: "2" });
+  assert.equal(capped.status, 0, capped.stderr || capped.stdout);
+  const cappedReport = JSON.parse(capped.stdout.trim()) as { oldBackupsRemoved: number };
+  assert.equal(cappedReport.oldBackupsRemoved, 3, "4 旧 + 1 新，保留最近 2 份应清掉 3 份");
+  const afterCap = fs.readdirSync(dir).filter((f) => f.startsWith(prefix) && !f.endsWith(".tmp"));
+  assert.equal(afterCap.length, 2, "份数上限须同时覆盖 .db 与 .gz");
+  assert.ok(fs.existsSync(path.join(dir, tmpName)), ".gz.tmp 中间态不计入备份份数");
+
+  // 默认 TTL（7 天）：把保留的最新一份改成 8 天前，补一条到期活动后确认 .gz 也被 TTL 清理。
+  for (const name of afterCap) {
+    const at = (now - 8 * 86_400_000) / 1000;
+    fs.utimesSync(path.join(dir, name), at, at);
+  }
+  const reopen = new Database(dbFile);
+  try {
+    reopen
+      .prepare("INSERT INTO activities (key,title,platform,end_at) VALUES (?,?,?,?)")
+      .run("expired-ttl", "expired activity", "jd", "2020-01-01 00:00:00");
+  } finally {
+    reopen.close();
+  }
+  const ttl = run({});
+  assert.equal(ttl.status, 0, ttl.stderr || ttl.stdout);
+  const ttlReport = JSON.parse(ttl.stdout.trim()) as { oldBackupsRemoved: number };
+  assert.equal(ttlReport.oldBackupsRemoved, 2, "默认 7 天 TTL 应清理两份过期快照（含 .gz）");
+  const afterTtl = fs.readdirSync(dir).filter((f) => f.startsWith(prefix) && !f.endsWith(".tmp"));
+  assert.equal(afterTtl.length, 1, "默认 7 天 TTL 应清理过期 .gz 并保留本次新快照");
+  assert.match(afterTtl[0], /\.bak-activities-auto-\d+$/);
+});
+
+// 人工待办 P3：HTTPS 已上线，四份 digest cron 默认站点基座必须一致为 https。
+test("digest cron：四份调度脚本默认 SITE_URL 均为 https://xianbaoju.com", () => {
+  const scripts = [
+    "deploy/digest-cron.sh",
+    "deploy/discount-digest-cron.sh",
+    "deploy/low-price-digest-cron.sh",
+    "deploy/official-top-digest-cron.sh",
+  ];
+  for (const rel of scripts) {
+    const src = fs.readFileSync(path.join(root, rel), "utf8");
+    assert.match(
+      src,
+      /SITE_URL="\$\{[A-Z0-9_]+:-https:\/\/xianbaoju\.com\}"/,
+      `${rel} 默认 SITE_URL 必须是 https`
+    );
+    assert.ok(!src.includes(":-http://xianbaoju.com"), `${rel} 不得残留 http 默认基座`);
+  }
+});

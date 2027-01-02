@@ -48,6 +48,9 @@ DB_FROM_ENV="$(read_env DB_PATH)"
 TZ_FROM_ENV="$(read_env TZ_OFFSET)"
 ENABLED_FROM_ENV="$(read_env ACTIVITIES_PRUNE_ENABLED)"
 RETENTION_FROM_ENV="$(read_env ACTIVITIES_PRUNE_RETENTION_DAYS)"
+# #71：快照压缩与份数封顶从 .env.local 读取，无需 rebuild（默认均关闭/7 天 TTL）。
+COMPRESS_FROM_ENV="$(read_env ACTIVITIES_PRUNE_BACKUP_COMPRESS)"
+KEEP_FROM_ENV="$(read_env ACTIVITIES_PRUNE_BACKUP_KEEP)"
 # .env.local 给容器写的是 /app/data/zhxb.db；cron 在宿主机执行，必须映射回挂载目录。
 case "$DB_FROM_ENV" in
   /app/data/*) DB_FROM_ENV="$APP_DIR/data/${DB_FROM_ENV#/app/data/}" ;;
@@ -56,6 +59,8 @@ if [ -n "$DB_FROM_ENV" ]; then export DB_PATH="$DB_FROM_ENV"; fi
 if [ -n "$TZ_FROM_ENV" ]; then export TZ_OFFSET="$TZ_FROM_ENV"; fi
 if [ -n "$ENABLED_FROM_ENV" ]; then export ACTIVITIES_PRUNE_ENABLED="$ENABLED_FROM_ENV"; fi
 if [ -n "$RETENTION_FROM_ENV" ]; then export ACTIVITIES_PRUNE_RETENTION_DAYS="$RETENTION_FROM_ENV"; fi
+if [ -n "$COMPRESS_FROM_ENV" ]; then export ACTIVITIES_PRUNE_BACKUP_COMPRESS="$COMPRESS_FROM_ENV"; fi
+if [ -n "$KEEP_FROM_ENV" ]; then export ACTIVITIES_PRUNE_BACKUP_KEEP="$KEEP_FROM_ENV"; fi
 
 if ! command -v "$NODE_BIN" >/dev/null 2>&1; then
   echo "$(date -Is) 找不到 node（$NODE_BIN），跳过活动清理" >&2
@@ -63,6 +68,6 @@ if ! command -v "$NODE_BIN" >/dev/null 2>&1; then
 fi
 
 cd "$APP_DIR"
-echo "$(date -Is) 触发已发布过期活动清理（保留期 ${ACTIVITIES_PRUNE_RETENTION_DAYS:-90} 天，启用=${ACTIVITIES_PRUNE_ENABLED:-1}）"
+echo "$(date -Is) 触发已发布过期活动清理（保留期 ${ACTIVITIES_PRUNE_RETENTION_DAYS:-90} 天，启用=${ACTIVITIES_PRUNE_ENABLED:-1}，快照压缩=${ACTIVITIES_PRUNE_BACKUP_COMPRESS:-0}，份数上限=${ACTIVITIES_PRUNE_BACKUP_KEEP:-7天TTL}）"
 # 不 || true 吞失败：node 的非零退出要留给 cron 日志（与 worker-cron.sh 同口径）。
 "$NODE_BIN" scripts/auto-prune-activities.mjs --apply

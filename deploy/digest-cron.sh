@@ -15,9 +15,9 @@
 #       0 8 * * * root /srv/xianbaoju/deploy/digest-cron.sh >> /var/log/xianbaoju-digest.log 2>&1
 #   - 日志 /var/log/xianbaoju-digest.log 已被 logrotate-xianbaoju 的 xianbaoju-*.log 覆盖。
 #
-# 邮件里的链接必须**当前可达**：NEXT_PUBLIC_SITE_URL 配的是 https://xianbaoju.com
-# （为备案后准备），但 443 未开、只有 80 可用，因此这里显式传 http:// 的地址；
-# HTTPS 上线后改 DIGEST_SITE_URL（或直接改这里）为 https 即可。
+# 邮件里的链接必须**当前可达**：HTTPS/443 已于 2026-12-04 上线，
+# NEXT_PUBLIC_SITE_URL=https://xianbaoju.com；默认与其余三份 QQ/邮件 digest cron 一致走 https，
+# 如需临时回退可显式设置 DIGEST_SITE_URL=http://xianbaoju.com。
 set -euo pipefail
 
 APP_DIR="${APP_DIR:-/srv/xianbaoju}"
@@ -25,7 +25,7 @@ STATE_DIR="${STATE_DIR:-/var/lib/xianbaoju}"
 LOCK=/var/lock/xianbaoju-digest.lock
 ACTIVE_FILE="$STATE_DIR/bluegreen.active"
 MAX_PER_RUN="${DIGEST_MAX_PER_RUN:-300}"
-SITE_URL="${DIGEST_SITE_URL:-http://xianbaoju.com}"
+SITE_URL="${DIGEST_SITE_URL:-https://xianbaoju.com}"
 
 if ! exec 9>"$LOCK"; then
   echo "$(date -Is) 无法创建邮件锁文件 $LOCK，本轮中止" >&2

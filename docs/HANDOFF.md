@@ -116,6 +116,7 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | `scripts/check-docs-structure.mjs` | 经验录章号/小节号、建议单编号、`path:line` 与 `artifacts/` 引用 | 信任根 |
 | `docs/ci-suggestions.md` | 同类错误第二次出现时的建议单，只追加 | AI 追加；规则落地由人类 |
 | `docs/人工待办.md` | 依赖账号/资质/法务/决策的事项 | AI 更新文档，动作由人类执行 |
+| `scripts/check-session-declaration.mjs` | 会话声明门禁（扫描 `artifacts/*-YYYYMMDD/session-declaration.md` 五字段，2027-01-02 起机器强制；规范见工作区 `AGENTS.md` §0、经验第 190 章） | 信任根；开工前写声明并跑其校验 |
 
 新增门禁或修改信任根脚本的流程：**先在 `constraints.json` 的 `trustRootApprovals` 写入人类批准条目并单独提交 → 再改判定器**；禁止同一提交自批（见 2026-11/12 的审批链）。
 

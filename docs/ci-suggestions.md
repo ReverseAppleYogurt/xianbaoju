@@ -1102,6 +1102,7 @@
 - 建议约束：① `--apply` 快照改为流式 gzip 落盘（`.gz.tmp` → `gzip -t` → `mv` + chmod 0600 + 删原 `.db`，报告 `backup` 指向 `.gz`）；② 保留策略从「7 天」改为「最近 N 份（建议 2-3 份）或压缩后总量封顶（如 ≤2GB）」并在脚本头/文档/测试锁定；③ `tests/backup-drill.test.ts` 同步 `.gz` 口径且仍断言 0600 与过期清理；④ 可选：纳入 `backups/` 统一轮转，或让 `scheduled-deploy.sh` 的 compact 白名单覆盖 `.bak-activities-auto-*`。
 - 豁免风险：保留窗口缩短减少回滚天数，需人类拍板；涉及 `tests/backup-drill.test.ts` 既有断言与设计文档口径变更（信任根审批）。
 - **当前状态**：2027-01-02 已做操作层止血（压缩现有两份 `.gz`，free 11.2G→14.2G，CD 重跑绿，生产锚点 2467760）；脚本根因待人类批准后落地。
+- **2027-01-02 追加（opt-in 无默认变更落地）**：`scripts/auto-prune-activities.mjs` 新增 opt-in `ACTIVITIES_PRUNE_BACKUP_COMPRESS=1`（`node:zlib` 流式 gzip，`.gz.tmp`→0600→rename→删原 `.db`）与 `ACTIVITIES_PRUNE_BACKUP_KEEP=N`（正整数份数上限，`.db`/`.gz` 混合按 mtime 排序，覆盖 7 天 TTL；无到期活动也执行清理），`deploy/activities-prune-cron.sh` 从 `.env.local` 透传两项；生产 `.env.local` 开启以压低每日快照体积并封顶份数。默认行为与 `tests/backup-drill.test.ts` 既有断言一字不改，新增 3 条行为/静态护栏测试；② 默认口径（压缩默认开启、TTL 默认改份数）及 `tests/backup-drill.test.ts` 既有断言调整仍需人类拍板，本轮不擅自放宽。
 ## #72 CI/测试建议单：固定末位篡改型负测存在 1/16 概率假红（2027-01-02，AI 提）
 
 - 复发问题：同类第 2 次（#40 为 `zh_hv` 票据测试固定末位篡改 1/16 假红；本次为 `tests/visitor-proof.test.ts:143` 对 32 位 hex MAC 做 `token.slice(0, -1) + "0"` 篡改，末位本为 '0' 时未真正篡改）。

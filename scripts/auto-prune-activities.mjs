@@ -21,6 +21,8 @@
  */
 import fs from "node:fs";
 import path from "node:path";
+import { createGzip } from "node:zlib";
+import { pipeline } from "node:stream/promises";
 import Database from "better-sqlite3";
 
 // 与 scripts/backup.mjs 同口径：reader.backup() 会先按进程 umask（默认 022）创建
@@ -43,6 +45,15 @@ const retentionDays = Math.max(0, Number.isFinite(parsedDays) ? parsedDays : 90)
 // Tolerate CRLF / trailing spaces from hand-edited .env.local: without trim,
 // "0\r" would silently keep deleting rows despite the documented kill switch.
 const enabled = (process.env.ACTIVITIES_PRUNE_ENABLED ?? "1").trim() !== "0";
+// #71 opt-in 磁盘保护（默认行为不变，既有测试断言一字不改）：
+//  - ACTIVITIES_PRUNE_BACKUP_COMPRESS=1：整库快照流式 gzip 成 .gz（node:zlib，不依赖外部 gzip），
+//    先写 .gz.tmp → chmod 0600 → rename → 删原 .db；失败清理 tmp 并保留原 .db。
+//  - ACTIVITIES_PRUNE_BACKUP_KEEP=N（正整数）：只保留最近 N 份快照（.db/.gz 混合按 mtime 排序），
+//    覆盖 7 天 TTL；未设置时沿用 7 天。生产 .env.local 开启两项把每日 2.4G 快照压到 ~760M 且封顶。
+const compressBackup = (process.env.ACTIVITIES_PRUNE_BACKUP_COMPRESS ?? "").trim() === "1";
+const keepRaw = (process.env.ACTIVITIES_PRUNE_BACKUP_KEEP ?? "").trim();
+const keepParsed = keepRaw === "" ? NaN : Number(keepRaw);
+const backupKeepCount = Number.isInteger(keepParsed) && keepParsed > 0 ? keepParsed : 0;
 
 const pad = (n) => String(n).padStart(2, "0");
 // Same site-timezone convention as scripts/prune.mjs / prune-activities.mjs.
@@ -61,6 +72,8 @@ const base = {
   cutoff,
   timezoneOffsetMinutes: offsetMin,
   scope: "end_at < cutoff (all activity rows)",
+  backupCompress: compressBackup,
+  backupKeepCount,
 };
 if (!enabled) {
   console.log(
@@ -97,22 +110,32 @@ const result = {
 
 const keepBackups = 7 * 86_400_000;
 const keepExports = 30 * 86_400_000;
-const pruneOld = (dir, prefix, ttl) => {
+// maxKeep > 0 时按份数封顶（#71），否则沿用 TTL；.gz.tmp 是压缩中间态，不纳入备份计数。
+const pruneOld = (dir, prefix, ttl, maxKeep = 0) => {
   const nowMs = Date.now();
-  let removed = 0;
-  for (const name of fs.readdirSync(dir)) {
-    if (!name.startsWith(prefix)) continue;
-    const stat = fs.statSync(path.join(dir, name));
-    if (nowMs - stat.mtimeMs > ttl) {
-      fs.rmSync(path.join(dir, name), { force: true });
-      removed++;
-    }
+  const entries = fs
+    .readdirSync(dir)
+    .filter((name) => name.startsWith(prefix) && !name.endsWith(".tmp"))
+    .map((name) => ({
+      name,
+      full: path.join(dir, name),
+      mtimeMs: fs.statSync(path.join(dir, name)).mtimeMs,
+    }));
+  let toRemove;
+  if (maxKeep > 0) {
+    entries.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+    toRemove = entries.slice(maxKeep);
+  } else {
+    toRemove = entries.filter((e) => nowMs - e.mtimeMs > ttl);
   }
-  return removed;
+  for (const e of toRemove) {
+    fs.rmSync(e.full, { force: true });
+  }
+  return toRemove.length;
 };
 
 if (apply && rows.length > 0) {
-  const backup = `${file}.bak-activities-auto-${Date.now()}`;
+  let backup = `${file}.bak-activities-auto-${Date.now()}`;
   const reader = new Database(file, { readonly: true, fileMustExist: true });
   try {
     await reader.backup(backup);
@@ -120,11 +143,34 @@ if (apply && rows.length > 0) {
   } finally {
     reader.close();
   }
+  if (compressBackup) {
+    const gz = `${backup}.gz`;
+    const tmp = `${gz}.tmp`;
+    try {
+      await pipeline(
+        fs.createReadStream(backup),
+        createGzip(),
+        fs.createWriteStream(tmp, { mode: 0o600 })
+      );
+      fs.chmodSync(tmp, 0o600);
+      fs.renameSync(tmp, gz);
+      fs.rmSync(backup);
+      backup = gz;
+    } catch (err) {
+      fs.rmSync(tmp, { force: true });
+      throw err;
+    }
+  }
   result.backup = backup;
+}
+
+// 即使当天没有到期活动也要执行快照清理，否则旧快照会无限期滞留直到下一次删除。
+if (apply) {
   result.oldBackupsRemoved = pruneOld(
     path.dirname(file),
     `${path.basename(file)}.bak-activities-auto-`,
-    keepBackups
+    keepBackups,
+    backupKeepCount
   );
 }
 

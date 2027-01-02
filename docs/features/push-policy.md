@@ -109,7 +109,7 @@ node --check public/sw.js      # Service Worker 语法检查
 - **测试推送不受免打扰/合并限制**：有意的「测试必达」取舍，后台点测试或 `/api/push/test` 都会真实发出，不会因当前处于免打扰时段而跳过。
 - **后台新增通道**：校验失败仍静默 return（无错误提示），配置填错时页面不会提示原因，需自查 `config` 格式。
 - **后台暂无订阅者手动清理入口**：失效订阅在发送失败（Web Push 404/410）时自动精确删除。
-- **`deploy/digest-cron.sh` 默认 `SITE_URL=http://xianbaoju.com`**：生产已 https，属既有待修项（部署时可用 `DIGEST_SITE_URL` 覆盖）。
+- **`deploy/digest-cron.sh` 默认 `SITE_URL=https://xianbaoju.com`**（2027-01-02 收口）：与其余三份 digest cron 一致；如需临时回退可用 `DIGEST_SITE_URL` 覆盖，`tests/backup-drill.test.ts` 静态护栏锁定四份脚本默认 https。
 - **`/api/push/test`**：对 `webpush` type 会向全部订阅者发测试且无限流，属既有残量（仅持 worker token 可调用）。
 
 ## 已知坑
