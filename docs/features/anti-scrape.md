@@ -18,7 +18,7 @@ bash /tmp/xbj-deploy/antiscrape-probe.sh         # 单发 200 / robots / health 
 bash /tmp/xbj-deploy/antiscrape-burst.sh         # 并发 40 → 期望超 burst 后 429
 ```
 
-## 限流矩阵（2026-12-31 落地）
+## 限流矩阵（2026-12-31 落地；2027-01-02 调 limit_conn）
 
 | 路径 | zone | rate | burst | 说明 |
 | --- | --- | --- | --- | --- |
@@ -27,6 +27,8 @@ bash /tmp/xbj-deploy/antiscrape-burst.sh         # 并发 40 → 期望超 burst
 | `= /rss.xml` | `xbj_rss` | 1r/m | 2 | 既有 |
 | SSE/worker/static/img/feedback | 各专用 zone | — | — | 既有 |
 | 其余页面 | `xbj_page` | 30r/s | 150 | 既有 |
+
+**2027-01-02 limit_conn 放宽（卡顿轮，rate/burst 与 fail2ban 防爬语义一字未动）**：`/api/feed`、`/api/rank`、`/api/suggest` `limit_conn xbj_conn` 6→10；`/api/feed/stream` 6→12；`= /feedback` 4→8。原因：SSE 长连接与 `/api/feed` 轮询共用同一 `xbj_conn` 计数，多标签页真人（每页 1 条 SSE + 10s 轮询）会顶满 6 连接，把 `/api/feed`、`/api/feed/stream`、`/feedback?_rsc` 挤成 429（当日 `120.35.245.82` 实锤 3 条，error log `limiting connections by zone "xbj_conn"`）。防滥用第一道闸仍是应用侧 `MAX_SSE_PER_IP=6`（超出 503 → 前端轮询兜底）；`/api/worker/` 与 `/rss.xml` 的 4 保持不变。服务器备份：`/srv/xianbaoju/.deploy-backup/20270102T152801Z-lag-limit-conn/xianbaoju.bak-20270102T152801Z`。仓库模板 `deploy/nginx.conf` 已同步（并补齐漂移的三个 `/api/*` location；geo conf 等其余漂移仍在，见不变量 5）。
 
 封禁链：nginx 429 → fail2ban `xj-429-abuse`（5 次 429/600s → 封 2h）；/search 慢速刷（拿 200 不触发 429）→ `xj-search-flood`（60 次/600s → 封 1h）。
 

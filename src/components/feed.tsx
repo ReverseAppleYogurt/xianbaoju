@@ -17,8 +17,11 @@ import Highlight from "./highlight";
 const READ_KEY = "zh_read_ids";
 /** 超过 90 天的线报：券大多已失效，列表里挂个提示标签 */
 const STALE_MS = 90 * 24 * 60 * 60 * 1000;
-/** SSE 为主、轮询兜底：写库后最长 POLL_MS 内补齐，防 SSE 静默丢事件 */
+/** SSE 为主、轮询兜底：SSE 断线重连期间按 POLL_MS 轮询补齐，onopen 后停掉轮询 */
 const POLL_MS = 10_000;
+/** SSE 断线退避重连：5s 起步、指数退避、60s 封顶；避免限流/抖动后实时通道永久降级为纯轮询 */
+const SSE_RETRY_BASE_MS = 5_000;
+const SSE_RETRY_MAX_MS = 60_000;
 
 /** 见过的最大帖子 id：轮询游标不能用列表首位 id（首位可能是置顶老帖或可转链旧帖） */
 function maxPostId(items: FeedPost[]): number {
@@ -242,6 +245,8 @@ export default function Feed({
 
     let es: EventSource | null = null;
     let poll: ReturnType<typeof setInterval> | null = null;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+    let retryDelay = SSE_RETRY_BASE_MS;
     let disposed = false;
 
     /**
@@ -278,7 +283,7 @@ export default function Feed({
       pillTimer.current = setTimeout(() => setPill(0), 8000);
     };
 
-    /** 连接建立后先拉一次补齐空窗，再按 POLL_MS 常驻兜底（SSE 正常时也跑） */
+    /** 拉一次增量补齐空窗（SSE 就绪前由轮询周期性调用；onopen 后 SSE 实时推送接管） */
     const refresh = async () => {
       try {
         const since = maxIdRef.current;
@@ -294,10 +299,17 @@ export default function Feed({
         /* 网络抖动忽略 */
       }
     };
+    /** SSE 就绪前的增量兜底：断线/重连等待期按 POLL_MS 轮询，onopen 后由 stopPolling 收口 */
     const startPolling = () => {
       if (poll || disposed) return;
       void refresh();
       poll = setInterval(() => void refresh(), POLL_MS);
+    };
+    const stopPolling = () => {
+      if (poll) {
+        clearInterval(poll);
+        poll = null;
+      }
     };
     const startSse = () => {
       if (es || disposed) return;
@@ -312,22 +324,36 @@ export default function Feed({
             /* ignore */
           }
         });
+        es.onopen = () => {
+          // SSE 已就绪：停掉兜底轮询（事件实时推送），并重置退避步长
+          retryDelay = SSE_RETRY_BASE_MS;
+          stopPolling();
+        };
         es.onerror = () => {
           es?.close();
           es = null;
+          // 断线期间恢复轮询兜底，并按指数退避重连 SSE。
+          // 旧行为只降级为纯轮询且不再重连，用户会一直感觉「半天不刷新」。
           startPolling();
+          if (retryTimer || disposed) return;
+          retryTimer = setTimeout(() => {
+            retryTimer = null;
+            if (!disposed && !es) startSse();
+          }, retryDelay);
+          retryDelay = Math.min(retryDelay * 2, SSE_RETRY_MAX_MS);
         };
       } catch {
         es = null;
       }
     };
-    /** 页签不可见时停掉轮询与 SSE（复用唯一的断开路径，回来时按需重建） */
+    /** 页签不可见时停掉轮询、SSE 与重连计划（复用唯一的断开路径，回来时按需重建） */
     const stopLive = () => {
       es?.close();
       es = null;
-      if (poll) {
-        clearInterval(poll);
-        poll = null;
+      stopPolling();
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
       }
     };
     const onVisibility = () => {
@@ -335,9 +361,9 @@ export default function Feed({
         stopLive();
         return;
       }
-      // 回到可见：立即补一次增量，再恢复 SSE 主通道 + 轮询兜底
+      // 回到可见：立即补一次增量，再重建 SSE；轮询只兜底到 onopen，不常驻
       startSse();
-      startPolling();
+      if (!es) startPolling();
     };
 
     startSse();
@@ -348,7 +374,8 @@ export default function Feed({
       disposed = true;
       document.removeEventListener("visibilitychange", onVisibility);
       es?.close();
-      if (poll) clearInterval(poll);
+      stopPolling();
+      if (retryTimer) clearTimeout(retryTimer);
     };
   }, [channel, keyword, liveEnabled, page, pageSize]);
 

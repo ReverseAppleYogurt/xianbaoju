@@ -101,3 +101,29 @@ test("合并增量：置顶帖仍排最前，即使它没有我方转链", () =>
     [9, 2, 1]
   );
 });
+
+test("源码契约：SSE 断线必须退避重连且就绪后停掉常驻轮询（2027-01-02 卡顿轮）", async () => {
+  const { readFile } = await import("node:fs/promises");
+  const src = await readFile(new URL("../src/components/feed.tsx", import.meta.url), "utf8");
+
+  // 1) onopen 就绪即停轮询 + 重置退避（删掉 stopPolling() 或 retryDelay 重置都会红）
+  assert.match(
+    src,
+    /es\.onopen = \(\) => \{[\s\S]*?retryDelay = SSE_RETRY_BASE_MS;[\s\S]*?stopPolling\(\);[\s\S]*?\};/,
+    "SSE onopen 必须重置退避并停止兜底轮询"
+  );
+  // 2) onerror 断线：先恢复轮询兜底，再按退避调度 startSse 重连（旧行为只降级不重连）
+  assert.match(
+    src,
+    /es\.onerror = \(\) => \{[\s\S]*?startPolling\(\);[\s\S]*?setTimeout\(\(\) => \{[\s\S]*?startSse\(\);[\s\S]*?\}, retryDelay\);[\s\S]*?retryDelay = Math\.min\(retryDelay \* 2, SSE_RETRY_MAX_MS\);/,
+    "SSE onerror 必须轮询兜底 + setTimeout 退避重连 startSse"
+  );
+  // 3) 退避常量存在且封顶 60s
+  assert.match(src, /const SSE_RETRY_BASE_MS = 5_000;/);
+  assert.match(src, /const SSE_RETRY_MAX_MS = 60_000;/);
+  // 4) 卸载/隐藏路径清理重连计划与轮询（防泄漏定时器）
+  assert.match(src, /if \(retryTimer\) clearTimeout\(retryTimer\);/);
+  assert.match(src, /stopPolling\(\);/);
+  // 5) SSE 主通道本体仍在
+  assert.match(src, /new EventSource\(/);
+});
