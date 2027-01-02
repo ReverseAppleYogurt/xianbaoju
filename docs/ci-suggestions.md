@@ -1111,3 +1111,16 @@
 - 豁免风险：低；仅约束签名/令牌篡改类断言写法，不影响正常业务代码。
 - **当前状态**：本轮 `ded5887` 已修复 `tests/visitor-proof.test.ts`，20 次重复 + 独立 Validator 确定性时钟偏移 30/30 旧写法 FAIL / 新写法 20/20 PASS；机器护栏待人类决定是否落地。
 - **后续补充（2027-01-02 第 187.7 轮，已落地）**：护栏已随本轮提交落地 `tests/tamper-assertion-guard.test.ts`（登记 `package.json` `scripts.test`，`check-test-coverage` 139/139），拦截「固定字符」与「动态分支」两种末位篡改写法；落地过程中发现建议约束中「按末位动态取不同字符」仍不足以覆盖 base64url 编码（43 字符 HMAC 末位仅 2 个有效位，换字符后解码字节不变 → `tests/affiliate-link-guard.test.ts` B5 `/link` 偶发假红），已把 visitor-proof / captcha-hardening / oauth-login / affiliate-link-guard 四处统一改为翻转签名段首个字符（`dot = lastIndexOf(".")` 后翻转 `dot + 1`），并在护栏自检中单独覆盖动态分支样本；变异证伪 exit 1 且 SHA256 逐字节恢复。
+
+## #73 CI/构建建议单：CD 不更新 root 所有的 /etc/xianbaoju/Dockerfile，trusted Dockerfile 漂移导致镜像缺 cron 脚本（2027-01-02，AI 提）
+
+- 复发问题：同类第 2 次（第 1 次为 2026-12-23 第 129 章 CD 包排除 Dockerfile 的信任根同步）；2027-01-01 与 2027-01-02 07:00 官方热销榜 TOP1 QQ 日报连续缺失——`/etc/xianbaoju/Dockerfile` 停在 2026-12-23 旧版 `7e92f797…`，缺 `COPY --from=builder /app/deploy/official-top-digest/ ./official-top-digest/`，active 容器内 `/app/official-top-digest/send-official-top-digest.mjs` 缺失，cron 报 `Cannot find module`；CD 全绿且无门禁发现。
+- 已复发次数 / 涉及文件：2 次；`/etc/xianbaoju/Dockerfile`（root 所有、CD 不更新）、`/srv/xianbaoju/Dockerfile`、`deploy/scheduled-deploy.sh`（构建实际用 `/etc/xianbaoju/Dockerfile`）、`deploy/verify-deployment.sh`（本轮已补 parity 与容器目标门禁）。
+- 根因层级：运维/构建输入（CD 包按安全边界排除 `Dockerfile` 与 compose，实际构建输入是机器上的 root 副本，却没有任何自动一致性/审批流程；仓库新增 COPY 后线上永远不生效）。
+- 本轮已下沉护栏：`scripts/check-build-context.mjs` 校验 `deploy/*-cron.sh` 容器内 node 目标必须有 Dockerfile runner COPY（负测 14/14）；`deploy/verify-deployment.sh` 增加 `cmp -s /etc/xianbaoju/Dockerfile $APP_DIR/Dockerfile` 与容器内 cron 目标 `test -f` 门禁（`--self-test` 7 条 SHA-256 常量 + 位置/唯一性锚，Validator 4 轮变异通过），并已带外同步生产。
+- 建议约束（结构性缺口，待人类决定）：
+  ① 受控同步 trusted Dockerfile：CD 部署包携带受信任 `Dockerfile`（或模板）到 `/srv/xianbaoju/deploy/trusted/`，由 root 侧脚本在审批/哈希校验（可走 `trustRootApprovals` 或独立审批步骤）后安装到 `/etc/xianbaoju/Dockerfile`；或至少部署前 parity 校验不一致即阻断并告警（现 `verify-deployment.sh` 的 parity 在构建之后，失败会造成一次回滚窗口）。
+  ② compose 文件（`/etc/xianbaoju/docker-compose.yml`）同样无 parity，建议与 Dockerfile 纳入同一受控同步。
+  ③ `deploy/verify-deployment.sh` 目前在 trustFiles 之外；单文件静态字节锚可被 `if false` 死代码镜像等对抗性改写绕过，若需防篡改应把它纳入 `trustFiles` 审批，或生产使用 root-owned 只读副本。
+- 豁免风险：改 CD 包内容或 trustFiles 属信任根/部署边界（需人类审批）；方案 ① 不破坏安全边界（仍不把 secrets 打进包，只带 Dockerfile 文本并要求审批）。
+- **当前状态**：2027-01-02 已做操作层止血与双门禁（commit `3bc37524`，生产 `/etc/xianbaoju/Dockerfile` 已与仓库一致，镜像恢复，当日日报 16:26 补发成功 messageId 1717818139）；结构性自动同步待人类批准后落地。

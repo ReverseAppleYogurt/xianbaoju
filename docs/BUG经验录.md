@@ -9216,3 +9216,51 @@ Validator 独立扫描在 rankPosts 之外发现同款旧病：`rankDeals`（`de
 4. 线上触发频率封禁的探针要单独评估出口 IP：若与用户/管理员共用 NAT，会真实封到自己人；阈值优先单测注入时钟验证，必须线上测时放到最后并备好 `docker restart` 清内存态。
 5. 新增测试进 `package.json` 清单时注意既有护栏的自登记顺序断言（本仓 `tests/affiliate-link-guard.test.ts` 要求其后无其他测试文件追加在末尾），插错位置 CI 会红。
 6. 并发脏树基线合并用「远端基线 + 增量补丁/手工合流」，禁止把本地旧基线整文件覆盖到远端，否则会静默回退已上线特性（本轮 `visitor-proof` / `idc` import 差点丢失）。
+
+## 一百八十九、官方热销榜 TOP1 QQ 日报连续两天缺失：trusted Dockerfile 漂移第 2 次复发、cron 目标 COPY 门禁与部署验收容器目标门禁（2027-01-02 用户「qq 定时发送消息呢？」→「多派一个 agent 监督确保遵守规则」）
+
+### 189.1 事故现象与定界
+- 用户贴出站点「三平台热销 · TOP3」9 条清单追问「qq 定时发送消息呢？」。核对生产：`/etc/cron.d/xianbaoju-official-top-digest` 每天 07:00 均有执行记录（syslog CRON 2027-01-01/02 07:00:01），但 `/var/log/xianbaoju-official-top-digest.log` 第 5/22 行均报 `Error: Cannot find module '/app/official-top-digest/send-official-top-digest.mjs'`；`channels_meta` 无 `official_top_digest:sent:*` 键——两天均未发出。
+- 当时 active 容器 `ciying-web|3000`：`/app/digest/send-digest.mjs`、`/app/discount-digest/send-discount-digest.mjs`、`/app/low-price-digest/send-low-price-digest.mjs` 均存在，仅 `/app/official-top-digest/send-official-top-digest.mjs` 缺失；镜像 history 的 digest COPY 只有 digest / discount-digest / low-price-digest 三条。
+- 口径澄清：该 cron 发的是三平台**各 TOP1**（共 3 条，带价格与 `/go/<linkId>` 链接），用户贴的站点板块是各平台 TOP3（9 条），未获指示不改口径。
+
+### 189.2 根因：`/etc/xianbaoju/Dockerfile` 漂移（同类第 2 次，第 129 章同型）
+- CD 部署包按安全边界排除 `Dockerfile` / `docker-compose.yml`（见第 129 章），CD 实际用 root 所有的 `/etc/xianbaoju/Dockerfile` 构建；该副本不会被 CD 更新。仓库与 `/srv/xianbaoju/Dockerfile` 已是含 `COPY --from=builder /app/deploy/official-top-digest/ ./official-top-digest/` 的 `f4875bbc…`，而 `/etc/xianbaoju/Dockerfile` 仍是 2026-12-23 的 `7e92f797…`。
+- 当时 `verify-deployment.sh` 既不校验 trusted Dockerfile 与 app Dockerfile 一致，也不校验容器内 cron 脚本目标是否存在，CD 全绿、锚点照常推进，直到用户发现才暴露。
+
+### 189.3 处置与 2027-01-02 补发
+- 止血：备份 `/srv/xianbaoju/.deploy-backup/20270102T061249Z-trusted-dockerfile/`（0600）→ `install -D -m 644 -o root -g root /srv/xianbaoju/Dockerfile /etc/xianbaoju/Dockerfile`；两侧与仓库 Dockerfile sha256 同为 `f4875bbc…`。
+- 镜像恢复：同步后下一次 CD（并发会话提交 `dd9ea169`，`DEPLOYED_AT_UTC=2027-01-02T07:36:33Z`，active `ciying-web|3000`）重建镜像，容器内 `/app/official-top-digest/send-official-top-digest.mjs` sha256 `224b1c26…` 与 `/srv/xianbaoju/deploy/` 副本一致。
+- 补发（16:26:44 +08，`DIGEST_SOURCE=cron`，占用 2027-01-02 的 07:00 槽位幂等键）：先 `DRY_RUN=1` 验证候选 3 平台且不写幂等 → 真实发送成功 `channel=onebot messageId=1717818139`，`京东热销榜#670133/go/1024457`、`淘宝热销精选#672800/go/1029271`、`拼多多热销榜#673081/go/1029799` → `channels_meta` 写入 `official_top_digest:sent:cron:2027-01-02`（含 posts 与 stamp）→ 二次运行输出「今日已发送，跳过」exit 0。2027-01-01 当日未补发；群客户端可见性未截图，以 OneBot messageId 与幂等记录为准。
+
+### 189.4 永久护栏（4 文件 + 带外同步）
+- `scripts/check-build-context.mjs` 新增第 5 项检查：扫描 `deploy/*-cron.sh`（剔除整行注释，要求同时含 `docker exec` 与 `node`），提取 `node [--flags] <target>.mjs` 目标并归一前导 `./`；排除 `:/app/...` 的 `docker cp` 源（prune-noimage、validity-score 两个 cron 不靠镜像 COPY，避免误报）与无 `/` 的目标；每个目标要求 `deploy/<target>` 存在，且 Dockerfile `AS runner` 段存在 token 精确的 `COPY --from=builder /app/deploy/<dir>/ ./<dir>/`；容器内 node 目标解析为 0 时 fail-closed。PASS 列出 4 个目标（digest / discount-digest / low-price-digest / official-top-digest）。
+  - `scripts/check-build-context.negative.mjs` 6 → 14 用例（缺 COPY 必红、有 COPY 通过、deploy 文件缺失、解析坏 fail-closed、docker cp 根脚本与子目录脚本不要求 COPY、`./fake-digest/send-fake.mjs` 缺/有 COPY）；`check-guards.mjs` 22 个护栏 PASS。
+- `deploy/verify-deployment.sh` 主检查新增两条：`check "trusted Dockerfile matches app Dockerfile"`（`cmp -s /etc/xianbaoju/Dockerfile $APP_DIR/Dockerfile`，`cmp -s` 返回 0=逐字节相同）；从 `bluegreen.active` 取 active 容器，对 `cron_targets` 逐个 `check "cron target in container: <t>" docker exec <容器> test -f /app/<t>`，解析不出目标 fail-closed。
+- `--self-test` 同步扩充：新增 cron-target 自检（夹具解析/排除 docker cp/解析坏 fail-closed/临时目录 cmp 同异）+ 源码锚。
+- 带外同步生产：`/srv/xianbaoju/deploy/verify-deployment.sh` 旧 `9de3cbf9…` → 备份 `.deploy-backup/20270102T082537Z-verify-deployment/` → 新 `358c1d09…`（26061B，755 root，`bash -n` 0，`--self-test` PASS，真实运行 `REAL_EXIT=0` 且 4 条 cron target PASS）。
+- `docs/features/official-rank.md` 记录 trusted Dockerfile 漂移事故与同步要求。
+
+### 189.5 Validator 4 轮独立证伪：自检锚从字符串比较演化到 SHA-256 常量 + 位置/唯一性锚
+- 轮 1（fail）：P1 仅行首前缀 grep，M5c（parity 行尾加 ` || true`）、M6c（`for cron_target in ; do`）、M8（`if false; then`）仍 exit 0；P2 `./dir/x.mjs` 归一漏。→ 改「整行精确 grep -Fx + 相邻行 sed 校验」。
+- 轮 2（fail）：期望字面量与门禁行共享内层 token，整文件 `test -f`→`true`（2 处）会同时改掉自检期望值，形成自洽假绿（真实门禁退化为恒 PASS）。→ 删全部期望行字符串，改 7 条「整行+换行」SHA-256 裸常量 + marker 定位 + `sha256sum` 缺失 fail-closed。
+- 轮 3（fail）：只取 marker 最后命中且无位置/唯一性约束——删/改弱 parity 门禁行再把原样正确行贴到文件末尾（RESULT 之后）仍 exit 0（T4/T9）；行尾注释含 marker 反而假红（T5）。→ 加位置锚（parity / cron_done / broken_fail 行号均 < `echo "RESULT` 主结果行）与唯一性锚（非注释行 marker 命中恰为 2 且锚定行非 `anchor_marker` 调用行）。
+- 轮 4（pass）：7 条常量独立复算一致；39 组变异（33 组预期变红 + T5/V4 两组绿对照 + 4 组边界探针）中 T5 注释 exit 0、T4/T9/T3/T10/V1/V3/R1/R2/R3 与既有 M* 全 exit 1；`V4`（原行改为不含 marker 的恒 PASS 检查 + 正确行插到主流程活跃处）exit 0 但真实门禁仍执行、非假绿。
+- 已知不可解边界（记录，不阻断）：同文件对抗性改写可构造「自检绿但门禁失效」（如把 live 门禁替换为不含 marker 的弱行、在 RESULT 前插入 `if false; then <原样正确行> fi` 死代码块，或改写调用行用变量拼接隐藏 marker）。单文件静态绊线无法对抗可任意改脚本者；`deploy/verify-deployment.sh` 不在 trustFiles，运行期真实门禁不受影响，结构性方案见 #73 ③。
+- 角色分离：coder-otd-guard 实现、validator-otd-guard 独立复算与变异（TEMP 字节级副本、逐字节恢复）、supervisor-otd-rules 只读监督；三轮 fail 均打回 Coder 修复后再独立复审，未以自述放行。
+
+### 189.6 验收、提交与证据
+- 本地干净 worktree（未触碰并发脏主 checkout）：`check-build-context` PASS（4 目标）、`check-build-context.negative` 14/14、`check-guards` 22 护栏 PASS、`bash -n` 0、`--self-test` 0、`npm run format:check` 0。
+- 代码提交 `3bc375246713e563241b90e4d684ce25f764c9b0`（Git Data API，base `dd9ea169`，4 文件 +514/-4，树 blob 716=716，CAS force:false）：CI 53272224018 / Docker 53272223963 / E2E 53272223903 / Security 53272223978 全 success，CD 53272594004 success；生产锚点 `HEAD=3bc37524`（`DEPLOYED_AT_UTC=2027-01-02T08:39:58Z`，active `ciying-web-g|3001`，`window=170s`）、容器内 4 个 digest 脚本 sha256 与 `/srv/xianbaoju/deploy/` 一致、服务器真实 `verify-deployment.sh` exit 0（trusted Dockerfile parity 与 4 条 cron target 全 PASS，见 `postdeploy.out`）。
+- 文档提交：本第 189 章（章号因并发会话先占 188 而取远端最大章 188 + 1 = 189）与 #73 纯追加、`experience-index.mjs --write` 重生索引（179 章 / 72 条建议）；`check-docs-structure` 的 buglog-chapters / buglog-subsections / suggestions-numbering / line-refs 全 OK，仅 artifact-refs 128 处历史缺失（环境已知假红，未新增）；`scripts/HANDOFF.md` 已由并发会话在 `3bc3752` 上 `--write` 刷新，本机 worktree 无该远端对象导致本地 `handoff-status --check` 报「HEAD 不在历史」，远端 CI 完整克隆下可通过。
+- 新增会话声明门禁（并发会话 `c91df889`）：已补 `artifacts/official-top-digest-20270102/session-declaration.md`，按 `scripts/check-session-declaration.mjs` 解析五字段齐备 PASS。
+- 证据：`C:\Users\Administrator\CodeBuddy\20261012125003\artifacts\official-top-digest-20270102\`（incident-capture.out、pre-sync-state.out、sync-trusted-dockerfile.out、sync-verify-deployment.out、digest-dryrun.out、digest-send.out、coder-report.md、coder-report-round2.md、validator-round1..4.md、supervisor-stage1/2/final.md、push-code.out、runs-code.out、postdeploy.out、evidence.md）与契约 `artifacts/agent-tasks/official-top-digest-20270102/`（c1 done、v1 validated、s1 validated）。
+
+### 189.7 可迁移判据与残量
+1. CD 包外的 root 副本（`/etc/xianbaoju/Dockerfile`、compose）只靠人工带外同步必然再次漂移：同类第 2 次已出建议单 #73——根本解是受控同步（CD 带可信副本 + 审批后安装）或部署前 parity 阻断，不是每次事故再手动 `install`。
+2. 「镜像里缺脚本」的永久护栏要双门禁：构建前（Dockerfile 是否 COPY 了 cron 依赖，`check-build-context`）+ 部署后（容器内目标是否存在，`verify-deployment.sh`）；只靠运行期 `Cannot find module` 日志等于等用户发现。
+3. 解析 cron 只认「容器内 `docker exec` + node 的 `*.mjs`」并排除 `docker cp` 源与无目录目标，否则会误伤 prune-noimage / validity-score；解析为 0 必须 fail-closed。
+4. 自检源码锚禁止保存与门禁行共享 token 的期望字符串（整文件 replace 会同时改掉期望值形成自洽假绿）；用「整行+换行」SHA-256 常量，叠位置锚（主流程 RESULT 行之前）与唯一性锚（非注释 marker 计数恰 2 且锚定行非调用行），注释行必须跳过否则无害注释造成假红；`sha256sum` 缺失 fail-closed。
+5. 验证器每轮要证伪「上一轮修复引入的新面」：本型经历 4 轮才收敛（前缀弱锚 → 整文件替换 → 复制到末尾 → 通过）；记录并区分「真门禁失效假绿」与「纯理论不可解边界」，不为后者无限加码。
+6. 用户问「QQ 定时消息呢？」先三层定界：cron 是否执行（syslog CRON）→ 脚本是否成功（cron 日志）→ 是否已发送（`channels_meta` 幂等键）；再看容器内文件，不先怀疑 QQ 通道。
+7. 残量：#73 结构性缺口（CD 不更新 `/etc/xianbaoju/Dockerfile`、compose 无 parity、`verify-deployment.sh` 不在 trustFiles）；2027-01-01 未补发；2027-01-02 日报为 16:26 补发（非 07:00 准点）；群客户端可见性未截图，以 OneBot messageId 与 `channels_meta` 为据。
