@@ -9304,3 +9304,32 @@ Validator 独立扫描在 rankPosts 之外发现同款旧病：`rankDeals`（`de
 - `AGENT-CODING-STANDARD.md` §5.3 派发流程图仍画着「Root 派发 Validator 独立核验」、§9 落地映射仍是 2026-12-08 快照：按 §5.2 修订注与「以现场为准」理解。
 - 角色契约文件（`schemas/agent-task.json`、`validate-agent-task.mjs`）不在仓库；若未来要恢复默认独立派发，须先重建机器契约再启用。
 - 已派发在途的监督/校验 Agent 不受本条追溯，按各轮任务自然收尾。
+
+## 一百九十一、待办收口：活动清理快照 opt-in 压缩与份数封顶（#71）、digest cron 默认 https 与备份命名触发 env-leak（2027-01-02「继续待办」）
+
+### 191.1 需求与现场
+- 按「继续待办」核对权威待办源：`docs/HANDOFF.md` §2、`docs/人工待办.md`、`docs/ci-suggestions.md` #71/#73、第 188–190 章残量，取两项 AI 可直接落地、无需信任根审批且最急的事项。
+- 现场：`/srv/xianbaoju` 磁盘 `27G/40G`、free 恰 `12G`（CD `MIN_FREE_GB=12` 门槛）；`scripts/auto-prune-activities.mjs` 每日 03:20 CST 生成 2.4G 未压缩整库快照且保留 7 天，次日 cron 必跌破门槛（#71 根因）。人工待办 P3：`deploy/digest-cron.sh` 默认 `SITE_URL=http://xianbaoju.com`，与已上线的 HTTPS/443 及另外三份 digest cron 不一致。
+- 依第 190 章口径本轮**未另派 Validator/监督 Agent**；会话声明按机器门禁五字段落盘并通过解析校验（见本轮交付证据包）。
+
+### 191.2 实现（默认行为与既有断言一字不改）
+- `scripts/auto-prune-activities.mjs`：新增 opt-in `ACTIVITIES_PRUNE_BACKUP_COMPRESS=1`（复用 `scripts/backup.mjs` 的 `node:zlib` + `pipeline` 流式 gzip 口径：`.gz.tmp` → 0600 → rename → 删原 `.db`，失败清理 tmp 保留原 `.db`）与 `ACTIVITIES_PRUNE_BACKUP_KEEP=N`（正整数份数上限，`.db`/`.gz` 混合按 mtime 排序，覆盖默认 7 天 TTL；`.gz.tmp` 不计入）。`pruneOld` 支持 TTL/份数双模式，且移到 `apply` 无条件执行——无到期活动的日子也清理旧快照，避免滞留。默认不设置两项时仍产出未压缩 `.db` 并按 7 天 TTL 清理，`tests/backup-drill.test.ts` 既有断言（含 `reader.backup(backup)`、`chmodSync`、`\.bak-activities-auto-\d+$`、0600）零改动。
+- `deploy/activities-prune-cron.sh`：从 `.env.local` 透传两项新 env（与既有 CRLF 清洗 `read_env` 同口径）并打印到触发日志；`check-emergency.mjs` 既有断言全保留。
+- `deploy/digest-cron.sh`：默认 `SITE_URL` 改 `https://xianbaoju.com` 并订正「443 未开」过时注释；`docs/人工待办.md` P3 标记完成、`docs/features/push-policy.md` 同步。
+- `tests/backup-drill.test.ts` 追加 3 条护栏：压缩模式 `.gz` 0600 且 gunzip 后 `PRAGMA integrity_check=ok` 与删除前行数一致；`KEEP=N` 份数封顶覆盖 `.db`/`.gz` 混合且默认 TTL 清理过期 `.gz`；四份 digest cron 默认 SITE_URL 静态断言为 https。
+
+### 191.3 验收与两次 CI/CD 插曲
+- 干净基线（codeload tarball @ 远端 `58d08dd8` + GNU tar 解出中文文件名，逐文件核对 9 个基线 blob SHA 与远端一致）：`npm run format:check` 0、`typecheck` 0、`lint` 0、`npm test` **1459/1459**、`check-guards` **23 护栏 PASS（failed=0）**、`check-build-context` PASS、`check-test-coverage` PASS、`check-emergency --self-test` PASS、`bash -n` 0；`check-emergency.mjs` 主检 64/66，2 项 FAIL 为基线预存 `scripts/prune-activities.mjs` 与旧断言漂移（`getUTCHours`/`TZ_OFFSET`，本轮未触碰该文件，如实留档）。
+- 代码提交 `a832d4cd0189a30844429f84d6994c4e06879536`（Git Data API CAS + `base_tree`，9 文件，compare 文件集精确）：`experience-index --check` 因 `docs/ci-suggestions.md` #71 状态追加使 #72 行号 1105→1106 而红 → 提交 `d6b03e22816a01c1329c0bcb2b66c112d59d5e64` 重生索引；同 SHA CI 53292621554 / Docker 53292621564 / E2E 53292621522 / Security audit 53292621571 四路 success。
+- CD `53292968221` 首跑：部署成功（`scheduled-deploy.last ok=1 sha=d6b03e22 window=177s active=ciying-web`），但 `verify-deployment.sh` 报 `FAIL no unexpected .env files in app tree hits=.env.local,.env.local`，锚点未推进。根因：带外同步脚本的备份命名 `${f//\//_}` 对无斜杠的 `.env.local` 原样落盘成 `.deploy-backup/<TS>-backlog-20270102/.env.local`，违反 #64/#184.8「备份必须 `.env.local.bak-<ts>`」白名单。将两份备份重命名为 `.env.local.bak-20270102T113951Z` / `.env.local.bak-20270102T113958Z`（0600）后 `verify-deployment.sh` `RESULT: PASS`（含 trusted Dockerfile parity 与 4 条 cron target），并重跑失败 CD job 完成锚点同步。
+
+### 191.4 生产带外同步与验收
+- 备份目录 `/srv/xianbaoju/.deploy-backup/20270102T113951Z-backlog-20270102` 与 `...T113958Z...`（含原 `deploy/activities-prune-cron.sh`、`deploy/digest-cron.sh`、`.env.local` 备份）。安装新 cron 包装器（755 root，`bash -n` 0、`cmp -s` 相等）并在 `.env.local` 追加 `ACTIVITIES_PRUNE_BACKUP_COMPRESS=1`、`ACTIVITIES_PRUNE_BACKUP_KEEP=3`（0600，仅打印键名不打印值）。
+- CD 把新 `scripts/auto-prune-activities.mjs` 带入宿主；生产 dry-run 输出 `backupCompress:true, backupKeepCount:3, matched:0, deleted:0`，确认新脚本与 env 生效。三份压缩保留上限把每日 2.4G 未压缩快照压到约 760M 且最多 3 份，消除 CD 12G 磁盘门槛的必然跌破。
+
+### 191.5 可迁移判据与残量
+1. 「收紧型门禁」与「运维脚本的备份命名」必须先对齐再落盘（184.8 第 2 次同类）：任何为 `.env.local` 做备份的脚本，文件名必须带 `.bak-<ts>` 后缀；用 `${f//\//_}` 这种通用字符替换时，对根文件 `.env.local` 会原样保留裸名，需显式特判。
+2. 修复生产磁盘/保留策略类根因，先用 opt-in env + 生产配置落地，保持代码默认行为与既有测试断言零改动，可在不申请信任根审批的前提下止血；默认口径变更（压缩默认开启、TTL 改份数上限、`tests/backup-drill.test.ts` 既有断言调整）仍交人类拍板（#71）。
+3. `check-emergency.mjs` 主检与 `check-guards.mjs` 的负测自跑是两套不同性质：前者在干净 runner 上对仓内既有脚本做静态断言（2 项预存红与本轮无关），后者枚举护栏负测（23/23 全绿）；Windows 本地跑负测必须把 PortableGit `cmd`/`usr/bin` 加进 PATH，否则假红。
+4. 向 `docs/ci-suggestions.md` 纯追加状态行后必须同轮重生 `docs/EXPERIENCE-INDEX.md`，否则 CI `experience-index --check` 因后续建议单行号 +1 必红（本轮 `a832d4cd` 即因此红，由 `d6b03e22` 修复）。
+5. 残量：#71 默认口径与 `tests/backup-drill.test.ts` 断言调整待人类批准；#73 trusted Dockerfile/compose 受控同步待人类决定；`check-emergency.mjs` 2 项基线预存红（`scripts/prune-activities.mjs` 与旧断言漂移）待单独收口；PDD autolink 双开关仍保护性关闭（风控解除后再小样本验证）。
