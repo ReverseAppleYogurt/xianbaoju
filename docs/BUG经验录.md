@@ -9135,3 +9135,42 @@ Validator 独立扫描在 rankPosts 之外发现同款旧病：`rankDeals`（`de
 - **处置**：先把两份旧快照 `gzip -1` 压缩（临时文件 → `gzip -t` 校验 → `mv -n` → 删原 `.db`，保持 0600 与 `lxd:docker` 属主）→ 4.8G 降到 1.56G，根分区 free 11221M→14523M；随后 `rerun-failed-jobs` 复跑 CD success，锚点推进 `2467760`（DEPLOYED_AT_UTC=2027-01-02T01:37:19Z，active `ciying-web|3000`），health 本地/公网 200，`/api/rank` 默认 200(window=1h)、3h 200、`xx`/空/`24h` 400+`no-store` 实测通过。同轮带外备份并同步 `deploy/setup-server.sh` 到 `/srv/xianbaoju/deploy/`（`.deploy-backup/20270102T013816Z-setup-server/`，`bash -n` 0，cron 关键字 14 处）。
 - **残量/建议**（已记 `docs/ci-suggestions.md #71`）：`auto-prune-activities.mjs` 快照应流式 gzip 落盘并把保留策略从「7 天」改为「按份数/压缩后体积封顶」，或纳入 `backups/` 统一轮转；涉及回滚窗口口径需人类拍板，本轮未改脚本。
 - **可迁移判据**：① CD 前置磁盘门禁失败不是代码回归，先看 `console_last_fail` 与 `df`/`du`，不要重推代码；② 备份类脚本的保留策略必须同时约束「份数 × 单份体积」，并核对命名是否落入既有轮转/compact 白名单；③ 清理磁盘优先「压缩+校验后删原件」而非直接删快照，保留回滚点并维持 0600 与属主。
+## 一百八十七、转链链接全链路同类缺陷收口与永久绿灯护栏：目录树枚举、弱断言证伪与 1/16 flake 根治（2027-01-02 用户「修好转链链接全库所有测试，并保证以后一直绿灯。多加一个agent监督过程是否遵守经验记忆规则」）
+
+### 187.1 基线判定与开工隔离
+- 用户指令经澄清选定「审计并修转链链接 + 永久门禁」；监督 Agent 独立核查开工三步与经验记忆规则。
+- 现场：主 checkout `C:\Users\Administrator\CodeBuddy\xianbaoju` 落后 `origin/master` 47 提交且 105 项并发脏树（唯一失败 `tests/migrations-expiry.test.ts` 引用被删的 `cjx8-source-guard.test.ts`，与转链无关）；`origin/master` `523586f` 全量 `npm test` **1403/1403**、五路 workflow 全 success。按经验第 181.5 节在干净 worktree `xbj-affiliate-guard-20270102` 开工，不碰脏树。
+- 基线 `npm run verify -- --full` 两处环境红：① PATH 缺 PortableGit 致 `check-build-context` 无法跑 `git ls-files`；② `node_modules` 为 Junction 时 Turbopack 解析不到 `next/package.json`。前者加 PATH 消除，后者 robocopy 真实 `node_modules` 到 worktree；本机 `next build` 在 "Running TypeScript ..." 后静默 exit 1（独立 `tsc --noEmit` 0、编译成功 13.3s），属本机环境限制，构建/冒烟/契约/E2E 以远端 CI/Docker 干净 runner 证据为准。
+
+### 187.2 目录树枚举（3 位只读 Reader 分域，非印象清单）
+- Reader r1 枚举 12 个转换核心模块 + ingest/queries/detail-backfill/scripts 全部 11 处调用入口；r2 枚举 `/go`、`/jump`、`/link` 三路由与 html/redirect/shop-link/post-cta/link-token/allowlist/comment-render/stat-collect 及全部 `/api/` 出站；r3 枚举 22 个转链相关测试文件、检查登记与弱断言。
+- 先排除既定取舍（非缺陷）：`sceneId=1` 主站 SKU 不转、`3.cn` `supported:false`、AUTOLINK 双开关生产关闭、淘宝万能转链不下发 `relation_id`、2026-12-14 起无我方推广行时上游链保持原链放行、`3s/5s/8s` 分层预算、评论 `comment_links` 隔离。
+- 命中并同轮修 19 项同类缺陷：P1 五项（评论回填未隔离 weiboPost/未锁 3s、PDD 关键词搜索失败被 `cached()` 固化 10–12 分钟假 `no_candidate`、extras 未按归一化键去重挤占 `MAX_LINKS=8`、`storeAffiliateLinks` SELECT→INSERT 非事务并发堆重复行、`/go` 路由与 `/jump` 行为测试缺口）；P2 十四项（零合格结果仍 SELECT、autolink deadline 未压进 signal、JD 缓存键缺 siteId/positionId、微博商城与 permalink 同 landing 覆盖、`weibo-shop` 落地判据宽松、13 位 mid 与既定口径自相矛盾、`weibo-shop` 失败 reason 回显签名 URL、评论两层包装别名归位、`written` 误计 `INSERT OR IGNORE`、`weibo-shop-backfill` 遇空 provider 行插重复、动态源白名单读写不一致致死链、`isSafeRedirectHost` 双份拷贝、`/go` id 解析过宽、三处 429 硬编码 Retry-After、`docs/features/affiliate.md:214` 口径自相矛盾）。
+
+### 187.3 实现与永久绿灯护栏
+- 实现提交 **ded5887f59d2a354bc6b5523a7959a026007364d**（28 文件 +1336/-148；3 组文件独占 Coder + 1 组 flake 修复，零信任根改动）：
+  - 转换核心：`affiliate.ts` 全链路 `stripTrackingParams` 归一化去重与微博 landing 归一化合并；`pdd-union.ts` 搜索失败 `emitPddFailure` 后 `throw` 让 `cached()` 不落盘；`affiliate-store.ts` 先筛合格 converted 再单事务 SELECT+写并优先 `provider<>''` 行；`autolink.ts` `combineAbortSignals` 压进 `req.signal`；`jd-union.ts` 缓存键补 `siteId/positionId`。
+  - 微博/评论与回填：`comment-link-store.ts` 导出禁用桩与 `COMMENT_AFFILIATE_BUDGET_MS`，`aliasToOrigin` 两层包装归位、`AND provider=''` 与 `changes` 计数；`scripts/comment-links-backfill.mjs` 同步隔离与预算；`weibo-post-link.ts` 仅认 9 位 base62 bid；`weibo-shop.ts` reason 脱敏与落地收紧；`weibo-shop-backfill.mjs` 计划内去重 + 空 provider 行原地升级。
+  - 出站白名单：新增 `src/lib/redirect-hosts.ts` 收口 `isSafeRedirectHost`/`safeRedirectHosts`（排除私网/环回/localhost/IP/非法标签/站点自身 host），`/go`、`/jump`、`admin/actions.ts`、`ingest.ts` 四处同口径；`/go` 严格 `POST_ID_RE`；三路由 429 动态 `Retry-After`。
+  - **永久绿灯护栏**：新增 `tests/affiliate-link-guard.test.ts`（516 行，A 层 stripComments 后锚可执行语句 + B 层 `module.register()` ESM loader 桩真实执行三路由 302/403/429/归因头/trackClick + C 层自登记），追加进 `package.json` 的 `scripts.test` 末尾（只增不删，符合 #62/#69A4；不动 `ci.yml`/`verify.mjs`/`check-*.mjs` 等 trustFiles 与 CI_ANCHORS）。`check-test-coverage.mjs` 138/138 可达、`check-test-imports.mjs` 0 违规。
+- 顺带根治跨组集成发现的「以后一直绿灯」阻断：`tests/visitor-proof.test.ts:143` 固定末位改 '0' 篡改 32 位 hex MAC 有 1/16 概率未真正篡改（12 次复现 1 次 FAIL，与 #40 同类）；改为末位 '0'↔'1' 确定性切换，20 次全绿，断言强度不降，并出建议单 #72。
+
+### 187.4 独立 Validator 变异证伪与弱断言整改
+- 4 位独立 Validator（与 Coder agent 不同、契约互指、`validate-agent-task.mjs --dir` 12 份 failed=0），逐条变异 1 处→定向测试变红→SHA256 逐字节恢复：V1 M1–M5 全红；V2 M1–M6 全红；V3 M1–M6 全红；V4 确定性时钟偏移复现旧写法 30/30 FAIL、新写法 20/20 PASS。
+- **V1 首轮 verdict=fail 抓出真实弱锚**：M6 删 `affiliate.ts:422` 的 `|| !extractJdMaterialId(resolved.landing)` 闸门后 182/182 仍绿（下游 `parseJdShortLinks` 已独立拒收，属纵深防御）；按第 181.4 节补可执行语句断言 `/resolved\.kind === "jd-other" \|\| !extractJdMaterialId\(resolved\.landing\)/` 后 M6' 定向 1 fail 精确命中，复审 pass、5 个源码 SHA256 全部一致。
+- **V2 裁定 `tests/weibo-post-link.test.ts:123` true→false**：第 182.2 节与文件头注释均明确「13 位数字 mid 不支持」，是让实现向既定口径收敛并追加「零 fetchText」加强断言，属口径收紧而非放宽取绿。
+- **V3 同类漏点**：`getSourceHosts` 4 处调用点全部过 `safeRedirectHosts`；`Retry-After` 三条出站路由全动态（仅验证码两路由保留既有 60s 固定窗口，非本链路）。
+
+### 187.5 验收与放行锚点
+- 内循环干净 worktree：`npm test` pretest **257/257** + test **1426/1426**（基线 1403 → +23 用例）、`typecheck`/`lint`/`format:check`/`check-test-coverage`/`check-test-imports`/`check-constraints`/`check-guards` 全 exit 0；`check-docs-structure` 仅 `artifact-refs` 128 处历史缺失假红（CI SKIP），其余四项 OK。
+- 远端同 SHA `ded5887` 四路全 success：CI `53242760939`、Docker `53242760875`、E2E `53242760891`、Security audit `53242760871`；CD `53243058164` 按部署队列推进。
+- 证据：`C:\Users\Administrator\CodeBuddy\20261012125003\artifacts\affiliate-links-20270102\`（evidence.md、final-*.log、upload 前后对比、4 位 Validator 报告、remote-runs-impl.json）与角色契约 `artifacts/agent-tasks/affiliate-links-20270102/`（12 份）。
+
+### 187.6 可迁移判据
+1. 「修全库测试」先核对远端与本地 HEAD 差异：并发脏树上跑全量只能得到环境假红，必须 origin/master 干净 worktree 建基线；本机 `node_modules` Junction 会让 Turbopack 解析失败，构建证据以远端干净 runner 为准。
+2. 共享入口新增解析能力时，必须沿目录树枚举**所有**调用方含 `scripts/*-backfill.mjs`，不能只锁 `src/` 里的实时路径（评论回填漏隔离 weiboPost 即此型）。
+3. `cached()` 回调内**禁止把上游失败降级为空数组**：失败必须 `throw` 让缓存不落盘，否则一次 40009 风控会被固化为十多分钟假 `no_candidate`，比不缓存更坏。
+4. 写库去重三层缺一不可：写前候选归一化去重、单事务 SELECT+写、库内优先 `provider<>''` 行；「无合格结果连 SELECT 都不发」要筛最终 converted 列表而非 `links.length`。
+5. 白名单读写必须同源同函数：读取侧过滤而写入侧不过滤会稳定制造「入库成功、点击必 403」死链；抽公共 `safeRedirectHosts` 收口，排除站点自身 host 防自跳转。
+6. 永久绿灯护栏要「可执行语句锚（stripComments）+ 路由级行为断言 + 清单登记」三层，且**新护栏写完必做删真逻辑变异**；纵深防御闸门若下游已覆盖，须补显式语句锚才能被证伪（V1 M6 教训）。
+7. 任何「固定末位篡改」型负测都有 1/N 假红概率，必须按末位动态取不同字符；监督 Agent 独立按检查单审过程，才能同时抓出基线锚点不规范与弱断言逃逸。
