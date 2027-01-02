@@ -9182,3 +9182,37 @@ Validator 独立扫描在 rankPosts 之外发现同款旧病：`rankDeals`（`de
 - 同类一并收口（全局 grep `.slice(0, -1)` 全部 5 处）：visitor-proof（hex32）、captcha-hardening（hex32）、oauth-login（hex32）、affiliate-link-guard（base64url43）四处统一改为翻转签名段首个字符（`dot = lastIndexOf(".")` → `slice(0, dot + 1)` + 动态翻转字符 + `slice(dot + 2)`），恒改变解码字节；`tests/tamper-assertion-guard.test.ts` 同步拦截动态分支末位篡改并加四处回归锚，自检用例覆盖动态模板/动态拼接样本。
 - 验收：`npm test` pretest 257/257 + test 1430/1430 连续 3 次全绿（修复前 1 次 1428/1430）；`typecheck`、`lint`、`format:check`、`check-test-coverage` 139/139、`check-test-imports`、`check-constraints`、`check-guards` 全部 exit 0；变异证伪 exit 1 且逐字节恢复。
 - 可迁移判据：① 任何「改末位字符」的篡改断言都必须先确认目标编码末位是满权字符——hex 每字符 4 bit 满权，base64url 末位只有 2 个有效位（另有填充位），改字符可能解码后字节相同；统一模板 = 翻转签名段首个字符（`flip(sig, 0)`，全位有效、与编码无关，`tests/link-token.test.ts` 早已如此）；② 修复假红时若只做「动态取不同字符」，仍未覆盖编码别名，必做「篡改后的输入确实通不过校验」的行为验证；③ 本地全量测试偶发失败先查「是否与上一次后台进程并发写同一日志/共享状态」并复跑验证，不许把已定位的确定性缺陷归类为环境噪音。
+
+## 一百八十八、行为层 bot-shield 上线：伪装浏览器指纹与页面高频拦截、线上验证与不误伤边界（2027-01-02 用户「对网站没有益处的都屏蔽，不能浪费服务器资源」）
+
+### 188.1 需求与实现口径
+- 现场：后台统计显示「真人 UV」远高于「JS 确认 / 交互真人 UV」，存在大量不执行 JS、伪装浏览器 UA 的抓取；用户要求「对网站没有益处的都屏蔽，不能浪费服务器资源」。既有 nginx UA 硬拦截 + robots.txt + geo 闸门之上补行为层。
+- 新增 `src/lib/bot-shield.ts`（纯逻辑、不 import db / next/server，状态挂 `globalThis.__zhxbBotShield`）两条判定，`src/proxy.ts` 在 admin 闸门之后、`postId` 校验之前调用：
+  - `forged_browser`：UA 同时含 `Chrome/<数字>` 与 `like Gecko`（Chromium 结构特征），但请求缺 `sec-fetch-mode` 头；仅 GET/HEAD；真实 Edge/微信/WebView 必带该头，Safari / Firefox 无 `Chrome/` token 不命中。适用于全部路径（含 `/api/*`、`/rss.xml` 等；真浏览器 fetch 自带 `sec-fetch-mode` 不误伤）。
+  - `doc_rate`：只对真实页面路由（复用 `isKnownPageRoute` 白名单，`/api`、静态资源、`?_rsc` 与 RSC 预取头不计）按 IP 做 60s 滑动窗，第 61 次起封禁 600s；阈值/窗口/封禁期/Map 容量均可 env 覆盖（非法值回退默认）。
+- 顺序固定：**放行组豁免先于一切拦截**——UA 命中 `AI_ALLOW_GROUPS` + `GEO_SEARCH_CRAWLERS`（精确 token + 边界，防 `NotGooglebot` 类伪造串白拿）或 `local` / `ADMIN_ALLOWED_IPS`（复用 `isExcludedStatIp`）恒放行。三态 `BOT_SHIELD_MODE=off|observe|enforce`（默认 enforce，非法值回退 enforce）；enforce 命中 403 + `Retry-After`（forged 60 / 高频给封禁剩余秒）并写 `sec` 事件（`bot_shield_forged` / `bot_shield_rate`，每 IP 5/min 节流），observe 只记不拦。
+- 文件：`src/lib/bot-shield.ts` 新建、`src/proxy.ts` +38/-1、`tests/bot-shield.test.ts`（17 用例，含真伪纹豁免与三态边界）、`package.json` 测试清单登记、`docs/features/bot-shield.md` 新建、`docs/features/README.md` 索引。
+- 不变量与残量：不拦 curl/wget/python 等非浏览器 UA（robots + nginx 层管）；不按 IP 段 / 国家封禁；伪造 UA 主动带真放行 token 可白拿豁免（接受 residual，与 nginx 精确 UA 口径一致）；docHits/bans 为进程内存态（多实例前需换外置存储）；observe 灰度会照常置 bans，切 enforce 立即生效。
+
+### 188.2 独立 Validator 证伪与首轮发现整改
+- 干净 worktree @ `afd7da7` + Coder 增量合流（主仓脏树基于旧基线且缺远端 `visitor-proof` / `idc` import，禁止整文件覆盖；1 处 import 冲突手工双保留）：`verify:constraints` / `typecheck` / `lint` / `prettier --check` / `npm test` 全量 **1446 pass / 0 fail**、`check-test-coverage` 140/140 可达。
+- 5 处变异全红并 SHA256 逐字节恢复（M1 伪造判定、M2 放行 token、M3 高频阈值、M4 测试清单删除、M5 proxy 状态码契约）。补充变异 **M2a（整行删掉 evaluateBotShield 的豁免调用）仍 16/16 全绿** → 抓出两个必修缺陷：
+  - **D1** 13 个用例回调未 return/await `withBotShieldEnv`，断言失败退化为 `unhandledRejection`（文件级红，无法按用例定位）→ 全部改 `await`（master 现 18 处 await）。
+  - **D2** 「豁免先于拦截」在行为层无回归保护 → 新增「Chrome 伪纹齐全 + 放行 token（OAI-SearchBot）+ 非豁免 IP → allow」用例，M2a 下必红。
+- 推送链：`382a2714`（6 文件代码）→ `15727053`（索引重生）→ `dd9ea169`（package.json 测试清单位置修正——`tests/affiliate-link-guard.test.ts` 的 C1 自登记断言要求本文件在清单末尾，追加在末尾会红；CI `53264281996` 首跑红即此）。同 SHA `dd9ea169` 五路全 success：CI `53265689677` / Docker `53265689726` / E2E `53265689684` / Security `53265689847` / CD `53266067956`。
+
+### 188.3 生产部署与线上验证
+- 生产锚点 `.deploy-anchor HEAD=dd9ea169…`（`DEPLOYED_AT_UTC=2027-01-02T07:36:33Z`，active `ciying-web|3000`，容器内 `/app/src/lib/bot-shield.ts` sha256 `1cb62b1d…64cc95`），`BOT_SHIELD_*` 未显式配置 → 默认 **enforce**。
+- 线上 raw https 探针（`artifacts/bot-shield-20270102/probe-prod.mjs`）**10/10**：真 Chrome（带 `sec-fetch-mode: navigate`）/ Googlebot / OAI-SearchBot / Safari / HeadlessChrome（带 sec-fetch）/ curl `/robots.txt` / 真 Chrome 访问 `/api/rank` 全 200；伪造 Chrome（缺 `sec-fetch-mode`）访问 `/`、`/api/rank?window=1h`、`/?_rsc=abc` 全 **403 + `Retry-After: 60`**。
+- 高频阈值线上验证（`probe-rate.mjs`）65 次页面请求：**第 61 次起 403、`Retry-After=600`**（65 次共 5 个 403）。生产 `stat_events` 近 24h 出现 `bot_shield_forged` 真实拦截（`/api/img`、`/p/<id>`，24h 32 条）与 `bot_shield_rate`，证明线上实际生效。
+- 部署后实测两点教训：
+  1. **用 Node `fetch`（undici）做 forged 探针会假 200**——undici 会自动附加 `sec-fetch-mode`，看起来像「没拦截」；验证缺头判定必须用 `node:https` 原始请求或 curl 等不自动补该头的客户端。
+  2. **不要用与用户/管理员共用的出口 IP 触发 `doc_rate`**：`16:28:13` 本机探针第 61 次触发后，用户浏览器同 IP（`120.35.245.*`）被内存态 bans 封 10 分钟（页面显示 `forbidden`）；已用 `docker restart ciying-web` 清内存态立即恢复（`health=200`、真人 200、伪造 403，锚点不变）。线上验收高频阈值应优先用独立出口或只靠单测，误封时重启 active 容器即可清 bans（DB / 锚点无影响）。
+
+### 188.4 可迁移判据
+1. 行为层拦截放行顺序必须「豁免 → 武器指纹 → 高频」并在测试里构造「命中指纹 + 命中放行 token」交叉用例，否则删掉豁免行测试仍全绿（M2a 教训）。
+2. node:test 用例里所有异步环境包装必须 `await` / `return`，否则失败只表现为 `unhandledRejection`（文件级红、全量跑错位归因），变异证伪也会失真。
+3. 「缺某请求头才命中」的反向指纹，探针客户端必须确认不会自动补该头（undici fetch 会自动补 sec-fetch-*）；先在本机读回/写定断言，再下线上结论。
+4. 线上触发频率封禁的探针要单独评估出口 IP：若与用户/管理员共用 NAT，会真实封到自己人；阈值优先单测注入时钟验证，必须线上测时放到最后并备好 `docker restart` 清内存态。
+5. 新增测试进 `package.json` 清单时注意既有护栏的自登记顺序断言（本仓 `tests/affiliate-link-guard.test.ts` 要求其后无其他测试文件追加在末尾），插错位置 CI 会红。
+6. 并发脏树基线合并用「远端基线 + 增量补丁/手工合流」，禁止把本地旧基线整文件覆盖到远端，否则会静默回退已上线特性（本轮 `visitor-proof` / `idc` import 差点丢失）。
