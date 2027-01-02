@@ -83,6 +83,73 @@ no_env_leaks() {
   [ -z "$(env_leaks)" ]
 }
 
+# 2027-01-02 线上事故护栏（07:00 三平台 TOP1 日报连续两天 Cannot find module）：
+# 生产 CD 的 compose 读 root-owned /etc/xianbaoju/docker-compose.yml，其中 dockerfile 指向
+# /etc/xianbaoju/Dockerfile（trusted 副本）；副本漂移缺 `COPY --from=builder /app/deploy/official-top-digest/
+# ./official-top-digest/` 时镜像构建/部署全绿，直到 cron 在容器内 exec 才 MODULE_NOT_FOUND。
+# 两道部署期门禁（见下方主检查区）：
+#   1) trusted Dockerfile 必须与 app Dockerfile 逐字节一致（改 Dockerfile 必须同步 /etc 副本）；
+#   2) deploy/*-cron.sh 里「容器内 node 执行的子目录 .mjs 目标」必须已存在于 active 容器 /app 下。
+# 例外：同一脚本内已被 `docker cp ...:/app/<target>` 拷进容器的目标（prune-noimage-posts.mjs、
+# score-post-validity.mjs）不依赖镜像提供，排除；无目录段的目标（直接放 /app 根）同样只可能靠 docker cp。
+
+# 输出「容器内 node cron」脚本去掉整行注释后的正文；非此类脚本输出空。
+cron_node_body() {
+  local f="$1" body
+  [ -f "$f" ] || return 0
+  body=$(grep -v '^[[:space:]]*#' "$f" 2>/dev/null || true)
+  printf '%s\n' "$body" | grep -qE '(^|[^[:alnum:]_])docker[[:space:]]+exec([^[:alnum:]_]|$)' || return 0
+  printf '%s\n' "$body" | grep -qE '(^|[^[:alnum:]_])node([^[:alnum:]_]|$)' || return 0
+  printf '%s\n' "$body"
+}
+
+# 一个 cron 脚本里容器内 node 目标（原始：未去重、未排除 docker cp）
+cron_file_node_targets() {
+  local f="$1" body
+  body=$(cron_node_body "$f")
+  [ -n "$body" ] || return 0
+  printf '%s\n' "$body" \
+    | grep -oE '\bnode[[:space:]]+(--[A-Za-z0-9-]+[[:space:]]+)*[A-Za-z0-9._/-]+\.mjs' \
+    | sed -E 's/^node[[:space:]]+//; s/^(--[A-Za-z0-9-]+[[:space:]]+)+//; s#^(\./)+##' || true
+}
+
+# 一个 cron 脚本里已 docker cp 进容器 /app 的 .mjs 目标
+cron_file_cp_targets() {
+  local f="$1" body
+  body=$(cron_node_body "$f")
+  [ -n "$body" ] || return 0
+  printf '%s\n' "$body" | grep -oE ':/app/[A-Za-z0-9._/-]+\.mjs' | sed 's#^:/app/##' || true
+}
+
+# 全部 deploy/*-cron.sh 汇总的「必须由镜像提供」的容器内目标：排除 docker cp 目标与无目录段目标，
+# 去重保序。读取 $APP_DIR/deploy。
+cron_targets() {
+  local f t cp
+  for f in "$APP_DIR"/deploy/*-cron.sh; do
+    [ -f "$f" ] || continue
+    cp=$(cron_file_cp_targets "$f")
+    for t in $(cron_file_node_targets "$f"); do
+      case "$t" in
+        */*) ;;
+        *) continue ;; # /app 根目录脚本只可能靠 docker cp，不要求镜像自带
+      esac
+      if [ -n "$cp" ] && printf '%s\n' "$cp" | grep -qxF "$t"; then continue; fi
+      printf '%s\n' "$t"
+    done
+  done | awk '!seen[$0]++'
+}
+
+# fail-closed：存在容器内 node cron 却解析出 0 个目标 → 输出该文件名（解析规则被改坏？）
+cron_parse_broken() {
+  local f
+  for f in "$APP_DIR"/deploy/*-cron.sh; do
+    [ -f "$f" ] || continue
+    if [ -n "$(cron_node_body "$f")" ] && [ -z "$(cron_file_node_targets "$f")" ]; then
+      printf '%s\n' "${f##*/}"
+    fi
+  done
+}
+
 if [ "${1:-}" = "--self-test" ]; then
   script_path="${BASH_SOURCE[0]}"
   # 直接从脚本源码取真实门禁行；自检不再对该行做字符串求值，改为两段验证：
@@ -127,9 +194,191 @@ if [ "${1:-}" = "--self-test" ]; then
      ! printf '%s\n' "$gate_out" | grep -q 'SELFTEST_DO_NOT_LEAK' &&
      [ "$gate_fail_status" = 1 ]; then
     echo "PASS  env-leak gate self-test (allowlist 放过必需文件与 .deploy-backup/<dir>/.env.local.bak-*，真实门禁行接 env_leak_diag、抓到 .env.leak 与非 bak 变体且诊断行只含 basename)"
+  else
+    echo "FAIL  env-leak gate self-test: gate_line=$gate_line gate_diag_arg=$gate_diag_arg bak_hits=$bak_hits bak_fail_status=$bak_fail_status gate_fail_status=$gate_fail_status"
+    exit 1
+  fi
+
+  # 2027-01-02 新增门禁自检：cron 目标解析（含 docker cp 排除）、fail-closed、trusted Dockerfile parity。
+  st=$(mktemp -d)
+  mkdir -p "$st/deploy" "$st/etc"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'docker exec -w /app ciyng node --experimental-strip-types ./a-dir/send.mjs "$@"' \
+    > "$st/deploy/a-cron.sh"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo no node exec here' > "$st/deploy/b-cron.sh"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'sudo docker cp /srv/x/deploy/r.mjs "$C:/app/r.mjs"' \
+    'sudo docker exec -w /app "$C" node r.mjs --apply' \
+    > "$st/deploy/c-cron.sh"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'sudo docker cp /srv/x/scripts/s.mjs "$C:/app/cp-dir/s.mjs"' \
+    'sudo docker exec -w /app "$C" node --experimental-strip-types cp-dir/s.mjs' \
+    > "$st/deploy/d-cron.sh"
+  mkdir -p "$st/broken/deploy"
+  printf '%s\n' '#!/usr/bin/env bash' \
+    'docker exec -w /app "$C" node --experimental-strip-types "${SCRIPT:-}"' \
+    > "$st/broken/deploy/x-cron.sh"
+  mkdir -p "$st/empty/deploy"
+  printf '%s\n' '#!/usr/bin/env bash' 'echo plain cron' > "$st/empty/deploy/y-cron.sh"
+  saved_app_dir="$APP_DIR"
+  APP_DIR="$st"
+  targets_out=$(cron_targets | tr '\n' ' ')
+  broken_out=$(cron_parse_broken)
+  APP_DIR="$st/broken"
+  broken_bad=$(cron_parse_broken)
+  bad_targets=$(cron_targets)
+  APP_DIR="$st/empty"
+  empty_broken=$(cron_parse_broken)
+  APP_DIR="$saved_app_dir"
+  # trusted Dockerfile parity：同 → cmp 0，漂移 → cmp 非 0（不依赖真实 /etc/xianbaoju）
+  printf 'FROM node:22 AS runner\n' > "$st/etc/Dockerfile"
+  cp "$st/etc/Dockerfile" "$st/Dockerfile"
+  same_rc=0
+  cmp -s "$st/etc/Dockerfile" "$st/Dockerfile" || same_rc=$?
+  printf '# drift\n' >> "$st/Dockerfile"
+  diff_rc=0
+  cmp -s "$st/etc/Dockerfile" "$st/Dockerfile" || diff_rc=$?
+  rm -rf "$st"
+  # 主检查区门禁行必须在源码里真实存在（被删/被改名/加 `|| true`/改坏条件即本自检失败）。
+  # 2027-01-02 第三轮加固：不再保存期望行字符串（与门禁行共享 token 时，对整文件做字符串替换
+  # 如 `test -f`→`true` 会把期望值一起改掉，形成自洽假绿），改为「整行 + 换行」的 SHA-256 裸常量：
+  #   ① parity 门禁行；② cron_target 循环行 → ③ 其下一行容器内 target 检查 → ④ 再下一行 done；
+  #   ⑤ fail-closed 条件行 → ⑥ 其下一行 FAIL echo → ⑦ 再下一行 fail=1。
+  # 2027-01-02 第四轮加固（位置锚 + 唯一性锚）：防止把正确门禁行复制到文件末尾/别处造成假绿，
+  # 也防止末尾注释命中 marker 造成假红：
+  #   - `anchor_marker` 只统计非注释行（行首可选空白后 # 不计），输出「最后命中行号 与 命中行数」；
+  #   - 唯一性：三个 marker 的非注释命中行数都必须恰为 2（本自检的调用行 + 主门禁行各 1）；
+  #   - 位置：parity 行、cron 循环末行 done、fail-closed 末行 fail=1 的行号都必须小于主结果行
+  #     （最后一条 `echo "RESULT ...`）的行号；
+  #   - 锚定行本身不得是 marker 调用行（不含 anchor_marker），且整行哈希必须等于对应常量。
+  if ! command -v sha256sum >/dev/null 2>&1; then
+    echo "FAIL  cron-target self-test: sha256sum not available, cannot verify source anchors (add Git usr/bin to PATH)"
+    exit 1
+  fi
+  sha_parity=e8f86922764696180692444ad83fd4d2ba8596d741a0c9a18c62ef5da7d310ad
+  sha_cron_for=cea6f012a4bf07d126986e528a0e455c5ec8eb0241acc70463ea3fa59d064e28
+  sha_cron_check=3466ffce19ea6354f8c8db8872157a3438c305195cb5baee3ed7cfd571d121ae
+  sha_cron_done=a357ed1caef51deeef0bc0c410acb3b9cb59a4c096eb62af0275062d4e3ae7e0
+  sha_broken_if=74cf8ee85cc640e8a08e8baa767991149177a6bfefbd837eadf68f9a93771421
+  sha_broken_echo=8fb66d84e408b782e9046a5a08f262df202772643498863b20ac45f4381aced4
+  sha_broken_fail=b5e12ccbd215fa0305c67c32bf304e9cd5fed116678690ce2d374496e84e61d5
+  anchor_marker() {
+    # 只统计非注释行（行首可选空白后 # 的行不计）：输出「最后命中行号 命中行数」
+    awk -v m="$1" 'BEGIN { n = 0; c = 0 } /^[[:space:]]*#/ { next } index($0, m) { n = NR; c++ } END { printf "%s %s\n", n, c }' "$script_path" 2>/dev/null
+  }
+  anchor_hash() {
+    sed -n "${1}p" "$script_path" 2>/dev/null | sha256sum | awk '{print $1}'
+  }
+  anchor_excerpt() {
+    sed -n "${1}p" "$script_path" 2>/dev/null | cut -c1-160
+  }
+  parity_no=""
+  parity_marker_count=""
+  read -r parity_no parity_marker_count <<< "$(anchor_marker 'trusted Dockerfile matches app Dockerfile')"
+  parity_ok=0
+  parity_obs="-"
+  parity_line=""
+  if [ -n "$parity_no" ]; then
+    parity_obs=$(anchor_hash "$parity_no")
+    parity_line=$(anchor_excerpt "$parity_no")
+    if [ "$parity_obs" = "$sha_parity" ]; then parity_ok=1; fi
+  fi
+  cron_for_no=""
+  cron_for_marker_count=""
+  read -r cron_for_no cron_for_marker_count <<< "$(anchor_marker 'for cron_target in ')"
+  cron_loop_ok=0
+  cron_for_line=""
+  cron_check_no=""
+  cron_check_obs="-"
+  cron_check_line=""
+  cron_done_no=""
+  cron_done_obs="-"
+  cron_done_line=""
+  cron_for_obs="-"
+  if [ -n "$cron_for_no" ]; then
+    cron_check_no=$((cron_for_no + 1))
+    cron_done_no=$((cron_for_no + 2))
+    cron_for_line=$(anchor_excerpt "$cron_for_no")
+    cron_check_line=$(anchor_excerpt "$cron_check_no")
+    cron_done_line=$(anchor_excerpt "$cron_done_no")
+    cron_for_obs=$(anchor_hash "$cron_for_no")
+    cron_check_obs=$(anchor_hash "$cron_check_no")
+    cron_done_obs=$(anchor_hash "$cron_done_no")
+    if [ "$cron_for_obs" = "$sha_cron_for" ] && [ "$cron_check_obs" = "$sha_cron_check" ] &&
+       [ "$cron_done_obs" = "$sha_cron_done" ]; then
+      cron_loop_ok=1
+    fi
+  fi
+  broken_if_no=""
+  broken_if_marker_count=""
+  read -r broken_if_no broken_if_marker_count <<< "$(anchor_marker 'broken_cron" ]; then')"
+  broken_ok=0
+  broken_if_line=""
+  broken_if_obs="-"
+  broken_echo_no=""
+  broken_echo_obs="-"
+  broken_echo_line=""
+  broken_fail_no=""
+  broken_fail_obs="-"
+  broken_fail_line=""
+  if [ -n "$broken_if_no" ]; then
+    broken_echo_no=$((broken_if_no + 1))
+    broken_fail_no=$((broken_if_no + 2))
+    broken_if_line=$(anchor_excerpt "$broken_if_no")
+    broken_echo_line=$(anchor_excerpt "$broken_echo_no")
+    broken_fail_line=$(anchor_excerpt "$broken_fail_no")
+    broken_if_obs=$(anchor_hash "$broken_if_no")
+    broken_echo_obs=$(anchor_hash "$broken_echo_no")
+    broken_fail_obs=$(anchor_hash "$broken_fail_no")
+    if [ "$broken_if_obs" = "$sha_broken_if" ] && [ "$broken_echo_obs" = "$sha_broken_echo" ] &&
+       [ "$broken_fail_obs" = "$sha_broken_fail" ]; then
+      broken_ok=1
+    fi
+  fi
+  # 位置锚：最后一条主结果行（`echo "RESULT ...`）之前必须依次是真实门禁行；
+  # 三个关键锚点（parity / cron 循环末行 done / fail-closed 末行 fail=1）都必须严格早于结果行，
+  # 防止把正确门禁行复制到文件末尾/结果行之后冒充通过。
+  result_no=$(grep -nE '^[[:space:]]*echo "RESULT' "$script_path" 2>/dev/null | tail -n 1 | cut -d: -f1)
+  position_ok=0
+  if [ -n "$result_no" ] && [ -n "$parity_no" ] && [ -n "$cron_done_no" ] && [ -n "$broken_fail_no" ] &&
+     [ "$parity_no" -lt "$result_no" ] &&
+     [ "$cron_done_no" -lt "$result_no" ] &&
+     [ "$broken_fail_no" -lt "$result_no" ]; then
+    position_ok=1
+  fi
+  # 唯一性锚：每个 marker 在非注释行中必须恰出现 2 行（本自检的 anchor_marker 调用行 + 主门禁行），
+  # 多出来源（末尾/任意位置复制正确行、追加含 marker 的非注释行）即 FAIL。
+  uniqueness_ok=0
+  if [ "$parity_marker_count" = 2 ] && [ "$cron_for_marker_count" = 2 ] && [ "$broken_if_marker_count" = 2 ]; then
+    uniqueness_ok=1
+  fi
+  # 锚定行本身不得是 marker 调用行（该行不含 anchor_marker）
+  call_line_ok=1
+  case "$parity_line|cron_for_line|cron_check_line|cron_done_line|broken_if_line|broken_echo_line|broken_fail_line" in
+    *anchor_marker*) call_line_ok=0 ;;
+  esac
+  if [ "$targets_out" = "a-dir/send.mjs " ] &&
+     [ -z "$broken_out" ] &&
+     [ "$broken_bad" = "x-cron.sh" ] &&
+     [ -z "$bad_targets" ] &&
+     [ -z "$empty_broken" ] &&
+     [ "$same_rc" = 0 ] &&
+     [ "$diff_rc" != 0 ] &&
+     [ "$parity_ok" = 1 ] &&
+     [ "$cron_loop_ok" = 1 ] &&
+     [ "$broken_ok" = 1 ] &&
+     [ "$position_ok" = 1 ] &&
+     [ "$uniqueness_ok" = 1 ] &&
+     [ "$call_line_ok" = 1 ]; then
+    echo "PASS  cron-target self-test (只解析容器内 node 子目录目标并排除 docker cp 目标：targets=[$targets_out] broken=[$broken_bad] parity_same_rc=$same_rc parity_diff_rc=$diff_rc 源码锚 7 行 SHA-256 常量比对全中，位置锚 position_ok=$position_ok(result_no=$result_no) 与唯一性锚 uniqueness_ok=$uniqueness_ok(counts=$parity_marker_count/$cron_for_marker_count/$broken_if_marker_count) 已校验)"
     exit 0
   fi
-  echo "FAIL  env-leak gate self-test: gate_line=$gate_line gate_diag_arg=$gate_diag_arg bak_hits=$bak_hits bak_fail_status=$bak_fail_status gate_fail_status=$gate_fail_status"
+  echo "FAIL  cron-target self-test: targets_out=[$targets_out] broken_out=[$broken_out] broken_bad=[$broken_bad] bad_targets=[$bad_targets] empty_broken=[$empty_broken] same_rc=$same_rc diff_rc=$diff_rc position_ok=$position_ok uniqueness_ok=$uniqueness_ok call_line_ok=$call_line_ok result_no=$result_no parity_no=$parity_no cron_done_no=$cron_done_no broken_fail_no=$broken_fail_no marker_counts=$parity_marker_count/$cron_for_marker_count/$broken_if_marker_count"
+  echo "  anchors parity: ok=$parity_ok line=$parity_no obs=$parity_obs exp=$sha_parity excerpt=[$parity_line]"
+  echo "  anchors cron-loop: ok=$cron_loop_ok lines=$cron_for_no/$cron_check_no/$cron_done_no obs=$cron_for_obs/$cron_check_obs/$cron_done_obs exp=$sha_cron_for/$sha_cron_check/$sha_cron_done excerpt=[$cron_for_line | $cron_check_line | $cron_done_line]"
+  echo "  anchors fail-closed: ok=$broken_ok lines=$broken_if_no/$broken_echo_no/$broken_fail_no obs=$broken_if_obs/$broken_echo_obs/$broken_fail_obs exp=$sha_broken_if/$sha_broken_echo/$sha_broken_fail excerpt=[$broken_if_line | $broken_echo_line | $broken_fail_line]"
+  echo "  anchors position: ok=$position_ok result_no=$result_no parity_no=$parity_no cron_done_no=$cron_done_no broken_fail_no=$broken_fail_no"
+  echo "  anchors uniqueness: ok=$uniqueness_ok parity_marker_count=$parity_marker_count cron_for_marker_count=$cron_for_marker_count broken_if_marker_count=$broken_if_marker_count call_line_ok=$call_line_ok"
   exit 1
 fi
 
@@ -145,6 +394,26 @@ check "worker cron log 0600" bash -c '[ "$(stat -c %a /var/log/xianbaoju-worker.
 check "health cron log 0600" bash -c '[ "$(stat -c %a /var/log/xianbaoju-health.log 2>/dev/null)" = 600 ]'
 # .env 门禁函数 env_leaks 与其负向自检已在文件开头定义（见上方 #29 说明）
 CHECK_DIAG="$(env_leak_diag)" check "no unexpected .env files in app tree" no_env_leaks
+
+# 2027-01-02 线上事故护栏（详见文件头 cron_node_body 说明）：
+# (1) trusted /etc/xianbaoju/Dockerfile 必须与 app Dockerfile 逐字节一致；
+# (2) deploy/*-cron.sh 里容器内 node 子目录目标必须已存在于 active 容器 /app 下（解析为空则 fail-closed）。
+check "trusted Dockerfile matches app Dockerfile" bash -c "cmp -s /etc/xianbaoju/Dockerfile '$APP_DIR/Dockerfile'"
+STATE_DIR="${STATE_DIR:-/var/lib/xianbaoju}"
+ACTIVE_CONTAINER=""
+if [ -f "$STATE_DIR/bluegreen.active" ]; then
+  ACTIVE_CONTAINER=$(cut -d'|' -f1 "$STATE_DIR/bluegreen.active" 2>/dev/null || true)
+fi
+[ -n "$ACTIVE_CONTAINER" ] || ACTIVE_CONTAINER="ciying-web"
+broken_cron="$(cron_parse_broken)"
+if [ -n "$broken_cron" ]; then
+  echo "FAIL  cron container node targets parsed (${broken_cron}: docker exec+node 但解析不出目标，解析规则被改坏？)"
+  fail=1
+else
+  for cron_target in $(cron_targets); do
+    check "cron target in container: $cron_target" docker exec "$ACTIVE_CONTAINER" test -f "/app/$cron_target"
+  done
+fi
 
 # 2026-11-11 线上故障回归：首页能开，但点任意站内链接整页崩到 error boundary。
 # 两个直接可观测指标，任何一条不满足都说明「站点看起来活着、实际不可用」：

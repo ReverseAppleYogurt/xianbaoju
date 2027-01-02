@@ -76,6 +76,14 @@ docker exec -w /app -e DB_PATH=/app/data/zhxb.db -e SITE_URL=https://xianbaoju.c
 - **部署口径**：CD 归档包排除顶层 `deploy/`，改动 `deploy/official-top-digest-cron.sh` 与 `deploy/setup-server.sh`
   不随 CD 上线；须先由 CD 构建包含 `deploy/official-top-digest/` 的新镜像，再把宿主侧两个脚本与 `cron.d` 带外同步
   （备份 + `bash -n` + 安装 `cron.d` 并 `chmod 600` 日志），最后 `DRY_RUN=1` 验收。
+- **trusted Dockerfile 漂移（2027-01-01/02 事故）**：生产 CD 的 compose 读 root-owned `/etc/xianbaoju/docker-compose.yml`，
+  其中 `dockerfile: /etc/xianbaoju/Dockerfile`；该 trusted 副本停留在 2026-12-23 旧版，缺仓库 2027-01-01 新增的
+  `COPY --from=builder /app/deploy/official-top-digest/ ./official-top-digest/`，只推 master 不会更新它，导致 07:00 日报连续两天
+  `Cannot find module '/app/official-top-digest/send-official-top-digest.mjs'`（镜像构建/部署全绿，只有 cron 真跑才暴露）。
+  改 Dockerfile 必须备份并同步 `/etc/xianbaoju/Dockerfile` 与 `/srv/xianbaoju/Dockerfile`（两份逐字节一致）。
+  门禁：`scripts/check-build-context.mjs` 静态校验每个 `deploy/*-cron.sh` 容器内 `node` 目标在 `deploy/` 下存在且 Dockerfile runner
+  有对应 `COPY --from=builder /app/deploy/<dir>/ ./<dir>/`（同脚本 `docker cp ...:/app/<目标>` 的运行时拷贝目标除外）；
+  `deploy/verify-deployment.sh` 部署后校验 trusted Dockerfile 与 app Dockerfile 一致、active 容器内 `/app/<目标>` 存在（解析为空即 FAIL）。
 
 ## 不变量（改动前必读）
 

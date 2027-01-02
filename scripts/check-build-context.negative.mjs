@@ -103,6 +103,149 @@ runCase(
   "被 git 跟踪的非样例 .env*"
 );
 
+// 2027-01-02 回归：cron 容器内 node 目标 ↔ deploy/<目标> ↔ Dockerfile runner COPY
+const writeCron = (d, name, content) => {
+  fs.mkdirSync(path.join(d, "deploy"), { recursive: true });
+  fs.writeFileSync(path.join(d, "deploy", name), content, "utf8");
+};
+const writeDeployScript = (d, rel) => {
+  const p = path.join(d, "deploy", rel);
+  fs.mkdirSync(path.dirname(p), { recursive: true });
+  fs.writeFileSync(p, "// fake cron target\n", "utf8");
+};
+const FAKE_CRON =
+  "#!/usr/bin/env bash\n" +
+  "set -euo pipefail\n" +
+  'CONTAINER="$(cut -d\u0027|\u0027 -f1 /var/lib/xianbaoju/bluegreen.active 2>/dev/null || true)"\n' +
+  '[ -n "${CONTAINER:-}" ] || CONTAINER=ciying-web\n' +
+  "docker exec -w /app \\\n" +
+  '  "$CONTAINER" \\\n' +
+  '  node --experimental-strip-types fake-digest/send-fake.mjs "$@" 2>&1\n';
+const FAKE_COPY = "COPY --from=builder /app/deploy/fake-digest/ ./fake-digest/\n";
+
+runCase(
+  "cron 指向的容器内脚本 runner 未 COPY 被抓",
+  (d) => {
+    writeCron(d, "fake-digest-cron.sh", FAKE_CRON);
+    writeDeployScript(d, "fake-digest/send-fake.mjs");
+  },
+  1,
+  "Dockerfile runner 未 COPY deploy/fake-digest/ 到 ./fake-digest/"
+);
+runCase(
+  "cron 容器内脚本补上 runner COPY 后全 PASS",
+  (d) => {
+    writeCron(d, "fake-digest-cron.sh", FAKE_CRON);
+    writeDeployScript(d, "fake-digest/send-fake.mjs");
+    rewrite(
+      d,
+      "Dockerfile",
+      "COPY --from=builder /app/node_modules/nodemailer ./node_modules/nodemailer\n",
+      "COPY --from=builder /app/node_modules/nodemailer ./node_modules/nodemailer\n" + FAKE_COPY
+    );
+  },
+  0,
+  "[build-context] PASS"
+);
+runCase(
+  "cron 引用的脚本在 deploy/ 下缺失被抓",
+  (d) => {
+    writeCron(d, "fake-digest-cron.sh", FAKE_CRON);
+    rewrite(
+      d,
+      "Dockerfile",
+      "COPY --from=builder /app/node_modules/nodemailer ./node_modules/nodemailer\n",
+      "COPY --from=builder /app/node_modules/nodemailer ./node_modules/nodemailer\n" + FAKE_COPY
+    );
+  },
+  1,
+  "cron 引用的脚本在 deploy/ 下不存在：fake-digest/send-fake.mjs"
+);
+runCase(
+  "容器内 node 目标解析为空时 fail-closed",
+  (d) => {
+    writeCron(
+      d,
+      "fake-digest-cron.sh",
+      "#!/usr/bin/env bash\n" +
+        "CONTAINER=ciying-web\n" +
+        'docker exec -w /app "$CONTAINER" node --experimental-strip-types "${SCRIPT:-}" 2>&1\n'
+    );
+    writeDeployScript(d, "fake-digest/send-fake.mjs");
+    rewrite(
+      d,
+      "Dockerfile",
+      "COPY --from=builder /app/node_modules/nodemailer ./node_modules/nodemailer\n",
+      "COPY --from=builder /app/node_modules/nodemailer ./node_modules/nodemailer\n" + FAKE_COPY
+    );
+  },
+  1,
+  "中的容器内 node 目标解析失败（解析规则被改坏？"
+);
+runCase(
+  "docker cp 进容器的根目录脚本不要求镜像 COPY",
+  (d) => {
+    writeCron(
+      d,
+      "fake-root-cron.sh",
+      "#!/usr/bin/env bash\n" +
+        "CONTAINER=ciying-web\n" +
+        'sudo docker cp /srv/xianbaoju/deploy/fake-root.mjs "$CONTAINER:/app/fake-root.mjs"\n' +
+        'sudo docker exec -w /app "$CONTAINER" node fake-root.mjs --apply 2>&1\n'
+    );
+  },
+  0,
+  "[build-context] PASS"
+);
+runCase(
+  "docker cp 进容器的子目录脚本不要求镜像 COPY",
+  (d) => {
+    writeCron(
+      d,
+      "fake-cp-cron.sh",
+      "#!/usr/bin/env bash\n" +
+        "CONTAINER=ciying-web\n" +
+        'sudo docker cp /srv/xianbaoju/scripts/send-cp.mjs "$CONTAINER:/app/fake-cp/send-cp.mjs"\n' +
+        'sudo docker exec -w /app "$CONTAINER" node --experimental-strip-types fake-cp/send-cp.mjs 2>&1\n'
+    );
+  },
+  0,
+  "[build-context] PASS"
+);
+
+// 2027-01-02 归一：`node ./fake-digest/send-fake.mjs` 应剥掉开头 `./` 后再与 deploy/ 和 runner COPY 对齐
+// （不归一会被误判成 `dir=.`，既有缺 COPY 的 FAIL 提示也会变成 deploy/./ 而非 deploy/fake-digest/）。
+const FAKE_CRON_DOT = FAKE_CRON.replace(
+  "node --experimental-strip-types fake-digest/send-fake.mjs",
+  "node --experimental-strip-types ./fake-digest/send-fake.mjs"
+);
+runCase(
+  "./ 前缀 cron 目标缺 runner COPY 仍被抓（剥 ./ 归一）",
+  (d) => {
+    if (FAKE_CRON_DOT === FAKE_CRON) throw new Error("变异未生效：./ 前缀未注入");
+    writeCron(d, "fake-digest-cron.sh", FAKE_CRON_DOT);
+    writeDeployScript(d, "fake-digest/send-fake.mjs");
+  },
+  1,
+  "Dockerfile runner 未 COPY deploy/fake-digest/ 到 ./fake-digest/"
+);
+runCase(
+  "./ 前缀 cron 目标补上 runner COPY 后全 PASS（剥 ./ 归一）",
+  (d) => {
+    if (FAKE_CRON_DOT === FAKE_CRON) throw new Error("变异未生效：./ 前缀未注入");
+    writeCron(d, "fake-digest-cron.sh", FAKE_CRON_DOT);
+    writeDeployScript(d, "fake-digest/send-fake.mjs");
+    rewrite(
+      d,
+      "Dockerfile",
+      "COPY --from=builder /app/node_modules/nodemailer ./node_modules/nodemailer\n",
+      "COPY --from=builder /app/node_modules/nodemailer ./node_modules/nodemailer\n" + FAKE_COPY
+    );
+  },
+  0,
+  "[build-context] PASS"
+);
+
 fs.rmSync(tmp, { recursive: true, force: true });
 console.log(`\n结果: ${pass}/${total} pass`);
 process.exit(pass === total ? 0 : 1);
