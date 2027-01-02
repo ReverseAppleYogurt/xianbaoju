@@ -1110,3 +1110,4 @@
 - 建议约束：新增机器检查（测试静态护栏或 CI step）禁止 `slice(0, -1) + 固定字符` 形式的签名篡改断言，要求按末位动态取不同字符（如 `last === "0" ? "1" : "0"`）；并在负测中覆盖「篡改输入恒不等于原输入」。
 - 豁免风险：低；仅约束签名/令牌篡改类断言写法，不影响正常业务代码。
 - **当前状态**：本轮 `ded5887` 已修复 `tests/visitor-proof.test.ts`，20 次重复 + 独立 Validator 确定性时钟偏移 30/30 旧写法 FAIL / 新写法 20/20 PASS；机器护栏待人类决定是否落地。
+- **后续补充（2027-01-02 第 187.7 轮，已落地）**：护栏已随本轮提交落地 `tests/tamper-assertion-guard.test.ts`（登记 `package.json` `scripts.test`，`check-test-coverage` 139/139），拦截「固定字符」与「动态分支」两种末位篡改写法；落地过程中发现建议约束中「按末位动态取不同字符」仍不足以覆盖 base64url 编码（43 字符 HMAC 末位仅 2 个有效位，换字符后解码字节不变 → `tests/affiliate-link-guard.test.ts` B5 `/link` 偶发假红），已把 visitor-proof / captcha-hardening / oauth-login / affiliate-link-guard 四处统一改为翻转签名段首个字符（`dot = lastIndexOf(".")` 后翻转 `dot + 1`），并在护栏自检中单独覆盖动态分支样本；变异证伪 exit 1 且 SHA256 逐字节恢复。

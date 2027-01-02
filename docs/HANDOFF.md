@@ -32,17 +32,17 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 ## 1. 当前现场（自动生成，勿手改）
 
 <!-- HANDOFF:STATE:BEGIN -->
-<!-- head=bc21568 branch=HEAD generated=2027-01-01T13:11:18.632Z -->
-- 采集时间：`2027-01-01T13:11:18.632Z`
-- 采集时 HEAD：`bc21568`（分支 `HEAD`，上游 `未设置`）
-- 工作树：18 个改动（M .github/workflows/ci.yml、 M deploy/self-heal.sh、 M deploy/stats-cron.sh、 M deploy/verify-deployment.sh、 M deploy/xianbaoju-geo.conf、 M scripts/check-prod-config.mjs、 M scripts/check-prod-config.negative.mjs、 M scripts/seo-geo-audit.mjs …）
-- 本地最新验证：未找到 `artifacts/verify-*.json`（可能尚未跑或不在本机）
+<!-- head=cde8b0e branch=HEAD generated=2027-01-02T04:42:02.228Z -->
+- 采集时间：`2027-01-02T04:42:02.228Z`
+- 采集时 HEAD：`cde8b0e`（分支 `HEAD`，上游 `未设置`）
+- 工作树：2 个改动（M docs/BUG经验录.md、 M docs/ci-suggestions.md）
+- 本地最新验证：`artifacts/verify-20270102-105017.json` mode=`full` ok=`false` commit=`523586f`；失败步骤：build(1)
 - 最近提交：
-  - `bc21568` 2027-01-01 20:01:09 +0800 docs(经验录): 第 183 章纯追加 183.7 终态（第 10 段 rDNS Googlebot 段 192.178.4.0/24）并同步白名单归档/门禁
-  - `966e5fd` 2027-01-01 19:50:23 +0800 docs(经验录): 追加第 183 章（无用杂鱼爬虫边缘拦截与 geo 闸门误伤 Googlebot/Bingbot 修复）并刷新索引
-  - `d8fdb78` 2027-01-01 19:46:30 +0800 feat(crawler-policy): block 24 junk crawler tokens + 4 fake-UA patterns at edge, whitelist verified SEO crawlers in geo gate
-  - `5098921` 2027-01-01 19:46:10 +0800 fix(docs): 恢复被 contents 截断覆盖的经验录全文并以第 182 章纯追加微博 permalink 复查经验
-  - `214bf13` 2027-01-01 19:39:50 +0800 docs(经验录): 追加第 181 章（微博链接全形态复查与 permalink 保守补链、评论隔离与幂等收口）并刷新索引
+  - `cde8b0e` 2027-01-02 12:41:58 +0800 #72 永久护栏落地：tests/tamper-assertion-guard.test.ts 拦截固定/动态末位篡改 + 四处令牌篡改改为翻转签名首字符（修 base64url 末位填充位假红）
+  - `d16abf6` 2027-01-02 03:39:41 +0000 docs(经验录): 第 187 章纯追加——转链链接全库同类缺陷收口与永久绿灯护栏 + #72 + 索引重生
+  - `ded5887` 2027-01-02 03:34:27 +0000 fix(affiliate): 转链链接全链路同类缺陷收口与永久绿灯护栏
+  - `523586f` 2027-01-02 01:38:53 +0000 docs(经验录): 186.7 纯追加——CD 首次失败复盘（auto-prune 未压缩整库快照占盘）+ ci-suggestions #71
+  - `2467760` 2027-01-02 01:21:48 +0000 docs(经验录): 第 186 章——信任根护栏获批落地与 /api/rank 400 契约变更（两步式审批、负测弱锚整改、并发重定基）
 - 信任阶段：`L1` 抽样审（AI 自证放行）
 - 线上锚点：本机不采集（需 SSH）；核对命令见 `docs/HANDOFF.md` §0。
 <!-- HANDOFF:STATE:END -->
@@ -66,6 +66,7 @@ ssh -i C:\Users\Administrator\.ssh\1.pem ubuntu@43.143.21.3 "sudo -n tail -n 1 /
 | 2026-12-30 `Security audit` 外部 advisory 漂移根治（第 154 章） | `master` @ `7188ee8`（修复）+ `b9f4cb1`（#60 落地） | 根因：外部 advisory 库活输入与 commit 解耦 + #55 只移红点未分类 dev-only，同类第 5 次（#25/#42/#43/#54/本轮）。本轮用父包作用域 override 把三处 dev-only `minimatch` 11.x 升到 `^11.0.25`（锁 11.0.31、根 3.1.5 保留），全量与生产 `npm audit` 均 0；独立 Validator 变异证伪 pass=true。经验第 154 章（154.6）+ 建议单 #60；**#60 已批准并落地**（审批 `ea848d4`、落地 `b9f4cb1`；`check-audit-drift.mjs` 双判据 fail-closed + 负测 23 例、`security-audit.yml` 分类 step 收口、`trustFiles` 同步；同 SHA `b9f4cb1` 四路 workflow + CD 全 success） | 证据 `20261012125003/artifacts/security-audit-20261230/`；`ci.yml` PR 侧因 `CI_ANCHORS` 整块保护不走文件审批、本轮未改，仍严格全量审计（残量，如要 PR 侧降级须人类另批信任模型）；后续改 `check-audit-drift.mjs`/`security-audit.yml` 仍须 `trustRootApprovals` 覆盖；分类只降 dev-only 漂移为告警，不降 `audit-level`、生产依赖硬阻断不变 |
 | 2027-01-01 全待办收口（第 184 章：183.5 残量 + #64–#69 + 第七轮扫描 + 线上残量） | 基线 `bc21568`（本轮提交见 §1 最新 SHA） | 4 路只读 Reader 分域盘点 + 7 组文件独占 Coder / 6 位独立 Validator（契约 14 份 `validate-agent-task.mjs --dir failed=0`，6 位 Validator 变异全红逐字节恢复 SHA256；B1 `/api/rank` 因与既有 `tests/api-contract.test.ts:247-252` 冲突 revert 并登记人类决策）。① 183.5：$xbj_seo_crawler 由 10 段扩至 36 段（Applebot 官方 applebot.json 24 段 + DuckDuckBot 官方实测 2 段），`deploy/xianbaoju-geo.conf` 与 `scripts/seo-geo-audit.mjs` 同步，生产带外备份+`nginx -t`+reload，公网 16 行 UA 矩阵 16/16、`seo-geo-audit` passed=56 failed=0；② 第七轮扫描修 6 项（affiliate boundedTransport 组合 signal、affiliate-store 5s 预算透传、rollupStatDay 事务、self-heal `--dry-run` 不写状态、stats-cron 注入三变量）；③ CI 建议单 #66 行为测试锚、#64 env-leak 收窄、#65 FTS 注册护栏、#69③ `check-test-coverage` 接入 ci.yml（均在 CI_ANCHORS 之外），`check-diff-scope --base HEAD` 13/13 pass；④ 线上核对锚点/容器/备份/锁健康，清理 1 个无引用孤儿锁 `xianbaoju-worker.lock`（备份 `.deploy-backup/20270101T131109Z-orphan-lock/`）。证据 `20261012125003/artifacts/backlog-all-20270101/` | 信任根判定器改动（#64 方案②自动收容、#65 trustFiles、#69 ①②④⑤⑥）需人类先批 `trustRootApprovals` 条目，审批草案见 `artifacts/backlog-all-20270101/approval-drafts.md`；B1 `/api/rank` 非法 window 400 与 `tests/api-contract.test.ts:247-252` 冲突，未改既有断言，待人类裁定 API 契约；`deploy/` 改动不随 CD 上传，生产生效需带外同步（备份+`bash -n`）；standby 容器不存在属蓝绿排空设计，cron 清单漂移勿重跑 `setup-server.sh` |
 | 2027-01-01 第六轮全局工程管理扫描（第 180 章） | `master` @ `0a499f8`（24 文件 +1238/-102） | 已交付：`/search` FTS 窗口计数单查询（SQL 3800ms→2184ms）、comments LIKE 586ms→2-3ms（`idx_comments_status_time`+缓存）、suggestNames SEARCH、R1 非 ASCII 缓存 key 串读修复、价格到手语境、验证码退避 subject 改用户 id、push 端点/搜索 q/频道页兜底/feed 卸载清理/parseStamp/stripTags/health-cron fail-closed 等 20 项；4 组 Coder/Validator 变异证伪全红逐字节恢复；npm test 1346/1346；五路 workflow 同 SHA 全 success（CI `53092011781`/Docker `53092011826`/E2E `53092011796`/Security `53092011760`/CD `53092279636`）；生产锚点 `.deploy-anchor=0a499f8`（DEPLOYED_AT_UTC 2027-01-01T05:16:39Z，active=ciying-web:3000），health 200，容器补丁 grep 4/4 命中；经验第 180 章 + 建议单 #69；证据 `20261012125003/artifacts/scan-20270101/`（含 wait-runs/probe-after*/prod-verify*） | 注：0a499f8 经 Git Data API 推送（本地 09b8549 同 tree），HANDOFF §1 head=09b8549 属采集快照，现场以 §0 命令输出为准；门禁治理残留见 #69（#62 pretest 旁路、append-only `--` fail-open、check-diff-scope 夹具 2028、R1 审批漂移、setup-server cron、check-test-coverage 未接 CI）；数据层残量见第 180.7 节 |
+| 2027-01-02 转链链接全库治理（第 187 章 + #72 护栏） | `master` @ `cde8b0e`（R1 代码 `ded5887` + 文档 `d16abf66`；R2 护栏 `cde8b0e` + 文档随本轮推送） | 已上线：转链链接全链路同类缺陷 19 项收口（候选归一化去重、写库单事务且空写零 SELECT、出站白名单读写同源 `safeRedirectHosts`、三路 429 动态 `Retry-After`、拼多多失败 `throw` 不缓存等）+ 永久护栏 `tests/affiliate-link-guard.test.ts`（A 语句锚 / B loader 路由行为 / C 自登记）；#72 `tests/tamper-assertion-guard.test.ts` 拦截固定与动态末位篡改，四处令牌篡改统一改为翻转签名首字符（修 base64url 末位填充位 1/N 假红）；本地 `npm test` pretest 257/257 + 1430/1430、`check-test-coverage` 139/139、`check-guards` 22/22、独立 Validator 变异证伪均逐字节恢复；远端五路与生产锚点见证据目录 `remote-runs-*.json` | 证据 `20261012125003/artifacts/affiliate-links-20270102/`；契约 `artifacts/agent-tasks/affiliate-links-20270102/`（12 份 done/validated）；本行为已完成记录，接手前按 §0 核对远端 HEAD 与生产锚点；§1 由干净 worktree 生成（主 checkout 仍为并发脏树） |
 
 **当前阻断：无已授权代码阻断；以下仅待人工决策/动作，不在本轮授权范围**
 

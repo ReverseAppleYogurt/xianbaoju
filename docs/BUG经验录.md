@@ -9174,3 +9174,11 @@ Validator 独立扫描在 rankPosts 之外发现同款旧病：`rankDeals`（`de
 5. 白名单读写必须同源同函数：读取侧过滤而写入侧不过滤会稳定制造「入库成功、点击必 403」死链；抽公共 `safeRedirectHosts` 收口，排除站点自身 host 防自跳转。
 6. 永久绿灯护栏要「可执行语句锚（stripComments）+ 路由级行为断言 + 清单登记」三层，且**新护栏写完必做删真逻辑变异**；纵深防御闸门若下游已覆盖，须补显式语句锚才能被证伪（V1 M6 教训）。
 7. 任何「固定末位篡改」型负测都有 1/N 假红概率，必须按末位动态取不同字符；监督 Agent 独立按检查单审过程，才能同时抓出基线锚点不规范与弱断言逃逸。
+
+### 187.7 #72 机器护栏落地续轮：末位篡改扩到动态分支，并修 base64url 末位填充位假红（2027-01-02）
+
+- 人类「批准继续」后落地 #72 机器护栏 `tests/tamper-assertion-guard.test.ts`（登记 `package.json` `scripts.test`，`check-test-coverage` 139/139）：`stripComments` 后扫描 `tests/` 与 `scripts/`，拦截固定与动态两种末位篡改（`.slice(0, -1) + "0"`、`${x.slice(0, -1)}${expr}` 及 `+ expr`），自测样本用变量拼接避免自命中，护栏自身文件排除扫描（内含自测样本与正则字面量）；变异 visitor-proof 回旧写法 → 全库扫描与回归锚两断言变红（exit 1），SHA256 逐字节恢复 `29cee53e…`。
+- 全量验收（并发首跑 1428/1430）暴露同类第 3 种假红：`tests/affiliate-link-guard.test.ts` B5 `/link` 用动态末位切换篡改 base64url 签名（32 字节 HMAC → 43 字符），末位字符仅含 2 个有效位、其余为填充位，换字符后解码字节不变，`verifyAttributedLinkToken` 正确返回目标 URL → 期望回首页 `/` 实得原 URL；与上轮 hex 末位 1/16 未真篡改同源（编码末位权重不同）。
+- 同类一并收口（全局 grep `.slice(0, -1)` 全部 5 处）：visitor-proof（hex32）、captcha-hardening（hex32）、oauth-login（hex32）、affiliate-link-guard（base64url43）四处统一改为翻转签名段首个字符（`dot = lastIndexOf(".")` → `slice(0, dot + 1)` + 动态翻转字符 + `slice(dot + 2)`），恒改变解码字节；`tests/tamper-assertion-guard.test.ts` 同步拦截动态分支末位篡改并加四处回归锚，自检用例覆盖动态模板/动态拼接样本。
+- 验收：`npm test` pretest 257/257 + test 1430/1430 连续 3 次全绿（修复前 1 次 1428/1430）；`typecheck`、`lint`、`format:check`、`check-test-coverage` 139/139、`check-test-imports`、`check-constraints`、`check-guards` 全部 exit 0；变异证伪 exit 1 且逐字节恢复。
+- 可迁移判据：① 任何「改末位字符」的篡改断言都必须先确认目标编码末位是满权字符——hex 每字符 4 bit 满权，base64url 末位只有 2 个有效位（另有填充位），改字符可能解码后字节相同；统一模板 = 翻转签名段首个字符（`flip(sig, 0)`，全位有效、与编码无关，`tests/link-token.test.ts` 早已如此）；② 修复假红时若只做「动态取不同字符」，仍未覆盖编码别名，必做「篡改后的输入确实通不过校验」的行为验证；③ 本地全量测试偶发失败先查「是否与上一次后台进程并发写同一日志/共享状态」并复跑验证，不许把已定位的确定性缺陷归类为环境噪音。
